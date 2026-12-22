@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -947,20 +948,22 @@ func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue 
 	return nil
 }
 
-// judgedMerge is what a judge of the wait of an issue's merge found (judgeMergeWait): whether the
-// merge in hand moved the issue on, out of merging (closeMerged), or out of verifying for an issue
-// that waited there (judgeVerifyingSet), and the links of its set that hold it (setHolds). Both
-// are empty where no merge in hand was judged: an issue that awaits no merge, or whose task's
-// merge is not met. waits marks a merge in hand held only by this process's boot, in merging or
-// verifying, until the boot has taken the links of the running issues (AwaitBoot). The boot's
-// sweep moves it on as this judge would have.
+// judgedMerge is what a judge of the wait of an issue's merge found (judgeMergeWait): whether a
+// merge in hand moved the issue on, a task's take the workflow core made (recheckMerges), or out
+// of verifying for an issue that waited there (judgeVerifyingSet), and the links of its set that
+// hold it (setHolds). Both are empty where no merge in hand was judged: an issue none of whose tasks
+// awaits its merge, or whose tasks' merges are not met. waits marks a merge in hand held only by this
+// process's boot, in merging or verifying, until the boot has taken the links of the running issues
+// (AwaitBoot). The boot's sweep moves it on as this judge would have.
 type judgedMerge struct {
 	moved bool
 	holds []heldLink
 	waits bool
 }
 
-// judgeMergeWait judges again the wait of the issue keyed key on the pull requests of its set.
+// judgeMergeWait judges again the wait of the issue keyed key on the pull requests of its set: an
+// issue in verifying on its set (judgeVerifyingSet), else the merge of each of its tasks that awaits
+// it (recheckMerges).
 func (e *Engine) judgeMergeWait(ctx context.Context, tx pgx.Tx, key string, applied *record.PullRequest, why string) (judgedMerge, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -969,10 +972,7 @@ func (e *Engine) judgeMergeWait(ctx context.Context, tx pgx.Tx, key string, appl
 	if issue.Phase == phase.Verifying {
 		return e.judgeVerifyingSet(ctx, tx, *issue, applied, why)
 	}
-	if !awaitsMerge(*issue) {
-		return judgedMerge{}, nil
-	}
-	return e.closeAwaitingMerge(ctx, tx, *issue, applied, why)
+	return e.recheckMerges(ctx, tx, *issue, applied, why)
 }
 
 // judgeVerifyingSet judges again the set of issue, which waits in verifying, at a fact of that set.
@@ -1054,31 +1054,98 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 	return e.waitEntered(ctx, tx, issue, view, nil)
 }
 
-// closeAwaitingMerge takes the merge of merged, which waited on a pull request of its set.
-func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, merged.Key, "")
-	if err != nil || pr == nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase {
-		return judgedMerge{}, err
-	}
-	s, err := pullRequestScope(ctx, e.store, tx, merged, *pr)
+// recheckMerges has the workflow core recheck the merge of each task of issue that awaits it at its
+// merge place (TaskScope.awaitsMerge, a hold from merging among them), in the plan's task order, each
+// in its own merge_recheck (S5, INFRA-3570: Events.Merge), on the record the recheck before it left:
+// the core reads that task's own selected pull request and the holds of the issue's close, takes the
+// merge or holds the issue's last take, and the engine judges neither. applied, the pull request
+// whose fact asks (nil for none), breaks the tie of the merge the close reads at a take
+// (appliedMergeOf). A merge the core held still completes an incomplete merge snapshot from that
+// task's merged row (completeSnapshotFromRow), as its take would, so every reading of the close at
+// that merge reads the merge the close will read. It answers moved where the core took a merge, the
+// links of the set that hold the close where it held one, and waits where only this process's boot
+// held it.
+func (e *Engine) recheckMerges(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
+	scopes, err := e.scopes(ctx, tx, issue)
 	if err != nil {
 		return judgedMerge{}, err
 	}
-	holds, err := e.closeMerged(ctx, tx, s, pr, applied)
-	if err != nil || len(holds) > 0 {
-		return judgedMerge{holds: holds}, err
+	var judged judgedMerge
+	held := false
+	for _, s := range scopes {
+		if !s.awaitsMerge() {
+			continue
+		}
+		key := fmt.Sprintf("merge_recheck:%s:%d:%s", issue.Key, issue.Generation, s.walk.Task)
+		decided, err := e.coreEvents.Merge(withAppliedMerge(ctx, issue.Key, applied), tx, issue.Key, key, s.taskID.String(), nil,
+			coreworkflow.CauseMergeRecheck, e.now())
+		if err = pastTheSinksHold(err); err != nil {
+			return judgedMerge{}, err
+		}
+		if decided.Taken {
+			judged.moved = true
+			e.logOnCommit(ctx, "workflow: the recheck of a task's merge in hand took it", "issue", issue.Key, "task", s.walk.Task, "why", why)
+		}
+		if decided.Held {
+			held = true
+			pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key, s.taskID.String())
+			if err != nil {
+				return judgedMerge{}, err
+			}
+			if err := e.completeSnapshotFromRow(ctx, tx, &issue, pr); err != nil {
+				return judgedMerge{}, err
+			}
+		}
 	}
-	now, err := e.store.Issue(ctx, tx, merged.Key)
-	if err != nil {
-		return judgedMerge{}, err
+	if !held {
+		return judged, nil
 	}
-	if now == nil || !awaitsMerge(*now) {
-		e.logOnCommit(ctx, "workflow: a merge in hand moves its issue on where the wait of its merge is judged again",
-			"issue", merged.Key, "pullRequest", prName(pr.Repo, pr.Number), "why", why)
-		return judgedMerge{moved: true}, nil
+	if judged.holds, err = setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key); err != nil || len(judged.holds) > 0 {
+		return judged, err
 	}
-	waits, err := e.awaitsBoot(ctx, tx)
-	return judgedMerge{waits: waits}, err
+	judged.waits, err = e.awaitsBoot(ctx, tx)
+	return judged, err
+}
+
+// appliedMergeKey is the context key of the pull request whose fact raised a merge event of the
+// workflow core (raiseMerge, recheckMerges), which the take that event carries reads as the merge
+// applied (takeCarried: the tie of newestMergeOfRun).
+type appliedMergeKey struct{}
+
+type appliedMerge struct {
+	issue string
+	pr    *record.PullRequest
+}
+
+// withAppliedMerge is ctx with pr, the pull request whose fact raises a merge event of issue's.
+func withAppliedMerge(ctx context.Context, issue string, pr *record.PullRequest) context.Context {
+	return context.WithValue(ctx, appliedMergeKey{}, appliedMerge{issue: issue, pr: pr})
+}
+
+// appliedMergeOf is the pull request whose fact raised the merge event of issue that ctx carries,
+// nil for none.
+func appliedMergeOf(ctx context.Context, issue string) *record.PullRequest {
+	applied, ok := ctx.Value(appliedMergeKey{}).(appliedMerge)
+	if !ok || applied.issue != issue {
+		return nil
+	}
+	return applied.pr
+}
+
+// handedEntryKey is the context key of the engine's own entry of a task into its merge that it
+// hands the workflow core (handMergeEntry), which the core's take of it reads (TakeMerge).
+type handedEntryKey struct{}
+
+type handedEntry struct {
+	issue string
+	task  string
+}
+
+// handedEntryOf says whether ctx carries the engine's own entry of task of issue into its merge,
+// handed to the workflow core.
+func handedEntryOf(ctx context.Context, issue, task string) bool {
+	handed, ok := ctx.Value(handedEntryKey{}).(handedEntry)
+	return ok && handed.issue == issue && handed.task == task
 }
 
 // awaitsMerge says whether issue awaits its merge: it stands in merging (record.StandsIn), held

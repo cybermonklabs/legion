@@ -214,7 +214,7 @@ func TestEachMergingTaskKeepsOneRetroThroughMergeRetry(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return r.engine.giveRetroBesideMerge(ctx, tx, s, pr, false)
+			return r.engine.giveRetroBesideMerge(ctx, tx, s, pr, record.IssueMerged(pr))
 		})
 	}
 	mark := lastOutboxID(t, r.pool)

@@ -44,11 +44,7 @@ func TestALingeringTreesMergeEndsTheMergeStep(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		s, err := firstScope(ctx, tx, engine, member)
-		if err != nil {
-			return err
-		}
-		_, err = engine.closeMerged(ctx, tx, s, pr, pr)
+		_, err = engine.recheckMerges(ctx, tx, member, pr, "the lingering member's merge")
 		return err
 	})
 	var ends []record.StepRecord

@@ -246,7 +246,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if held.code != "" {
 		return false, e.tellRetroHeld(ctx, tx, parent, s.walk, held, "")
 	}
-	return true, e.releaseHeld(ctx, tx, s, startMarks{}, 0, time.Time{})
+	return true, e.releaseHeld(ctx, tx, s, startMarks{}, 0, time.Time{}, moveStart{})
 }
 
 // ReleaseHeldStep makes the release of task id of issue, held before its retro for its children,
@@ -262,24 +262,26 @@ func (e *Engine) ReleaseHeldStep(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	return e.releaseHeld(ctx, tx, s, owedStartMarks(owed, obligationGeneration), agentWaitEffectOf(owed), agentWaitSince)
+	return e.releaseHeld(ctx, tx, s, owedStartMarks(owed, obligationGeneration), agentWaitEffectOf(owed), agentWaitSince, moveStart{core: true})
 }
 
 // releaseHeld releases s's task, held before its retro, and its issue, with marks on its start and
 // agentWait, the core's wait for a busy agent it may start under (agentWaitEffectOf), held from
-// agentWaitSince.
+// agentWaitSince. via says what of the move the workflow core chose (moveStart.core, take and
+// takeRow): the release it carries, and the take of a merge already made it carries with it.
 //
 // The hold is cleared and parent stands where its task already stands, the phase the hold is from:
 // its retro ({retro 0}, moveTask at the hold), or, on the line of the retro beside the merge, its
 // merge ({merge 0}). That phase's Dispatch status is queued through Engine.status, since the hold
-// wrote none and the record still holds the status of the last step (PhaseStatus(held) is empty).
+// wrote none and the record still holds the status of the last step (PhaseStatus(held) is empty);
+// a take that ends its task alone writes none, since the issue goes on with its other tasks.
 // The phase's worker is started with the task the pass of the last step would have started it with
 // (transition): the reports of the task's final step or final join, each kept on its own step row,
 // and the task's selected pull request. Its start raises
 // its entry and start count rather than restarting an act that never ran. Beside the merge, the
-// release starts the merger or takes its already merged pull request, and gives the implementation
-// worker the retro as a task of no phase (startMove).
-func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks startMarks, agentWait int64, agentWaitSince time.Time) error {
+// release starts the merger or carries the core's take of its already merged pull request, and
+// gives the implementation worker the retro as a task of no phase (startMove).
+func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks startMarks, agentWait int64, agentWaitSince time.Time, via moveStart) error {
 	parent, w := s.issue, s.walk
 	into := w.afterSteps()
 	steps := w.steps()
@@ -314,6 +316,9 @@ func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks 
 	}
 	pr := pull.row
 	status := PhaseStatus(into)
+	if via.take != nil && !via.take.Final {
+		status = ""
+	}
 	if err := e.status(ctx, tx, parent, status, ""); err != nil {
 		return err
 	}
@@ -326,7 +331,9 @@ func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks 
 	if err := e.releaseTask(ctx, tx, &s); err != nil {
 		return err
 	}
-	s.issue.Status = status
+	if status != "" {
+		s.issue.Status = status
+	}
 	if err := e.readRunning(ctx, tx, &s); err != nil {
 		return err
 	}
@@ -370,5 +377,5 @@ func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks 
 		obligation: marks.obligation, obligationGeneration: marks.obligationGeneration,
 		start: record.WaitedStart{StartReport: moveReport(parent, last, reports, priorReportsOf(s.walk)), StepWaitFrom: phase.Held, AgentWaitEffect: agentWait,
 			AgentWaitSince: agentWaitSince},
-		skipsMergeForward: !w.RetroBesideMerge})
+		skipsMergeForward: !w.RetroBesideMerge, core: via.core, take: via.take, takeRow: via.takeRow})
 }

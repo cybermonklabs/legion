@@ -2094,7 +2094,7 @@ func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue reco
 	// The copy shows the status Dispatch shows, the done its architect wrote, where the record keeps
 	// its own (keepStatus), so the status write of the move observes that done and lands over it.
 	s.walk.Place, s.issue.Status = merge, issue.DispatchStatus
-	holds, err := e.takeMerge(ctx, tx, s, pr, nil)
+	holds, err := e.takeMerge(ctx, tx, s, pr)
 	if err != nil {
 		return nil, "", err
 	}

@@ -143,6 +143,11 @@ type Engine interface {
 	// agentWaitSince as StartStep does.
 	ReleaseHeldStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, owed record.ObligationRef, obligationGeneration uint64,
 		agentWaitSince time.Time) error
+	// TakeMerge writes the workflow core's take of a merge GitHub already made (its take_merge),
+	// as take names it: the move into the merge place or the release that takes it, or the take at
+	// the merge place the task stands at, then the task done, or the issue verifying where the
+	// core's take is its last. It chooses neither outcome, and refuses a record that disagrees.
+	TakeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, take record.MergeTake) error
 	// EndRun ends run, an open run of issue the core's settle found over, with the end the fact
 	// named for it, else stopped.
 	EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run) error
@@ -244,11 +249,16 @@ func (Core) Minted(s workflow.State) core.EffectID { return s.LastEffect }
 // decides what the record holds then. The owner's sign-off (sign_off) spends none either: a refused
 // one leaves its fact unspent, so the fact again judges the record as it stands then, and a taken
 // one is in the record (the acceptance's sign-off, and the move it made), which a sign-off again
-// finds. Every other event always spends its key.
+// finds. Nor do the two merge causes the engine raises of itself, observing nothing on GitHub
+// (Events.Merge: merge_entry and merge_recheck, S5): a second entry on the same pull request and a
+// recheck under another hold decide again on the record, whose stored take a later one finds.
+// Every other event always spends its key.
 func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 	switch e.Kind {
 	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent, workflow.EventSignOff:
 		return false
+	case workflow.EventPullRequest:
+		return e.PullRequest.Cause != workflow.CauseMergeEntry && e.PullRequest.Cause != workflow.CauseMergeRecheck
 	case workflow.EventReport:
 	default:
 		return true

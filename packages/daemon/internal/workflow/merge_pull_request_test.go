@@ -229,17 +229,17 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 			},
 		},
 		{
-			reader: "closeAwaitingMerge",
+			reader: "recheckMerges",
 			open: func(t *testing.T, m mergingIssue) {
 				m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
-					_, err := m.engine.closeAwaitingMerge(ctx, tx, child, nil, "the test's judge of its merge")
+					_, err := m.engine.recheckMerges(ctx, tx, child, nil, "the test's judge of its merge")
 					return err
 				})
 				m.assertMerging(t)
 			},
 			merged: func(t *testing.T, m mergingIssue) {
 				m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
-					_, err := m.engine.closeAwaitingMerge(ctx, tx, child, nil, "the test's judge of its merge")
+					_, err := m.engine.recheckMerges(ctx, tx, child, nil, "the test's judge of its merge")
 					return err
 				})
 				m.assertVerifyingOnB(t)

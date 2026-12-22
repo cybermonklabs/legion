@@ -241,16 +241,19 @@ func recordRowOf(phases []record.PhaseRow, issue string, l line, at int64, role 
 // written here end the wait of the step the task stood at (record.MoveTask, StopTask), so a step
 // that waits for nothing after one of them has no wait left to write, and the record refuses that
 // write on a task the move left held or stopped. A move into a running step at another place whose
-// step waits for nothing, or into verifying at the merge by a merge already made, is its carrier's
-// (owe_task, take_merge), which enters the place through the engine's own move (deferMove), else
-// written as any move where no carrier enters it. The release of a task held before its retro for
-// its children (the settle's releaseHeldRetro: held for them, then running or verifying at the same
-// place) writes the task free of its hold here, and leaves the rest of the release, the issue's
-// status and write among it, to the carrier of its start (deferRelease, Engine.ReleaseHeldStep). A
-// move past the task's last step is kept for the apply's settle, which starts each task it made
-// ready (queueReady). A move into the wait on open children is the await_children carrier's to
-// stand the issue in, so it puts the issue nowhere here. The task of a run with no plan rows has no
-// row, and the step moves it nowhere.
+// step waits for nothing is its carrier's (owe_task), which enters the place through the engine's
+// own move (deferMove), else written as any move where no carrier enters it. The movement the core's
+// take of a merge made (takenMerge: the task done or verifying at its merge, moved there or standing
+// there) is the take's carrier's alone (take_merge, deferMove with take), and so is the release
+// into its merge of a task held before its retro for its children where the step raised the task's
+// TakenMerge (deferTake); the taken merge is marked first (keepTakenMerge). Any other release of a
+// task held before its retro for its children (the settle's releaseHeldRetro: held for them, then
+// running or verifying at the same place) writes the task free of its hold here, and leaves the rest
+// of the release, the issue's status and write among it, to the carrier of its start (deferRelease,
+// Engine.ReleaseHeldStep). A move past the task's last step is kept for the apply's settle, which
+// starts each task it made ready (queueReady). A move into the wait on open children is the
+// await_children carrier's to stand the issue in, so it puts the issue nowhere here. The task of a
+// run with no plan rows has no row, and the step moves it nowhere.
 func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (string, error) {
 	standing, awaiting := "", false
 	for _, task := range next.Tasks {
@@ -282,9 +285,19 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		starts := l.task.State == record.TaskWaiting && task.State == workflow.TaskRunning && (task.Wait != before.Wait || task.At != before.At)
 		waitEnded := false
 		take := takenMerge(before, task)
+		taken := task.TakenMerge != before.TakenMerge && task.TakenMerge != (workflow.PullRequestKey{})
+		if taken {
+			if err := c.keepTakenMerge(ctx, tx, issue, task.ID, before.TakenMerge, task.TakenMerge); err != nil {
+				return "", err
+			}
+		}
 		if task.At != before.At || task.State != before.State || starts {
 			var err error
 			switch {
+			case taken && before.State == workflow.TaskHeldForChildren && task.At == before.At:
+				if err = c.store.ReleaseTask(ctx, tx, l.task.ID); err == nil {
+					deferTake(ctx, issue.Key, l, before.At, task.At, task.State, true)
+				}
 			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying || take) && (task.At != before.At || take) &&
 				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
 				deferMove(ctx, issue.Key, l, before.At, task.At, task.State, take):
@@ -379,6 +392,20 @@ func takenMerge(before, task workflow.Task) bool {
 		return false
 	}
 	return task.At != before.At || before.State == workflow.TaskRunning
+}
+
+// keepTakenMerge marks taken, the merge task took in this step, on issue's generation
+// (record.TakenMergeSource, takenMergeKey), in the apply that writes the take, so a failed apply keeps no
+// mark and the next Load reads the task's evidence back (takenMerges). The same mark again is the
+// same evidence. A task that took another merge on this generation, was, fails the apply: a task
+// takes its merge once.
+func (c Core) keepTakenMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, was, taken workflow.PullRequestKey) error {
+	if was != (workflow.PullRequestKey{}) {
+		return fmt.Errorf("keep the merge %s#%d that task %s of %s took: it took %s#%d on generation %d already",
+			taken.Repo, taken.Number, task, issue.Key, was.Repo, was.Number, issue.Generation)
+	}
+	_, err := c.store.MarkProcessed(ctx, tx, record.TakenMergeSource, takenMergeKey(issue, task, taken))
+	return err
 }
 
 // passedSteps says a task in state passed its own steps: done, or passed and waiting for its
