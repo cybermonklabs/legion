@@ -275,21 +275,25 @@ func privateGraphQLArrayObject(fields map[string]any, name, property string) (ma
 
 const privateGraphQLDepth = 128
 
-// privateGraphQLJSON rejects duplicate keys. Keeping one value cannot prove which operation or
-// destination GitHub will read. The scan itself still uses jsonBody to read decoded strings.
+// privateGraphQLJSON keeps the last value of repeated keys as GitHub's GraphQL endpoint does.
+// The separate text scan still checks every value sent to GitHub.
 func privateGraphQLJSON(text string) (map[string]any, bool) {
+	return decodeGhJSONBody(text, true)
+}
+
+func decodeGhJSONBody(text string, allowDuplicateKeys bool) (map[string]any, bool) {
 	if !utf8.ValidString(text) {
 		return nil, false
 	}
 	dec := json.NewDecoder(strings.NewReader(text))
 	dec.UseNumber()
-	value, ok := privateGraphQLJSONValue(dec, 0)
+	value, ok := ghJSONValue(dec, 0, allowDuplicateKeys)
 	fields, object := value.(map[string]any)
 	_, end := dec.Token()
 	return fields, ok && object && end == io.EOF
 }
 
-func privateGraphQLJSONValue(dec *json.Decoder, depth int) (any, bool) {
+func ghJSONValue(dec *json.Decoder, depth int, allowDuplicateKeys bool) (any, bool) {
 	if depth > privateGraphQLDepth {
 		return nil, false
 	}
@@ -306,10 +310,12 @@ func privateGraphQLJSONValue(dec *json.Decoder, depth int) (any, bool) {
 			if err != nil || !ok {
 				return nil, false
 			}
-			if _, duplicate := object[name]; duplicate {
-				return nil, false
+			if !allowDuplicateKeys {
+				if _, duplicate := object[name]; duplicate {
+					return nil, false
+				}
 			}
-			value, ok := privateGraphQLJSONValue(dec, depth+1)
+			value, ok := ghJSONValue(dec, depth+1, allowDuplicateKeys)
 			if !ok {
 				return nil, false
 			}
@@ -320,7 +326,7 @@ func privateGraphQLJSONValue(dec *json.Decoder, depth int) (any, bool) {
 	case json.Delim('['):
 		var array []any
 		for dec.More() {
-			value, ok := privateGraphQLJSONValue(dec, depth+1)
+			value, ok := ghJSONValue(dec, depth+1, allowDuplicateKeys)
 			if !ok {
 				return nil, false
 			}
@@ -384,8 +390,8 @@ func privateGraphQLDestinationQuery(targets ghPrivateDestinations) ([]byte, erro
 }
 
 func privateGraphQLRepoOutsideLegion(repo string) bool {
-	_, err := ghrepo.Parse("", repo)
-	return err == nil && !strings.EqualFold(repo, "cybermonklabs/legion") && !strings.EqualFold(repo, "sjawhar/legion")
+	parsed, err := ghrepo.Parse("", repo)
+	return err == nil && !ghrepo.IsLegion(parsed.Owner(), parsed.Name())
 }
 
 func privateGraphQLResolvesOutsideLegion(ctx context.Context, query func(context.Context, []byte) ([]byte, error), targets ghPrivateDestinations) bool {
