@@ -465,6 +465,37 @@ func TestRepairRetriesInRankOrder(t *testing.T) {
 	}
 }
 
+// Of two candidates that conflict, round 1 takes the better rank even where its number is higher,
+// and the lower number only between equal ranks.
+func TestRound1BreaksTiesByRankBeforeNumber(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name  string
+		cands []Candidate
+		want  int
+	}{
+		{"rank decides", []Candidate{{Number: 1, Head: "h1", Rank: 2}, {Number: 2, Head: "h2", Rank: 1}}, 2},
+		{"number decides an equal rank", []Candidate{{Number: 5, Head: "h5", Rank: 1}, {Number: 4, Head: "h4", Rank: 1}}, 4},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			a, b := test.cands[0].Number, test.cands[1].Number
+			git := &fakeGit{
+				paths:      map[int][]string{a: {"shared"}, b: {"shared"}},
+				rules:      []fakeRule{{members: []int{a, b}, files: []string{"shared"}}},
+				mergeBases: map[string]string{},
+			}
+			got, err := Plan(t.Context(), git, Input{Base: "main", Main: "main", Candidates: test.cands}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Rounds) == 0 || !slices.Equal(got.Rounds[0].Members, []int{test.want}) {
+				t.Fatalf("rounds %+v, want round 1 [%d]", got.Rounds, test.want)
+			}
+		})
+	}
+}
+
 func TestThePlanRejectsConflictsWithinTheRequiredSet(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
