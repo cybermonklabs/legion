@@ -460,6 +460,7 @@ go_test(
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/lint/approvalreaders",
         "//packages/envoy/internal/lint/askedofexpr",
+        "//packages/envoy/internal/lint/cirecordwriters",
         "//packages/envoy/internal/lint/gatenames",
         "//packages/envoy/internal/lint/issueroute",
         "//packages/envoy/internal/lint/itemwriters",
@@ -791,6 +792,7 @@ go_test_part(
         "-test.run",
         anchored([
             "TestNoMigrationOrScriptMovesASearchItemToAnotherProject",
+            "TestNoMigrationOrScriptWritesTheCIRecord",
             "TestNoMigrationOrScriptWritesTheIssueRoute",
             "TestNoMigrationSpellsWhoWaits",
             "TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys",
