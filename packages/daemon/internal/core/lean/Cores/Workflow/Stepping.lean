@@ -151,6 +151,12 @@ def isStepPlace (t : Task) (place : Int64) : Bool :=
   let (step, ok) := stepAt t place
   ok && step.phase != Retro && step.phase != Merging
 
+/-- At merge, only the bound pull request owns approval until a reset binds its replacement. -/
+def taskOwnsApproval (t : Task) (pr : PullRequest) : Bool :=
+  pr.task == t.id &&
+    ((stepAt t t.«at»).1.phase != Merging || t.mergePull == 0 ||
+      pr.number == t.mergePull && pr.repo == t.pullRepo)
+
 def standing (t : Task) : Phase :=
   if t.state == TaskRunning || t.state == TaskPassed then
     let (step, ok) := stepAt t t.«at»

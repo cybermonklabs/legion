@@ -295,6 +295,13 @@ structure Task where
   pullNumber : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
+/-- A linked pull request and its head in the run's launch snapshot. -/
+structure PullRead where
+  repo : String
+  number : Int64
+  head : String
+  deriving DecidableEq, Repr, Inhabited
+
 structure Run where
   task : String
   place : Int64
@@ -312,6 +319,7 @@ structure Run where
   /-- A person's review submitted more than ten seconds before the run was raised is of an earlier run. -/
   raisedAt : Core.Time := 0
   pullRequest : Int64 := 0
+  linkedPulls : List PullRead := []
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ReviewRead` (`review.go`). -/
