@@ -4,6 +4,7 @@ import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { bunBinLine } from "./rig-test-fixtures";
 import { RIG_STEP, rowLimit } from "./test-limit";
 
 const root = path.resolve(import.meta.dir, "../../../..");
@@ -52,6 +53,7 @@ test(
         [
           "root=$1 work=$2 R=$2/runs/0123456789abcdef evidence=$2/run-logs/0123456789abcdef dispatch_pid='' broker_pid=''",
           '. "$3"',
+          bunBinLine(),
           rig("fail"),
           rig("current_prebuilt"),
           rig("rig_program"),

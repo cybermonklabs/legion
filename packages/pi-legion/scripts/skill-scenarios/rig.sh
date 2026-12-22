@@ -1957,7 +1957,7 @@ start_broker() {
   local log=$evidence/logs/broker.log
   : >"$log"
   # An empty FAKE_BROKER_PORT is the unset one to harness-ports.ts: the kernel chooses the port.
-  FAKE_BROKER_PORT='' start_process broker bun "$root/packages/dispatch/e2e/fake-broker.ts"
+  FAKE_BROKER_PORT='' start_process broker "$bun_bin" "$root/packages/dispatch/e2e/fake-broker.ts"
   await_start broker "$broker_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the fake broker to report its port" \
     report_port "$log" 'fake broker listener on 127\.0\.0\.1:'
   broker_port=$(report_port "$log" 'fake broker listener on 127\.0\.0\.1:')
