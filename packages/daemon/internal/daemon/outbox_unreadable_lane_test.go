@@ -362,7 +362,7 @@ func TestARowOfTheDeletedAgentMessageKindIsLeftInPlace(t *testing.T) {
 			client := &postingDispatch{}
 			workflow := &workflowRuntime{}
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client,
-				now: func() time.Time { return now.Add(time.Second) }, clock: clock, log: slog.New(slog.NewJSONHandler(&logs, nil)),
+				now: func() time.Time { return now.Add(time.Second) }, clock: clock, log: jsonLogger(&logs),
 				readPullRequest: workflow.readPullRequest, applyMergeability: workflow.applyMergeability, mergeStateWait: workflow.mergeStateWait}
 			runner.hold = func(row record.OutboxRow) bool {
 				if row.ID == id {
