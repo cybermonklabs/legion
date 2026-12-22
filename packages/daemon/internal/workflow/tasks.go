@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -263,4 +265,14 @@ func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, firs
 	waiting.walk = moved.walk
 	return e.awaitChildren(ctx, tx, waiting, from, childrenHold{Start: first, Task: task(moved.issue, at, record.PhaseRow{}, reason), TaskPull: pull.snapshot(),
 		Cause: cause, Open: open, Readmission: readmission})
+}
+
+// ready has the workflow core select each task of issue that the trigger source made ready and
+// start it (CoreEvents.Ready), in the caller's transaction. The red commit of the ready selection
+// routes the event alone: the core selects nothing yet, and the engine's startReady still starts
+// ready tasks.
+func (e *Engine) ready(ctx context.Context, tx pgx.Tx, issue record.Issue, source coreworkflow.ReadySource, trigger TriggerKind,
+	completed string, role claim.Role, cause string) error {
+	return pastTheSinksHold(e.coreEvents.Ready(ctx, tx, issue.Key, coreworkflow.Ready{Generation: int64(issue.Generation), Source: source,
+		CompletedTask: completed, CompletedRole: string(role), Trigger: string(trigger), Cause: cause}))
 }

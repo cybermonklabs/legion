@@ -226,6 +226,16 @@ type Task struct {
 	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
 	PullRepo   string
 	PullNumber int64
+	// WaitingForNeeds says the record holds the task waiting at no act for its needs
+	// (record.TaskWaiting), which the core reads as running at place 0: the one standing the ready
+	// selection starts (readyTasks). RecordLeft says the record holds the task left
+	// (record.TaskLeft), which the core reads as done: a need that left lets no task start
+	// (NeedsDone). FirstStepAvailability is "" where the deployment can start the role and model of
+	// the task's first step and FirstStepLost where it cannot (the engine's Walk.lostAt), read for a
+	// waiting task alone.
+	WaitingForNeeds       bool   `json:",omitzero"`
+	RecordLeft            bool   `json:",omitzero"`
+	FirstStepAvailability string `json:",omitzero"`
 }
 
 type LineStep struct {
@@ -385,6 +395,9 @@ type Event struct {
 	Backward   Backward
 	Retry      Retry
 	WorkerLost WorkerLost
+
+	Ready      Ready           `json:",omitzero"`
+	FirstStart ReadyFirstStart `json:",omitzero"`
 }
 
 // Backward is a move back of Task, asked by the worker of its step in Role, or by the issue's
@@ -623,6 +636,7 @@ type Effect struct {
 
 	Message  Message
 	Children []OpenChild `json:",omitempty"`
+	Ready    ReadyOp     `json:",omitzero"`
 }
 
 // The results a move ends a run with, and the end of a run no move named.

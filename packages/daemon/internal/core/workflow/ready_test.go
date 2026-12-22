@@ -1,0 +1,268 @@
+package workflow
+
+import (
+	"slices"
+	"testing"
+)
+
+// readyLine is a line of one step of role at phase, attesting where attests says, then the line's
+// retro and merge where merges says.
+func readyLine(p Phase, role string, implements, attests, merges bool) []LineStep {
+	line := []LineStep{{Phase: p, Role: role, Claim: role, Implements: implements, Attests: attests}}
+	if merges {
+		line = append(line, LineStep{Phase: Retro, Role: Implementer}, LineStep{Phase: Merging, Role: Merger})
+	}
+	return line
+}
+
+// readyOps is each start_ready operation of effects as act:task, in order, with its opening marked.
+func readyOps(effects []Effect) []string {
+	var ops []string
+	for _, f := range effects {
+		if f.Kind != EffectStartReady {
+			continue
+		}
+		op := string(f.Ready.Act) + ":" + f.Ready.Task
+		if f.Ready.Opening {
+			op += ":opening"
+		}
+		ops = append(ops, op)
+	}
+	return ops
+}
+
+// severalMergesState is the several-merges A/B/C/T/U case on a plan that attests: A merges by itself
+// and passed its last step, waiting at its merge, its own pull request open and its passed head not
+// on main; B, done, does not merge; T attests A (it implements nothing and reads A); C implements
+// and needs A without attesting it; U runs, unrelated. T and C wait at no act.
+func severalMergesState() State {
+	a := Task{ID: "a", At: 2, State: TaskRunning, PassedHead: "ha", PullState: PullRequestOpen,
+		Line: readyLine(Implementing, Implementer, true, false, true)}
+	b := Task{ID: "b", At: 1, State: TaskDone, PassedHead: "hb", Line: readyLine(Implementing, Implementer, true, false, false)}
+	c := Task{ID: "c", State: TaskRunning, WaitingForNeeds: true, Needs: []string{"a", "b"},
+		Line: readyLine(Implementing, Implementer, true, false, false)}
+	t := Task{ID: "t", State: TaskRunning, WaitingForNeeds: true, Needs: []string{"a"}, Line: readyLine(Testing, Tester, false, true, false)}
+	u := Task{ID: "u", At: 1, State: TaskRunning, Line: readyLine(Implementing, Implementer, true, false, false)}
+	return State{Issue: "L-7", Generation: 3, Attests: true, Tasks: []Task{a, b, c, t, u}, LastEffect: 20}
+}
+
+// The core selects ready tasks from stored waiting and left and the need's own work: a need that
+// merges by itself lets the task that attests it start once it passed its last step, and any other
+// task only once its own work is on main, never at a merge into another issue's branch; a need that
+// does not merge lets a task start once done, or passed on a plan that attests. A need that is
+// missing or left lets nothing start. Selection is in task key order, at the trigger alone: a stale
+// generation, a verifying task, a step that made no task pass, and a task at place 0 not stored
+// waiting start nothing.
+//
+// The faults it catches: starting C early (counting A's last pass, or its merge into another issue's
+// branch, as on main), ignoring the attester's rule, admitting a left need, selecting out of key
+// order, or a step selecting without a completion.
+func TestReadySelectionUsesStoredNeedsAndTrigger(t *testing.T) {
+	t.Parallel()
+	ready := func(s State) []string {
+		_, effects := Step(s, NewReady(100, Ready{Generation: s.Generation, Source: ReadyVersion}))
+		return readyOps(effects)
+	}
+	t.Run("an attester starts at its self-merging need's pass, an ordinary dependent waits for main", func(t *testing.T) {
+		t.Parallel()
+		if got, want := ready(severalMergesState()), []string{"prepare:t"}; !slices.Equal(got, want) {
+			t.Fatalf("ready ops = %v, want %v: t attests a, which passed its last step, and c waits for a's work on main", got, want)
+		}
+	})
+	t.Run("a merge into another issue's branch is not on main", func(t *testing.T) {
+		t.Parallel()
+		s := severalMergesState()
+		s.Tasks[0].PullState, s.Tasks[0].PullMergedIntoIssueBase = PullRequestMerged, true
+		if got := ready(s); slices.Contains(got, "prepare:c") {
+			t.Fatalf("ready ops = %v, want no start of c: a's stacked merge is not on main", got)
+		}
+	})
+	t.Run("the need's own merge to main lets the ordinary dependent start", func(t *testing.T) {
+		t.Parallel()
+		s := severalMergesState()
+		s.Tasks[0].PullState = PullRequestMerged
+		if got, want := ready(s), []string{"prepare:c", "prepare:t"}; !slices.Equal(got, want) {
+			t.Fatalf("ready ops = %v, want %v", got, want)
+		}
+	})
+	t.Run("the need's passed head on main lets the ordinary dependent start", func(t *testing.T) {
+		t.Parallel()
+		s := severalMergesState()
+		s.Tasks[0].PassedHeadOnMain = true
+		if got, want := ready(s), []string{"prepare:c", "prepare:t"}; !slices.Equal(got, want) {
+			t.Fatalf("ready ops = %v, want %v", got, want)
+		}
+	})
+	t.Run("stored needs: done, passed by mode, missing and left", func(t *testing.T) {
+		t.Parallel()
+		step := readyLine(Implementing, Implementer, true, false, false)
+		for _, attests := range []bool{false, true} {
+			s := State{Issue: "L-8", Generation: 2, Attests: attests, LastEffect: 5, Tasks: []Task{
+				{ID: "done", At: 1, State: TaskDone, Line: step},
+				{ID: "left", At: 1, State: TaskDone, RecordLeft: true, Line: step},
+				{ID: "passed", At: 1, State: TaskPassed, Line: step},
+				{ID: "z", State: TaskRunning, WaitingForNeeds: true, Needs: []string{"done"}, Line: step},
+				{ID: "a", State: TaskRunning, WaitingForNeeds: true, Needs: []string{"done"}, Line: step},
+				{ID: "needs-left", State: TaskRunning, WaitingForNeeds: true, Needs: []string{"left"}, Line: step},
+				{ID: "needs-missing", State: TaskRunning, WaitingForNeeds: true, Needs: []string{"missing"}, Line: step},
+				{ID: "needs-passed", State: TaskRunning, WaitingForNeeds: true, Needs: []string{"passed"}, Line: step},
+				{ID: "unstored", State: TaskRunning, Line: step},
+			}}
+			want := []string{"prepare:a", "prepare:z"}
+			if attests {
+				want = []string{"prepare:a", "prepare:needs-passed", "prepare:z"}
+			}
+			if got := ready(s); !slices.Equal(got, want) {
+				t.Errorf("attests %t: ready ops = %v, want %v in task key order", attests, got, want)
+			}
+		}
+	})
+	t.Run("the trigger: stale generation, verifying and a step that passed nothing select nothing", func(t *testing.T) {
+		t.Parallel()
+		s := severalMergesState()
+		if _, effects := Step(s, NewReady(100, Ready{Generation: s.Generation - 1, Source: ReadyVersion})); len(readyOps(effects)) != 0 {
+			t.Errorf("a stale generation's ready selected %v, want nothing", readyOps(effects))
+		}
+		verifying := severalMergesState()
+		verifying.Tasks[1].State = TaskVerifying
+		if got := ready(verifying); len(got) != 0 {
+			t.Errorf("ready while b verifies selected %v, want nothing", got)
+		}
+		if _, effects := selectAfter(s, s, nil); len(effects) != 0 {
+			t.Errorf("a step that moved nothing selected %v, want nothing", readyOps(effects))
+		}
+		passed := severalMergesState()
+		passed.Tasks[4].State = TaskDone
+		next, effects := selectAfter(s, passed, nil)
+		if got, want := readyOps(effects), []string{"prepare:t"}; !slices.Equal(got, want) {
+			t.Fatalf("u's move to done selected %v, want %v", got, want)
+		}
+		if f := effects[0]; f.Ready.Source != ReadyCompletion || f.Ready.CompletedTask != "u" || f.Ready.CompletedRole != Implementer ||
+			f.ID != 21 || next.LastEffect != 21 {
+			t.Fatalf("u's completion selected %+v with last effect %d; want the completion of u by the implementer, effect 21", f, next.LastEffect)
+		}
+	})
+}
+
+// The first start of a selected task keeps its sequence: a task whose first step's role or model is
+// lost is stopped before it gets a branch, and every other is prepared (its branch, then its first
+// start); the gate's opening marks its first prepared task alone. The first start acts only on a
+// task still waiting at no act with its needs done: a replay after it moved, a stale generation and
+// a task not stored waiting start nothing.
+//
+// The faults it catches: stopping a lost role after the start, giving a lost task its branch,
+// writing the gate's opening twice, or starting a task twice on a replay.
+func TestReadyStartPreservesFirstStartSequence(t *testing.T) {
+	t.Parallel()
+	step := readyLine(Implementing, Implementer, true, false, false)
+	gate := State{Issue: "L-9", Generation: 1, LastEffect: 3, Tasks: []Task{
+		{ID: "a", State: TaskRunning, WaitingForNeeds: true, FirstStepAvailability: FirstStepLost, Line: step},
+		{ID: "b", State: TaskRunning, WaitingForNeeds: true, Line: step},
+		{ID: "c", State: TaskRunning, WaitingForNeeds: true, Line: step},
+	}}
+	_, effects := Step(gate, NewReady(10, Ready{Generation: 1, Source: ReadyGate}))
+	if got, want := readyOps(effects), []string{"stop:a", "prepare:b:opening", "prepare:c"}; !slices.Equal(got, want) {
+		t.Fatalf("the gate's ops = %v, want %v", got, want)
+	}
+	allLost := gate
+	allLost.Tasks = slices.Clone(gate.Tasks)
+	allLost.Tasks[1].FirstStepAvailability, allLost.Tasks[2].FirstStepAvailability = FirstStepLost, FirstStepLost
+	_, effects = Step(allLost, NewReady(10, Ready{Generation: 1, Source: ReadyGate}))
+	if got, want := readyOps(effects), []string{"stop:a", "stop:b", "stop:c"}; !slices.Equal(got, want) {
+		t.Fatalf("the gate's ops with every first role lost = %v, want %v and no opening", got, want)
+	}
+	first := ReadyFirstStart{Generation: 1, Task: "b", Place: 1, Source: ReadyGate, Opening: true}
+	_, effects = Step(gate, NewReadyFirstStart(10, first))
+	if got, want := readyOps(effects), []string{"start:b:opening"}; !slices.Equal(got, want) {
+		t.Fatalf("b's first start = %v, want %v", got, want)
+	}
+	moved := gate
+	moved.Tasks = slices.Clone(gate.Tasks)
+	moved.Tasks[1].WaitingForNeeds, moved.Tasks[1].At = false, 1
+	if _, effects := Step(moved, NewReadyFirstStart(10, first)); len(effects) != 0 {
+		t.Errorf("a replay of b's first start after b moved = %v, want nothing", readyOps(effects))
+	}
+	stale := first
+	stale.Generation = 0
+	if _, effects := Step(gate, NewReadyFirstStart(10, stale)); len(effects) != 0 {
+		t.Errorf("a stale first start = %v, want nothing", readyOps(effects))
+	}
+}
+
+// The first start's hold reads the issue's own boundary rule (childwait.HoldsStart), on the pull
+// request the loader read after the task's branch was given: a plan the daemon chose holds its
+// task's start for an unbound open child until its own pull request merges to main, a merge into
+// another issue's branch included; an owner's plan, even of one task, holds nothing; the gate's
+// opening holds nothing. A restart starts from the exact standing it read before it moved anything,
+// at a real place (planning), whatever its standing is not no act; a restart whose task moved since,
+// whose pass changed, or whose task needs a task, and an ordinary first start naming a stopped task,
+// start nothing.
+//
+// The faults it catches: counting tasks in place of the plan's source, refusing an authorized
+// restart for not standing at no act, letting an ordinary start move a stopped task, or holding at
+// the gate's opening.
+func TestEntryPolicyMatchesRemainingCallers(t *testing.T) {
+	t.Parallel()
+	planning := []LineStep{{Phase: Planning, Role: Planner, Claim: "p"}, {Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}}
+	child := []OpenChild{{Key: "L-11", Status: "todo"}}
+	base := func(explicit bool, open []OpenChild, pr PullRequest) State {
+		return State{Issue: "L-10", Generation: 4, ExplicitPlan: explicit, OpenChildren: open, PullRequest: pr, LastEffect: 1,
+			Tasks: []Task{{ID: "default", State: TaskRunning, WaitingForNeeds: true, Line: planning}}}
+	}
+	ordinary := ReadyFirstStart{Generation: 4, Task: "default", Place: 1, Source: ReadyVersion}
+	for _, tc := range []struct {
+		name string
+		s    State
+		r    ReadyFirstStart
+		want []string
+	}{
+		{"the default task holds for an unbound child", base(false, child, PullRequest{State: PullRequestOpen}), ordinary, []string{"hold:default"}},
+		{"without the child it starts", base(false, nil, PullRequest{State: PullRequestOpen}), ordinary, []string{"start:default"}},
+		{"a stacked merge still holds", base(false, child, PullRequest{State: PullRequestMerged, MergedIntoIssueBase: true}), ordinary,
+			[]string{"hold:default"}},
+		{"its own merge to main does not hold", base(false, child, PullRequest{State: PullRequestMerged}), ordinary, []string{"start:default"}},
+		{"an owner's one-task plan starts", base(true, child, PullRequest{State: PullRequestOpen}), ordinary, []string{"start:default"}},
+		{"the gate's opening holds nothing", base(false, child, PullRequest{State: PullRequestOpen}),
+			ReadyFirstStart{Generation: 4, Task: "default", Place: 1, Source: ReadyGate}, []string{"start:default"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, effects := Step(tc.s, NewReadyFirstStart(10, tc.r))
+			if got := readyOps(effects); !slices.Equal(got, tc.want) {
+				t.Fatalf("ops = %v, want %v", got, tc.want)
+			}
+			if tc.want[0] == "hold:default" && !slices.Equal(effects[0].Ready.Children, child) {
+				t.Fatalf("the hold names children %v, want %v", effects[0].Ready.Children, child)
+			}
+		})
+	}
+	stopped := func(needs ...string) State {
+		s := base(false, child, PullRequest{State: PullRequestOpen})
+		s.Tasks[0] = Task{ID: "default", At: 1, State: TaskHeld, Pass: 2, Needs: needs, Line: planning}
+		return s
+	}
+	restart := ReadyFirstStart{Generation: 4, Task: "default", Place: 1, Origin: ReadyFromRestart, Source: ReadyRestart, StoppedAt: 1, Pass: 2}
+	for _, tc := range []struct {
+		name string
+		s    State
+		r    ReadyFirstStart
+		want []string
+	}{
+		{"an authorized restart from planning holds for the child", stopped(), restart, []string{"hold:default"}},
+		{"a stale restart for another place starts nothing", stopped(), func() ReadyFirstStart { r := restart; r.StoppedAt = 2; return r }(), nil},
+		{"a restart after another pass starts nothing", stopped(), func() ReadyFirstStart { r := restart; r.Pass = 1; return r }(), nil},
+		{"a restart whose task needs a task starts nothing", stopped("x"), restart, nil},
+		{"an ordinary first start naming the stopped task starts nothing", stopped(), ordinary, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, effects := Step(tc.s, NewReadyFirstStart(10, tc.r))
+			if got := readyOps(effects); !slices.Equal(got, tc.want) {
+				t.Fatalf("ops = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	if !RestartWaits(stopped("x"), "default") || RestartWaits(stopped(), "default") {
+		t.Fatal("RestartWaits: a restart that needs a task must wait at no act, and one that needs none must not")
+	}
+}
