@@ -260,15 +260,15 @@ func TestARunWithNoPlanRowsTakesItsLinkedOwnPullRequestAsItsOwn(t *testing.T) {
 //   - the entry into merging on the issue's own pull request, merged already (transition,
 //     closeMerged at no merge);
 //   - the boot's sweep (sweepMerged);
-//   - the merge of a linked pull request into another issue's branch that ends the hold: that merge
-//     opens no check of its own, though GitHub made it last;
+//   - the merge of a linked pull request into another issue's branch that ends the hold: a merge of
+//     the run as a merge into main is, which GitHub made last;
 //   - the close at its own merge of a member of a lingering tree (closeMerged's lingering branch);
 //   - a person's done, after the issue's own merge in reviewing, which opens no check.
 //
 // The faults it catches: a snapshot that ranks the merge the daemon applied last first, a link read
 // that drops GitHub's merge time (under which a linked merge is weighed by the read's updated_at,
-// later than the own merge), a merge into another issue's branch counted as a merge of the run,
-// and a merge that opens a check while the issue runs.
+// later than the own merge), a merge judged by the base it went into, and a merge that opens a
+// check while the issue runs.
 func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 	t.Parallel()
 	eight := time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
@@ -349,7 +349,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 			},
 		},
 		{
-			name: "a linked merge into another issue's branch that ends the hold", key: "LEGION-208", number: 42, merges: []int{42},
+			name: "a linked merge into another issue's branch that ends the hold", key: "LEGION-208", number: deployLink.Number, merges: []int{42, deployLink.Number},
 			drive: func(t *testing.T, r rig) {
 				root := stepRoot(t, r.pool, phase.Merging)
 				seedAt(t, r.pool, root, phase.Merging)

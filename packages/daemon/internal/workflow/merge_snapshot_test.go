@@ -261,16 +261,18 @@ func TestTheCloseReadsABeforeMergeCheckAtTheFilledHead(t *testing.T) {
 
 // GitHub's answer for the pull request an incomplete snapshot names (intake.MergeSnapshotRead)
 // fills the fields the snapshot lacks only where it answers a merge of the issue: of the pull
-// request the snapshot names, at the generation the read began at, merged, from a branch of the
-// issue, and into no other issue's pull request branch (LEGION-210's here). Every other answer
-// writes nothing and is logged with why, a warning where GitHub answers no merge of the issue. An
-// answer that writes fills only what the snapshot lacks and keeps every field it names. The
-// control is an answer that fills the base the snapshot lacked.
+// request the snapshot names, at the generation the read began at, merged, and from a branch of the
+// issue, into whatever base, another issue's pull request branch (LEGION-210's here) among them.
+// Every other answer writes nothing and is logged with why, a warning where GitHub answers no merge
+// of the issue. An answer that writes fills only what the snapshot lacks and keeps every field it
+// names. The control is an answer that fills the base the snapshot lacked.
 func TestGitHubsAnswerFillsOnlyTheMissingFieldsOfTheIssuesOwnMerge(t *testing.T) {
 	t.Parallel()
 	const other, otherNumber = "LEGION-210", 44
 	noBase := rootsMerge
 	noBase.Base = ""
+	ontoOther := rootsMerge
+	ontoOther.Base = claim.IssueBranch(other)
 	for _, tc := range []struct {
 		name     string
 		snapshot record.Merge
@@ -293,8 +295,8 @@ func TestGitHubsAnswerFillsOnlyTheMissingFieldsOfTheIssuesOwnMerge(t *testing.T)
 			answer: func(*intake.MergeSnapshotRead) {}, want: record.Merge{},
 			level: "INFO", field: "msg", said: "workflow: GitHub's answer is of another pull request than the incomplete merge snapshot names now; the snapshot stays as it stands"},
 		{name: "GitHub's base is the branch of another issue's pull request", snapshot: noBase,
-			answer: func(read *intake.MergeSnapshotRead) { read.Merge.Base = claim.IssueBranch(other) }, want: noBase,
-			level: "WARN", field: "reason", said: fmt.Sprintf("GitHub answers pull request #42 merged into legion/%s, the branch of %s's pull request #%d", other, other, otherNumber)},
+			answer: func(read *intake.MergeSnapshotRead) { read.Merge.Base = claim.IssueBranch(other) }, want: ontoOther,
+			level: "INFO", field: "msg", said: "workflow: an incomplete merge snapshot is completed from GitHub's answer for its pull request"},
 		{name: "GitHub answers the pull request from another issue's branch", snapshot: noBase,
 			answer: func(read *intake.MergeSnapshotRead) { read.Branch = claim.IssueBranch(other) }, want: noBase,
 			level: "WARN", field: "reason", said: fmt.Sprintf("GitHub answers pull request #42 from branch \"legion/%s\", which is no branch of %s", other, waitRoot)},
@@ -326,13 +328,13 @@ func TestGitHubsAnswerFillsOnlyTheMissingFieldsOfTheIssuesOwnMerge(t *testing.T)
 }
 
 // The boot completes, from the merged row of its task that merges, the snapshot of each issue a
-// release before left standing in verifying with an incomplete one, and reads its checks. It takes
-// nothing for an issue whose snapshot is complete, though its row names other fields, nothing for
-// an issue that does not stand in verifying, and nothing from a row merged into another issue's
-// branch (record.PullRequest.MergedIntoIssueBase).
+// release before left standing in verifying with an incomplete one, and reads its checks, whatever
+// base the row merged into, another issue's branch among them. It takes nothing for an issue whose
+// snapshot is complete, though its row names other fields, and nothing for an issue that does not
+// stand in verifying.
 func TestTheBootCompletesTheSnapshotOfAnIssueInVerifying(t *testing.T) {
 	t.Parallel()
-	const complete, implementing, stacked = "LEGION-211", "LEGION-212", "LEGION-213"
+	const complete, implementing, otherBase = "LEGION-211", "LEGION-212", "LEGION-213"
 	rig := newWaitRig(t, "")
 	rig.seedOnRow(waitRoot, phase.Verifying, "testing", mergedRowOf(waitRoot, rootsMerge), record.Merge{})
 	kept := record.Merge{Number: 47, Head: headTwo, SHA: waitChildMerge, Base: "main", Repo: waitRepo, MergedAt: waitMergedAt}
@@ -340,9 +342,8 @@ func TestTheBootCompletesTheSnapshotOfAnIssueInVerifying(t *testing.T) {
 		Base: "main", MergedAt: waitMergedAt.Add(time.Hour)}), kept)
 	rig.seedOnRow(implementing, phase.Implementing, "in_progress", mergedRowOf(implementing, record.Merge{Number: 48, Head: headOne, SHA: waitRootMerge,
 		Base: "main", MergedAt: waitMergedAt}), record.Merge{})
-	onBranch := mergedRowOf(stacked, record.Merge{Number: 49, Head: headTwo, SHA: waitChildMerge, Base: claim.IssueBranch(complete), MergedAt: waitMergedAt})
-	onBranch.MergedIntoIssueBase = true
-	rig.seedOnRow(stacked, phase.Verifying, "testing", onBranch, record.Merge{})
+	onBranch := record.Merge{Number: 49, Head: headTwo, SHA: waitChildMerge, Base: claim.IssueBranch(complete), Repo: waitRepo, MergedAt: waitMergedAt}
+	rig.seedOnRow(otherBase, phase.Verifying, "testing", mergedRowOf(otherBase, onBranch), record.Merge{})
 
 	rig.fact(intake.DaemonBooted{Boot: 1})
 	rig.stands(waitRoot, phase.Verifying, "testing")
@@ -352,7 +353,7 @@ func TestTheBootCompletesTheSnapshotOfAnIssueInVerifying(t *testing.T) {
 	}
 	rig.snapshotIs(complete, kept, "after the boot, its snapshot complete before it")
 	rig.snapshotIs(implementing, record.Merge{}, "after the boot, in implementing")
-	rig.snapshotIs(stacked, record.Merge{}, "after the boot, its row merged into another issue's branch")
+	rig.snapshotIs(otherBase, onBranch, "after the boot, its row merged into another issue's branch")
 }
 
 // Where neither the merged row nor GitHub can give an incomplete snapshot the base it lacks, it

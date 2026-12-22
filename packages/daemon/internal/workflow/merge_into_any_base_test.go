@@ -63,22 +63,27 @@ func mergedInto(t *testing.T, c mergeCase) (*pgxpool.Pool, func(string, intake.F
 // (merged). So the merge of a's own #42 into another issue's branch, with an open pull request on
 // it or with none, a child's into its parent's branch, the branch of an issue the record does not
 // hold, a join branch of another issue or of the issue itself, and a branch of no Legion name each
-// does what the control, the same merge into main, does: #42 is recorded as the task's own merge
-// (record.PullRequest.MergedAsOwn), the issue's merge snapshot names #42 at its merge commit, the
-// issue leaves merging as the control does, the close of b's #45 and c's #46 is queued ("Merged in
-// #42."), no pr-merged-into-base notice is sent, and Legion's close of #45 that follows is the
-// close that merge queued, which tells nobody (closingMerge, closedAfterMerge).
+// does what the control, the same merge into main of a root or of a child, does: #42 is recorded
+// as the task's own merge (record.PullRequest.MergedAsOwn), the issue's merge snapshot names #42 at
+// its merge commit, the issue leaves merging for where the control's merge takes it, the close of
+// b's #45 and c's #46 is queued ("Merged in #42."), no pr-merged-into-base notice is sent, and
+// Legion's close of #45 that follows is the close that merge queued, which tells nobody
+// (closingMerge, closedAfterMerge).
 //
 // The fault it catches is a merge judged by the branch it went into: a merge into another issue's
 // branch or a join branch that writes no snapshot, moves no phase, closes none of the other tasks'
 // pull requests and tells the architect in a notice of its own.
 func TestTheOwnMergeOfTheTaskThatMergesIsItsMergeWhateverItsBase(t *testing.T) {
 	t.Parallel()
-	control, _ := mergedInto(t, mergeCase{base: "main"})
-	controlIssue := storedIssue(t, control, "LEGION-208")
-	if controlIssue.Phase == phase.Merging || controlIssue.Merge.Number != 42 || controlIssue.Merge.SHA != "merge-42" {
-		t.Fatalf("UNKNOWN: the control's merge of #42 into main left LEGION-208 at %s with the snapshot %+v, want it out of merging on #42 at merge-42",
-			controlIssue.Phase, controlIssue.Merge)
+	controls := map[bool]record.Issue{}
+	for _, child := range []bool{false, true} {
+		control, _ := mergedInto(t, mergeCase{base: "main", child: child})
+		issue := storedIssue(t, control, "LEGION-208")
+		if issue.Phase == phase.Merging || issue.Merge.Number != 42 || issue.Merge.SHA != "merge-42" {
+			t.Fatalf("UNKNOWN: the control's merge of #42 into main (a child: %t) left LEGION-208 at %s with the snapshot %+v, want it out of merging on #42 at merge-42",
+				child, issue.Phase, issue.Merge)
+		}
+		controls[child] = issue
 	}
 	for _, tc := range []struct {
 		name  string
@@ -93,6 +98,7 @@ func TestTheOwnMergeOfTheTaskThatMergesIsItsMergeWhateverItsBase(t *testing.T) {
 		{"into the issue's own join branch", mergeCase{base: claim.IssueBranch("LEGION-208") + claim.JoinBranchSuffix}},
 		{"into a branch of no Legion name", mergeCase{base: "release/2026-12"}},
 		{"control: into the issue's own base", mergeCase{base: "main"}},
+		{"control: a child's into its own base", mergeCase{base: "main", child: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -105,8 +111,8 @@ func TestTheOwnMergeOfTheTaskThatMergesIsItsMergeWhateverItsBase(t *testing.T) {
 			if issue.Merge.Number != 42 || issue.Merge.SHA != "merge-42" || issue.Merge.Base != tc.merge.base {
 				t.Errorf("after #42 merged into %s the snapshot of LEGION-208 is %+v, want #42 at merge-42 into %s", tc.merge.base, issue.Merge, tc.merge.base)
 			}
-			if issue.Phase != controlIssue.Phase {
-				t.Errorf("after #42 merged into %s LEGION-208 stands at %s, want %s, where the merge into main takes it", tc.merge.base, issue.Phase, controlIssue.Phase)
+			if want := controls[tc.merge.child].Phase; issue.Phase != want {
+				t.Errorf("after #42 merged into %s LEGION-208 stands at %s, want %s, where the same merge into main takes it", tc.merge.base, issue.Phase, want)
 			}
 			if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, closesOf42) {
 				t.Errorf("the rows that close pull requests after the merge of #42 into %s = %+v, want %+v", tc.merge.base, closes, closesOf42)
