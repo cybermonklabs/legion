@@ -31,9 +31,9 @@ func TestALeaveDropsTheReadOfItsChecksThatNothingReads(t *testing.T) {
 			t.Fatalf("close_read rows before the leave = %d, want the one the merge queued", got)
 		}
 
-		rootToBacklog(rig)
+		rootToIcebox(rig)
 
-		rig.stands(waitRoot, phase.Done, "backlog")
+		rig.stands(waitRoot, phase.Done, "icebox")
 		if got := rig.rows(waitRoot, string(record.OutboxKindCloseRead)); got != 0 {
 			t.Fatalf("close_read rows after the leave = %d, want none: no judge and no open check reads the checks of %s", got, waitRoot)
 		}
@@ -50,7 +50,7 @@ func TestALeaveDropsTheReadOfItsChecksThatNothingReads(t *testing.T) {
 			t.Fatalf("before the leave %s holds %d open production checks and %d close_read rows, want one of each", waitRoot, checks, reads)
 		}
 
-		rootToBacklog(rig)
+		rootToIcebox(rig)
 
 		if got := openCheckCount(rig, waitRoot); got != 1 {
 			t.Fatalf("open production checks of %s after the leave = %d, want the check of its run, which the leave keeps", waitRoot, got)
@@ -62,7 +62,7 @@ func TestALeaveDropsTheReadOfItsChecksThatNothingReads(t *testing.T) {
 }
 
 // A leave deletes, of an issue's rows that wait to run, only the rows its decisions drop: a root's
-// move to the backlog keeps each row of a kind leaveDecisions keeps, and each row of every other
+// move to icebox keeps each row of a kind leaveDecisions keeps, and each row of every other
 // kind is gone once the move commits. The decisions name every kind of every lane whose rows an
 // issue keys, so a kind a lane adds fails this test until it is decided.
 func TestALeaveKeepsEveryRowItsTableKeeps(t *testing.T) {
@@ -90,9 +90,9 @@ func TestALeaveKeepsEveryRowItsTableKeeps(t *testing.T) {
 	}
 	ids := seedWaitingRows(rig, payloads, rig.now.Add(24*time.Hour))
 
-	rootToBacklog(rig)
+	rootToIcebox(rig)
 
-	rig.stands(waitRoot, phase.Done, "backlog")
+	rig.stands(waitRoot, phase.Done, "icebox")
 	standing := standingIDs(rig, slices.Collect(maps.Values(ids)))
 	if !standing[ids[record.OutboxKindGatewayClass]] {
 		t.Error("the waiting gateway-class row is gone after the issue left; want it kept")
@@ -152,6 +152,9 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	record.OutboxKindRoleMessage:           keptByLeave,
 	record.OutboxKindDesignGatesPublish:    keptByLeave,
 	record.OutboxKindRoleHoldersPublish:    keptByLeave,
+	// A Dispatch backlog stop still owed when a person's done, icebox or triage takes the issue out
+	// of the workflow runs (workflow's ObserveBacklog): the later move ends no stop under way.
+	record.OutboxKindBacklogStop:           keptByLeave,
 	record.OutboxKindCloseWaitPublish:      keptByLeave,
 	record.OutboxKindCoreOutage:            keptByLeave,
 	record.OutboxKindPhaseEnded:            keptByLeave,
@@ -196,12 +199,13 @@ func issueKeyedKinds() []record.OutboxKind {
 	return kinds
 }
 
-// rootToBacklog is a person's move of the root to the backlog, recorded as admission records it
-// after the engine (observe).
-func rootToBacklog(rig *waitRig) {
+// rootToIcebox is a person's move of the root to icebox, which takes it out of the workflow,
+// recorded as admission records it after the engine (observe). A backlog would stop the root and
+// keep it in the workflow (R36 of dispatch://INFRA-3570/spec).
+func rootToIcebox(rig *waitRig) {
 	rig.t.Helper()
 	root := rig.issue(waitRoot)
-	rig.observe(intake.DispatchIssue{Key: waitRoot, Seq: root.LastDispatchSeq + 1, Type: "issue.updated", Status: "backlog",
+	rig.observe(intake.DispatchIssue{Key: waitRoot, Seq: root.LastDispatchSeq + 1, Type: "issue.updated", Status: "icebox",
 		Title: root.Title, Rank: root.Rank, ResolvedRepo: waitRepo})
 }
 
@@ -285,6 +289,7 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 			Obligation: &record.ObligationRef{Kind: "step", Subject: waitRoot + "/default/1/implementer/1", Episode: 1}, LastError: "no start error is recorded"},
 		record.CorePoint{Core: "workflow", Project: "LEGION", ID: 1, Due: now.UnixMilli(),
 			Obligation: record.ObligationRef{Kind: "step", Subject: waitRoot + "/default/1/implementer/1", Episode: 1}, Point: "work"},
+		record.BacklogStop{Tree: waitRoot, Generation: waitGeneration, At: now},
 	}
 	byKind := make(map[record.OutboxKind]record.OutboxPayload, len(payloads))
 	for _, payload := range payloads {

@@ -45,9 +45,9 @@ func TestIssueStatusRefusesBacklogAndWritesNothing(t *testing.T) {
 	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{
 		GrantID: grant.GrantID, Issue: "LEGION-208", Status: "backlog", ExpectedSequence: 7,
 	}, nil)
-	refused(t, recorder, http.StatusBadRequest, "INVALID_STATUS")
-	if body := recorder.Body.String(); !strings.Contains(body, "dispatch issue-update --issue LEGION-208 --status backlog") {
-		t.Errorf("the refusal %s does not tell the controller to move the issue in Dispatch itself", body)
+	// refused decodes the answer and so drains the recorder's body; it answers the sentence.
+	if sentence := refused(t, recorder, http.StatusBadRequest, "INVALID_STATUS"); !strings.Contains(sentence, "dispatch issue-update --issue LEGION-208 --status backlog") {
+		t.Errorf("the refusal %q does not tell the controller to move the issue in Dispatch itself", sentence)
 	}
 	if len(statuses.writes) != 0 {
 		t.Fatalf("Dispatch writes = %#v, want none", statuses.writes)

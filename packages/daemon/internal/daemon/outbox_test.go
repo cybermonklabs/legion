@@ -2350,6 +2350,9 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindWorkspaceRemove: false,
 		record.OutboxKindIssueBundle:     false,
 		record.OutboxKindIssueRelease:    false,
+		// A Dispatch backlog stop ends the issue's writers and sessions and suspends its pod; it
+		// publishes no role message.
+		record.OutboxKindBacklogStop: false,
 		// The gateway-class row writes a Sandbox pod template, not a role message.
 		record.OutboxKindGatewayClass: false,
 		// Task cleanup closes pull requests or removes a working copy without a role message.
