@@ -15,7 +15,6 @@
 | `callStatus`, `turnStatus`, `turnEventSeqs` | The executor record, each turn's lifetime, and its committed sequence numbers. A rewind remembers which turn was open at its request. |
 | `childParentSeq`, `outbox`, `closeOwed` | The task's start in P and the close work the driver must finish even when a different driver takes over. A child that already ended needs no close. |
 | `runEpoch`, `holder`, `leaseEpoch`, `leaseLive` | The executor's outstanding command and the session's lease. A paused holder cannot write after expiry, and an old command cannot start a process in a new epoch. |
-| `createTask`, `deliverTask` | Separate commits guarded by the live parent's epoch. The ordinary replay combines them in `startChild`; the takeover test checks each boundary separately. |
 
 ## Properties
 
@@ -23,7 +22,6 @@
 | --- | --- |
 | `ForkReadsFixedPrefix` | The fork holds the historical line at its chosen point, not the current head's line. |
 | `NoStartAfterRewind` | No tool start commits while a rewind waits. |
-| `FencedTaskWrites` | Neither creation nor delivery changes the child records under a stale or expired parent lease. Recovery can deliver an existing child's task without creating a child. |
 | `AbandonedTurnOffLine` | The stopped turn has ended before the checkpoint. Its tail is absent and its kept events survive ordinary appends. An explicit later rewind may select an archived branch. |
 | `RewindStopsChildren` | The close outbox does not skip K if K is off the selected line and has not ended. |
 | `LineMatchesTree` | The checkpoint reader and the tree agree at P's head. |
@@ -39,7 +37,6 @@ The witnesses reach a fork during a turn, a rewind requested during a turn, a re
 | Patch | What fails |
 | --- | --- |
 | `start-during-rewind` | `NoStartAfterRewind`: an outstanding Run can commit before `cancel_applied`. |
-| `stale-task-writer` | `FencedTaskWrites` and `taskWritesAfterTakeoverTest`: the old writer can change the child records after takeover. |
 | `rewind-before-turn-ends` | `AbandonedTurnOffLine`: the cut commits before the open turn ends. |
 | `rewind-skips-children` | `RewindStopsChildren`: the outbox finishes without the owed close. |
 | `inputs-during-rewind` | `InputsSurviveRewind`: a checkpoint lists an ordinary input newer than its request. |
@@ -54,7 +51,7 @@ The witnesses reach a fork during a turn, a rewind requested during a turn, a re
 
 The log serializes the head check, the pending-rewind guard, the checkpoint and its replacement inputs. The driver's close outbox is after that transaction and survives a crash. A client may select an abandoned event but not an event in a rewind gap. Open turn events only extend their current branch; no subsequent append can join a historical line.
 
-Task creation and its input are separate transactions. Both hold a share lock on the parent and check its current lease; the input's target child may have its own unrelated epoch. Recovery delivers only to a child already recorded for the call, under the same delivery id.
+The [task-fence model](../agentsession-task-fence/task-fence.qnt) separates child creation from task delivery and lets a paused parent holder attempt either after a takeover. This replay still combines the successful pair in `startChild`.
 
 `agentsessionFork` samples `stepWeighted`; `agentsessionForkInd` and `agentsessionForkTlc` use `stepOnce`. [`steps-agree.sh`](steps-agree.sh) checks that repeated branches change weight only. `IndInv` combines bounded state with historical line agreement, the stopped-turn cut, child outbox state, input accounting and completed rewind requests. The continuous-integration leg checks the baseline by induction and samples the witnesses and faults. The deep leg also checks the patched invariants by induction; TLC searches for witnesses and fault traces, but does not decide the holds.
 

@@ -133,6 +133,124 @@ func TestTaskWritesUseParentFence(t *testing.T) {
 	}
 }
 
+func TestTaskWritesHoldParentLeaseThroughCommit(t *testing.T) {
+	for _, name := range []string{"create", "append"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			l := openLog(t, 3*time.Second)
+			parent := newSession(t, l)
+			point, _ := mustAppend(t, l, parent, input(t, "opening", false, "source"), AppendOpts{})
+			old := acquire(t, l, parent, "old-parent-driver")
+			actor := event.SessionActor(parent)
+			spec := SessionSpec{Parent: &parent, ParentSeq: point, Key: "held", ParentEpoch: old}
+			workspace := event.WorkspaceRef{ExecutorID: "task-fence", Dir: "/task-fence/child"}
+			block := pg.Lock(pg.KeyAgentSessionWorkspace, workspace.ExecutorID)
+			write := func() error {
+				spec.Workspace = &workspace
+				_, err := l.Create(ctx, actor, spec)
+				return err
+			}
+			if name == "append" {
+				child, err := l.Create(ctx, actor, spec)
+				if err != nil {
+					t.Fatal(err)
+				}
+				block = pg.Write(`select 1 from sessions where id = $1 for update`, child)
+				task := mustEvent(t, event.KindInput, event.AuthorDriver, event.Input{
+					Source: event.SourceParent, DeliveryID: "task:" + child.String(), Wake: true,
+					Items: []event.Item{event.Text(event.RoleUser, "start work")},
+				})
+				write = func() error {
+					_, _, err := l.AppendInput(ctx, child, actor, task, AppendOpts{ParentEpoch: old})
+					return err
+				}
+			}
+
+			held, release := make(chan int, 1), make(chan struct{})
+			holdDone := make(chan error, 1)
+			go func() {
+				holdDone <- l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+					var pid int
+					if err := tx.QueryRow(ctx, pg.Read(`select pg_backend_pid()`)).Scan(&pid); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(ctx, block); err != nil {
+						return err
+					}
+					held <- pid
+					select {
+					case <-release:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				})
+			}()
+			var blocker int
+			select {
+			case blocker = <-held:
+			case err := <-holdDone:
+				t.Fatalf("holding the task write open: %v", err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			writeDone := make(chan error, 1)
+			go func() { writeDone <- write() }()
+			var writer int
+			testwait.WithinPolling(t, 2*time.Second, 10*time.Millisecond, "task write to pass the parent check and block", func() bool {
+				writer = taskFenceWaiter(t, l, blocker)
+				return writer != 0
+			})
+			waitPastExpiry(t, l, parent)
+
+			type acquisition struct {
+				epoch int64
+				err   error
+			}
+			acquired := make(chan acquisition, 1)
+			go func() {
+				epoch, err := l.Acquire(ctx, parent, "new-parent-driver")
+				acquired <- acquisition{epoch, err}
+			}()
+			testwait.WithinPolling(t, 3*time.Second, 10*time.Millisecond, "takeover to wait for the admitted task write", func() bool {
+				select {
+				case got := <-acquired:
+					close(release)
+					holdErr, writeErr := <-holdDone, <-writeDone
+					t.Fatalf("takeover epoch %d returned %v while the fenced task %s was still open (blocker: %v, write: %v)",
+						got.epoch, got.err, name, holdErr, writeErr)
+				default:
+				}
+				return taskFenceWaiter(t, l, writer) != 0
+			})
+			close(release)
+			if err := <-holdDone; err != nil {
+				t.Fatal(err)
+			}
+			if err := <-writeDone; err != nil {
+				t.Fatalf("admitted task %s did not commit: %v", name, err)
+			}
+			if got := <-acquired; got.err != nil || got.epoch <= old {
+				t.Fatalf("takeover after commit: %d, %v; want epoch above %d", got.epoch, got.err, old)
+			}
+		})
+	}
+}
+
+func taskFenceWaiter(t *testing.T, l *PG, blocker int) int {
+	t.Helper()
+	var waiter int
+	err := l.pool.Read(testwait.Context(t), pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select coalesce(min(pid), 0) from pg_stat_activity
+			where datname = current_database() and $1::integer = any(pg_blocking_pids(pid))`, blocker)).Scan(&waiter)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return waiter
+}
+
 func TestCreateFork(t *testing.T) {
 	ctx := testwait.Context(t)
 	l := openLog(t, time.Minute)

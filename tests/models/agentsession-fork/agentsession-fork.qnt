@@ -16,7 +16,6 @@ module agentsessionFork {
   action step = P::stepWeighted
   val ForkReadsFixedPrefix = P::ForkReadsFixedPrefix
   val NoStartAfterRewind = P::NoStartAfterRewind
-  val FencedTaskWrites = P::FencedTaskWrites
   val AbandonedTurnOffLine = P::AbandonedTurnOffLine
   val RewindStopsChildren = P::RewindStopsChildren
   val LineMatchesTree = P::LineMatchesTree
@@ -29,14 +28,6 @@ module agentsessionFork {
   val inputRefusedDuringRewind = P::inputRefusedDuringRewind
   val childClosedByRewind = P::childClosedByRewind
   val LogAgrees = P::LogAgrees
-
-  run taskWritesAfterTakeoverTest =
-    init.expect(FencedTaskWrites and
-      P::createTask(P::noTask, 1, 2, true) == P::noTask and
-      P::deliverTask(P::createdTask, 1, 2, true) == P::createdTask and
-      P::deliverTask(P::noTask, 2, 2, true) == P::noTask and
-      P::createTask(P::noTask, 1, 1, true) == P::createdTask and
-      P::deliverTask(P::createdTask, 2, 2, true).delivered)
 
   run queuedRewindsKeepCopyTest =
     init
@@ -91,7 +82,6 @@ module agentsessionForkTlc {
   action step = P::stepOnce
   val ForkReadsFixedPrefix = P::ForkReadsFixedPrefix
   val NoStartAfterRewind = P::NoStartAfterRewind
-  val FencedTaskWrites = P::FencedTaskWrites
   val AbandonedTurnOffLine = P::AbandonedTurnOffLine
   val RewindStopsChildren = P::RewindStopsChildren
   val LineMatchesTree = P::LineMatchesTree
@@ -113,7 +103,6 @@ module agentsessionForkInd {
   action step = P::stepOnce
   val ForkReadsFixedPrefix = P::ForkReadsFixedPrefix
   val NoStartAfterRewind = P::NoStartAfterRewind
-  val FencedTaskWrites = P::FencedTaskWrites
   val AbandonedTurnOffLine = P::AbandonedTurnOffLine
   val RewindStopsChildren = P::RewindStopsChildren
   val LineMatchesTree = P::LineMatchesTree
