@@ -261,11 +261,8 @@ func TestNatscredPrintsNoCredential(t *testing.T) {
 				refused = onToken(ctx, &cipherclient.Token{AccessToken: token, Expiry: time.Now().Add(15 * time.Minute)})
 				return refused
 			}
-			renewal := func(renewed *cipherclient.Token) time.Time {
-				return renewed.Expiry.Add(-cipherclient.DefaultRenewBefore)
-			}
 			presented := &cipherclient.Token{AccessToken: presentedToken, Expiry: time.Now().Add(time.Minute)}
-			natscred.SessionKeeper(run, renewal, presented).Keep(t.Context(), nc)
+			natscred.SessionKeeper(run, halfLeft, presented).Keep(t.Context(), nc)
 			return refused
 		}, []string{"reconnect with the renewed token", "connection closed"}},
 	} {

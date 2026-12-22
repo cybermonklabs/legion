@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+//nolint:paralleltest // logtest.SetDefault captures the missing-evidence refusal after sweep.
 func TestDaemonDelegationTradeAfterPodStops(t *testing.T) {
-	// Not parallel: logtest.SetDefault captures the missing-evidence refusal after sweep.
 	for _, state := range []string{"released", "expired", "swept"} {
 		t.Run(state, func(t *testing.T) {
 			capture := &logtest.Recorder{}
@@ -139,8 +139,8 @@ func TestDaemonDelegationTradeShorterConfiguredLifetime(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // logtest.SetDefault captures the delegated-token-as-actor refusal.
 func TestDaemonDelegationTradeCannotEscalate(t *testing.T) {
-	// Not parallel: logtest.SetDefault captures the delegated-token-as-actor refusal.
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := ciphertest.NewDelegationRig(t)
@@ -175,8 +175,8 @@ func TestDaemonDelegationTradeCannotEscalate(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // logtest.SetDefault captures the edge gate's refusal from the process-wide logger.
 func TestDaemonDelegationEdgeRefusal(t *testing.T) {
-	// Not parallel: logtest.SetDefault captures the edge gate's refusal from the process-wide logger.
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := ciphertest.NewDelegationRig(t, ciphertest.WithEdge())
@@ -208,8 +208,9 @@ func TestDaemonDelegationEdgeRefusal(t *testing.T) {
 // parsed form of any grant that carries one writes the line, naming EDGE_GRANT_REFUSED, no actor,
 // and the subject only where the form names a registered session. No line holds the request's
 // token bytes.
+//
+//nolint:paralleltest // logtest.SetDefault captures every line the edge writes to the process-wide logger.
 func TestDaemonDelegationEdgeRefusesQuietlyWhatIsNoDelegation(t *testing.T) {
-	// Not parallel: logtest.SetDefault captures every line the edge writes to the process-wide logger.
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	r := ciphertest.NewRig(t, ciphertest.WithEdge())
