@@ -480,18 +480,20 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 	})
 
 	// The setup of TestARetryWhoseHolderMovesBeforeItsForwardPastAWithdrawnFrameReachesTheNewHolder
-	// (role_late_forward_unread_test.go): the retry meets A's withdrawn frame, and while its read of
-	// the frame's mark waits (lateMarkRead) B takes the role. The next pass resolves B and forwards
-	// the frame to B (pastWithdrawn.forward) with the frame's first event id, carrying the epoch of
-	// B's claim, which that pass read, and not the epoch the withdrawn frame carries.
+	// (role_late_forward_unread_test.go): the frame is withdrawn while C holds the role and C receives
+	// it past the withdrawal, A comes back and takes the role, the retry meets A's withdrawn frame,
+	// and while its read of the frame's mark waits (lateMarkRead) B, which never had the message,
+	// takes the role. The next pass resolves B and forwards the frame to B (pastWithdrawn.forward)
+	// with the frame's first event id, carrying the epoch of B's claim, which that pass read, and not
+	// the epoch the withdrawn frame carries.
 	t.Run("I-F11 a retry's forward past a withdrawn frame to a new holder carries the new holder's epoch", func(t *testing.T) {
 		t.Parallel()
 		rig, _ := newLateForwardRig(t)
-		const a, b, role = "ses_epoch_frame_moved_a", "ses_epoch_frame_moved_b", "epoch-frame-moved"
+		const a, b, c, role = "ses_epoch_frame_moved_a", "ses_epoch_frame_moved_b", "ses_epoch_frame_moved_c", "epoch-frame-moved"
 		const message = "a withdrawn forward whose role moves under its retry"
-		toB := rig.relayed(b, answerDone)
-		withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
+		withdrawn := withdrawLateForwardTo(t, rig, a, c, role, message)
 		comeBack(t, rig, a, role, message, withdrawn.seq, true)
+		toB := rig.relayed(b, answerDone)
 
 		reading, resume := make(chan struct{}), make(chan struct{})
 		var read, resumed sync.Once
