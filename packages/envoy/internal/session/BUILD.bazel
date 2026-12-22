@@ -40,6 +40,7 @@ go_library(
 
 go_test(
     name = "session_test",
+    size = "medium",  # keep
     srcs = [
         "admission_test.go",
         "bucket_age_test.go",
@@ -89,7 +90,7 @@ go_test(
         "state_test.go",
         "stopwatch_test.go",
     ],
-    deadline = 1800,  # keep
+    deadline = 300,  # keep
     embed = [":session"],
     race = "on",  # keep
     deps = [
