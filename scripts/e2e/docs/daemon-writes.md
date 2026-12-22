@@ -36,6 +36,7 @@ Every other kind is listed as a kind that writes nothing (`knownReadKinds`).
 A row of a kind in no list is named in the verdict, and it stops a `ZERO`.
 
 The daemon's review route keeps each review it posted in its store's `submitted_reviews`; `count` reads those of the issues, and each one GitHub records is a daemon write (`review_submit`), whichever role asked for it.
+So a build whose reviewers submit through that route reads `COUNT` on any run with a review step, and a zero expectation on such a build needs a plan with no review step or a reviewer that posts its review itself.
 
 ## The GitHub record
 

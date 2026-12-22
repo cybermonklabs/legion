@@ -46,7 +46,7 @@ function run(): Evidence {
         paths: [`runs/${issue}/combine.txt`, `runs/${issue}/right.txt`],
       },
     ],
-    results: [{ check: "files-on-main", result: "pass", at: "2026-12-22T06:55:00Z" }],
+    checks: [{ check: "files-on-main", stands: true, passedAt: "2026-12-22T06:55:00Z" }],
   };
 }
 
@@ -57,7 +57,7 @@ describe("judge", () => {
 
   test("a run whose issue holds no check result is UNKNOWN", () => {
     const e = run();
-    e.results = [];
+    e.checks = [];
     expect(() => judge(e)).toThrow(Unknown);
   });
 
@@ -115,8 +115,8 @@ describe("judge", () => {
     early.doneAt = "2026-12-22T06:40:00Z";
     expect(() => judge(early)).toThrow("closed before #13 merged");
     const failed = run();
-    failed.results = [{ check: "k1", result: "fail", at: "2026-12-22T06:55:00Z" }];
-    expect(() => judge(failed)).toThrow("check k1 recorded fail");
+    failed.checks = [{ check: "k1", stands: false, passedAt: "" }];
+    expect(() => judge(failed)).toThrow("check k1 holds no standing pass");
   });
 
   test("a run with no step records is UNKNOWN", () => {

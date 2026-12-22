@@ -100,9 +100,9 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/packages/envoy/scripts/lib/nats-host.sh"
 unset DISPATCH_TOKEN
 # The operator's own Oh My Pi session, Envoy, Dispatch and GitHub routing are in this shell's
-# environment, and the deployment would pass them to every pane: an agent would then take the
-# operator's session file, settings, Envoy identity or GitHub credential for its own. The driver
-# keeps them, since its gh is the proof human; the deployment's processes start without them.
+# environment, and the daemon would pass them to every pane: an agent would then take the operator's
+# session file, settings, Envoy identity or GitHub credential for its own. The driver keeps them,
+# since its gh is the proof human; the daemon starts without them.
 session_unsets=()
 for name in $(compgen -e); do
   case $name in
@@ -146,7 +146,6 @@ cleanup() {
   stop_pid "$dispatch_broker_pid"
   stop_pid "$daemon_keeper_pid"
   TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1 || true
-  docker rm -f -v "$pg_container" "$nats_container" >/dev/null 2>&1
   # The shell is a child subreaper (lib/subreaper.sh), so the walk passes another session's process
   # whose environment it cannot read by its line of parents (run_descendant). A line that changes
   # under the walk, such as a short test binary whose parent exits during the read, reads as one
@@ -158,6 +157,14 @@ cleanup() {
     swept=$?
     echo "the run's sweep of its own processes failed (stop_marked_processes exited $swept, attempt $attempt of 3)" >&2
     [ "$attempt" = 3 ] || sleep 10
+  done
+  # A docker run still starting on a loaded docker daemon answers a remove of its container with an
+  # error and creates it afterwards, so the removal is read back by name until both are gone.
+  for attempt in 1 2 3 4 5 6; do
+    docker rm -f -v "$pg_container" "$nats_container" >/dev/null 2>&1 || true
+    [ -n "$(docker ps -aq --filter "name=^${pg_container}\$" --filter "name=^${nats_container}\$")" ] || break
+    [ "$attempt" = 6 ] && echo "docker still holds $pg_container or $nats_container; remove them by name" >&2
+    sleep 10
   done
   release_nats_host
   [ ! -d "$profile_agent/sessions" ] || cp -a "$profile_agent/sessions/." "$evidence/transcripts/" 2>/dev/null
@@ -184,7 +191,7 @@ start_postgres() {
     -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c pg_textsearch.compress_segments=off >/dev/null
   port_pg=$(docker port "$pg_container" 5432/tcp | sed -n '1s/.*://p')
   [ -n "$port_pg" ] || fail "docker assigned Postgres no host port"
-  until_true 60 "Postgres to accept TCP connections" docker exec "$pg_container" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch
+  until_true 300 "Postgres to accept TCP connections" docker exec "$pg_container" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch
   docker exec "$pg_container" createdb -U legion legion
   pg_url="postgres://legion:$(cat "$work/postgres-password")@127.0.0.1:$port_pg"
   (umask 077 && printf '%s/legion?sslmode=disable\n' "$pg_url" >"$work/store-dsn")
@@ -197,7 +204,7 @@ start_nats() {
   docker run -d --name "$nats_container" --cpus 1 --memory 512m -p "$nats_host::4222" "$nats_image" -js >/dev/null
   port_nats=$(docker port "$nats_container" 4222/tcp | sed -n '1s/.*://p')
   [ -n "$port_nats" ] || fail "docker assigned NATS no host port"
-  until_true 60 "NATS to be ready" sh -c "docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'"
+  until_true 300 "NATS to be ready" sh -c "docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'"
 }
 
 # The listener mounts the GitHub webhook route, which the relay posts to, signed with the run's own
@@ -207,7 +214,7 @@ start_listener() {
     ENVOY_MACHINE_ID="legion-sna-$$" NATS_URLS="nats://$nats_host:$port_nats" \
     ENVOY_WEBHOOKS=github ENVOY_GITHUB_WEBHOOK_SECRET="$(cat "$work/webhook-secret")" ENVOY_VERDICT_APP_ID="$review_app_id" \
     start_held listener port_listener ENVOY_LISTEN_FD --env 'PORT={port}' -- \
-    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "${session_unsets[@]}" \
+    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
     PATH="$rig_path" "${dispatch_identity_listener_env[@]}" "$kit/envoy-listener"
   await_start listener "$listener_pid" 60 "the Envoy listener to answer /v1/sessions" \
     curl -fsS -H "@$work/envoy-auth-header" "http://127.0.0.1:$port_listener/v1/sessions"
@@ -223,7 +230,7 @@ start_dispatch() {
     ENVOY_URL="http://127.0.0.1:$port_listener" \
     start_held dispatch port_dispatch DISPATCH_LISTEN_FD \
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
-    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "${session_unsets[@]}" \
+    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
     HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" PATH="$rig_path" "${dispatch_identity_dispatch_env[@]}" \
     "${dispatch_broker_dispatch_env[@]}" "$kit/envoy-dispatch"
   await_start dispatch "$dispatch_pid" 60 "the scratch Dispatch server" curl -fsS "http://127.0.0.1:$port_dispatch/api/v1"
@@ -345,15 +352,15 @@ architect_plan_answer() {
     | last | select(. != null)' "$file"
 }
 
-# plan_answer_while_architect_lives succeeds once the architect's register_plan answer is in its
-# session, and fails the run at once when the daemon has given up the architect's claim, which then
-# answers nothing.
-plan_answer_while_architect_lives() {
-  architect_plan_answer >/dev/null && return 0
-  ! claims_list | jq -e --arg issue "$issue" 'any(.claims[]; .issue == $issue and .role == "architect" and .state == "failed")' >/dev/null ||
-    fail "the daemon gave up $issue's architect, whose agent died before it answered (logs/daemon.log, \"supervise: process died\")"
-  return 1
+# architect_failed succeeds when the daemon has given up the architect's claim, which then answers
+# nothing.
+architect_failed() {
+  claims_list | jq -e --arg issue "$issue" 'any(.claims[]; .issue == $issue and .role == "architect" and .state == "failed")' >/dev/null
 }
+
+# plan_answered_or_architect_failed ends the poll for the architect's register_plan answer on either
+# outcome: until_true silences the command it polls, so the run decides between them afterwards.
+plan_answered_or_architect_failed() { architect_plan_answer >/dev/null || architect_failed; }
 
 # agent_turns prints, for each Oh My Pi session of the run, its role's claim and the number of
 # assistant turns its session file holds.
@@ -565,7 +572,9 @@ run_work() {
   runner start >/dev/null
   printf '%s\n' "$started" >"$run_dir/started-at"
   runner watch --until-role architect --timeout 600 >/dev/null
-  until_true 1200 "the architect's register_plan answer" plan_answer_while_architect_lives
+  until_true 1200 "the architect's register_plan answer" plan_answered_or_architect_failed
+  ! architect_failed ||
+    fail "the daemon gave up $issue's architect, whose agent died before it answered (logs/daemon.log, \"supervise: process died\")"
   answer=$(architect_plan_answer)
   printf '%s\n' "$answer" >"$run_dir/register-plan-answer.txt"
   note "register_plan answered: ${answer:0:400}"

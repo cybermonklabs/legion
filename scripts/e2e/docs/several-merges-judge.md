@@ -21,7 +21,7 @@ A run passes when:
 
 - `combine`'s first step started after `left`'s merge;
 
-- the issue is `done`, and it closed after both merges, after every step but a retro ended (Legion opens a retro at the close of a run that had none), and after at least one check result, each of which passed.
+- the issue is `done`, and it closed after both merges, after every step but a retro ended (Legion opens a retro at the close of a run that had none), and after each check of its Verification document had a standing pass (`pass_stands`); an issue with no check is `UNKNOWN`.
 
 The last line is `PASS: …`, `FAIL: <the first rule the run broke>` (exit 1), or `UNKNOWN: <the record it could not read>` (exit 2).
 `--drop-merge TASK` takes that task's merge out of what it read: the one-merge control, which must fail on the same run's records.

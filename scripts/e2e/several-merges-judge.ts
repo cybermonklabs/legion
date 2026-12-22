@@ -31,7 +31,7 @@ export type Evidence = {
   doneAt: string;
   steps: Step[];
   merges: Merge[];
-  results: { check: string; result: string; at: string }[];
+  checks: { check: string; stands: boolean; passedAt: string }[];
 };
 
 export class Unknown extends Error {}
@@ -90,19 +90,18 @@ export function judge(e: Evidence): string[] {
       at(s.ended_at, `${s.task} ${s.role}`) <= done,
       `the issue closed before ${s.task}'s ${s.role} ended`
     );
-  if (!e.results.length)
-    throw new Unknown("the issue's Verification document holds no check result");
-  for (const r of e.results) {
-    check(r.result === "pass", `check ${r.check} recorded ${r.result}`);
+  if (!e.checks.length) throw new Unknown("the issue's Verification document holds no check");
+  for (const c of e.checks) {
+    check(c.stands, `check ${c.check} holds no standing pass`);
     check(
-      at(r.at, `check ${r.check}`) <= done,
-      `the issue closed before check ${r.check} was recorded`
+      at(c.passedAt, `check ${c.check}'s pass`) <= done,
+      `the issue closed before check ${c.check} passed`
     );
   }
   return [
     `left merged #${left.number} at ${left.mergedAt} holding only its own work`,
     `combine started ${new Date(firstCombine).toISOString()}, after left's merge, and merged #${combine.number} at ${combine.mergedAt} with right's work`,
-    `the issue closed at ${e.doneAt}, after both merges, every step and ${e.results.length} passing check result(s)`,
+    `the issue closed at ${e.doneAt}, after both merges, every step and the standing pass of ${e.checks.length} check(s)`,
   ];
 }
 
@@ -141,8 +140,8 @@ async function evidence(repo: string, capture: string): Promise<Evidence> {
   const issue = await read<{ status: string; closed_at: string | null }>("issue.json");
   const results = await read<{
     checks?: {
-      id?: string;
-      check_id?: string;
+      block_id?: string;
+      pass_stands?: { answer: string };
       results?: { verdict: string; created_at: string }[];
     }[];
   }>("results.json");
@@ -172,13 +171,11 @@ async function evidence(repo: string, capture: string): Promise<Evidence> {
     doneAt: issue.closed_at ?? "",
     steps,
     merges,
-    results: (results.checks ?? []).flatMap((c) =>
-      (c.results ?? []).map((r) => ({
-        check: c.id ?? c.check_id ?? "",
-        result: r.verdict,
-        at: r.created_at,
-      }))
-    ),
+    checks: (results.checks ?? []).map((c) => ({
+      check: c.block_id ?? "",
+      stands: c.pass_stands?.answer === "yes",
+      passedAt: c.results?.find((r) => r.verdict === "pass")?.created_at ?? "",
+    })),
   };
 }
 
