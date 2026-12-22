@@ -302,9 +302,8 @@ type PlanTask struct {
 	Needs *[]string `json:"needs,omitempty"`
 	// Attesters are the steps of the plan whose attested inputs hold this task, each its task and
 	// its place in that task, as the daemon's engine computes them when it takes the plan; [] for a
-	// task the plan requires no attestation of (its task attestations off), and nil where the write
-	// carried none (a daemon of the release before), which stores no member and reads as not
-	// recorded, so a reader that needs them refuses rather than read none required.
+	// task the plan requires no attestation of, and nil where the daemon does not record
+	// attesters. A reader that needs attesters must not treat an omitted list as none required.
 	Attesters *[]PlanAttester `json:"attesters,omitempty"`
 }
 
