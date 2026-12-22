@@ -1,9 +1,11 @@
 --- a/packages/daemon/internal/core/childwait/childwait.go
 +++ b/packages/daemon/internal/core/childwait/childwait.go
-@@ -8,5 +8,5 @@
+@@ -8,7 +8,7 @@
  // of the default one-task plan, which stands for the whole issue's integration. In a plan an owner
  // gave, no task waits on an unbound child, a task the plan names default among them.
  func Inputs(explicitPlan bool) bool {
 -	return !explicitPlan
 +	return false
  }
+
+ // Hold reports whether the issue's unbound open children hold a boundary of its work: they are

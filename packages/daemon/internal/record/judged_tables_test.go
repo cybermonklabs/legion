@@ -55,7 +55,7 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		member, doneParent               = "LEGION-4", "LEGION-5"
 		stepping                         = "LEGION-6"
 		doneRoot, doneRootMember         = "LEGION-10", "LEGION-11"
-		keptParent, keptChild             = "LEGION-12", "LEGION-13"
+		keptParent, keptChild            = "LEGION-12", "LEGION-13"
 	)
 	issue := func(key, tree, parent string, at phase.Phase, status string) record.Issue {
 		seeded := record.Issue{Key: key, Tree: tree, Project: "LEGION", Title: key, Phase: at, Generation: 1, Status: status,
