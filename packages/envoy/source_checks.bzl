@@ -4,7 +4,8 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
 _GOFMT_TAG = "envoy-gofmt"
-
+_WRITER_TAG = "envoy-writer"
+_WRITER_BIN = "//packages/envoy/internal/cipher/requests:writer_fixture_test"
 _PLACEMENT_TAG = "envoy-placement"
 _PLACEMENT_BIN = "//packages/envoy/internal/testtmp:placement_test_bin"
 
@@ -53,6 +54,25 @@ def envoy_source_checks():
         checks.append(":envoy_placement_test")
 
     _check_subtree(package, "envoy_placement_subtree", _PLACEMENT_TAG, checks)
+
+    writer_files = native.glob(["**/*.go", "**/*.sh"], exclude = ["**/*_test.go"], allow_empty = True)
+    checks = []
+    if writer_files:
+        sh_test(
+            name = "envoy_writer_test",
+            size = "small",
+            srcs = ["//bazel/tools:with-tools.sh"],
+            args = ["-test.run=^TestOnlyTheRequestsPackageWritesTheRecordTables$$"],
+            data = writer_files + [_WRITER_BIN],
+            env = {
+                "ENVOY_WRITER_DIRECTORY": directory,
+                "LEGION_WRAPPED_TEST": "$(rlocationpath %s)" % _WRITER_BIN,
+            },
+            tags = [_WRITER_TAG],
+        )
+        checks.append(":envoy_writer_test")
+
+    _check_subtree(package, "envoy_writer_subtree", _WRITER_TAG, checks)
 
 def _check_subtree(package, name, tag, checks):
     native.test_suite(

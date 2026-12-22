@@ -1,6 +1,7 @@
 package requests
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -29,13 +30,14 @@ var recordTableWrite = regexp.MustCompile(`(?is)\b(insert\s+into|update|delete\s
 // database (forge_judged_approval).
 var recordTableWriters = []string{"internal/cipher/requests/", "internal/cipher/store/storetest/", "scripts/judge-check.sh"}
 
-// writersUnder answers each non-test .go file and each .sh file under root, relative to root and
-// with forward slashes, that writes one of the three tables (recordTableWrite): a .sh file in its
-// text, and a .go file in one of its strings as goWriters reads them.
-func writersUnder(root string) ([]string, error) {
+// writersUnder answers each non-test .go file and each .sh file under directory that writes a
+// record table, relative to root. It reads a shell file as text, and Go strings as goWriters does.
+func writersUnder(root, directory string) ([]string, error) {
 	var writers, dirs []string
 	packages := map[string][]string{}
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+	read := 0
+	scope := filepath.Join(root, directory)
+	err := filepath.WalkDir(scope, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -43,12 +45,14 @@ func writersUnder(root string) ([]string, error) {
 		switch {
 		case entry.IsDir():
 		case strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go"):
+			read++
 			dir := filepath.Dir(path)
 			if packages[dir] == nil {
 				dirs = append(dirs, dir)
 			}
 			packages[dir] = append(packages[dir], path)
 		case strings.HasSuffix(name, ".sh"):
+			read++
 			source, err := os.ReadFile(path)
 			if err != nil {
 				return err
@@ -61,6 +65,9 @@ func writersUnder(root string) ([]string, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	if read == 0 {
+		return nil, fmt.Errorf("no Go or shell sources under %s", scope)
 	}
 	for _, dir := range dirs {
 		found, err := goWriters(packages[dir])
@@ -184,15 +191,25 @@ func outsideTheOneWriter(writers []string) []string {
 // packages/envoy that writes credential_requests, credential_request_events or
 // credential_request_dismissals is in this package or one of the two test supports, and the test
 // fails naming each other file that does. The migrations are .sql files, which it does not read.
-// It also requires the scan to find this package's own writes, so a pattern that matches nothing
-// fails rather than passing for want of a match.
+// In Bazel each invocation gets only one package's sources; go test walks the whole Envoy tree.
+// The check covering this package must still find its own known writer.
 func TestOnlyTheRequestsPackageWritesTheRecordTables(t *testing.T) {
 	t.Parallel()
-	writers, err := writersUnder(envoyRoot)
-	if err != nil {
-		t.Fatalf("walk %s: %v", envoyRoot, err)
+	root, directory := envoyRoot, "."
+	checkKnownWriter := true
+	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" {
+		directory = os.Getenv("ENVOY_WRITER_DIRECTORY")
+		if directory == "" {
+			t.Fatal("the Bazel writer check requires ENVOY_WRITER_DIRECTORY")
+		}
+		root = filepath.Join(runfiles, os.Getenv("TEST_WORKSPACE"), "packages", "envoy")
+		checkKnownWriter = directory == "internal/cipher/requests"
 	}
-	if !slices.Contains(writers, "internal/cipher/requests/machine_state.go") {
+	writers, err := writersUnder(root, directory)
+	if err != nil {
+		t.Fatalf("walk %s: %v", directory, err)
+	}
+	if checkKnownWriter && !slices.Contains(writers, "internal/cipher/requests/machine_state.go") {
 		t.Fatalf("the scan found no write in internal/cipher/requests/machine_state.go, which creates every agent_secret record; it found %v", writers)
 	}
 	if outside := outsideTheOneWriter(writers); len(outside) > 0 {
@@ -247,7 +264,7 @@ func TestTheOneWriterScanFindsAWriteBuiltOfStringPieces(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			writers, err := writersUnder(root)
+			writers, err := writersUnder(root, ".")
 			if err != nil {
 				t.Fatalf("walk %s: %v", root, err)
 			}
