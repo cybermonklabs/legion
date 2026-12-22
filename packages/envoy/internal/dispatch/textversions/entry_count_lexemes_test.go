@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -155,7 +156,7 @@ func TestASpecVersionStoredInAnEarlierVectorFormCountsTheLexemesTheInsertWrites(
 		t.Helper()
 		tx, _ := textversionstest.BeginTransaction(t, database)
 		defer func() { _ = tx.Rollback(context.Background()) }()
-		got, n, err := decideVersions(ctx, tx, slog.New(slog.DiscardHandler), &currentRules, batch, bound)
+		got, n, err := decideVersions(ctx, tx, slog.New(slog.DiscardHandler), &currentRules, versionReadsOf(versions.HeadForm), batch, bound)
 		if err != nil {
 			t.Fatalf("decide the batch: %v", err)
 		}
@@ -235,7 +236,7 @@ func TestABatchParsesOnlyTheSpecsOfTheEventsItAdmits(t *testing.T) {
 		return calls
 	}
 	before := parses("before the decision")
-	got, n, err := decideVersions(ctx, tx, slog.New(slog.DiscardHandler), &currentRules, batch, batchBound{bytes: 1, entries: batchEntries})
+	got, n, err := decideVersions(ctx, tx, slog.New(slog.DiscardHandler), &currentRules, versionReadsOf(versions.HeadForm), batch, batchBound{bytes: 1, entries: batchEntries})
 	if err != nil {
 		t.Fatalf("decide the batch: %v", err)
 	}

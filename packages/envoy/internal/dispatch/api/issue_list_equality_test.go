@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -352,12 +353,9 @@ func listingWithPerRowResolution(t *testing.T, sent speedStatement) speedStateme
 // (listingWithPerRowResolution). No shape may read more shared buffers than that text either;
 // the priority's whole and open lists must read strictly fewer on both plans. Both comparisons
 // use the same database with its component attachments, not separate seeds.
+//
+//nolint:paralleltest // each count is two reads of one plan that must agree to the buffer, with no allowance (countSpeedStatement), and a reset of the backend's catalog caches between them, which the package's parallel tests cause as they create and drop databases on the same Postgres server, charges a scan node with the catalog pages it reads again.
 func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
-	// Not parallel: each count is two reads of one plan that must agree to the buffer, with no
-	// allowance (countSpeedStatement), and a reset of the backend's catalog caches between them
-	// charges a scan node with the catalog pages it reads again. A test beside it would change the
-	// catalog the server shares: the package's parallel tests create and drop databases on the same
-	// Postgres server all the time, and one reset between the two reads fails the count.
 	corpus := seedListCorpus(t)
 	attachListCorpusComponents(t, corpus)
 	trace := &speedTrace{}
@@ -428,7 +426,7 @@ func TestTheListedClosedIssueHoldsAnOpenAsk(t *testing.T) {
 	if open == 0 {
 		t.Fatalf("%s holds no open ask, so the listing's closed-issue rule is not under test", fixture.closed)
 	}
-	listed := decodeBody[[]model.IssueSummary](t, dispatchRequest(t, fixture.handler, http.MethodGet, "/api/v1/issues?project=LIST", nil, "alice"))
+	listed := decodeBody[[]displaymodel.IssueSummary](t, dispatchRequest(t, fixture.handler, http.MethodGet, "/api/v1/issues?project=LIST", nil, "alice"))
 	for _, issue := range listed {
 		if issue.Key == fixture.closed && issue.OpenAsks != 0 {
 			t.Fatalf("the closed %s lists %d open asks, want 0 while it holds %d", issue.Key, issue.OpenAsks, open)
