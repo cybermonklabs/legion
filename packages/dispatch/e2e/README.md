@@ -720,9 +720,11 @@ The sign-in spec stays in `//packages/dispatch:e2e_multiprocess`, whose sign-in 
 ### The alone and embedder targets
 
 The Chromium alone, Chromium bus and counting embedder targets use Bazel's Chromium and PostgreSQL.
-The Firefox and WebKit alone targets also use Bazel's PostgreSQL. Their browsers still come from the browser image.
+The Firefox and WebKit alone targets use Bazel's PostgreSQL with the browser image's `PLAYWRIGHT_BROWSERS_PATH`.
+Do not pass `DISPATCH_E2E_PG_IMAGE` to these targets: the runner sets `DISPATCH_E2E_PG_BIN` from Bazel's `PGBIN`, and the harness rejects both providers in the same run.
 For these five targets, `e2e/name-files.sh` binds declared files over `/etc/hosts` and `/etc/resolv.conf` inside the test. It fails before launching Playwright if the bind does not take effect.
 Bazel stores the Playwright report and traces in the target's `test.outputs`, not in the checkout or the workflow's temporary directory.
+The four alone and bus targets also write the blob report and row count the browser row reader reads (`blob-report/report-alone-<project>.zip`, `rows/alone-<project>.txt`, `e2e/sealed-browser-run.sh`).
 
 ### Served browser component records
 
@@ -2535,10 +2537,11 @@ once in one action keeps the last run's report. Where XML_OUTPUT_FILE is set, as
 for a test action, the list also holds Playwright's `junit` reporter, writing the target's
 test.xml with each case's project in its name and each failed try before the last
 (`includeProjectInTestName`, `includeRetries`): the daily flaky-test reading
-(tools/bazelci/results) reads a browser target's cases from it. CI's browser targets run
-Playwright with a `--reporter` list of their own (.github/scripts/dispatch-browser-shard-suite.sh
-and dispatch-browser-alone-suite.sh), so each names `junit` there too, with the same file and
-options through Playwright's `PLAYWRIGHT_JUNIT_*` environment variables.
+(tools/bazelci/results) reads a browser target's cases from it. The sealed alone and bus targets
+keep this configuration and set `PLAYWRIGHT_BLOB_OUTPUT_NAME` to add Playwright's `blob`
+reporter. A suite script that supplies its own `--reporter` list instead, such as
+`.github/scripts/dispatch-browser-shard-suite.sh`, names `junit` there too and supplies its
+file and options through Playwright's `PLAYWRIGHT_JUNIT_*` environment variables.
 
 `trace`:
 One value for both runs. `retain-on-first-failure` records the first attempt and keeps it

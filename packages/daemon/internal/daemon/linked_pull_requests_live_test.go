@@ -45,9 +45,12 @@ const (
 // migration but pullRequestRekeyMigration, nextChangeFollowsRepoMigration and
 // dropOutboxKindsMigration, so the store keeps pull_requests keyed by the issue and the branch,
 // has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips this
-// release's step runs and the migrations that need them: the joined sign-off head adds a column
-// to step_sign_offs, and owner-plan selection reads the runs' generation and plan version. Boot
-// applies all excluded migrations in version order.
+// release's step runs and the migrations that depend on them. The step-run fill reads
+// pull_requests.merged_as_own, which the rekey adds. The legacy reviewer fill reads the run rows,
+// the generation bounds check their generation column, the two sign-off migrations add columns
+// to step_sign_offs, and owner-plan selection reads the generation and plan version from step_starts.
+// The earlier writers still need the round counts the later migration drops. The daemon's boot
+// applies all excluded migrations in version order, since schema_version does not record them.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
 // store of main's records and this release's writers need (20261205154717's claims.starting_since,
