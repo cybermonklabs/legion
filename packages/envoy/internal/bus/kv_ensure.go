@@ -231,7 +231,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 	// the deployment's copies. A missing copied bucket is ErrBucketMissing there as everywhere, read
 	// first: `envoy-infra buckets create` makes it, and a listener's start waits for it again on that
 	// error alone (cmd/listener's openExisting), holding at its gates.
-	operatorMade := owner != nil && owner.operatorMade
+	operatorMade := owner != nil
 	var outcome streamCreateOutcome
 	switch {
 	case errors.Is(err, nats.ErrBucketNotFound) && mode == openOnly:
