@@ -277,9 +277,9 @@ func reviewRequestKey(submitted record.SubmittedReview, req ReviewSubmitRequest)
 // plan's one task that merges by itself, or the one task of a run with no plan rows); else the side
 // pull request a review assignment of the issue records, at the assigned head (assignedReview). Any
 // other is refused REVIEW_PULL_REQUEST_NOT_ASSIGNED. The task's own takes a review where it is open
-// at a full head, and takes the approval of the head it merged at where it merged to main
-// (approvesMergedHead); one that is missing, at no full head, or not open and taking no such
-// approval is refused REVIEW_NO_PULL_REQUEST.
+// at a full head, and takes a verdict of the head it merged at where it merged to main
+// (decidesMergedHead); one that is missing, at no full head, or not open and taking no such
+// verdict is refused REVIEW_NO_PULL_REQUEST.
 func (s *server) reviewTarget(ctx context.Context, position completionPosition, req ReviewSubmitRequest) (record.PullRequest, *intake.Refusal, error) {
 	issue := position.issue
 	own := position.pullRequest
@@ -292,10 +292,10 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 		case own == nil:
 			return record.PullRequest{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_NO_PULL_REQUEST", Message: fmt.Sprintf(
 				"the record holds no pull request of this claim's task of %s; nothing was posted", issue.Key)}, nil
-		case !reviewround.IsHead(own.HeadSHA) || own.State != record.PullRequestOpen && !approvesMergedHead(*own, req):
+		case !reviewround.IsHead(own.HeadSHA) || own.State != record.PullRequestOpen && !decidesMergedHead(*own, req):
 			return record.PullRequest{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_NO_PULL_REQUEST", Message: fmt.Sprintf(
 				"the record holds pull request %s#%d of %s %s at head %q, and only an open pull request at a full head takes a review, "+
-					"or an approval of the head the task's own pull request merged to main at; nothing was posted",
+					"or an approval or a request for changes of the head the task's own pull request merged to main at; nothing was posted",
 				own.Repo, own.Number, issue.Key, own.State, own.HeadSHA)}, nil
 		}
 		return *own, nil, nil
@@ -349,15 +349,19 @@ func (s *server) assignedReview(ctx context.Context, tx pgx.Tx, issue, repo stri
 	return &target, nil
 }
 
-// approvesMergedHead says whether req is an approval of own, the task's own pull request, merged
-// to main (record.IssueMerged) at the head req names, or at the head the record holds where req
-// names none: the head it merged at. That approval is the reviewer's verdict on the code main took,
-// and it decides the round as an approval of an open pull request's head does, which moves the task
-// to its merge step, where the workflow core takes the merge already made (S5, INFRA-3570). A
-// request for changes or a comment on it, an approval of another head, and any review of a pull
-// request closed unmerged or merged into another issue's branch take none.
-func approvesMergedHead(own record.PullRequest, req ReviewSubmitRequest) bool {
-	return record.IssueMerged(&own) && req.Event == record.ReviewApprove && (req.Head == "" || req.Head == own.HeadSHA)
+// decidesMergedHead says whether req is a verdict, an approval or a request for changes, of own,
+// the task's own pull request, merged to main (record.IssueMerged) at the head req names, or at the
+// head the record holds where req names none: the head it merged at. That verdict is the
+// reviewer's on the code main took, and it reaches the workflow as a verdict of an open pull
+// request's head does. The approval decides the round, which moves the task to its merge step,
+// where the workflow core takes the merge already made (S5, INFRA-3570). The request for changes is
+// the failure of work on main, which the workflow refuses: nothing goes back, the reviewer is told
+// once that the failure is main's, and the step stays open for its approval (workflow's
+// rejectedAttestation). A comment on it, a verdict of another head, and any review of a pull request
+// closed unmerged or merged into another issue's branch take none.
+func decidesMergedHead(own record.PullRequest, req ReviewSubmitRequest) bool {
+	return record.IssueMerged(&own) && (req.Event == record.ReviewApprove || req.Event == record.ReviewRequestChanges) &&
+		(req.Head == "" || req.Head == own.HeadSHA)
 }
 
 // reviewClient is the review App's client and bot identity for the submitted repository.
