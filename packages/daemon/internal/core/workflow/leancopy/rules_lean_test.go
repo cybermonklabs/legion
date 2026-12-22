@@ -3439,10 +3439,19 @@ func TestLean_SettleStill_rounds_finished(t *testing.T) {
 }
 
 var settleStill = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleStill",
-	"Workflow.SettleStill.pass_after_still")
+	"Workflow.SettleStill.pass_after_still",
+	"Workflow.SettleStill.StillTake.quiet_witness", "Workflow.SettleStill.StillTake.quiet_control")
 
 func TestLean_SettleStill_pass_after_still(t *testing.T) {
 	settleStill.Check(t, "Workflow.SettleStill.pass_after_still")
+}
+
+func TestLean_StillTake_quiet_witness(t *testing.T) {
+	settleStill.Check(t, "Workflow.SettleStill.StillTake.quiet_witness")
+}
+
+func TestLean_StillTake_quiet_control(t *testing.T) {
+	settleStill.Check(t, "Workflow.SettleStill.StillTake.quiet_control")
 }
 
 var settleFixpoint = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleFixpoint",

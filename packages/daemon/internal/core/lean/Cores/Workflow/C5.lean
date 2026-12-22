@@ -210,7 +210,9 @@ report or a pull request event that settles a group of joined steps and runs aga
 that run stands at in the input (CHECK's ruling of 2026-12-20 13:27Z): Go's `rerunMembers` ends each rerun member's
 open run first (`endRerunRuns`, `packages/daemon/internal/core/workflow/group.go`; the copy's `endRerunRuns` and
 `endRunStopped`, `Step.lean:849-865`), from `settleGroup`, which a member's report (`afterMemberReport`) and the own
-pull request's event of a task that stands at a group (`pullRequestEvent`) run. -/
+pull request's event of a task that stands at a group (`pullRequestEvent`) run.
+This predicate omits retirement at a grouped hand-off or sign-off and when entering a group from
+outside it. `Witnesses.GroupEntryRetirement.Cause.destination_run_witness` shows the last case. -/
 def RunEndEvent (s : State) (e : Event) (g : Effect) : Prop :=
   e.kind = EventSettle ∨ e.kind = EventSettleStart ∨
     (e.kind = EventReport ∨ e.kind = EventPullRequest) ∧ ∃ t ∈ s.tasks, t.id = g.step.task ∧ g.step.place ∈ groupOf t
@@ -234,7 +236,10 @@ the role of the input task's step there (`C5Frames.RoleNamed`); a join of it, at
 (`C5Frames.JoinedByEvent`); a taken merge of its place and role at a merging step of that role, or a merge into the
 issue base of it, each where the event enters it there; its attestation wait at its place and role
 (`AttestWaitCause`); the end of its run at a settle; or, no longer wanted, its task's move off its place
-(`LeaveCause`). No step stops a task (`NoStop`). -/
+(`LeaveCause`). No step stops a task (`NoStop`).
+The entry-superseded rule does not account for a joined acceptance that withdraws a retained step
+owe and emits an owner notice instead of a start. The Go case is
+`TestAJoinedAcceptanceRerunRetiresItsRetainedStarts`. -/
 def StepMootOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop :=
   ∃ o, (o ∈ s.owed ∨ OwedBy effs o) ∧
     f.moot = { kind := ObligationStep, subject := subjectOf s.issue o.task o.place o.role o.entry,
@@ -3587,16 +3592,6 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
       | exact Ok.rejoinAttester hx hev hsa hsl
       | exact Ok.moveOn hx (fun hd' => absurd hd' hd)
       | exact Ok.acceptedMove (Ok.moveOn hx (fun hd' => absurd hd' hd))
-
-/-- A task with no line stands in no step. -/
-theorem stepAt_nil {t : Task} {p : Int64} (h : t.line = []) : (stepAt t p).2 = false := by
-  unfold stepAt
-  rw [h]
-  split
-  · rfl
-  · rename_i hc
-    simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, List.length_nil] at hc
-    exact absurd (Int64.le_trans (Int64.not_lt.mp hc.1) (Int64.not_lt.mp hc.2)) (by decide)
 
 /-- Each task of `st` that runs and waits for its attestation does so where the event can move it on, on a plan that
 attests and does not linger: at the place after its own (`EntersBy`). The attestation pass of each

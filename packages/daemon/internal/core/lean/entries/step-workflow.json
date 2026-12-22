@@ -628,6 +628,21 @@
       "test": "TestLean_SettleAttest_step_before_first_step"
     },
     {
+      "name": "Workflow.SettleAttest.GroupRows.rows_of_members",
+      "module": "Cores.Workflow.Witnesses.GroupEntryRetirement",
+      "test": "TestLean_GroupRows_rows_of_members"
+    },
+    {
+      "name": "Workflow.SettleAttest.GroupRows.rows_of_members_serial",
+      "module": "Cores.Workflow.Witnesses.GroupEntryRetirement",
+      "test": "TestLean_GroupRows_rows_of_members_serial"
+    },
+    {
+      "name": "Workflow.SettleAttest.GroupRows.two_absent_keys",
+      "module": "Cores.Workflow.Witnesses.GroupEntryRetirement",
+      "test": "TestLean_GroupRows_two_absent_keys"
+    },
+    {
       "name": "Workflow.Faults.FirstStartRejoin.waits",
       "module": "Cores.Workflow.Faults.FirstStartRejoin",
       "test": "TestLean_Faults_FirstStartRejoin_waits"
@@ -5513,6 +5528,26 @@
       "test": "TestLean_await_agent_free_coverage"
     },
     {
+      "name": "Workflow.member_taken_at_view_witness",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_member_taken_at_view_witness"
+    },
+    {
+      "name": "Workflow.member_taken_at_view_control",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_member_taken_at_view_control"
+    },
+    {
+      "name": "Workflow.late_member_taken_witness",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_late_member_taken_witness"
+    },
+    {
+      "name": "Workflow.late_member_taken_control",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_late_member_taken_control"
+    },
+    {
       "name": "Workflow.agentBusyUnder_iff",
       "module": "Cores.Workflow.AgentWaitRules",
       "test": "TestLean_agentBusyUnder_iff"
@@ -9551,6 +9586,16 @@
       "name": "Workflow.SettleFixpoint.round_quiet",
       "module": "Cores.Workflow.SettleFixpoint",
       "test": "TestLean_SettleFixpoint_round_quiet"
+    },
+    {
+      "name": "Workflow.SettleStill.StillTake.quiet_witness",
+      "module": "Cores.Workflow.SettleStill",
+      "test": "TestLean_StillTake_quiet_witness"
+    },
+    {
+      "name": "Workflow.SettleStill.StillTake.quiet_control",
+      "module": "Cores.Workflow.SettleStill",
+      "test": "TestLean_StillTake_quiet_control"
     },
     {
       "name": "Workflow.SettleFixpoint.rounds_passes",

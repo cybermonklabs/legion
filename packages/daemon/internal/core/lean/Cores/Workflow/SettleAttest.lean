@@ -514,7 +514,9 @@ private abbrev groupEntrySeed (B : Stepping) (i : Nat) (T' : Task) : Stepping :=
     s.runningAgents := leftAgents B.s T'.id,
     s.rows := (clearSignOff B T').s.rows }
 
-/-- The stepping the group's entry leaves (`Entry`'s eighth case). -/
+/-- The grouped entry's stepping with the cleared sign-off seed. Like the eighth `Entry` arm,
+this formula omits retirement of old open runs; see `Witnesses.GroupEntryRetirement.witness`
+and its no-old-run `control`. -/
 abbrev groupEntry (B : Stepping) (i : Nat) (T' : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
     Stepping :=
   enterMembers (mootAgentTask (groupEntrySeed B i T') T'.id Core.EntrySuperseded)
@@ -1350,62 +1352,6 @@ theorem entry_waiters_other {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c 
       · exact hG hh hc hg w hw hn
     · exact hout (h2 hh hc) hw
   · exact hout (h1 hh) hw
-
-/-- An entry writes rows of the entered task only: every other task's rows are as they were (CHECK 2026-12-21 02:50Z;
-a group's entry puts a row for each member it enters). -/
-theorem entry_rows {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
-    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
-    (h : Entry B i T' mb c reason ended suffix s' effs) :
-    ∀ x, x ≠ T'.id → ∀ p r, rowOf s'.rows x p r = rowOf B.s.rows x p r := by
-  intro x hx p r
-  have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
-      EntryOutput next last ra pre suf s' effs → s'.rows = next.rows := by
-    intro next last ra pre suf ho
-    rw [ho.1]
-  have hput : ∀ (W : State) (step : LineStep),
-      rowOf (if (enteredRow W T' step).2 = true then putRow B.s.rows (enteredRow W T' step).1 else B.s.rows) x p r =
-        rowOf B.s.rows x p r := by
-    intro W step
-    split
-    · exact rowOf_putRow_ne (by rw [enteredRow_task]; exact Ne.symm hx) p r
-    · rfl
-  have hG := entry_group_rows h
-  unfold Entry at h
-  dsimp only at h
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7, -⟩ := h
-  have fin : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
-      EntryOutput next last ra pre suf s' effs → rowOf next.rows x p r = rowOf B.s.rows x p r →
-      rowOf s'.rows x p r = rowOf B.s.rows x p r := by
-    intro next last ra pre suf ho hn
-    rw [hout ho]
-    exact hn
-  have hclr : ∀ (b : Bool) (role : String),
-      rowOf (if b = true then B.s.rows.map (fun row : Row =>
-        if row.task == T'.id && row.place == T'.«at» && row.role == role then { row with completed := 0 }
-        else row) else B.s.rows) x p r = rowOf B.s.rows x p r := by
-    intro b role
-    cases b
-    · rfl
-    · simp only [↓reduceIte]
-      refine rowOf_map_fix _ (fun row => ?_) (fun row hr => ?_) p r _
-      · split <;> exact ⟨rfl, rfl, rfl⟩
-      · have hn : (row.task == T'.id) = false := by rw [hr]; simpa using hx
-        simp only [hn, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-  cases hh : (retroHoldOf B.s T').2
-  · cases hc : childrenHold B T' ended.phase
-    · cases hg : (grouped T' && isStepPlace T' T'.«at»)
-      · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-        · exact fin (h3 hh hc hg ha) (hclr _ _)
-        · refine by_prop (h4 hh hc hg ha)
-            (fun hb => And.intro (h5 hh hc hg ha hb) (And.intro (h6 hh hc hg ha hb) (h7 hh hc hg ha hb)))
-            (fun ho => fin ho (hput _ _)) (fun hr => ?_)
-          obtain ⟨i5, i6, i7⟩ := hr
-          refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => fin ho (hput _ _)) (fun hr => ?_)
-          obtain ⟨j6, j7⟩ := hr
-          exact by_bool j6 j7 (fun ho => fin ho (hput _ _)) (fun ho => fin ho (hput _ _))
-      · exact hG hh hc hg x hx p r
-    · exact fin (h2 hh hc) (hclr _ _)
-  · exact fin (h1 hh) rfl
 
 theorem rows_forget (st : Stepping) (task : String) : (forgetRunningAgent st task).s.rows = st.s.rows := by
   rw [forgetRunningAgent_spec]
@@ -4317,46 +4263,6 @@ theorem movesFrom_last_state {s : State} {B : Stepping} {k : Nat} {c : Handoff} 
   · exact Or.inl rfl
   · exact Or.inr rfl
 
-/-! ### Witness: a group's entry writes a row for each member (`entry_rows`)
-
-The statement `entry_rows` had before groups, "the rows as they were, or one row of the entered task put", is false for
-a group's entry: task `a`'s line joins its tester at 2 to its implementation at 1, and its entry at 1 enters both
-members, each writing its own row (`enteredRow`), so the rows of `a` at 1 and at 2 both change, and one put writes one
-row's place. The control: the same task on a line that joins no step writes only its row at 1. -/
-
-namespace GroupRows
-
-def implStep : LineStep := { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i" }
-
-def testStep (joined : Bool) : LineStep :=
-  { (default : LineStep) with phase := Testing, role := Tester, claim := "t", together := joined }
-
-/-- Task `a` at its implementation, running, its tester joined to it or not. -/
-def task (joined : Bool) : Task :=
-  { (default : Task) with id := "a", «at» := 1, state := TaskRunning, line := [implStep, testStep joined] }
-
-/-- The rows of `a`'s implementation and test, each with a commit. -/
-def rows : List Row :=
-  [{ (default : Row) with task := "a", place := 1, role := Implementer, claim := "i", commit := "c1" },
-   { (default : Row) with task := "a", place := 2, role := Tester, claim := "t", commit := "c2" }]
-
-def before (joined : Bool) : Stepping :=
-  { s := { (default : State) with generation := 1, tasks := [task joined], rows := rows }, effects := [], «at» := 100 }
-
-def entered (joined : Bool) : Stepping := enter (before joined) (task joined) false default "" default
-
-/-- The witness and the control. -/
-theorem rows_of_members :
-    (grouped (task true) && isStepPlace (task true) 1) = true ∧
-    (rowAt (entered true).s.rows "a" 1 Implementer).commit = "" ∧
-    (rowAt (entered true).s.rows "a" 2 Tester).commit = "" ∧
-    (grouped (task false) && isStepPlace (task false) 1) = false ∧
-    (rowAt (entered false).s.rows "a" 1 Implementer).commit = "" ∧
-    (rowAt (entered false).s.rows "a" 2 Tester).commit = "c2" := by
-  decide +kernel
-
-end GroupRows
-
 /-- While a task of `st` verifies, the settle's last pass returns and rejoins nothing (LEGION's rule): it
 leaves `st` but for the tasks, and each task as it was, or, where the pass names it (`returnsLacking`, `rejoinsUnread`),
 as it was or waiting for that verifying (`verifyingHeld`); a task its return case names, which has an implementing
@@ -4742,8 +4648,6 @@ info: 'Workflow.SettleAttest.finishAttested_keeps' depends on axioms: [propext, 
 #guard_msgs in #print axioms SettleAttest.joinedCurrent_view
 /-- info: 'Workflow.SettleAttest.rowsOf_moveOn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleAttest.rowsOf_moveOn
-/-- info: 'Workflow.SettleAttest.entry_rows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.entry_rows
 /-- info: 'Workflow.SettleAttest.moveOn_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleAttest.moveOn_ends
 /-- info: 'Workflow.SettleAttest.rejoin_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/

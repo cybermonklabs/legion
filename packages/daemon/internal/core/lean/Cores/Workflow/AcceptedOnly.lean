@@ -501,12 +501,12 @@ theorem AccIn.holdRetro {x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} 
   repeat' acc_step
 
 theorem AccIn.awaitChildren {x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    {reason : String} (h : AccIn s x) : AccIn s (awaitChildren x ti t mb c n reason) := by
+    {reason : String} (h : AccIn s x) : AccIn s (awaitChildren x ti t mb c reason n) := by
   acc_unfold [Workflow.awaitChildren]
   repeat' acc_step
 
 theorem AccIn.holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
-    (h : AccIn s x) : AccIn s (holdsStart x t mb c n reason).2 := by
+    (h : AccIn s x) : AccIn s (holdsStart x t mb c reason n).2 := by
   show AccInP s _
   acc_unfold [Workflow.holdsStart]
   repeat' acc_step

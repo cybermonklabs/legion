@@ -372,3 +372,86 @@ theorem no_old_runs_control :
 end Budget
 
 end Workflow.Witnesses.GroupEntryRetirement
+
+/-! ### Witness: a group's entry writes a row for each member (`entry_rows`)
+
+The statement `entry_rows` had before groups, "the rows as they were, or one row of the entered task put", is false for
+a group's entry: task `a`'s line joins its tester at 2 to its implementation at 1, and its entry at 1 enters both
+members, each writing its own row (`enteredRow`), so the rows of `a` at 1 and at 2 both change, and one put writes one
+row's place. The control: the same task on a line that joins no step writes only its row at 1. -/
+
+namespace Workflow.SettleAttest.GroupRows
+
+def implStep : LineStep := { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i" }
+
+def testStep (joined : Bool) : LineStep :=
+  { (default : LineStep) with phase := Testing, role := Tester, claim := "t", together := joined }
+
+/-- Task `a` at its implementation, running, its tester joined to it or not. -/
+def task (joined : Bool) : Task :=
+  { (default : Task) with id := "a", «at» := 1, state := TaskRunning, line := [implStep, testStep joined] }
+
+/-- The rows of `a`'s implementation and test, each with a commit. -/
+def rows : List Row :=
+  [{ (default : Row) with task := "a", place := 1, role := Implementer, claim := "i", commit := "c1" },
+   { (default : Row) with task := "a", place := 2, role := Tester, claim := "t", commit := "c2" }]
+
+def before (joined : Bool) : Stepping :=
+  { s := { (default : State) with generation := 1, tasks := [task joined], rows := rows }, effects := [], «at» := 100 }
+
+def entered (joined : Bool) : Stepping := enter (before joined) (task joined) false default "" default
+
+/-- The witness and the control. -/
+theorem rows_of_members :
+    (grouped (task true) && isStepPlace (task true) 1) = true ∧
+    (rowAt (entered true).s.rows "a" 1 Implementer).commit = "" ∧
+    (rowAt (entered true).s.rows "a" 2 Tester).commit = "" ∧
+    (grouped (task false) && isStepPlace (task false) 1) = false ∧
+    (rowAt (entered false).s.rows "a" 1 Implementer).commit = "" ∧
+    (rowAt (entered false).s.rows "a" 2 Tester).commit = "c2" := by
+  decide +kernel
+
+theorem rows_of_members_serial :
+    (grouped (task false) && isStepPlace (task false) 1) = false ∧
+    (rowAt (entered false).s.rows "a" 1 Implementer).commit = "" ∧
+    (rowAt (entered false).s.rows "a" 2 Tester).commit = "c2" :=
+  rows_of_members.2.2.2
+
+private def historical (joined : Bool) : Stepping :=
+  let x : LineStep := { (default : LineStep) with phase := StepPhase, role := "x", claim := "x" }
+  let y : LineStep := { (default : LineStep) with phase := StepPhase, role := "y", claim := "y" }
+  let task : Task := { (default : Task) with id := "a", «at» := 3, state := TaskRunning,
+    line := [x, y, x, { y with together := joined }] }
+  let rows : List Row := [
+    { (default : Row) with task := "a", place := 1, role := "x",
+      reviews := [{ claim := "x", head := "x1", entry := 1 }] },
+    { (default : Row) with task := "a", place := 2, role := "y",
+      reviews := [{ claim := "y", head := "y1", entry := 1 }] }]
+  { s := { (default : State) with issue := "L-7", generation := 1, tasks := [task],
+      planRoles := ["x", "y"], rows }, effects := [], «at» := 100 }
+
+private def historicalEntry (joined : Bool) : Stepping :=
+  let st := historical joined
+  enter st (st.s.tasks.getD 0 default) false default "" default
+
+/-- With both destination keys absent, a group inserts two rows. A map inserts neither. -/
+theorem two_absent_keys :
+    ((historical true).s.rows.length = 2 ∧
+      (rowOf (historical true).s.rows "a" 3 "x").2 = false ∧
+      (rowOf (historical true).s.rows "a" 4 "y").2 = false) ∧
+    ((historicalEntry true).s.rows.length = 4 ∧
+      (rowOf (historicalEntry true).s.rows "a" 3 "x").2 = true ∧
+      (rowOf (historicalEntry true).s.rows "a" 4 "y").2 = true) ∧
+    ((historicalEntry false).s.rows.length = 3 ∧
+      (rowOf (historicalEntry false).s.rows "a" 3 "x").2 = true ∧
+      (rowOf (historicalEntry false).s.rows "a" 4 "y").2 = false) := by
+  decide +kernel
+
+/-- info: 'Workflow.SettleAttest.GroupRows.rows_of_members' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rows_of_members
+/-- info: 'Workflow.SettleAttest.GroupRows.rows_of_members_serial' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rows_of_members_serial
+/-- info: 'Workflow.SettleAttest.GroupRows.two_absent_keys' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms two_absent_keys
+
+end Workflow.SettleAttest.GroupRows

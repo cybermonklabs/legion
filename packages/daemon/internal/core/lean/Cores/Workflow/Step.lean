@@ -731,7 +731,7 @@ entered passes the retry's Fresh (`retryJudge`); every move enters with `fresh` 
 def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice)
     (fresh : Bool := false) : Stepping := Id.run do
   let st := clearSignOff (forgetRunningAgent st t.id) t
-  let (holds, st) := holdsStart st t movedBack carried ended reason
+  let (holds, st) := holdsStart st t movedBack carried reason ended
   if holds then return rememberHeldRetroAgent st t.id
   let mut st := st
   let t := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default

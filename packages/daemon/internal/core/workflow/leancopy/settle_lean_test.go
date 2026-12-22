@@ -414,6 +414,22 @@ func TestLean_SettleAttest_step_before_first_step(t *testing.T) {
 	settleAttest.Check(t, "Workflow.SettleAttest.step_before_first_step")
 }
 
+var groupRows = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.GroupEntryRetirement",
+	"Workflow.SettleAttest.GroupRows.rows_of_members", "Workflow.SettleAttest.GroupRows.rows_of_members_serial",
+	"Workflow.SettleAttest.GroupRows.two_absent_keys")
+
+func TestLean_GroupRows_rows_of_members(t *testing.T) {
+	groupRows.Check(t, "Workflow.SettleAttest.GroupRows.rows_of_members")
+}
+
+func TestLean_GroupRows_rows_of_members_serial(t *testing.T) {
+	groupRows.Check(t, "Workflow.SettleAttest.GroupRows.rows_of_members_serial")
+}
+
+func TestLean_GroupRows_two_absent_keys(t *testing.T) {
+	groupRows.Check(t, "Workflow.SettleAttest.GroupRows.two_absent_keys")
+}
+
 var firstStartRejoin = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.FirstStartRejoin",
 	"Workflow.Faults.FirstStartRejoin.waits", "Workflow.Faults.FirstStartRejoin.refutes",
 	"Workflow.Faults.FirstStartRejoin.control")

@@ -676,6 +676,9 @@ occupant left (`leftAgents`, doc.go:114-118 and 397), then, at a ready entry, it
 keys are each open child's, once (`childKeys`). An entry into the owner's acceptance clears that place and role's
 earlier completion (`cleared`), including when the entry waits for the open children. When no hold applies and the
 task enters joined steps, the group entry supplies the whole output; the serial start cases do not apply.
+The eighth arm includes the cleared sign-off row and the actual Fresh flag, but not the pre-entry
+retirement of old open runs. `Witnesses.GroupEntryRetirement.witness` distinguishes that output
+from the copy; `Witnesses.GroupEntryRetirement.control` has no old run to retire.
 -/
 def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (suffix : List Effect) (s' : State) (effs : List Effect) (startFresh : Bool := false) : Prop :=
@@ -3155,66 +3158,98 @@ theorem by_bool {b : Bool} {Q R G : Prop} (h1 : b = true → Q) (h2 : b = false 
   · exact hr (h2 rfl)
   · exact hq (h1 rfl)
 
-/-- An entry writes rows of the entered task only: none, one row of its id put, or, at the acceptance, the rows of its
-id at that place and role, each its completion cleared (the visit guard, `clearSignOff`). -/
+private theorem rowOf_rowsIf_other (st : Stepping) (t : Task) (step : LineStep) (x : String)
+    (hx : x ≠ t.id) (p : Int64) (r : String) :
+    rowOf (Rows.EnterExact.rowsIf st t step).s.rows x p r = rowOf st.s.rows x p r := by
+  unfold Rows.EnterExact.rowsIf
+  split
+  · exact rowOf_putRow_ne (by rw [enteredRow_task]; exact Ne.symm hx) p r
+  · rfl
+
+private theorem rowOf_cleared_other (st : Stepping) (t : Task) (x : String)
+    (hx : x ≠ t.id) (p : Int64) (r : String) (b : Bool) (role : String) :
+    rowOf (if b = true then st.s.rows.map (fun row : Row =>
+      if row.task == t.id && row.place == t.«at» && row.role == role then { row with completed := 0 }
+      else row) else st.s.rows) x p r = rowOf st.s.rows x p r := by
+  cases b
+  · rfl
+  · simp only [↓reduceIte]
+    refine rowOf_map_fix _ (fun row => ?_) (fun row hr => ?_) p r _
+    · split <;> exact ⟨rfl, rfl, rfl⟩
+    · have hn : (row.task == t.id) = false := by rw [hr]; simpa using hx
+      simp only [hn, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+
+private theorem waitMember_rows (st : Stepping) (t : Task) (p : Int64) (step : LineStep)
+    (start : Owe) (since : Core.Time) :
+    (waitMember st t p step start since).s.rows = st.s.rows := by
+  simp only [waitMember, Id.run_bind, Id.run_pure, id_pure, id_run, emit_eq,
+    Rows.EnterExact.mootAgentMember_spec]
+
+private theorem readyTail_rows (st : Stepping) (t : Task) (step : LineStep) (claim : String)
+    (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
+    (Rows.EnterExact.readyTail st t step claim mb c reason n).s.rows = st.s.rows := by
+  simp only [Rows.EnterExact.readyTail, tellEnded_spec]
+  unfold rememberRunningAgent
+  split <;> simp only [owe_eq] <;> first | rfl | split <;> rfl
+
+private theorem enterMember_rows_other (st : Stepping) (t : Task) (at_ : Int64) (mb : Bool)
+    (c : Handoff) (reason : String) (n : Notice) (hp : isStepPlace t at_ = true)
+    (x : String) (hx : x ≠ t.id) (p : Int64) (r : String) :
+    rowOf (enterMember st t at_ mb c reason n false default).s.rows x p r = rowOf st.s.rows x p r := by
+  rw [Rows.EnterExact.enterMember_cases]
+  split
+  · simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte, emit_eq, tellEnded_spec]
+    rw [clearSignOff_rows, Rows.EnterExact.acceptingPrefix, mootOwed_eq, Rows.EnterExact.mootAgentMember_spec]
+    exact rowOf_cleared_other st (memberView t at_) x hx p r _ _
+  · split
+    · unfold Rows.EnterExact.memberBusyBlock
+      rw [tellEnded_spec, waitMember_rows, mootOwed_eq]
+      exact rowOf_rowsIf_other st (memberView t at_) _ x hx p r
+    · rw [Rows.EnterExact.enterReady_eq _ _ _ _ _ _ _ _ (isStepPlace_eq_true hp).2.2,
+          readyTail_rows, mootOwed_eq, rowOf_rowsIf_other _ _ _ x hx p r]
+      split
+      · rw [Rows.EnterExact.mootAgentMember_spec]
+      · rw [Rows.EnterExact.mootAgentTask_spec]
+
+private theorem enterMembers_rows_other (t : Task) (mb : Bool) (c : Handoff) (reason : String)
+    (x : String) (hx : x ≠ t.id) (p : Int64) (r : String) :
+    ∀ (members : List Int64) (st : Stepping) (n : Notice),
+      (∀ q ∈ members, isStepPlace t q = true) →
+      rowOf (enterMembers st t mb c reason members n).s.rows x p r = rowOf st.s.rows x p r
+  | [], _, _, _ => rfl
+  | q :: qs, st, n, hp => by
+      simp only [enterMembers]
+      exact (enterMembers_rows_other t mb c reason x hx p r qs _ _
+        (fun k hk => hp k (List.mem_cons_of_mem _ hk))).trans
+        (enterMember_rows_other st t q mb c reason n (hp q List.mem_cons_self) x hx p r)
+
+/-- An entry writes rows of the entered task only: every other task's rows are as they were. -/
 theorem entry_rows {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
     (h : Entry B i T' mb c reason ended suffix s' effs) :
-    s'.rows = B.s.rows ∨ (∃ row : Row, row.task = T'.id ∧ s'.rows = putRow B.s.rows row) ∨
-      ∃ f : Row → Row, (∀ r, (f r).task = r.task ∧ (f r).place = r.place ∧ (f r).role = r.role) ∧
-        (∀ r, r.task ≠ T'.id → f r = r) ∧ s'.rows = B.s.rows.map f := by
-  have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
-      EntryOutput next last ra pre suf s' effs → s'.rows = next.rows := by
-    intro next last ra pre suf ho
+    ∀ x, x ≠ T'.id → ∀ p r, rowOf s'.rows x p r = rowOf B.s.rows x p r := by
+  intro x hx p r
+  have fin : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
+      EntryOutput next last ra pre suf s' effs → rowOf next.rows x p r = rowOf B.s.rows x p r →
+      rowOf s'.rows x p r = rowOf B.s.rows x p r := by
+    intro next last ra pre suf ho hn
     rw [ho.1]
+    exact hn
   have hput : ∀ (W : State) (step : LineStep),
-      (if (enteredRow W T' step).2 = true then putRow B.s.rows (enteredRow W T' step).1 else B.s.rows) = B.s.rows ∨
-      (∃ row : Row, row.task = T'.id ∧
-        (if (enteredRow W T' step).2 = true then putRow B.s.rows (enteredRow W T' step).1 else B.s.rows) =
-          putRow B.s.rows row) ∨
-      ∃ f : Row → Row, (∀ r, (f r).task = r.task ∧ (f r).place = r.place ∧ (f r).role = r.role) ∧
-        (∀ r, r.task ≠ T'.id → f r = r) ∧
-        (if (enteredRow W T' step).2 = true then putRow B.s.rows (enteredRow W T' step).1 else B.s.rows) =
-          B.s.rows.map f := by
+      rowOf (if (enteredRow W T' step).2 = true then putRow B.s.rows (enteredRow W T' step).1 else B.s.rows) x p r =
+        rowOf B.s.rows x p r := by
     intro W step
     split
-    · exact Or.inr (Or.inl ⟨_, enteredRow_task W T' step, rfl⟩)
-    · exact Or.inl rfl
+    · exact rowOf_putRow_ne (by rw [enteredRow_task]; exact Ne.symm hx) p r
+    · rfl
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := h
-  have fin : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
-      EntryOutput next last ra pre suf s' effs →
-      (next.rows = B.s.rows ∨ (∃ row : Row, row.task = T'.id ∧ next.rows = putRow B.s.rows row) ∨
-        ∃ f : Row → Row, (∀ r, (f r).task = r.task ∧ (f r).place = r.place ∧ (f r).role = r.role) ∧
-          (∀ r, r.task ≠ T'.id → f r = r) ∧ next.rows = B.s.rows.map f) →
-      s'.rows = B.s.rows ∨ (∃ row : Row, row.task = T'.id ∧ s'.rows = putRow B.s.rows row) ∨
-        ∃ f : Row → Row, (∀ r, (f r).task = r.task ∧ (f r).place = r.place ∧ (f r).role = r.role) ∧
-          (∀ r, r.task ≠ T'.id → f r = r) ∧ s'.rows = B.s.rows.map f := by
-    intro next last ra pre suf ho hn
-    rw [hout ho]
-    exact hn
-  -- The rows an entry into the acceptance leaves: the earlier visit's sign-offs of `T'` cleared, or none written.
-  have hclr : ∀ (R : List Row) (b : Bool) (role : String),
-      R = (if b = true then B.s.rows.map (fun row : Row => if row.task == T'.id && row.place == T'.«at» &&
-        row.role == role then { row with completed := 0 } else row) else B.s.rows) →
-      R = B.s.rows ∨ (∃ row : Row, row.task = T'.id ∧ R = putRow B.s.rows row) ∨
-        ∃ f : Row → Row, (∀ r, (f r).task = r.task ∧ (f r).place = r.place ∧ (f r).role = r.role) ∧
-          (∀ r, r.task ≠ T'.id → f r = r) ∧ R = B.s.rows.map f := by
-    intro R b role hR
-    subst hR
-    cases b
-    · exact Or.inl rfl
-    · refine Or.inr (Or.inr ⟨_, fun r => ?_, fun r hr => ?_, rfl⟩)
-      · try dsimp only
-        split <;> exact ⟨rfl, rfl, rfl⟩
-      · have hr' : (r.task == T'.id) = false := by simpa using hr
-        simp only [hr', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
   cases hh : (retroHoldOf B.s T').2
   · cases hc : childrenHold B T' ended.phase
-    · cases hg : grouped T' && isStepPlace T' T'.«at»
+    · cases hg : (grouped T' && isStepPlace T' T'.«at»)
       · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-        · exact fin (h3 hh hc hg ha) (hclr _ _ _ rfl)
+        · exact fin (h3 hh hc hg ha) (rowOf_cleared_other B T' x hx p r _ _)
         · refine by_prop (h4 hh hc hg ha)
             (fun hb => And.intro (h5 hh hc hg ha hb) (And.intro (h6 hh hc hg ha hb) (h7 hh hc hg ha hb)))
             (fun ho => fin ho (hput _ _)) (fun hr => ?_)
@@ -3222,10 +3257,19 @@ theorem entry_rows {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff
           refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => fin ho (hput _ _)) (fun hr => ?_)
           obtain ⟨j6, j7⟩ := hr
           exact by_bool j6 j7 (fun ho => fin ho (hput _ _)) (fun ho => fin ho (hput _ _))
-      · rw [hout (h8 hh hc hg)]
-        simp [enterMembers]
-    · exact fin (h2 hh hc) (hclr _ _ _ rfl)
-  · exact fin (h1 hh) (Or.inl rfl)
+      · apply fin (h8 hh hc hg)
+        refine (enterMembers_rows_other _ mb c reason x ?_ p r _ _ ended ?_).trans ?_
+        · split <;> exact hx
+        · intro q hq
+          apply mem_groupOf_isStepPlace _ hq
+          split <;> exact (Bool.and_eq_true_iff.mp hg).2
+        · rw [Rows.EnterExact.mootAgentTask_spec]
+          exact rowOf_cleared_other B T' x hx p r _ _
+    · exact fin (h2 hh hc) (rowOf_cleared_other B T' x hx p r _ _)
+  · exact fin (h1 hh) rfl
+
+/-- info: 'Workflow.SettleAttest.entry_rows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms entry_rows
 
 end SettleAttest
 
@@ -4688,10 +4732,7 @@ theorem signIdle_entered {B : Stepping} {T' : Task} {mb : Bool} {c : Handoff} {r
   · intro id hid' p role
     rw [← takenRows_other hv hstep hid' p role, ← hBr]
     unfold rowAt
-    rcases SettleAttest.entry_rows h with e | ⟨row, hrow, e⟩ | ⟨f, hkey, hfix, e⟩
-    · rw [e]
-    · rw [e, SettleAttest.rowOf_putRow_ne (by rw [hrow, hid]; exact Ne.symm hid')]
-    · rw [e, SettleAttest.rowOf_map_fix f hkey (fun x hx => hfix x (by rw [hx, hid]; exact hid'))]
+    exact SettleAttest.entry_rows h id (by rw [hid]; exact hid') p role
 
 /-- Clause 7: a valid passing report moves its task on, where the ids are distinct and no task stands signed off before
 it (or a hold or the linger holds the sign-off pass): the move leaves its task not signed off, so the settle's sign-off

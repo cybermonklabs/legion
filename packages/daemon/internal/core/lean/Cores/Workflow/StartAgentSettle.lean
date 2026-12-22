@@ -539,12 +539,13 @@ private theorem grows_settleSignOffs (st : Stepping) : ProgressEntry.Grows st (s
       (hx.trans (ProgressEntry.grows_moveOn x ti c n w)).trans (grows_acceptedMove p t k _))
     st (ProgressEntry.Grows.refl st)
 
-/-- The sign-off pass keeps the invariant, where each signed-off task's move keeps it under the id contract. -/
+/-- The sign-off pass keeps the invariant, where each signed-off task's move keeps it under the
+effect-counter premises of `step_keeps_inv`: a nonnegative counter and positive output IDs. -/
 theorem settleSignOffs_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
-      ti < x.s.tasks.length → AgentInv x.s → 0 ≤ x.s.lastEffect.toInt → IdsPositive (moveOn x ti c n w).effects →
+      ti < x.s.tasks.length → AgentInv x.s → 0 ≤ x.s.lastEffect → IdsPositive (moveOn x ti c n w).effects →
         AgentInv (moveOn x ti c n w).s)
-    (st : Stepping) (h : AgentInv st.s) (h0 : 0 ≤ st.s.lastEffect.toInt)
+    (st : Stepping) (h : AgentInv st.s) (h0 : 0 ≤ st.s.lastEffect)
     (hids : IdsPositive (settleSignOffs st).effects) : AgentInv (settleSignOffs st).s := by
   revert hids
   unfold settleSignOffs
@@ -752,7 +753,7 @@ theorem settleStart_keeps (s : State) (at_ : Core.Time) (p : StartPlace) (h : Ag
 acceptance's row is written, which no reserve reads, and the settle of the attestations runs, each of whose rounds runs
 the sign-off pass (`settleAttestations_keeps_of`, `moveOn_keeps`). -/
 theorem signOff_keeps (s : State) (at_ : Core.Time) (task : String) (h : AgentInv s)
-    (h0 : 0 ≤ s.lastEffect.toInt) (hids : IdsPositive (signOff s at_ task).2) :
+    (h0 : 0 ≤ s.lastEffect) (hids : IdsPositive (signOff s at_ task).2) :
     AgentInv (signOff s at_ task).1 := by
   revert hids
   unfold signOff

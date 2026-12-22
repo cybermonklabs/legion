@@ -1940,12 +1940,14 @@ theorem enterMember_cases (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
         let B := acceptingPrefix st t p
         let run : Run := { (default : Run) with
           task := t.id, place := p, role := (stepAt t p).1.role, claim := claimOf st.s (memberView t p) p }
-        let notice : Notice := { (default : Notice) with
-          to := B.s.owner, kind := "owner-step-start", task := t.id, place := p, role := (stepAt t p).1.role,
-          phase := (stepAt t p).1.phase, why := reason }
         if fa && decide (run ∈ B.s.runs) then tellEnded B told
-        else (emit (tellEnded { B with s.runs := putRun B.s.runs run } told)
-          { (default : Effect) with kind := EffectNotice, notice := notice }).2
+        else
+          let Q := clearSignOff B (memberView t p)
+          let notice : Notice := { (default : Notice) with
+            to := Q.s.owner, kind := "owner-step-start", task := t.id, place := p, role := (stepAt t p).1.role,
+            phase := (stepAt t p).1.phase, why := reason }
+          (emit (tellEnded { Q with s.runs := putRun Q.s.runs run } told)
+            { (default : Effect) with kind := EffectNotice, notice := notice }).2
       else if memberBusy st.s (memberView t p) (stepAt t p).1 (claimOf st.s (memberView t p) p) = true then
         memberBusyBlock st t p mb c reason told fd
       else enterReady st (memberView t p) (stepAt t p).1 (claimOf st.s (memberView t p) p) mb c reason told fa fd := by

@@ -82,7 +82,10 @@ its attestation, with the acceptance's run ended (`AcceptanceEnd`, passed). Othe
 pass leaves (`MovesFrom`) carrying the accepted step's report (`Accepted`), with no notice of the move, its
 acceptance's run ended, at `X`'s time, and each start of it the move emits, the `owe_task` of the step it enters or
 the `await_agent` that holds it for a busy agent, names the place of the step it accepted, the place before its
-acceptance (`markAccepted` from `X`'s effects on). A task that does not stand signed off is left: `Y` is `X`. -/
+acceptance (`markAccepted` from `X`'s effects on). A task that does not stand signed off is left: `Y` is `X`.
+The signed case describes an ordinary move; it does not account for an in-progress member take,
+where `moveOn` only marks the report as recorded. `SettleStill.StillTake.quiet_witness` shows that
+member output in the attestation pass. -/
 def SignOffOne (k : Nat) (X Y : Stepping) : Prop :=
   (SignedOff X.s (X.s.tasks.getD k default) →
     ((passAttested X k).1 = false → Y.«at» = X.«at» ∧ ∃ effs,

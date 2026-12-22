@@ -382,12 +382,12 @@ theorem Lw.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n
   repeat' lw_step
 
 theorem Lw.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    {reason : String} (h : Lw W st) : Lw W (awaitChildren st ti t mb c n reason) := by
+    {reason : String} (h : Lw W st) : Lw W (awaitChildren st ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' lw_step
 
 theorem Lw.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
-    (h : Lw W st) : Lw W (holdsStart st t mb c n reason).2 := by
+    (h : Lw W st) : Lw W (holdsStart st t mb c reason n).2 := by
   show LwP W _
   ok_unfold [Workflow.holdsStart]
   repeat' lw_step

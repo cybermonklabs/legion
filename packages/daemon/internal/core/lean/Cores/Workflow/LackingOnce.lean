@@ -431,12 +431,12 @@ theorem RunsAt.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold
   repeat' runs_step
 
 theorem RunsAt.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    {reason : String} (h : RunsAt a st) : RunsAt a (awaitChildren st ti t mb c n reason) := by
+    {reason : String} (h : RunsAt a st) : RunsAt a (awaitChildren st ti t mb c reason n) := by
   runs_unfold [Workflow.awaitChildren]
   repeat' runs_step
 
 theorem RunsAt.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
-    (h : RunsAt a st) : RunsAt a (holdsStart st t mb c n reason).2 := by
+    (h : RunsAt a st) : RunsAt a (holdsStart st t mb c reason n).2 := by
   show RunsAtP a _
   runs_unfold [Workflow.holdsStart]
   repeat' runs_step
