@@ -1,0 +1,13 @@
+Control table-drops-a-read-of-no-one-partition of the fan-out table: a state-read request whose key
+names no one partition is dropped, not reported.
+It must fail the no one partition row of TestTheFanoutTableGivesEachPartitionsStateReadShareOfItsTakeover:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTableGivesEachPartitionsStateReadShareOfItsTakeover$/no_one' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -544,4 +544,4 @@
+ 				if !ok {
+-					row.StateReadsOfNoOnePartition = append(row.StateReadsOfNoOnePartition, TracedRequest{Replica: survivor.Replica, ProxyRequest: q})
++					// Control table-drops-a-read-of-no-one-partition: such a request goes unreported.
+ 					continue
+ 				}

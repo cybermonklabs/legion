@@ -1,0 +1,14 @@
+Control table-state-read-of-own-slot of the fan-out table: each partition's state read is that of
+its own slot alone, not of each slot whose liveness key its takeover waits for, so a partition
+whose takeover waits for the router's key gets the wrong partition's read, or none.
+It must fail the state reads row of TestTheFanoutTableGivesEachPartitionsStateReadShareOfItsTakeover:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTableGivesEachPartitionsStateReadShareOfItsTakeover$/own_slots' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -567,3 +567,4 @@
+ 			takeover := FanoutTableTakeover{Partition: t.Partition, WaitsFor: t.WaitsFor, TakeoverMS: t.MS, StateReads: []FanoutTableStateRead{}}
+-			for _, slot := range t.WaitsFor {
++			// Control table-state-read-of-own-slot: a partition's state read is its own slot's.
++			for _, slot := range []string{strconv.FormatUint(uint64(t.Partition), 10)} {
+ 				read := FanoutTableStateRead{Slot: slot}

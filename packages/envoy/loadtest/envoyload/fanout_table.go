@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -73,8 +74,8 @@ type FanoutPooledReading struct {
 // FanoutTableRow is one record's row: its run, arm, partition count and seed; each measured
 // phase's values from its own record; the full-store phase's, nil where the run held none; each
 // kind's largest tally outside the full-store phase that any step's read found, and each store's
-// largest bytes outside it, which the retained-bytes mark reads; and the longest partition
-// takeover of the run's kills, nil where it made none.
+// largest bytes outside it, which the retained-bytes mark reads; the longest partition takeover of
+// the run's kills, nil where it made none; and each kill with the state reads of its takeovers.
 type FanoutTableRow struct {
 	RunID         string                `json:"run_id"`
 	Arm           string                `json:"arm"`
@@ -85,6 +86,44 @@ type FanoutTableRow struct {
 	Retained      []FanoutTableKind     `json:"retained"`
 	RetainedBytes map[string]uint64     `json:"retained_bytes"`
 	TakeoverMaxMS *float64              `json:"takeover_max_ms"`
+	Kills         []FanoutTableKill     `json:"kills"`
+}
+
+// FanoutTableKill is one kill of a run: its phase, the replica it killed and the role it was taken
+// for, when, each partition it affected with the state reads its takeover waited for, and each
+// state-read request after the kill whose key names no one partition, which the table gives to
+// none.
+type FanoutTableKill struct {
+	Phase                      string                `json:"phase"`
+	InstanceID                 string                `json:"instance_id"`
+	TargetRole                 string                `json:"target_role"`
+	KilledAt                   *time.Time            `json:"killed_at"`
+	Partitions                 []FanoutTableTakeover `json:"partitions"`
+	StateReadsOfNoOnePartition []TracedRequest       `json:"state_reads_of_no_one_partition"`
+}
+
+// FanoutTableTakeover is one partition a kill affected: the liveness keys its first copy after the
+// kill waits for, its takeover's time, from the latest last renewal among them to that copy
+// (PartitionTakeover), and the state read of the slot of each of those keys.
+type FanoutTableTakeover struct {
+	Partition  uint32                 `json:"partition"`
+	WaitsFor   []string               `json:"waits_for"`
+	TakeoverMS *float64               `json:"takeover_ms"`
+	StateReads []FanoutTableStateRead `json:"state_reads"`
+}
+
+// FanoutTableStateRead is a slot's state read in a takeover: the survivors' requests from the kill
+// on whose subjects filter or first multi_last subject names a key of the slot in envoy_fanout
+// (stateReadSlot), from the first one's read to the last one's answer, or its read where no answer
+// came, that time, and its share of the partition's takeover time; each null where no request read
+// the slot's state.
+type FanoutTableStateRead struct {
+	Slot      string     `json:"slot"`
+	Requests  int        `json:"requests"`
+	StartedAt *time.Time `json:"started_at"`
+	EndedAt   *time.Time `json:"ended_at"`
+	MS        *float64   `json:"ms"`
+	Share     *float64   `json:"share"`
 }
 
 // FanoutTablePhase is a measured phase's values, each from its own record alone: its window, its
@@ -201,14 +240,18 @@ type fanoutTablePhaseRecord struct {
 	DecisionTrace           *DecisionTraceRecord        `json:"decision_trace"`
 }
 
-// fanoutKillRecord is what the table reads of a kill_delivering_replica record: its phase, when
-// it killed, its longest partition takeover, and each survivor's requests from just before the
-// kill to the end of its wait (takeover_requests).
+// fanoutKillRecord is what the table reads of a kill_delivering_replica record: its phase, the
+// replica it killed and the role it was taken for, when it killed, each partition's takeover and
+// the longest, and each survivor's requests from just before the kill to the end of its wait
+// (takeover_requests).
 type fanoutKillRecord struct {
-	Phase            *string            `json:"phase"`
-	KilledAt         *time.Time         `json:"killed_at"`
-	TakeoverMaxMS    *float64           `json:"partition_takeover_max_ms"`
-	TakeoverRequests []takeoverRequests `json:"takeover_requests"`
+	Phase              *string             `json:"phase"`
+	InstanceID         string              `json:"instance_id"`
+	TargetRole         string              `json:"target_role"`
+	KilledAt           *time.Time          `json:"killed_at"`
+	PartitionTakeovers []PartitionTakeover `json:"partition_takeovers"`
+	TakeoverMaxMS      *float64            `json:"partition_takeover_max_ms"`
+	TakeoverRequests   []takeoverRequests  `json:"takeover_requests"`
 }
 
 // fanoutTableRecord is what the table reads of a record.
@@ -438,7 +481,7 @@ func readFanoutTrace(open func() (io.ReadCloser, error), each func(TracedRequest
 // row is r's row of the table.
 func (r *fanoutTableRecord) row() FanoutTableRow {
 	row := FanoutTableRow{RunID: r.runID, Arm: r.arm, Partitions: r.partitions, Seed: r.seed, Phases: []FanoutTablePhase{},
-		Retained: []FanoutTableKind{}, RetainedBytes: map[string]uint64{}}
+		Retained: []FanoutTableKind{}, RetainedBytes: map[string]uint64{}, Kills: r.killRows()}
 	for _, k := range r.kills {
 		if ms := k.TakeoverMaxMS; ms != nil && (row.TakeoverMaxMS == nil || *ms > *row.TakeoverMaxMS) {
 			row.TakeoverMaxMS = new(*ms)
@@ -474,6 +517,162 @@ func (r *fanoutTableRecord) row() FanoutTableRow {
 		}
 	}
 	return row
+}
+
+// fanoutStateStream is topology.FanoutStateBucket's stream, whose keys a takeover's state read
+// lists by subjects filter (STREAM.INFO) and reads in multi_last chunks (DIRECT.GET).
+const fanoutStateStream = "KV_" + topology.FanoutStateBucket
+
+// killRows is the row of each of r's kills (FanoutTableKill), in their order.
+func (r *fanoutTableRecord) killRows() []FanoutTableKill {
+	forms := fanoutStateForms()
+	rows := []FanoutTableKill{}
+	for _, k := range r.kills {
+		row := FanoutTableKill{InstanceID: k.InstanceID, TargetRole: k.TargetRole, KilledAt: k.KilledAt, Partitions: []FanoutTableTakeover{},
+			StateReadsOfNoOnePartition: []TracedRequest{}}
+		if k.Phase != nil {
+			row.Phase = *k.Phase
+		}
+		reads := map[string]*FanoutTableStateRead{}
+		for _, survivor := range k.TakeoverRequests {
+			for _, q := range survivor.Requests {
+				key, ok := stateReadKey(q)
+				if !ok || k.KilledAt != nil && q.ReadAt.Before(*k.KilledAt) {
+					continue
+				}
+				slot, ok := stateReadSlot(forms, key)
+				if !ok {
+					row.StateReadsOfNoOnePartition = append(row.StateReadsOfNoOnePartition, TracedRequest{Replica: survivor.Replica, ProxyRequest: q})
+					continue
+				}
+				end := q.ReadAt
+				if q.ReplyAt != nil {
+					end = *q.ReplyAt
+				}
+				read := reads[slot]
+				if read == nil {
+					read = &FanoutTableStateRead{Slot: slot, StartedAt: new(q.ReadAt), EndedAt: new(end)}
+					reads[slot] = read
+				}
+				read.Requests++
+				if q.ReadAt.Before(*read.StartedAt) {
+					read.StartedAt = new(q.ReadAt)
+				}
+				if end.After(*read.EndedAt) {
+					read.EndedAt = new(end)
+				}
+			}
+		}
+		for _, t := range k.PartitionTakeovers {
+			takeover := FanoutTableTakeover{Partition: t.Partition, WaitsFor: t.WaitsFor, TakeoverMS: t.MS, StateReads: []FanoutTableStateRead{}}
+			for _, slot := range t.WaitsFor {
+				read := FanoutTableStateRead{Slot: slot}
+				if found := reads[slot]; found != nil {
+					read = *found
+					read.MS = new(float64(read.EndedAt.Sub(*read.StartedAt)) / float64(time.Millisecond))
+					if t.MS != nil && *t.MS > 0 {
+						read.Share = new(*read.MS / *t.MS)
+					}
+				}
+				takeover.StateReads = append(takeover.StateReads, read)
+			}
+			row.Partitions = append(row.Partitions, takeover)
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// stateReadKey is the key q names where q is a state read's request: the subjects filter of a
+// stream info of envoy_fanout's stream, or the first multi_last subject of a direct get of it.
+func stateReadKey(q ProxyRequest) (string, bool) {
+	switch {
+	case q.Subject == natsStreamInfo+fanoutStateStream && q.SubjectsFilter != "":
+		return q.SubjectsFilter, true
+	case q.Subject == natsDirectGetPrefix+fanoutStateStream && q.MultiLast != "":
+		return q.MultiLast, true
+	}
+	return "", false
+}
+
+// fanoutStateForms is the form of each key of envoy_fanout in the driver's closed list of kinds
+// (storedKindRows).
+func fanoutStateForms() []string {
+	var forms []string
+	for _, row := range storedKindRows() {
+		if row.store == fanoutStateStream {
+			forms = append(forms, row.form)
+		}
+	}
+	return forms
+}
+
+// stateReadSlot is the slot whose keys key names, a subject of envoy_fanout's stream in which *
+// stands for one token and a last > for one or more: the one slot every form of forms it can match
+// names (formSlot). It is false where key can match no form, or a form whose keys name no one
+// slot, or keys of two slots.
+func stateReadSlot(forms []string, key string) (string, bool) {
+	rest, ok := strings.CutPrefix(key, "$KV."+topology.FanoutStateBucket+".")
+	if !ok {
+		return "", false
+	}
+	slot := ""
+	for _, form := range forms {
+		named, match := formSlot(form, rest)
+		switch {
+		case !match:
+			continue
+		case named == "", slot != "" && named != slot:
+			return "", false
+		}
+		slot = named
+	}
+	return slot, slot != ""
+}
+
+// formSlot reports whether key, in which * stands for one token and a last > for one or more, can
+// match a key of form, and the slot each key it matches names: the partition at form's
+// <partition>, or the router's slot for a form of the router's own keys; "" where key leaves the
+// partition open or form names no slot.
+func formSlot(form, key string) (string, bool) {
+	want, got := strings.Split(form, "."), strings.Split(key, ".")
+	router := store.LivenessKey(store.RouterSlot)
+	slot, open := "", false
+	if slices.Contains(want, router) {
+		slot = router
+	}
+	for i, token := range want {
+		if i == len(got) {
+			return "", false
+		}
+		switch g := got[i]; {
+		case g == ">" && i == len(got)-1:
+			if open || slices.Contains(want[i:], "<partition>") {
+				return "", true
+			}
+			return slot, true
+		case token == "<partition>" && g == "*":
+			open = true
+		case token == "<partition>":
+			if n, err := strconv.ParseUint(g, 10, 32); err != nil || strconv.FormatUint(n, 10) != g {
+				return "", false
+			}
+			slot = g
+		case strings.HasPrefix(token, "<"):
+			if g == "" || g == ">" {
+				return "", false
+			}
+		case g != "*" && g != token:
+			return "", false
+		}
+	}
+	if len(got) != len(want) {
+		return "", false
+	}
+	if open {
+		return "", true
+	}
+	return slot, true
 }
 
 // fanoutCopies is the copies outside the full-store phase that read holds in ENVOY_MAILBOXES.

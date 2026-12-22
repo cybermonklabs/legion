@@ -1,0 +1,16 @@
+Control table-share-of-longest-takeover of the fan-out table: a state read's share is taken of the
+kill's longest partition takeover, the wrong partition's time, not of the partition's own.
+It must fail the state reads row of TestTheFanoutTableGivesEachPartitionsStateReadShareOfItsTakeover:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTableGivesEachPartitionsStateReadShareOfItsTakeover$/own_slots' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -572,5 +572,6 @@
+ 					read.MS = new(float64(read.EndedAt.Sub(*read.StartedAt)) / float64(time.Millisecond))
+-					if t.MS != nil && *t.MS > 0 {
+-						read.Share = new(*read.MS / *t.MS)
++					// Control table-share-of-longest-takeover: the share is of the kill's longest takeover.
++					if k.TakeoverMaxMS != nil && *k.TakeoverMaxMS > 0 {
++						read.Share = new(*read.MS / *k.TakeoverMaxMS)
+ 					}
+ 				}

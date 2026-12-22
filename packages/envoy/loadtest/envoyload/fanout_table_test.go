@@ -609,6 +609,87 @@ func TestTheFanoutTablePoolsEachArmsTakeoverRequestsAndMailboxFenceDeletesAtTenT
 	})
 }
 
+// fanoutKillsOf is the kills of the table's one row, of runs.
+func fanoutKillsOf(t *testing.T, runs ...fanoutTestRun) []FanoutTableKill {
+	t.Helper()
+	table := fanoutPooledTable(t, runs...)
+	if len(table.Rows) != 1 {
+		t.Fatalf("the table's rows are %s, want one", workloadRaw(table.Rows))
+	}
+	return table.Rows[0].Kills
+}
+
+// For each kill and each partition it affected, the table gives the state read of each slot whose
+// liveness key the partition's takeover waits for: from the first request after the kill whose
+// subjects filter or first multi_last subject names a key of that slot in envoy_fanout to the last
+// answer, and its share of the partition's takeover. A state-read request whose key names no one
+// partition, by the key forms of envoy_fanout, is reported and given to none.
+func TestTheFanoutTableGivesEachPartitionsStateReadShareOfItsTakeover(t *testing.T) {
+	t.Parallel()
+	at := func(ms int) *time.Time { return new(fanoutAt(14, 0).Add(time.Duration(ms) * time.Millisecond)) }
+	read := func(slot string, requests, from, to int, takeover float64) FanoutTableStateRead {
+		ms := float64(to - from)
+		return FanoutTableStateRead{Slot: slot, Requests: requests, StartedAt: at(from), EndedAt: at(to), MS: &ms, Share: new(ms / takeover)}
+	}
+	// Each made kill comes at 12:14:00. The survivor's state read of partition 1 is its three
+	// subjects filters and two multi_last chunks, the n-th of its requests from the kill read
+	// 50 + 30n milliseconds after it and answered n + 1 milliseconds later: the 300th to the
+	// 304th, from 9,050 to 9,475 milliseconds. The router's is its routing filter and its chunk,
+	// the 280th and 281st, from 8,450 to 8,762.
+	one := read("1", 5, 9050, 9475, 14000)
+	t.Run("each partition's state reads from its own slots' keys", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			run  string
+			want []FanoutTableTakeover
+		}{
+			// The scanning arm's kill takes partition 1's owner, whose takeover waits for its own key.
+			{NativeLayoutScan + fanoutMadeKillSuffix, []FanoutTableTakeover{{Partition: 1, WaitsFor: []string{"1"}, TakeoverMS: new(14000.0),
+				StateReads: []FanoutTableStateRead{one}}}},
+			// The read-once arm's kill takes the router's replica, which owns partition 1: partition
+			// 0's takeover waits for the router's key alone, partition 1's for both.
+			{NativeLayoutRouter + fanoutMadeKillSuffix, []FanoutTableTakeover{
+				{Partition: 0, WaitsFor: []string{"router"}, TakeoverMS: new(12000.0), StateReads: []FanoutTableStateRead{read("router", 2, 8450, 8762, 12000)}},
+				{Partition: 1, WaitsFor: []string{"1", "router"}, TakeoverMS: new(14000.0), StateReads: []FanoutTableStateRead{one, read("router", 2, 8450, 8762, 14000)}},
+			}},
+		} {
+			kills := fanoutKillsOf(t, fanoutMadeRun(t, row.run))
+			if len(kills) != 1 || kills[0].KilledAt == nil || !kills[0].KilledAt.Equal(fanoutAt(14, 0)) || len(kills[0].StateReadsOfNoOnePartition) != 0 ||
+				!bytes.Equal(workloadRaw(kills[0].Partitions), workloadRaw(row.want)) {
+				t.Errorf("%s's kills are %s, want one at 12:14:00 whose partitions are %s", row.run, workloadRaw(kills), workloadRaw(row.want))
+			}
+		}
+	})
+	t.Run("a state read whose key names no one partition is reported and given to none", func(t *testing.T) {
+		t.Parallel()
+		run := fanoutMadeRun(t, NativeLayoutScan+fanoutMadeKillSuffix)
+		survivor := fanoutKillOf(run.record)["takeover_requests"].([]any)[0].(jobj)
+		// Each falls inside partition 1's read and is answered long after it: a filter that leaves
+		// the partition open, a chunk of the readiness key, which names no slot, and a filter of
+		// the owner keys of every partition and the router.
+		info, get := "$JS.API.STREAM.INFO.KV_"+topology.FanoutStateBucket, "$JS.API.DIRECT.GET.KV_"+topology.FanoutStateBucket
+		state := "$KV." + topology.FanoutStateBucket + "."
+		replica := survivor["replica"].(string)
+		stray := []TracedRequest{
+			{Replica: replica, ProxyRequest: ProxyRequest{Server: "nats-0", Subject: info, SubjectsFilter: state + "context.*.>", ReadAt: *at(9100), ReplyAt: at(12000)}},
+			{Replica: replica, ProxyRequest: ProxyRequest{Server: "nats-1", Subject: get, MultiLast: state + "readiness", ReadAt: *at(9200), ReplyAt: at(12500)}},
+			{Replica: replica, ProxyRequest: ProxyRequest{Server: "nats-2", Subject: info, SubjectsFilter: state + "owner.*", ReadAt: *at(9300), ReplyAt: at(13000)}},
+		}
+		for _, q := range stray {
+			var m jobj
+			if err := json.Unmarshal(workloadRaw(q.ProxyRequest), &m); err != nil {
+				t.Fatal(err)
+			}
+			survivor["requests"] = append(survivor["requests"].([]any), m)
+		}
+		kills := fanoutKillsOf(t, run)
+		want := []FanoutTableTakeover{{Partition: 1, WaitsFor: []string{"1"}, TakeoverMS: new(14000.0), StateReads: []FanoutTableStateRead{one}}}
+		if len(kills) != 1 || !bytes.Equal(workloadRaw(kills[0].StateReadsOfNoOnePartition), workloadRaw(stray)) || !bytes.Equal(workloadRaw(kills[0].Partitions), workloadRaw(want)) {
+			t.Errorf("the kills are %s, want the requests %s reported apart and partition 1's read %s", workloadRaw(kills), workloadRaw(stray), workloadRaw(want))
+		}
+	})
+}
+
 // The selection takes each arm's count by R2's extension rule from the counts read so far and
 // their verdicts: the bracket 1 to 32, then the steps 40 to 128 one at a time where none in the
 // bracket passes, stopping at the first passing step, then every integer between the last failing

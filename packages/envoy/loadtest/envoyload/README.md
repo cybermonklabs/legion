@@ -801,6 +801,9 @@ It refuses, naming each record and why, a record without the deciding mark (`nat
 It reads each record with its run's trace, the artifact `cluster.fanout_requests` names, from `artifacts/` beside the record, as the run stores it, and refuses a run whose trace does not open or does not read whole.
 The command takes the records after the subcommand's name, before `envoy-judge`'s flags are parsed, since a check's flag set requires `-check` and refuses arguments.
 
+Each row also holds each of its run's kills (`kills`): its phase, the replica it killed, the role it was taken for and when, and for each partition it affected (`partitions`) that partition's takeover time (`takeover_ms`, `partition_takeovers[].ms`) and the state read of each slot whose liveness key the takeover waits for (`state_reads`): the survivors' requests from the kill on whose subjects filter or first `multi_last` subject names a key of that slot in `envoy_fanout`, by the key forms of the driver's closed list, from the first one's read to the last answer (`started_at`, `ended_at`, `ms`), and that time's share of the takeover's (`share`).
+A state-read request whose key names no one slot, such as a filter that leaves the partition open, is listed apart (`state_reads_of_no_one_partition`) and given to none.
+
 Beside its rows, the table holds each arm's readings pooled across every record of the arm, each partition count and seed (`arms`), each a quantile by nearest rank in milliseconds (`ms`) with the count of times it is taken from (`count`); below 1,000 times, R2's floor, a reading is `short` and its `ms` null, never a value that could pass, and a request no answer came for has no time:
 
 - `takeover_round_trip_p99`: the p99 of a request's round trip, from its proxy's read to its answer, over each survivor's requests from each kill in a phase at scale "10" on (`events.kill_delivering_replica[].takeover_requests`).
