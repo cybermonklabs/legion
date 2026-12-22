@@ -99,7 +99,7 @@ func retroHoldOf(s State, t Task) (retroHold, bool) {
 	if !at {
 		return retroHold{}, false
 	}
-	merged := t.State != TaskHeldForChildren && mergedToMain(s.PullRequest)
+	merged := t.State != TaskHeldForChildren && s.PullRequest.State == PullRequestMerged
 	if code, names, holds := acceptanceHoldOf(s, merged); holds {
 		return retroHold{code: code, names: names, before: before}, true
 	}
@@ -161,7 +161,7 @@ func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
 func (st *stepping) childrenHold(t Task, from Phase) bool {
 	s := st.s
 	return len(s.OpenChildren) > 0 && childwait.StartPhase(string(from)) &&
-		childwait.HoldsStart(s.ExplicitPlan, mergedToMain(s.PullRequest), s.ChildrenWait.Start != "", string(t.Line[t.At-1].Phase))
+		childwait.HoldsStart(s.ExplicitPlan, s.PullRequest.State == PullRequestMerged, s.ChildrenWait.Start != "", string(t.Line[t.At-1].Phase))
 }
 
 // A nonterminal return can repeat a prior step, so older runs cannot report across that wait.

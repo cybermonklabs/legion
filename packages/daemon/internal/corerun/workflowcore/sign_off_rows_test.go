@@ -71,21 +71,35 @@ func TestTheOwnersSignOffIsTheAcceptanceStepsCompletion(t *testing.T) {
 
 func TestAnOpenChildDoesNotHoldSignOffAfterTheParentsPullRequestMerged(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Accepting, nil)
-	r.openChild("LEGION-209", "backlog")
-	event := workflow.NewSignOff(ms(epoch), "")
+	for _, tc := range []struct {
+		name, base string
+		stacked    bool
+	}{
+		{name: "default branch", base: "main"},
+		{name: "another issue's branch", base: "legion/LEGION-210", stacked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, phase.Accepting, nil)
+			r.openChild("LEGION-209", "backlog")
+			event := workflow.NewSignOff(ms(epoch), "")
 
-	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c9"})
-	if refusal, _ := workflow.SignOffJudgement(r.load(event), ""); refusal == nil || refusal.Code != "SIGNOFF_CHILD_OPEN" {
-		t.Fatalf("sign-off while the pull request is open = %+v, want the open child to hold it", refusal)
-	}
+			r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c9", Base: tc.base})
+			if refusal, _ := workflow.SignOffJudgement(r.load(event), ""); refusal == nil || refusal.Code != "SIGNOFF_CHILD_OPEN" {
+				t.Fatalf("sign-off while the pull request is open = %+v, want the open child to hold it", refusal)
+			}
 
-	r.seedPullRequest(record.PullRequest{State: record.PullRequestMerged, HeadSHA: "c9"})
-	s := r.load(event)
-	if len(s.OpenChildren) != 1 || s.OpenChildren[0].Key != "LEGION-209" {
-		t.Fatalf("open children after the merge = %+v, want LEGION-209 still open", s.OpenChildren)
-	}
-	if refusal, accepted := workflow.SignOffJudgement(s, ""); refusal != nil || accepted != "default" {
-		t.Fatalf("sign-off with a merged pull request = task %q, refusal %+v, want default accepted", accepted, refusal)
+			r.seedPullRequest(record.PullRequest{State: record.PullRequestMerged, HeadSHA: "c9", Base: tc.base, MergedIntoIssueBase: tc.stacked})
+			s := r.load(event)
+			if s.PullRequest.State != workflow.PullRequestMerged || s.PullRequest.MergedIntoIssueBase != tc.stacked {
+				t.Fatalf("selected pull request = %+v, want the merged pull request of the default task (stacked: %t)", s.PullRequest, tc.stacked)
+			}
+			if len(s.OpenChildren) != 1 || s.OpenChildren[0].Key != "LEGION-209" {
+				t.Fatalf("open children after the merge = %+v, want LEGION-209 still open", s.OpenChildren)
+			}
+			if refusal, accepted := workflow.SignOffJudgement(s, ""); refusal != nil || accepted != "default" {
+				t.Fatalf("sign-off with a merged pull request = task %q, refusal %+v, want default accepted", accepted, refusal)
+			}
+		})
 	}
 }

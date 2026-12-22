@@ -897,7 +897,7 @@ type LineFacts struct {
 	// its saved start by it (admit's childrenWaits).
 	OwnerPlans map[string]bool
 	// OwnPullsMerged names each parent whose saved retro or merge start waits and whose
-	// waiting task's selected pull request has merged to main.
+	// waiting task's selected pull request has merged.
 	OwnPullsMerged map[string]bool
 	// childrenFirst is the children-first judgement ReadLineFacts made from the read of the
 	// children it judged StartedParentWaits from (readChildWaits), which ChildWaitsOf hands the
@@ -1242,7 +1242,7 @@ func readSignOffChildWaits(ctx context.Context, tx pgx.Tx, store Store, started 
 	}
 	for _, key := range keys {
 		open := started[key]
-		switch childwait.HoldAcceptance(plans[key].Source == PlanSourceOwner, IssueMerged(pulls[key]),
+		switch childwait.HoldAcceptance(plans[key].Source == PlanSourceOwner, pulls[key].HasMerged(),
 			len(candidates[key]) != 0, len(resting[key]) != 0, len(open.Open) != 0) {
 		case childwait.AcceptanceBeneath:
 			// The candidate already holds the work beneath the parent.
@@ -1279,7 +1279,7 @@ func childHoldPullRequests(ctx context.Context, tx pgx.Tx, store Store, own map[
 func ownPullsMerged(own map[string]Issue, held []string, pulls map[string]*PullRequest) map[string]bool {
 	var merged map[string]bool
 	for _, key := range held {
-		if own[key].WaitsOnChildren() && IssueMerged(pulls[key]) {
+		if own[key].WaitsOnChildren() && pulls[key].HasMerged() {
 			if merged == nil {
 				merged = make(map[string]bool)
 			}

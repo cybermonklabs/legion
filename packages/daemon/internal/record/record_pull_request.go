@@ -445,6 +445,11 @@ func LetsImplementationMove(pr *PullRequest) bool {
 	return pr != nil && slices.Contains(implementationMoveStates, pr.State) && !pr.MergedIntoIssueBase
 }
 
+// HasMerged reports whether this selected pull request merged, regardless of its base branch.
+func (pr *PullRequest) HasMerged() bool {
+	return pr != nil && pr.State == PullRequestMerged
+}
+
 // IssueMerged reports whether pr records the issue's own merge: merged, and not into another
 // issue's branch or a join branch (MergedIntoIssueBase), which is no merge of the issue. It is
 // nil-safe: no pull request recorded is no merge. Every reader of a recorded PullRequest that asks

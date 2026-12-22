@@ -11,9 +11,9 @@ func Inputs(explicitPlan bool) bool {
 	return !explicitPlan
 }
 
-// Hold reports whether the issue's unbound open children hold a boundary of its work: they are
-// its inputs, and its own pull request has not merged to main, after which their merges no longer
-// reach it. Included work can still hold the issue's close either way.
+// Hold reports whether the issue's unbound open children hold a boundary of its work:
+// they are its inputs, and its own pull request has not merged.
+// Included work can still hold the issue's close either way.
 func Hold(explicitPlan, ownPullMerged bool) bool {
 	return Inputs(explicitPlan) && !ownPullMerged
 }

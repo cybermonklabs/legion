@@ -303,15 +303,10 @@ func treeSequences() []sequence {
 			steps:   []step{{NewReport(200, testerPass()), movedOn(merged), reviewerOwed(1)}},
 		},
 		{
-			name:    "an open Dispatch child holds the start after a merge into another issue's branch, which is no merge of the issue",
-			control: "a merge into another issue's branch reads as the issue's own merge",
+			name:    "an open Dispatch child holds no start after the task's pull request merged into another issue's branch",
+			control: "a child holds the start despite the task's own pull request merging",
 			start:   intoBase,
-			steps: []step{
-				{NewReport(200, testerPass()), reviewerWaits(intoBase,
-					"the tester completed testing, while these Dispatch children of LEG-7 were open: LEG-8 (todo)", "LEG-8"),
-					[]Effect{awaitReviewer(leg8), reviewerWaitNotice(awaitingWords("reviewing", "the tester completed testing", "LEG-8 (todo)", "", backAsTesting)),
-						testerEnd(3, 1, ResultPassed, 0)}},
-			},
+			steps:   []step{{NewReport(200, testerPass()), movedOn(intoBase), reviewerOwed(1)}},
 		},
 		{
 			name:    "an open Dispatch child, which binds no task, holds no start of a plan of two tasks",

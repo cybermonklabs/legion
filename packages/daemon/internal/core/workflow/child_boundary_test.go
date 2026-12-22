@@ -20,7 +20,7 @@ func TestOnlyDefaultIntegrationWaitsForUnboundChildren(t *testing.T) {
 		{name: "owner one task", explicit: true, wantStep: TaskRunning, wantEnd: TaskRunning},
 		{name: "owner several tasks", explicit: true, several: true, wantStep: TaskRunning, wantEnd: TaskRunning},
 		{name: "own pull request merged", merged: true, wantStep: TaskRunning, wantEnd: TaskRunning},
-		{name: "pull request merged into another issue", merged: true, stacked: true, wantStep: TaskAwaitingChildren, wantEnd: TaskAwaitingChildren},
+		{name: "own pull request merged into another issue", merged: true, stacked: true, wantStep: TaskRunning, wantEnd: TaskRunning},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

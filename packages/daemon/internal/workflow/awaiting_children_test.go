@@ -893,11 +893,9 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 	}
 }
 
-// A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the
-// parent, so the child wait holds its start as it holds an unmerged parent's
-// (childrenHoldingStart): the tester's pass of a parent whose pull request merged into another
-// issue's branch moves it into awaiting_children, holding the start of reviewing.
-func TestAParentWhosePullRequestMergedIntoAnotherIssuesBranchWaitsInAwaitingChildren(t *testing.T) {
+// An open child cannot hold reviewing after the parent's own pull request merged.
+// The branch it merged into does not change the start decision.
+func TestAParentsOwnPullRequestMergedIntoAnotherIssuesBranchLetsReviewingStart(t *testing.T) {
 	t.Parallel()
 	t.Run("merged into another issue's branch", func(t *testing.T) {
 		t.Parallel()
@@ -914,11 +912,11 @@ func TestAParentWhosePullRequestMergedIntoAnotherIssuesBranchWaitsInAwaitingChil
 			record.PhaseRow{Issue: cwParent, Role: claim.RoleTester, Verdict: "pass"}, "tested")
 
 		got := storedIssue(t, pool, cwParent)
-		if got.Phase != phase.AwaitingChildren {
-			t.Fatalf("%s after the tester's pass = %s holding %+v, want %s", cwParent, got.Phase, got.ChildrenWait, phase.AwaitingChildren)
+		if got.Phase != phase.Reviewing || got.ChildrenWait != nil {
+			t.Fatalf("%s after the tester's pass = %s holding %+v, want reviewing without a child wait", cwParent, got.Phase, got.ChildrenWait)
 		}
-		if held := got.ChildrenWait != nil && got.ChildrenWait.Start == phase.Reviewing; !held {
-			t.Fatalf("%s holds %+v after the tester's pass, want the start of reviewing held", cwParent, got.ChildrenWait)
+		if starts := roleStartsOf(t, pool, cwParent, claim.RoleReviewer); len(starts) != 1 {
+			t.Fatalf("%s reviewer starts = %+v, want one", cwParent, starts)
 		}
 	})
 }

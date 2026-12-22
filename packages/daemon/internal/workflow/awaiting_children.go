@@ -237,7 +237,7 @@ func (e *Engine) childrenHolding(ctx context.Context, tx pgx.Tx, issue record.Is
 // childrenHoldingStart reads the children only if the core allows this start to wait.
 func (e *Engine) childrenHoldingStart(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, to phase.Phase,
 	pr *record.PullRequest) ([]record.OpenChild, error) {
-	if !childwait.HoldsStart(stored.Explicit(), record.IssueMerged(pr), issue.WaitsOnChildren(), string(to)) {
+	if !childwait.HoldsStart(stored.Explicit(), pr.HasMerged(), issue.WaitsOnChildren(), string(to)) {
 		return nil, nil
 	}
 	return e.childrenOpen(ctx, tx, issue, nil)

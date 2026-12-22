@@ -78,7 +78,7 @@ func signOffJudged(s State, task string) (code, words string, ti int) {
 	if t := s.Tasks[ti]; t.Wait == WaitJoin {
 		return "SIGNOFF_JOIN_WAITING", signOffJoinWaitingWords(t.ID, s.Issue), ti
 	}
-	if code, names, holds := acceptanceHoldOf(s, mergedToMain(s.PullRequest)); holds {
+	if code, names, holds := acceptanceHoldOf(s, s.PullRequest.State == PullRequestMerged); holds {
 		return code, signOffHoldWords(code, s.Issue, names), ti
 	}
 	return "", "", ti
