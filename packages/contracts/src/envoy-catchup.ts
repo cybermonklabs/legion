@@ -640,31 +640,34 @@ export const CATCHUP_DEAD_LETTER_NOTICE_MAX_BYTES =
   2 * CATCHUP_LIMITS.detail_bytes;
 
 /**
- * The most bytes of a refused copy's event_id that its notice's source_event_id names; a longer
- * one gives way to the copy's publication digest, so every legal notice fits its envelope's
- * maximum. The ids senders mint are 32-byte listener ids, 36-byte delivery UUIDs and channel URIs
- * such as WhatsApp's of 57 bytes, and nothing bounds a channel's URI at 64, so a sender that matches
- * a notice on its own id keeps that match.
+ * The most UTF-8 bytes of a refused copy's event_id that its notice's source_event_id names; a
+ * longer one gives way to the copy's publication digest, so every legal notice fits its
+ * envelope's maximum. The ids senders mint are 32-byte listener ids, 36-byte delivery UUIDs and
+ * channel URIs such as WhatsApp's of 57 bytes, and nothing bounds a channel's URI at 64, so a
+ * sender that matches a notice on its own id keeps that match.
  */
 export const CATCHUP_DEAD_LETTER_SOURCE_EVENT_ID_MAX_BYTES = 256;
 
-/** The bytes Go's json.Marshal writes for each of `<`, `>`, `&`, U+2028 and U+2029: a `\u` escape
- *  of six, where JSON.stringify writes the character itself. */
+/** The bytes Go's json.Marshal writes for each of `<`, `>`, `&`, U+2028, U+2029 and a control
+ *  character other than `\b`, `\t`, `\n`, `\f` and `\r`: a `\u` escape of six. JSON.stringify
+ *  writes such a control character as six too, and the other five characters as themselves. */
 const GO_JSON_ESCAPE_BYTES = 6;
 
 /**
  * The encoded maximum of a dead letter's notice envelope, which catch-up refuses to send past:
- * the envelope as Go's json.Marshal writes it, the one encoder of every envelope. A `<` at a byte of
- * a subject, of the detail or of an event id takes GO_JSON_ESCAPE_BYTES, the most any byte takes: a
- * quote or a backslash takes two, and four inside the payload, which is JSON written as a string.
- * So the largest envelope has a `<` at every byte of its topic, of the payload's origin subject and
- * detail, and of a source_event_id of CATCHUP_DEAD_LETTER_SOURCE_EVENT_ID_MAX_BYTES, each at its
- * bound as CATCHUP_DEAD_LETTER_NOTICE_MAX_BYTES counts it; the payload's mailbox subject, which
- * json.Marshal writes unescaped, is at SESSION_MAILBOX_SUBJECT_MAX_BYTES, and the payload's own
- * quotes take two bytes each. Its other fields are a 32-character event id and trace id, the
- * source, the dedupe key (`catchupDeadLetterDedupeKey`) and the payload summary of a session id
- * of ENVOY_NATIVE_SESSION_ID_MAX_BYTES and a reason of CATCHUP_LIMITS.reason_bytes, and issued_at
- * at JSON_SEQUENCE_MAX. The record, the payload and the envelope each encode below
+ * the envelope as Go's json.Marshal writes it, the one encoder of every envelope. A byte that it
+ * writes as an escape of GO_JSON_ESCAPE_BYTES takes the most any byte takes: a quote or a
+ * backslash takes two, and four inside the payload, which is JSON written as a string. A subject
+ * or the detail can hold a `<` at every byte, and an event id a control character too, so the
+ * largest envelope counts GO_JSON_ESCAPE_BYTES for every byte of its topic, of the payload's
+ * origin subject and detail, and of a source_event_id of
+ * CATCHUP_DEAD_LETTER_SOURCE_EVENT_ID_MAX_BYTES, 1,536 bytes for that field, each at its bound as
+ * CATCHUP_DEAD_LETTER_NOTICE_MAX_BYTES counts it; the payload's mailbox subject, which json.Marshal
+ * writes unescaped, is at SESSION_MAILBOX_SUBJECT_MAX_BYTES, and the payload's own quotes take two
+ * bytes each. Its other fields are a 32-character event id and trace id, the source, the dedupe
+ * key (`catchupDeadLetterDedupeKey`) and the payload summary of a session id of
+ * ENVOY_NATIVE_SESSION_ID_MAX_BYTES and a reason of CATCHUP_LIMITS.reason_bytes, and issued_at at
+ * JSON_SEQUENCE_MAX. The record, the payload and the envelope each encode below
  * NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES;
  * `TestTheLargestDeadLetterRecordAndNoticeEncodeAtTheirStatedBytes` in
  * packages/envoy/listenerwire/catchup_live_test.go builds the largest of each.

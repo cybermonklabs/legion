@@ -775,9 +775,10 @@ const (
 // The encoded maxima of a dead letter's record, of its notice's payload and of the notice's whole
 // envelope as json.Marshal writes it, past which catch-up refuses to send either; the record's and
 // the payload's decoders refuse an encoding past theirs. CatchupDeadLetterSourceEventIDMaxBytes is
-// the most bytes of a refused copy's event_id that the notice names as its source_event_id, a
-// longer one giving way to the copy's publication digest. Generated from
-// CATCHUP_DEAD_LETTER_RECORD_MAX_BYTES, CATCHUP_DEAD_LETTER_NOTICE_MAX_BYTES,
+// the most UTF-8 bytes of a refused copy's event_id that the notice names as its source_event_id,
+// a longer one giving way to the copy's publication digest; the envelope's maximum counts that
+// field at six bytes for each, the escape json.Marshal writes for a control character. Generated
+// from CATCHUP_DEAD_LETTER_RECORD_MAX_BYTES, CATCHUP_DEAD_LETTER_NOTICE_MAX_BYTES,
 // CATCHUP_DEAD_LETTER_NOTICE_ENVELOPE_MAX_BYTES and CATCHUP_DEAD_LETTER_SOURCE_EVENT_ID_MAX_BYTES,
 // whose comments give each derivation; catchup_live_test.go builds the largest of each.
 const (

@@ -1436,7 +1436,8 @@ function goJSON(value: unknown): string {
 // record or a payload one byte past its maximum is refused. The mailbox subject is the longest
 // session mailbox. The record and the payload are largest with a quote at each byte of every other
 // subject and of the detail, which JSON writes as two bytes; the envelope, which Go's json.Marshal
-// writes, with a `<` there and in source_event_id, written as six.
+// writes, with a `<` there and a control character at each of the 256 bytes of source_event_id,
+// each of which it writes as six.
 test("the largest dead-letter record, notice payload and notice envelope encode at their stated bytes", () => {
   const sid = "s".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES);
   const ctx = "c".repeat(64);
@@ -1481,7 +1482,7 @@ test("the largest dead-letter record, notice payload and notice envelope encode 
   const largestEnvelope = goJSON({
     event_id: "e".repeat(32),
     source: CATCHUP_DEAD_LETTER_NOTICE_SOURCE,
-    source_event_id: "<".repeat(CATCHUP_DEAD_LETTER_SOURCE_EVENT_ID_MAX_BYTES),
+    source_event_id: "\u0001".repeat(CATCHUP_DEAD_LETTER_SOURCE_EVENT_ID_MAX_BYTES),
     topic: angles,
     dedupe_key: catchupDeadLetterDedupeKey(sid, ctx, digest),
     issued_at: JSON_SEQUENCE_MAX,

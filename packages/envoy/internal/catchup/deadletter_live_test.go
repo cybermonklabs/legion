@@ -1101,19 +1101,23 @@ func TestANoticeRefusedWhileItsGuardReadsItsSubjectAsEmptyIsSentAgain(t *testing
 }
 
 // A notice names its refused copy's event_id as its source_event_id where that id is at most
-// CatchupDeadLetterSourceEventIDMaxBytes, and the copy's publication digest where it is longer, so
-// every legal notice fits its envelope's maximum: a copy whose event_id is 256 bytes and one whose
-// event_id is 257 each get a notice that lands, the first naming that id and the second the digest.
+// CatchupDeadLetterSourceEventIDMaxBytes of UTF-8, and the copy's publication digest where it is
+// longer, so every legal notice fits its envelope's maximum: a copy whose event_id is 256 bytes,
+// one whose event_id is 256 control characters, each of which json.Marshal writes as a six-byte
+// escape, and one whose event_id is 257 bytes each get a notice that lands, the first two naming
+// that id and the third the digest.
 func TestANoticeNamesItsCopysEventIDOfUpTo256BytesAndTheDigestPastThem(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
-	for _, size := range []int{listenerwire.CatchupDeadLetterSourceEventIDMaxBytes, listenerwire.CatchupDeadLetterSourceEventIDMaxBytes + 1} {
+	limit := listenerwire.CatchupDeadLetterSourceEventIDMaxBytes
+	for _, eventID := range []string{strings.Repeat("e", limit), strings.Repeat("\x01", limit), strings.Repeat("e", limit+1)} {
+		size := len(eventID)
 		var envelope listenerwire.Envelope
 		if err := json.Unmarshal(envelopeFrom(t, letterSender, "a refused message"), &envelope); err != nil {
 			t.Fatal(err)
 		}
-		envelope.EventID = strings.Repeat("e", size)
+		envelope.EventID = eventID
 		body, err := json.Marshal(envelope)
 		if err != nil {
 			t.Fatal(err)
@@ -1136,9 +1140,12 @@ func TestANoticeNamesItsCopysEventIDOfUpTo256BytesAndTheDigestPastThem(t *testin
 
 // A dead-letter record and a notice each one byte above its declared encoded maximum are refused
 // before they are sent, and the replica publishes neither. The record has every field at its bound
-// and one byte more of detail. The notice is the largest legal one, whose envelope encodes at
-// CatchupDeadLetterNoticeEnvelopeMaxBytes, sent at a time whose issued_at is one digit longer than
-// native.JSONSequenceMax.
+// and one byte more of detail. The notice is the largest legal one, with a source_event_id of 256
+// control characters, whose envelope encodes at CatchupDeadLetterNoticeEnvelopeMaxBytes, sent at a
+// time whose issued_at is one digit longer than native.JSONSequenceMax. The same notice on a
+// sender's direct subject of native.SubjectMaxBytes, at issued_at native.JSONSequenceMax, passes
+// the check and lands under that id: its envelope is within the 1,280 bytes that a maximum counting
+// the id at 256 bytes would lose.
 func TestADeadLetterOrNoticeAboveItsMaximumIsRefusedBeforeItIsSent(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	var issuedAt atomic.Int64
@@ -1178,7 +1185,27 @@ func TestADeadLetterOrNoticeAboveItsMaximumIsRefusedBeforeItIsSent(t *testing.T)
 	notice := record
 	notice.OriginSubject, notice.NoticeSubject = angles, angles
 	notice.Detail = strings.Repeat("<", listenerwire.CatchupDetailMaxBytes)
-	eventID := strings.Repeat("<", listenerwire.CatchupDeadLetterSourceEventIDMaxBytes)
+	eventID := strings.Repeat("\x01", listenerwire.CatchupDeadLetterSourceEventIDMaxBytes)
+	key, err := listenerwire.CatchupDeadLetterDedupeKey(sid, ctx, notice.PublicationDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Catch-up sends a notice only on a sender's direct subject, notifications.agent.<project>.<sid>,
+	// so this topic takes that form, with a `<` at every byte of its last two tokens.
+	project := strings.Repeat("<", 10)
+	unescaped := len(contracts.AgentSubject(project, "")) - len(project)
+	shortfall := 5 * unescaped
+	longest := notice
+	longest.NoticeSubject = contracts.AgentSubject(project, strings.Repeat("<", native.SubjectMaxBytes-unescaped-len(project)))
+	issuedAt.Store(native.JSONSequenceMax)
+	held, err := catchup.PublishNoticeForTest(testwait.Context(t), a.service, longest, eventID)
+	issuedAt.Store(0)
+	if err != nil || !held {
+		t.Fatalf("the notice %d bytes short of CatchupDeadLetterNoticeEnvelopeMaxBytes was answered %t, %v; want it sent and held", shortfall, held, err)
+	}
+	if landed := r.notices(longest.NoticeSubject, key); len(landed) != 1 || landed[0].envelope.SourceEventID != eventID || len(landed[0].raw) != listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes-shortfall {
+		t.Fatalf("the notice %d bytes short of CatchupDeadLetterNoticeEnvelopeMaxBytes landed as %d notices, want one of that size naming the 256 control characters", shortfall, len(landed))
+	}
 	largest, err := catchup.NoticeEnvelope(notice, eventID, time.UnixMilli(native.JSONSequenceMax))
 	if err != nil {
 		t.Fatal(err)

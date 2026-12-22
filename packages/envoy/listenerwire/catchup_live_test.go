@@ -1639,7 +1639,8 @@ func sharedKeyNames(n int) []string {
 // record or a payload one byte past its maximum is refused. The mailbox subject is the longest
 // session mailbox. The record and the payload are largest with a quote at each byte of every other
 // subject and of the detail, which the catch-up codec writes as two bytes; the envelope, which
-// json.Marshal writes, with a `<` there and in source_event_id, which it writes as six.
+// json.Marshal writes, with a `<` there and a control character at each of the 256 bytes of
+// source_event_id, each of which it writes as six.
 // packages/contracts' src/envoy-catchup.test.ts builds the same three.
 func TestTheLargestDeadLetterRecordAndNoticeEncodeAtTheirStatedBytes(t *testing.T) {
 	t.Parallel()
@@ -1706,7 +1707,7 @@ func TestTheLargestDeadLetterRecordAndNoticeEncodeAtTheirStatedBytes(t *testing.
 	largestEnvelope, err := json.Marshal(listenerwire.Envelope{
 		EventID:        strings.Repeat("e", 32),
 		Source:         listenerwire.CatchupDeadLetterNoticeSource,
-		SourceEventID:  strings.Repeat("<", listenerwire.CatchupDeadLetterSourceEventIDMaxBytes),
+		SourceEventID:  strings.Repeat("\x01", listenerwire.CatchupDeadLetterSourceEventIDMaxBytes),
 		Topic:          angles,
 		DedupeKey:      key,
 		IssuedAt:       native.JSONSequenceMax,
