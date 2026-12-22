@@ -39,7 +39,7 @@ go_srcs(
 # keep
 with_tools_test(
     name = "formal_model_airlock",
-    size = "large",
+    size = "medium",
     args = [
         "--",
         "bash",
@@ -54,7 +54,7 @@ with_tools_test(
         "//tests/models:model_reads",
         "//tools/models/cmd/models",
     ],
-    deadline = 1500,
+    deadline = 300,
     tags = [
         "block-network",
         "cpu:16",
