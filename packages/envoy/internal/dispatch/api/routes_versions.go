@@ -456,9 +456,6 @@ type routeRow struct {
 	// The gates refuse before the handler and the keyed layer.
 	CreatesCredential       bool
 	CreatesCredentialStates []string
-	// BrokerRelay marks a route whose handler relays a refusal of the secrets broker, so a kept
-	// refusal of the broker's is replayed under the broker's rule (routeDecl.BrokerRelay).
-	BrokerRelay bool
 	// Scope is the write class of a mutating route (writeScope), which the project check decides
 	// a caller by; every route whose method is not GET names one.
 	Scope writeScope
@@ -597,6 +594,13 @@ type apiRoute struct {
 	// kindComputation, at either version, and a /api/v1 route file whose successor is such a row
 	// (routes). Its answer names no write's recipients (reportsWriteRecipients).
 	storesNothing bool
+	// BrokerRelay marks a route whose handler relays a refusal of the secrets broker
+	// (relayBrokerResponse, relayBrokerRefusalV2). routes derives it as it builds the table
+	// (markBrokerRelays), so no route that relays the broker can lack it. A kept refusal of the
+	// broker's on one of them is replayed under the broker's rule, not byte for byte
+	// (replayedBrokerRefusal): whatever code it holds, an earlier build may have kept the broker's
+	// own words under it. A kept refusal the route wrote itself is no broker's, and keeps its bytes.
+	BrokerRelay bool
 	// columns marks the mount of a routeRow, whose Query, Body and Authorities the decoder and the
 	// authority gate read and hold (apiRoute.decoded). A route file's declaration - a /api/v1
 	// route or a test hook - and a route a test builds by hand carry false: their facts are copied
@@ -645,7 +649,6 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
 		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
-		BrokerRelay:  declaration.BrokerRelay,
 		VariesOnAsks: declaration.VariesOnAsks,
 	}
 	name := row.Method + " " + row.Pattern

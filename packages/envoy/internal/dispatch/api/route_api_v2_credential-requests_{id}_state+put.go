@@ -66,7 +66,6 @@ var _ = declareRow(func(s *server) routeRow {
 			{Where: authorityWhere{In: partBody, Name: "state"}, Value: "dismissed", Scopes: v2PersonScope},
 		},
 		CreatesCredentialStates: []string{"approved", "denied"},
-		BrokerRelay:             true,
 		Scope:                   scopeDeployment,
 		IDs:                     &idRoute{Reason: "a credential request id"},
 		Refusals:                brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerDecisionCall, brokerDismissalCall, brokerLookupCall.without(apicode.NoSuchCode)),

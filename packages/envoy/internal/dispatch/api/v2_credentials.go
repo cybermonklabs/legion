@@ -440,7 +440,7 @@ func replayedUndeclaredMessage(text string) string {
 }
 
 // replayedBrokerRefusal is stored, a refusal kept at status on a route that relays the secrets
-// broker (routeDecl.BrokerRelay) and answered again to a repeat of its key, as version's route answers
+// broker (apiRoute.BrokerRelay) and answered again to a repeat of its key, as version's route answers
 // such a refusal now, in form, where the broker wrote it: its stored status and, where it names a code of a
 // code's shape, its stored code, with the fixed message of that code (brokerFixedMessages) or the
 // status and code alone (brokerUndeclaredMessage), answer_id and approve_url where the stored body

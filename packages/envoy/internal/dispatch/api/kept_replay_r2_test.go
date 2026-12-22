@@ -26,7 +26,7 @@ import (
 
 // keptReplayRig is one route behind the keyed layer, mounted under the version a replay reads
 // (withMount) with the route the server's table mounts at that method and pattern, whose form its
-// refusals take (apiRoute.refusalForm), and the BrokerRelay fact the route table states for it,
+// refusals take (apiRoute.refusalForm), and the BrokerRelay the route table derives for it,
 // with a database a kept answer is seeded in.
 type keptReplayRig struct {
 	handler  http.Handler
@@ -43,7 +43,8 @@ func newKeptReplayRig(t *testing.T, version apiVersion, method, pattern, target 
 	t.Helper()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	row, found := servedRouteOf(served, method, pattern)
-	route := v1Route(served, routeDecl{Method: method, Pattern: pattern, BrokerRelay: found && row.BrokerRelay}, nil)
+	route := v1Route(served, routeDecl{Method: method, Pattern: pattern}, nil)
+	route.BrokerRelay = found && row.BrokerRelay
 	mux := http.NewServeMux()
 	name := method + " " + pattern
 	mounted := &mount{version: version, name: name}
