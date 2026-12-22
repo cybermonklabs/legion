@@ -462,7 +462,7 @@ func restartOut(s State, at core.Time, r restart) (State, []Effect) {
 		st.waitAgent(t, step, r.start, r.since)
 	case restartReowe:
 		st.keepLost(r.lost)
-		st.owe(EffectOweEntry, r.owe)
+		st.owe(Effect{Kind: EffectOweEntry, Owe: r.owe})
 	case restartResend:
 		o := r.owe
 		o.Resent = true

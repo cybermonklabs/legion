@@ -12,6 +12,12 @@ func prName(repo string, number int64) string {
 	return fmt.Sprintf("%s#%d", repo, number)
 }
 
+// earlyMergeWords are the words of the pr-merged notice: task's own pull request pr of issue merged
+// to main while the task stood at phase, outside its merge (the engine's merged handler).
+func earlyMergeWords(pr PullRequest, issue, task string, phase Phase) string {
+	return fmt.Sprintf("pull request %s of %s merged while its task %q was in %s, not merging", prName(pr.Repo, pr.Number), issue, task, phase)
+}
+
 // stuckMergeStateWords names the head, its merge state, what holds it as outcome names it (a run of
 // null `mergeable` reads, its time read as Unix milliseconds, or the review requests open), and the
 // check runs GitHub reported on it.
