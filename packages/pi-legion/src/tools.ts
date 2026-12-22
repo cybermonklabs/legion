@@ -1133,23 +1133,24 @@ export function createLegionTool(deps: {
         "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts from the joined work of its needs: " +
         "a need that does not merge by itself is waited for until it passes its own steps; a need that merges by itself is waited for until " +
         "its merge, and the task then starts from the default branch that holds it, unless the task attests that need, which it can then join once the need's steps pass. " +
-        "A testing or review step attests its own task if it follows that task's last implementation step. It also attests each other task with an implementation step listed in its task's `attests`, using the same references as `needs`. " +
+        "Testing and review steps after a task's last implementation step attest its own work and each implementing task listed in its `attests`, using the same references as `needs`. " +
+        "A new or changed task line with earlier tests or reviews needs one after its last implementation step. If an unchanged stored line has only earlier tests or reviews, those steps attest only the listed tasks. A task without implementation attests only its listed tasks. " +
         "A need alone adds no attestation. Legion refuses an `attests` reference that names no task in this plan, a task of another issue, or a task the listing task does not need. " +
         "The owner's acceptance attests nothing. Runs started before task attestations do not use `attests`. " +
         "A dependency's pass is not an attestation permitting merge. Independent tasks can run at the same time. " +
         'Each task with `merges="true"`, and each task no other task needs, merges its own pull request and runs its own retro; a plan may have several such final tasks. ' +
         "If such a task has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
         "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
-        "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
-        "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
-        "plan Legion took, each task with its steps, needs and any explicit `attests`, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
+        "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version may change " +
+        "a running task's text and `attests`. The task stays at its step. Later starts read the new text, and the next attempt uses the new list. The answer is the " +
+        "plan Legion took, each task with its steps, needs and any explicit or filled `attests`, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
         "that kind (PLAN_REFUSED, including unknown needs, cycles, removal of a running task or of a task with " +
         "implementation work (its own branch, a pull request in any state or a run of it, or work an earlier run of the issue left under its id " +
         "and did not merge: a step run, its branch and an open pull request there), which needs a recorded disposition that this release cannot take, so keep that task in the plan, " +
-        "and a change to a running task beyond its text or to a role its steps name: stop that task with stop_task first. " +
+        "and a change to a running task beyond its text or `attests`, or to a role its steps name: stop that task with stop_task first. " +
         "It also refuses a collision of an assigned claim slot with a pod volume or tmux GitHub directory, and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version Dispatch serves as a stored file's bytes rather than Markdown: give a " +

@@ -32,11 +32,12 @@ func Refusals(p Plan, d Deployment, roleFiles ...Refusal) []Refusal {
 	return slices.Concat(Supported(p, d), Validate(p, d), roleFileRefusals(roleFiles))
 }
 
-// RegistrationRefusals is Refusals for register_plan, which also passes roleFiles. It leaves wait
-// validation of executable plans to selection, where the exact stored steps are known. An
-// unsupported plan will never reach selection, so diagnose its waits here as well.
-func RegistrationRefusals(p Plan, d Deployment, roleFiles ...Refusal) []Refusal {
-	unsupported := Supported(p, d)
+// RegistrationRefusals is Refusals for register_plan, which can recognize a task line unchanged
+// from the stored plan. It leaves wait validation of executable plans to selection, where the
+// exact stored steps are known. An unsupported plan will never reach selection, so diagnose its
+// waits here as well.
+func RegistrationRefusals(p Plan, d Deployment, keepsLine func(Task, map[string]RoleDef) bool, roleFiles ...Refusal) []Refusal {
+	unsupported := supported(p, d, keepsLine)
 	return slices.Concat(unsupported, validate(p, d, len(unsupported) != 0), roleFileRefusals(roleFiles))
 }
 
@@ -924,17 +925,25 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // order. A task with no steps uses the project's defaults, which pass these same checks.
 // Each kind of refusal is bounded by reasons.
 func Supported(p Plan, d Deployment) []Refusal {
+	return supported(p, d, nil)
+}
+
+func supported(p Plan, d Deployment, keepsLine func(Task, map[string]RoleDef) bool) []Refusal {
 	var found reasons
 	roles := RolesOf(p, d)
+	unread := make(map[string]bool, len(d.Unread))
+	for _, role := range d.Unread {
+		unread[role] = true
+	}
 	for _, task := range p.Tasks {
-		taskReasons(task, roles, &found)
+		taskReasons(task, roles, unread, keepsLine, &found)
 	}
 	return found.refusals()
 }
 
 // taskReasons adds Supported's causes in one task to found: its attributes first, then its steps
 // (stepReasons), each step's role as roles (RolesOf) answers it.
-func taskReasons(t Task, roles map[string]RoleDef, found *reasons) {
+func taskReasons(t Task, roles map[string]RoleDef, unread map[string]bool, keepsLine func(Task, map[string]RoleDef) bool, found *reasons) {
 	if t.Owner != "" {
 		found.yet(taskOwner, t.ID, func() string { return fmt.Sprintf("task %s names owner.", t.ID) })
 	}
@@ -945,6 +954,6 @@ func taskReasons(t Task, roles map[string]RoleDef, found *reasons) {
 		found.yet(taskIssue, t.ID, func() string { return fmt.Sprintf("task %s binds workflow %s.", t.ID, quoted(t.IssueRef)) })
 	}
 	if t.NamesSteps() {
-		stepReasons(t, roles, found)
+		stepReasons(t, roles, unread, keepsLine, found)
 	}
 }

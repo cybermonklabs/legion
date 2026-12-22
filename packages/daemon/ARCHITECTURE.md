@@ -102,7 +102,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
   A task can name the same role at several positions: steps with no key each start their own agent, and steps of the same role with one key reuse one agent and session.
   The first implementation step of a task opens its pull request, whichever role runs it.
-  All testing and review steps except the owner's acceptance follow the last implementation step.
+  Testing and review steps after the last implementation step attest its work. A new or changed task line with early attesters must also have a later attester; if an unchanged stored line has only early attesters, they attest only listed work.
   The owner's acceptance, `acceptance:owner`, may stand anywhere and more than once.
   If a task has more than one acceptance, the sign-off must name the place of the acceptance the task stands at.
   A task with no implementation step must need other tasks. Legion opens its pull request from the joined work.
@@ -117,10 +117,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A task that needs others joins their work before its first step starts.
   An input's pass of its own last step lets that start happen but does not make the input done.
   A need that merges by itself is the exception (`record.StoredPlan.PassedFor`, `JoinOf`): a task that attests it starts once its last step passed, also while it waits at its merge's gate, and any other task starts only after that merge, from the default branch, which holds it, never from the need's own branch, which GitHub may have deleted.
-  A testing or review step attests its own task when it follows that task's last implementation step. It also attests each other task with an implementation step listed in its task's `attests`.
+  Testing and review steps that attest a task's own work also attest each implementing task listed in its `attests`. A task with no implementation step attests only the tasks it lists.
   A need alone adds no wait for an attester.
   The workflow refuses a plan whose `attests` names no task of the plan, a task of another issue, or a task the listing task does not need, naming both the listing task and the invalid reference, since an attester reads the work its needs supply.
-  A failed attestation sends back only the inputs it names, then the attester joins their corrected work again.
+  A failed attestation sends back only the inputs it names. The attester joins their corrected work again at the first step that attests it, without running its completed implementation again.
 
 - At its first start, a task takes `legion/<KEY>.<task slug>`. The task `default` takes `legion/<KEY>` unless another task keeps it, in which case it takes `legion/<KEY>.default`. An assigned branch stays with its task.
   When a plan re-adds a removed task, Legion tells the architect about earlier work or unkept commits. Per issue generation, it names a pull request as earlier work at most once and confirms that it is still open at most once. A notice about earlier work does not suppress a later open notice. An agent can archive a cancellation or record a transfer to another task.

@@ -284,14 +284,15 @@ An integration task has testing or review steps and no implementation step.
 Its steps attest only the tasks it lists in `attests`, in the same form as `needs`.
 For example, a test task that needs `api` and `ui` can list only `api` in `attests`: the test still runs against the joined work of both tasks, but its result attests only `api`.
 Without `attests`, or with an empty `attests` (for example, `attests=""`), its steps attest no task: a need supplies the work and orders it, and makes no step attest that work or that work wait for a step.
-A testing or review step attests its own task once the task's last implementation step is behind it, then each other implementing task listed in `attests`.
-Before that implementation step, it attests only the listed tasks.
+A testing or review step after the task's last implementation step attests the task's own work and each implementing task listed in `attests`.
+Legion refuses a new or changed task line with testing or review before the last implementation step unless testing or review also follows it. In an unchanged stored task line with only earlier testing or review, those steps attest only the listed tasks.
 Legion refuses an `attests` reference that names no task in the plan, a task of another issue, or a task the listing task does not need, naming both the listing task and the invalid reference, since an attester reads the work its needs supply.
 A listed task with no implementation step adds nothing to attest, since a failure returns work to an implementation step.
 The order of an `attests` list changes nothing, so a later version that reorders it leaves the task as it was.
-When a listed task fails after the attesting task's steps passed, or its head moves after the attesting task joined, the attesting task joins again at its first testing or review step, so each of its steps reads the new head.
+An attester that rejoins to read corrected input resumes at the first testing or review step that attests that input, without repeating completed implementation.
 A plan registered before this release keeps what it attested: the upgrade fills the list of each task with no implementation step with the implementation tasks its needs reached.
-A later version whose block leaves out `attests` keeps a filled list; an explicit `attests`, `attests=""` included, replaces it.
+A later version whose block leaves out `attests` keeps a filled list, filled again from that version's needs, so a need it drops is no longer attested; an explicit `attests`, `attests=""` included, replaces it.
+A later version may change a running task's `attests`: its current attempt keeps the list it started with, and its next attempt uses the new one.
 The owner's acceptance attests no task.
 A run that started before task attestations keeps its original completion rules and does not use `attests`; Legion takes a version that adds or changes a list in such a run and tells the architect once that the list selects nothing there.
 

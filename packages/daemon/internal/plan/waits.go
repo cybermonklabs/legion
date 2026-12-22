@@ -81,6 +81,7 @@ func (g *waitGraph) done(task int) int {
 type waitInputTask struct {
 	line               []WaitStep
 	lastImplementation int
+	firstAttester      int
 	targets            []int
 	merges             bool
 }
@@ -94,12 +95,8 @@ func (t waitInputTask) groupEnd(from int) int {
 }
 
 func (t waitInputTask) reportTargets(p int) []int {
-	if !t.line[p].Attests() {
+	if p < t.firstAttester || !t.line[p].Attests() {
 		return nil
-	}
-	// A step can attest listed inputs before it implements its own task.
-	if p <= t.lastImplementation {
-		return t.targets[1:]
 	}
 	return t.targets
 }
@@ -120,13 +117,17 @@ func resolveWaits(tasks []Task, stepsOf func(Task) []WaitStep) []waitInputTask {
 	var index map[string]int
 	for i, task := range tasks {
 		in := &input[i]
-		if !slices.ContainsFunc(in.line, WaitStep.Attests) {
-			continue
+		after := in.lastImplementation + 1
+		if p := slices.IndexFunc(in.line[after:], WaitStep.Attests); p >= 0 {
+			in.firstAttester = after + p
+			if in.lastImplementation >= 0 {
+				in.targets = append(in.targets, i)
+			}
+		} else {
+			// Without a later attester, earlier attesters read only the listed tasks.
+			in.firstAttester = slices.IndexFunc(in.line[:after], WaitStep.Attests)
 		}
-		if in.lastImplementation >= 0 {
-			in.targets = append(in.targets, i)
-		}
-		if len(task.Attests) == 0 {
+		if in.firstAttester < 0 || len(task.Attests) == 0 {
 			continue
 		}
 		if index == nil {

@@ -96,6 +96,9 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	if err != nil {
 		return err
 	}
+	if settled, err := e.settleAttestationReplay(ctx, tx, s, row, returnsWork(trigger) || trigger == TriggerBackward); settled || err != nil {
+		return err
+	}
 	if stops {
 		return e.stopUnreturned(ctx, tx, s, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
 	}

@@ -10,11 +10,45 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+func (e *Engine) clearAttestationReplay(ctx context.Context, tx pgx.Tx, task record.PlanTask) error {
+	key := coreworkflow.AttestationReplayKey(task.Task)
+	if task.JoinedInputs[key] == "" {
+		return nil
+	}
+	inputs := maps.Clone(task.JoinedInputs)
+	delete(inputs, key)
+	return e.store.SetJoinedHeads(ctx, tx, task.Issue, task.Generation, task.Task, task.JoinedHead, inputs)
+}
+
+// A review decision or joined report can pass an early attester outside the core's report
+// handler. Settle that pass through the same rule instead of advancing the ordinary walk.
+func (e *Engine) settleAttestationReplay(ctx context.Context, tx pgx.Tx, s TaskScope, row Row, returning bool) (bool, error) {
+	if !s.walk.TaskAttestations {
+		return false, nil
+	}
+	task, _ := s.plan.TaskOf(s.walk.Task)
+	if task.JoinedInputs[coreworkflow.AttestationReplayKey(task.Task)] == "" {
+		return false, nil
+	}
+	if returning {
+		return false, e.clearAttestationReplay(ctx, tx, task)
+	}
+	if row.ToPlace.Rank() <= row.FromPlace.Rank() {
+		return false, nil
+	}
+	since := e.now()
+	if err := e.store.SetStepWait(ctx, tx, task.Issue, task.Generation, task.Task, record.StepWaitAttestation, &since); err != nil {
+		return true, err
+	}
+	return true, pastTheSinksHold(e.coreEvents.Settle(ctx, tx, task.Issue, "attestation-replay:"+task.Task))
+}
 
 func evidenceOf(evidence []record.Attestation, task, attester string, position int) (record.Attestation, bool) {
 	for _, a := range evidence {
@@ -49,9 +83,6 @@ func taskAttested(stored *record.StoredPlan, task string, evidence []record.Atte
 	for grew := true; grew; {
 		grew = false
 		for _, attester := range stored.Tasks {
-			if !slices.ContainsFunc(stored.Steps[attester.Task], record.AttestingStep) {
-				continue
-			}
 			inputs := stored.AttestationTargets(attester)
 			if !slices.ContainsFunc(inputs, func(id string) bool { return required[id] }) {
 				continue
@@ -339,6 +370,9 @@ func (e *Engine) returnAttestedEvidence(ctx context.Context, tx pgx.Tx, s TaskSc
 			}
 			held = true
 			continue
+		}
+		if err := e.clearAttestationReplay(ctx, tx, input); err != nil {
+			return err
 		}
 		step, ok := record.StepOfPlace(stored.Steps[id], record.TaskPlace{Kind: record.PlaceRetro})
 		if !ok {
@@ -744,6 +778,9 @@ func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.
 	// every input with this head, so its answer replaces what a pass carried, and names the inputs
 	// it compared: their digest and the inputs themselves beside it (record.ReadCompared).
 	covered := record.ReadAnswered(fact.Inputs, task.Task, expected)
+	if key := coreworkflow.AttestationReplayKey(task.Task); task.JoinedInputs[key] != "" {
+		covered[key] = task.JoinedInputs[key]
+	}
 	if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task.Task, task.JoinedHead, covered); err != nil {
 		return intake.Result{}, err
 	}

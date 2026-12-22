@@ -64,21 +64,38 @@ func (p *StoredPlan) implementationInputs(needs []string) []string {
 	return result
 }
 
-// AttestationTargets is the union of the inputs the task's attesting steps read.
+// AttestationTargets is the work read by at least one eligible attesting step of the current attempt.
 func (p *StoredPlan) AttestationTargets(task PlanTask) []string {
-	var inputs []string
-	for _, step := range p.Steps[task.Task] {
-		for _, id := range p.AttestedInputs(task.Task, step.Position) {
-			if !slices.Contains(inputs, id) {
-				inputs = append(inputs, id)
-			}
-		}
+	if !p.TaskAttestations {
+		return nil
 	}
-	return inputs
+	first, own := attestationWindow(p.Steps[task.Task])
+	if first == 0 {
+		return nil
+	}
+	return p.attestationTargets(task.Task, own, task.AttestsForAttempt())
 }
 
-func (p *StoredPlan) attestationTargets(task PlanTask, implementing bool) []string {
-	targets := attesttarget.Direct(task.Task, implementing, task.Attests, func(id string) bool {
+// Prefer attesters after implementation. Without one, the earlier steps can attest listed
+// work, but not the task's own implementation.
+func attestationWindow(steps []PlanStep) (first int, own bool) {
+	last, implementing := StepOfPlace(steps, TaskPlace{Kind: PlaceRetro})
+	for _, step := range steps {
+		if !AttestingStep(step) {
+			continue
+		}
+		if !implementing || step.Position >= last.Position {
+			return step.Position, implementing
+		}
+		if first == 0 {
+			first = step.Position
+		}
+	}
+	return first, false
+}
+
+func (p *StoredPlan) attestationTargets(task string, implementing bool, listed []string) []string {
+	targets := attesttarget.Direct(task, implementing, listed, func(id string) bool {
 		_, known := p.TaskOf(id)
 		return known && p.Implements(id)
 	})
@@ -86,7 +103,7 @@ func (p *StoredPlan) attestationTargets(task PlanTask, implementing bool) []stri
 	// the listed targets, never to the task's own work.
 	unmerged := func(id string) bool {
 		input, _ := p.TaskOf(id)
-		return id != task.Task && input.EndedUnmerged
+		return id != task && input.EndedUnmerged
 	}
 	if slices.ContainsFunc(targets, unmerged) {
 		targets = slices.DeleteFunc(slices.Clone(targets), unmerged)
@@ -97,42 +114,44 @@ func (p *StoredPlan) attestationTargets(task PlanTask, implementing bool) []stri
 	return targets
 }
 
-// AttestedInputs is the work this step reads: its own task after the last implementation step,
-// plus any other implementing tasks listed in attests, except those carried from an ended change
-// whose work did not merge (EndedUnmerged).
+// AttestedInputs is the work this step attests in the current attempt, excluding listed tasks
+// carried from an ended change whose work did not merge (EndedUnmerged).
 // The immutable run flag is the only mode selector.
 func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
 	}
-	return p.plannedAttestedInputs(task, position)
-}
-
-func (p *StoredPlan) plannedAttestedInputs(task string, position int) []string {
-	step, ok := StepAt(p.Steps[task], TaskPlace{Kind: PlaceStep, Position: position})
-	if !ok || !AttestingStep(step) {
-		return nil
-	}
-	last, implementing := StepOfPlace(p.Steps[task], TaskPlace{Kind: PlaceRetro})
 	row, ok := p.TaskOf(task)
 	if !ok {
 		return nil
 	}
-	return p.attestationTargets(row, implementing && position > last.Position)
+	return p.attestedInputs(task, position, row.AttestsForAttempt())
 }
 
-// CurrentAttestationPass reports whether a still applies to its input at passedHead.
+// CurrentAttestationPass reports whether the attester's step still attests the input at passedHead.
 func (p *StoredPlan) CurrentAttestationPass(a Attestation, passedHead string) bool {
 	return core.CurrentAttestationPass(a.Verdict, a.SourceHead, passedHead, a.Task, func() []string {
-		return p.plannedAttestedInputs(a.Attester, a.Position)
+		if row, ok := p.TaskOf(a.Attester); ok {
+			return p.attestedInputs(a.Attester, a.Position, row.AttestsForAttempt())
+		}
+		return nil
 	})
 }
 
-// PlanAttesters is, for each task of p, the steps whose attested inputs hold it (AttestedInputs,
-// the engine's own rule, asked of each step of each task), each its task and place, in the plan's
-// order of tasks and steps: what Dispatch's check of a pull request requires attested of the task
-// (PlanRecordTask.Attesters). Every task of p is a key, so a task no step attests has [] (none
-// required), which is every task of a run whose task attestations are off. A nil plan answers nil.
+func (p *StoredPlan) attestedInputs(task string, position int, targets []string) []string {
+	step, ok := StepAt(p.Steps[task], TaskPlace{Kind: PlaceStep, Position: position})
+	if !ok || !AttestingStep(step) {
+		return nil
+	}
+	first, own := attestationWindow(p.Steps[task])
+	if position < first {
+		return nil
+	}
+	return p.attestationTargets(task, own, targets)
+}
+
+// PlanAttesters names the steps of the published plan, not the snapshot private to a running
+// attempt. Every task is a key, with [] where the plan requires no attesters.
 func (p *StoredPlan) PlanAttesters() map[string][]PlanAttester {
 	if p == nil {
 		return nil
@@ -141,9 +160,12 @@ func (p *StoredPlan) PlanAttesters() map[string][]PlanAttester {
 	for _, task := range p.Tasks {
 		attesters[task.Task] = []PlanAttester{}
 	}
+	if !p.TaskAttestations {
+		return attesters
+	}
 	for _, task := range p.Tasks {
 		for _, step := range p.Steps[task.Task] {
-			for _, id := range p.AttestedInputs(task.Task, step.Position) {
+			for _, id := range p.attestedInputs(task.Task, step.Position, task.Attests) {
 				attesters[id] = append(attesters[id], PlanAttester{Task: task.Task, Place: step.Position})
 			}
 		}

@@ -285,7 +285,7 @@ func TestAttestationInputsAreTheNamedTasksAndExcludeAcceptance(t *testing.T) {
 	}
 }
 
-func TestAStepBeforeTheLastImplementationStepAttestsOnlyListedWork(t *testing.T) {
+func TestAStepBeforeTheLastImplementationStepAttestsNothing(t *testing.T) {
 	t.Parallel()
 	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
 		{Task: "a", Needs: []string{"b"}, Attests: []string{"b"}},
@@ -295,17 +295,24 @@ func TestAStepBeforeTheLastImplementationStepAttestsOnlyListedWork(t *testing.T)
 			{Position: 3, Role: "reviewer", Type: "review"}},
 		"b": {{Position: 1, Role: "implementer", Type: "implementation"}},
 	}}
-	if got := p.AttestedInputs("a", 1); !slices.Equal(got, []string{"b"}) {
-		t.Errorf("the critic before the implementer attests %v, want [b]", got)
+	if got := p.AttestedInputs("a", 1); len(got) != 0 {
+		t.Errorf("the critic before the implementer attests %v, want nothing", got)
 	}
-	if got, ready := p.CompletionInputs("a", 1); !ready || !reflect.DeepEqual(got, map[string]string{"b": "b1"}) {
-		t.Errorf("the critic's completion inputs = %v, ready %t; want b at b1 with no passed head of a", got, ready)
+	if got, ready := p.CompletionInputs("a", 1); !ready || len(got) != 0 {
+		t.Errorf("the critic's completion inputs = %v, ready %t; want no attestation inputs", got, ready)
 	}
 	if got := p.AttestedInputs("a", 3); !slices.Equal(got, []string{"a", "b"}) {
 		t.Errorf("the reviewer after the implementer attests %v, want [a b]", got)
 	}
 	if _, ready := p.CompletionInputs("a", 3); ready {
 		t.Fatal("the reviewer's completion is ready with no passed head of a, want it to wait for the implementation's pass")
+	}
+	p.Steps["a"] = p.Steps["a"][:2]
+	if got := p.AttestedInputs("a", 1); !slices.Equal(got, []string{"b"}) {
+		t.Errorf("the sole critic before the implementer attests %v, want [b]", got)
+	}
+	if got := p.AttestedInputs("a", 2); len(got) != 0 {
+		t.Errorf("the implementer attests %v, want nothing", got)
 	}
 }
 

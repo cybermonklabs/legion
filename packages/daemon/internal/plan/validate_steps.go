@@ -36,7 +36,7 @@ func joinKeyReasons(t Task, found *reasons) {
 	}
 }
 
-func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
+func stepReasons(t Task, defs map[string]RoleDef, unread map[string]bool, keepsLine func(Task, map[string]RoleDef) bool, found *reasons) {
 	implementerAt := 0
 	firstImplementation, lastImplementation := 0, 0
 	for i, step := range t.Steps {
@@ -73,26 +73,30 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 			})
 		}
 	}
-	for i, step := range t.Steps {
-		at := i + 1
-		// The owner's acceptance may stand before the implementation and more than once: each
-		// sign-off completes the acceptance place its task stands at (workflow's signOff), and the
-		// last one reads the final head.
-		if step.Role == "acceptance" && step.Key == "owner" {
-			continue
+	// R24: "Legion runs each step whose pass is stale again, on what changed,
+	// at the head that holds the change." A later implementation commit makes
+	// an early verdict stale. This release cannot rerun an early reader at the
+	// final head, so accepting that order could leave the task ready to merge
+	// without a current verdict. A reader after the last implementation can
+	// attest the final head on its first run.
+	// Refuse only new or changed lines. A version can keep a stored line without rerunning
+	// admission's step-order check; an unread role after implementation could supply the later reader.
+	if lastImplementation > 1 {
+		attests := func(step Step) bool {
+			return WaitStep{Step: step, Type: defs[step.Role].Type}.Attests()
 		}
-		typ := defs[step.Role].Type
-		// R24: "Legion runs each step whose pass is stale again, on what changed,
-		// at the head that holds the change." A later implementation commit makes
-		// an early verdict stale. This release cannot rerun an early reader at the
-		// final head, so accepting that order could leave the task ready to merge
-		// without a current verdict. A reader after the last implementation can
-		// attest the final head on its first run.
-		if at < lastImplementation && (typ == TypeTesting || typ == TypeReview) {
-			found.yet(readsBeforeImplementer, t.ID, func() string {
-				return fmt.Sprintf("step %d of task %s names %s before step %d (%s), its last implementation step; a test or review there must run again at the final head.",
-					at, t.ID, quoted(step.String()), lastImplementation, quoted(t.Steps[lastImplementation-1].String()))
-			})
+		early := slices.IndexFunc(t.Steps[:lastImplementation-1], attests)
+		later := func(step Step) bool { return attests(step) || unread[step.Role] }
+		if early >= 0 && !slices.ContainsFunc(t.Steps[lastImplementation:], later) && (keepsLine == nil || !keepsLine(t, defs)) {
+			for i, step := range t.Steps[early : lastImplementation-1] {
+				if !attests(step) {
+					continue
+				}
+				found.yet(readsBeforeImplementer, t.ID, func() string {
+					return fmt.Sprintf("step %d of task %s names %s before step %d (%s), its last implementation step; a test or review there must run again at the final head.",
+						early+i+1, t.ID, quoted(step.String()), lastImplementation, quoted(t.Steps[lastImplementation-1].String()))
+				})
+			}
 		}
 	}
 	for _, j := range joins(t.Steps) {

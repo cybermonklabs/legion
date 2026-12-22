@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -100,6 +101,42 @@ func TestAPlanWhoseWaitsFormACycleIsRefused(t *testing.T) {
 					if !strings.Contains(got[i].Reason, word) {
 						t.Errorf("reason %d = %q; want it to name %q", i+1, got[i].Reason, word)
 					}
+				}
+			}
+		})
+	}
+}
+
+func TestWaitReportsUseTheEligibleAttestingSteps(t *testing.T) {
+	t.Parallel()
+	implement := WaitStep{Step: Step{Role: "implementer"}, Type: TypeImplementation}
+	review := WaitStep{Step: Step{Role: "reviewer"}, Type: TypeReview}
+	test := WaitStep{Step: Step{Role: "tester"}, Type: TypeTesting}
+	accept := WaitStep{Step: Step{Role: "acceptance", Key: "owner"}, Type: TypeReview}
+	tasks := []Task{{ID: "b"}, {ID: "x", Needs: []string{"b"}, Attests: []string{"b"}}}
+	for _, tc := range []struct {
+		name    string
+		line    []WaitStep
+		targets []int
+		reports [][]int
+	}{
+		{"after implementation", []WaitStep{review, implement, review, test}, []int{1, 0}, [][]int{nil, nil, {1, 0}, {1, 0}}},
+		{"earlier fallback", []WaitStep{review, test, implement, accept}, []int{0}, [][]int{{0}, {0}, nil, nil}},
+		{"no implementation", []WaitStep{review, test}, []int{0}, [][]int{{0}, {0}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := resolveWaits(tasks, func(task Task) []WaitStep {
+				if task.ID == "b" {
+					return []WaitStep{implement}
+				}
+				return tc.line
+			})[1]
+			if !slices.Equal(input.targets, tc.targets) {
+				t.Errorf("task x waits for attestations of %v, want %v", input.targets, tc.targets)
+			}
+			for p, want := range tc.reports {
+				if got := input.reportTargets(p); !slices.Equal(got, want) {
+					t.Errorf("step %d attests %v, want %v", p+1, got, want)
 				}
 			}
 		})

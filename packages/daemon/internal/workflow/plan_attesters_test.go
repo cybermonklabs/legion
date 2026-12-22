@@ -2,10 +2,12 @@ package workflow
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -82,6 +84,39 @@ func TestThePlanNodeCarriesEachTasksAttesters(t *testing.T) {
 				t.Errorf("task %s of a run that takes no task attestations (stored plan %v) carries attesters %v, want none, not recorded",
 					task.ID, plan != nil, *task.Attesters)
 			}
+		}
+	}
+}
+
+func TestPlanComparisonKeepsAStoredTesterBeforeImplementation(t *testing.T) {
+	stored := &record.StoredPlan{
+		TaskAttestations: true,
+		Steps: map[string][]record.PlanStep{
+			"a": {{Position: 1, Role: "implementer", Type: plan.TypeImplementation}},
+			"c": {
+				{Position: 1, Role: "tester", Type: plan.TypeTesting},
+				{Position: 2, Role: "implementer", Type: plan.TypeImplementation},
+			},
+		},
+	}
+	p := plan.Plan{Tasks: []plan.Task{{ID: "a"}, {ID: "c", Needs: []string{"a"}, Attests: []string{"a"},
+		Steps: []plan.Step{{Role: "tester"}, {Role: "implementer"}}}}}
+	held := attestsForComparison(p, stored, nil, func(task plan.Task) bool {
+		return storedHasListAttester(stored.Steps[task.ID])
+	})
+	incoming := attestsForComparison(p, stored, nil, func(task plan.Task) bool {
+		return hasListAttester(task.Steps, func(step plan.Step) plan.Type {
+			if step.Role == "tester" {
+				return plan.TypeTesting
+			}
+			return plan.TypeImplementation
+		}, func(step plan.Step, typ plan.Type) bool {
+			return plan.WaitStep{Step: step, Type: typ}.Attests()
+		})
+	})
+	for _, view := range []plan.Plan{held, incoming} {
+		if got := view.Tasks[1].Attests; !slices.Equal(got, []string{"a"}) {
+			t.Errorf("tester before the last implementation keeps the listed target a, got %v", got)
 		}
 	}
 }

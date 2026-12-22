@@ -205,14 +205,13 @@ func TestAStandingMergeTakeDoesNotReenterOrStartTheMerger(t *testing.T) {
 			if starts := r.starts(); slices.ContainsFunc(starts, func(start record.SuperviseRequest) bool { return start.Role == claim.RoleMerger }) {
 				t.Errorf("the outbox holds a new merger start: %+v", starts)
 			}
-			closeNotices := 0
-			for _, notice := range payloads[record.Notice](r, "notice") {
-				if notice.Kind == "close-waits" {
-					closeNotices++
-				}
+			if slices.ContainsFunc(payloads[record.Notice](r, "notice"), func(notice record.Notice) bool {
+				return notice.Kind == "close-waits"
+			}) {
+				t.Error("the issue sent a close-waits notice on entry to verifying, want none")
 			}
-			if closeNotices != 1 {
-				t.Errorf("the issue entered verifying %d times (close-waits notices), want one", closeNotices)
+			if reads := payloads[record.CloseRead](r, record.OutboxKindCloseRead); len(reads) != 1 || reads[0].Generation != 7 {
+				t.Errorf("the issue queued close reads %+v, want one for generation 7", reads)
 			}
 		})
 	}
