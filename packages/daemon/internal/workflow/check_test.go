@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -1475,6 +1476,19 @@ func checkCloseLines(journal, issue string) []string {
 	return closes
 }
 
+// bootMoveLines is each line of journal that logs the boot's move of issue: the line of a merge in
+// hand that moves its issue on (closeAwaitingMerge), whose why is the daemon's boot.
+func bootMoveLines(journal, issue string) []string {
+	var moves []string
+	for _, line := range strings.Split(journal, "\n") {
+		if strings.Contains(line, `msg="workflow: a merge in hand moves its issue on where the wait of its merge is judged again" issue=`+issue+" ") &&
+			strings.Contains(line, `why="daemon boot"`) {
+			moves = append(moves, line)
+		}
+	}
+	return moves
+}
+
 // The boot's sweep takes the merge of a migrated issue that awaits a merge GitHub already
 // reported, as the merge would have: a root with no running child, a root with a child still in
 // the workflow, and an issue held from merging, whose hold the move clears, each wait in verifying
@@ -1513,14 +1527,14 @@ func TestTheBootSweepMovesMigratedMergedIssuesIntoVerifying(t *testing.T) {
 		}
 	}
 	for _, key := range []string{"LEGION-301", "LEGION-302", "LEGION-304"} {
-		if !strings.Contains(rig.logged.String(), `upgrade" issue=`+key) {
+		if len(bootMoveLines(rig.logged.String(), key)) == 0 {
 			t.Fatalf("the boot's journal holds no move of %s:\n%s", key, rig.logged.String())
 		}
 		if got := noticeKinds(t, rig.pool, key); len(got) != 1 || got[0] != "close-waits" {
 			t.Fatalf("%s's notices after the boot = %v, want the one close-waits of its move", key, got)
 		}
 	}
-	if strings.Contains(rig.logged.String(), `upgrade" issue=LEGION-305`) {
+	if len(bootMoveLines(rig.logged.String(), "LEGION-305")) != 0 {
 		t.Fatalf("the boot logged a move of the issue whose pull request is open:\n%s", rig.logged.String())
 	}
 
@@ -1604,7 +1618,7 @@ func servedResults(t *testing.T, issue, served string) dispatch.IssueResults {
 	// connections of http.DefaultTransport under this read (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
-	results, err := dispatch.New(server.URL, dispatch.BearerTransport(token, transport)).IssueResults(t.Context(), issue)
+	results, err := dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, transport)).IssueResults(t.Context(), issue)
 	if err != nil {
 		t.Fatalf("read the results of %s from Dispatch's answer: %v", issue, err)
 	}
