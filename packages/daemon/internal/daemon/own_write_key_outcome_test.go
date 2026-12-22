@@ -729,6 +729,10 @@ func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 			if closesParent && direct && parentClosed.Load() != http.StatusOK {
 				t.Fatalf("the person's close of the parent before the direct undo answered %d, want 200", parentClosed.Load())
 			}
+			// A deferred undo's direct write back failed in transport (lateCloseRefusal), which
+			// settles nothing: its row stands, as for any write that may have landed, until the
+			// issue's next event takes it. Only a row the outbox's set-back leaves is the set-back's.
+			var unsettled []string
 			if remote.deferUndo {
 				if shown := scratchIssueOf(t, board.base, child.Key); shown.Status != "done" {
 					t.Fatalf("before the outbox runs Dispatch shows %s, want done", shown.Status)
@@ -736,6 +740,7 @@ func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 				if rows := statusWritesOf(t, r.mnwRig, child.Key); len(rows) != 1 || rows[0].Kind != record.ReassertStatusRow {
 					t.Fatalf("pending status writes are %+v, want one set-back", rows)
 				}
+				unsettled = ownWriteRowsIn(t, r.pool, child.Key)
 				if closesParent {
 					movedByPerson(t, board.base, parent.Key, "done")
 				}
@@ -753,7 +758,7 @@ func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 					t.Errorf("the kept undo left %d status writes queued, want none", len(rows))
 				}
 				for _, row := range ownWriteRowsIn(t, r.pool, child.Key) {
-					if strings.Contains(row, ",in_progress,") {
+					if strings.Contains(row, ",in_progress,") && !slices.Contains(unsettled, row) {
 						t.Errorf("the kept undo left the daemon's row %s of its status write, which the next event of %s would take as the daemon's own", row, child.Key)
 					}
 				}

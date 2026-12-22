@@ -422,7 +422,8 @@ func deref(value *string) string {
 // for every status it is sent, the issue's own status included, but one: an undo of the daemon's
 // own acceptance close that a person's later close of an ancestor supersedes, which Dispatch takes
 // and answers with the issue as it stands, writing nothing. That answer names another status than
-// the write's, and returns, beside the issue, a *StatusKept.
+// the write's at the very sequence the write was fenced on, since no event was appended, and
+// returns, beside the issue, a *StatusKept.
 func (c *HTTPClient) SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error) {
 	return c.setStatus(ctx, issue, status, "")
 }
@@ -446,7 +447,7 @@ func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key str
 		return Issue{}, err
 	}
 	answered := response.issue()
-	if answered.Status != status {
+	if answered.Status != "" && answered.Status != status && answered.LastSeq == issue.LastSeq {
 		return answered, &StatusKept{Asked: status, Issue: answered}
 	}
 	return answered, nil

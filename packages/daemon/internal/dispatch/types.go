@@ -1322,7 +1322,8 @@ const (
 )
 
 // StatusKept is a status write that Dispatch took and answered with the issue as it stands, at
-// another status than the write asked for: it wrote nothing and appended no event. Dispatch
+// another status than the write asked for and at the sequence the write was fenced on: it wrote
+// nothing and appended no event. Dispatch
 // answers so the daemon's undo of its own acceptance close once a person has closed an ancestor
 // after that close, whose close stays. The write never lands (Unlanded), so no event of it comes,
 // and the issue Dispatch shows is no write of the daemon's own.
