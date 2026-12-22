@@ -44,25 +44,29 @@ type RunnerEventStore interface {
 
 // RunnerConsumerSettings supplies the deployment's project token and repositories whose runner
 // setting is shadow or runner. Repository names are matched case-insensitively against payloads.
-// Parked counts the events parked after their last failed apply; nil counts nothing.
+// Parked counts the events parked after their last failed apply; nil counts nothing. RetryDelay
+// and HandlerDeadline are the consumer's two timers; zero takes defaultRetryDelay and
+// defaultHandlerDeadline, which production keeps.
 type RunnerConsumerSettings struct {
-	ProjectToken string
-	Repositories []string
-	AckWait      time.Duration
-	Parked       *metrics.Counter
+	ProjectToken    string
+	Repositories    []string
+	AckWait         time.Duration
+	RetryDelay      time.Duration
+	HandlerDeadline time.Duration
+	Parked          *metrics.Counter
 }
 
 // An event whose apply fails in its decode or in a handler is sent back to the durable, to be
-// delivered again after applyRetryDelay, and parked once poisonBound of its applies failed so. Each
-// handler call runs under handlerDeadline. With one message in flight (MaxAckPending 1), an event
-// behind a poisoned one waits at most poisonBound x (handlerDeadline + applyRetryDelay), 90 s. The
-// failure count is the consumer's own, kept per stream sequence, not JetStream's delivery count: a
-// store error, Postgres unreachable among them, is sent back after the same delay and never counts,
-// so an outage parks nothing.
+// delivered again after the retry delay, and parked once poisonBound of its applies failed so. Each
+// handler call runs under the handler deadline. With one message in flight (MaxAckPending 1), an
+// event behind a poisoned one waits at most poisonBound x (handler deadline + retry delay), 90 s at
+// the defaults. The failure count is the consumer's own, kept per stream sequence, not JetStream's
+// delivery count: a store error, Postgres unreachable among them, is sent back after the same delay
+// and never counts, so an outage parks nothing.
 const (
-	poisonBound     = 3
-	applyRetryDelay = 10 * time.Second
-	handlerDeadline = 20 * time.Second
+	poisonBound            = 3
+	defaultRetryDelay      = 10 * time.Second
+	defaultHandlerDeadline = 20 * time.Second
 )
 
 // Run waits before it binds and pulls again after a failed pull: pullRetryFirst at first, doubled
@@ -85,13 +89,15 @@ type RunnerEventHandler func(context.Context, pgx.Tx, RunnerConsumerEvent) error
 
 // RunnerConsumer binds the merge bot's durable pull consumer and applies registered handlers.
 type RunnerConsumer struct {
-	js           natsgo.JetStreamContext
-	store        RunnerEventStore
-	projectToken string
-	ackWait      time.Duration
-	filters      []string
-	repositories map[string]struct{}
-	parked       *metrics.Counter
+	js              natsgo.JetStreamContext
+	store           RunnerEventStore
+	projectToken    string
+	ackWait         time.Duration
+	retryDelay      time.Duration
+	handlerDeadline time.Duration
+	filters         []string
+	repositories    map[string]struct{}
+	parked          *metrics.Counter
 
 	mu       sync.RWMutex
 	handlers map[string][]RunnerEventHandler
@@ -112,6 +118,15 @@ func NewRunnerConsumer(js natsgo.JetStreamContext, store RunnerEventStore, setti
 	if settings.AckWait < 0 {
 		return nil, errors.New("runner consumer acknowledgement wait must be positive")
 	}
+	if settings.RetryDelay == 0 {
+		settings.RetryDelay = defaultRetryDelay
+	}
+	if settings.HandlerDeadline == 0 {
+		settings.HandlerDeadline = defaultHandlerDeadline
+	}
+	if settings.RetryDelay < 0 || settings.HandlerDeadline < 0 {
+		return nil, errors.New("runner consumer retry delay and handler deadline must be positive")
+	}
 	repositories := make(map[string]struct{}, len(settings.Repositories))
 	for _, repo := range settings.Repositories {
 		if !runner.ValidRepository(repo) {
@@ -123,6 +138,7 @@ func NewRunnerConsumer(js natsgo.JetStreamContext, store RunnerEventStore, setti
 	filters := []string{contracts.MergeBotRunSubject(settings.ProjectToken, ">")}
 	return &RunnerConsumer{
 		js: js, store: store, projectToken: settings.ProjectToken, ackWait: settings.AckWait,
+		retryDelay: settings.RetryDelay, handlerDeadline: settings.HandlerDeadline,
 		filters: filters, repositories: repositories, parked: settings.Parked,
 		handlers: make(map[string][]RunnerEventHandler),
 	}, nil
@@ -239,7 +255,7 @@ var errStream = errors.New("the runner durable's stream")
 // ReadOne reads one message, applies it and acknowledges it only after the apply commits. A message
 // of a stream whose identity is not the bound one, which another reader's bind on a stream created
 // again can serve, goes back to the durable at once and answers errStream. A failed apply returns the
-// message to the durable, to be delivered again after applyRetryDelay, and answers an applyError;
+// message to the durable, to be delivered again after the retry delay, and answers an applyError;
 // once poisonBound of its applies failed in its decode or a handler, counted in the store across
 // every reader, the message is parked with its last error and acknowledged, and ReadOne answers nil.
 func (c *RunnerConsumer) ReadOne(ctx context.Context) error {
@@ -275,7 +291,7 @@ func (c *RunnerConsumer) ReadOne(ctx context.Context) error {
 	return nil
 }
 
-// applyFailed returns msg, whose apply failed with applyErr, to the durable after applyRetryDelay,
+// applyFailed returns msg, whose apply failed with applyErr, to the durable after the retry delay,
 // or parks and acknowledges it once poisonBound of its applies failed in its decode or a handler. A
 // store error never counts, a count that cannot be written is one, and a park that fails returns the
 // message too.
@@ -299,13 +315,13 @@ func (c *RunnerConsumer) applyFailed(ctx context.Context, msg *natsgo.Msg, apply
 		}
 	}
 	if failures < poisonBound {
-		if err := msg.NakWithDelay(applyRetryDelay); err != nil {
+		if err := msg.NakWithDelay(c.retryDelay); err != nil {
 			return applyError{errors.Join(applyErr, fmt.Errorf("return the event to the durable: %w", err))}
 		}
 		return applyError{applyErr}
 	}
 	if err := c.store.ParkRunnerEvent(ctx, streamID, sequence, msg.Subject, msg.Data, applyErr.Error(), metadata.NumDelivered); err != nil {
-		_ = msg.NakWithDelay(applyRetryDelay)
+		_ = msg.NakWithDelay(c.retryDelay)
 		return applyError{errors.Join(applyErr, fmt.Errorf("park the event: %w", err))}
 	}
 	c.parked.Inc()
@@ -340,19 +356,19 @@ func (c *RunnerConsumer) ReplayParked(ctx context.Context, streamID string, stre
 	c.mu.RLock()
 	handlers := c.handlers[kind]
 	c.mu.RUnlock()
-	return c.store.ReplayParkedRunnerEvent(ctx, streamID, streamSequence, runID, identity, handle(kind, handlers, event))
+	return c.store.ReplayParkedRunnerEvent(ctx, streamID, streamSequence, runID, identity, handle(kind, handlers, event, c.handlerDeadline))
 }
 
-// handle runs kind's handlers on event in tx, each under handlerDeadline. Their failures, and a
-// kind with no handler, are the event's (eventError), except a database fault before the deadline
+// handle runs kind's handlers on event in tx, each under deadline. Their failures, and a kind with
+// no handler, are the event's (eventError), except a database fault before the deadline
 // (storeFailure), which is the store's and never counts toward poisonBound.
-func handle(kind string, handlers []RunnerEventHandler, event RunnerConsumerEvent) func(context.Context, pgx.Tx) error {
+func handle(kind string, handlers []RunnerEventHandler, event RunnerConsumerEvent, deadline time.Duration) func(context.Context, pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		if len(handlers) == 0 {
 			return eventError{fmt.Errorf("no runner consumer handler for %s", kind)}
 		}
 		for _, handler := range handlers {
-			handlerCtx, cancel := context.WithTimeout(ctx, handlerDeadline)
+			handlerCtx, cancel := context.WithTimeout(ctx, deadline)
 			err := handler(handlerCtx, tx, event)
 			expired := handlerCtx.Err() != nil
 			cancel()
@@ -458,7 +474,7 @@ func (c *RunnerConsumer) Apply(ctx context.Context, msg *natsgo.Msg) error {
 	if c.streamID == "" {
 		return errors.New("runner durable is not bound")
 	}
-	_, err = c.store.ApplyRunnerEvent(ctx, c.streamID, metadata.Sequence.Stream, runID, identity, handle(kind, c.handlers[kind], event))
+	_, err = c.store.ApplyRunnerEvent(ctx, c.streamID, metadata.Sequence.Stream, runID, identity, handle(kind, c.handlers[kind], event, c.handlerDeadline))
 	return err
 }
 

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The merge bot's runner-event consumer takes its two timers from its settings: `RetryDelay`, how
+  long a failed event waits before the durable delivers it again, and `HandlerDeadline`, the bound
+  on each handler call. Zero keeps 10 s and 20 s, which a deployment keeps, and a negative value is
+  refused. Its tests set short timers, so `//packages/envoy/internal/dispatch/mergebot:mergebot_test`
+  no longer spends about 190 s waiting out 10 s and 20 s timers one test after another, which took
+  it to Bazel's 300 s limit on a loaded runner.
+time: 2026-12-22T20:52:32Z
+custom:
+  Issue: INFRA-8087

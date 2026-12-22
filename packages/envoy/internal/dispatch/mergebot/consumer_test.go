@@ -422,7 +422,7 @@ func TestRunnerConsumerRestartsWithoutReplacingDurable(t *testing.T) {
 func TestRunnerConsumerRollsBackAndRedeliversHandlerFailure(t *testing.T) {
 	r := newRunnerConsumerRig(t)
 	c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
-		ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 500 * time.Millisecond,
+		ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 500 * time.Millisecond, RetryDelay: shortRetry,
 	})
 	if err != nil {
 		t.Fatal(err)
