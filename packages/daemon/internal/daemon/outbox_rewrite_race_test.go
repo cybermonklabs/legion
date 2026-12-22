@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -373,6 +375,15 @@ func TestAnUnreadableClaimedRowStopsOnlyItsLane(t *testing.T) {
 			if !r.boardRan() {
 				t.Error("the board lane did not run beside the held role lane")
 			}
+			enqueueOutbox(t, r.pool, r.runner.records, mustOutboxRow(t, issue, record.MessagePost{
+				Body: "The board lane runs while the refused claim is leased.",
+			}, r.started))
+			pass()
+			r.kept("after a second wake during the refused claim's lease", true)
+			held()
+			if posted := r.client.postsTo(issue); posted != 2 || outboxRowsOfKind(t, r.pool, issue, record.OutboxKindDispatchMessage) != 0 {
+				t.Errorf("the board lane posted %d messages on the two wakes, want two and none queued", posted)
+			}
 			r.runner.records = base
 			r.clock.advance(outboxLease + time.Microsecond)
 			pass()
@@ -422,23 +433,125 @@ func TestAReleaseHoldRefusesARewrittenRowAndStopsOnlyItsLane(t *testing.T) {
 				t.Fatalf("later row %d was not queued", later)
 			}
 			r.runner.records = rewriteBeforeReleaseHold{Store: r.runner.records, race: r}
-			if mode == "RunOnce" {
-				if err := r.runner.RunOnce(ctx); err != nil {
-					t.Fatal(err)
+			run := func() {
+				t.Helper()
+				if mode == "RunOnce" {
+					if err := r.runner.RunOnce(ctx); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					r.runner.drain(ctx, record.LaneKey{Issue: issue, Lane: record.LaneRoleMessage}, nil)
+					r.runner.drain(ctx, record.LaneKey{Issue: issue, Lane: record.LaneBoard}, nil)
 				}
-			} else {
-				r.runner.drain(ctx, record.LaneKey{Issue: issue, Lane: record.LaneRoleMessage}, nil)
-				r.runner.drain(ctx, record.LaneKey{Issue: issue, Lane: record.LaneBoard}, nil)
 			}
+			run()
 			r.kept("after the release hold met the rewrite", true)
 			if got, ok := keptColumnsOf(t, r.pool, later); !ok || got != before {
 				t.Errorf("the refused release hold let the lane change later row %d: present=%t, got %+v, want %+v", later, ok, got, before)
 			}
+			if !r.boardRan() {
+				t.Error("the board lane did not run beside the held role lane")
+			}
+			// A new wake while the first row's lease is still live must not make it
+			// safe to act on a later row that now heads the due list.
+			enqueueOutbox(t, r.pool, r.runner.records, mustOutboxRow(t, issue, record.MessagePost{
+				Body: "The board lane runs on the second wake too.",
+			}, r.started))
+			run()
+			r.kept("after a second wake during the lease", true)
+			if got, ok := keptColumnsOf(t, r.pool, later); !ok || got != before {
+				t.Errorf("a second wake during the lease changed later row %d: present=%t, got %+v, want %+v", later, ok, got, before)
+			}
+			if posted := r.client.postsTo(issue); posted != 2 || outboxRowsOfKind(t, r.pool, issue, record.OutboxKindDispatchMessage) != 0 {
+				t.Errorf("the board lane posted %d messages on the two wakes, want two and none queued", posted)
+			}
 			if publishes, _ := publisher.snapshot(); publishes != 0 {
 				t.Errorf("role-lane publications = %d, want none", publishes)
 			}
-			if !r.boardRan() {
-				t.Error("the board lane did not run beside the held role lane")
+		})
+	}
+}
+
+type rewriteBeforeRetry struct {
+	record.Store
+	before func(int64)
+}
+
+func (s rewriteBeforeRetry) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, lease string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error {
+	s.before(id)
+	return s.Store.RetryOutbox(ctx, tx, id, lease, nextAt, lastErr, awaitsPodAt)
+}
+
+func TestARateLimitDeferralRefusesARewrittenRowAndStopsOnlyItsLane(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	for _, mode := range []string{"drain", "RunOnce"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			runner, _, pool := runnerIn(t, phase.Reviewing, "needs_review", &holderPublisher{}, quietLogger())
+			clock := microClock()
+			now := clock.Now()
+			runner.now, runner.clock, runner.tokens = clock.Now, clock, refusingOwnerTokens{}
+			client := &postingDispatch{t: t}
+			runner.dispatch = client
+			runner.limits = map[githubrest.Budget]rateLimit{
+				githubrest.BudgetCore: {row: 99, err: errors.New("test GitHub limit"), until: now.Add(2 * outboxLease)},
+			}
+			for _, number := range []int{7, 8} {
+				enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, issue, record.TaskPullRequestsClose{
+					Generation: 1, Numbers: []int{number}, Comment: "Close the task pull request.",
+				}, now))
+			}
+			list, err := runner.listDue(ctx, issue, record.LaneLifecycle, nil, now)
+			if err != nil || len(list) != 2 {
+				t.Fatalf("lifecycle lane listed %v (%v), want two closes", list, err)
+			}
+			head, later := list[0], list[1]
+			before, ok := keptColumnsOf(t, pool, later.ID)
+			if !ok {
+				t.Fatalf("later row %d was not queued", later.ID)
+			}
+			rewritten := false
+			runner.records = rewriteBeforeRetry{Store: runner.records, before: func(id int64) {
+				if id != head.ID || rewritten {
+					return
+				}
+				tag, err := pool.Exec(ctx, `update outbox set payload = payload || '{"crit":["probe-unknown"]}'::jsonb where id = $1`, id)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("rewrite the claimed head: %d rows, %v", tag.RowsAffected(), err)
+				}
+				rewritten = true
+			}}
+			for pass := 1; pass <= 3; pass++ {
+				if pass == 3 {
+					clock.advance(outboxLease + time.Microsecond)
+				}
+				enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, issue, record.MessagePost{Body: "Other lane."}, now))
+				if mode == "RunOnce" {
+					if err := runner.RunOnce(ctx); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					runner.drain(ctx, record.LaneKey{Issue: issue, Lane: record.LaneLifecycle}, nil)
+					runner.drain(ctx, record.LaneKey{Issue: issue, Lane: record.LaneBoard}, nil)
+				}
+				if !rewritten {
+					t.Fatal("the limit did not defer the claimed head")
+				}
+				if got, ok := keptColumnsOf(t, pool, head.ID); !ok || got.Attempts != 0 || got.LastError != "" ||
+					!got.NextAt.Equal(head.NextAt) || got.LeaseUntil == nil || !got.LeaseUntil.Equal(now.Add(outboxLease)) {
+					t.Errorf("pass %d changed the refused head %d: present=%t, row=%+v", pass, head.ID, ok, got)
+				}
+				if got, ok := keptColumnsOf(t, pool, later.ID); !ok || got != before {
+					t.Errorf("pass %d after the refused GitHub deferral changed later row %d: present=%t, got %+v, want %+v", pass, later.ID, ok, got, before)
+				}
+				if posted := client.postsTo(issue); posted != pass {
+					t.Errorf("pass %d: the board lane posted %d messages, want %d", pass, posted, pass)
+				}
+			}
+			if counts := runner.UnreadableRows(); counts[string(head.Kind)] != 1 {
+				t.Errorf("after the lease lapsed: unreadable rows=%v, want one %s", counts, head.Kind)
 			}
 		})
 	}
