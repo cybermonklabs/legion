@@ -169,6 +169,51 @@ func TestAnAuxiliaryFailureCannotReturnAnInputThePlanNoLongerNames(t *testing.T)
 	}
 }
 
+// An extra run's failure of a and b returns b, done and not on main, and leaves a where its work is
+// on main (PassedHeadOnMain, the fixture's) or was on main by a fact that has since fallen (WasOnMain
+// alone): no return takes back work that was on main (R7, neverReturns). The control is a whose work
+// was never on main, which goes back to its implementation step too.
+//
+// The fault it catches: revocable reading only today's on-main facts, so the extra run's failure
+// sends a's work that was on main back to its implementation step.
+func TestAnAuxiliaryFailureLeavesAnInputWhoseWorkWasOnMain(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name      string
+		fact, was bool
+		returned  bool
+	}{
+		{name: "on main", fact: true},
+		{name: "WasOnMain alone", was: true},
+		{name: "never on main", returned: true},
+	} {
+		s, effects := Step(auxiliaryGateState(), NewSettle(200))
+		if starts := auxiliaryOwes(effects, "t"); len(starts) != 2 || starts[0].Entry != 8 {
+			t.Fatalf("%s: the fixture must owe T entries 8 and 4: %+v", c.name, starts)
+		}
+		changeTask(t, &s, "a", func(a *Task) { a.PassedHeadOnMain, a.WasOnMain = c.fact, c.was })
+		before := taskIn(t, s, "a")
+		report := Report{Key: "failed-both", Task: "t", Role: Tester, Claim: cTester, Generation: 3,
+			Serving: 3, Entry: 8, Commit: "ht", Verdict: VerdictFail, FailedTasks: []string{"a", "b"}, Record: "late",
+			Body: testBody, Read: AttestationRead{Task: "t", Entry: 8, Position: 1, Attempt: 2, Head: "ht",
+				Inputs: []Input{{Key: "a", Head: "ha"}, {Key: "b", Head: "hb"}}}}
+		next, effects := Step(s, NewReport(210, report))
+		if i := slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectRefuse }); i >= 0 {
+			t.Fatalf("%s: the failure is refused %+v, want it taken: b's work is not on main", c.name, effects[i].Refuse)
+		}
+		a := taskIn(t, next, "a")
+		if c.returned && (a.State != TaskRunning || a.At != 1 || a.Pass != before.Pass+1) {
+			t.Errorf("%s: input a is %s at place %d, pass %d; want it returned to its implementation step, pass %d", c.name, a.State, a.At, a.Pass, before.Pass+1)
+		}
+		if !c.returned && (a.State != before.State || a.At != before.At || a.Pass != before.Pass) {
+			t.Errorf("%s: input a is %s at place %d, pass %d; want it left %s at %d, pass %d", c.name, a.State, a.At, a.Pass, before.State, before.At, before.Pass)
+		}
+		if b := taskIn(t, next, "b"); b.State != TaskRunning || b.At != 1 || b.Pass != 1 {
+			t.Errorf("%s: input b is %s at place %d, pass %d; want it returned to its implementation step, pass 1", c.name, b.State, b.At, b.Pass)
+		}
+	}
+}
+
 func TestAStoredAttestationFromARemovedTargetDoesNotHoldTheMerge(t *testing.T) {
 	t.Parallel()
 	s := auxiliaryGateState()
