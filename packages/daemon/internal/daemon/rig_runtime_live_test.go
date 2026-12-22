@@ -429,6 +429,27 @@ type rigFront struct {
 	roleSeen     map[string]bool
 	refused      []rigFrontRefusal
 	roleReset    *rigRoleReset
+	watchTopic   string
+	watched      rigRegistrationReply
+}
+
+type rigRegistrationReply struct {
+	session string
+	status  int
+	body    string
+}
+
+func (f *rigFront) watchRegistrationTopic(topic string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.watchTopic = topic
+	f.watched = rigRegistrationReply{}
+}
+
+func (f *rigFront) registrationTopicReply(session string) (rigRegistrationReply, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.watched, f.watched.session == session
 }
 
 // rigFrontRefusal is one request the front ended for a blocked session.
@@ -508,13 +529,15 @@ func (f *rigFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		var named struct {
-			SessionID string `json:"session_id"`
-			Role      string `json:"role"`
+			SessionID string   `json:"session_id"`
+			Role      string   `json:"role"`
+			Topics    []string `json:"topics"`
 		}
 		_ = json.Unmarshal(body, &named)
 		req.Body = io.NopCloser(bytes.NewReader(body))
 		req.ContentLength = int64(len(body))
 		f.mu.Lock()
+		watched := req.URL.Path == "/v1/interests/subscribe" && f.watchTopic != "" && slices.Contains(named.Topics, f.watchTopic)
 		blocked, roleHold := f.blocked[named.SessionID], f.blockedRoles[named.Role]
 		var first *rigRoleReset
 		var injected *rigRoleReset
@@ -575,6 +598,17 @@ func (f *rigFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 				f.mu.Unlock()
 			}
 			panic(http.ErrAbortHandler)
+		}
+		if watched {
+			reply := httptest.NewRecorder()
+			f.proxy.ServeHTTP(reply, req)
+			f.mu.Lock()
+			f.watched = rigRegistrationReply{session: named.SessionID, status: reply.Code, body: reply.Body.String()}
+			f.mu.Unlock()
+			maps.Copy(w.Header(), reply.Header())
+			w.WriteHeader(reply.Code)
+			_, _ = w.Write(reply.Body.Bytes())
+			return
 		}
 	}
 	f.proxy.ServeHTTP(w, req)

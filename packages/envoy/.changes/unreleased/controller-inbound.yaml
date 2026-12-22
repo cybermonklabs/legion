@@ -1,0 +1,5 @@
+kind: Changed
+body: Dispatch no longer wakes a project controller through issue routes, claims, document credit or follows. The listener blocks general subscriptions and does not return expired role messages to controller senders. Explicit human contact and controller feeds still reach the controller.
+time: 2026-12-22T09:19:10Z
+custom:
+  Issue: INFRA-9487

@@ -62,11 +62,15 @@ The three share one module, which pins their dependency versions, and one image;
   The outbox keeps the copy for the next holder if the role is unclaimed. It retries if the holder is unresponsive.
   If the keep expires for the last time, Dispatch records the failure on the project without sending another notice.
 
+- Dispatch does not use an issue route, claim, document credit or follow to send an automatic copy to a controller.
+  A person's reply to a thread the controller started, or an ask answer that names it, still reaches it.
+  Dispatch does not treat a session acting for a person as the person for those copies.
+
 - Dispatch gives the nearest architect a copy of a comment or document edit selected for a controller by document credit.
   It also sends the architect a child event selected by the parent issue's controller route.
   Dispatch reads the daemon's published issue roles, starting at the event's own issue and then walking up its ancestors.
   For a private issue, an ancestor outside its project cannot receive the copy.
-  A controller's current role claim or Dispatch's controller records identify direct copies.
+  A current role claim or a Dispatch controller record identifies the session credited on the source.
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
 
@@ -95,6 +99,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A role's holder is a session, and its claim names the holding process: a relaunch takes the role back once the old process stops renewing it.
   A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.
+
+- While a session holds a project controller role, Envoy limits its durable consumer to its own inbox, role delivery and channel-specific Slack app mentions.
+  The daemon's configured channels supply the mention subscriptions. General topics such as Dispatch issues and Slack channel messages are not controller input.
+  A kept role message that a controller sent can expire without a message back to the controller. The drop is still recorded.
 
 - A session's state comes from its last registration alone.
   An `unresponsive` session keeps its claims, and messages wait for it.

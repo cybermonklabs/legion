@@ -92,12 +92,8 @@ type serverWriteState struct {
 	// slowWrites and leaves its record here, so a test can disarm a route and still read what the
 	// hook did before and since.
 	slowWriteRuns sync.Map
-	// newIssueOverride is what the new-issue test hook last set
-	// (POST /api/v1/settings/new-issue/_test and POST /api/v2/_test/settings/new-issue), which GET
-	// /api/v1/settings/new-issue and GET /api/v2/settings/new-issue answer in place of the two
-	// settings Deps carries; nil until a hook call sets one, which is every server without
-	// TestHooksEnabled, since that mounts no hook.
-	newIssueOverride atomic.Pointer[newIssueSettings]
+	// The browser test hook can override the search bar's label without restarting this process.
+	newIssueOverride atomic.Pointer[string]
 	// loneCRCallers is the one log of the callers this server has warned of a lone carriage
 	// return in a write's identifier, which every route it mounts warns through (routeHandler,
 	// warnOfALoneCR), so a caller gets at most one such line every ten minutes across them all.

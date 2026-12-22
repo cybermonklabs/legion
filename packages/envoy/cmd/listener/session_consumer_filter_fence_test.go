@@ -181,7 +181,7 @@ func TestARefollowKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead(t
 	awaitLockUsers(t, &a.deps.consumers.locks, sessionID, 2)
 	// From here this listener's watch delivers nothing: its cache holds the row its own
 	// unsubscribe wrote and no later one.
-	a.harness.registry.StopWatch()
+	a.harness.registry.InterestCache().StopWatch()
 
 	answer := b.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept, added))
 	if answer.Delivery == nil || answer.Delivery.Mode != deliveryModeConsumer {
@@ -232,7 +232,7 @@ func TestARefollowKeepsTheTopicStoredBeforeItsReadWhereTheFenceReadsNoFurther(t 
 	awaitLockUsers(t, &a.deps.consumers.locks, sessionID, 2)
 	// From here this listener's watch delivers nothing: its cache holds the row its own
 	// unsubscribe wrote and no later one.
-	a.harness.registry.StopWatch()
+	a.harness.registry.InterestCache().StopWatch()
 
 	b.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept, added))
 	requireFilters(t, b, sessionID, kept, added)
@@ -273,7 +273,7 @@ func TestARelayRestartKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRe
 	const kept = "notifications.dispatch.issue.RESTARTFENCEKEPT.>"
 	const added = "notifications.dispatch.issue.RESTARTFENCEADD.>"
 	a.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept))
-	a.harness.registry.StopWatch()
+	a.harness.registry.InterestCache().StopWatch()
 
 	answer := b.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept, added))
 	if answer.Delivery == nil || answer.Delivery.Mode != deliveryModeConsumer {
@@ -309,7 +309,7 @@ func TestARelayRestartKeepsTheTopicStoredBeforeItsReadWhereTheFenceReadsNoFurthe
 	const kept = "notifications.dispatch.issue.RESTARTUNJUDGEDKEPT.>"
 	const added = "notifications.dispatch.issue.RESTARTUNJUDGEDADD.>"
 	a.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept))
-	a.harness.registry.StopWatch()
+	a.harness.registry.InterestCache().StopWatch()
 
 	b.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept, added))
 	requireFilters(t, b, sessionID, kept, added)

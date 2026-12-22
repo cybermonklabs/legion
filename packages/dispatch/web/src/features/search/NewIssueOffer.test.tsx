@@ -74,9 +74,8 @@ interface Stubs {
   readonly uploadArtifact: Mock<typeof api.uploadArtifact>;
 }
 
-/** The bar over a project page, its search answering nothing, with the deployment's two
- *  settings as given and every write it could make stubbed. */
-function openBar(settings: { label: string; session: string }): Stubs {
+/** The bar over a project page, with no matching hits and every write stubbed. */
+function openBar(settings: { label: string }): Stubs {
   // No hit at all, which is what makes the bar offer the words as a new issue.
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer([]));
   const newIssueSettings = spyOn(api, "getNewIssueSettings").mockResolvedValue(settings);
@@ -130,7 +129,7 @@ async function offerFor(user: UserEvent): Promise<HTMLElement> {
 
 test("offers words that matched nothing as a new issue and writes nothing until it is pressed", async () => {
   const user = userEvent.setup();
-  const bar = openBar({ label: "from-the-bar", session: "sess-1" });
+  const bar = openBar({ label: "from-the-bar" });
   try {
     await offerFor(user);
     expect(bar.createIssue).not.toHaveBeenCalled();
@@ -139,16 +138,24 @@ test("offers words that matched nothing as a new issue and writes nothing until 
   }
 });
 
-test("accepting writes the words as the issue's first criterion, labels it, routes it and opens it", async () => {
+test("accepting saves the typed words without routing or messaging an agent", async () => {
   const user = userEvent.setup();
-  const bar = openBar({ label: "from-the-bar", session: "sess-1" });
+  // The new browser does not read session, even when an old server supplies it.
+  const olderServer = {
+    label: "from-the-bar",
+    get session(): string {
+      throw new Error("the search bar must not read the old session setting");
+    },
+  };
+  const bar = openBar(olderServer);
   try {
     await user.click(await offerFor(user));
+    await waitFor(() => expect(bar.uploadArtifact).toHaveBeenCalled());
 
-    await waitFor(() => expect(bar.createMessage).toHaveBeenCalled());
     expect(bar.createIssue.mock.calls[0]?.[0]).toEqual({
       labels: ["from-the-bar"],
       project: "CORE",
+      spec: words,
       title: words,
     });
     expect(bar.uploadArtifact.mock.calls[0]?.[0]).toEqual({ issue: "CORE-7" });
@@ -156,36 +163,11 @@ test("accepting writes the words as the issue's first criterion, labels it, rout
       content: `:::check{}\n${words}\n:::\n`,
       name: "verification.md",
     });
-    expect(bar.patchIssue.mock.calls[0]?.[1]).toEqual({ route: "session:sess-1" });
-    expect(bar.createMessage.mock.calls[0]?.[1]).toEqual({
-      body: words,
-      delivery: "aside",
-      target: "session:sess-1",
-    });
     await waitFor(() =>
-      expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-7")
+      expect(screen.getByTestId("search-new-issue-said").textContent).toContain("CORE-7 is made")
     );
-  } finally {
-    bar.restore();
-  }
-});
-
-test("with no session configured it makes the issue and says no conversation was started", async () => {
-  const user = userEvent.setup();
-  const bar = openBar({ label: "from-the-bar", session: "" });
-  try {
-    await user.click(await offerFor(user));
-
-    await waitFor(() =>
-      expect(screen.getByTestId("search-new-issue-said").textContent).toContain(
-        "No conversation was started"
-      )
-    );
-    expect(screen.getByTestId("search-new-issue-said").textContent).toContain("CORE-7 is made");
     expect(bar.patchIssue).not.toHaveBeenCalled();
     expect(bar.createMessage).not.toHaveBeenCalled();
-    // The issue is made and nothing is running on it, so the bar leaves it to the person to
-    // open, on the row that made it.
     expect(screen.getByTestId("current-route").textContent).toBe("/projects/CORE/issues");
     await user.click(screen.getByText("Open CORE-7"));
     await waitFor(() =>
@@ -201,7 +183,7 @@ test("with no session configured it makes the issue and says no conversation was
 // no second issue to make; the line stays, because it says what their press did.
 test("the search catching up withdraws the row and leaves the line about the press", async () => {
   const user = userEvent.setup();
-  const bar = openBar({ label: "from-the-bar", session: "" });
+  const bar = openBar({ label: "" });
   try {
     await user.click(await offerFor(user));
     await waitFor(() => expect(screen.getByText("Open CORE-7")).toBeDefined());
@@ -212,9 +194,7 @@ test("the search catching up withdraws the row and leaves the line about the pre
     });
 
     await waitFor(() => expect(screen.queryByText("Open CORE-7")).toBeNull());
-    expect(screen.getByTestId("search-new-issue-said").textContent).toContain(
-      "CORE-7 is made. No conversation was started"
-    );
+    expect(screen.getByTestId("search-new-issue-said").textContent).toContain("CORE-7 is made");
   } finally {
     bar.restore();
   }
@@ -232,7 +212,7 @@ test("the criterion is the person's words in a check block carrying no attribute
 // (dispatch://INFRA-1042/spec#b-r14) exists to stop.
 test("a write refused after the create reports the issue as made and offers to create no more", async () => {
   const user = userEvent.setup();
-  const bar = openBar({ label: "from-the-bar", session: "sess-1" });
+  const bar = openBar({ label: "from-the-bar" });
   try {
     bar.uploadArtifact.mockRejectedValue(
       new ApiError(400, { code: "ARTIFACT_INPUT", error: "the document was refused" })
@@ -266,7 +246,7 @@ test("a write refused after the create reports the issue as made and offers to c
 // words, which are a composer's.
 test("a create the person stopped says it may have been made, not that it could not be", async () => {
   const user = userEvent.setup();
-  const bar = openBar({ label: "from-the-bar", session: "sess-1" });
+  const bar = openBar({ label: "from-the-bar" });
   try {
     bar.createIssue.mockRejectedValue(
       new NetworkError("/api/v1/issues", new TypeError("Failed to fetch"))
@@ -291,7 +271,7 @@ test("a create the person stopped says it may have been made, not that it could 
 // write's own words.
 test("a write onto the issue the person stopped says it may have landed, not that it was refused", async () => {
   const user = userEvent.setup();
-  const bar = openBar({ label: "from-the-bar", session: "sess-1" });
+  const bar = openBar({ label: "from-the-bar" });
   try {
     bar.uploadArtifact.mockRejectedValue(
       new NetworkError("/api/v1/issues/CORE-7/artifacts", new TypeError("Failed to fetch"))

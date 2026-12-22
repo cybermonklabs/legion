@@ -421,11 +421,12 @@ reaches you as a follower, an author or the issue's route arrives once.
 When an issue has no route and no session holds its claim, a person's comment on it, and its edit,
 reach every session that wrote the issue's spec, by the same mention rule.
 
-If a document credit or a parent issue's child update would notify a Legion controller,
-Dispatch also notifies the issue's architect. For a child update, it starts with the parent
-issue. If that issue has no architect, Dispatch searches its ancestors for the nearest one.
-For a private issue, it uses only an architect in the same project. This route is not a thread
-follow and does not appear in `dispatch followers --comment`.
+Dispatch does not use a route, claim, document credit or follow to send automatic copies to a project's controller.
+Replies by a person to a thread the controller started, and answers by a person that name it, still reach it.
+A document-credit copy that would have gone to the controller goes to the issue's architect instead.
+A child update sent to the parent issue's controller route goes to the parent's architect.
+Dispatch searches ancestors if the issue has no architect. For a private issue, the architect must be in the same project.
+This is not a thread follow and does not change the list from `dispatch followers --comment`.
 
 Two exceptions. When a mention's receipt times out, or its send is stranded for over a minute,
 Dispatch records it as failed though it may have reached you, so the comment can arrive twice:

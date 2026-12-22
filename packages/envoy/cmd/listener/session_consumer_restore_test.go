@@ -457,7 +457,7 @@ func TestADeleteRestoresTheConsumerWithTheTopicItsCacheHasNotHeardOf(t *testing.
 	const probe = "notifications.dispatch.issue.PROBE.>"
 	registering.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	awaitCachedTopics(t, deleting.deps.registry, sessionID, contracts.LegacyAgentSubject(sessionID))
-	deleting.deps.registry.StopWatch()
+	deleting.deps.registry.InterestCache().StopWatch()
 
 	ctx := testwait.Context(t)
 	// The registration that races the delete below, made on the listener the session registers

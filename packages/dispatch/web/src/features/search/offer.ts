@@ -67,10 +67,7 @@ export function press<T>(
   });
 }
 
-/** Where a write of an offer stands once it threw - the create or the send, or a write onto the
- *  issue the create made (`RefusedWrite`): stopped by the person before Dispatch confirmed it,
- *  when it may have landed and there is no refusal to report, or refused, with Dispatch's reason
- *  (`whenSilent` where it gave none). */
+/** A write that Dispatch refused, or one the person stopped before Dispatch confirmed it. */
 export type UnconfirmedWrite =
   | { readonly kind: "refused"; readonly refusal: string }
   | { readonly kind: "stopped" };

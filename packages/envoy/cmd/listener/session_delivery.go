@@ -156,6 +156,8 @@ type sessionDeliveryOutcome struct {
 	// names the start and gap that create was fixed at, and its landing, not this registration,
 	// repairs the consumer and starts the relay (sessionDelivery.land).
 	creating bool
+	// A heartbeat must recheck a restriction that hid topics still present in the row.
+	controllerNarrowed bool
 	// warnings are the answer's warnings about delivery: the failure of the session's last create,
 	// which this registration's create makes again (keptCreate.warning).
 	warnings []string
@@ -1196,7 +1198,11 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		}
 		return m.consumerAnswer(body.SessionID, streamID, epoch, creating.start, gap, true), nil, unlock
 	}
-	filter := sessionConsumerFilter(body.SessionID, topics)
+	allowed, err := controllerConsumerTopics(bus.WithLockHeld(ctx), d.registry, body.SessionID, topics)
+	if err != nil {
+		return sessionDeliveryOutcome{}, &deliveryRefusal{unanswered: err}, unlock
+	}
+	filter := sessionConsumerFilter(body.SessionID, allowed)
 	kept := m.keptStart(body.SessionID)
 	var start bus.SessionConsumerStart
 	var create *bus.SessionConsumerCreate
@@ -1256,7 +1262,9 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		// The lock the caller is handed is released once, on every path out of its pass
 		// (registerPass): a session lock held by nobody would stop every later call for that
 		// session, this listener's relay restarts among them.
-		return m.consumerAnswer(body.SessionID, streamID, epoch, start, gap, false), nil, unlock
+		outcome := m.consumerAnswer(body.SessionID, streamID, epoch, start, gap, false)
+		outcome.controllerNarrowed = len(allowed) != len(topics)
+		return outcome, nil, unlock
 	}
 	outcome, refusal := m.sendCreate(ctx, d, body.SessionID, streamID, epoch, gap, create)
 	if refusal != nil {
@@ -1270,6 +1278,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	if kept.start > 0 {
 		outcome.warnings = append(outcome.warnings, kept.warning(body.SessionID))
 	}
+	outcome.controllerNarrowed = len(allowed) != len(topics)
 	return outcome, nil, unlock
 }
 
@@ -2504,6 +2513,10 @@ func filterTakes(topic string) bool {
 // next registration takes it out of the row and names it. A nil m, which only a test calls it on,
 // logs nothing. It asks nothing of the deployed stream's subjects (sessionConsumerFilter).
 func (m *sessionDelivery) storedRowFilter(ctx context.Context, registry *store.Registry, sessionID string, topics []string) ([]string, error) {
+	topics, err := controllerConsumerTopics(ctx, registry, sessionID, topics)
+	if err != nil {
+		return nil, fmt.Errorf("read controller claims for %s: %w", sessionID, err)
+	}
 	holders, err := registry.ReadLaneHolders(ctx, topics)
 	if err != nil {
 		return nil, fmt.Errorf("decide whether %s holds a controller notice lane: %w", sessionID, err)

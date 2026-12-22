@@ -2612,10 +2612,20 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				writeJSONError(w, listenerwire.FaultStatus, err.Error())
 				return
 			}
+			ctx := r.Context()
+			if subject != "" {
+				var cancel context.CancelFunc
+				ctx, cancel = clock.WithShownTimeout(clk, ctx, listenerSendRequestBudget)
+				defer cancel()
+			}
 			rows := make([]listenerwire.InterestRow, 0, len(items))
 			for _, item := range items {
 				if subject != "" {
-					item.Topics = store.MatchingTopics(item.Topics, subject)
+					item.Topics, err = controllerMatchingTopics(ctx, registry, item, subject)
+					if err != nil {
+						writeBusUnavailable(w, err)
+						return
+					}
 					if len(item.Topics) == 0 {
 						continue
 					}
@@ -2647,7 +2657,11 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			}
 			item.Topics = edgeScopeOf(r, repositories).topics(sessionID, item.Topics)
 			if subject != "" {
-				item.Topics = store.MatchingTopics(item.Topics, subject)
+				item.Topics, err = controllerMatchingTopics(ctx, registry, item, subject)
+				if err != nil {
+					writeBusUnavailable(w, err)
+					return
+				}
 			}
 			writeJSON(w, http.StatusOK, interestRowFor(sessions, item))
 		case http.MethodDelete:
@@ -2782,22 +2796,10 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 // for (bus.SessionConsumerName) names no session whose messages could be handed over, and is
 // answered 400 before anything is written.
 //
-// A claim that landed over another session's claim of a Legion controller role narrows that
-// session before it is answered (narrowFormerHolder), as an unsubscribe does: its known-session
-// record is written from its stored row, which the claim took the role's topic off, and its
-// consumer is filtered on that row again, which drops the role's controller notice lane now that
-// the claim, read from the role bucket stream's leader, names the claimant (storedRowFilter). A
-// notice published once the claim is answered reaches the new holder alone. What stays open: a
-// notice published between the claim's write and that filter write still reaches the former
-// holder. Everything after the claim's write - the claimant's topic merged again, the old holder's
-// topic taken off its row, the record write, the wait for the former holder's session lock (which
-// a registration holds across its consumer call and its writes) and the fenced filter write - runs
-// inside this route's budget (sendRequestBudget), so that window ends, at the latest, 3.5 s after
-// the request arrived. A narrowing that did not land by then is logged at WARN naming the role,
-// the lane and both sessions, and the lane stays on the former holder's consumer until its next
-// registration (a heartbeat, at most 90 s) or its relay's restart. A stopped former holder has no
-// entry, so its record keeps the lane, which the publish count judges by the claim
-// (recipientCounts).
+// The route re-filters both controllers after a takeover. The former holder can receive its
+// saved follows again. The claimant's relay checks the standing claim if its consumer has not
+// yet narrowed. A failed former-holder filter write is logged and repaired at its next heartbeat
+// or when its relay restarts.
 //
 // The refresh of the claimant's registration can make its session live again, as a registration
 // that returns a session does (subscribeHandler): a process that resumed a session claims its role
@@ -3255,7 +3257,19 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				}
 			}
 			tries := &takeoverTries{cfg: *d.delivery, claimant: body.SessionID, role: body.Role}
-			item, err := d.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
+			var unlockClaim func()
+			claimCtx := ctx
+			_, controller := controllerProject(body.Role)
+			if controller && d.consumers != nil {
+				var err error
+				unlockClaim, err = d.consumers.locks.lockWithin(ctx, body.SessionID)
+				if err != nil {
+					writeBusUnavailable(w, err)
+					return
+				}
+				claimCtx = bus.WithLockHeld(ctx)
+			}
+			item, err := d.registry.SetRoleWithPrevious(claimCtx, store.RoleClaimRequest{
 				SessionID:           body.SessionID,
 				MachineID:           machineID,
 				ClientInstanceID:    claimantInstanceID,
@@ -3269,6 +3283,9 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				BeforeTry:           tries.beforeTry,
 				Sent:                sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"),
 			})
+			if unlockClaim != nil {
+				unlockClaim()
+			}
 			// Neither wrote a claim, and both are the client's to make again: every try met a
 			// conflict until the deadline, or a try's takeover record did not store.
 			if errors.Is(err, store.ErrRoleClaimContended) || errors.Is(err, errTakeoverUnrecorded) {
@@ -3354,17 +3371,20 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				return
 			}
 			landed = true
+			var refilterErr error
+			if controller && d.consumers != nil && d.consumers.consumers != nil {
+				d.consumers.registrations.mark(body.SessionID)
+				refilterErr = d.consumers.storedFilterWrite(ctx, d.registry, body.SessionID, filterAfterControllerClaim)
+			}
 			// A claim that names the session it replaces writes that session's handover record
 			// before the claim's own handover reads the role's records (claimHandover), so the
 			// first pass runs there: the warning is the claim's answer where nothing of that
 			// session is handed over, and the error the 503 of a claim that stands with no record.
 			handoverWarning, handoverErr := claimHandover(ctx, r, d, logger, body.Role, replaced, body.SessionID, tries.replaced == replaced)
 			startHandover(*d.delivery, body.Role, runTakenRoleDrain)
-			// A claim that took a controller role from another session narrows that session
-			// before it is answered, within this route's budget (narrowFormerHolder), so a notice
-			// published once this claim is answered reaches the new holder alone.
+			// The former holder's stored follows may be eligible again.
 			if tries.replaced != "" {
-				narrowFormerHolder(ctx, d, logger, body.Role, body.SessionID, tries.replaced)
+				refilterFormerHolder(ctx, d, logger, body.Role, body.SessionID, tries.replaced)
 			}
 			if handoverErr != nil {
 				logger.Warn("listener role claim landed, but the handover of the session it replaces was not judged or its record did not store; the claim is answered 503 so its client claims again",
@@ -3374,6 +3394,10 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 					slog.String("error", handoverErr.Error()))
 				w.Header().Set("Retry-After", "1")
 				writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: handoverErr.Error(), Code: listenerwire.CodeHandoverUnrecorded})
+				return
+			}
+			if refilterErr != nil {
+				writeBusUnavailable(w, fmt.Errorf("the role claim landed but the controller consumer filter could not be confirmed: %w", refilterErr))
 				return
 			}
 			answer := roleSetResponse{Interest: item}
@@ -4601,32 +4625,22 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			writeEdgeReleaseRefusal(ctx, w, err)
 			return
 		}
+		controllerRefusal, err := d.controllerSubscriptionRefusal(ctx, body.SessionID, body.Topics)
+		if err != nil {
+			writeBusUnavailable(w, err)
+			return
+		}
+		if controllerRefusal != nil {
+			controllerRefusal.write(w)
+			return
+		}
 		// The relay holds the session's frames to the projects of the token this registration was
 		// admitted on, which it keeps in memory and never reads back from a stored record
 		// (edge_frames.go). It is recorded before the registration writes the session's entry, so
 		// the relay the entry's write starts already has it.
 		d.consumers.admitHeld(r, body.SessionID)
-		// One read and one merge decide this registration's topics, which are both the row it
-		// stores and the filter of the session's own consumer (store.Registry.PlanInterest). The
-		// claim of the controller role behind a project's notice lane
-		// (notifications.legion.<project>.controller, where a Legion daemon of an earlier
-		// release publishes its controller notices) is read
-		// for the topics the body names and for the row it already holds together, since either
-		// may name that lane, which its holder registers because a Legion controller receives
-		// that lane from its own consumer now and from no core subscription of its own: a
-		// heartbeat whose body leaves the lane out therefore keeps it in the filter
-		// and in the row alike, and the write below stores this plan rather than deciding it a
-		// second time (store.Registry.UpsertPlanned).
-		//
-		// The session holds that role when the role's claim record names it, read from the claim
-		// bucket and not from this listener's copy of the claims, which can lack a claim the
-		// store gives the session or name one the store has moved to another session. The claim
-		// is read only when one of the two names such a lane, so no other registration waits on
-		// it, and a registration whose claim read did not answer or failed is refused the
-		// bus-unavailable 503 rather than stored without the lane: the stored topics are the
-		// consumer's filter, and a notice published while the lane is out of it reaches the
-		// controller on no later path. The row's own read is the registry cache's on every
-		// heartbeat, and one that fails refuses the registration as the write it precedes would.
+		// Keep the desired topics in the row so a role ending can restore existing follows.
+		// The consumer and relay check the standing claim separately.
 		requested := append(slices.Clone(body.Topics), contracts.LegacyAgentSubject(body.SessionID))
 		// Every requested topic is planned: the merge drops a private-subject topic from the plan
 		// (store.MergedTopics), each pass keeps out of its plan the topics the session's consumer

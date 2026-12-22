@@ -151,6 +151,10 @@ func readControllerInboundTranscript(body []byte, session, model string) ([]cont
 			return nil, fmt.Errorf("line %d: %w", lineNumber, err)
 		}
 		if !header {
+			// A titled Oh My Pi transcript starts with a title slot, then its session header.
+			if lineNumber == 1 && entry.Type == "title" {
+				continue
+			}
 			if entry.Type != "session" || entry.ID != session {
 				return nil, fmt.Errorf("transcript starts with %s %q, want session %s", entry.Type, entry.ID, session)
 			}

@@ -19,8 +19,8 @@ import (
 const controllerFeedProof = "scripts/e2e/controller-feeds.sh"
 
 func TestControllerFeedsLive(t *testing.T) {
-	a := startControllerInboundRig(t, controllerFeedProof, "FEEDA", nil, "notifications.dispatch.issue.FEEDA.*.controller.feed")
-	b := startControllerInboundRig(t, controllerFeedProof, "FEEDB", a, "notifications.dispatch.issue.FEEDB.*.controller.feed")
+	a := startControllerInboundRig(t, controllerFeedProof, "FEEDA", nil)
+	b := startControllerInboundRig(t, controllerFeedProof, "FEEDB", a)
 	db, err := pgxpool.New(t.Context(), a.scratch.database)
 	if err != nil {
 		t.Fatal(err)

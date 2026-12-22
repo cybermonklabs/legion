@@ -1148,14 +1148,14 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	if err := deps.lanes.statement(func() error {
 		var err error
 		found, err = loadLookups(ctx, deps.Store.Pool, want)
+		if err == nil {
+			found.loadControllerProjects(ctx, deps.Store.Pool, want, deps)
+		}
 		return err
 	}); err != nil {
 		return nil, err
 	}
-	found.readControllerClaims(ctx, deps)
-	// What the attempts that name no session yet hold back, which the destinations below read
-	// of every session they would send a copy to (unpinnedRoleMentions, mentionHolds).
-	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
+	resolved := found.resolveCopyRoles(ctx, deps, want)
 	for _, event := range resolvable {
 		to, err := eventDestinations(ctx, deps, event, found)
 		event.destinationsOf, event.mentionPending, event.resolveErr = to.list, to.mentionPending, err
@@ -1176,7 +1176,12 @@ type destinations struct {
 	delivered      map[string]struct{}
 	mentions       mentionDeliveries
 	mentionPending bool
+	humanMention   bool
 	fallback       architectFallback
+	wanted         *wanted
+	controllers    controllerHolders
+	copyRoles      map[string]roleResolution
+	controllerErr  error
 }
 
 func (d *destinations) add(subject, label, id string) {
@@ -1212,9 +1217,9 @@ func (d *destinations) addDestination(dest destination) {
 // pass that publishes it reads from the attempts as they stand then (destinations.leftTo,
 // publishFallbackCopies). What reaches this keying is a session whose mentions have settled, or
 // one no attempt of the comment names, which is published to under the event's own key.
-func (d *destinations) addSession(sessionID, label, id string) bool {
-	if d.leftToMention(sessionID) {
-		return false
+func (d *destinations) addSession(sessionID, label, id string, deliberate bool) {
+	if !d.allowsSession(sessionID, deliberate) || d.leftToMention(sessionID) {
+		return
 	}
 	d.addDestination(destination{
 		subject:   contracts.LegacyAgentSubject(sessionID),
@@ -1222,13 +1227,14 @@ func (d *destinations) addSession(sessionID, label, id string) bool {
 		id:        id,
 		dedupeKey: d.mentions.fallbackKeys[sessionID],
 	})
-	return true
 }
 
 func (d *destinations) addCreditSession(sessionID, label string, leave threadLeave) {
-	if d.addSession(sessionID, label, sessionID) && leave.keeps(d.fallback.session) {
+	_, held := d.mentions.held[contracts.LegacyAgentSubject(sessionID)]
+	if !held && !mentionDecidesTheCopy(d.mentions.holds().state(sessionID)) && leave.keeps(d.fallback.session) {
 		d.fallback.checkController(sessionID)
 	}
+	d.addSession(sessionID, label, sessionID, false)
 }
 
 // addWorkingSession adds the subject of a session the owner's own work names - the session its
@@ -1258,6 +1264,9 @@ func (d *destinations) addCreditSession(sessionID, label string, leave threadLea
 // row of the role's own topic, so the holder's later events flow again and the comment reaches
 // it once, by that row (holdsTheForwardAsARow, unnamedForwardBound).
 func (d *destinations) addWorkingSession(sessionID, label, id, visibilityProject string) {
+	if !d.allowsSession(sessionID, false) {
+		return
+	}
 	hold := d.workingSessionHold(sessionID)
 	if hold == copyLeftToTheMention {
 		return
@@ -1270,12 +1279,6 @@ func (d *destinations) addWorkingSession(sessionID, label, id, visibilityProject
 		visibilityProject: visibilityProject,
 		waiting:           hold == copyWaitsForAnUnnamedMention,
 	})
-}
-
-func (d *destinations) addSessions(sessionIDs []string, label string) {
-	for _, sessionID := range sessionIDs {
-		d.addSession(sessionID, label, sessionID)
-	}
 }
 
 // eventDestinations lists item's destinations in the order they are recorded: its owner's
@@ -1343,7 +1346,7 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 
 // selectEventDestinations reads routing and attempt state without settling attempts or keeping
 // fallback copies. The publisher executes actions and selects again. Write answers do neither.
-func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
+func selectEventDestinations(item *batchEvent, look lookup) (_ *destinations, resultErr error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
 	var err error
@@ -1352,6 +1355,7 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 		if d.mentions, err = look.mentionDeliveries(commentID); err != nil {
 			return d, err
 		}
+		d.humanMention = personWrote(event)
 	}
 	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
 	if _, collecting := look.(*wanted); !collecting {
@@ -1367,6 +1371,23 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 	routing := item.routing
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
 		payloadString(event.Payload, "target") != ""
+	switch l := look.(type) {
+	case *wanted:
+		d.wanted = l
+		if event.Notify && !targeted {
+			l.controllerCopies = true
+		}
+	case *lookups:
+		d.controllers, d.copyRoles = l.currentControllers, l.copyRoles
+	}
+	defer func() {
+		if d.controllerErr != nil {
+			resultErr = errors.Join(resultErr, d.controllerErr)
+		}
+		if event.Type == "ask.answered" && personWrote(event) {
+			d.dedupeControllerAnswer()
+		}
+	}()
 	if event.Notify && !targeted {
 		var selectedRoute *string
 		if !suppressesCurrentRoute(event.Payload, routing.route, d) {
@@ -1414,7 +1435,15 @@ func addRoute(d *destinations, route *string) error {
 	}
 	switch parsed.Kind {
 	case "role":
-		d.addRole(parsed.ID, "publish route", *route)
+		if d.allowsRole(parsed.ID, false) {
+			d.addRole(parsed.ID, "publish route", *route)
+		} else if holder := d.copyRoles[parsed.ID].resolution.Holder; holder != "" && d.humanMention {
+			// A mention of the holder does not address whoever takes the route's role next.
+			_, roleNamed := d.mentions.targets.states[*route]
+			if _, _, holderNamed := d.mentions.sessionAddress(holder, d.copyRoles); holderNamed && !roleNamed {
+				d.addWorkingSession(holder, "publish mention fallback to", holder, "")
+			}
+		}
 	case "session":
 		d.addWorkingSession(parsed.ID, "publish route", *route, "")
 	default:
@@ -1466,7 +1495,10 @@ func addPreviousClaimant(event model.Event, d *destinations) {
 	if sessionID == "" || event.Actor.SameAs(model.Actor{Kind: "session", ID: sessionID}) {
 		return
 	}
-	d.addSessions([]string{sessionID}, "publish claim change to")
+	if d.wanted != nil {
+		d.wanted.controllerCopies = true
+	}
+	d.addSession(sessionID, "publish claim change to", sessionID, false)
 }
 
 // payloadPreviousClaimSession reads the session id out of an event payload's previous claim,
@@ -1525,18 +1557,23 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 	if askID == "" {
 		return nil
 	}
+	if d.wanted != nil {
+		d.wanted.controllerCopies = true
+	}
 	followers, err := look.followers(askID)
 	if err != nil {
 		return err
 	}
-	var sessionIDs []string
+	var author string
+	if personWrote(event) && (event.Type == "comment.created" || event.Type == "ask.answered") {
+		author = look.askAuthor(askID)
+	}
 	for _, follower := range followers {
 		if event.Actor.SameAs(model.Actor{Kind: "session", ID: follower}) {
 			continue
 		}
-		sessionIDs = append(sessionIDs, follower)
+		d.addSession(follower, "publish follower route to", follower, follower == author)
 	}
-	d.addSessions(sessionIDs, "publish follower route to")
 	return nil
 }
 
@@ -1558,6 +1595,7 @@ func addAnswerParties(event model.Event, d *destinations) {
 	if event.Type != "ask.answered" {
 		return
 	}
+	deliberate := personWrote(event)
 	for _, target := range payloadStrings(event.Payload, "named_targets") {
 		route, err := model.ParseRoute(target)
 		if err != nil {
@@ -1565,9 +1603,17 @@ func addAnswerParties(event model.Event, d *destinations) {
 		}
 		switch route.Kind {
 		case "session":
-			d.addSessions([]string{route.ID}, "publish answer party route to")
+			if d.wanted != nil {
+				d.wanted.controllerCopies = true
+			}
+			d.addSession(route.ID, "publish answer party route to", route.ID, deliberate)
 		case "role":
-			d.addRole(route.ID, "publish answer party route to", target)
+			if d.wanted != nil {
+				d.wanted.controllerCopies = true
+			}
+			if d.allowsRole(route.ID, deliberate) {
+				d.addRole(route.ID, "publish answer party route to", target)
+			}
 		}
 	}
 }
@@ -1750,19 +1796,10 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 	// two arms that read credits ask it: no other event type leaves a session out.
 	var claimed bool
 	var failedMentions map[string]string
-	consider := func(sessionID string) {
+	consider := func(sessionID string, deliberate bool) {
 		if filter.keep(sessionID) {
-			d.addSession(sessionID, "publish author route to", sessionID)
+			d.addSession(sessionID, "publish author route to", sessionID, deliberate)
 		}
-	}
-	considerLoaded := func(author model.Actor, found bool, err error) error {
-		if err != nil {
-			return err
-		}
-		if found && author.Kind == "session" {
-			consider(author.ID)
-		}
-		return nil
 	}
 	// readFailedMentions reads, once for the event whichever rule asks first, the one thing that
 	// keeps a session a rule would otherwise leave out and that is not in the destination build
@@ -1829,6 +1866,13 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 			if err != nil {
 				return err
 			}
+			var rootSession string
+			if d.wanted != nil || len(d.controllers.sessions) > 0 || d.controllers.unread != nil {
+				rootSession, err = commentReplyAuthor(event, look)
+				if err != nil {
+					return err
+				}
+			}
 			// A session that left the thread is reached by a mention of it alone: it is kept
 			// only where a mention of this comment decides its copy, which the mention rule then
 			// leaves to the mention or publishes as its fallback (threadLeave). A member of the
@@ -1839,7 +1883,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 				switch {
 				case !leave.keeps(recipient.sessionID):
 				case recipient.fromThread:
-					consider(recipient.sessionID)
+					consider(recipient.sessionID, recipient.sessionID == rootSession)
 				default:
 					considerCredit(recipient.sessionID, leave)
 				}
@@ -1881,13 +1925,35 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 				return err
 			}
 			if found && author.Kind == "session" && leave.keeps(author.ID) {
-				consider(author.ID)
+				consider(author.ID, false)
 			}
 		}
 	case "message.created", "message.answered", "message.edited", "message.deleted":
 		if inReplyTo := payloadString(event.Payload, "in_reply_to"); inReplyTo != "" {
-			if err := considerLoaded(look.messageAuthor(inReplyTo)); err != nil {
+			parent, parentFound, err := look.messageAuthor(inReplyTo)
+			if err != nil {
 				return err
+			}
+			var rootSession string
+			if (event.Type == "message.created" || event.Type == "message.answered") && personWrote(event) &&
+				(d.wanted != nil || len(d.controllers.sessions) > 0 || d.controllers.unread != nil) {
+				root, found, err := look.rootMessageAuthor(inReplyTo)
+				if err != nil {
+					return err
+				}
+				if found && root.Kind == "session" {
+					rootSession = root.ID
+				}
+			}
+			if parentFound && parent.Kind == "session" {
+				consider(parent.ID, parent.ID == rootSession)
+			}
+			if rootSession != "" && rootSession != parent.ID {
+				if d.controllerSession(rootSession) {
+					consider(rootSession, true)
+				} else if d.controllers.unread != nil {
+					d.controllerErr = d.controllers.unread
+				}
 			}
 		}
 	case "subscription.removed", "ask.follower_added", "ask.follower_removed",
@@ -1895,7 +1961,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		// The target is the unsubscribed, added, or removed session itself, carried directly
 		// in the payload — there is no thread or ask to walk to find it.
 		if sessionID := payloadString(event.Payload, "session_id"); sessionID != "" {
-			consider(sessionID)
+			consider(sessionID, false)
 		}
 	case "artifact.human_edited":
 		if document := payloadString(event.Payload, "artifact_id"); document != "" {

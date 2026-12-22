@@ -340,5 +340,9 @@ Results are grouped by the issue or document they belong to. Choosing a document
 document and highlights the first place the words appear. Text typed into a live document can take
 about two seconds to show up in search.
 
+If no result matches, you can accept the offer to make an issue in the current project.
+Dispatch saves your words in the issue's primary document and first verification criterion.
+The search bar does not route the issue or send a message to an agent.
+
 [Keyboard shortcuts](/legion/dispatch/keyboard/#the-help-and-the-palette) covers the palette's
 other modes.

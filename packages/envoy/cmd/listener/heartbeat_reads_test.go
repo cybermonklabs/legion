@@ -31,19 +31,11 @@ import (
 // else, but for a pull request of the session's own consumer, which its relay sends at each pull's
 // expiry and which is counted apart.
 //
-// Each heartbeat must take the unchanged path and send exactly the update of the session's entry,
-// the two leader reads of its known-session record (the admission's and the fence's), and a read
-// and a write of the claim of each role it holds (its renewal): no CONSUMER.INFO, no STREAM.INFO,
-// and nothing else. The rows: a session holding one role; one following a GitHub repository whose
-// unwired warning the listener's cache holds fresh, which is still warned with no stream read; one
-// following a topic no subject the listener holds captures, which is still warned with no read of
-// the deployed subjects; and a session holding the controller roles of two projects and following
-// both their notice lanes, which its request and its stored row both name, whose planning from the
-// cache adds one leader read of each lane's claim from the role bucket (store.Registry's
-// ReadLaneHolders) and no read of any other role. Each role-bucket leader read names its key only
-// in its body, so that row decodes each one's last_by_subj and counts it by key: a heartbeat that
-// read one lane twice and the other not at all would show two reads on the subject as surely as
-// the right two.
+// Each heartbeat takes the unchanged path. It updates the session entry, reads the known-session
+// record twice, and reads and writes each renewed role claim. Refusing an ambient follow also
+// needs one leader read of this session's interest row, not a stream or consumer read. When
+// following named controller roles, the route reads each named controller claim from the leader
+// once to prove that the session may follow it. The wire records the key of each authoritative read.
 func TestAnUnchangedHeartbeatReadsNoConsumerAndNoStream(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -53,7 +45,7 @@ func TestAnUnchangedHeartbeatReadsNoConsumerAndNoStream(t *testing.T) {
 		{"a session holding a role", readsRowRole},
 		{"a repository whose warning the cache holds fresh", readsRowRepository},
 		{"a topic the held subjects do not capture", readsRowUncaptured},
-		{"the notice lanes of two controller roles", readsRowControllerLanes},
+		{"the role lanes of two controller roles", readsRowControllerLanes},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -136,21 +128,21 @@ func heartbeatRequests(t *testing.T, wire *causeWire, from int, consumer string)
 	return requests, pulls
 }
 
-// unchangedHeartbeatRequests is what one unchanged heartbeat of sessionID sends: the update of its
-// entry, the two leader reads of its known-session record, a direct get and a conditional write of
-// the claim of each of renewed (store.Registry.RenewRoleClaims), and a leader read of the claim of
-// each of lanes, the controller roles of the notice lanes it follows (store.Registry.ReadLaneHolders).
-func unchangedHeartbeatRequests(sessionID string, renewed, lanes []string) map[string]int {
+// The exact request set includes the scoped authority read only for a registration that needs it.
+func unchangedHeartbeatRequests(sessionID string, renewed, controllerRoles []string, ambient bool) map[string]int {
 	want := map[string]int{
 		"write " + testnats.KVSubject(bus.SessionBucket, sessionID):            1,
 		"leader read " + testnats.KVSubject(bus.KnownSessionBucket, sessionID): 2,
+	}
+	if ambient {
+		want["leader read "+testnats.KVSubject(bus.InterestBucket, sessionID)] = 1
 	}
 	for _, role := range renewed {
 		key := testnats.KVSubject(bus.RoleClaimBucket, store.RoleClaimKeyOf(role))
 		want["direct get "+key]++
 		want["write "+key]++
 	}
-	for _, role := range lanes {
+	for _, role := range controllerRoles {
 		want["leader read "+testnats.KVSubject(bus.RoleClaimBucket, role)]++
 	}
 	return want
@@ -180,8 +172,7 @@ func requireHeartbeatRequests(t *testing.T, c *causeCase, s *causeSession, what 
 		t.Errorf("%s sent %d STREAM.INFO requests, want none: an unchanged heartbeat reads no stream state", what, streams)
 	}
 	if !maps.Equal(got, want) {
-		t.Errorf("%s sent %v, want exactly %v: the entry's update, the two leader reads of the known-session record, the read and the write of each held role's claim, and one leader read of each followed controller lane's claim",
-			what, got, want)
+		t.Errorf("%s sent %v, want exactly %v", what, got, want)
 	}
 	return answer, got
 }
@@ -197,7 +188,7 @@ func readsRowRole(t *testing.T) {
 	causeClaim(t, c.a, s, role)
 	c.register(t, s, "the registration after the session's claim of "+role, wantFullPath)
 	c.register(t, s, "the heartbeat that finds the session kept", wantUnchangedPath)
-	want := unchangedHeartbeatRequests(s.id, []string{role}, nil)
+	want := unchangedHeartbeatRequests(s.id, []string{role}, nil, true)
 	for heartbeat := range 2 {
 		requireHeartbeatRequests(t, c, s, fmt.Sprintf("unchanged heartbeat %d of a session holding %s", heartbeat+1, role), want)
 	}
@@ -220,7 +211,7 @@ func readsRowRepository(t *testing.T) {
 	}
 	awaitPulled(t, c.a.consumers, []string{s.id})
 	c.register(t, s, "the heartbeat that finds the session kept", wantUnchangedPath)
-	want := unchangedHeartbeatRequests(s.id, nil, nil)
+	want := unchangedHeartbeatRequests(s.id, nil, nil, true)
 	for heartbeat := range 2 {
 		answer, _ := requireHeartbeatRequests(t, c, s, fmt.Sprintf("unchanged heartbeat %d of a session following %s", heartbeat+1, topic), want)
 		if !warned(answer) {
@@ -242,34 +233,29 @@ func readsRowUncaptured(t *testing.T) {
 	requireCauseUncapturedWarning(t, c.register(t, s, "the first registration", wantFullPath), s, rollTopic, true)
 	awaitPulled(t, c.a.consumers, []string{s.id})
 	c.register(t, s, "the heartbeat that finds the session kept", wantUnchangedPath)
-	want := unchangedHeartbeatRequests(s.id, nil, nil)
+	want := unchangedHeartbeatRequests(s.id, nil, nil, true)
 	for heartbeat := range 2 {
 		answer, _ := requireHeartbeatRequests(t, c, s, fmt.Sprintf("unchanged heartbeat %d of a session following %s", heartbeat+1, rollTopic), want)
 		requireCauseUncapturedWarning(t, answer, s, rollTopic, true)
 	}
 }
 
-// readsRowControllerLanes is the row of a session that holds the controller roles of two projects
-// and follows both their notice lanes, which its request names and, once it holds both claims, its
-// stored row too. Each heartbeat renews both claims and reads each lane's claim from the role
-// bucket's leader once, for the request and the row together.
+// Each controller lane named in the heartbeat requires its own claim, not the first claim's
+// authority alone. The unchanged path renews both roles without reading the session's consumer.
 func readsRowControllerLanes(t *testing.T) {
 	roles := []string{contracts.ControllerRoleToken("hbreadsa"), contracts.ControllerRoleToken("hbreadsb")}
 	lanes := make([]string, 0, len(roles))
 	for _, role := range roles {
-		lane, ok := bus.ControllerNoticeLane(role)
-		if !ok {
-			t.Fatalf("%s names no controller notice lane", role)
-		}
-		lanes = append(lanes, lane)
+		lanes = append(lanes, contracts.RoleTopicPrefix+contracts.RoleProject(role)+"."+role)
 	}
 	c := newQuietCauseCase(t, causeRigConfig{})
-	s := newCauseSession(t, "reads_lanes", append([]string{"notifications.team.reads"}, lanes...)...)
+	s := newCauseSession(t, "reads_lanes")
 	c.register(t, s, "the first registration", wantFullPath)
 	awaitPulled(t, c.a.consumers, []string{s.id})
 	for _, role := range roles {
 		causeClaim(t, c.a, s, role)
 	}
+	s.body = s.body.with("topics", lanes)
 	answer := c.register(t, s, "the registration after the session's claims of both controller roles", wantFullPath)
 	row := bucketInterestRow(t, c.a.harness.client, s.id)
 	for _, lane := range lanes {
@@ -278,13 +264,13 @@ func readsRowControllerLanes(t *testing.T) {
 		}
 	}
 	c.register(t, s, "the heartbeat that finds the session kept", wantUnchangedPath)
-	want := unchangedHeartbeatRequests(s.id, roles, roles)
+	want := unchangedHeartbeatRequests(s.id, roles, roles, false)
 	laneReads := make(map[string]string, len(roles))
 	for _, role := range roles {
 		laneReads["leader read "+testnats.KVSubject(bus.RoleClaimBucket, role)] = role
 	}
 	for heartbeat := range 2 {
-		what := fmt.Sprintf("unchanged heartbeat %d of a session following the notice lanes of %v", heartbeat+1, roles)
+		what := fmt.Sprintf("unchanged heartbeat %d of a session following the role lanes of %v", heartbeat+1, roles)
 		_, got := requireHeartbeatRequests(t, c, s, what, want)
 		for read, role := range laneReads {
 			if got[read] != 1 {

@@ -281,7 +281,7 @@ func TestARegistrationThisListenerDidNotAnswerSettlesOnTheBucketsRowWhereTheFenc
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", followed))
 	// From here this listener's watch delivers nothing: its cache holds the row its own
 	// registration wrote and no later one.
-	rig.harness.registry.StopWatch()
+	rig.harness.registry.InterestCache().StopWatch()
 
 	// The registration on the other listener, answered 200 for a topic of its own, stored in the
 	// window between this registration's row and the session entry whose write fails: the settle

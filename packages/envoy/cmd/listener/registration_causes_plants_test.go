@@ -57,22 +57,16 @@ var causeRows = map[registrationCause]causeRow{
 const (
 	causeRelayPausedNoConsumer = "session relay paused: the session has no consumer; its next registration creates one"
 	causeFilterUnjudged        = "session consumer filter written and left unjudged"
-	causeFormerUnnarrowed      = "listener role takeover left the former holder's consumer filter unnarrowed"
+	causeFormerUnnarrowed      = "listener role takeover could not confirm the former holder's consumer filter"
 	causeRecordStands          = "listener known-session record not written; the record that stands names this registration's principal"
 	causeRepairReadFailed      = "listener could not read the record of a session whose consumer it is repairing"
 )
 
-// causeControllerRole is the Legion controller role the rows that move a controller lane claim; its
-// notice lane is causeControllerLane.
-const causeControllerRole = "legion-causes-controller"
-
-var causeControllerLane = func() string {
-	lane, ok := bus.ControllerNoticeLane(causeControllerRole)
-	if !ok {
-		panic(causeControllerRole + " names no controller notice lane")
-	}
-	return lane
-}()
+const (
+	causeControllerRole    = "legion-causes-controller"
+	causeControllerMention = "notifications.slack.*.C12345678.mention"
+	causeAmbientFollow     = "notifications.team.causes"
+)
 
 // A field of class "full-path cause" changed, each alone, and plugin and plugin_version changed
 // while delivery.consumer is false: a change to a version that still reads an unasked relay frame
@@ -325,24 +319,11 @@ func causeClaim(t *testing.T, rig *causeRig, s *causeSession, role string) {
 	rig.postOK(t, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, s.id, role))
 }
 
-// requireCauseLaneDropped fails the row unless answer names the controller lane as a private
-// subject s may not register: the plan it was answered from left the lane out.
-func requireCauseLaneDropped(t *testing.T, answer subscribeAnswer, s *causeSession) {
-	t.Helper()
-	if !slices.ContainsFunc(answer.Warnings, func(warning string) bool {
-		return strings.HasPrefix(warning, causeControllerLane+" was not registered")
-	}) {
-		t.Fatalf("the plant did not take: the full registration of %s kept its controller lane %s (warnings %v)", s.id, causeControllerLane, answer.Warnings)
-	}
-}
-
-// The plan from the cache differs: the session follows its project's controller lane while it
-// holds the controller role, and the role claim reaper's delete of the claim, made here as a
-// delete of the claim's key, on the answering listener's connection and on a second listener's,
-// leaves the lane out of the plan.
+// The unchanged path cannot preserve a controller's narrowed filter once its grant has ended,
+// even if the heartbeat and the stored interest row are unchanged.
 func plantPlanDiffers(t *testing.T) {
 	c := newCauseCase(t, causeRigConfig{})
-	s := newCauseSession(t, "plan", "notifications.team.causes", causeControllerLane)
+	s := newCauseSession(t, "plan", causeAmbientFollow, causeControllerMention)
 	c.register(t, s, "the first registration", wantFullPath)
 	awaitPulled(t, c.a.consumers, []string{s.id})
 	freeClaim := func(rig *causeRig) {
@@ -357,17 +338,20 @@ func plantPlanDiffers(t *testing.T) {
 	}
 
 	causeClaim(t, c.a, s, causeControllerRole)
+	s.body = s.body.with("topics", []string{causeControllerMention})
 	c.fullThenUnchanged(t, s, "the session's claim of its project's controller role")
+	requireFilters(t, c.a.sessionConsumerRig, s.id, causeControllerMention)
 	freeClaim(c.a)
-	requireCauseLaneDropped(t, c.register(t, s, "the registration after the controller claim was freed on this listener's connection", wantFullPath), s)
-	c.register(t, s, "the heartbeat after the full registration that followed the freed claim", wantUnchangedPath)
+	c.fullThenUnchanged(t, s, "the removal of the controller claim on this listener's connection")
+	requireFilters(t, c.a.sessionConsumerRig, s.id, causeControllerMention, causeAmbientFollow)
 
 	causeClaim(t, c.a, s, causeControllerRole)
 	c.fullThenUnchanged(t, s, "the session's claim of the controller role again")
+	requireFilters(t, c.a.sessionConsumerRig, s.id, causeControllerMention)
 	b := c.second(t, causeRigConfig{})
 	freeClaim(b)
-	requireCauseLaneDropped(t, c.register(t, s, "the registration after the controller claim was freed on a second listener's connection", wantFullPath), s)
-	c.register(t, s, "the heartbeat after the full registration that followed the freed claim", wantUnchangedPath)
+	c.fullThenUnchanged(t, s, "the removal of the controller claim on a second listener's connection")
+	requireFilters(t, c.a.sessionConsumerRig, s.id, causeControllerMention, causeAmbientFollow)
 }
 
 // A return from unresponsive: the session's last registration ages past the live window.
@@ -467,19 +451,20 @@ func plantWarningsDiffer(t *testing.T) {
 	c.register(t, control, "the heartbeat after the subject was retired", wantUnchangedPath)
 }
 
-// A former holder's consumer filter left unnarrowed by a takeover: another session claims the
-// controller role the session holds, on a second listener and then on the answering one, and the
-// claimant listener's narrowing of the session's consumer ends with its fence read failing.
+// A takeover restores the former holder's saved follows. An unanswered confirmation of that
+// filter write forces the former holder's next heartbeat down the full path on either listener.
 func plantFormerHolderUnnarrowed(t *testing.T) {
 	interests := &causeReadFault{}
 	c := newCauseCase(t, causeRigConfig{storeOptions: []store.OpenOption{store.WithBucketWrap(interests.wrap)}})
-	s := newCauseSession(t, "former", "notifications.team.causes", causeControllerLane)
-	claimant := newCauseSession(t, "former-claimant", "notifications.team.causes-claimant")
+	s := newCauseSession(t, "former", causeAmbientFollow, causeControllerMention)
+	claimant := newCauseSession(t, "former-claimant")
 	roleTopic := contracts.RoleTopicPrefix + causeControllerRole
 	c.register(t, s, "the first registration", wantFullPath)
 	awaitPulled(t, c.a.consumers, []string{s.id})
 	causeClaim(t, c.a, s, causeControllerRole)
+	s.body = s.body.with("topics", []string{causeControllerMention})
 	c.fullThenUnchanged(t, s, "the session's claim of its project's controller role")
+	requireFilters(t, c.a.sessionConsumerRig, s.id, causeControllerMention)
 
 	secondInterests := &causeReadFault{}
 	b := c.second(t, causeRigConfig{storeOptions: []store.OpenOption{store.WithBucketWrap(secondInterests.wrap)}})
@@ -488,7 +473,7 @@ func plantFormerHolderUnnarrowed(t *testing.T) {
 		t.Helper()
 		var armed atomic.Bool
 		rig.hooks.afterFilterUpdate.set(func(string) {
-			if armed.CompareAndSwap(false, true) {
+			if lockUsers(&rig.deps.consumers.locks, s.id) > 0 && armed.CompareAndSwap(false, true) {
 				fault.arm(s.id, errCausePlantedRead)
 			}
 		})
@@ -496,12 +481,13 @@ func plantFormerHolderUnnarrowed(t *testing.T) {
 		causeClaim(t, rig, claimant, causeControllerRole)
 		rig.hooks.afterFilterUpdate.set(nil)
 		requireCauseLogged(t, rig, s, causeFormerUnnarrowed, unnarrowed)
-		// A narrowing left undone on a second listener reaches A through B's rewrite of the
-		// entry too, made off this goroutine; the answering listener holds no rewrites.
+		// The rewrite also reaches the listener that owns the relay when the claimant used
+		// a different listener.
 		rig.deps.consumers.rewrites.await(testwait.Context(t))
 		c.wire.syncConsumer(t, rig.deps.consumers.consumers)
 		c.awaitCachedRow(t, s, "the takeover", func(topics []string) bool { return !slices.Contains(topics, roleTopic) })
-		c.fullThenUnchanged(t, s, "a takeover of the session's controller role whose narrowing was left undone "+where)
+		c.fullThenUnchanged(t, s, "the former holder's filter write was left unconfirmed "+where)
+		requireFilters(t, c.a.sessionConsumerRig, s.id, causeControllerMention, causeAmbientFollow)
 	}
 	takeOver(b, secondInterests, "on a second listener")
 

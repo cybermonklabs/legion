@@ -389,7 +389,7 @@ func resolveRoles(ctx context.Context, deps Deps, names []string) map[string]rol
 // (roleCopyWaitsForAMention, holdsTheForwardAsARow,
 // TestAForwardWaitsForTwoUnnamedMentionsPastTheirLease,
 // TestAForwardPastItsBoundIsHeldAsARowAndStopsHoldingTheHoldersLaterEvents).
-func resolveUnpinnedRoleMentions(ctx context.Context, deps Deps, read ...mentionDeliveries) map[string]roleResolution {
+func resolveUnpinnedRoleMentions(ctx context.Context, deps Deps, resolved map[string]roleResolution, read ...mentionDeliveries) map[string]roleResolution {
 	var names []string
 	seen := map[string]struct{}{}
 	for _, deliveries := range read {
@@ -397,6 +397,9 @@ func resolveUnpinnedRoleMentions(ctx context.Context, deps Deps, read ...mention
 			continue
 		}
 		for role := range deliveries.unpinned.roles {
+			if _, ok := resolved[role]; ok {
+				continue
+			}
 			if _, ok := seen[role]; ok {
 				continue
 			}
@@ -404,10 +407,13 @@ func resolveUnpinnedRoleMentions(ctx context.Context, deps Deps, read ...mention
 			names = append(names, role)
 		}
 	}
-	if len(names) == 0 {
-		return nil
+	if len(names) > 0 {
+		if resolved == nil {
+			resolved = resolveRoles(ctx, deps, names)
+		} else {
+			maps.Copy(resolved, resolveRoles(ctx, deps, names))
+		}
 	}
-	resolved := resolveRoles(ctx, deps, names)
 	for _, deliveries := range read {
 		if deliveries.unpinned == nil {
 			continue
@@ -644,10 +650,13 @@ func roleFallbackKey(keys, settled map[string]string, unpinned *unpinnedRoleMent
 // which the pass publishes to its topic as before (publishFallbackCopies). The comment's
 // mentions by session are the caller's to put on the forward, which has read them to decide the
 // row (decideFallbackCopy), as the batch puts them on the forward of its own role route.
-func fallbackRoleForward(ctx context.Context, deps Deps, item contracts.Envelope, destination string) *roleForward {
+func fallbackRoleForward(ctx context.Context, deps Deps, item contracts.Envelope, destination string, resolved map[string]roleResolution) *roleForward {
 	role, ok := strings.CutPrefix(destination, contracts.RoleTopicPrefix)
 	if !ok || role == "" {
 		return nil
+	}
+	if result, ok := resolved[role]; ok {
+		return forwardOf(role, item, result.resolution, result.err, result.at)
 	}
 	resolution, err := resolveRole(ctx, deps, role)
 	return forwardOf(role, item, resolution, err, time.Now())

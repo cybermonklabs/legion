@@ -8,11 +8,11 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/settings/new-issue/_test",
 	Auth:        authAny,
-	Description: "Test hook: {label, session} replaces, on the process the call lands on, the new-issue label and session GET /api/v1/settings/new-issue answers from its environment; an empty value is none.",
+	Description: "Test hook: {label} replaces the search bar's new-issue label on this process. An empty value adds no label.",
 	Handler:     (*server).setNewIssueSettings,
 	TestHook:    true,
 	WriteClass:  scopeDeployment,
 	Shape: routeShape{
-		Status: http.StatusOK, Response: newIssueSettings{}, Request: newIssueSettingsInput{},
+		Status: http.StatusOK, Response: newIssueLabelSettings{}, Request: newIssueSettingsInput{},
 	},
 })

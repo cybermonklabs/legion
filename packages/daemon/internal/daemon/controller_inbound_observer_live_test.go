@@ -5,7 +5,8 @@ package daemon
 import "testing"
 
 func TestControllerInboundTranscriptSeparatesReceiptsAndTurns(t *testing.T) {
-	const transcript = `{"type":"session","id":"controller"}
+	const transcript = `{"type":"title","v":1,"title":"Controller fixture"}
+{"type":"session","id":"controller"}
 {"type":"custom_message","id":"a","parentId":null,"customType":"envoy-message","content":[{"type":"text","text":"first line\nsecond line"}],"details":{"event_id":"dispatch-42","dedupe_key":"one","handOver":"idle"}}
 {"type":"message","id":"b","parentId":"a","message":{"role":"assistant","provider":"rig-provider","model":"rig-model","stopReason":"stop","content":[{"type":"text","text":"Answered"}]}}
 {"type":"custom_message","id":"c","parentId":"b","customType":"envoy-message","content":"waiting"}

@@ -173,11 +173,7 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 
 // testServerOptions configure the server an API test drives.
 type testServerOptions struct {
-	// newIssueLabel and newIssueSession are the two settings the dashboard's search bar reads
-	// before it files a person's typed words as an issue (GET /api/v1/settings/new-issue); both
-	// empty is the deployment that configured neither.
-	newIssueLabel   string
-	newIssueSession string
+	newIssueLabel string
 	// specRoots names the roots of The Spec (DISPATCH_SPEC_ROOTS), issue keys separated by commas;
 	// empty is the deployment that names none, whose form gate covers no document.
 	specRoots string
@@ -678,7 +674,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		AgentTokens:      sharedAgentTokens(t, "agent-token"),
 		CIStamps:         options.ciStamps,
 		NewIssueLabel:    options.newIssueLabel,
-		NewIssueSession:  options.newIssueSession,
 		SpecForm:         specFormOn(t, options.specRoots, origins, documentService),
 		ServerURL:        testServerURL,
 		ServedOrigins:    options.servedOrigins,

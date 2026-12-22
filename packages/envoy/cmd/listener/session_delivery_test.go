@@ -339,24 +339,17 @@ func TestSessionConsumerFollowAddedBySecondRegistrationIsInTheFilterWhenItAnswer
 	rig.awaitPending(t, sessionID, 1)
 }
 
-// A Legion controller's notice lane (notifications.legion.<project>.controller, where a Legion
-// daemon of an earlier release publishes its controller notices) reaches it through its own
-// consumer: the registration of the session holding legion-<project>-controller carries the lane
-// into the consumer's filter, so a notice published there while the controller was away between
-// registrations, its role claim still standing, is pending for it when it comes back, and another
-// project's lane is not. Until INFRA-771 that lane reached the session as a live core subscription
-// alone, which handed it nothing published while it was gone.
+// A controller's exact mention topic stays in its consumer while the controller is away.
 func TestSessionConsumerFiltersOnTheControllerNoticeLaneOfTheRoleItHolds(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const (
 		sessionID = "ses_controller"
-		role      = "legion-ACME-controller"
-		lane      = "notifications.legion.ACME.controller"
+		role      = "legion-acme-controller"
+		lane      = "notifications.slack.*.C12345678.mention"
 	)
 	claimRoles(t, rig.harness.registry, sessionID, role)
-	registration := `{"session_id":"ses_controller","self_subscribed":true,
-		"topics":["notifications.legion.ACME.controller"],"delivery":{"consumer":true,"epoch":"e"}}`
+	registration := consumerRegistration(sessionID, "e", lane)
 	rig.subscribe(t, registration)
 
 	want := []string{"notifications.agent.*." + sessionID, contracts.LegacyAgentSubject(sessionID), lane}
@@ -364,9 +357,9 @@ func TestSessionConsumerFiltersOnTheControllerNoticeLaneOfTheRoleItHolds(t *test
 		t.Fatalf("consumer filters %v, want %v: the lane the controller registered must be in them", got, want)
 	}
 
-	// The controller is away; a notice and another project's are published; it registers again.
-	rig.store(t, lane)
-	rig.store(t, "notifications.legion.OTHER.controller")
+	rig.store(t, "notifications.slack.T12345678.C12345678.mention")
+	rig.store(t, "notifications.slack.T12345678.C87654321.mention")
+	rig.store(t, "notifications.slack.T12345678.C12345678.message")
 	answer := rig.subscribe(t, registration)
 	if answer.Delivery == nil || answer.Delivery.Mode != "consumer" {
 		t.Fatalf("answer %s, want delivery mode consumer", answer.raw)
@@ -374,25 +367,19 @@ func TestSessionConsumerFiltersOnTheControllerNoticeLaneOfTheRoleItHolds(t *test
 	rig.awaitPending(t, sessionID, 1)
 }
 
-// A heartbeat that leaves the lane out of its body keeps it in the consumer's filter and in the
-// stored row alike: one read of the controller's claim record, made for the body's topics and the
-// row's together, decides both (store.Registry.PlanInterest, UpsertPlanned). A plugin sends such a
-// heartbeat whenever its registration carries only what the session subscribed to in this
-// process, and the lane dropped from a filter takes every notice published after it with it.
+// A heartbeat that omits a saved mention topic must keep it in both the row and the filter.
 func TestSessionConsumerKeepsTheControllerNoticeLaneAHeartbeatOmits(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const (
 		sessionID = "ses_controller_heartbeat"
-		role      = "legion-ACME-controller"
-		lane      = "notifications.legion.ACME.controller"
+		role      = "legion-acme-controller"
+		lane      = "notifications.slack.*.C12345678.mention"
 	)
 	claimRoles(t, rig.harness.registry, sessionID, role)
-	rig.subscribe(t, `{"session_id":"ses_controller_heartbeat","self_subscribed":true,
-		"topics":["notifications.legion.ACME.controller"],"delivery":{"consumer":true,"epoch":"e"}}`)
+	rig.subscribe(t, consumerRegistration(sessionID, "e", lane))
 
-	rig.subscribe(t, `{"session_id":"ses_controller_heartbeat","self_subscribed":true,
-		"topics":[],"delivery":{"consumer":true,"epoch":"e"}}`)
+	rig.subscribe(t, consumerRegistration(sessionID, "e"))
 
 	stored, err := rig.harness.registry.Get(context.Background(), sessionID)
 	if err != nil {
@@ -408,7 +395,7 @@ func TestSessionConsumerKeepsTheControllerNoticeLaneAHeartbeatOmits(t *testing.T
 		t.Fatalf("consumer filters %v, want %v: the filter and the stored row must name one set after a heartbeat that omits the lane", got, want)
 	}
 	// A notice published after that heartbeat is the consumer's to deliver.
-	rig.store(t, lane)
+	rig.store(t, "notifications.slack.T12345678.C12345678.mention")
 	rig.awaitPending(t, sessionID, 1)
 }
 

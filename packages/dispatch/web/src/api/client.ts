@@ -3182,11 +3182,9 @@ export class DispatchApiClient {
     return this.read("/api/v1/credentials/capabilities", {});
   }
 
-  /** `GET /api/v1/settings/new-issue`: the label an issue the bar files from a person's typed
-   *  words carries and the session it is routed to, as the deployment configured them; each
-   *  `""` where it configured none. */
-  getNewIssueSettings(): Promise<NewIssueSettings> {
-    return this.json<NewIssueSettings>("/api/v1/settings/new-issue");
+  /** The label the deployment applies to an issue filed from the search bar, or `""`. */
+  getNewIssueSettings(): Promise<Pick<NewIssueSettings, "label">> {
+    return this.json<Pick<NewIssueSettings, "label">>("/api/v1/settings/new-issue");
   }
 }
 

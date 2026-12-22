@@ -328,12 +328,13 @@ func storedTopics(ctx context.Context, registry *store.Registry, sessionID strin
 // topics from the row (refollow), the registration this listener could not answer
 // (registerSession), the relay restart whose own filter write the fence is correcting
 // (sessionRelays.settleFilter), or a claim that took a controller role from the session
-// (narrowFormerHolder).
+// (refilterFormerHolder).
 const (
 	filterAfterUnsubscribe            = "unsubscribe"
 	filterAfterUnansweredRegistration = "unanswered registration"
 	filterAfterRestart                = "relay restart"
 	filterAfterTakeover               = "role takeover"
+	filterAfterControllerClaim        = "controller claim"
 )
 
 // storedFilterWrite holds the filter of sessionID's consumer to the topics the bucket's newest
@@ -341,7 +342,7 @@ const (
 // storedFilterStep). after names what the write follows, for the log.
 //
 // It owns the three things its callers would otherwise each repeat (refollow, registerSession,
-// narrowFormerHolder): the listener that holds no session-consumer connection, which only a test
+// refilterFormerHolder): the listener that holds no session-consumer connection, which only a test
 // builds and which writes nothing; the consumer-call budget (sessionConsumerCallTimeout) inside
 // any earlier deadline ctx carries, armed on the session delivery's clock (sessionDelivery.clk),
 // which here covers the whole loop and the wait for the session's lock before it, as it covers a
@@ -354,7 +355,7 @@ const (
 // sendRequestBudget (refollow); a registration this listener did not answer passes one bounded
 // by the same budget, with the client's cancel dropped (registerSession); and a claim that took a
 // controller role from the session passes one detached from its request and bounded by the claim
-// route's deadline (narrowFormerHolder).
+// route's deadline (refilterFormerHolder).
 //
 // It answers nil when the consumer filters on what the bucket's newest row asks, or there is no
 // consumer to filter, and otherwise why it may not: a listener with no session-consumer
@@ -370,7 +371,7 @@ const (
 // reached the server, so it can answer nil for an unanswered call. The pass or the fence has
 // logged what it met (storedFilterStep, fenceFilterWrite). A caller whose client waits returns that
 // unanswered failure (refollow), and a caller that must say what the filter left standing costs it
-// logs that itself (narrowFormerHolder).
+// logs that itself (refilterFormerHolder).
 // Its budget uses the delivery's clock and covers both the lock wait and the fence's passes.
 func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store.Registry, sessionID, after string) error {
 	if m == nil || m.consumers == nil {

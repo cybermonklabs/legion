@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Test hook: {label, session} replaces, on the process the call lands on, the new-issue label and session GET /api/v1/settings/new-issue answers from its environment; an empty value is none.",
+    "description": "Test hook: {label} replaces the search bar's new-issue label on this process. An empty value adds no label.",
     "operationId": "postApiV2TestSettingsNewIssue",
     "parameters": [
       {
@@ -38,7 +38,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/NewIssueSettings"
+              "$ref": "#/components/schemas/NewIssueLabelSettings"
             }
           }
         }

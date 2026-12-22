@@ -55,15 +55,13 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 		teamV      = "notifications.team.v"
 		newerX     = "notifications.x.y"
 		adhoc      = "notifications.lxspec.probe"
-		lane       = "notifications.legion.infra.controller"
+		lane       = "notifications.slack.*.C12345678.mention"
 		laneRole   = "legion-infra-controller"
+		mention    = "notifications.slack.T12345678.C12345678.mention"
 		sesA, sesB = "ses_narrow_a", "ses_narrow_b"
 		sesC, sesD = "ses_narrow_c", "ses_narrow_d"
 		sesProbe   = "ses_narrow_probe"
 	)
-	if role, ok := bus.ControllerNoticeRole(lane); !ok || role != laneRole {
-		t.Fatalf("%s is the lane of role %q (%t), want %s", lane, role, ok, laneRole)
-	}
 	url := testnats.URL(t)
 	deployNewerBuildsStream(t, url, "notifications.x.*")
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithPromptReconnect())
@@ -282,9 +280,9 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 		}
 	})
 
-	t.Run("step 8, a wildcard left in an earlier build's row, and a held controller lane", func(t *testing.T) {
+	t.Run("step 8, a wildcard in a stored row cannot widen a controller's filter", func(t *testing.T) {
 		claimRoles(t, registry, sesD, laneRole)
-		register(t, sesD, "notifications.team.>")
+		register(t, sesD, lane)
 		kv, err := client.JS().KeyValue(bus.InterestBucket)
 		if err != nil {
 			t.Fatalf("open the interest bucket: %v", err)
@@ -303,18 +301,18 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 			t.Errorf("storedFilterStep for %s answered %v, want a write that landed", sesD, outcome)
 		}
 		filters := rig.filters(t, sesD)
-		filterHolds(t, "an earlier build's row", sesD, contracts.LegacyAgentSubject(sesD), lane, "notifications.team.>")
-		for _, private := range []string{"notifications.>", "notifications.*.t", "notifications.agent.*." + sesA} {
+		filterHolds(t, "a stored row with both allowed and refused topics", sesD, contracts.LegacyAgentSubject(sesD), lane)
+		for _, private := range []string{"notifications.>", "notifications.*.t", "notifications.agent.*." + sesA, "notifications.team.>"} {
 			if slices.Contains(filters, private) {
 				t.Errorf("the consumer of %s filters on %v, %s among them", sesD, filters, private)
 			}
 		}
-		for _, subject := range []string{contracts.LegacyAgentSubject(sesA), lane, teamV} {
+		for _, subject := range []string{contracts.LegacyAgentSubject(sesA), mention, teamV} {
 			if _, err := js.Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(subject, "narrowed-earlier-"+subject)), natsgo.Context(testwait.Context(t))); err != nil {
 				t.Fatalf("store a message on %s: %v", subject, err)
 			}
 		}
-		if got, want := delivered(t, sesD, contracts.LegacyAgentSubject(sesD)), []string{lane, teamV}; !slices.Equal(got, want) {
+		if got, want := delivered(t, sesD, contracts.LegacyAgentSubject(sesD)), []string{mention}; !slices.Equal(got, want) {
 			t.Errorf("the consumer of %s delivered %v, want %v", sesD, got, want)
 		}
 	})

@@ -97,6 +97,7 @@ func startControllerInboundRig(t *testing.T, script, project string, shared *con
 	serveFirstMessageGitHub(t, r.rig, issue.Key, firstMessageLiveRepository)
 	r.controller = claim.ControllerToken(r.project)
 	if len(controllerTopics) != 0 {
+		r.front.watchRegistrationTopic(controllerTopics[0])
 		roleTopics, err := json.Marshal(map[string][]string{string(r.controller): controllerTopics})
 		if err != nil {
 			t.Fatal(err)
@@ -111,24 +112,21 @@ func startControllerInboundRig(t *testing.T, script, project string, shared *con
 	r.boot()
 	session := r.controllerSession()
 	if len(controllerTopics) != 0 {
-		r.await("the listener to record the controller's test follows", paneReady, func() bool {
-			row, found, err := r.sessionRow(session)
-			if err != nil || !found {
-				return false
-			}
-			var subscribed struct {
-				Topics []string `json:"topics"`
-			}
-			if err := json.Unmarshal(row.raw, &subscribed); err != nil {
-				t.Fatalf("read the followed topics of %s: %v", session, err)
-			}
-			for _, topic := range controllerTopics {
-				if !slices.Contains(subscribed.Topics, topic) {
-					return false
-				}
-			}
-			return true
+		var reply rigRegistrationReply
+		r.await("the listener to answer the requested controller follow", paneReady, func() bool {
+			var found bool
+			reply, found = r.front.registrationTopicReply(session)
+			return found
 		})
+		var refusal struct {
+			Reason  string   `json:"reason"`
+			Refused []string `json:"refused"`
+		}
+		if err := json.Unmarshal([]byte(reply.body), &refusal); err != nil ||
+			reply.status != http.StatusForbidden || refusal.Reason != "topic_not_in_project" ||
+			!slices.Contains(refusal.Refused, controllerTopics[0]) {
+			t.Errorf("controller follow returned HTTP %d %s; want a refusal naming %s", reply.status, reply.body, controllerTopics[0])
+		}
 	}
 	r.inboundRoleSession(r.architect)
 	r.awaitInboundIdle(r.controller)

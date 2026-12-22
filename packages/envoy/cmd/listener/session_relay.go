@@ -682,6 +682,7 @@ type relayRefused struct {
 const (
 	relayRefusalEndKeptLane     = "role_kept_lane"
 	relayRefusalEndEdgeWithheld = "edge_withheld"
+	relayRefusalEndController   = "controller_topic_refused"
 	relayRefusalEndTooLarge     = "too_large"
 	relayRefusalEndEvicted      = "evicted"
 )
@@ -2539,6 +2540,11 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	}
 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
 		StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
+	if !controllerFrameAllowed(run.sessionID, msg) {
+		if err := m.controllerFramePermission(locked, run.sessionID, msg.Subject); err != nil {
+			return rewind(filterChanged)
+		}
+	}
 	verdict := m.edgeWithholds(run.sessionID, msg)
 	if verdict.action != framePass {
 		return rewind(relayRewindEdgeWithheld)
@@ -2826,6 +2832,13 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		}
 		m.endGiveBacks(sessionID, verdict)
 		if err := m.publishFrame(ctx, run, msg, streamID, gap, gapReason, owed); err != nil {
+			if errors.Is(err, errControllerFrameRefused) {
+				if err := msg.Ack(); err != nil {
+					return relayRetry
+				}
+				m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndController)
+				continue
+			}
 			// A frame too large to relay is passed even when the run is ending, so its message is
 			// acknowledged and not left unsettled.
 			if errors.Is(err, bus.ErrTooLarge) {
@@ -3152,6 +3165,19 @@ func (m *sessionRelays) pullEnded(run *relayRun, err error) relayOutcome {
 // receipt wait passes over it (receiptDeadline), and the error is returned for the caller to
 // acknowledge the message (passTooLarge).
 func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason, owed string) error {
+	if !controllerFrameAllowed(run.sessionID, msg) {
+		checkCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
+		defer cancel()
+		unlock, err := m.delivery.locks.lockWithin(checkCtx, run.sessionID)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		ctx = bus.WithLockHeld(checkCtx)
+		if err := m.controllerFramePermission(ctx, run.sessionID, msg.Subject); err != nil {
+			return err
+		}
+	}
 	reply := bus.SessionReplySubject(m.inbox, run.sessionID)
 	token := reply[strings.LastIndexByte(reply, '.')+1:]
 	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed,

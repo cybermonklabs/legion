@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "What the dashboard's search bar files a person's unmatched typed words as: the label that new issue carries and the session it is routed to and its first message goes to, as this deployment configured them (DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION). Each is \"\" where it configured none: no label on the issue, and no conversation started on it. The bar writes the issue itself.",
+    "description": "The label that the search bar adds to a new issue, from DISPATCH_NEW_ISSUE_LABEL. An empty value adds no label.",
     "operationId": "getApiV2SettingsNewIssue",
     "parameters": [
       {
@@ -28,7 +28,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/NewIssueSettings"
+              "$ref": "#/components/schemas/NewIssueLabelSettings"
             }
           }
         }

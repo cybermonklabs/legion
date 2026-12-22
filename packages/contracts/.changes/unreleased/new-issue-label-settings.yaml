@@ -1,0 +1,5 @@
+kind: Changed
+body: The v2 search-bar settings return only the new-issue label. The v1 reply retains an empty session field for older browser tabs.
+time: 2026-12-22T09:19:10Z
+custom:
+  Issue: INFRA-9487

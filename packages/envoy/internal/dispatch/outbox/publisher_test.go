@@ -147,10 +147,8 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 	if err != nil {
 		return err
 	}
-	found.readControllerClaims(ctx, deps)
-	// As a batch does before it reads any destination, and the roles it resolved there are the
-	// ones its own role routes read (resolveDestinations, resolveRoleHolders).
-	resolvedRoles := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
+	found.loadControllerProjects(ctx, deps.Store.Pool, want, deps)
+	resolvedRoles := found.resolveCopyRoles(ctx, deps, want)
 	to, resolveErr := eventDestinations(ctx, deps, single, found)
 	single.destinationsOf, single.mentionPending = to.list, to.mentionPending
 	resolveRoleHolders(ctx, deps, []*batchEvent{single}, resolvedRoles)

@@ -439,14 +439,11 @@ func TestHeldFallbackCopiesReadTheRuleAtMostOncePerPendingDelay(t *testing.T) {
 	publisher := &recordingPublisher{}
 	deps := withHeldRoles(Deps{Store: storetest.SentStore(t, database, sent), Publisher: publisher, Broker: broker})
 	holder := holding(t, deps).instance
-	// passStatements is every statement a fallback pass sends, byte for byte: its claim, its read
-	// of the rows' own events, its two reads of each row's mentions, the rule's own statement, its
-	// read of whether a comment whose copy it would publish is deleted, and its record, and the
-	// pool's check of a connection that sat idle (PoolPing).
+	// Keep the allowlist narrow so a new per-row read cannot evade the ordering-read bound.
 	passStatements := map[string]bool{
 		fallbackClaimQuery: true, fallbackEventsQuery: true, mentionDeliveryQuery: true,
 		mentionFallbackHoldsQuery: true, model.MentionCopyRuleSQL: true, fallbackWithdrawnQuery: true,
-		fallbackRecordQuery: true, storetest.PoolPing: true,
+		fallbackRecordQuery: true, controllerProjectsQuery: true, storetest.PoolPing: true,
 	}
 	// due is each row's next_attempt_at as last written, nil for due at once, as a fresh row is.
 	due := map[string]*time.Time{}
@@ -479,11 +476,14 @@ func TestHeldFallbackCopiesReadTheRuleAtMostOncePerPendingDelay(t *testing.T) {
 		before := len(sent.Statements())
 		bareOutbox(deps, holder).publishFallbackCopies(ctx, unfenced{})
 		readsOf := map[string]int{}
+		var projectReads int
 		for _, statement := range sent.Statements()[before:] {
 			switch {
 			case statement.Failed:
 				problems = append(problems, fmt.Sprintf("%s: a statement the server answered with error %s, which may have read the rule in part: %q",
 					name, statement.Code, statementText(statement.SQL, 160)))
+			case statement.SQL == controllerProjectsQuery:
+				projectReads++
 			case statement.SQL == model.MentionCopyRuleSQL:
 				reads++
 				event, readEvent := statement.Int8(0)
@@ -497,6 +497,9 @@ func TestHeldFallbackCopiesReadTheRuleAtMostOncePerPendingDelay(t *testing.T) {
 			case !passStatements[statement.SQL]:
 				problems = append(problems, fmt.Sprintf("%s: a statement that is none of a pass's own: %q", name, statementText(statement.SQL, 160)))
 			}
+		}
+		if projectReads > 1 {
+			problems = append(problems, fmt.Sprintf("%s: read controller projects %d times, want at most once per pass", name, projectReads))
 		}
 		var writes []fallbackDueWrite
 		writes, written = fallbackDueWritesSince(t, database, written)

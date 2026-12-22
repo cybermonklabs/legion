@@ -55,53 +55,49 @@ func requireCopyBehind(t *testing.T, registry *store.Registry, former, next stri
 	}
 }
 
-// A takeover narrows the former holder's filter whatever copy of the role bucket a direct get
-// reaches. The claim route decides the former holder's row and filter from the claim it has just
-// written (store.Registry.ReadLaneHolders), and a copy of a replicated role bucket one write behind
-// still names the former holder: a direct get there kept the lane on the former holder's row and
-// consumer, and the new holder's notices went on reaching it. The claim is read from the role
-// bucket stream's leader, which holds every write, so the lane goes. Control: the copy behind is
-// real for the row: a direct get of the claim names the former holder after the claim.
+// A stale direct read of the role bucket must not keep the former holder's consumer restricted
+// or leave the claimant unrestricted. The control proves that the direct read still names former.
 func TestATakeoverNarrowsTheFormerHolderWhileTheRoleCopyIsBehind(t *testing.T) {
 	t.Parallel()
 	rig := newLostLaneRig(t)
 	const former, next = "ses_behind_takeover_former", "ses_behind_takeover_next"
-	rig.subscribe(t, consumerRegistration(former, "epoch-1"))
+	rig.subscribe(t, consumerRegistration(former, "epoch-1", lostLaneAmbient))
 	claimThroughRoute(t, rig, former, lostLaneRole)
-	rig.subscribe(t, consumerRegistration(former, "epoch-1", lostLane))
-	requireFilters(t, rig.sessionConsumerRig, former, lostLane)
-	rig.subscribe(t, consumerRegistration(next, "epoch-1"))
+	requireFilters(t, rig.sessionConsumerRig, former)
+	rig.subscribe(t, consumerRegistration(next, "epoch-1", lostLaneAmbient))
+	requireFilters(t, rig.sessionConsumerRig, next, lostLaneAmbient)
 	restore := holdRoleCopyBehind(t, rig.harness.registry, lostLaneRole)
+	t.Cleanup(restore)
 	claimThroughRoute(t, rig, next, lostLaneRole)
-	filters := rig.filters(t, former)
-	row, _, rowErr := rig.harness.registry.RefreshAt(t.Context(), former)
+	requireFilters(t, rig.sessionConsumerRig, former, lostLaneAmbient)
+	requireFilters(t, rig.sessionConsumerRig, next)
 	requireCopyBehind(t, rig.harness.registry, former, next)
-	restore()
-	if slices.Contains(filters, lostLane) {
-		t.Errorf("once %s's claim of %s was answered, with the role bucket's copy one write behind, the former holder's consumer still filters on %v", next, lostLaneRole, filters)
+	if project, ok := rig.deps.holdsControllerRole(t.Context(), former); ok {
+		t.Fatalf("the stale replica made the former session look like %s's controller", project)
 	}
-	if rowErr != nil || slices.Contains(row.Topics, lostLane) {
-		t.Errorf("once the claim was answered, the former holder's interest row is %v (%v), want one without %s", row.Topics, rowErr, lostLane)
+	if project, ok := rig.deps.holdsControllerRole(t.Context(), next); !ok || project != "PUB" {
+		t.Fatalf("the new holder's controller proof = %q, %t; want PUB", project, ok)
 	}
 }
 
-// A publish on a controller lane counts by the role's claim as the role bucket stream's leader
-// holds it. A copy of a replicated role bucket one write behind a takeover still names the former
-// holder, whose known-session record and row name the lane: judged by a direct get there, the
-// publish counted the former holder, recipients 1 for a message its consumer, filtered on the
-// claim's newest record, does not deliver. Control: the copy behind is real for the row.
+// The cached audience counts change independently of an outdated direct read of the role bucket.
+// The two sessions follow different ambient subjects so exchanging them cannot leave the total
+// apparently correct.
 func TestALaneCountReadsTheClaimFromTheLeaderWhileTheRoleCopyIsBehind(t *testing.T) {
 	t.Parallel()
 	rig := newLostLaneRig(t)
 	const former, next = "ses_behind_count_former", "ses_behind_count_next"
+	const nextFollow = "notifications.team.pub-successor"
+	rig.subscribe(t, consumerRegistration(former, "epoch-1", lostLaneAmbient))
+	rig.subscribe(t, consumerRegistration(next, "epoch-1", nextFollow))
 	claimRoles(t, rig.harness.registry, former, lostLaneRole)
-	rig.subscribe(t, consumerRegistration(former, "epoch-1", lostLane))
+	requireNoticeCounts(t, publishRecipientNotice(t, rig, lostLaneAmbient), 0, 0)
+	requireNoticeCounts(t, publishRecipientNotice(t, rig, nextFollow), 1, 1)
 	restore := holdRoleCopyBehind(t, rig.harness.registry, lostLaneRole)
 	t.Cleanup(restore)
 	claimRoles(t, rig.harness.registry, next, lostLaneRole)
 	requireCopyBehind(t, rig.harness.registry, former, next)
-	if record, ok := rig.deps.known.Get(former); !ok || !slices.Contains(record.Topics, lostLane) {
-		t.Fatalf("UNKNOWN: %s's known-session record is %+v (%t), not one naming %s, so the row tests nothing", former, record, ok, lostLane)
-	}
+	requireNoticeCounts(t, publishRecipientNotice(t, rig, lostLaneAmbient), 1, 1)
+	requireNoticeCounts(t, publishRecipientNotice(t, rig, nextFollow), 0, 0)
 	requireNoticeCounts(t, publishLaneNotice(t, rig), 0, 0)
 }

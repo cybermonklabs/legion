@@ -243,6 +243,9 @@ Its payload carries `channel_id`, `user_id`, `text`, `ts`, `thread_ts` (inside a
 `bot_id` (when a bot posted it). The controller the Legion daemon launches
 (`controller: daemon`) subscribes to `notifications.slack.*.<channel>.mention` for each channel its
 project's `slack_channels` names, for as long as it holds the controller role.
+The listener delivers app mentions from people on those topics, not mentions from bots or ordinary channel messages.
+General subscriptions such as an issue or a GitHub repository do not reach the controller.
+The controller keeps its own inbox and role delivery while it holds the role.
 
 An agent replies in a thread, or posts a new message in a channel, with the `slack_post` tool, as
 the same Slack app. The listener holds no Slack token: the tool asks the

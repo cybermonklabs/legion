@@ -562,20 +562,12 @@ export function getIssueResults(issue: string, options: ApiOptions = {}) {
   return get("/api/v1/issues/{key}/results", { params: { key: issue } }, options);
 }
 
-/** `POST /api/v1/settings/new-issue/_test`: what the bar files a person's unmatched typed words
- *  as, in place of what the server's environment set. Test-only endpoint (mounted when
- *  DISPATCH_TEST_HOOKS=1, see run-server.sh); the server starts with both unset, and no
- *  deployment setting can change while it runs. */
+/** Override the search bar's new-issue label for a browser test without restarting Dispatch. */
 export function setNewIssueSettings(
-  input: { label: string; session: string },
+  input: { label: string },
   options: ApiOptions = {}
-): Promise<{ label: string; session: string }> {
-  return request<{ label: string; session: string }>(
-    "/api/v1/settings/new-issue/_test",
-    "POST",
-    input,
-    options
-  );
+): Promise<{ label: string }> {
+  return request<{ label: string }>("/api/v1/settings/new-issue/_test", "POST", input, options);
 }
 
 /** `GET /api/v1/issues/{key}/coverage`: what each requirement of the issue's spec lacks. */

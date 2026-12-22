@@ -1,6 +1,7 @@
 package api
 
 import (
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -8,52 +9,55 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// A deployment that configured neither setting answers both empty, so the bar files an issue
-// with no label and starts no conversation on it; one that configured both answers both.
 func TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured(t *testing.T) {
 	t.Parallel()
-	bare := newTestHandler(t)
-	if read := decodeBody[newIssueSettings](t, dispatchRequest(t, bare, http.MethodGet, "/api/v1/settings/new-issue", nil, "alice")); read.Label != "" || read.Session != "" {
-		t.Fatalf("a deployment that configured neither = %+v, want both empty", read)
-	}
-
-	handler, _, _ := newTestServer(t, testServerOptions{newIssueLabel: "from-the-bar", newIssueSession: "sess-1"})
-	read := decodeBody[newIssueSettings](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/new-issue", nil, "alice"))
-	if read.Label != "from-the-bar" || read.Session != "sess-1" {
-		t.Fatalf("configured settings read = %+v, want the label and the session", read)
+	for _, label := range []string{"", "from-the-bar"} {
+		handler, _, _ := newTestServer(t, testServerOptions{newIssueLabel: label})
+		v1 := decodeBody[map[string]string](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/new-issue", nil, "alice"))
+		if !maps.Equal(v1, map[string]string{"label": label, "session": ""}) {
+			t.Errorf("v1 with label %q returned %+v, want the label and an empty session", label, v1)
+		}
+		v2 := decodeBody[map[string]string](t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/new-issue", nil, "alice"))
+		if !maps.Equal(v2, map[string]string{"label": label}) {
+			t.Errorf("v2 with label %q returned %+v, want only the label", label, v2)
+		}
 	}
 }
 
-// The test hook replaces both on the process it reaches, so a browser test can read the bar with
-// a session configured and then with it cleared; a session that is no session id is refused and
-// changes nothing. Without the hook mounted the route is not there at all.
-func TestTheNewIssueSettingsTestHookReplacesThem(t *testing.T) {
+func TestTheNewIssueSettingsTestHookReplacesTheLabel(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{testHooks: true, newIssueLabel: "from-the-bar", newIssueSession: "sess-1"})
+	handler, _, _ := newTestServer(t, testServerOptions{testHooks: true, newIssueLabel: "from-the-bar"})
 
-	set := decodeBody[newIssueSettings](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/settings/new-issue/_test",
-		map[string]string{"label": "typed", "session": "sess-2"}, "alice"))
-	if set.Label != "typed" || set.Session != "sess-2" {
-		t.Fatalf("the hook answered %+v, want what it was given", set)
+	for _, path := range []string{"/api/v1/settings/new-issue/_test", "/api/v2/_test/settings/new-issue"} {
+		set := decodeBody[map[string]string](t, dispatchRequest(t, handler, http.MethodPost, path,
+			map[string]string{"label": "typed"}, "alice"))
+		if !maps.Equal(set, map[string]string{"label": "typed"}) {
+			t.Errorf("%s returned %+v, want only the label", path, set)
+		}
+		obsolete := dispatchRequest(t, handler, http.MethodPost, path,
+			map[string]string{"label": "ignored", "session": "sess-1"}, "alice")
+		if obsolete.Code != http.StatusBadRequest || !strings.Contains(obsolete.Body.String(), "session") {
+			t.Errorf("%s: obsolete session got status %d body %s, want 400 naming session", path, obsolete.Code, obsolete.Body.String())
+		}
 	}
-	if read := decodeBody[newIssueSettings](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/new-issue", nil, "alice")); read != set {
-		t.Fatalf("the read after the hook = %+v, want %+v", read, set)
+	want := newIssueSettings{Label: "typed"}
+	if read := decodeBody[newIssueSettings](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/new-issue", nil, "alice")); read != want {
+		t.Fatalf("the read after the hook = %+v, want %+v", read, want)
 	}
 
 	refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/settings/new-issue/_test",
-		map[string]string{"label": "typed", "session": "not a session id"}, "alice")
+		map[string]string{"label": strings.Repeat("x", contracts.IssueLabelMax+1)}, "alice")
 	if code, _ := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_BODY" {
-		t.Fatalf("a session that is no session id: status=%d body=%s", refused.Code, refused.Body.String())
+		t.Fatalf("a label no issue can carry: status=%d body=%s, want 400 INVALID_BODY", refused.Code, refused.Body.String())
 	}
-	if read := decodeBody[newIssueSettings](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/new-issue", nil, "alice")); read != set {
-		t.Fatalf("the read after the refusal = %+v, want it unchanged at %+v", read, set)
+	if read := decodeBody[newIssueSettings](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/new-issue", nil, "alice")); read != want {
+		t.Fatalf("the read after the refusal = %+v, want it unchanged at %+v", read, want)
 	}
 
-	// The hook clears the session, which is the state the bar says no conversation was started in.
 	cleared := decodeBody[newIssueSettings](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/settings/new-issue/_test",
-		map[string]string{"label": "typed", "session": ""}, "alice"))
-	if cleared.Session != "" || cleared.Label != "typed" {
-		t.Fatalf("the cleared session = %+v, want the label alone", cleared)
+		map[string]string{"label": ""}, "alice"))
+	if cleared.Label != "" {
+		t.Fatalf("clearing the label returned %+v", cleared)
 	}
 
 	without := newTestHandler(t)
@@ -64,20 +68,14 @@ func TestTheNewIssueSettingsTestHookReplacesThem(t *testing.T) {
 	}
 }
 
-// A session id that is no session id, and a label longer than one an issue may carry, refuse
-// startup rather than being carried as configuration no issue can ever take.
 func TestNewDepsRefusesNewIssueSettingsNoIssueCouldTake(t *testing.T) {
 	t.Parallel()
-	if _, err := NewDeps(DepsInput{NewIssueSession: "two words"}); err == nil ||
-		!strings.Contains(err.Error(), "DISPATCH_NEW_ISSUE_SESSION") {
-		t.Fatalf("a session that is no session id = %v, want it named", err)
-	}
 	if _, err := NewDeps(DepsInput{NewIssueLabel: strings.Repeat("x", contracts.IssueLabelMax+1)}); err == nil ||
 		!strings.Contains(err.Error(), "DISPATCH_NEW_ISSUE_LABEL") {
 		t.Fatalf("a label no issue may carry = %v, want it named", err)
 	}
-	deps, err := NewDeps(withDocumentService(t, DepsInput{NewIssueLabel: " from-the-bar ", NewIssueSession: " sess-1 "}))
-	if err != nil || deps.NewIssueLabel != "from-the-bar" || deps.NewIssueSession != "sess-1" {
-		t.Fatalf("settings with blanks around them = %q, %q, %v; want them trimmed", deps.NewIssueLabel, deps.NewIssueSession, err)
+	deps, err := NewDeps(withDocumentService(t, DepsInput{NewIssueLabel: " from-the-bar "}))
+	if err != nil || deps.NewIssueLabel != "from-the-bar" {
+		t.Fatalf("label with blanks around it = %q, %v; want it trimmed", deps.NewIssueLabel, err)
 	}
 }

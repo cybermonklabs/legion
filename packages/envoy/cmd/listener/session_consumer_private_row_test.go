@@ -10,26 +10,17 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// A relay restart filters a session's consumer on its stored interest row less every topic that
-// reaches a private stream subject that is not the session's own (sessionDelivery.storedRowFilter),
-// the rule a registration applies (store.MergedTopics). The row here is the session's own, under
-// its key and naming its key, machine and time, as any writer of the interest bucket can store it,
-// with another session's inbox in both forms and another project's controller notice lane beside
-// the lane of the controller role the session holds. After the restart the consumer filters on the
-// session's own agent subject and its own lane only, and no message to the other session or on the
-// other lane reaches it: the session's own message, stored after those, is its first frame. The
-// lane of the role it holds is the control in the same row, which the restart keeps, so the rule
-// reads the role's claim and does not drop every lane. Without the rule the restart filters on the
-// other session's inbox and hands its messages to this session.
+// A restart must not deliver either form of another session's inbox or ambient topics from an
+// older stored row. The controller's concrete mention topic and its own inbox still match.
 func TestARelayRestartFiltersOnNoOtherSessionsInboxItsStoredRowNames(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRig(t)
 	const (
 		sessionID = "ses_row_forged_pub"
 		victim    = "ses_row_forged_priv"
-		role      = "legion-PUB-controller"
-		lane      = "notifications.legion.PUB.controller"
-		otherLane = "notifications.legion.PRIV.controller"
+		role      = "legion-pub-controller"
+		lane      = "notifications.slack.*.C12345678.mention"
+		otherLane = "notifications.slack.T12345678.C12345678.message"
 	)
 	victimNewForm := "notifications.agent.PRIV." + victim
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)

@@ -41,13 +41,14 @@ import (
 // roleHolder is the session heldRoles names as every role's holder.
 const roleHolder = "role-holder"
 
-// heldRoles is a role-claim store and session reader for a test publisher with no NATS: every role
-// is claimed by roleHolder, a live self-subscribed session, so a role route is forwarded to it with
-// a Request that the test publisher answers. It judges that session on the package's own windows,
-// as roles.Buckets does (roles.Windows).
+// heldRoles answers ordinary role routes with a live holder, so test publishers can forward them
+// without NATS. A test that needs a controller claim uses roleRig.
 type heldRoles struct{ roles.Windows }
 
-func (heldRoles) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
+func (heldRoles) RoleClaim(_ context.Context, role string) (envoystore.RoleClaim, error) {
+	if controllerRole(role) {
+		return envoystore.RoleClaim{}, nil
+	}
 	return envoystore.RoleClaim{HolderSessionID: roleHolder}, nil
 }
 

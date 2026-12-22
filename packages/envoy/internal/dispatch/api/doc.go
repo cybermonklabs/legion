@@ -462,13 +462,10 @@
 // first, the hook returns 503 SLOW_WRITE_CUT_OFF and the handler does not run.
 // An invalid body returns 400.
 //
-// POST /api/v1/settings/new-issue/_test overrides the new issue settings on this process.
+// POST /api/v1/settings/new-issue/_test overrides the new issue label on this process.
 //
-// The body {label, session} replaces the environment settings returned by GET
-// /api/v1/settings/new-issue. An empty value clears that setting. An invalid body returns 400.
-//
-// The browser test uses the hook to read a configured label and session, then clears the session
-// without restarting the process.
+// The body {label} replaces the label returned by GET /api/v1/settings/new-issue.
+// An empty value clears the label. An invalid body returns 400.
 //
 // GET /api/v1/messages/_test/queued reads the current process’s in-memory queue.
 //

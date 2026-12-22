@@ -75,18 +75,25 @@ func loadControllerSessions(ctx context.Context, db store.Queryer, projects []st
 	`, projects)
 }
 
-func (l *lookups) readControllerClaims(ctx context.Context, deps Deps) {
+func (l *lookups) mergeControllerClaimsIntoFallback(ctx context.Context, deps Deps, resolved map[string]roleResolution) {
 	if deps.RoleClaims == nil {
 		return
 	}
 	for project := range l.controllerProjects {
 		role := contracts.ControllerRoleToken(strings.ToLower(project))
-		claim, err := deps.RoleClaims.RoleClaim(ctx, role)
-		if err != nil {
-			// A failed live read must not discard controller identities that Dispatch proved.
+		var holder string
+		var err error
+		if result, ok := resolved[role]; ok {
+			holder, err = result.resolution.Holder, result.err
+		} else {
+			claim, claimErr := deps.RoleClaims.RoleClaim(ctx, role)
+			holder, err = claim.HolderSessionID, claimErr
+		}
+		if err != nil && holder == "" {
 			l.failed["controller-role:"+project] = &unansweredRecipients{err: fmt.Errorf("read claim for %s: %w", role, err)}
-		} else if claim.HolderSessionID != "" && !slices.Contains(l.controllers[project], claim.HolderSessionID) {
-			l.controllers[project] = append(l.controllers[project], claim.HolderSessionID)
+		}
+		if holder != "" && !slices.Contains(l.controllers[project], holder) {
+			l.controllers[project] = append(l.controllers[project], holder)
 		}
 	}
 }
@@ -120,8 +127,7 @@ func fallbackForEvent(event model.Event, route *string, look lookup) architectFa
 		}
 		switch parsed.Kind {
 		case "role":
-			claim, err := contracts.RoleClaimOf(parsed.ID)
-			if err != nil || claim.Project == contracts.NoProject || claim.Role != contracts.ControllerRoleToken(strings.ToLower(claim.Project)) {
+			if !controllerRole(parsed.ID) {
 				return architectFallback{}
 			}
 			parentControllerRole = true

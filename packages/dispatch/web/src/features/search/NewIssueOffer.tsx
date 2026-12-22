@@ -39,13 +39,8 @@ export type FileNewIssue = (
  * The bar's offer of the words a person typed as a new issue, for words its search matched
  * nothing with. Offering is not making: nothing is written until the person presses the row.
  *
- * The press writes the issue (`fileNewIssue`) and then: with a session configured and every
- * write landed, opens the issue, since a conversation is running on it; with no session named,
- * says so and leaves the row as the way to open it, because an issue nobody was asked about is
- * one the person decides what to do with; with a write onto the issue refused, says which write
- * it was and leaves that row, since the issue is made either way. The row goes when the search
- * catches up and finds the issue the press just made, because there is nothing left to offer;
- * what the press did is said all the same, until the person types something else.
+ * After filing, the bar says what happened and offers to open the issue. The row goes when
+ * search finds the new issue, but the result stays until the person types something else.
  */
 export function useNewIssueOffer({
   file = fileNewIssue,
@@ -67,9 +62,7 @@ export function useNewIssueOffer({
 }): Offer | undefined {
   const queryClient = useQueryClient();
   const writes = useWrites();
-  // The two settings decide what the press writes, so the row waits for them: a press made
-  // without them would file an issue carrying neither the label nor the session the deployment
-  // asked for. A read that failed leaves the bar offering nothing, as it does with no project.
+  // Wait for the setting so the issue does not miss the deployment's label.
   const settings = useQuery({
     ...newIssueSettingsQuery(),
     enabled: offered && project !== undefined,
@@ -92,11 +85,6 @@ export function useNewIssueOffer({
       (made) => {
         void queryClient.invalidateQueries({ queryKey: ["issues"] });
         setState({ filed: made, kind: "made", words });
-        // Opening the issue closes the bar, so it waits on a filing nothing was refused in: a
-        // refusal is read here, against the issue it is about.
-        if (made !== undefined && made.session !== "" && made.refused === undefined) {
-          onOpen(made.issue.key);
-        }
       },
       (error: unknown) => {
         setState(unconfirmedPress(error, words, "the write did not reach Dispatch."));
@@ -179,18 +167,16 @@ function NewIssueSaid({ state }: { readonly state: OfferState | undefined }): Re
     return (
       <p className={barNoteClassName} data-testid="search-new-issue-said" role="alert">
         {refused.kind === "stopped"
-          ? `${filed.issue.key} is made. ${stoppedWriteNote(refused.what, "made", {
+          ? `${filed.issue.key} is made. ${stoppedWriteNote("its first criterion", "made", {
               anew: `Nothing here makes it again: open ${filed.issue.key} to see whether it was.`,
             })}`
-          : `${filed.issue.key} is made; ${refused.what} was refused: ${refused.refusal}`}
+          : `${filed.issue.key} is made; its first criterion was refused: ${refused.refusal}`}
       </p>
     );
   }
   return (
     <p className={barNoteClassName} data-testid="search-new-issue-said" role="status">
-      {filed.session === ""
-        ? `${filed.issue.key} is made. No conversation was started: this Dispatch names no session for a new issue.`
-        : `${filed.issue.key} is made, and its first message went to the session ${filed.session}.`}
+      {filed.issue.key} is made.
     </p>
   );
 }

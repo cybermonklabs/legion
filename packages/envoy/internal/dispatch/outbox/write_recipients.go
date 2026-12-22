@@ -76,8 +76,8 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	if err != nil {
 		return nil, err
 	}
-	found.readControllerClaims(ctx, deps)
-	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
+	found.loadControllerProjects(ctx, deps.Store.Pool, want, deps)
+	resolved := found.resolveCopyRoles(ctx, deps, want)
 	if resolved == nil {
 		resolved = map[string]roleResolution{}
 	}

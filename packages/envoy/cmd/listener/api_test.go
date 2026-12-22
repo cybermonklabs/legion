@@ -4530,24 +4530,20 @@ func TestInterestSubscribeWarnsAboutAnUncapturedTopicAndAPrivateOneTogether(t *t
 	}
 }
 
-// The controller notice lane of the project whose controller role a session holds is the one
-// private stream subject its registration stores: a Legion controller receives those notices from
-// its own consumer, whose filter is built from the stored topics, and no longer from a core
-// subscription of its own (INFRA-771). The lane is answered, stored and routed by the listener's
-// fan-out (Registry.Match), with the issue topic the session also follows.
+// A controller can receive Slack app mentions without opening a general Slack feed.
 func TestInterestSubscribeStoresTheControllerLaneOfTheRoleTheSessionHolds(t *testing.T) {
 	t.Parallel()
 	rig := newInterestRig(t)
 	own := contracts.LegacyAgentSubject(interestSession)
 	const (
-		role = "legion-ACME-controller"
-		lane = "notifications.legion.ACME.controller"
+		role = "legion-acme-controller"
+		lane = "notifications.slack.*.C12345678.mention"
 	)
 	claimRoles(t, rig.deps.registry, interestSession, role)
 
-	answer := subscribeInterest(t, rig.mux, []string{lane, interestIssueTopic})
+	answer := subscribeInterest(t, rig.mux, []string{lane})
 
-	want := []string{own, interestIssueTopic, lane, contracts.RoleTopicPrefix + role}
+	want := []string{own, contracts.RoleTopicPrefix + role, lane}
 	if !slices.Equal(answer.Topics, want) {
 		t.Fatalf("answered topics = %v, want %v", answer.Topics, want)
 	}
@@ -4563,23 +4559,20 @@ func TestInterestSubscribeStoresTheControllerLaneOfTheRoleTheSessionHolds(t *tes
 	if !slices.Equal(stored.Topics, want) {
 		t.Fatalf("stored topics = %v, want %v", stored.Topics, want)
 	}
-	if !slices.ContainsFunc(rig.deps.registry.Match("test-machine", lane), func(item store.Interest) bool { return item.SessionID == interestSession }) {
+	if !slices.ContainsFunc(rig.deps.registry.Match("test-machine", "notifications.slack.T12345678.C12345678.mention"), func(item store.Interest) bool { return item.SessionID == interestSession }) {
 		t.Fatalf("Match(%s) misses %s: the stored lane must reach its controller", lane, interestSession)
 	}
 }
 
-// A controller's registration is held to its own project and to that one lane: another project's
-// controller notice lane, another session's agent subject, a failed-delivery lane and a wildcard
-// over the family are left out of it with the warning each other session gets, since the stored
-// topics are the filter of a consumer that would otherwise hand this controller another project's
-// notices or another session's messages.
+// Refusing a private topic must not register any part of the request. The client can retry the
+// approved mention topic without the topics it was told to remove.
 func TestInterestSubscribeLeavesAControllerEveryPrivateSubjectButItsOwnLane(t *testing.T) {
 	t.Parallel()
 	rig := newInterestRig(t)
 	own, other := contracts.LegacyAgentSubject(interestSession), contracts.LegacyAgentSubject("ses_other")
 	const (
-		role = "legion-ACME-controller"
-		lane = "notifications.legion.ACME.controller"
+		role = "legion-acme-controller"
+		lane = "notifications.slack.*.C12345678.mention"
 	)
 	claimRoles(t, rig.deps.registry, interestSession, role)
 	refused := []string{
@@ -4590,20 +4583,21 @@ func TestInterestSubscribeLeavesAControllerEveryPrivateSubjectButItsOwnLane(t *t
 		bus.ExceptionTopicPrefix + own,
 	}
 
-	answer := subscribeInterest(t, rig.mux, append([]string{lane}, refused...))
-
-	want := []string{own, lane, contracts.RoleTopicPrefix + role}
+	recorder := httptest.NewRecorder()
+	body := controllerInboundRegistration(t, interestSession, append([]string{lane}, refused...)...)
+	rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
+	var refusal listenerwire.EdgeRefusal
+	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil || recorder.Code != http.StatusForbidden ||
+		refusal.Reason != "topic_not_in_project" || !slices.Equal(refusal.Refused, refused) {
+		t.Fatalf("registration returned %d %s (%v), want a refusal naming exactly %v", recorder.Code, recorder.Body.String(), err, refused)
+	}
+	if row, err := rig.deps.registry.Get(context.Background(), interestSession); err != nil || slices.Contains(row.Topics, lane) {
+		t.Fatalf("refused registration wrote the allowed topic %s: %+v, %v", lane, row, err)
+	}
+	answer := subscribeInterest(t, rig.mux, []string{lane})
+	want := []string{own, contracts.RoleTopicPrefix + role, lane}
 	if !slices.Equal(answer.Topics, want) {
-		t.Fatalf("answered topics = %v, want %v", answer.Topics, want)
-	}
-	notRegistered := make([]string, 0, len(refused))
-	for _, warning := range answer.Warnings {
-		if topic, _, found := strings.Cut(warning, " was not registered"); found {
-			notRegistered = append(notRegistered, topic)
-		}
-	}
-	if !slices.Equal(notRegistered, refused) {
-		t.Fatalf("warnings = %q, want exactly %v named as not registered", answer.Warnings, refused)
+		t.Fatalf("retried registration topics = %v, want %v", answer.Topics, want)
 	}
 	stored, err := rig.deps.registry.Get(context.Background(), interestSession)
 	if err != nil {

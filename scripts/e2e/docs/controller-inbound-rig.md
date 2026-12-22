@@ -8,6 +8,12 @@ This proof sends three Dispatch inputs to the controller of a scratch Legion pro
 
 The test asserts one transcript input per send, with a model reply on that input's branch. It also checks that an invalid direct-message mode returns HTTP 400 and does not reach the session. A direct message can appear as typed input rather than as an Envoy card.
 
+The automatic-copy scenario submits a comment to an issue routed to the controller and answers an ask it follows.
+It also publishes a comment on a topic the controller requested and comments on an issue the controller created.
+The controller's transcript and inbox must not contain those four messages.
+The architect receives the answer to its ask and the comment on the controller-created issue.
+A later deliberate message must start a turn in the same controller session.
+
 ## Run
 
 Run in a build job with a private loopback PostgreSQL server and the pinned Oh My Pi executable. The daemon's [live rig guide](../../../packages/daemon/internal/daemon/RIG.md) lists the tools and test database requirements.

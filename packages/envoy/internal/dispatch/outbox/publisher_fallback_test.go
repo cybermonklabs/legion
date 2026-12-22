@@ -47,21 +47,25 @@ func TestControllerCopiesReachTheNearestArchitect(t *testing.T) {
 	}{
 		{name: "primary spec comment with no route or claimant", kind: "comment.created", issue: "TT-3", credit: controller, childHolder: child, rootHolder: root, want: []string{controller, child}},
 		{name: "anchored comment reaches the architect by its document credit", kind: "comment.created", issue: "TT-3", credit: controller, childHolder: child, anchored: true, want: []string{controller, child}},
+		{name: "current controller's anchored credit reaches only the architect", kind: "comment.created", issue: "TT-3", credit: controller, childHolder: child, activeRole: true, anchored: true, want: []string{child}},
 		{name: "claimant displaces a controller's anchored credit", kind: "comment.created", issue: "TT-3", credit: controller, childHolder: child, anchored: true, claimed: true, want: []string{claimant}},
 		{name: "document edit adds the current architect", kind: "artifact.human_edited", issue: "TT-3", credit: controller, childHolder: child, rootHolder: root, want: []string{controller, child}},
+		{name: "current controller's document edit credit reaches only the architect", kind: "artifact.human_edited", issue: "TT-3", credit: controller, childHolder: child, activeRole: true, want: []string{child}},
 		{name: "document edit does not duplicate an architect already credited", kind: "artifact.human_edited", issue: "TT-3", credit: controller, childHolder: external, rootHolder: root, want: []string{controller, external}},
 		{name: "child status goes to the parent architect", kind: "child.status", issue: "TT-2", parentRoute: "role:" + role, parentHolder: parent, childHolder: child, rootHolder: root, want: []string{parent}},
 		{name: "child added goes to the parent architect", kind: "child.added", issue: "TT-2", parentRoute: "session:" + controller, parentHolder: parent, childHolder: child, rootHolder: root, want: []string{controller, parent}},
+		{name: "child added with current controller's session route goes only to parent architect", kind: "child.added", issue: "TT-2", parentRoute: "session:" + controller, parentHolder: parent, activeRole: true, want: []string{parent}},
 		{name: "child removed goes to the parent architect", kind: "child.removed", issue: "TT-2", parentRoute: "role:" + role, parentHolder: parent, childHolder: child, rootHolder: root, want: []string{parent}},
-		{name: "live controller and parent architect both receive the child status", kind: "child.status", issue: "TT-2", parentRoute: "role:" + role, parentHolder: parent, activeRole: true, want: []string{controller, parent}},
+		{name: "child status reaches the parent architect, not the live controller", kind: "child.status", issue: "TT-2", parentRoute: "role:" + role, parentHolder: parent, activeRole: true, want: []string{parent}},
 		{name: "unclaimed child falls back to its root architect", kind: "comment.created", issue: "TT-3", credit: controller, rootHolder: root, want: []string{controller, root}},
 		{name: "the nearer parent architect wins over the root", kind: "comment.created", issue: "TT-3", credit: controller, parentHolder: parent, rootHolder: root, want: []string{controller, parent}},
 		{name: "the architect working the step wins over a newer holder", kind: "comment.created", issue: "TT-3", credit: controller, childHolder: external, workingChild: true, want: []string{controller, child}},
 		{name: "public child can reach an architect across projects", kind: "comment.created", issue: "TT-3", credit: controller, rootHolder: root, crossProject: "public", want: []string{controller, root}},
 		{name: "private child cannot reach an architect across projects", kind: "comment.created", issue: "TT-3", credit: controller, rootHolder: root, crossProject: "private", want: []string{controller}},
+		{name: "private child reaches neither current controller nor foreign architect", kind: "comment.created", issue: "TT-3", credit: controller, rootHolder: root, activeRole: true, crossProject: "private", want: nil},
 		{name: "no architect adds no destination", kind: "comment.created", issue: "TT-3", credit: controller, want: []string{controller}},
 		{name: "a non-controller credit adds no architect", kind: "comment.created", issue: "TT-3", credit: external, childHolder: child, rootHolder: root, want: []string{external}},
-		{name: "role claim identifies a controller without a Dispatch binding", kind: "comment.created", issue: "TT-3", credit: controller, childHolder: child, activeRole: true, want: []string{controller, child}},
+		{name: "role claim identifies a controller without a Dispatch binding", kind: "comment.created", issue: "TT-3", credit: controller, childHolder: child, activeRole: true, want: []string{child}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -174,10 +178,9 @@ func TestControllerCopiesReachTheNearestArchitect(t *testing.T) {
 					t.Errorf("%s got event %s, want %d", subject, item.SourceEventID, event.ID)
 				}
 			}
-			if tc.parentRoute == "role:"+role && !tc.activeRole {
-				kept := keptCopies(t, rig.client, role)
-				if len(kept) != 1 || kept[0].SourceEventID != fmt.Sprint(event.ID) {
-					t.Errorf("controller role kept %+v, want only child event %d", kept, event.ID)
+			if tc.parentRoute == "role:"+role {
+				if kept := keptCopies(t, rig.client, role); len(kept) != 0 {
+					t.Errorf("controller role kept %+v, want no child copies", kept)
 				}
 			}
 			answers, err := SelectWriteDestinations(t.Context(), deps, []int64{event.ID})
@@ -185,29 +188,15 @@ func TestControllerCopiesReachTheNearestArchitect(t *testing.T) {
 				t.Fatal(err)
 			}
 			var recipients []string
-			var roleRecipients int
 			for _, recipient := range answers[0].Items {
-				if recipient.Kind == "session" {
-					recipients = append(recipients, recipient.ID)
-				}
-				if recipient.Kind != "role" {
+				if recipient.Kind != "session" {
+					t.Errorf("unexpected recipient: %+v", recipient)
 					continue
 				}
-				roleRecipients++
-				if recipient.ID != role || tc.parentRoute != "role:"+role {
-					t.Errorf("unexpected role recipient: %+v", recipient)
-				} else if tc.activeRole {
-					if recipient.State != "routed" || recipient.SessionID == nil || *recipient.SessionID != controller {
-						t.Errorf("the controller role's write recipient = %+v, want its live holder", recipient)
-					} else {
-						recipients = append(recipients, controller)
-					}
-				} else if recipient.State != "will_keep" || recipient.SessionID != nil {
-					t.Errorf("the controller role's write recipient = %+v, want will_keep without a holder", recipient)
+				recipients = append(recipients, recipient.ID)
+				if recipient.ID == root && tc.crossProject == "public" && recipient.VisibilityProject != "ZZ" {
+					t.Errorf("cross-project architect recipient = %+v, want visibility project ZZ", recipient)
 				}
-			}
-			if (roleRecipients == 1) != (tc.parentRoute == "role:"+role) {
-				t.Errorf("write answer has %d role recipients for route %q", roleRecipients, tc.parentRoute)
 			}
 			slices.Sort(recipients)
 			want := slices.Clone(tc.want)

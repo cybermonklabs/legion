@@ -82,6 +82,12 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 		!slices.Equal(plan.LeftOut, kept.registered.plan.LeftOut) || !slices.EqualFunc(leftOut, kept.registered.leftOut, filterLeftOut.equal) {
 		return registeredSession{}, nil, nil
 	}
+	if kept.registered.delivery.controllerNarrowed {
+		allowed, err := controllerConsumerTopics(bus.WithLockHeld(ctx), d.registry, body.SessionID, plan.Topics)
+		if err != nil || len(allowed) == len(plan.Topics) {
+			return registeredSession{}, nil, nil
+		}
+	}
 	if !maps.Equal(kept.uncaptured, m.heldUncaptured(body.SessionID, requested, plan)) {
 		return registeredSession{}, nil, nil
 	}

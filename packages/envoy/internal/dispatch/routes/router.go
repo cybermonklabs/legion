@@ -149,11 +149,8 @@ type AppContextOptions struct {
 	Store       *store.Store
 	AgentTokens *auth.SharedAgentTokens
 	CIStamps    api.CIStamps
-	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
-	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
-	// where the deployment configured neither. See api.DepsInput.
-	NewIssueLabel   string
-	NewIssueSession string
+	// NewIssueLabel is the optional label for issues filed from the search bar. See api.DepsInput.
+	NewIssueLabel string
 	// SpecForm is the form of The Spec main built from DISPATCH_SPEC_ROOTS (api.NewSpecForm),
 	// which set the gate of Docs; nil names no root. See api.DepsInput.
 	SpecForm  *api.SpecForm
@@ -373,7 +370,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentTokens:              opts.AgentTokens,
 		CIStamps:                 opts.CIStamps,
 		NewIssueLabel:            opts.NewIssueLabel,
-		NewIssueSession:          opts.NewIssueSession,
 		SpecForm:                 opts.SpecForm,
 		ServerURL:                opts.ServerURL,
 		ServedOrigins:            opts.ServedOrigins,

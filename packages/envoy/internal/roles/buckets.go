@@ -22,8 +22,8 @@ import (
 const readTimeout = 2 * time.Second
 
 // Buckets is a ClaimStore and a SessionLookup that read the role bucket and the session bucket
-// themselves, one direct read per call, with no watcher and no cache: what Dispatch's outbox
-// resolves a role-routed event's holder through. Each bucket is opened on the client's connection
+// themselves, with no watcher or record cache. Dispatch's outbox uses it to resolve role routes.
+// Each bucket is opened on the client's connection
 // at its first read, and again once the client has replaced that connection. A missing role
 // bucket holds no claim; a missing session bucket is a read that fails, since it says nothing of
 // whether a holder is there.
@@ -165,7 +165,13 @@ func (b *Buckets) RoleClaim(ctx context.Context, role string) (store.RoleClaim, 
 		if err != nil {
 			return store.RoleClaim{}, err
 		}
-		entry, err := kv.Get(role)
+		var entry nats.KeyValueEntry
+		if _, controller := bus.ControllerNoticeLane(role); controller {
+			// A lagging replica can miss the grant that makes an inbox ineligible for automatic copies.
+			entry, err = kv.GetFromLeader(ctx, role)
+		} else {
+			entry, err = kv.Get(role)
+		}
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			return store.RoleClaim{}, nil
 		}

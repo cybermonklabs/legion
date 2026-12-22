@@ -32,13 +32,8 @@ type bootConfig struct {
 	// (api.RunParentStatusFixAtBoot), and the server it builds refuses a write that leaves a
 	// parent's status out of line with its children's. Unset or off is false.
 	ParentStatusRule bool
-	// NewIssueLabel and NewIssueSession are DISPATCH_NEW_ISSUE_LABEL and
-	// DISPATCH_NEW_ISSUE_SESSION: the label an issue the search bar files from a person's typed
-	// words carries, and the session that issue is routed to and its first message is sent to.
-	// Empty is a deployment that configured neither: the issue carries no label, and no
-	// conversation is started on it.
-	NewIssueLabel   string
-	NewIssueSession string
+	// NewIssueLabel is DISPATCH_NEW_ISSUE_LABEL, the optional label for issues filed from the search bar.
+	NewIssueLabel string
 	// SpecRoots is DISPATCH_SPEC_ROOTS: the issue keys of the roots of The Spec, separated by
 	// commas (specRootsSetting), which main builds the form of The Spec from (api.NewSpecForm).
 	// Empty names no root.

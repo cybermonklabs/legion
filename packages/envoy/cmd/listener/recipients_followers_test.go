@@ -71,13 +71,10 @@ func TestARecipientCountVisitsOnlyTheTopicsFollowers(t *testing.T) {
 	}
 }
 
-// countOverEveryRecord is the two counts of a publish on topic from sender made over every record
-// of records, with no index: each session, other than sender, one of whose known-session records
-// within the retention or interest rows the count's judgment keeps (judgmentOf, with no lane's
-// holders, so topic is no controller notice lane), and how many of those the session registry of
-// deps holds live.
+// This reference walks all records rather than using the topic index. Its fixtures hold no
+// controller roles.
 func countOverEveryRecord(deps *listenerDeps, records storedRecords, topic, sender string) (recipients, connected int) {
-	judged := judgmentOf(topic, nil)
+	judged := judgmentOf(topic)
 	counted := map[string]bool{}
 	keep := func(sessionID string, topics []string) {
 		if sessionID != sender && judged.keeps(sessionID, topics) {

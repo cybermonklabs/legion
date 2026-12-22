@@ -197,6 +197,14 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 			started = true
 		}
 		reports.Go(func() error {
+			if !controllerAgentSubject(sessionID, subject) && !controllerHumanMention(subject, item.Source, item.Topic, item.Payload) {
+				ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), legionRegistryReadBound())
+				project, err := controllerClaimProject(ctx, cfg.registry, sessionID)
+				cancel()
+				if err != nil || project != "" {
+					return err
+				}
+			}
 			pending, publish := cfg.followedWakes.begin(interval, key)
 			if pending == nil {
 				return nil

@@ -38,16 +38,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("unset: NewIssueLabel = %q, want the issue to carry no label", boot.NewIssueLabel)
 		}
 	},
-	"DISPATCH_NEW_ISSUE_SESSION": func(t *testing.T) {
-		// The session that issue is routed to, and that its first message goes to; unset, the
-		// issue is still made and no conversation is started on it.
-		if boot := resolveWith(t, map[string]string{"DISPATCH_NEW_ISSUE_SESSION": " 0199e2a0-1111-7000-8000-000000000001 "}); boot.NewIssueSession != "0199e2a0-1111-7000-8000-000000000001" {
-			t.Errorf("NewIssueSession = %q", boot.NewIssueSession)
-		}
-		if boot := resolveWith(t, map[string]string{}); boot.NewIssueSession != "" {
-			t.Errorf("unset: NewIssueSession = %q, want no conversation started", boot.NewIssueSession)
-		}
-	},
 	"DISPATCH_SPEC_ROOTS": func(t *testing.T) {
 		// The issue keys of the roots of The Spec, trimmed, and empty when nothing names one.
 		if boot := resolveWith(t, map[string]string{"DISPATCH_SPEC_ROOTS": " ACME-1 "}); boot.SpecRoots != "ACME-1" {

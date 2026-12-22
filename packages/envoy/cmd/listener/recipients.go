@@ -5,20 +5,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/store"
 )
-
-// recipientLaneReadTimeout bounds the one bucket read a count can make, of the claim record of the
-// controller role whose notice lane a publish names (recipientCounts), so a role bucket that does
-// not answer leaves both counts out with most of sendRequestBudget still left to the sender stamp
-// and the publish.
-const recipientLaneReadTimeout = 500 * time.Millisecond
 
 // recipientCounts is how many sessions, other than sender, a message published on topic is for,
 // as listenerwire.PublishResponse carries the two numbers: recipients is every session the topic
@@ -46,20 +37,10 @@ const recipientLaneReadTimeout = 500 * time.Millisecond
 // older than those records has a row and no record, and it is a recipient like any other, which
 // is why the rows are in the union too.
 //
-// A session is counted only through a topic the consumer filter built from its stored row holds,
-// judged by the questions that build asks of a stored topic (sessionDelivery.storedRowFilter asks
-// store.LaneHolders.Keeps, then sessionFilter): the row's rule keeps the topic and the filter
-// takes it (recipientJudgment.filtered, filterTakes), and no merge of the fifth kind leaves it out
-// (carriedFor). Either store can name a topic that filter drops, and its consumer delivers nothing
-// on it. A row an earlier build stored can name another session's inbox, a failed-delivery lane, a
-// wildcard reaching one, a topic the filter cannot take (filterTakes, bus.CanFilterOn: one outside
-// bus.NotificationTopicPrefix, a role lane, or one the server refuses as a filter subject), or a
-// wildcard that feeds a merge reaching another session's subjects, and a row or a record can name
-// the notice lane of a controller role the session no longer holds: a record keeps the lane of a
-// role taken from its session for the record's 30 days when that session had stopped, since
-// nothing rewrites a stopped session's record. A session the judgment leaves with no topic
-// matching the message is no recipient of it, and a publish no session follows that way answers
-// recipients 0, as any stored topic no session follows does.
+// A session is counted only through a topic its consumer could filter on. Retired controller
+// notice subjects never have recipients. Saved ambient follows do not count while the claim
+// watch names the session as a controller. The watch is consulted only for actual matches whose
+// eligibility depends on the claim, and a watch that cannot answer leaves both counts out.
 //
 // That judgment holds a topic no stream subject captures yet as it holds any other (filterTakes),
 // so it cannot say whether the stream stores the message at all, and the count asks that first,
@@ -68,7 +49,7 @@ const recipientLaneReadTimeout = 500 * time.Millisecond
 // and publishes on (bus.Client.PublishAckOn), so the count and the send cannot read the deployed
 // subjects apart: a count that judged the transport again could count sessions for a message the
 // send takes over core NATS, on a read made between the two that captures the topic. A core
-// decision leaves both counts out, as a lane read that did not answer does. The route refuses a
+// decision leaves both counts out. The route refuses a
 // topic no stream subject captures once a read made for the request agrees
 // (bus.SubjectsAsk.Uncaptured), so a core decision here means no read found it uncaptured: none
 // could be made, or the transport fell back to the subjects the client holds. Whether a stream
@@ -86,15 +67,8 @@ const recipientLaneReadTimeout = 500 * time.Millisecond
 // number a reader acts on: against 30 days of records a team topic almost never counts zero, so
 // recipients alone would never again tell a sender that nobody is there to read its message.
 //
-// Every read here is of memory but one: each check reads its watcher's state alone, the stream's
-// capture is the send's decision the caller hands in, both matchers answer from their caches'
-// subject indexes and the session registry from its cache, so counting the publish of a topic that
-// is no controller notice lane makes no JetStream API call and the publish it precedes waits on no
-// round trip of the count's. A publish on a controller notice lane reads that lane's role claim
-// from the role bucket stream's leader, once, within recipientLaneReadTimeout of ctx
-// (store.Registry.ReadLaneHolders), the read a filter built from a stored row makes for it, on the
-// routes' clock (listenerDeps.clk); a read that did not answer or failed leaves both counts out, as
-// a cache that cannot be served does.
+// Counts use only local copies. The claim watch can lag a grant; the relay checks the standing
+// claim before delivering the message.
 //
 // The count's work follows the topic's followers: each matcher walks its index along the topic's
 // tokens (the interest index in one walk for every machine, store.Registry.MatchAllMachines), and
@@ -109,32 +83,48 @@ func recipientCounts(ctx context.Context, d *listenerDeps, topic, sender string,
 	if d.sessions.Servable() == nil {
 		connected = new(int)
 	}
-	var holders store.LaneHolders
-	// A lane is a literal, so the lane the message is published on is the one lane whose holder
-	// can decide whether a topic matching it is kept; any other lane matches nothing here.
-	if _, lane := bus.ControllerNoticeRole(topic); lane {
-		readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(recipientLaneReadTimeout))
-		read, err := d.registry.ReadLaneHolders(readCtx, []string{topic})
-		cancel()
-		if err != nil {
-			return nil, nil
-		}
-		holders = read
+	if _, retired := bus.ControllerNoticeRole(topic); retired {
+		return new(int), connected
 	}
-	judged := judgmentOf(topic, holders)
+	judged := judgmentOf(topic)
+	mention := controllerSlackMention(topic)
 	visited, _ := ctx.Value(countVisitsKey{}).(func(from countStore, sessionID string))
-	counted := map[string]struct{}{}
+	decided := map[string]struct{}{}
+	total := 0
+	authorityUnreadable := false
 	count := func(from countStore, sessionID string, topics []string) {
 		if visited != nil {
 			visited(from, sessionID)
 		}
-		if sessionID == sender {
+		if sessionID == sender || authorityUnreadable {
 			return
 		}
-		if _, dup := counted[sessionID]; dup || !judged.keeps(sessionID, topics) {
+		if _, done := decided[sessionID]; done {
 			return
 		}
-		counted[sessionID] = struct{}{}
+		if !judged.keeps(sessionID, topics) {
+			return
+		}
+		if !controllerAgentSubject(sessionID, topic) && !(mention && slices.ContainsFunc(topics, func(follow string) bool {
+			return controllerSlackMention(follow) && bus.SubjectContains(follow, topic)
+		})) {
+			held, err := d.registry.RolesHeldBy(sessionID)
+			if err != nil {
+				authorityUnreadable = true
+				return
+			}
+			if slices.ContainsFunc(held, func(role string) bool {
+				_, controller := controllerProject(role)
+				return controller
+			}) {
+				if !mention {
+					decided[sessionID] = struct{}{}
+				}
+				return
+			}
+		}
+		decided[sessionID] = struct{}{}
+		total++
 		if connected == nil {
 			return
 		}
@@ -146,7 +136,9 @@ func recipientCounts(ctx context.Context, d *listenerDeps, topic, sender string,
 	for _, interest := range d.registry.MatchAllMachines(topic) {
 		count(interestRows, interest.SessionID, interest.Topics)
 	}
-	total := len(counted)
+	if authorityUnreadable {
+		return nil, nil
+	}
 	return &total, connected
 }
 
@@ -171,11 +163,8 @@ const (
 	interestRows
 )
 
-// recipientJudgment is what recipientCounts judges each matched session's topics by: the holders
-// of the lane subject is published on (store.Registry.ReadLaneHolders), whether a session naming
-// subject itself follows it (literal), and what it has read of each topic it judged (facts).
+// recipientJudgment reuses facts about shared topics across matched rows.
 type recipientJudgment struct {
-	holders store.LaneHolders
 	subject string
 	// literal says subject reaches no private stream subject, so every row keeps it, and a
 	// consumer filter takes it: filtered holds subject for every session, and no merge of the
@@ -205,11 +194,8 @@ type topicFact struct {
 	takes bool
 }
 
-// judgmentOf is the judgment of a publish on subject, given the holders of its lane where subject
-// is a controller notice lane (bus.ControllerNoticeRole), and none otherwise.
-func judgmentOf(subject string, holders store.LaneHolders) recipientJudgment {
+func judgmentOf(subject string) recipientJudgment {
 	return recipientJudgment{
-		holders: holders,
 		subject: subject,
 		literal: !bus.OverlapsPrivateStreamSubject(subject) && filterTakes(subject),
 		facts:   map[string]topicFact{},
@@ -229,20 +215,15 @@ func (j recipientJudgment) fact(topic string) topicFact {
 	return fact
 }
 
-// filtered reports whether the consumer filter built from sessionID's stored row can hold topic,
-// by the two questions that build asks of a stored topic (sessionDelivery.storedRowFilter asks
-// store.LaneHolders.Keeps, then sessionFilter, which leaves out every topic filterTakes refuses):
-// the filter takes it (filterTakes), and the row's rule keeps it (store.LaneHolders.Keeps). What
-// holds for every session is read once for the judgment: a topic that overlaps no private stream
-// subject is one every session's row keeps (bus.OverlapsPrivateStreamSubject, the first question
-// store.LaneHolders.Keeps asks), so only a topic that overlaps one is asked of the session itself.
+// filtered checks whether a consumer may filter on the topic without reading another session's
+// private subjects. A role message reaches its holder through the holder's agent subject.
 func (j recipientJudgment) filtered(sessionID, topic string) bool {
 	fact := j.fact(topic)
 	if !fact.weighed {
 		fact.weighed, fact.private, fact.takes = true, bus.OverlapsPrivateStreamSubject(topic), filterTakes(topic)
 		j.facts[topic] = fact
 	}
-	return fact.takes && (!fact.private || j.holders.Keeps(sessionID, topic))
+	return fact.takes && (!fact.private || !bus.ReachesPrivateStreamSubject(sessionID, topic, nil))
 }
 
 // keeps reports whether the filter built from the session's stored row would deliver a message

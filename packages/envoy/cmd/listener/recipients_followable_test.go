@@ -34,9 +34,8 @@ func countRecipientsOf(t *testing.T, d *listenerDeps, subject string) *int {
 // failed-delivery exception lane, a wildcard reaching a private stream subject, and a topic that
 // does not begin with notifications., which no row's rule drops and the filter cannot take
 // (filterTakes, bus.CanFilterOn). Each was counted, one recipient whose consumer delivered
-// nothing; now each is counted as none. Two rows the rule keeps are the controls, each counted
-// once: the lane of the role the session holds, which shows the rule reads the role's claim
-// rather than dropping every lane, and a team topic.
+// nothing. The controls are a controller's concrete Slack mention topic and an ordinary team
+// topic. The old controller notice subject is retired even if the role still has a holder.
 //
 // Two rows hold a topic the deployed stream does not capture, the stream narrowed as a hub
 // move's quiesce narrows it and read by the listener's client: the filter keeps such a topic
@@ -61,6 +60,8 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 		pairBar     = "notifications.envoy.exceptions.*.bar"
 		pairSubject = "notifications.envoy.exceptions.foo.bar"
 		pairMerge   = "notifications.envoy.exceptions.>"
+		mentionLane = "notifications.slack.*.C12345678.mention"
+		mention     = "notifications.slack.T12345678.C12345678.mention"
 	)
 	for _, row := range []struct {
 		name     string
@@ -72,7 +73,7 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 		merge string
 		want  int
 	}{
-		{"a controller lane whose role the session does not hold", []string{lostLane}, lostLane, false, false, "", 0},
+		{"a retired controller lane with no holder", []string{lostLane}, lostLane, false, false, "", 0},
 		{"another session's inbox in the old form", []string{victimOld}, victimOld, false, false, "", 0},
 		{"another session's inbox in the new form", []string{victimNew}, victimNew, false, false, "", 0},
 		{"a failed-delivery exception lane", []string{exception}, exception, false, false, "", 0},
@@ -81,7 +82,10 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 		{"a topic the deployed stream does not capture", []string{team}, team, false, true, "", 1},
 		{"a wildcard the deployed stream does not capture", []string{"notifications.team.*"}, team, false, true, "", 1},
 		{"a pair of wildcards the filter merges into another session's subjects", []string{pairFoo, pairBar}, pairSubject, false, false, pairMerge, 0},
-		{"control: the lane of the role the session holds", []string{lostLane}, lostLane, true, false, "", 1},
+		{"a retired controller lane with a holder", []string{lostLane}, lostLane, true, false, "", 0},
+		{"an ambient team topic saved by a controller", []string{team}, team, true, false, "", 0},
+		{"a wildcard over Slack mentions saved by a controller", []string{"notifications.slack.*.*.mention"}, mention, true, false, "", 0},
+		{"control: a controller's concrete mention topic", []string{mentionLane}, mention, true, false, "", 1},
 		{"control: a team topic", []string{team}, team, false, false, "", 1},
 	} {
 		for _, store := range []string{"interest row", "known-session record"} {

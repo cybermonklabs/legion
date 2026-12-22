@@ -106,7 +106,7 @@ var bucketWriterTerms = []bucketWriterTerm{
 	{member: "store.Registry.Upsert", caller: writerOnlyMembersCall, term: termRecordWrites},
 	{member: "store.Registry.restoreClaimTopic", caller: writerOnlyMembersCall, term: termRecordWrites},
 	{member: "session.KnownSessions.RecordWithin", caller: writerOnlyMembersCall, term: termRecordWrites},
-	{member: "main.recordFollowedTopics", caller: "main.narrowFormerHolder", term: termRecordWrites, series: `RecordWrites{term="role_claim"}`},
+	{member: "main.recordFollowedTopics", caller: "main.refilterFormerHolder", term: termRecordWrites, series: `RecordWrites{term="role_claim"}`},
 	{member: "session.SessionRegistry.deleteGone", caller: "session.SessionRegistry.ReapSessions", term: termSessionReap},
 	{member: "session.KnownSessions.recordLastHeartbeat", caller: "session.SessionRegistry.ReapSessions", term: termReapKnownWrite, series: "KnownSessionReapWrites"},
 	{member: "session.SessionRegistry.RewriteUnchanged", term: termConsumerRepairRewrite, series: "SessionConsumerRepairRewrites"},

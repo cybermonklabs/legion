@@ -1797,6 +1797,19 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		}
 		claim := keptCopyClaimOf(head.cursor, stored.Sequence)
 		judged := judgeKeptRoleCopy(cfg, role, holder, entry, stored, claim, now, seen)
+		if judged.step == keptCopyDeadLetter {
+			if _, daemon := daemonReports(judged.item, stored.Keep); !daemon {
+				project, err := controllerClaimProject(ctx, cfg.registry, judged.item.SourceSession)
+				if err != nil {
+					result.end = roleKeepDrainFailed
+					return result, fmt.Errorf("read controller claims of %s before sending a kept role dead letter: %w", judged.item.SourceSession, err)
+				}
+				if project != "" {
+					judged.step = keptCopyEnd
+					judged.publishes = false
+				}
+			}
+		}
 		if judged.publishes {
 			report := judged.report
 			judged.report = func() { owe(report) }

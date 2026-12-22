@@ -1,5 +1,4 @@
-/** @stack real the bar creates an issue and the row re-reads what the server stored, its messages
- *  and its results */
+/** @stack real the bar creates an issue and the row re-reads its description and criterion */
 import { getSentMessages, plannerSession, resetFakeEnvoy, setLiveSessions } from "./agents";
 import {
   createIssue,
@@ -9,43 +8,15 @@ import {
   getIssueResults,
   listIssueMessages,
   listIssues,
-  replyToMessageDelivery,
   setNewIssueSettings,
 } from "./api";
-import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
-
-// Check k16 of dispatch://INFRA-1042/artifact/verification-md, serving R14: words that match
-// nothing become an issue whose first content is the person's own declaration, with an agent on
-// it. The bar offers, the person accepts, and only then is anything written.
-//
-// The one sentence of that check this spec does not read is "With the fake decision model
-// returning 'file an issue' above the fitted threshold, no issue is created until the person
-// accepts": the decision model belongs to another issue, and nothing here is model-triggered.
-// What this spec reads is the explicit path - the person types, the bar offers, the person
-// accepts - which is the same "nothing is written until the person accepts".
 
 /** Words no seeded item holds, which is what makes the bar offer them as a new issue. */
 const words = "the sextant rota is nowhere written down";
 
-/** The label and the session this Dispatch files such words under. A deployment sets them in
- *  its environment (DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION) and the server starts
- *  with both unset; the test hook is the only way to change them while the server runs. A
- *  Dispatch that serves no such hook holds neither setting and offers nothing, which is the
- *  state this row's negative control reads, so a 404 here is left to the assertions below. */
-async function configure(settings: { label: string; session: string }): Promise<void> {
-  try {
-    await setNewIssueSettings(settings);
-  } catch (error) {
-    if (!(error instanceof Error) || !error.message.includes("failed: 404")) {
-      throw error;
-    }
-  }
-}
-
 const label = "from-the-bar";
-const session = sessionIds.planner;
 
 function bar(page: Page): Locator {
   return page.getByRole("dialog", { name: "Search" });
@@ -82,13 +53,12 @@ test.beforeEach(async () => {
   await createIssue({ project: "CORE", title: "Hull plating survey" });
 });
 
-// SLOW(>=2s): the bar makes an issue, writes its criterion, routes it and sends its first
-// message, and the session's reply is read back on the issue page.
-test("the bar offers unmatched words as a new issue, and accepting makes it and starts the conversation @phone", async ({
+// SLOW(>=2s): the browser files the issue and opens it using the search result.
+test("accepting the search offer saves the words without assigning or messaging an agent @phone", async ({
   browser,
 }) => {
   await setLiveSessions([plannerSession]);
-  await configure({ label, session });
+  await setNewIssueSettings({ label });
   const context = await asUser(browser, "alice");
 
   try {
@@ -100,52 +70,36 @@ test("the bar offers unmatched words as a new issue, and accepting makes it and 
     expect(await listIssues("CORE")).toHaveLength(1);
 
     await offer(page).click();
+    await expect(bar(page).getByTestId("search-new-issue-said")).toContainText("is made");
+    const made = (await listIssues("CORE")).filter((issue) => issue.title === words);
+    expect(made).toHaveLength(1);
+    const filedKey = made[0]?.key ?? "";
+    await page.goto(`/issues/${filedKey}`);
     await expect(page).toHaveURL(/\/issues\/CORE-\d+$/);
     const key = keyOnPage(page);
     await expect(page.getByRole("heading", { name: words })).toBeVisible();
 
-    // The words are the issue's first verification criterion, word for word, and Dispatch wrote
-    // nothing else into it: no spec text, and no document beside the two.
     const results = await getIssueResults(key);
     expect((results.checks ?? []).map((check) => check.text)).toEqual([words]);
-    expect((await getIssueArtifactText(key, "spec")).markdown.trim()).toBe("");
+    expect((await getIssueArtifactText(key, "spec")).markdown.trim()).toBe(words);
     const issue = await getIssue(key);
     expect((issue.artifacts ?? []).map((artifact) => artifact.name).sort()).toEqual([
       "spec.md",
       "verification.md",
     ]);
     expect(issue.labels).toEqual([label]);
-    expect(issue.route).toBe(`session:${session}`);
-
-    // It was handed to the session the settings name, and that session's reply is on the issue.
-    // The send leaves Dispatch after the message's own answer, so this waits for it.
-    await expect
-      .poll(async () => (await getSentMessages()).map((message) => message.target_session))
-      .toEqual([session]);
-    const messages = await listIssueMessages(key);
-    expect(messages.map((message) => message.message.body)).toEqual([words]);
-    const first = messages[0];
-    if (first === undefined) {
-      throw new Error("the issue holds no message to answer");
-    }
-    await replyToMessageDelivery(
-      first.message.id,
-      { attempt: 1, body: "Taking the rota now." },
-      { id: session, kind: "session" }
-    );
-
-    await page.goto(`/issues/${key}/conversation`);
-    await expect(page.getByText("Taking the rota now.")).toBeVisible();
+    expect(issue.route).toBeNull();
+    expect(await listIssueMessages(key)).toHaveLength(0);
+    expect(await getSentMessages()).toHaveLength(0);
   } finally {
     await context.close();
   }
 });
 
-test("with the session cleared the issue is still made and the bar says no conversation was started @phone", async ({
+test("the search offer files the issue without a label when none is configured @phone", async ({
   browser,
 }) => {
-  await setLiveSessions([plannerSession]);
-  await configure({ label, session: "" });
+  await setNewIssueSettings({ label: "" });
   const context = await asUser(browser, "alice");
 
   try {
@@ -153,19 +107,11 @@ test("with the session cleared the issue is still made and the bar says no conve
     await typeWords(page);
     await offer(page).click();
 
-    await expect(bar(page).getByTestId("search-new-issue-said")).toContainText(
-      "No conversation was started"
-    );
+    await expect(bar(page).getByTestId("search-new-issue-said")).toContainText("is made");
     const made = (await listIssues("CORE")).filter((issue) => issue.title === words);
     expect(made).toHaveLength(1);
     const key = made[0]?.key ?? "";
-    expect((await getIssue(key)).labels).toEqual([label]);
-    expect(((await getIssueResults(key)).checks ?? []).map((check) => check.text)).toEqual([words]);
-
-    // Nothing was started on it: no message on the issue, and nothing sent to any session.
-    expect(await listIssueMessages(key)).toHaveLength(0);
-    expect(await getSentMessages()).toHaveLength(0);
-    expect((await getIssue(key)).route).toBeNull();
+    expect((await getIssue(key)).labels).toEqual([]);
   } finally {
     await context.close();
   }
