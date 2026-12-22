@@ -2,9 +2,9 @@
 -- which a later version that keeps the step keeps when it moves the step to another position, so the
 -- step's open attempt and earlier runs stay its own; a step a version adds takes a place no step of
 -- the task held. A null place is the step's position: every row an earlier release wrote, and every
--- step no version moved. step_run_role reads the step a run names by that place, and
--- plan_step_place gives the place of the step at a position, for the statements that join a task's
--- position with a run's place.
+-- step of a task no version revised. step_run_role and claim_agent_from_steps read the step a run
+-- names by that place, and plan_step_place gives the place of the step at a position, for the
+-- statements that join a task's position with a run's place.
 --
 -- create or replace function step_run_role(run_issue text, run_generation bigint, run_task text, run_kind text, run_place integer)
 --   returns text language sql stable as $$
@@ -15,6 +15,19 @@
 --           where plan.issue = run_issue and plan.generation = run_generation)
 --         then (array['planner', 'implementer', 'tester', 'reviewer', 'architect'])[run_place] end,
 --       '') end
+--   $$;
+-- create or replace function claim_agent_from_steps(claim_issue text, claim_token text) returns text language sql stable as $$
+--   select case when p.agent_key <> '' then 'key:' || p.agent_key else 'step:' || p.position || ':' || p.task end
+--   from plan_steps p
+--   left join (select task, place, generation
+--       from step_starts
+--       where issue = claim_issue and claim = claim_token and kind = 'step'
+--       order by started_at desc nulls last, starts desc limit 1) s
+--     on p.generation = s.generation and p.task = s.task and p.position = s.place
+--   where p.issue = claim_issue and p.agent_key <> 'owner' and p.agent <> ''
+--     and p.agent = substring(claim_token from '^legion-[^-]+-[^-]+-[^-]+-(.+)$')
+--   order by s.place is not null desc, p.generation desc, p.task desc, p.position desc
+--   limit 1
 --   $$;
 -- drop function if exists plan_step_place(text, bigint, text, integer);
 -- alter table plan_steps drop column if exists place;
@@ -38,4 +51,18 @@ create or replace function step_run_role(run_issue text, run_generation bigint, 
           where plan.issue = run_issue and plan.generation = run_generation)
         then (array['planner', 'implementer', 'tester', 'reviewer', 'architect'])[run_place] end,
       '') end
+$$;
+
+create or replace function claim_agent_from_steps(claim_issue text, claim_token text) returns text language sql stable as $$
+  select case when p.agent_key <> '' then 'key:' || p.agent_key else 'step:' || p.position || ':' || p.task end
+  from plan_steps p
+  left join (select task, place, generation
+      from step_starts
+      where issue = claim_issue and claim = claim_token and kind = 'step'
+      order by started_at desc nulls last, starts desc limit 1) s
+    on p.generation = s.generation and p.task = s.task and coalesce(p.place, p.position) = s.place
+  where p.issue = claim_issue and p.agent_key <> 'owner' and p.agent <> ''
+    and p.agent = substring(claim_token from '^legion-[^-]+-[^-]+-[^-]+-(.+)$')
+  order by s.place is not null desc, p.generation desc, p.task desc, p.position desc
+  limit 1
 $$;

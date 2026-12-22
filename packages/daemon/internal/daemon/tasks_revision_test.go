@@ -232,8 +232,10 @@ func assertRemovedRevisionAttempt(t *testing.T, r *tasksRig, artifact string, be
 	}
 	testwait.Eventually(t, "the notice ending A's removed review", func() bool { return len(messages()) > 0 })
 	req := api.HandoffCompleteRequest{Summary: "late review of the removed attempt", Commit: r.repo.Head(t, step.branch), Report: r.report(agent.session, "review")}
-	if status, body := r.complete(agent, req); status >= 200 && status < 300 {
-		t.Fatalf("a late report for removed attempt %v was taken: %d %s", before.Ref, status, body)
+	status, body := r.complete(agent, req)
+	var refusal api.Failure
+	if err := json.Unmarshal([]byte(body), &refusal); err != nil || status != http.StatusConflict || refusal.Code != "HANDOFF_STEP_REMOVED" {
+		t.Fatalf("a late report for removed attempt %v answered %d %s, want 409 HANDOFF_STEP_REMOVED", before.Ref, status, body)
 	}
 	var mark string
 	if err := r.st.Pool().QueryRow(t.Context(), `select run from step_starts where issue = $1 and generation = $2
@@ -350,6 +352,18 @@ func TestALostSessionAfterARevisionRelaunchesWithTheAttemptsRole(t *testing.T) {
 
 func TestRegisterPlanEndsOnlyARemovedRunningStep(t *testing.T) {
 	t.Parallel()
+	t.Run("give the open review another role", func(t *testing.T) {
+		r := newTasksRig(t, false)
+		artifact := startRevisionPlan(t, r, mergingRevisionPlan("implementer", "reviewer"))
+		implementer, work := revisionPrompt(r, "a", phase.Implementing)
+		r.implement(implementer, work)
+		reviewer, review := revisionPrompt(r, "a", phase.Reviewing)
+		before := revisionRun(t, r, "a", claim.RoleReviewer)
+		takeRevision(t, r, artifact, mergingRevisionPlan("implementer", "tester"), 2)
+		tester, test := revisionPrompt(r, "a", phase.Testing)
+		assertRemovedRevisionAttempt(t, r, artifact, before, reviewer, review)
+		r.test(tester, test)
+	})
 	t.Run("remove the open review", func(t *testing.T) {
 		r := newTasksRig(t, false)
 		artifact := startRevisionPlan(t, r, mergingRevisionPlan("implementer", "reviewer", "tester"))

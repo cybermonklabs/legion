@@ -517,10 +517,11 @@ type PlanStep struct {
 	// plan_steps_together_check), and a row the release before 20261203062644_plan_step_together
 	// wrote holds false, a step that runs after the step before it.
 	Together bool
-	// Place is the place each run of the step names (StepPlace.Place), 0 for one a caller built
-	// without it, whose place is its position (RunPlace). A later version that keeps the step
-	// keeps its place wherever the step then stands, and a step it adds takes a place no step of
-	// the task held, so a run is never read as another step's.
+	// Place is the place each run of the step names (StepPlace.Place), set on each step of a task
+	// a later version revised (the workflow's reviseTask), and 0, stored as null, for every other
+	// step, whose place is its position (RunPlace). A later version that keeps the step keeps its
+	// place wherever the step then stands, and a step it adds takes a place no step of the task
+	// held, so a run is never read as another step's.
 	Place int
 }
 
@@ -1098,8 +1099,8 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 	}
 	for _, step := range steps {
 		if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent, together, place)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-			v.Issue, int64(v.Generation), step.Task, step.Position, step.Role, step.Type, step.AgentKey, string(step.Agent), step.Together, step.RunPlace()); err != nil {
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($10, 0))`,
+			v.Issue, int64(v.Generation), step.Task, step.Position, step.Role, step.Type, step.AgentKey, string(step.Agent), step.Together, step.Place); err != nil {
 			return fmt.Errorf("%s: step %d of task %s: %w", describe, step.Position, step.Task, err)
 		}
 		// The name a key's agent holds is kept in the lasting record too (KeyNames), with the
@@ -1447,7 +1448,7 @@ func (s *Postgres) PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map
 // version or generation gave it.
 func (s *Postgres) PlanStepsOf(ctx context.Context, tx pgx.Tx, issue string) ([]PlanStep, error) {
 	describe := fmt.Sprintf("read every step of the plans of %s", issue)
-	rows, err := tx.Query(ctx, `select generation, task, position, role, type, agent_key, agent, together, coalesce(place, position)
+	rows, err := tx.Query(ctx, `select generation, task, position, role, type, agent_key, agent, together, coalesce(place, 0)
 		from plan_steps where issue = $1 order by generation, task, position`, issue)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
@@ -1621,7 +1622,7 @@ var planStepArrays = builtSQL(`coalesce(array_agg(s.position order by s.position
 	coalesce(array_agg(s.agent_key order by s.position), '{}') keys, coalesce(array_agg(s.agent order by s.position), '{}') agents,
 	coalesce(array_agg(` + pods.OfAnotherRoleSQL("s") + ` order by s.position), '{}') of_another_role,
 	coalesce(array_agg(s.together order by s.position), '{}') together,
-	coalesce(array_agg(coalesce(s.place, s.position) order by s.position), '{}') places`)
+	coalesce(array_agg(coalesce(s.place, 0) order by s.position), '{}') places`)
 
 type planStepsScan struct {
 	positions                  []int

@@ -83,8 +83,8 @@ func drawTasks(draw *rand.Rand) []drawnTask {
 // the version holds but itself, and each other task is kept as it is, given new text, given new
 // steps, or removed. A version refused for a change of a done task shows nothing of a removal, so a
 // done task is kept. A passed task, which stands at its last step, is not given new steps: a
-// version that drops that step is refused whatever the task's work (reviseTask), which this
-// property does not judge. A waiting or stopped task, whose removal only the work check refuses, is
+// version that adds a step after that one is refused whatever the task's work (reviseTask), which
+// this property does not judge. A waiting or stopped task, whose removal only the work check refuses, is
 // removed half the time.
 func drawVersion(t *testing.T, draw *rand.Rand, tasks []drawnTask) []plan.Task {
 	t.Helper()

@@ -517,26 +517,46 @@ func ownApproval(row record.PhaseRow) bool {
 	return row.Decision != nil && row.Decision.State == workflow.DecisionApproved && !row.Decision.Person
 }
 
-// raised fails unless the run of o's role at o's place that raised its latest entry there holds the
-// entry o owes. An owed role that no step of the line names any more, which a later version gave
-// another role, is read as the role of the step at o's place: the engine started that role, the
-// step's next attempt (its StartStep).
+// raised fails unless the run that raised the latest entry at o's place holds the entry o owes, or,
+// where a later version gave the step another role since o was owed (startRole), unless a run of
+// that role started there, whose entry counts that role's own starts.
 func (c Core) raised(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) error {
 	runs, err := c.store.EntryRuns(ctx, tx, []string{on.issue.Key})
 	if err != nil {
 		return err
 	}
-	role := o.Role
-	if !slices.ContainsFunc(on.line.steps, func(step record.PlanStep) bool { return step.Role == role }) {
-		if step, ok := record.StepAt(on.line.steps, on.place); ok {
-			role = step.Role
-		}
-	}
-	if entry := entryAt(runs, on, role); entry != o.Entry {
+	role, retargeted := startRole(on, o)
+	if entry := entryAt(runs, on, role); retargeted && entry == 0 || !retargeted && entry != o.Entry {
 		return fmt.Errorf("start the %s's step at place %d of task %s of %s: the core owes entry %d, and the engine's start left that place's run at entry %d (0: no run, the step waits for its agent or for its task's join)",
 			role, o.Place, o.Task, on.issue.Key, o.Entry, entry)
 	}
 	return nil
+}
+
+// startRole is the role the engine starts for o at on's place: the role the step there runs as now
+// (record.PlaceRole), and whether it is not o's own, since a later version gave the step another
+// role after o was owed (the engine's StartStep). The retro and the merge keep o's role.
+func startRole(on owed, o workflow.Owe) (string, bool) {
+	if on.place.Kind != record.PlaceStep {
+		return o.Role, false
+	}
+	step, ok := record.StepAt(on.line.steps, on.place)
+	if !ok {
+		return o.Role, false
+	}
+	role := string(record.PlaceRole(record.PlaceStep, step))
+	return role, role != o.Role
+}
+
+// startDelivered says whether a run at on's place holds o's start: a run of o's role that raised the
+// entry o owes, or, where a later version gave the step another role (startRole), a run of that
+// role, whose entry counts that role's own starts there and so is no entry of o's.
+func startDelivered(runs []record.Run, on owed, o workflow.Owe) bool {
+	role, retargeted := startRole(on, o)
+	if retargeted {
+		return entryAt(runs, on, role) > 0
+	}
+	return entryAt(runs, on, role) >= o.Entry
 }
 
 // entryAt is the latest entry a run of role at on's place raised there in on's issue's generation,
@@ -616,7 +636,7 @@ func (c Core) refusedStarts(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 			continue
 		}
 		on := owed{issue: issue, line: l, place: l.taskPlace(f.Owe.Place)}
-		if l.task.State != record.TaskRunning || l.task.Place != on.place || entryAt(runs, on, f.Owe.Role) >= f.Owe.Entry {
+		if l.task.State != record.TaskRunning || l.task.Place != on.place || startDelivered(runs, on, f.Owe) {
 			continue
 		}
 		refused = append(refused, refusedStart{owe: f, identity: owedIdentity{ref: k.ref, generation: issue.Generation}, on: on})

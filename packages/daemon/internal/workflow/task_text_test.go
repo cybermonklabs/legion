@@ -982,7 +982,7 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 	}
 	manual := givenTask(t, "Build the widget, and its manual.", "implementer", "tester", "reviewer")
 	mustTake(t, "version 2 with a's text alone changed", apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, manual)))
-	if line := loggedLine(logged.String(), "workflow: an owner's plan is taken", "version=2"); !strings.Contains(line, "changed=[] text_only=[a]") {
+	if line := loggedLine(logged.String(), "workflow: an owner's plan is taken", "version=2"); !strings.Contains(line, "changed=[] steps_kept=[a]") {
 		t.Fatalf("the log of version 2 = %q, want it to name no changed task and a as a task whose text alone changed", line)
 	}
 	kept := planStandingOf(t, pool, engine, key, gen)

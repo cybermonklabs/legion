@@ -143,7 +143,7 @@ func TestALaterVersionChangesTheTextOfOneOfTwoRunningTasks(t *testing.T) {
 	retextA(t, pool, engine, root, 2)
 
 	after := planStandingOf(t, pool, engine, root.Key, root.Generation)
-	if line := loggedLine(logged.String(), "workflow: an owner's plan is taken", "version=2"); !strings.Contains(line, "changed=[] text_only=[a]") {
+	if line := loggedLine(logged.String(), "workflow: an owner's plan is taken", "version=2"); !strings.Contains(line, "changed=[] steps_kept=[a]") {
 		t.Fatalf("the log of version 2 = %q, want it to name no changed task and a as a task whose text alone changed", line)
 	}
 	was, now := tasksIn(before.plan), tasksIn(after.plan)

@@ -713,9 +713,10 @@ func TestOwnerCanStopPassedWorkWithoutStoppingItsReusedAgent(t *testing.T) {
 }
 
 // Passed work keeps its lifecycle and evidence through a later version that changes it, and a
-// version that removes it is refused. A version that changes only a's text is taken, and so is one
-// that adds a step after a's last: a stays passed at its step with its heads and its pass, and
-// nothing starts. A version that removes a is refused, naming a, and a stays passed.
+// version that adds a step it would never run, or removes it, is refused. A version that changes
+// only a's text is taken: a stays passed at its step with its heads and its pass, and nothing
+// starts. A version that adds a step after a's last is refused, naming a, since a is past its steps
+// and would never run it, and so is a version that removes a; a stays passed through both.
 func TestPassedWorkKeepsItsEvidenceThroughARevisionAndRefusesItsRemoval(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -741,10 +742,15 @@ func TestPassedWorkKeepsItsEvidenceThroughARevisionAndRefusesItsRemoval(t *testi
 	keptEvidence("the text-only version")
 	text := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"].BlockText
 
-	mustTake(t, "a version that adds a step to passed work", apply("changed-steps", laterVersion(t, f.issue.Key, 1, 3,
+	added := apply("changed-steps", laterVersion(t, f.issue.Key, 1, 3,
 		keyed(t, "a", text, []string{"implementer:a", "reviewer:r"}), keyed(t, "b", "Do b.", []string{"implementer:b"}),
-		keyed(t, "c", "Do c.", []string{"tester:c"}, "a", "b"))))
-	keptEvidence("the version that adds a step")
+		keyed(t, "c", "Do c.", []string{"tester:c"}, "a", "b")))
+	if added.Refusal == nil || added.Refusal.Code != "PLAN_REFUSED" || !slices.ContainsFunc(added.Refusal.Reasons, func(reason plan.Refusal) bool {
+		return reason.Task == "a" && strings.Contains(reason.Reason, "is past its steps")
+	}) {
+		t.Fatalf("a version adding a step after passed work = %+v, want it refused naming a as past its steps", added)
+	}
+	keptEvidence("the refused version that adds a step")
 
 	result := apply("changed-deletion", laterVersion(t, f.issue.Key, 1, 4,
 		keyed(t, "b", "Do b.", []string{"implementer:b"}), keyed(t, "c", "Do c.", []string{"tester:c"}, "b")))

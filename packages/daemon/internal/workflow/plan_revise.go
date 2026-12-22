@@ -15,12 +15,14 @@ import (
 
 // revision is how a later version rewrites the steps of a task that started (reviseTask): the run
 // place of each of its new steps, in order (record.PlanStep.Place), the place the task stands at on
-// them, and whether the version removes the step the task runs, whose open run then ends and whose
-// task starts at that place (endRemovedRun, startRevisedStep).
+// them, and whether the running task starts again there (restarts): the version removes the step it
+// runs or gives it another role, whose open run then ends, or moves a step whose start the core
+// still owes and has not run, whose owed start is withdrawn, since the core's obligation names the
+// step's old position (endRemovedRuns, startRevisedStep).
 type revision struct {
-	places  []int
-	at      record.TaskPlace
-	removed bool
+	places   []int
+	at       record.TaskPlace
+	restarts bool
 }
 
 // reviseTask is the revision of task, a task of stored that started, under fact's version, and
@@ -51,7 +53,7 @@ func (e *Engine) reviseTask(ctx context.Context, tx pgx.Tx, fact intake.PlanGive
 		return revision{}, false, nil, err
 	}
 	top := 0
-	started := map[int]bool{}
+	started, open := map[int]bool{}, map[int]bool{}
 	for _, run := range runs {
 		if run.Ref.Task().String() != task.Task || run.Ref.Kind() != record.PlaceStep {
 			continue
@@ -59,6 +61,7 @@ func (e *Engine) reviseTask(ctx context.Context, tx pgx.Tx, fact intake.PlanGive
 		top = max(top, run.Ref.Position())
 		if run.Ref.Task() == task.ID {
 			started[run.Ref.Position()] = true
+			open[run.Ref.Position()] = open[run.Ref.Position()] || run.Mark == record.RunOpen
 		}
 	}
 	current := -1
@@ -78,11 +81,12 @@ func (e *Engine) reviseTask(ctx context.Context, tx pgx.Tx, fact intake.PlanGive
 	}
 	rev := revision{places: make([]int, len(next)), at: task.Place}
 	pending := false
-	for _, pair := range coreworkflow.AlignPlanSteps(from, to) {
+	pairs := coreworkflow.AlignPlanSteps(from, to)
+	for _, pair := range pairs {
 		switch {
 		case pair.Next < 0:
 			if current >= 0 && pair.Previous == current {
-				pending, rev.removed = true, running
+				pending, rev.restarts = true, running
 			}
 			continue
 		case pair.Previous < 0:
@@ -105,43 +109,80 @@ func (e *Engine) reviseTask(ctx context.Context, tx pgx.Tx, fact intake.PlanGive
 			"task %s stands at its %s, which this version removes, and the version gives it no step after it: keep that step or add one after it.",
 			task.Task, placeWords(task.Place))}, nil
 	}
+	// A task past its steps, passed or at its retro or merge, runs no step the version adds after
+	// where it stands, so the version is refused rather than taken with a step that never runs.
+	if task.State == record.TaskPassed || task.Place.Kind != record.PlaceStep {
+		for _, pair := range pairs {
+			if pair.Previous < 0 && (task.Place.Kind != record.PlaceStep || next[pair.Next].Position > rev.at.Position) {
+				return revision{}, false, &plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
+					"task %s is past its steps, so the %s step this version adds after them would never run: leave its steps as they are, or stop it with stop_task first.",
+					task.Task, next[pair.Next].Role)}, nil
+			}
+		}
+	}
+	// The running task starts again at its new place where its open attempt's role no longer runs
+	// there, or where the step whose start the core still owes moved. An owed start whose step only
+	// changed role stays the core's, which starts the new role on it (the engine's StartStep).
+	if running && current >= 0 {
+		runs := open[old[current].RunPlace()]
+		if runs && roleChanged(pairs, old, next, current) || !runs && rev.at != task.Place {
+			rev.restarts = true
+		}
+	}
 	return rev, true, nil, nil
 }
 
-// endRemovedRuns ends, before the version is written, the open run of each task whose running step
-// the version removes (revision.removed): the end is named stopped (nameEnd, stepStopped), the
-// agent that runs it is told once that the version removed the step and ended its attempt, by a
-// message to its claim (record.RoleMessage), with its session kept, and the run ends on the plan in
-// force (endStoppedRun), so a later report of it is refused. The task starts at its new place once
-// the version is written (startRevisedStep).
+// roleChanged says whether pairs give the step at old's index current another role (record.PlaceRole)
+// in next: the workflow core reads a report by its role on the step where the task stands, so an
+// attempt of the old role could not finish there, and the task starts the new role instead.
+func roleChanged(pairs []coreworkflow.PlanStepPair, old, next []record.PlanStep, current int) bool {
+	for _, pair := range pairs {
+		if pair.Previous == current && pair.Next >= 0 {
+			return record.PlaceRole(record.PlaceStep, old[current]) != record.PlaceRole(record.PlaceStep, next[pair.Next])
+		}
+	}
+	return false
+}
+
+// endRemovedRuns ends, before the version is written, the attempt of each task that starts again
+// on its new steps (revision.restarts), on the plan in force: an open run of the step is named
+// stopped (nameEnd, stepStopped), and the agent that runs it is told once, by a message to its claim
+// (record.RoleMessage), that the version removed the step and ended its attempt, with its session
+// kept. Then the core settles the task's place as a stop's does (stoppedRunKey, settleStart), which
+// ends that run and withdraws the start it still owes there, so a later report of the attempt is
+// refused (the completion route's HANDOFF_STEP_REMOVED) and no start of the old position runs. The
+// task starts at its new place once the version is written (startRevisedStep).
 func (e *Engine) endRemovedRuns(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) error {
 	for _, id := range slices.Sorted(maps.Keys(given.revised)) {
-		if !given.revised[id].removed {
+		if !given.revised[id].restarts {
 			continue
 		}
 		s, err := e.scopeOf(ctx, tx, *given.issue, id)
 		if err != nil {
 			return err
 		}
-		step, inStep := standingStep(s)
-		if !inStep {
+		if s.walk.Place.Kind != record.PlaceStep {
 			continue
 		}
-		run, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, step.place)
+		place := s.walk.stepPlaceOf(s.walk.Place)
+		run, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, place)
 		if err != nil {
 			return err
 		}
-		if err := e.nameEnd(ctx, s.issue, step, stepStopped); err != nil {
-			return err
+		if step, inStep := standingStep(s); inStep {
+			if err := e.nameEnd(ctx, s.issue, step, stepStopped); err != nil {
+				return err
+			}
 		}
 		if ran && run.Mark == record.RunOpen && run.Claim != "" {
-			body := fmt.Sprintf("Version %d of the plan removed the %s step of task %s that you run, so your attempt at it has ended. Stop work on it: a report of it is refused.",
-				fact.Plan.Version, step.role, id)
+			body := fmt.Sprintf("Version %d of the plan removed the %s step of task %s that you run, or gave it another role, so your attempt at it has ended. Stop work on it: a report of it is refused.",
+				fact.Plan.Version, run.Role, id)
 			if err := e.enqueue(ctx, tx, s.issue.Key, record.RoleMessage{Role: string(run.Claim), Body: body}); err != nil {
 				return err
 			}
 		}
-		if err := e.endStoppedRun(ctx, tx, s, step); err != nil {
+		stopped := context.WithValue(ctx, stoppedRunKey{}, stoppedRun{issue: s.issue.Key, place: place})
+		if err := e.settleStart(stopped, tx, s.issue.Key, id, s.walk.Place, 0, ""); err != nil {
 			return err
 		}
 	}
@@ -151,12 +192,12 @@ func (e *Engine) endRemovedRuns(ctx context.Context, tx pgx.Tx, fact intake.Plan
 // moveRevised writes, once the version is written, the new position of the step each revised task
 // stands at where the version moved it (revision.at), changing nothing else of the task: it is the
 // same step (record.Store.RenumberTask). A task whose running step the
-// version removed moves when it starts there (startRevisedStep).
+// version restarts moves when it starts there (startRevisedStep).
 func (e *Engine) moveRevised(ctx context.Context, tx pgx.Tx, given givenVersion) error {
 	for _, id := range slices.Sorted(maps.Keys(given.revised)) {
 		rev := given.revised[id]
 		task, ok := given.stored.TaskOf(id)
-		if !ok || rev.removed || rev.at == task.Place || task.Place.Kind != record.PlaceStep {
+		if !ok || rev.restarts || rev.at == task.Place || task.Place.Kind != record.PlaceStep {
 			continue
 		}
 		if err := e.store.RenumberTask(ctx, tx, task.ID, rev.at.Position); err != nil {
@@ -166,15 +207,18 @@ func (e *Engine) moveRevised(ctx context.Context, tx pgx.Tx, given givenVersion)
 	return nil
 }
 
-// startRevisedStep starts each task whose running step the version removed at its new place
-// (revision.at), the next new step after the removed one, as a task moves into a step: where a task
-// it needs is not done it waits for it (waitAtNoAct), and else it runs there and that step's role
-// starts on the task's own branch (start), with the version as its reason. The open run of the
-// removed step ended before the version was written (endRemovedRuns).
+// startRevisedStep starts each running task that starts again on its new steps (revision.restarts)
+// at its new place (revision.at): the next new step after the one the version removed, or the step
+// whose owed start the version moved. It runs there and that step's role starts on the task's own
+// branch and base (start), with the version as its reason, and the task keeps its counts and its
+// branch. A need the version added does not hold this start back, as it holds back no later step
+// of a running task. It writes the move itself rather than through arrive, which would name the end
+// of the step the task's old position names on the new steps; the attempt there ended before the
+// version was written (endRemovedRuns).
 func (e *Engine) startRevisedStep(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) error {
 	for _, id := range slices.Sorted(maps.Keys(given.revised)) {
 		rev := given.revised[id]
-		if !rev.removed {
+		if !rev.restarts {
 			continue
 		}
 		now, err := e.store.Issue(ctx, tx, given.issue.Key)
@@ -185,17 +229,7 @@ func (e *Engine) startRevisedStep(ctx context.Context, tx pgx.Tx, fact intake.Pl
 		if err != nil {
 			return err
 		}
-		row, ok := s.plan.TaskOf(id)
-		if !ok {
-			return fmt.Errorf("start the revised step of task %s of %s: its plan holds no such task", id, now.Key)
-		}
-		reason := fmt.Sprintf("version %d of the plan removed the step task %s ran", fact.Plan.Version, id)
-		if !needsDone(s.plan, row) {
-			if _, err := e.waitAtNoAct(ctx, tx, &s, reason); err != nil {
-				return err
-			}
-			continue
-		}
+		reason := fmt.Sprintf("version %d of the plan changed the step task %s stood at", fact.Plan.Version, id)
 		steps := s.walk.steps()
 		if rev.at.Position < 1 || rev.at.Position > len(steps) {
 			return fmt.Errorf("start the revised step of task %s of %s: its line %v holds no step %d", id, now.Key, s.walk.Line, rev.at.Position)
@@ -231,6 +265,28 @@ func (e *Engine) startRevisedStep(ctx context.Context, tx pgx.Tx, fact intake.Pl
 			return err
 		}
 		if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// keepStartedBases writes, for each task of stored that started and keeps no base (record.PlanTask.Base),
+// the base stored gives it now (record.Store.KeepTaskBase): a task that started under a release
+// before the kept base, whose base a later version's needs would otherwise move.
+func (e *Engine) keepStartedBases(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) error {
+	if stored == nil {
+		return nil
+	}
+	for _, task := range stored.Tasks {
+		if task.Base != "" || task.Branch == "" || task.State == record.TaskWaiting {
+			continue
+		}
+		base, err := stored.BaseOf(issue, task.Task)
+		if err != nil {
+			return err
+		}
+		if err := e.store.KeepTaskBase(ctx, tx, task.ID, base); err != nil {
 			return err
 		}
 	}

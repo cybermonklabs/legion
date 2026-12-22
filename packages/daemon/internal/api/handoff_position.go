@@ -185,10 +185,11 @@ func (p completionPosition) roleEntry(role claim.Role) record.Run {
 }
 
 // removedAttempt is the refusal of a completion from the claim's run where that run ended and a
-// later version of the plan removed its step: no step of its task in force holds the run's place
-// (record.StepPositionOf answers 0). The version ended the attempt and told its agent (the
-// workflow's endRemovedRuns), so a report of it names an attempt that no longer runs. It is ""
-// for every other run, an open one, one of another generation or one whose step still stands.
+// later version of the plan removed its step, so no step of its task in force holds the run's place
+// (record.StepPositionOf answers 0), or gave that step another role (record.PlaceRole). The version
+// ended the attempt and told its agent (the workflow's endRemovedRuns), so a report of it names an
+// attempt that no longer runs. It is "" for every other run, an open one, one of another
+// generation or one whose step still stands with its role.
 func (p completionPosition) removedAttempt() string {
 	if p.issue == nil || p.plan == nil || p.run.Mark == record.RunOpen || p.run.Ref.Kind() != record.PlaceStep ||
 		p.run.Ref.Generation() != p.issue.Generation {
@@ -196,10 +197,15 @@ func (p completionPosition) removedAttempt() string {
 	}
 	task := p.run.Ref.Task().String()
 	steps := p.plan.Steps[task]
-	if len(steps) == 0 || record.StepPositionOf(steps, p.run.Ref.Position()) != 0 {
+	if len(steps) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("a later version of the plan of %s removed the %s step of task %s that this attempt ran, and ended the attempt; nothing was recorded. End this turn without completing.",
+	if position := record.StepPositionOf(steps, p.run.Ref.Position()); position != 0 {
+		if step, ok := record.StepAt(steps, record.TaskPlace{Kind: record.PlaceStep, Position: position}); !ok || record.PlaceRole(record.PlaceStep, step) == p.run.Role {
+			return ""
+		}
+	}
+	return fmt.Sprintf("a later version of the plan of %s removed the %s step of task %s that this attempt ran, or gave it another role, and ended the attempt; nothing was recorded. End this turn without completing.",
 		p.issue.Key, p.run.Role, task)
 }
 

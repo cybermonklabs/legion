@@ -68,17 +68,17 @@ func planNode(issue record.Issue, walks []Walk, stored *record.StoredPlan) recor
 }
 
 // stepPlaces is the run place of each of steps in order (record.PlanStep.RunPlace), which Dispatch
-// reads a step's attempts by, and nil where each is its position, as for every step no later
-// version moved, so a node of such a task writes no list and reads as before.
+// reads a step's attempts by, for a task a later version revised, whose steps hold their places
+// (record.PlanStep.Place), even where each place is its position: Dispatch matches a step with no
+// list by its role, and a revision can give a kept step another role. It is nil for every other
+// task, so a node of such a task writes no list and reads as before.
 func stepPlaces(steps []record.PlanStep) []int {
+	if !slices.ContainsFunc(steps, func(step record.PlanStep) bool { return step.Place != 0 }) {
+		return nil
+	}
 	places := make([]int, len(steps))
-	moved := false
 	for i, step := range steps {
 		places[i] = step.RunPlace()
-		moved = moved || places[i] != step.Position
-	}
-	if !moved {
-		return nil
 	}
 	return places
 }

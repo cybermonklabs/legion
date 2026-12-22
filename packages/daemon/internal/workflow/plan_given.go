@@ -92,8 +92,8 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 // a plan waiting at generation 0), the plan in force at the fact's generation (nil for none, and
 // for one passedOver), and the tasks the version changes, adds or removes over it
 // (plan.ChangedTasks), but a started task whose steps it keeps, which keeps its stored steps and
-// where it stands, as a task the version leaves as it was does: those started tasks are textOnly,
-// which the log of the version names. A started task whose steps it changes is revised, with the
+// where it stands, as a task the version leaves as it was does, whatever of its text, needs or
+// merge the version changes: those started tasks are stepsKept, which the log of the version names. A started task whose steps it changes is revised, with the
 // run place of each new step and where the task stands on them (reviseTask). It also holds whether the version is
 // the one in force (taken), which planGiven writes nothing of but its giver, the version in force
 // that only earlier owners gave, which planGiven deletes before it writes (passedOver, nil for
@@ -115,7 +115,7 @@ type givenVersion struct {
 	released   bool
 	stored     *record.StoredPlan
 	changed    []string
-	textOnly   []string
+	stepsKept  []string
 	revised    map[string]revision
 	source     string
 	taken      bool
@@ -132,7 +132,7 @@ type givenVersion struct {
 // beside their steps: a plan is in force, the version changes, adds and removes no other task,
 // revises the steps of none (revised), and changes at least one started task.
 func (g givenVersion) retextsAlone() bool {
-	return g.stored != nil && len(g.changed) == 0 && len(g.revised) == 0 && len(g.textOnly) > 0
+	return g.stored != nil && len(g.changed) == 0 && len(g.revised) == 0 && len(g.stepsKept) > 0
 }
 
 // retakesDefault says whether the version is the version in force (taken) as an issue whose group
@@ -467,7 +467,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			}
 			given.revised[id] = rev
 		default:
-			given.textOnly = append(given.textOnly, id)
+			given.stepsKept = append(given.stepsKept, id)
 		}
 	}
 	// The version keeps the stored steps of each task it leaves as it was and of each running task
@@ -475,7 +475,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	stored := given.stored.StepTypes()
 	kept := plan.StepTypes{}
 	for task, types := range stored {
-		if _, found := slices.BinarySearch(changed, task); !found || slices.Contains(given.textOnly, task) {
+		if _, found := slices.BinarySearch(changed, task); !found || slices.Contains(given.stepsKept, task) {
 			kept[task] = types
 		}
 	}
@@ -604,9 +604,15 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			}
 		}
 	}
-	// Before PutPlan: the open run of a removed running step ends on the plan it ran under.
+	// Before PutPlan: the open run of a removed running step ends on the plan it ran under, and a
+	// started task that keeps no base yet, one that started under a release before the kept base,
+	// keeps the base the plan in force gives it, so the version's needs move none of its pull
+	// requests (record.StoredPlan.BaseOf).
 	if given.recorded {
 		if err := e.endRemovedRuns(ctx, tx, fact, given); err != nil {
+			return writtenVersion{}, err
+		}
+		if err := e.keepStartedBases(ctx, tx, *given.issue, given.stored); err != nil {
 			return writtenVersion{}, err
 		}
 	}
@@ -625,7 +631,7 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		return writtenVersion{}, err
 	}
 	e.logOnCommit(ctx, "workflow: an owner's plan is taken", "issue", fact.Issue, "generation", fact.Generation, "version", fact.Plan.Version,
-		"document", fact.Plan.ArtifactID, "given_by", fact.GivenBy, "changed", given.changed, "text_only", given.textOnly,
+		"document", fact.Plan.ArtifactID, "given_by", fact.GivenBy, "changed", given.changed, "steps_kept", given.stepsKept,
 		"revised", slices.Sorted(maps.Keys(given.revised)))
 	return written, nil
 }

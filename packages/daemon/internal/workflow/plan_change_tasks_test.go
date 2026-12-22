@@ -418,22 +418,24 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 	})
 }
 
-func TestAVersionThatMovesTheBaseOfAHeldTaskIsTaken(t *testing.T) {
+func TestAVersionKeepsTheBaseOfAHeldTask(t *testing.T) {
 	t.Parallel()
 	t.Run(string(record.TaskHeld), func(t *testing.T) { planBaseChange(t, record.TaskHeld) })
 }
 
-func TestAVersionMovesTheBaseOfAWaitingOrRunningTask(t *testing.T) {
+func TestAVersionMovesTheBaseOfAWaitingTaskAndKeepsARunningOnesBase(t *testing.T) {
 	t.Parallel()
 	planBaseChange(t, record.TaskWaiting)
 	planBaseChange(t, record.TaskRunning)
 }
 
-// Removing the only task that needs c makes c the merging task. Its base in the plan moves from
-// its join branch to main, even though its own block is unchanged, and the version is taken in
-// every state of c: a started c, running or held, goes on in its state at its step on the branch it
-// was given, since a later version changes a started task without stopping its attempt. c's own
-// tester attests its work, so removing d, whose tester attested it too, leaves it attested.
+// Removing the only task that needs c makes c the merging task, and the version is taken in every
+// state of c. A waiting c's base moves from its join branch to main, even though its own block is
+// unchanged. A started c, running or held, goes on in its state at its step on the branch it was
+// given and keeps the base it started on, its join branch, so its pull request moves nowhere
+// (record.StoredPlan.BaseOf); c here started before its row kept a base, so the version keeps the
+// base the plan in force gave it. c's own tester attests its work, so removing d, whose tester
+// attested it too, leaves it attested.
 func planBaseChange(t *testing.T, state record.TaskState) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -470,8 +472,13 @@ func planBaseChange(t *testing.T, state record.TaskState) {
 		}
 	}
 	stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
-	if base, err := stored.BaseOf(root, "c"); err != nil || base != "main" {
-		t.Errorf("base of task c = %q (error: %v), want main", base, err)
+	want := "main"
+	if state.RunningOrHeld() {
+		row, _ := stored.TaskOf("c")
+		want = row.JoinBranchOf(root.Key)
+	}
+	if base, err := stored.BaseOf(root, "c"); err != nil || base != want {
+		t.Errorf("base of the %s task c = %q (error: %v), want %s", state, base, err, want)
 	}
 }
 
