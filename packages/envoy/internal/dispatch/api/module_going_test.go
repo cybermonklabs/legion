@@ -39,6 +39,12 @@ var _ = AddTourRefusals(map[string][]tourRefusal{
 	},
 })
 
+var _ = AddVersionTextRoutes([]versionTextRoute{
+	{route: "GET /api/v2/going-actions", class: noVersion, handler: "(*server).listGoingActionsV2"},
+	{route: "GET /api/v2/going-requests/{id}/stream", class: noVersion, handler: "(*server).streamGoingAnswer"},
+	{route: "GET /api/v2/settings/text-model", class: noVersion, handler: "(*server).getTextModelSetting"},
+})
+
 var _ = AddTourSteps("misc-going", miscGoingTourSteps)
 
 // miscGoingTourSteps are the route tour's steps of the going routes: each route, and a page of

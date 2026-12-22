@@ -312,6 +312,33 @@ var _ = AddNoTextAtPath(map[string]map[string]string{
 	},
 })
 
+var _ = AddVersionTextRoutes([]versionTextRoute{
+	{route: "GET /api/v1/definitions/{id}", class: noVersion, handler: "(*server).getDefinition"},
+	{route: "GET /api/v1/me/definitions", class: noVersion, handler: "(*server).listMyDefinitions"},
+	{route: "GET /api/v1/words", class: noVersion, handler: "(*server).getReaderWords"},
+	{route: "GET /api/v2/agents/{session_id}/artifacts", class: returnsVersionText, handler: "(*server).listAgentArtifactsV2"},
+	// Returns latest_version_size, as the artifact reads do, and with include=text reaches documentText -> storedText/versionOfText + storedAskedText; refuses as_of so VersionAskedText is unreachable.
+	{route: "GET /api/v2/artifacts/{id}", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactV2"},
+	{route: "GET /api/v2/artifacts/{id}/blocks/{block_id}", class: noVersion, handler: "(*server).getArtifactBlockPathV2"},
+	{route: "GET /api/v2/artifacts/{id}/changes", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactChangesV2"},
+	// Calls documentOwnerFromRequest -> loadArtifact (discards artifact.Versions) and reads events.
+	{route: "GET /api/v2/artifacts/{id}/events", class: versionMetadata, handler: "(*server).listArtifactEventsV2"},
+	{route: "GET /api/v2/artifacts/{id}/reviews", class: noVersion, handler: "(*server).listArtifactReviewsV2"},
+	// Calls documentOwnerFromRequest -> loadArtifact (discards artifact.Versions).
+	{route: "GET /api/v2/artifacts/{id}/subscribers", class: versionMetadata, handler: "(*server).listArtifactSubscribersV2"},
+	{route: "GET /api/v2/artifacts/{id}/versions", class: returnsVersionText, handler: "(*server).listArtifactVersionsV2"},
+	{route: "GET /api/v2/artifacts/{id}/versions/{number}", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactVersionV2"},
+	// getBlockSchemaBytes writes the pre-rendered pmdoc.SchemaJSON bytes and reads no table.
+	{route: "GET /api/v2/block-schema", class: noVersion, handler: "(*server).getBlockSchemaBytes"},
+	{route: "GET /api/v2/definitions/{id}", class: noVersion, handler: "(*server).getDefinition"},
+	// Returns latest_version_size, as the artifact reads do, and with include=text reaches documentText -> storedText/versionOfText + storedAskedText; refuses as_of so VersionAskedText is unreachable.
+	{route: "GET /api/v2/issues/{key}/artifacts", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listIssueArtifactsV2"},
+	{route: "GET /api/v2/me/definitions", class: noVersion, handler: "(*server).listMyDefinitions"},
+	// Returns latest_version_size, as the artifact reads do, and with include=text reaches documentText -> storedText/versionOfText + storedAskedText; refuses as_of so VersionAskedText is unreachable.
+	{route: "GET /api/v2/projects/{key}/artifacts", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listProjectArtifactsV2"},
+	{route: "GET /api/v2/words", class: noVersion, handler: "(*server).getReaderWords"},
+})
+
 var _ = AddTourSteps("documents", documentsTourSteps)
 
 // documentsTourSteps are the route tour's steps of the document routes: each route, the

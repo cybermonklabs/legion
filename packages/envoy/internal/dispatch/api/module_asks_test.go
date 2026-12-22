@@ -198,6 +198,25 @@ var _ = AddNoTextAtPath(map[string]map[string]string{
 	},
 })
 
+var _ = AddVersionTextRoutes([]versionTextRoute{
+	{route: "GET /api/v1/me/asks/by-session", class: noVersion, handler: "(*server).getSessionAskCounts"},
+	{route: "GET /api/v1/me/asks/waiting-count", class: noVersion, handler: "(*server).getAsksWaitingCount"},
+	{route: "GET /api/v1/projects/{key}/asks/waiting-count", class: noVersion, handler: "(*server).getProjectAsksWaitingCount"},
+	// Calls documentOwnerFromRequest -> loadArtifact (discards artifact.Versions).
+	{route: "GET /api/v2/artifacts/{id}/asks", class: versionMetadata, handler: "(*server).listArtifactAsksV2"},
+	// With ?source= it calls readQuestionMap -> refs.QuestionMap -> documentQuestions (versions.TextOf), the /api/v2 successor of GET /api/v1/references/questions.
+	{route: "GET /api/v2/asks", class: returnsVersionText, handler: "(*server).listAsksV2"},
+	{route: "GET /api/v2/asks/{id}", class: noVersion, handler: "(*server).getAskV2"},
+	{route: "GET /api/v2/issues/{key}/asks", class: noVersion, handler: "(*server).listIssueAsksV2"},
+	{route: "GET /api/v2/me/answers", class: noVersion, handler: "(*server).listMyAnswersV2"},
+	{route: "GET /api/v2/me/asks/by-session", class: noVersion, handler: "(*server).getSessionAskCounts"},
+	{route: "GET /api/v2/me/asks/waiting-count", class: noVersion, handler: "(*server).getAsksWaitingCount"},
+	{route: "GET /api/v2/me/marks", class: noVersion, handler: "(*server).listMarksV2"},
+	{route: "GET /api/v2/me/marks/{kind}/{id}", class: noVersion, handler: "(*server).getMarkV2"},
+	{route: "GET /api/v2/me/threads", class: noVersion, handler: "(*server).listMyThreadsV2"},
+	{route: "GET /api/v2/projects/{key}/asks/waiting-count", class: noVersion, handler: "(*server).getProjectAsksWaitingCount"},
+})
+
 var _ = AddTourSteps("asks", asksTourSteps)
 
 func asksTourSteps() []tourStep {

@@ -88,6 +88,16 @@ var _ = AddTourRefusals(map[string][]tourRefusal{
 	},
 })
 
+var _ = AddVersionTextRoutes([]versionTextRoute{
+	{route: "GET /api/v1/me/github-account", class: noVersion, handler: "(*server).getGitHubAccount"},
+	// Reads projects and issues (projectsNameRepositoryQuery), the snippet authority and cache rows (store.GitHubSnippets) and GitHub; no artifact or version.
+	{route: "GET /api/v1/repositories/{owner}/{repo}/snippet", class: noVersion, handler: "(*server).getGitHubSnippet"},
+	{route: "GET /api/v2/me/github-account", class: noVersion, handler: "(*server).getGitHubAccount"},
+	{route: "GET /api/v2/repositories/{owner}/{repo}/app-installation", class: noVersion, handler: "(*server).getAppInstallation"},
+	// Reads projects and issues (projectsNameRepositoryQuery), the snippet authority and cache rows (store.GitHubSnippets) and GitHub; no artifact or version.
+	{route: "GET /api/v2/repositories/{owner}/{repo}/snippet", class: noVersion, handler: "(*server).getGitHubSnippet"},
+})
+
 var _ = AddTourSteps("github-account", githubAccountTourSteps)
 
 // githubAccountTourSteps are the route tour's steps of the GitHub account status: a verified

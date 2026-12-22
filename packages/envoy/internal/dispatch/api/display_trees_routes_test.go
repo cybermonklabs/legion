@@ -521,8 +521,8 @@ func sortedMembers(values map[string]any) []string {
 // Each route pattern takes its target from a table built from the seeded records: the read drive's
 // own registry (readRowDrives, read_class_drive_test.go), whose target names every wildcard of
 // each GET row filled from the seed this world writes (driveWorld.seed), and the table below for
-// the reads that registry does not drive - the two reads served over POST - and for a GET whose
-// drive sends no stored text.
+// the reads that registry does not drive - each read served over POST, whose module file adds its
+// entry here - and for a GET whose drive sends no stored text.
 
 // storedTextRead is how this test calls one route: the target, with every wildcard filled from the
 // seeded records and the query the route requires, the more targets of the same route it reads
@@ -540,12 +540,6 @@ type storedTextRead struct {
 	why string
 }
 
-// The two reads this API serves over POST, which answer stored text as a GET does.
-const (
-	relatedRead         = "POST /api/v1/projects/{key}/related"
-	relatedSearchesRead = "POST /api/v2/projects/{key}/related-searches"
-)
-
 // relatedAsked is the title and text every related read of this walk asks about. The check's
 // three places, one to an owner, hold the two questions seedRelatedQuestions writes, each an ask
 // item that carries its state and no text, and the drive issue ("The drive reads every row"),
@@ -556,7 +550,8 @@ var relatedAsked = map[string]any{
 }
 
 // storedTextReads is the target of each read this test sends that the read drive does not drive,
-// and of each read whose drive answers no stored text.
+// and of each read whose drive answers no stored text. A POST route it holds is a read served over
+// POST, which the walk sends with its entry's body.
 var storedTextReads = map[string]storedTextRead{}
 
 // AddStoredTextReads adds entries to storedTextReads, each from the module file of its route (addToMap).
@@ -668,11 +663,11 @@ func withQuery(target, query string) string {
 // --- the walk ----------------------------------------------------------------------------
 
 // TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader walks every GET route of the
-// table under /api/v1 and /api/v2, and the two reads served over POST, for the paths at which a
-// stored text of the registry stands in the Go type the route answers. For each such path, on each
-// variant of the read: the emitted document of that version declares the tree beside it, a request
-// carrying `Dispatch-Trees: 1` is answered the tree pmdoc.DisplayJSON makes of exactly the text
-// beside it, and a request without the header is answered no tree at all.
+// table under /api/v1 and /api/v2, and each read served over POST that storedTextReads holds, for
+// the paths at which a stored text of the registry stands in the Go type the route answers. For
+// each such path, on each variant of the read: the emitted document of that version declares the
+// tree beside it, a request carrying `Dispatch-Trees: 1` is answered the tree pmdoc.DisplayJSON
+// makes of exactly the text beside it, and a request without the header is answered no tree at all.
 //
 // It fails naming a stored-text route with no target, so a new route joins the walk by failing;
 // naming a route and a path that no variant's answer holds as a non-empty text, so a seed that
@@ -694,7 +689,8 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 	routes, reads := 0, 0
 	for _, route := range (&server{}).routes() {
 		name := route.Method + " " + route.Pattern
-		if route.Method != http.MethodGet && name != relatedRead && name != relatedSearchesRead {
+		_, held := storedTextReads[name]
+		if route.Method != http.MethodGet && (route.Method != http.MethodPost || !held) {
 			continue
 		}
 		paths := storedTextPathsOf(route, index)
@@ -720,11 +716,9 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 			reads += world.driveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut)
 		})
 	}
-	for _, name := range []string{relatedRead, relatedSearchesRead} {
-		if !slices.ContainsFunc((&server{}).routes(), func(route apiRoute) bool {
-			return route.Method+" "+route.Pattern == name
-		}) {
-			t.Errorf("the table mounts no %s, which this test reads as a read served over POST", name)
+	for name := range storedTextReads {
+		if _, found := routeNamed(name); !found {
+			t.Errorf("storedTextReads names %s, which the table mounts no route of", name)
 		}
 	}
 	for name, exempted := range noTextAtPath {

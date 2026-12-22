@@ -54,6 +54,14 @@ var _ = AddDocumentReachingRoutes([]string{
 	"GET /api/v2/issues/{key}/checks",
 })
 
+var _ = AddVersionTextRoutes([]versionTextRoute{
+	{route: "GET /api/v1/ci-verification", class: noVersion, handler: "(*server).getCIVerification"},
+	{route: "GET /api/v2/ci-reconcile-passes", class: noVersion, handler: "(*server).listCIReconcilePassesV2"},
+	{route: "GET /api/v2/ci-verification", class: noVersion, handler: "(*server).getCIVerification"},
+	// Read.AsOf is asOfNoHistory (declaredRead -> v2AsOf) and issueChecksV2Query does not declare as_of; asOfGate refuses as_of so checkBlocksAtTheCut and versionAtTheCut are unreachable and only live Docs.TextWithBlocks runs.
+	{route: "GET /api/v2/issues/{key}/checks", class: noVersion, handler: "(*server).listIssueChecksV2"},
+})
+
 var _ = AddTourSteps("issues-checks", issuesChecksTourSteps)
 
 // issuesChecksTourSteps are the route tour's steps of an issue's checks and results: each route,

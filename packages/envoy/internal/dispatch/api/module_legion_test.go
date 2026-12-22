@@ -110,6 +110,26 @@ var _ = AddTourRefusals(map[string][]tourRefusal{
 	},
 })
 
+var _ = AddVersionTextRoutes([]versionTextRoute{
+	{route: "GET /api/v1/issues/{key}/attestations", class: noVersion, handler: "(*server).listIssueAttestations"},
+	{route: "GET /api/v1/projects/{key}/legion/board", class: noVersion, handler: "(*server).getLegionBoard"},
+	{route: "GET /api/v1/projects/{key}/legion/daemon", class: noVersion, handler: "(*server).getLegionSetting"},
+	// Reads legion_observations alone (LegionObservationsCountQuery, LegionObservationsPageQuery), after legionProject's read of projects.
+	{route: "GET /api/v1/projects/{key}/legion/observations", class: noVersion, handler: "(*server).listLegionObservations"},
+	{route: "GET /api/v2/issues/{key}/attestations", class: noVersion, handler: "(*server).listIssueAttestations"},
+	{route: "GET /api/v2/issues/{key}/step-tasks", class: noVersion, handler: "(*server).listIssueStepTasksV2"},
+	{route: "GET /api/v2/issues/{key}/steps", class: noVersion, handler: "(*server).listIssueStepsV2"},
+	// legion.ListAdmissionBlocks reads legion_settings and legion_current; AdmissionOf decodes stored JSON.
+	{route: "GET /api/v2/legion/admission-blocks", class: noVersion, handler: "(*server).getLegionAdmissionBlocks"},
+	{route: "GET /api/v2/projects/{key}/legion/board", class: noVersion, handler: "(*server).getLegionBoard"},
+	{route: "GET /api/v2/projects/{key}/legion/daemon", class: noVersion, handler: "(*server).getLegionSetting"},
+	// Reads legion_observations alone (LegionObservationsCountQuery, LegionObservationsPageQuery), after legionProject's read of projects.
+	{route: "GET /api/v2/projects/{key}/legion/observations", class: noVersion, handler: "(*server).listLegionObservations"},
+	{route: "GET /api/v2/projects/{key}/plans", class: noVersion, handler: "(*server).listProjectPlansV2"},
+	// Reads workflow_tuples, workflow_nodes and issues (workflowChangesStatement).
+	{route: "GET /api/v2/workflow-changes", class: noVersion, handler: "(*server).getWorkflowChanges"},
+})
+
 var _ = AddTourSteps("misc-legion", miscLegionTourSteps)
 
 // miscLegionTourSteps is the route tour's step of the Legion admission blocks.

@@ -61,6 +61,15 @@ var _ = AddTourRefusals(map[string][]tourRefusal{
 	},
 })
 
+var _ = AddVersionTextRoutes([]versionTextRoute{
+	{route: "GET /api/v1/server-processes", class: noVersion, handler: "(*server).listServerProcesses"},
+	{route: "GET /api/v2/dashboard-builds", class: noVersion, handler: "(*server).listDashboardBuildsV2"},
+	{route: "GET /api/v2/events", class: noVersion, handler: "(*server).listEventLogV2"},
+	{route: "GET /api/v2/limit-set", class: noVersion, handler: "(*server).getLimits"},
+	{route: "GET /api/v2/server-processes", class: noVersion, handler: "(*server).listServerProcesses"},
+	{route: "GET /api/v2/source-maps/{file}", class: noVersion, handler: "(*server).getSourceMap"},
+})
+
 var _ = AddTourSteps("logs-platform", logsPlatformTourSteps)
 
 // logsPlatformTourSteps are the route tour's steps of the event log: read whole, and a page above

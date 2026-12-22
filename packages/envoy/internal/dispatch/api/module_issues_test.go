@@ -294,12 +294,10 @@ var _ = AddDueDateChecks([]dueDateCheck{
 })
 
 var _ = AddStoredTextReads(map[string]storedTextRead{
-	// A listing of one priority's issues, advances=<id> with no other filter, is answered by a
+	// A page of one priority's issues, advances=<id> with no other filter, is answered by a
 	// statement and a read of its own (readPriorityPage) once priority_members is filled, which
-	// newStoredTextWorld's fills are, and the drive reads the listing of a project. The v1 target
-	// names the priority alone: read as it asks, it is the listing of that priority's issues, and
-	// its limit variant (shapeVariants) is the page. GET /api/v2/issues answers a page whatever its
-	// query, so its one target is that priority's page of 50.
+	// newStoredTextWorld's fills are, and the drive reads the listing of a project. The route
+	// answers a page whatever its query, so its one target is that priority's page of 50.
 	"GET /api/v2/issues": {also: []string{"/api/v2/issues?advances=$priority&limit=50"},
 		why: "the drive reads the listing of a project, and a page of one priority's issues is answered by a read of its own"},
 })
@@ -320,6 +318,31 @@ var _ = AddNoTextAtPath(map[string]map[string]string{
 		"artifacts.[].asks.[].answer":                                  noTextOnTheIssuesDocuments,
 		"artifacts.[].asks.[].selected":                                noTextOnTheIssuesDocuments,
 	},
+})
+
+var _ = AddVersionTextRoutes([]versionTextRoute{
+	{route: "GET /api/v1/issues/{key}/map", class: noVersion, handler: "(*server).getIssueMap"},
+	{route: "GET /api/v2/design-gate-changes", class: noVersion, handler: "(*server).getDesignGateChanges"},
+	// readIssueEventPagesV2 reads issues and events (seq, type, created_at, actor), no payload.
+	{route: "GET /api/v2/events/pages", class: noVersion, handler: "(*server).listEventPagesV2"},
+	{route: "GET /api/v2/handoffs/{id}", class: noVersion, handler: "(*server).getHandoffV2"},
+	// Shares readIssueListing, but Read.AsOf is asOfNoHistory (v2AsOf), so tasksAtTheCut is unreachable.
+	{route: "GET /api/v2/issues", class: noVersion, handler: "(*server).listIssuesV2"},
+	// Calls readIssueParts -> readIssueDetails -> queueArtifactDetails -> artifactVersionsStatement -> artifactRowsV2 -> newArtifactV2 (returns artifacts[].latest_version_size).
+	{route: "GET /api/v2/issues/{key}", class: returnsVersionText, handler: "(*server).getIssueV2"},
+	{route: "GET /api/v2/issues/{key}/collaborators", class: noVersion, handler: "(*server).listIssueCollaboratorsV2"},
+	{route: "GET /api/v2/issues/{key}/events", class: noVersion, handler: "(*server).listIssueEventsV2"},
+	{route: "GET /api/v2/issues/{key}/handoffs", class: noVersion, handler: "(*server).listIssueHandoffsV2"},
+	{route: "GET /api/v2/issues/{key}/map", class: noVersion, handler: "(*server).getIssueMap"},
+	// getRoleHolders -> readIssueRoleHolderSet reads issues and issue_role_session_holders only.
+	{route: "GET /api/v2/issues/{key}/role-holder-session-set", class: noVersion, handler: "(*server).getIssueRoleHolderSessionSet"},
+	{route: "GET /api/v2/issues/{key}/role-holder-set", class: noVersion, handler: "(*server).getIssueRoleHolders"},
+	{route: "GET /api/v2/issues/{key}/subscribers", class: noVersion, handler: "(*server).listIssueSubscribersV2"},
+	{route: "GET /api/v2/near-copy-checks/{id}", class: noVersion, handler: "(*server).getNearCopyCheckV2"},
+	// Shares readIssueListing, but Read.AsOf is asOfNoHistory (v2AsOf), so tasksAtTheCut is unreachable.
+	{route: "GET /api/v2/projects/{key}/issues", class: noVersion, handler: "(*server).listProjectIssuesV2"},
+	{route: "GET /api/v2/projects/{key}/near-copy-checks", class: noVersion, handler: "(*server).listNearCopyChecksV2"},
+	{route: "GET /api/v2/settings/new-issue", class: noVersion, handler: "(*server).getNewIssueSettings"},
 })
 
 var _ = AddTourSteps("design-gate-changes", designGateChangesTourSteps)

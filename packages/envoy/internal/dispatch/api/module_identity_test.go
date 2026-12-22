@@ -107,6 +107,17 @@ var _ = AddTourRefusals(map[string][]tourRefusal{
 	},
 })
 
+var _ = AddVersionTextRoutes([]versionTextRoute{
+	{route: "GET /api/v2/credential-grants", class: noVersion, handler: "(*server).listCredentialGrantsV2"},
+	{route: "GET /api/v2/credential-requests", class: noVersion, handler: "(*server).listCredentialRequestsV2"},
+	{route: "GET /api/v2/machine-logins", class: noVersion, handler: "(*server).listMachineLoginsV2"},
+	{route: "GET /api/v2/me", class: noVersion, handler: "(*server).getMeV2"},
+	{route: "GET /api/v2/me/agent-tokens", class: noVersion, handler: "(*server).listAgentTokensV2"},
+	{route: "GET /api/v2/me/signins", class: noVersion, handler: "(*server).listSignInsV2"},
+	{route: "GET /api/v2/settings/credential-broker", class: noVersion, handler: "(*server).getCredentialCapabilities"},
+	{route: "GET /api/v2/users", class: noVersion, handler: "(*server).listUsersV2"},
+})
+
 var _ = AddTourSteps("me", meTourSteps)
 
 // meTourSteps are the route tour's steps of the caller's own identity and the credential routes:

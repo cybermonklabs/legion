@@ -35,6 +35,11 @@ var _ = AddTourRefusals(map[string][]tourRefusal{
 	},
 })
 
+var _ = AddVersionTextRoutes([]versionTextRoute{
+	{route: "GET /api/v2/priorities", class: noVersion, handler: "(*server).listPrioritiesV2"},
+	{route: "GET /api/v2/priorities/{id}/acts", class: noVersion, handler: "(*server).listPriorityActsV2"},
+})
+
 var _ = AddTourSteps("projects-priorities", projectsPrioritiesTourSteps)
 
 // projectsPrioritiesTourSteps are the route tour's steps of the priority routes: each route, and

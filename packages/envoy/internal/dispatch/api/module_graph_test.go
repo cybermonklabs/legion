@@ -174,6 +174,28 @@ var _ = AddNoTextAtPath(map[string]map[string]string{
 	},
 })
 
+var _ = AddVersionTextRoutes([]versionTextRoute{
+	// Answers each member with what its single read's own route answers (referenceRead, through referenceReadRoutes), and those include getArtifact of an agent's file and the reference-targets, references and references/questions reads.
+	{route: "GET /api/v1/reference-reads", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listReferenceReads"},
+	// With direction=out handler calls refs.Outgoing (versions.SizeOf) -> citedArtifactV2 -> newArtifactV2 (returns latest_version_size).
+	{route: "GET /api/v2/artifacts/{id}/references", class: returnsVersionText, handler: "(*server).listArtifactReferencesV2"},
+	// Calls refs.Node("artifact") and refs.BlockLinks -> resolveNodes -> loadArtifactNodes/loadBlockNodes (v.authors, v.created_at).
+	{route: "GET /api/v2/block-links", class: versionMetadata, handler: "(*server).getBlockLinksV2"},
+	{route: "GET /api/v2/issues/{key}/coverage", class: noVersion, handler: "(*server).getIssueCoverageV2"},
+	{route: "GET /api/v2/issues/{key}/decisions", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listIssueDecisionsV2"},
+	// Calls referenceRowsV2 -> loadReferenceRowsV2 -> referenceRowsV2Statement (versions.SizeOf) and returns items[].artifact.latest_version_size.
+	{route: "GET /api/v2/issues/{key}/references", class: returnsVersionText, handler: "(*server).listIssueReferencesV2"},
+	// refs.LensCatalogue reads lens-kind and constraint graph_nodes and their tuples; the display trees are of the kinds' words.
+	{route: "GET /api/v2/lens-kinds", class: noVersion, handler: "(*server).listLensKindsV2"},
+	// The v1 read's readLenses (answerLenses), with the whole-chain walk over lens graph_nodes; a result node reads check_results alone (refs.loadResultNodes).
+	{route: "GET /api/v2/lenses", class: versionMetadata, handler: "(*server).listLensesV2"},
+	{route: "GET /api/v2/nodes", class: noVersion, handler: "(*server).listPersonNodesV2"},
+	// The v1 read of several records under the v2 mount: each member is its single read's own answer (referenceRead).
+	{route: "GET /api/v2/reference-reads", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listReferenceReads"},
+	{route: "GET /api/v2/reference-targets", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listReferenceTargetsV2"},
+	{route: "GET /api/v2/references", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listReferencesV2"},
+})
+
 var _ = AddTourSteps("documents-graph", documentsGraphTourSteps)
 
 // documentsGraphTourSteps are the route tour's steps of a document's references: the read, and

@@ -98,6 +98,16 @@ var _ = AddTourRefusals(map[string][]tourRefusal{
 	},
 })
 
+var _ = AddVersionTextRoutes([]versionTextRoute{
+	{route: "GET /api/v1/agents/states", class: noVersion, handler: "(*server).listAgentStates"},
+	{route: "GET /api/v1/agents/{session_id}/stream/history", class: noVersion, handler: "(*server).getAgentStreamHistory"},
+	{route: "GET /api/v2/agents", class: noVersion, handler: "(*server).listAgentsV2"},
+	{route: "GET /api/v2/agents/states", class: noVersion, handler: "(*server).listAgentStates"},
+	{route: "GET /api/v2/agents/{session_id}/answers", class: noVersion, handler: "(*server).listSessionAnswersV2"},
+	{route: "GET /api/v2/agents/{session_id}/stream/history", class: noVersion, handler: "(*server).getAgentStreamHistory"},
+	{route: "GET /api/v2/known-sessions", class: noVersion, handler: "(*server).listKnownSessionsV2"},
+})
+
 var _ = AddTourSteps("misc-agents", miscAgentsTourSteps)
 
 // miscAgentsTourSteps are the route tour's steps of the agent routes: the sessions, their states,

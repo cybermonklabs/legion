@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-const documentSocketPattern = "/ws/doc/{room}"
-
 // docSocketCredentialRefusal is the message of apicode.DocSocketCredentialRefused. It names no
 // credential, so no answer repeats what the caller sent.
 const docSocketCredentialRefusal = "the document socket takes a sign-in, or an access token the secrets broker issued under DPoP: nothing ran"
@@ -57,8 +55,8 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	if named, ok := socket.(interface{ ProcessName() string }); ok {
 		process = named.ProcessName()
 	}
-	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, s.decideBrokerToken(
-		trackTransactions(s.refuseDocumentSocketCredential(s.refuseUnstorableParameters(documentSocketPattern,
+	return accesslog.HandlerOn(documentSocketPath.Pattern(), nameDocumentSocketProcess(process, s.decideBrokerToken(
+		trackTransactions(s.refuseDocumentSocketCredential(s.refuseUnstorableParameters(documentSocketPath.Pattern(),
 			s.decideDocumentSocketCaller(s.whileCallerResolves(s.documentSocketStillResolves,
 				s.seenDocumentSocket(socket)))))))), s.clock(), s.deps.Logger)
 }
@@ -124,8 +122,10 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 //
 //   - A DPoP presentation (ciphertoken.Presented) is decided by decideBrokerToken, outside this.
 //     The limited-token gate runs on this branch alone, with this socket's own route
-//     (documentSocketRoute), which refuses every cut, so each limited broker token is
-//     answered as on GET /ws/live (refuseLimitedToken). Mounted on every request, the gate would
+//     (socketRoute), which refuses every cut: the socket serves the room as it stands and
+//     holds no answer of a past moment, so a token that carries a cut is answered 403
+//     AS_OF_TOKEN_NOT_SERVED, and each other limited broker token is answered as on GET
+//     /ws/live (refuseLimitedToken). Mounted on every request, the gate would
 //     look a personal bearer up (resolvePersonalToken), which the socket never does. The decided
 //     caller is then read through optionalActor, and a refusal is written as the API writes it
 //     (writeAuthenticationError), each code, status and Retry-After its own. A cookie beside the
@@ -147,7 +147,7 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 // (model.BrowserActor), which the project check reads the room's project by (seenDocumentSocket).
 // A token's caller is handed on by decideDocumentSocketCaller.
 func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.HandlerFunc {
-	token := s.refuseLimitedToken(documentSocketRoute(), func(w http.ResponseWriter, r *http.Request) {
+	token := s.refuseLimitedToken(socketRoute(documentSocketPath.Pattern()), func(w http.ResponseWriter, r *http.Request) {
 		if s.requireAuthenticated(w, r) {
 			next(w, r)
 		}

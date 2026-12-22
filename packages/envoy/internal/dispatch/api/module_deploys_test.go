@@ -153,6 +153,29 @@ var _ = AddTourRefusals(map[string][]tourRefusal{
 	},
 })
 
+var _ = AddVersionTextRoutes([]versionTextRoute{
+	{route: "GET /api/v1/covered-repositories", class: noVersion, handler: "(*server).listCoveredRepositories"},
+	{route: "GET /api/v1/delivery/measures", class: noVersion, handler: "(*server).getDeliveryMeasures"},
+	{route: "GET /api/v1/delivery/pipeline", class: noVersion, handler: "(*server).getDeliveryPipeline"},
+	{route: "GET /api/v1/delivery/timeline", class: noVersion, handler: "(*server).getDeliveryTimeline"},
+	{route: "GET /api/v1/settings/delivery", class: noVersion, handler: "(*server).getDeliverySettings"},
+	{route: "GET /api/v2/covered-repositories", class: noVersion, handler: "(*server).listCoveredRepositories"},
+	{route: "GET /api/v2/delivery/measures", class: noVersion, handler: "(*server).getDeliveryMeasures"},
+	{route: "GET /api/v2/delivery/pipeline", class: noVersion, handler: "(*server).getDeliveryPipeline"},
+	{route: "GET /api/v2/delivery/timeline", class: noVersion, handler: "(*server).getDeliveryTimeline"},
+	{route: "GET /api/v2/deploy-runs/{id}", class: noVersion, handler: "(*server).getDeliveryRun"},
+	{route: "GET /api/v2/deploys", class: noVersion, handler: "(*server).listDeploysV2"},
+	{route: "GET /api/v2/merge-bot/groups", class: noVersion, handler: "(*server).getMergeBotGroups"},
+	{route: "GET /api/v2/merge-bot/journal", class: noVersion, handler: "(*server).getMergeBotJournal"},
+	{route: "GET /api/v2/merge-bot/shadow", class: noVersion, handler: "(*server).getMergeBotShadow"},
+	{route: "GET /api/v2/merge-bot/staging", class: noVersion, handler: "(*server).getMergeBotStaging"},
+	{route: "GET /api/v2/merge-bot/tree-checks", class: noVersion, handler: "(*server).getMergeBotTreeChecks"},
+	{route: "GET /api/v2/merge-window/decisions", class: noVersion, handler: "(*server).getMergeWindowDecisions"},
+	// Reads the base branch from GitHub and the pair from the conflict worker; no artifact or version.
+	{route: "GET /api/v2/repositories/{owner}/{repo}/forward-merge", class: noVersion, handler: "(*server).getForwardMerges"},
+	{route: "GET /api/v2/settings/delivery", class: noVersion, handler: "(*server).getDeliverySettings"},
+})
+
 var _ = AddTourSteps("merge-bot", mergeBotTourSteps)
 
 // mergeBotTourSteps covers the day reads and the shadow route's repository boundary.

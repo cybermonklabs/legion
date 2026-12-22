@@ -99,7 +99,7 @@ var _ = AddTourRefusals(map[string][]tourRefusal{
 })
 
 var _ = AddStoredTextReads(map[string]storedTextRead{
-	relatedSearchesRead: {
+	"POST /api/v2/projects/{key}/related-searches": {
 		target: "/api/v2/projects/$project/related-searches",
 		body:   relatedAsked,
 		why:    "a read served over POST, which the read drive's registry of GET rows does not hold",
@@ -107,9 +107,20 @@ var _ = AddStoredTextReads(map[string]storedTextRead{
 })
 
 var _ = AddNoTextAtPath(map[string]map[string]string{
-	relatedSearchesRead: {
+	"POST /api/v2/projects/{key}/related-searches": {
 		"other_projects.[].snippet": noSnippetAcrossProjects,
 	},
+})
+
+var _ = AddVersionTextRoutes([]versionTextRoute{
+	// Calls readSearchRecordItems -> refs.TargetNodes -> resolveNodes -> loadArtifactNodes/loadBlockNodes (v.authors, v.created_at).
+	{route: "GET /api/v1/search-records", class: versionMetadata, handler: "(*server).listSearchRecords"},
+	{route: "GET /api/v2/related-check-stats", class: noVersion, handler: "(*server).getRelatedCheckStatsV2"},
+	{route: "GET /api/v2/search-coverage", class: noVersion, handler: "(*server).searchCoverage"},
+	// Calls readSearchRecordItems -> refs.TargetNodes -> resolveNodes -> loadArtifactNodes/loadBlockNodes (v.authors, v.created_at).
+	{route: "GET /api/v2/search-records", class: versionMetadata, handler: "(*server).listSearchRecords"},
+	// Returns the present texts (searchPresentTexts); refuses as_of because Read.AsOf is asOfNoHistory (declaredRead -> v2AsOf).
+	{route: "GET /api/v2/search-results", class: returnsVersionText, handler: "(*server).searchResultsV2"},
 })
 
 var _ = AddTourSteps("misc-search", miscSearchTourSteps)

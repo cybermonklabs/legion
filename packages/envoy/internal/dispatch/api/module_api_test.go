@@ -24,6 +24,12 @@ var _ = AddReadRowDriveCopies(map[string]driveCopy{
 	"GET /api/v2": {from: "GET /api/v1"},
 })
 
+var _ = AddVersionTextRoutes([]versionTextRoute{
+	{route: "GET /api/v2", class: noVersion, handler: "(*server).getRouteIndexV2"},
+	// getOpenAPIV2 writes the OpenAPI document servedOpenAPI.load renders once from the mounted route declarations (renderV2OpenAPIDocument) and reads no table.
+	{route: "GET /api/v2/openapi", class: noVersion, handler: "(*server).getOpenAPIV2"},
+})
+
 var _ = AddTourSteps("index", indexTourSteps)
 
 // indexTourSteps are the route tour's steps of the route index, GET /api/v2: read whole, as a

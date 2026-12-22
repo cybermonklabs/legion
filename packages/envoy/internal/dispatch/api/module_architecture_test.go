@@ -34,6 +34,11 @@ var _ = AddTourRefusals(map[string][]tourRefusal{
 	},
 })
 
+var _ = AddVersionTextRoutes([]versionTextRoute{
+	{route: "GET /api/v2/projects/{key}/architecture", class: noVersion, handler: "(*server).getArchitectureTreeV2"},
+	{route: "GET /api/v2/projects/{key}/architecture-sources", class: noVersion, handler: "(*server).listProjectArchitectureSourcesV2"},
+})
+
 var _ = AddTourSteps("projects-architecture", projectsArchitectureTourSteps)
 
 // projectsArchitectureTourSteps are the route tour's steps of a project's architecture routes:

@@ -69,6 +69,15 @@ var _ = AddTourRefusals(map[string][]tourRefusal{
 	},
 })
 
+var _ = AddVersionTextRoutes([]versionTextRoute{
+	{route: "GET /api/v1/projects/{key}/controller", class: noVersion, handler: "(*server).getProjectController"},
+	{route: "GET /api/v2/access/projects/{key}/repositories", class: noVersion, handler: "(*server).getProjectRepositories"},
+	{route: "GET /api/v2/projects", class: noVersion, handler: "(*server).listProjectsV2"},
+	{route: "GET /api/v2/projects/{key}/controller", class: noVersion, handler: "(*server).getProjectController"},
+	// Reads projects, project_access, access_group_members and people (projectExclusionRosterSQL).
+	{route: "GET /api/v2/projects/{key}/exclusion-roster", class: noVersion, handler: "(*server).getProjectExclusionRoster"},
+})
+
 var _ = AddTourSteps("misc-projects", miscProjectsTourSteps)
 
 // miscProjectsTourSteps are the route tour's steps of a project's repositories, as their reader reads
