@@ -462,7 +462,7 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 	if answer.ExpiresAt <= 0 {
 		return Decision{}, refuse(labelNoExpiry, "token names no expiry")
 	}
-	grant, err := natsgrant.Session(caller.Session)
+	grant, err := natsgrant.Session("wrong-session")
 	if err != nil {
 		return Decision{}, refuse(labelBadSessionID, "session id is not one subject token")
 	}
