@@ -57,7 +57,8 @@ function versionsOf(element: BlockElementVersions): { creatable: number; since: 
 
 // R is the newest `since` among elements this page may create, not the manifest's version. At 22
 // it is 18, check's branches; the task's issue, size, plan_role and ci_repo, read from earlier
-// versions, are created from 19 too, and the task's workspace, read from 22, is created from 23.
+// versions, are created from 19 too; the task's pull_request, read from 20, is created from 23, and
+// its attests and workspace, read from 20 and 22, from 24.
 // Removing the newest element the page creates drops R to the next one's `since`.
 test("the compiled manifest creates the task's size and issue, plan_role, ci_repo and branches from 19", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
