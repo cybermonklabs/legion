@@ -2,9 +2,10 @@ kind: Changed
 body: |-
   A live or document socket now arms its next credential check only once the check before it has
   answered and found its caller still resolving, so no two checks of one socket run at once. The
-  next check comes a CredentialCheck after the last one started, or at once when that check ran
-  longer. A check armed on the server's clock says no check of the socket is under way, which a
-  test that moves that clock reads before it changes a person's access.
+  next check comes a CredentialCheck after the last one started, or earlier, when a broker token's
+  kept answer ends first, or at once when the last check ran longer. A check armed on the server's
+  clock says no check of the socket is under way, which a test that moves that clock reads before
+  it changes a person's access.
 time: 2026-12-18T18:20:00Z
 custom:
     Issue: INFRA-7443

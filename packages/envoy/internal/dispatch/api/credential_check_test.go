@@ -284,9 +284,9 @@ func (p *checkPair) endSignInAsMembershipDoes(t *testing.T) {
 // resolves from stands: a check that skipped a beat, or one on a clock of its own, never makes the
 // read. Each check has returned before the row moves on, so none reads a later moment than its own:
 // a personal token's check reads the clock again once it has found its entry
-// (identity.Cache.Reached), and that read made at next would be held there
-// (verifierClock.holdCheckAt) and keep the check at next from starting. The socket is open at each
-// move, or the check before it would have armed no more.
+// (identity.Cache.Reached), and that read made at next would be held there (socketClosesAtNext)
+// and keep the check at next from starting. The socket is open at each move, or the check before
+// it would have armed no more.
 func socketChecksResolve(t *testing.T, served *server, reads *verifierClock, first, next time.Time, check time.Duration) {
 	t.Helper()
 	for at := first; at.Before(next); {
@@ -300,17 +300,54 @@ func socketChecksResolve(t *testing.T, served *server, reads *verifierClock, fir
 }
 
 // socketClosesAtNext moves reads.fake to next, the first check at or past the end of the entry that
-// held the socket's caller, once the socket has armed that check, which the server arms only once
-// the check before next has returned with the caller still resolving: no check before next closed
-// the socket. It holds that check's first read of reads until the row has seen the socket open
-// with the server at next (verifierClock.holdCheckAt), then lets the read go; the caller reads the
-// close that check makes, and a product that waits on the server's clock before it closes a
-// refused socket leaves it open there.
+// held the socket's caller (for a broker-issued token, the verifier's kept answer), once the socket
+// has armed that check, which the server arms only once the check before next has returned with
+// the caller still resolving: no check before next closed the socket. It holds that check's first
+// read of reads until the row has seen the check make it, which the server makes only once it has
+// taken next, so the socket is open then; where the socket ended first, it fails, naming the
+// socket (what) and how it ended (open). It then lets the read go; the caller reads the close that
+// check makes, and a product that waits on the server's clock before it closes a refused socket
+// leaves it open there.
 func socketClosesAtNext(t *testing.T, reads *verifierClock, next time.Time, what string, open func() (bool, string)) {
 	t.Helper()
 	awaitArmedAt(t, reads.fake, "the check of "+what+" at its entry's end", next)
-	release := reads.holdCheckAt(t, next, what, open)
+	release := reads.hold(t, next)
+	before := reads.reads.Load()
+	reads.fake.Set(next)
+	at := next.Format(time.RFC3339Nano)
+	testwait.Until(t, fmt.Sprintf("the check of %s at %s to read the held clock, or the socket's end", what, at), func() (int64, bool) {
+		read := reads.reads.Load()
+		isOpen, _ := open()
+		return read, !isOpen || read > before
+	})
+	if isOpen, how := open(); !isOpen {
+		t.Fatalf("%s ended (%s) before its check at %s read the held clock, want it open until that check: an earlier check closed it", what, how, at)
+	}
 	release()
+}
+
+// liveSocketOpen is socketClosesAtNext's open for a live socket: whether client is open and, where
+// it is not, the error its read ended with. The socket's reader writes err before it closes ended,
+// so err is read only once the socket has ended.
+func liveSocketOpen(client *socketClient) func() (bool, string) {
+	return func() (bool, string) {
+		if client.open() {
+			return true, ""
+		}
+		return false, fmt.Sprint(client.err)
+	}
+}
+
+// documentSocketOpen is socketClosesAtNext's open for a document socket: whether peer's connection
+// is open and, where it is not, the close frame it received.
+func documentSocketOpen(peer *syncedPeer) func() (bool, string) {
+	connection := peer.connection()
+	return func() (bool, string) {
+		if !ended(connection.Ended) {
+			return true, ""
+		}
+		return false, fmt.Sprintf("close frame %d", connection.CloseFrame())
+	}
 }
 
 // checksWhileOpen moves fake through n checks of the one socket open from first, each one check

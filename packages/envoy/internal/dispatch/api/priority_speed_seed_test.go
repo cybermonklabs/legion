@@ -223,6 +223,10 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	}
 	assertSpeedCorpus(t, database)
 	fillPriorityMembers(t, database)
+	// The corpus's server records alice and bob in people once it is built (seedPeople), after
+	// this settle, and each counted request's resolve reads its caller's row there: recorded here,
+	// both are rows the settle holds still.
+	seedPeople(t, database, "alice", "bob")
 	settleSpeedCorpus(t, database)
 
 	trace := &speedTrace{}
@@ -365,10 +369,6 @@ func requirePriorityMembersRead(t testing.TB, s *server, members, fields bool, o
 // as none does while a seed writes.
 func settleSpeedCorpus(t *testing.T, database *store.Store) {
 	t.Helper()
-	// The sight gate's resolve of each counted request reads its caller's people row, which the
-	// request would otherwise write at its sign-in, after the settle; recorded first, it is a row
-	// the settle vacuums and analyzes, and the request's sign-in writes nothing.
-	seedPeople(t, database, speedCaller)
 	ctx := context.Background()
 	holdSpeedCorpusStill(t, database)
 	if _, err := database.Pool.Exec(ctx, "vacuum (analyze, index_cleanup on, disable_page_skipping on)"); err != nil {

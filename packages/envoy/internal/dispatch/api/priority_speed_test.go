@@ -1056,15 +1056,12 @@ func assertSpeedPriorities(t *testing.T, corpus speedCorpusShape) {
 	}
 }
 
-// speedCaller is the person every counted request is made as (speedRequest).
-const speedCaller = "alice"
-
 // speedRequest is one GET against the corpus's server on ctx, as a signed-in person makes it:
 // everything the server does to answer, and the recorder's write of it.
 func speedRequest(t *testing.T, ctx context.Context, corpus speedCorpusShape, target string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, bytes.NewReader(nil))
-	request.Header.Set("X-Dispatch-User", speedCaller)
+	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
 	corpus.handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
