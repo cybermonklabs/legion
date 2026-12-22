@@ -591,7 +591,7 @@ In this shadow mode, a Legion merger still waits before adding a pull request to
 ### The named check publisher
 
 The publisher records posted runs by repository, head commit, and check name in `check_run_verdicts` and records write attempts in `check_run_post_attempts`.
-The installation limit counts attempts in both `check_run_post_attempts` and `merge_window_post_attempts`, so this build needs the migration even for window writes.
+The installation limit counts attempts in both `check_run_post_attempts` and `merge_window_post_attempts`, so this build needs the migration for every check write under that limit, including the window's and the merge bot's.
 During a rolling deployment, an older build counts only `merge_window_post_attempts`.
 No Dispatch server process calls the named check publisher yet.
 
@@ -599,7 +599,8 @@ A call is for one `owner/name` repository and one named check, under a publicati
 Each decision must conclude `success` or `failure`, and each success must supply a check that the decision is still current.
 An invalid call fails before a GitHub request or database write, and an empty call does nothing.
 
-The publisher creates a run if the current App has none for the named check at that head, without replacing the window's run or another named check's run.
+The publisher creates a run where Dispatch knows no run of the current App for the named check at that head: none in `check_run_verdicts`, and none that a read found for an unresolved attempt.
+The run has the check's own name, so it never replaces the window's run or another named check's run; the caller must not name a check `merge-window`.
 If an existing current-App run has a changed conclusion or is unconfirmed, the publisher completes that run in place with the intended conclusion and output.
 If only the title or summary of a confirmed run changes, it patches the output.
 If the conclusion and output of a confirmed run are unchanged, it makes no GitHub write and records only a changed decision revision, after checking that a success is still current.
@@ -610,14 +611,14 @@ Within each group of new runs, successes go first, while among updates and outpu
 
 The publisher uses the window's recovery rules above for lost creates and their `external_id`, lost-lease receipts, runs GitHub says are gone or owned by another App, send deadlines, settling attempts, and read backoff, with its own attempt table.
 A head that leaves the batch keeps its unresolved attempts and any hold.
-Every named write holds its head from before it is sent until 75 seconds after the reservation, and a lost answer moves the hold to 15 seconds after that answer.
-A held head, or one whose runs are unread, gets no new run or success, but a failure update of a known run still goes out at once.
-The read after the hold checks for a late write, and the publisher restores the intended result in place if that write changed the run.
+Every named write holds its head from before it is sent until GitHub's answer is recorded, at most 75 seconds after the reservation; a lost answer moves the hold to 15 seconds after that answer.
+A held head, or one whose runs are unread, gets no new run or success, but a failure update of a known run is still sent in that call, in its write order and within the limit.
+A complete read due after the hold checks for a late write, and the publisher restores the intended result in place if that write changed the run.
 Each call allows at most 60 observation requests over at most 60 unresolved heads due for a read, with the rest left due.
 
 After recording an attempt and just before sending any success write, the publisher checks that the decision is still current.
 It skips a superseded success and returns the unsent reservation, and an error from the current-decision check stops the call.
-A refused reservation, a GitHub rate limit, or a rejected checks token also stops later writes in that call.
+A refused or failed reservation, a failure to record the attempt, a failure to undo an unsent success's record, GitHub's rate limit on a write, or a checks token GitHub rejects with 401 also stops later writes in that call.
 The publisher drops a rejected token and mints a replacement on a later call.
 Other GitHub write failures leave the head due while later writes go on.
 The publisher reports when the shared limit frees, when GitHub's rate-limit wait or a failed-mint backoff ends, when an unresolved attempt is next due for a read, or, for any other call it leaves incomplete without an error, five seconds on.
