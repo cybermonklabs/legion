@@ -133,6 +133,7 @@ func TestGenerationObjectOnARealBucket(t *testing.T) {
 		}
 		b0, g0 := readIndependently(t, ctx, handle)
 
+		rec.reset(nil)
 		_, err = object.Create(ctx, moving(1, "live-c"))
 		if !errors.Is(err, rolegeneration.ErrPrecondition) {
 			t.Fatalf("Create on an existing object = %v, want ErrPrecondition", err)
@@ -140,6 +141,9 @@ func TestGenerationObjectOnARealBucket(t *testing.T) {
 		var apiErr *googleapi.Error
 		if !errors.As(err, &apiErr) || apiErr.Code != http.StatusPreconditionFailed {
 			t.Fatalf("Create on an existing object = %v, want it to wrap a *googleapi.Error with code 412", err)
+		}
+		if lines, want := rec.lines(), []string{"POST upload ifGenerationMatch=0 412"}; !slices.Equal(lines, want) {
+			t.Fatalf("Create on an existing object made %v, want %v", lines, want)
 		}
 		if raw, generation := readIndependently(t, ctx, handle); !bytes.Equal(raw, b0) || generation != g0 {
 			t.Fatalf("Create changed the object from %s (object generation %d) to %s (%d)", b0, g0, raw, generation)
@@ -230,15 +234,13 @@ func (r *recorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 
 	res, err := r.base.RoundTrip(req)
-	line := req.Method + " " + kind
-	if kind == "upload" || match != "" {
-		line += " ifGenerationMatch=" + match
-	}
+	outcome := ""
 	if err != nil {
-		line += " failed: " + err.Error()
+		outcome = "failed: " + err.Error()
 	} else {
-		line += " " + strconv.Itoa(res.StatusCode)
+		outcome = strconv.Itoa(res.StatusCode)
 	}
+	line := requestLine(req.Method, kind, match, outcome)
 	transient := err != nil || res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= http.StatusInternalServerError
 	r.mu.Lock()
 	if transient {

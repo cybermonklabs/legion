@@ -147,6 +147,7 @@ func (s *server) resultsNow() time.Time {
 // request alone (answers, carried).
 type comparisonReader struct {
 	server *server
+	words  checkWordsMemo
 	// readOnly is whether the request the reader reads for was made with a read-only credential
 	// (model.Credential.ReadOnly), read once when the reader is made from the caller the read-only
 	// gate put on the request's context (refuseLimitedToken): the gate puts every caller that can
@@ -422,29 +423,25 @@ const noDefaultBranchNamed = ""
 // each carrying its retraction where one stands against it (loadCheckResultRetractions).
 //
 // The two facts a result states are kept apart and read apart. Where its commit stands is one
-// question, answered against the bases, and whether the check's words moved is another,
-// answered by the digest and the changed version the result recorded beside those the check
-// carries now: the words moved when the digests differ and the versions differ too. A check's
-// changed version moves with every change of its words. The one case where its digest moves
-// while its changed version stays is refs.BlockIndexing.KeepRespelled keeping a block whose text
-// recorded at that version another renderer version spelled and which reads as its text now, the
-// same words in a new spelling. A result at the compared commit under an older wording is both,
-// and one word for both would hide which of the two a reader is looking at.
-func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) {
+// question, answered against the bases, and whether the check's words moved is another.
+// A change of branches can change the first answer without changing the second.
+func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) error {
 	compared := c.comparedWith(ctx, *check)
 	compared.ci = c.headCI[check.BlockID]
 	check.ComparedWith = compared.served()
 	check.ComparedNothing = compared.reason
 	c.prefetchDefaultBranch(ctx, *check, compared)
+	if err := c.words.annotate(ctx, c.server.deps.Store.Pool, check); err != nil {
+		return err
+	}
 	for index := range check.Results {
 		result := &check.Results[index]
-		moved := checkWordsMoved(check, result)
-		result.CheckWordsMoved = &moved
 		stands := c.commitStands(ctx, *check, compared, *result)
 		result.CommitStands = &stands
 	}
 	markNotCounted(check, compared)
 	check.PassStands = passStandsOf(*check, compared)
+	return nil
 }
 
 // prefetchDefaultBranch covers the independent historical walk: exactly one relevant basis,
@@ -520,14 +517,6 @@ func fetchSideBySide(ctx context.Context, count int, fetch func(ctx context.Cont
 		})
 	}
 	_ = group.Wait()
-}
-
-// checkWordsMoved reports whether check's words moved after result was recorded: both the digest
-// and the changed version differ, so a check that another renderer version spelled and whose
-// version stayed (refs.BlockIndexing.KeepRespelled) reads false. A read at a cut leaves it out
-// (checksAtTheCut).
-func checkWordsMoved(check *displaymodel.CheckBlock, result *displaymodel.CheckResult) bool {
-	return check.SHA256 != result.CheckSHA256 && check.Version != result.CheckVersion
 }
 
 // comparedWith returns a check's bases, memoized by issue, when, repository scope and, for a
@@ -1178,7 +1167,9 @@ func basisAt(bases []model.CheckBasis, sha string) *model.CheckBasis {
 // one, nor a linked result at a head of the issue's own, whatever commit the two heads share. A
 // commit no basis names reads nothing, and a basis a read names (`?at=`) is of every repository.
 // Where the issue resolves to no repository, or its resolve did not answer, no basis can be told
-// for the issue's own from a linked one, and the commit alone decides (basisAt).
+// for the issue's own from a linked one, and the commit alone decides (basisAt). The basis of a
+// pull request of a fork's parent is of the fork its head's commit is of (model.CheckBasis.HeadRepo),
+// not of the parent it names, so a result recorded at the fork's commit stands at it.
 func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, bases []model.CheckBasis, result displaymodel.CheckResult) *model.CheckBasis {
 	found := basisAt(bases, result.CommitSHA)
 	if found == nil || found.Kind == model.CheckBasisNamed {
@@ -1189,7 +1180,11 @@ func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, b
 	}
 	repo := c.commitRepositoryName(ctx, issueKey, result.CommitRepo)
 	for _, basis := range bases {
-		if basis.Commit == result.CommitSHA && strings.EqualFold(basis.Repo, repo) {
+		against := basis.Repo
+		if basis.HeadRepo != "" {
+			against = c.commitRepositoryName(ctx, issueKey, &basis.HeadRepo)
+		}
+		if basis.Commit == result.CommitSHA && strings.EqualFold(against, repo) {
 			return &basis
 		}
 	}
@@ -1322,10 +1317,10 @@ func (c *comparisonReader) onNamedBranch(
 //     (delivery.UpsertPullRequestHead). So where Dispatch hears those events
 //     (holdsUntilHeadMoves), the answer holds every process until a head is written at the commit
 //     or a backstop of at most delivery.CommitPullHeldMost passes (delivery.CommitPullHeldUntil),
-//     which bounds what a lost delivery costs. Where it may hear of none, the answer naming a pull
-//     request headed elsewhere is held for delivery.CommitPullSettledFor
-//     (delivery.CommitPullReads.Settle, a completed hold Claim refuses from), and one naming none
-//     for the claim's span alone, since a pull request may open at the commit a moment later. A
+//     which bounds what a lost delivery costs. Where it may hear of none, an answer that stores at
+//     least one pull request headed elsewhere is held for delivery.CommitPullSettledFor
+//     (delivery.CommitPullReads.Settle, a completed hold Claim refuses from). An answer that stores
+//     none holds for the claim's span alone, since a pull request may open at the commit a moment later. A
 //     writer's read records each such hold for every process on the database
 //     (delivery.RecordCommitPullAnswered), and a read of any process takes a pair recorded before
 //     it read any bases as this process's own completion (answeredElsewhere, discover).
