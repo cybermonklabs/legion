@@ -550,9 +550,8 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 	if err := e.WriteIssue(ctx, tx, kept); err != nil {
 		return true, err
 	}
-	// The keep returns the record to done from the todo a request wrote (requestObserved): a merge
-	// that came under that todo carried no wait of the issue (openStackedChecks), and a stacked carry
-	// read that ran under it decided nothing.
+	// The keep returns the record to done from a status under which no merge carried a wait of the
+	// issue (openStackedChecks) and no stacked carry read decided anything (stackedCarryRead).
 	if issue.Status != record.DoneStatus {
 		if err := e.carryStandingWaits(ctx, tx, kept); err != nil {
 			return true, err
