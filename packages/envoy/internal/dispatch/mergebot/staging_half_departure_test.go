@@ -355,3 +355,42 @@ func TestStagingHalfOfASplitAfterTheGroupTellsTheVerdict(t *testing.T) {
 	r.step(t)
 	requireHalfDeparture(t, r, split.ID, 2, "head-2", line)
 }
+
+// The group keeps the snapshot fact, not a sentence naming the group, for a pull request the
+// window read but gave no verdict: two passes with nothing else changed record one group.
+func TestStagingGroupUnjudgedFactRecordsOneRow(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
+	in := r.readiness
+	in.Evaluation.Admissions = slices.DeleteFunc(slices.Clone(in.Evaluation.Admissions), func(a mergewindow.Admission) bool { return a.Number == 2 })
+	in.Evaluation.Heads = nil
+	if !recordBuiltGroup(t, r, in) {
+		t.Fatal("the group without #2 was not recorded")
+	}
+	first := r.group.ID
+	if recordBuiltGroup(t, r, in) {
+		t.Fatalf("a second pass with no change recorded group %s after %s; want no new row", r.group.ID, first)
+	}
+}
+
+// A half retired with no staging of its own: one member's read fails and another's shows it
+// merged. The merged member is not told, whatever the other read did; the failed read leaves only
+// its own member unknown.
+func TestStagingHalfConsumeKeepsTheFactsThatWereRead(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	split := seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
+	r.group.Members = []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 3, Head: "head-3"}, {Number: 4, Head: "head-4"}}
+	r.recordGroup(t)
+	seedSelectionEnding(t, r, []mergebot.Member{{Number: 1, Head: "head-1"}}, r.group.BaseSHA, mergebot.StagingUnknown, nil)
+	r.g.pullErrs = map[int]error{1: errors.New("GitHub answered 502")}
+	r.g.pull[2] = mergebot.PullRequestState{Head: "head-2", Merged: true, Closed: true}
+	r.step(t)
+	if got := consumedHalves(t, r, split.ID); !slices.Contains(got, 1) {
+		t.Fatalf("split %s consumed halves %v, want half 1 consumed; %s", split.ID, got, r.logs.String())
+	}
+	if d := readHalfDeparture(t, r, split.ID, 2); d.found {
+		t.Fatalf("split %s recorded %+v for #2, which merged; want no departure", split.ID, d)
+	}
+}
