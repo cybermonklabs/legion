@@ -271,10 +271,26 @@ type twoImages struct {
 	state    *stateLog
 }
 
+// newTwoImages opens the two images' database in production's order: the earlier image boots on
+// the empty database alone and migrates it, as a release before this one migrated production's,
+// and stops; then this release's Dispatch boots alone, migrates it forward, as the rollout does,
+// and stops (migrateInOrder's order, without its build receipts, which name a build directory
+// this row's earlier image, a bare binary, has none of). A database this release migrated from
+// empty records this release's text of every migration as applied, which the earlier image refuses
+// wherever main has edited a migration it holds (laneDatabase says more).
 func newTwoImages(t *testing.T) *twoImages {
 	t.Helper()
 	earlier := sweepingDispatch(t)
-	database := storetest.Open(t)
+	current := cmdtest.Build(t, "envoy-dispatch")
+	database := storetest.OpenFrom(t, "two images after "+earlier, func(url string) error {
+		_, nats := multiprocessNATS(t)
+		for _, binary := range []string{earlier, current} {
+			p := startDispatchProcessWith(t, url, dispatchOptions{Binary: binary, NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey})
+			p.waitHealthy(t)
+			stop(t, p)
+		}
+		return nil
+	})
 	_, natsURL := multiprocessNATS(t)
 	bustest.ProvisionURL(t, natsURL, 1)
 	key, pemText := githubtest.Key(t)
@@ -284,7 +300,7 @@ func newTwoImages(t *testing.T) *twoImages {
 		github: newStandIn(t), clientID: "Iv1.two-images", keyB64: base64.StdEncoding.EncodeToString([]byte(pemText)),
 		listener: cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: "../listener",
 			Flags: []string{"-ldflags", "-X main.webhookRedeliveryIntervalBuild=1s"}}),
-		current: cmdtest.Build(t, "envoy-dispatch"),
+		current: current,
 	}
 	w.state = startStateLog(t, w)
 	return w
