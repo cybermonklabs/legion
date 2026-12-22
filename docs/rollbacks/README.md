@@ -4,9 +4,11 @@ Each store migration carries its own way back, the last paragraph of its file's 
 A file here holds only instructions that no migration file holds: a step that is not SQL, such as one to take before the rollback or a key to take out of `legion.yaml`, or instructions to run a non-migration SQL procedure from its executable artifact in `packages/daemon/internal/store`.
 It copies no way back and lists no migration.
 
-Historical headings in the Kubernetes guide link to the moved procedures here.
 A procedure with no migration page of its own stays under `docs/rollbacks/sections/`.
 Several migration pages can link to one procedure.
+
+Before pinning an earlier image for a release that names a `blocked_by` cycle, follow the [rollback procedure for queued cycle notices](sections/rolling-back-the-release-that-names-a-blocked-by-cycle.md).
+Before pinning an earlier image for a release that lists overdue merges, follow the [rollback procedure for queued overdue-merge notices](sections/rolling-back-the-release-that-lists-overdue-merges.md).
 
 ## What a new migration adds
 

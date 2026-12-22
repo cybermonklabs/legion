@@ -357,7 +357,7 @@ func (b *planBackend) StatusSteps(ctx context.Context, opts goingplan.StatusOpti
 		return nil, err
 	}
 	change, err := parseStatusChange(statusChangeInput{Status: opts.Status, IncludeChildren: opts.IncludeChildren,
-		UnlinkChildren: opts.UnlinkChildren, IncludeParent: opts.IncludeParent})
+		UnlinkChildren: opts.UnlinkChildren})
 	if err != nil {
 		return nil, goingPlanPermission(err)
 	}

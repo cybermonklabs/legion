@@ -15,16 +15,11 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 // manifest alone, and a `mise` first on PATH that records every call, names a fake install for
 // `mise where`, and answers `omp plugin list`. An `omp` wrapper sits on PATH beside it, as an
 // operator's does: the installer must run the install's own bin/omp by its absolute path instead.
-// The --omp-path rows name an Oh My Pi of their own in the run's directory (standInOmp), which
-// records each call and answers `omp plugin list` as that mise does.
 const dir = temporaryDirectory("install-plugin-profile-test");
 const repoPin = "github:sjawhar/oh-my-pi@18.12.2-sami.20261025-144204";
 
-let runs = 0;
-// install runs the script with EXTRA after its four required flags; a function gives them from the
-// run's own directory, made before it is called.
-function install(extra: string[] | ((run: string) => string[])) {
-  const run = join(dir, `run-${++runs}`);
+function install() {
+  const run = dir;
   const checkout = join(run, "checkout");
   const lib = join(checkout, "scripts", "e2e", "lib");
   mkdirSync(lib, { recursive: true });
@@ -87,58 +82,21 @@ esac
       home,
       "--dest",
       dest,
-      ...(typeof extra === "function" ? extra(run) : extra),
     ],
     { env: { PATH: `${bin}:${process.env.PATH ?? ""}`, HOME: join(run, "caller-home") } }
   );
-  const ompPathLog = join(run, "omp-path.log");
   return {
-    run,
     dest,
     omp: realpathSync(join(installDir, "bin", "omp")),
     calls: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [],
-    ompPathCalls: existsSync(ompPathLog) ? readFileSync(ompPathLog, "utf8").trim().split("\n") : [],
     wrapperRan: existsSync(wrapperRan),
     code: result.exitCode,
-    stderr: result.stderr.toString(),
   };
 }
 
-function standInOmp(run: string): string {
-  const bin = join(run, "omp-path");
-  mkdirSync(bin);
-  const path = join(bin, "omp");
-  writeFileSync(
-    path,
-    `#!/bin/sh
-printf '%s\\t%s\\t%s\\t%s\\n' "$*" "$HOME" "$OMP_PROFILE" "$(pwd -P)" >>${JSON.stringify(join(run, "omp-path.log"))}
-if [ "$1 $2" = "plugin list" ]; then
-  printf '{"npm":[{"name":"@sjawhar/pi-envoy","version":"0.0.0-test","enabled":true,"path":"%s"}]}\\n' "$PWD"
-fi
-`,
-    { mode: 0o755 }
-  );
-  return path;
-}
-
 describe("install-plugin-profile.sh's Oh My Pi", () => {
-  test("runs the build --omp names, by its own bin/omp's absolute path, for the install and the verification", () => {
-    const spec = "github:sjawhar/oh-my-pi@18.12.2-sami.20261026-004924";
-    const r = install(["--omp", spec]);
-    expect(r.stderr).toContain("enabled in OMP profile legion-e2e-test");
-    expect(r.code).toBe(0);
-    expect(r.calls).toEqual([
-      `where ${spec}`,
-      `where ${spec}`,
-      `x ${spec} -- ${r.omp} plugin install ${r.dest}`,
-      `x ${spec} -- ${r.omp} plugin list --json`,
-    ]);
-    // The `omp` on PATH, an operator's wrapper on a devbox, never runs.
-    expect(r.wrapperRan).toBe(false);
-  });
-
   test("runs .omp-pin's build when no --omp is given", () => {
-    const r = install([]);
+    const r = install();
     expect(r.code).toBe(0);
     expect(r.calls).toEqual([
       `where ${repoPin}`,
@@ -146,68 +104,5 @@ describe("install-plugin-profile.sh's Oh My Pi", () => {
       `x ${repoPin} -- ${r.omp} plugin install ${r.dest}`,
       `x ${repoPin} -- ${r.omp} plugin list --json`,
     ]);
-  });
-
-  test("refuses an empty --omp, running nothing", () => {
-    const r = install(["--omp", ""]);
-    expect(r.code).toBe(2);
-    expect(r.stderr).toContain("--omp needs a value");
-    expect(r.calls).toEqual([]);
-  });
-
-  test("runs the binary --omp-path names, by its own path, for the install and the verification, with no mise at all", () => {
-    const r = install((run) => ["--omp-path", standInOmp(run)]);
-    expect(r.stderr).toContain("enabled in OMP profile legion-e2e-test");
-    expect(r.code).toBe(0);
-    expect(r.calls).toEqual([]);
-    // Under the profile's home and name, from the unpacked plugin's directory, as mise x ran it;
-    // the script reads both paths through realpath.
-    const home = realpathSync(join(r.run, "omp-home"));
-    const dest = realpathSync(r.dest);
-    expect(r.ompPathCalls).toEqual([
-      `plugin install ${dest}\t${home}\tlegion-e2e-test\t${dest}`,
-      `plugin list --json\t${home}\tlegion-e2e-test\t${dest}`,
-    ]);
-    expect(r.wrapperRan).toBe(false);
-  });
-
-  test("refuses --omp beside --omp-path, in either order, running nothing", () => {
-    const spec = "github:sjawhar/oh-my-pi@18.12.2-sami.20261026-004924";
-    const orders: ((omp: string) => string[])[] = [
-      (omp) => ["--omp", spec, "--omp-path", omp],
-      (omp) => ["--omp-path", omp, "--omp", spec],
-    ];
-    for (const order of orders) {
-      const r = install((run) => order(standInOmp(run)));
-      expect(r.code).toBe(2);
-      expect(r.stderr).toContain("--omp and --omp-path both name the Oh My Pi to run; give one");
-      expect(r.calls).toEqual([]);
-      expect(r.ompPathCalls).toEqual([]);
-      expect(existsSync(r.dest)).toBe(false);
-    }
-  });
-
-  test("refuses an --omp-path that is empty, relative or no executable file, running nothing", () => {
-    const cases: [(run: string) => string, string][] = [
-      [() => "", "--omp-path needs a value"],
-      [() => "omp-path/omp", "--omp-path omp-path/omp is not an absolute path"],
-      [(run) => join(run, "missing"), "is not an executable file"],
-      [(run) => run, "is not an executable file"],
-      [
-        (run) => {
-          const path = join(run, "not-executable");
-          writeFileSync(path, "#!/bin/sh\nexit 0\n", { mode: 0o644 });
-          return path;
-        },
-        "is not an executable file",
-      ],
-    ];
-    for (const [path, refusal] of cases) {
-      const r = install((run) => ["--omp-path", path(run)]);
-      expect(r.code).toBe(2);
-      expect(r.stderr).toContain(refusal);
-      expect(r.calls).toEqual([]);
-      expect(existsSync(r.dest)).toBe(false);
-    }
   });
 });

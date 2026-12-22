@@ -727,15 +727,16 @@ func ReturnsWithin(t *testing.T, fifo, what string, call func()) {
 	t.Fatalf("%s did not return within %s: it waited on %s", what, OperationBound, fifo)
 }
 
-// Returns runs call and waits for it to return with testwait.Receive, whose one bound is the test
-// binary's deadline: a call that a loaded machine makes slow passes, and one that waits for ever
-// fails by name, what being the wait as its give-up's line names it ("<the call> to return", and
-// what a hang there means). It is ReturnsWithin for a call that no clock of the test may cut
-// short, the launcher's pack (internal/launcher's TestRefPackFollowsNoLink) among them. Where the
-// wait gives up, the test's cleanup runs stop, which ends the bound the call runs under, and gives
-// the fifo at fifo both ends again and again, as ReturnsWithin does once OperationBound has passed,
-// until the call returns or 10 s before the binary's deadline, which fails the test rather than
-// leaving Go's alarm to end the binary. A fifo path that is no fifo gets nothing.
+// Returns runs call and waits for it to return with testwait.Receive: a call that a loaded machine
+// makes slow passes, and one that waits for ever fails by name, what being the wait as its
+// give-up's line names it ("<the call> to return", and what a hang there means). It is
+// ReturnsWithin for a call that no clock of the test may cut short, the launcher's pack
+// (internal/launcher's TestRefPackFollowsNoLink) among them. Where the wait gives up, the test's
+// cleanup runs stop, which ends the bound the call runs under, and gives the fifo at fifo both ends
+// again and again, as ReturnsWithin does once OperationBound has passed, until the call returns,
+// for testwait.DefaultSpan at most or to 10 s before the binary's deadline when that is sooner; a
+// call still running then fails the test rather than leaving Go's alarm to end the binary. A fifo
+// path that is no fifo gets nothing.
 func Returns(t *testing.T, fifo, what string, stop, call func()) {
 	t.Helper()
 	done := make(chan struct{})
@@ -748,10 +749,11 @@ func Returns(t *testing.T, fifo, what string, stop, call func()) {
 		}
 		stop()
 		go giveBothEndsUntil(fifo, done)
+		bound := testwait.Bounded(t, testwait.DefaultSpan, 10*time.Second)
 		select {
 		case <-done:
-		case <-time.After(testwait.Bounded(t, time.Hour, 10*time.Second)):
-			t.Errorf("after the wait for %s gave up, the call still ran 10 s before the test binary's deadline, with its bound ended and the fifo %q given both ends", what, fifo)
+		case <-time.After(bound):
+			t.Errorf("after the wait for %s gave up, the call still ran %s after its stop, with its bound ended and the fifo %q given both ends", what, bound, fifo)
 		}
 	})
 	testwait.Receive(t, what, done)
