@@ -778,7 +778,8 @@ def runMatch (s : State) (r : Report) (o : Owed) : Bool :=
 
 theorem runMatch_auxiliary_control (s : State) (r : Report) :
     let e := Case.entry s r
-    let o : Owed := { default with task := e.task, place := e.place, role := r.role, entry := e.entry }
+    let o : Owed := { (default : Owed) with task := e.task, place := e.place, role := r.role, entry := e.entry,
+      auxiliary := false }
     runMatch s r o = true ∧ runMatch s r { o with auxiliary := true } = false := by
   simp [runMatch]
 
