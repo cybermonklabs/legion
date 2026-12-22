@@ -23,14 +23,14 @@ import (
 // DISPATCH_BASE_SERVER names, booted second, answer each read below with the same status, the same
 // headers that carry the answer (v1AnswerHeaders) and the same body bytes, gzip answers compared
 // once decoded, for the corpus's owner, who may read its private project, and for its outsider, who
-// may not. The reads: both waiting counts, the private project's among them, where an ask handed
-// to the outsider waits on him in a project he may not read, so no count of his holds it; the
-// references read, with since= and without; the event log, at the present and at a cut; and the
-// issue read of a public issue with explicit components, of one that inherits them, of one whose
-// components touch none at the present, whose reason is the text the read answers a tree of (the
-// row is written with no event, so a read at a cut sees no such attachment), and of an issue of
-// the private project, each at the present, at a cut after the seed and at v1CompareCut, without
-// and with `Dispatch-Trees: 1`.
+// may not. The reads: both waiting counts, the private project's among them, which the sight gate
+// answers the outsider as a project that does not exist (sightPath), though an ask handed to him
+// waits on him there; the references read, with since= and without; the event log, at the present
+// and at a cut; and the issue read of a public issue with explicit components, of one that inherits
+// them, of one whose components touch none at the present, whose reason is the text the read
+// answers a tree of (the row is written with no event, so a read at a cut sees no such
+// attachment), and of an issue of the private project, each at the present, at a cut after the
+// seed and at v1CompareCut, without and with `Dispatch-Trees: 1`.
 // And the writers every route passes through, on GET /api/v1/inbox, a buffered read that tags its
 // answer at /api/v1: in identity and in gzip, with If-None-Match naming the tag the head answered
 // first, and at a cut, each with the successor Link and Deprecation. It fails naming the first
@@ -39,8 +39,8 @@ import (
 // It skips, naming the build of the base, where DISPATCH_BASE_SERVER is unset, as CI leaves it.
 //
 // Base verdict: with the base build as both servers, every read is identical. A head whose /api/v1
-// project count refuses a project its caller may not see fails it, naming the outsider's read of
-// the private project's count.
+// project count answers the outsider's read of the private project otherwise than the base's 404
+// fails it, naming that read.
 func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 	t.Parallel()
 	baseServer := os.Getenv(v1CompareBaseServerEnv)
@@ -166,8 +166,8 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 	hiddenCount := v1CompareRead{name: "the private project's waiting count", path: "/api/v1/projects/" + corpus.PrivateProject + "/asks/waiting-count"}
 	outsiders := hiddenCount
 	outsiders.login = corpus.Outsider
-	if answer := pair.reader.read(t, pair.base, outsiders); answer.cut != nil || answer.status != http.StatusOK || string(answer.body) != "{\"count\":0}\n" {
-		t.Fatalf("UNKNOWN: the base answered GET %s as %s %d %q (%v), want 200 {\"count\":0}: the base counts an ask of a project he may not read",
+	if answer := pair.reader.read(t, pair.base, outsiders); answer.cut != nil || answer.status != http.StatusNotFound || !bytes.Contains(answer.body, []byte(`"code":"PROJECT_NOT_FOUND"`)) {
+		t.Fatalf("UNKNOWN: the base answered GET %s as %s %d %q (%v), want 404 PROJECT_NOT_FOUND: the base does not hide the project from him",
 			hiddenCount.path, corpus.Outsider, answer.status, answer.body, answer.cut)
 	}
 

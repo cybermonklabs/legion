@@ -624,7 +624,7 @@ type issueChecksV2Query struct {
 // (R3).
 type checkV2 struct {
 	displaymodel.CheckBlock
-	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches,not_yet_due"`
+	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches"`
 }
 
 // issueChecksV2 is GET /api/v2/issues/{key}/checks's answer: the envelope of checks, the issue and
@@ -680,7 +680,7 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		}
 		refKeys = named
 	}
-	viewer, err := access.Resolve(r.Context(), s.deps.Store.Pool, caller)
+	viewer, err := s.viewerAt(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -690,14 +690,17 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 
 // listProjectIssuesV2 answers GET /api/v2/projects/{key}/issues: the rows GET
 // /api/v2/issues?project={key} answers for the same filters, answering 404 PROJECT_NOT_FOUND when
-// the project does not exist or the reader may not see it.
+// the project does not exist or the reader may not see it. The sight gate answers a reader that
+// does not see every row (sightPath); the check here answers the same 404 to one the gate passes
+// on unread, who sees every project of a deployment with none private, for a project that does
+// not exist.
 func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	viewer, err := access.Resolve(r.Context(), s.deps.Store.Pool, caller)
+	viewer, err := s.viewerAt(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

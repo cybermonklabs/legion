@@ -157,10 +157,7 @@ func (s *server) getAsksWaitingCount(w http.ResponseWriter, r *http.Request) {
 	s.answerAsksWaitingCount(w, r, caller, "")
 }
 
-// Unknown projects must return PROJECT_NOT_FOUND, not a zero count. At /api/v2 so must a project
-// the caller may not see, as GET /api/v2/projects/{key}/issues answers it; /api/v1 answers such a
-// project as it answers any other, with the count of the asks the caller may read, which holds
-// none of that project's, since a /api/v1 answer's status does not change.
+// Unknown projects must return PROJECT_NOT_FOUND, not a zero count.
 func (s *server) getProjectAsksWaitingCount(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -170,17 +167,6 @@ func (s *server) getProjectAsksWaitingCount(w http.ResponseWriter, r *http.Reque
 	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, key); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	if requestAPIVersion(r) == apiV2 {
-		viewer, err := s.callerViewer(r)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if !viewer.All && !slices.Contains(viewer.Sees, key) {
-			s.writeHandlerError(w, r, errProjectNotFound())
-			return
-		}
 	}
 	s.answerAsksWaitingCount(w, r, caller, key)
 }
