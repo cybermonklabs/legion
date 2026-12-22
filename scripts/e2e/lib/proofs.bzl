@@ -212,6 +212,70 @@ def fixture_proof_test(script, judges, fixtures, size, deadline):
         tools = ["jq"],
     )
 
+# The NATS server lib/rig.sh's proofs start beside their Dispatch (rig.sh's start_nats).
+_NATSD = "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain"
+
+def dispatch_rig_test(script, size, deadline, natsd, fixturebuckets, data):
+    """The entry script scripts/e2e/<script>, a proof of lib/rig.sh's Dispatch server.
+
+    By hand the script builds envoy-dispatch (the testhooks build), natsd and fixturebuckets with
+    the host go and resets the database DATABASE_URL names. The target hands it Bazel's builds
+    (DISPATCH_BIN, NATSD_BIN, FIXTUREBUCKETS_BIN) and a PostgreSQL server of its own whose
+    verifier Bun's SQL client takes (the postgres_bun service, LEGION_TEST_PG_DSN), and runs it from
+    the tree of its declared files with the declared Bun install, since its drivers run under bun.
+
+    Args:
+      script: the entry script's file name in scripts/e2e.
+      size: the test's Bazel size.
+      deadline: the hard outer deadline of the run, in seconds (deadline_test).
+      natsd: whether it starts natsd.
+      fixturebuckets: whether it provisions its broker with fixturebuckets.
+      data: what it runs beyond lib/rig.sh's files: its drivers and their imports.
+    """
+    commands = {"DISPATCH_BIN": _ENVOY_COMMANDS["LEGION_TEST_BUILD_DISPATCH"]}
+    if natsd:
+        commands["NATSD_BIN"] = _NATSD
+    if fixturebuckets:
+        commands["FIXTUREBUCKETS_BIN"] = _ENVOY_COMMANDS["LEGION_TEST_BUILD_FIXTUREBUCKETS"]
+    with_tools_test(
+        name = script[:-len(".sh")].replace("-", "_") + "_test",
+        test = "//bazel/sh:checkout.sh",
+        args = ["scripts/e2e/" + script],
+        size = size,
+        deadline = deadline,
+        data = ["e2e/" + script, "//:bazel_pins", "//scripts/e2e/lib:reads_dispatch_rig"] + commands.values() + data,
+        env = {variable: _runfile(label) for variable, label in commands.items()},
+        services = ["postgres_bun"],
+        tools = ["bun", "bun_checkout", "postgresql", "source_tree"],
+    )
+
+# The entry scripts of lib/rig.sh's Dispatch server: each starts this checkout's envoy-dispatch on
+# a database of its own, beside the fake Envoy listener (and the fake GitHub where it reads one),
+# and drives it with Bun clients.
+_FAKE_SERVICES = "//packages/dispatch:reads_scripts_e2e"
+
+DISPATCH_RIG_PROOFS = {
+    "answers-cursor.sh": struct(natsd = True, fixturebuckets = True, data = ["e2e/answers-cursor.ts", _FAKE_SERVICES]),
+    # It records each check's result with the `dispatch result` command a tester runs.
+    "check-states-publish.sh": struct(natsd = True, fixturebuckets = True, data = [
+        "e2e/check-states-publish.ts",
+        "e2e/check-states-publish-processes.ts",
+        _FAKE_SERVICES,
+    ] + _DISPATCH_CLI),
+    "dispatch-claimant-delivery.sh": struct(natsd = True, fixturebuckets = False, data = ["e2e/dispatch-claimant-delivery.ts", _FAKE_SERVICES]),
+    "typed-block-parity.sh": struct(natsd = False, fixturebuckets = False, data = [
+        "e2e/typed-block-parity.ts",
+        "//scripts/e2e/lib:reads_typed_block_parity",
+    ]),
+    # It runs the `dispatch` command a person runs (VERIFICATION_RESULTS_E2E_DISPATCH_CLI unset), and
+    # reads the quoted-metadata fixture beside its driver.
+    "verification-results.sh": struct(natsd = True, fixturebuckets = False, data = [
+        "e2e/testdata/quoted-metadata-neutral.json",
+        "e2e/verification-results.ts",
+        _FAKE_SERVICES,
+    ] + _DISPATCH_CLI),
+}
+
 def live_proofs():
     """Declares a test for each entry script of the lists above, and the two fixture judges."""
     for script, size in DAEMON_PROOFS.items():
@@ -226,6 +290,15 @@ def live_proofs():
             cli = True,
             legion = getattr(proof, "legion", False),
             data = getattr(proof, "data", []),
+        )
+    for script, proof in DISPATCH_RIG_PROOFS.items():
+        dispatch_rig_test(
+            script = script,
+            size = "large",
+            deadline = _DEADLINES["large"],
+            natsd = proof.natsd,
+            fixturebuckets = proof.fixturebuckets,
+            data = proof.data,
         )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
