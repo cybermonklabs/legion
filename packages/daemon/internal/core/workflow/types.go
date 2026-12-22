@@ -83,7 +83,6 @@ type State struct {
 	Applied     []Applied
 	Owed        []Owed
 	LastEffect  core.EffectID
-	PlanRoles   []string
 
 	OutOfWorkflow bool
 

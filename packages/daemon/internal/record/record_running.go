@@ -47,7 +47,7 @@ import (
 // the two never name two steps. Agent is the plan's name of that agent (PlaceAgent), under which a
 // keyed agent is one agent across the tasks of its key. RunsAsAgent names the pre-run claim
 // (PlaceAgents' claimAgent): an own-role step keeps its stored name unless that exact name is
-// reserved for another configured role. A cross-role step or reserved-name collision uses the
+// reserved for another built-in role. A cross-role step or reserved-name collision uses the
 // step role's canonical claim instead (PlanStep.OfAnotherRole). Owner and unnamed migrated steps
 // name no agent; StepRunClaim supplies their role claim. A reader that goes from
 // a claim to its step reads neither name but the claim's run (Store.RunOfClaim), since a run names
@@ -191,7 +191,7 @@ func PlaceAgent(step PlanStep, planned bool, role claim.Role) claim.Agent {
 
 // PlaceAgents returns the logical agent name and the claim name selected before a run starts.
 // Own-role steps keep the stored name, regardless of spelling. Cross-role steps and retained
-// names reserved for another configured role use the step role's own claim (PlanStep.OfAnotherRole).
+// names reserved for another built-in role use the step role's own claim (PlanStep.OfAnotherRole).
 // Owner and unnamed migrated steps return two empty names; StepRunClaim supplies their role
 // claim. A place without a plan step returns the canonical role name twice.
 // Design news uses the selected claim name. After a start, readers use the stored run's claim.

@@ -14,8 +14,8 @@ import { isStepRole } from "./legion-roles";
 
 const nonEmptyString = z.string().min(1);
 
-/** The role of a claim of an issue: one of Legion's six, a role of the deployment (the deployment
- * roles' contract entry) or a role the plan of its issue defines, a name of the step grammar but the
+/** The role of a claim of an issue: one of Legion's six or a role the plan of its issue defines, a
+ * name of the step grammar but the
  * controller's and the names an issue pod uses for itself (`isStepRole`). `legion-api.ts` reads its
  * claims' roles through this one schema too. */
 export const legionStepRole = z.string().refine(isStepRole, {
@@ -127,9 +127,7 @@ export const legionStepRole = z.string().refine(isStepRole, {
  * `COMPACTION_FAILED` for an ask that did not happen, an end the daemon could not write, an agent
  * that lost its process while its session was being compacted, and an end a suspension held over
  * the agent took, which suspends the agent instead. None of those four gave the agent back, so
- * none sent the task it owes. Where its read of the harness the claim's role runs on fails, a read
- * that can reach the plan of the claim's issue, the compaction answers 500 `RECORD_UNAVAILABLE` and
- * changes nothing of the claim. A registered agent no suspension is held over is the compaction's
+ * none sent the task it owes. A registered agent no suspension is held over is the compaction's
  * `CLAIM_UNSETTLED` and no refusal at all for `fresh_session`. */
 export const LegionClaimRequest = z.strictObject({
   grantId: nonEmptyString,
