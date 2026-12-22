@@ -54,6 +54,8 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "issue.released": true,
   "issue.role_holders_changed": true,
   "issue.updated": true,
+  "merge_bot.group_recorded": true,
+  "merge_window.stack_lending_changed": true,
   "message.accepted": true,
   "message.answered": true,
   "message.created": true,
