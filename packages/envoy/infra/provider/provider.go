@@ -39,6 +39,7 @@ func New() (p.Provider, error) {
 			infer.ComponentF(gcp.NewNatsHub),
 			infer.ComponentF(gcp.NewClusteredNatsHub),
 			infer.ComponentF(gcp.NewDispatch),
+			infer.ComponentF(gcp.NewEventStore),
 		).
 		Build()
 	if err != nil {
