@@ -276,7 +276,7 @@ func newResetBootRig(t *testing.T) *resetBootRig {
 	t.Helper()
 	r := &resetBootRig{stateRig: newStateRig(t), issue: stateIssue()}
 	ctx := context.Background()
-	st, err := store.Open(ctx, r.pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, r.pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
