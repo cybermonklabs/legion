@@ -18,7 +18,6 @@ def listener_test_parts(name, cases, parts, services = None):
             name = name if index == 0 else "%s_shard_%d" % (name, index + 1),
             of = "listener_test",
             args = ["-test.run", anchored(cases[index::parts])],
-            deadline = 1800,
             services = services,
             shared = True,
         )
