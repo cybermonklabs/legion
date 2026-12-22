@@ -1,19 +1,23 @@
 diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
-index d11322bf7a..37e4df9599 100644
+index 691c316..05f2538 100644
 --- a/packages/daemon/internal/daemon/outbox.go
 +++ b/packages/daemon/internal/daemon/outbox.go
-@@ -3008,19 +3008,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
+@@ -3414,23 +3414,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
  			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", owner.State, "stopping", owner.Stopping)
  		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect stopped with its finished tree")
  	}
--	// A telling of a held refresh to an architect whose claim only a resume brings back can wait
--	// for as long as the hold goes on, behind every earlier notice to that architect (the fence
--	// below), so it is written on its issue and alerted here, before the wake and the fence, while
--	// the row keeps waiting for the architect and reaches it once its claim resumes. A tree root's
--	// architect its own exit suspended is written for too. The wake below can start it again, where
--	// a wake reaches its issue and no pause or queued start holds it, but the rule can refuse that
--	// resume, as it can a queued start, and nothing then brings the architect back, so the telling
--	// waits on neither.
+-	// A telling of a held refresh to an architect whose claim is suspended other than by the idle
+-	// release can wait for as long as the hold goes on, behind every earlier notice to that
+-	// architect (the fence below), so it is written on its issue and alerted here, before the wake
+-	// and the fence, while the row keeps waiting for the architect and reaches it once its claim
+-	// resumes. That holds for an architect a project release stopped: nothing resumes it before the
+-	// daemon's next boot, and that boot starts it only in the wake pacing's turn and only where its
+-	// issue still runs it, leaving any other to its tree's promotion or re-admission, to its stopped
+-	// task's restart, or stopped where its issue has left the workflow (bootStartComing), so the
+-	// telling waits on none of them. That holds too for a tree root's architect its own exit
+-	// suspended: the wake below can start it again, where a wake reaches its issue and no pause or
+-	// queued start holds it, but the rule can refuse that resume, as it can a queued start, and
+-	// nothing then brings the architect back, so the telling waits on neither.
 -	if waitsOnSuspendedOwner(tree.root.Lingers(), owner) {
 -		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "its architect's claim is suspended"); err != nil {
 -			return err
