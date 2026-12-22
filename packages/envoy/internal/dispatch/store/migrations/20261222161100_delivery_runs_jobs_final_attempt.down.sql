@@ -26,5 +26,5 @@ begin
   return null;
 end $fn$;
 	alter table delivery_runs drop column jobs_final_attempt, drop column jobs_final_digest;
-	delete from schema_migrations where version = 20261222114500;
+	delete from schema_migrations where version = 20261222161100;
 end $$;
