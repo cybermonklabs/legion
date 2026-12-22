@@ -3,6 +3,8 @@ package session
 import (
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	envoyclock "github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -46,4 +48,13 @@ func withKnownSessionWatch(options ...kvwatch.Option) KnownSessionsOption {
 	return func(o *knownSessionsOpts) {
 		o.watch = append(o.watch, options...)
 	}
+}
+
+// withKnownSessionOpenings hands seen the JetStream context of each attempt the store makes to
+// open its bucket (openBucket), at the start and in the background repair alike, before the
+// attempt sends anything through it, so a test reads the wait the attempt's requests are given
+// (knownJetStream). A watcher's move to another connection (Rewatch) opens no such context. It is
+// test-only: no deployment sets it.
+func withKnownSessionOpenings(seen func(nats.JetStreamContext)) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.openings = seen }
 }

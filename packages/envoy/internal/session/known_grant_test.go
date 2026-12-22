@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -97,9 +98,11 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 // server refused that store: the store below retries every 100 ms, and its retry's lookups would
 // race the count. The store's one log line is no count either, since a start writes it once however
 // many attempts it makes. That the attempt waits knownBucketOpenWait, and not nats.go's own five
-// seconds or the serve wait, is read from the open wait the store was opened with, which each
-// attempt's JetStream context waits (knownJetStream): that wait is this row's subject, so the store
-// is opened with no wait of the test's.
+// seconds or the serve wait, is read twice: from the open wait the store was opened with, and from
+// the wait the attempt's own JetStream context carries (knownJetStream), which the store hands the
+// row before the attempt sends anything through it (withKnownSessionOpenings) and which must be
+// that open wait, so an attempt whose context does not carry it fails the row. That wait is this
+// row's subject, so the store is opened with no wait of the test's.
 func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -120,11 +123,18 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 		err   error
 	}
 	open := make(chan opened, 1)
+	openings := make(chan nats.JetStreamContext, 1)
 	go func() {
 		known, err := OpenKnownSessions(t.Context(), counting,
 			WithKnownSessionReplicas(1),
 			WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
-			withKnownSessionRetry(time.Hour, time.Hour))
+			withKnownSessionRetry(time.Hour, time.Hour),
+			withKnownSessionOpenings(func(opening nats.JetStreamContext) {
+				select {
+				case openings <- opening:
+				default:
+				}
+			}))
 		open <- opened{known, err}
 	}()
 	waitFor(t, "the server to refuse the open's lookup", refused.refusedLookup)
@@ -141,6 +151,17 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	if wait := counted.openWait; wait != knownBucketOpenWait {
 		t.Fatalf("a store opened with no open wait of its own gives each attempt %s, want knownBucketOpenWait's %s: the open's one attempt waits longer than the listener's start should wait before it opens /v1",
 			wait, knownBucketOpenWait)
+	}
+	// The open has returned, so its attempt has handed its JetStream context over already.
+	var opening nats.JetStreamContext
+	select {
+	case opening = <-openings:
+	default:
+		t.Fatal("the open made no attempt through a JetStream context of its own (withKnownSessionOpenings)")
+	}
+	if wait := jetStreamMaxWait(t, opening); wait != counted.openWait {
+		t.Fatalf("the open's attempt asks through a JetStream context whose requests wait %s, want the store's open wait, %s: the listener's start waits that long here before it opens /v1",
+			wait, counted.openWait)
 	}
 
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
@@ -280,6 +301,37 @@ func (r *refusals) after(t testing.TB, conn *nats.Conn) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.lookups
+}
+
+// jetStreamMaxWait is the wait nats.go gives each request through js that names no wait or
+// deadline of its own (nats.go@v1.56.1-0.20261214110948-3817e088bf1f jsm.go:1874-1880): the
+// MaxWait js was built with, or nats.go's default of 5 s (js.go:303, :318). nats.go keeps it in an
+// unexported field, js.opts.wait (js.go:253-276), and exports no reading of it, so it is read
+// through reflect, whose Value.Int reads an unexported field, under the bus's wrappers, each of
+// which embeds the context it wraps as JetStreamContext. It is read exactly, and not from a pull
+// request's expiry, which is the time left to that wait less the smaller of a tenth of it and 5 s
+// (js.go:3301-3313), read as the request is sent: a stall before the send shortens it, so a longer
+// wait can read as a shorter one.
+func jetStreamMaxWait(t testing.TB, js nats.JetStreamContext) time.Duration {
+	t.Helper()
+	v := reflect.ValueOf(js)
+	for v.Kind() == reflect.Struct {
+		wrapped := v.FieldByName("JetStreamContext")
+		if wrapped.Kind() != reflect.Interface {
+			t.Fatalf("%s embeds no JetStreamContext: no nats.go context to read the wait of", v.Type())
+		}
+		v = wrapped.Elem()
+	}
+	var wait reflect.Value
+	if v.Kind() == reflect.Pointer && v.Type().Elem().PkgPath() == "github.com/nats-io/nats.go" && v.Type().Elem().Name() == "js" {
+		if opts := v.Elem().FieldByName("opts"); opts.Kind() == reflect.Pointer && !opts.IsNil() {
+			wait = opts.Elem().FieldByName("wait")
+		}
+	}
+	if !wait.IsValid() || wait.Type() != reflect.TypeFor[time.Duration]() {
+		t.Fatalf("no wait read from %T, whose innermost context is %s: nats.go keeps a legacy context's MaxWait in js.opts.wait, a time.Duration", js, v.String())
+	}
+	return time.Duration(wait.Int())
 }
 
 // A bucket opened after the start answers the records it already holds from the moment the store
