@@ -404,7 +404,14 @@ var corpusRows = []corpusRow{
 	// the predicate unreached, also where another call of the judge reaches it, and a defer, a
 	// result's type, a carry helper's return or a translation whose later call the judge does not
 	// make as its entry says (Translation.Later) reports at the function that holds it, as does an
-	// entry whose function's code no longer hashes to its pin.
+	// entry whose function's code no longer hashes to its pin. A call between a translation's call
+	// and its later call that is handed an operand reports where it can write through it: a write
+	// the summary reads; a method of an interface Census.LaterInterfaces does not name, as the
+	// method of that name of each type of the module a conversion gives the interface; a function
+	// outside the module Census.LaterOutside does not name; or one it names that writes through what
+	// it is handed or runs a method of the module whose own record writes it. Each counts only where
+	// a type of value it can write is one the later call's memory holds, and a hand-off of a value
+	// that reaches the operand deeper than its type lets a write reach changes nothing.
 	{kind: "judgecarry", form: "nc9-blank", check: ckRule},
 	{kind: "judgecarry", form: "shared-mapper-dropped", check: ckRule},
 	{kind: "judgecarry", form: "later-call-missing", check: ckCarry},
@@ -415,9 +422,26 @@ var corpusRows = []corpusRow{
 	{kind: "judgecarry", form: "later-call-after-allowed-return", check: ckCarry},
 	{kind: "judgecarry", form: "later-call-after-continue", check: ckCarry},
 	{kind: "judgecarry", form: "later-call-result-dropped", check: ckCarry},
+	{kind: "judgecarry", form: "later-call-pointee-mutated", check: ckCarry},
+	{kind: "judgecarry", form: "later-call-mutating-method", check: ckCarry},
+	{kind: "judgecarry", form: "later-call-interface-operand", check: ckCarry},
+	{kind: "judgecarry", form: "admitted-later-call-interface-reads", check: ckAdmitted},
+	{kind: "judgecarry", form: "admitted-later-call-table-interface", check: ckAdmitted},
+	{kind: "judgecarry", form: "later-call-outside-unnamed", check: ckCarry},
+	{kind: "judgecarry", form: "admitted-later-call-outside-named", check: ckAdmitted},
+	{kind: "judgecarry", form: "admitted-later-call-outside-unreachable", check: ckAdmitted},
+	{kind: "judgecarry", form: "later-call-scan-operand", check: ckCarry},
+	{kind: "judgecarry", form: "admitted-later-call-scan-aside", check: ckAdmitted},
+	{kind: "judgecarry", form: "later-call-errorf-writing-error", check: ckCarry},
+	{kind: "judgecarry", form: "admitted-later-call-errorf-error", check: ckAdmitted},
+	{kind: "judgecarry", form: "admitted-later-call-run-unreachable", check: ckAdmitted},
 	{kind: "judgecarry", form: "admitted-later-call", check: ckAdmitted},
 	{kind: "judgecarry", form: "translation-code-moved", check: ckCarry},
 	{kind: "judgecarry", form: "result-code-moved", check: ckCarry},
+	{kind: "judgecarry", form: "carry-helper-code-moved", check: ckCarry},
+	{kind: "judgecarry", form: "join-code-moved", check: ckCarry},
+	{kind: "judgecarry", form: "context-code-moved", check: ckCarry},
+	{kind: "judgecarry", form: "rewrite-code-moved", check: ckCarry},
 	{kind: "judgecarry", form: "unbound", check: ckRule},
 	{kind: "judgecarry", form: "unnamed-helper", check: ckRule},
 	{kind: "judgecarry", form: "errorf-no-w", check: ckRule},
@@ -458,6 +482,7 @@ var corpusRows = []corpusRow{
 	{kind: "judgecarry", form: "admitted-callback", check: ckAdmitted},
 	{kind: "judgecarry", form: "callback-passed-beneath-dropped", check: ckRule},
 	{kind: "judgecarry", form: "admitted-nested-drop", check: ckAdmitted},
+	{kind: "judgecarry", form: "nested-drop-other-argument", check: ckRule},
 	{kind: "judgecarry", form: "param-callback-judge-differs", check: ckRule},
 	{kind: "judgecarry", form: "errgroup-wait-dropped", check: ckRule},
 	{kind: "judgecarry", form: "conflict-result-dropped", check: ckRule},
@@ -469,6 +494,7 @@ var corpusRows = []corpusRow{
 	{kind: "judgecarry", form: "admitted-carry-helper", check: ckAdmitted},
 	{kind: "judgecarry", form: "carry-helper-nil-path", check: ckCarry},
 	{kind: "judgecarry", form: "admitted-held-atcall", check: ckAdmitted},
+	{kind: "judgecarry", form: "admitted-ranged-or-test-atcall", check: ckAdmitted},
 	{kind: "judgecarry", form: "held-atcall-dropped", check: ckRule},
 	{kind: "judgecarry", form: "defer-pointer-method-rewrites-result", check: ckCarry},
 	{kind: "judgecarry", form: "defer-captured-closure-rewrites-result", check: ckCarry},

@@ -121,6 +121,109 @@ func TestACompositeLiteralTheFunctionReturnsCarriesARefusal(t *testing.T) {
 	}
 }
 
+// orTestSource plants, in package api's path so that its at-call is api's ruleAtCall, a check that
+// tests the call's error and then its at-call (err != nil || atCall != nil) and returns both, as
+// reopenAboveAskStatesAtCall makes it in the body of a range over a function's sequence, and the
+// same check in a plain body; and that check returning the error alone, which drops the at-call.
+const orTestSource = `package api
+
+import "errors"
+
+type ruleAtCall struct{}
+
+func asks(key string) (*ruleAtCall, error) {
+	switch key {
+	case "":
+		return nil, errors.New("empty")
+	case "asked":
+		return &ruleAtCall{}, nil
+	}
+	return nil, nil
+}
+
+func each(keys []string) func(func(string) bool) {
+	return func(yield func(string) bool) {
+		for _, key := range keys {
+			if !yield(key) {
+				return
+			}
+		}
+	}
+}
+
+func ranged(keys []string) (*ruleAtCall, error) {
+	for key := range each(keys) {
+		if atCall, err := asks(key); err != nil || atCall != nil {
+			return atCall, err
+		}
+	}
+	return nil, nil
+}
+
+func plain(key string) (*ruleAtCall, error) {
+	if atCall, err := asks(key); err != nil || atCall != nil {
+		return atCall, err
+	}
+	return nil, nil
+}
+
+func errorAlone(keys []string) (*ruleAtCall, error) {
+	for key := range each(keys) {
+		if atCall, err := asks(key); err != nil || atCall != nil {
+			return nil, err
+		}
+	}
+	return nil, nil
+}
+`
+
+// TestAnOrTestOfEachLocalItsReturnAnswersCarriesThem: a check whose condition tests the error and
+// then the at-call, and whose return answers both, carries both, in a range over a function's
+// sequence as in a plain body; the same check returning the error alone carries the error and
+// drops the at-call.
+func TestAnOrTestOfEachLocalItsReturnAnswersCarriesThem(t *testing.T) {
+	t.Parallel()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "planted.go", orTestSource, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
+	config := &types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
+	if _, err := config.Check("github.com/sjawhar/envoy/internal/dispatch/api", fset, []*ast.File{file}, info); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]bool{"ranged": {true, true}, "plain": {true, true}, "errorAlone": {false, true}}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		carried, judged := want[fn.Name.Name]
+		if !judged {
+			continue
+		}
+		sig := info.Defs[fn.Name].(*types.Func).Signature()
+		keeping := program.ReadKeeping(info, fn.Body, sig, "api."+fn.Name.Name, fn.Body)
+		for call, kept := range keeping.Calls {
+			if types.ExprString(call.Fun) != "asks" {
+				continue
+			}
+			var got []bool
+			for _, each := range kept {
+				got = append(got, each.Carried)
+			}
+			if !slices.Equal(got, carried) {
+				t.Errorf("%s: asks's results are kept as %+v, want carried %v", fn.Name.Name, kept, carried)
+			}
+			delete(want, fn.Name.Name)
+		}
+	}
+	for name := range want {
+		t.Errorf("%s: the rule reads no call of asks", name)
+	}
+}
+
 // rewritingSource plants a deferred call beside a return: one that names the refusal the function
 // returns, as it stands or converted, which can change it after the return; one that names a
 // local whose method answers the result, which the rule keeps silent (`defer rows.Close()`); and
