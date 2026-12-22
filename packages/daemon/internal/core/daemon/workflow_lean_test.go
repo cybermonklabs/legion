@@ -959,8 +959,9 @@ func TestWorkflowStepAgreesWithLean(t *testing.T) {
 	}
 	for name, run := range map[string]func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent){
 		"the planted faults' run": wfFaultRun, "a fail with no step before it runs again": wfRunAgainRun,
-		"busy start work point": func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(false) },
-		"free start work point": func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(true) },
+		"ready selection and first start": wfReadyRun,
+		"busy start work point":           func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(false) },
+		"free start work point":           func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(true) },
 	} {
 		l, start, evs := run()
 		d, err := wfCompare(leancopy.Workflow, daemon.StepWorkflow, l, start, evs, agreed)
@@ -1261,6 +1262,25 @@ func TestWorkflowStepAgreesWithLean_PlantedFault(t *testing.T) {
 	})
 }
 
+func wfReadyRun() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) {
+	line := []workflow.LineStep{{Phase: workflow.Planning, Role: workflow.Planner, Claim: "p"}}
+	issue := workflow.State{Issue: wfIssue, Generation: 3, LastEffect: 20,
+		PullRequest:  workflow.PullRequest{Repo: "owner/repo", Number: 7, State: workflow.PullRequestOpen},
+		OpenChildren: []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}},
+		Tasks: []workflow.Task{
+			{ID: "a", State: workflow.TaskRunning, WaitingForNeeds: true, Line: line,
+				FirstStepAvailability: workflow.FirstStepLost, PullRepo: "owner/repo", PullNumber: 8},
+			{ID: "b", State: workflow.TaskRunning, WaitingForNeeds: true, Line: line,
+				PullRepo: "owner/repo", PullNumber: 9},
+		}}
+	return daemon.DefaultLimits(), daemon.WorkflowState{Issues: []workflow.State{issue}}, []daemon.WorkflowEvent{
+		daemon.WorkflowCoreEvent(wfIssue, workflow.NewReady(100, workflow.Ready{Generation: 3,
+			Source: workflow.ReadyGate, Trigger: "gate_work"})),
+		daemon.WorkflowCoreEvent(wfIssue, workflow.NewReadyFirstStart(101, workflow.ReadyFirstStart{Generation: 3,
+			Task: "b", Place: 1, Source: workflow.ReadyVersion, Trigger: "plan_given", Cause: "version adopted"})),
+	}
+}
+
 // Each value of the routed step's types that the fixed seeds reach crosses to the copy and back marked
 // as Cores/Codec.lean marks it, so the Go encoding and the copy's agree field by field.
 func TestWorkflowCodecRoundTrip(t *testing.T) {
@@ -1283,6 +1303,13 @@ func TestWorkflowCodecRoundTrip(t *testing.T) {
 			}
 			s = next
 		}
+	}
+	l, s, ready := wfReadyRun()
+	runs = append(runs, leancopy.WorkflowRun{Limits: l, State: s})
+	for _, e := range ready {
+		var output []daemon.WorkflowEffect
+		s, output = daemon.StepWorkflow(l, s, e)
+		states, events, effects = append(states, s), append(events, e), append(effects, output...)
 	}
 	for _, err := range []error{
 		leancodec.RoundTrip(leancopy.Workflow, leancopy.KindWorkflowState, states, leancopy.PutWorkflowState,

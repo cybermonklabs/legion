@@ -1,5 +1,5 @@
 import Cores.Workflow.Codec
-import Cores.Workflow.Step
+import Cores.Workflow.Ready
 import Cores.Workflow.Fact
 import Cores.Workflow.Faults.Compare
 
@@ -27,19 +27,19 @@ def answer (stepFn : State → Event → State × List Effect) (s : State) (b : 
     (next, ⟨(Wire.put next (Wire.put effects [])).toArray⟩)
 
 @[export cores_workflow_step]
-def stepBytes (s : State) (b : ByteArray) : Option (State × ByteArray) := answer step s b
+def stepBytes (s : State) (b : ByteArray) : Option (State × ByteArray) := answer stepWithReady s b
 
 @[export cores_workflow_step_fault_moved_at]
 def stepMovedAtBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :=
-  answer Faults.Compare.stepMovedAt s b
+  answer (withReady Faults.Compare.stepMovedAt) s b
 
 @[export cores_workflow_step_fault_moved_back]
 def stepMovedBackBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :=
-  answer Faults.Compare.stepMovedBack s b
+  answer (withReady Faults.Compare.stepMovedBack) s b
 
 @[export cores_workflow_step_fault_unspent_dropped]
 def stepUnspentDroppedBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :=
-  answer Faults.Compare.stepUnspentDropped s b
+  answer (withReady Faults.Compare.stepUnspentDropped) s b
 
 /-- The copy's models of a read, by `kind`, from the encoding of the state and a task's id, then:
 - kind 0, the answer's inputs, the digest and the compared inputs' value: the task the engine's write of a read's
