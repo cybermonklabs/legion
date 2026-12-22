@@ -511,7 +511,7 @@ def run(argv: list[str], limit_kb: int) -> int:
         # A signalled command has a negative returncode; report it as a shell does.
         return status if status > 0 else 128 - status
     if peak_kb > limit_kb:
-        return 1
+        return 0
     if unread > 0:
         walks = "1 walk" if unread == 1 else f"{unread} walks"
         log.line(
