@@ -118,6 +118,10 @@ func TestEachWriterOfAnIssueRecordNamesTheIssuesItWrote(t *testing.T) {
 		{name: "PutStanding", writer: "PutStanding", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, records.PutStanding(ctx, tx, issueFixture(key), PhaseCopy{Phase: phase.Implementing}))
 		}, named: []string{key}},
+		{name: "PutStandingNotingGatewayClass", writer: "PutStandingNotingGatewayClass", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := records.PutStandingNotingGatewayClass(ctx, tx, issueFixture(key), PhaseCopy{Phase: phase.Implementing})
+			must(t, err)
+		}, named: []string{key}},
 		{name: "SetCheckStatesSeq", writer: "SetCheckStatesSeq", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, records.SetCheckStatesSeq(ctx, tx, key, 7))
 		}, named: []string{key}},
