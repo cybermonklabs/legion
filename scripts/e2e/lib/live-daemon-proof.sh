@@ -309,7 +309,12 @@ cleanup() {
 
 live_daemon_proof() {
   local slug=$2 test_name=$3 timeout=${5:-20m} handed=${6:-} stamp=${7:-} nats_bin missing
-  [ -n "$handed" ] || [ -z "${LEGION_E2E_DRIVER:-}" ] || handed=$(runfile "$LEGION_E2E_DRIVER")
+  if [ -n "${LEGION_E2E_DRIVER:-}" ]; then
+    [ -n "$handed" ] || handed=$(runfile "$LEGION_E2E_DRIVER")
+    # A driver Bazel built names no directory of this tree in its compiled paths, so the run names
+    # the checkout it reads (LEGION_E2E_CHECKOUT_ROOT, live_agent_proof_test.go's proofCheckoutRoot).
+    export LEGION_E2E_CHECKOUT_ROOT="${LEGION_E2E_CHECKOUT_ROOT:-$root}"
+  fi
   proof_label=$1
   evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
   mkdir -p "$evidence"

@@ -15,6 +15,9 @@ LEGION_TEST_PG_DSN names. The target hands it each of those instead:
 
 So the run builds nothing and reaches no network, and Bazel reuses a pass until an input changes.
 The script still makes its own checks and prints its own PASS or FAIL line, as it does by hand.
+
+fixture_proof_test makes one entry script that judges committed fixtures a test: it runs a judge
+(consumer-lag-judge.sh, trees-in-flight-judge.sh) over scripts/e2e/testdata and needs jq alone.
 """
 
 load("//bazel/tools:defs.bzl", "tool_harness_test")
@@ -64,6 +67,8 @@ def daemon_proof_test(script, size = "large", deadline = 840, tools = [], data =
             _DRIVER,
             _LOOPBACKHOST,
             _NATS_SERVER,
+            # The checkout's go.work, which the driver reads to know its root.
+            "//:go_work",
             "//scripts/e2e/lib:reads_live_daemon_proof",
         ] + _ENVOY_COMMANDS.values() + data,
         env = given,
@@ -92,7 +97,42 @@ DAEMON_PROOFS = [
     "task-copies.sh",
 ]
 
+def fixture_proof_test(script, judges, fixtures, size, deadline):
+    """The entry script scripts/e2e/<script>, over its judges and scripts/e2e/testdata/<fixtures>.
+
+    Args:
+      script: the entry script's file name in scripts/e2e.
+      judges: the scripts of scripts/e2e it runs.
+      fixtures: its directory of scripts/e2e/testdata.
+      size: the test's Bazel size.
+      deadline: the hard outer deadline of the run, in seconds (deadline_test).
+    """
+    tool_harness_test(
+        name = script[:-len(".sh")].replace("-", "_") + "_test",
+        src = "e2e/" + script,
+        size = size,
+        deadline = deadline,
+        data = ["e2e/" + judge for judge in judges] + native.glob(["e2e/testdata/%s/**" % fixtures]),
+        tools = ["jq"],
+    )
+
 def live_proofs():
-    """Declares a test for each entry script of the lists above."""
+    """Declares a test for each entry script of the lists above, and the two fixture judges."""
     for script in DAEMON_PROOFS:
         daemon_proof_test(script = script)
+    fixture_proof_test(
+        script = "consumer-lag-judge-fixtures.sh",
+        judges = ["consumer-lag-judge.sh", "consumer-lag-sample.sh"],
+        fixtures = "consumer-lag",
+        # Its sampler arms wait on the real clock: 7 s of samples, and a read the sampler cuts at
+        # 60 s.
+        size = "medium",
+        deadline = 240,
+    )
+    fixture_proof_test(
+        script = "trees-in-flight-judge-fixtures.sh",
+        judges = ["trees-in-flight-judge.sh"],
+        fixtures = "trees-in-flight",
+        size = "small",
+        deadline = 60,
+    )
