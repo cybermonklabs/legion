@@ -131,8 +131,8 @@ func TestALoopLeftWhereNoVerdictDecidesIsReported(t *testing.T) {
 		"api.layerJudgement.atCall":       "a test entry",
 		"api.layerJudgement.gone":         "an entry that names no field",
 	}
-	table := Census{StatusAnswerers: answerers, LayerVerdicts: verdicts, Results: map[SiteKey]string{
-		{Function: "api.server.judgeStep", Form: "layer.judge", Ordinal: 1}: "judgeStep answers each part of the layer's answer in a case of its own",
+	table := Census{StatusAnswerers: answerers, LayerVerdicts: verdicts, Results: map[SiteKey]ResultCarry{
+		{Function: "api.server.judgeStep", Form: "layer.judge", Ordinal: 1}: {Reason: "judgeStep answers each part of the layer's answer in a case of its own", Code: "0dc25c2f085e26ec"},
 	}}
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "layerverdicts"), newAnalyzer(held(t, table, "layerverdicts")), linttest.Unmatched, apiTree),
 		reported(census, 112, "layers", "api.server.judgeStep", "Census.LayerVerdicts names api.layerJudgement.gone"),
