@@ -1,0 +1,12 @@
+package commentssearch
+
+import "fmt"
+
+// commentHits matches comments by their own vector, c.search, beside the version each one names.
+func commentHits(query string) string {
+	return fmt.Sprintf(`
+		select c.id::text, v.number
+		  from comments c
+		  join artifact_versions v on v.artifact_id = c.artifact_id and v.number = c.version
+		 where c.search @@ websearch_to_tsquery('english', %s)`, query)
+}

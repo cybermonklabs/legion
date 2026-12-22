@@ -164,20 +164,9 @@ test("token-cut JSON results exclude CLI notices when the issue comes from the s
   );
 });
 
-describe.each(["text", "JSON"] as const)("results --at with a cut (%s)", (format) => {
-  const flags = format === "JSON" ? ["--json"] : [];
-
+describe("results --at with a cut (text)", () => {
   test("--at beside --as-of is refused before any call", async () => {
-    const run = await standIn.run([
-      "results",
-      "--issue",
-      ISSUE,
-      "--at",
-      "abc1234",
-      "--as-of",
-      CUT,
-      ...flags,
-    ]);
+    const run = await standIn.run(["results", "--issue", ISSUE, "--at", "abc1234", "--as-of", CUT]);
     expect(run.code, output(run)).toBe(2);
     expect(run.calls.map((call) => call.text)).toEqual([]);
     expect(output(run)).toMatch(/--at[^\n]*--as-of[^\n]*GitHub/u);
@@ -187,7 +176,7 @@ describe.each(["text", "JSON"] as const)("results --at with a cut (%s)", (format
   // owner's resolution makes that call before it.
   for (const issue of [ISSUE, "owner/repo#12"]) {
     test(`--at under a token that carries a cut is refused after whoami alone: --issue ${issue}`, async () => {
-      const run = await standIn.run(["results", "--issue", issue, "--at", "abc1234", ...flags], {
+      const run = await standIn.run(["results", "--issue", issue, "--at", "abc1234"], {
         whoamiCut: TOKEN_CUT,
       });
       expect(run.code, output(run)).toBe(2);

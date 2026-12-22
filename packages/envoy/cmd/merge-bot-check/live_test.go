@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -96,6 +97,14 @@ func stagingLiveHandler(t *testing.T, fixture stagingRecord) http.HandlerFunc {
 func stagingCacheArchive(t *testing.T, w http.ResponseWriter, evidence stagingCache) {
 	t.Helper()
 	z := zip.NewWriter(w)
+	writeStagingCacheEntries(t, z, evidence)
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeStagingCacheEntries(t *testing.T, z *zip.Writer, evidence stagingCache) {
+	t.Helper()
 	create := func(name string) *json.Encoder {
 		f, err := z.Create(name)
 		if err != nil {
@@ -125,9 +134,6 @@ func stagingCacheArchive(t *testing.T, w http.ResponseWriter, evidence stagingCa
 		}
 	}
 	if err := create("ordinary/status").Encode(0); err != nil {
-		t.Fatal(err)
-	}
-	if err := z.Close(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -167,6 +173,93 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 	stderr.Reset()
 	if code := run(t.Context(), []string{"staging", "--from-file", record}, &stdout, &stderr); code != 0 {
 		t.Fatalf("replay exit %d: %s", code, &stderr)
+	}
+}
+
+func TestStagingLiveArtifactArchives(t *testing.T) {
+	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+	evidence := fixture.Caches["bazel-bep-test-arm64-1"]
+	archive, err := os.Create(filepath.Join(t.TempDir(), "leg.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = archive.Close() })
+	z := zip.NewWriter(archive)
+	log, err := z.CreateHeader(&zip.FileHeader{Name: "ordinary/testlogs/test.log", Method: zip.Store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var padding [64 << 10]byte
+	for range inputLimit/len(padding) + 1 {
+		if _, err := log.Write(padding[:]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeStagingCacheEntries(t, z, evidence)
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := archive.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() <= inputLimit {
+		t.Fatalf("fixture archive is %d bytes, want more than %d", info.Size(), inputLimit)
+	}
+	small := httptest.NewRecorder()
+	stagingCacheArchive(t, small, evidence)
+	scratch := t.TempDir()
+	t.Setenv("TMPDIR", scratch)
+	for _, tc := range []struct {
+		name       string
+		limit      int64
+		serve      http.HandlerFunc
+		code       int
+		diagnostic string
+	}{
+		{"large ignored member", 0, func(w http.ResponseWriter, r *http.Request) {
+			http.ServeContent(w, r, "leg.zip", time.Time{}, io.NewSectionReader(archive, 0, info.Size()))
+		}, 0, "PASS: staging"},
+		{"truncated zip", 0, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(small.Body.Bytes()[:small.Body.Len()-22])
+		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1: invalid zip"},
+		{"corrupt zip", 0, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, "not a zip archive")
+		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1: invalid zip"},
+		{"declared archive past the disk bound", 0, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "2147483649")
+			w.WriteHeader(http.StatusOK)
+		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1 (601) is 2147483649 bytes, exceeds 2147483648-byte limit"},
+		// No Content-Length: the flush starts a chunked body, so only the bounded copy can refuse it.
+		{"streamed archive past the disk bound", 1 << 20, func(w http.ResponseWriter, _ *http.Request) {
+			w.(http.Flusher).Flush()
+			_, _ = w.Write(make([]byte, 1<<20+1))
+		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1 (601) is more than 1048576 bytes, exceeds the limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.limit != 0 {
+				bound := artifactLimit
+				artifactLimit = tc.limit
+				t.Cleanup(func() { artifactLimit = bound })
+			}
+			live := stagingLiveHandler(t, fixture)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/repos/acme/widgets/actions/artifacts/601/zip" {
+					tc.serve(w, r)
+					return
+				}
+				live(w, r)
+			}))
+			defer server.Close()
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+			if output := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(output, tc.diagnostic) {
+				t.Errorf("exit %d, want %d with %q: %s", code, tc.code, tc.diagnostic, output)
+			}
+			if files, err := os.ReadDir(scratch); err != nil || len(files) != 0 {
+				t.Errorf("temporary archives after staging: %v, %v", files, err)
+			}
+		})
 	}
 }
 
