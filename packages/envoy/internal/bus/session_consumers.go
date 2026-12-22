@@ -243,7 +243,7 @@ type SessionConsumers struct {
 	// their lines.
 	logger *slog.Logger
 	// pendingMu guards pending, createFault, deleteAnswerFault, deleteSendFault, infoFault,
-	// recordFault, flushEnded and drainBegun.
+	// recordFault, flushEnded, drainBegun and beforeNextPull.
 	pendingMu sync.Mutex
 	// pending holds, by consumer name, the start of each consumer a restart (RestartAtFloor) read
 	// the floor of and may have deleted, until a create at that start is confirmed: the position
@@ -273,6 +273,10 @@ type SessionConsumers struct {
 	// (SetFlushObserver, SetDrainObserver).
 	flushEnded func(SessionPullFlushEnd)
 	drainBegun func()
+	// beforeNextPull, when not nil, is called by each pull started after it was set before each
+	// pull request it sends after its first, once the request before it has ended, so no request
+	// of that pull waits at the server while it runs. It is nil outside tests (SetBeforeNextPull).
+	beforeNextPull func(sessionID string)
 	// narrowed, when not nil, hears each change of a consumer's filter that drops a subject the
 	// new filter does not contain while the stream holds messages on it from the consumer's
 	// position on (SetNarrowed), with the count of them read on each such subject just before the
@@ -456,6 +460,16 @@ func (s *SessionConsumers) SetDrainObserver(observe func()) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	s.drainBegun = observe
+}
+
+// SetBeforeNextPull has every pull started after it call hold(sessionID) before each pull request
+// it sends after its first, once the request before it has ended (SessionPull.Next), so a test
+// holds a relay with no pull request of it waiting at the server; nil removes it. It is a seam for
+// tests, and nothing else sets it.
+func (s *SessionConsumers) SetBeforeNextPull(hold func(sessionID string)) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	s.beforeNextPull = hold
 }
 
 // SetMaxAckPending makes every consumer this handle creates or updates deliver at most n of its
@@ -1666,25 +1680,39 @@ func (s *SessionConsumers) reportUnansweredDelete(ctx context.Context, sessionID
 	}
 }
 
-// passedOverBy is, for each subject of consumer name's filter, as info read it, that filters drop
-// and no subject of filters contains (SubjectContains), how many messages the stream holds on it
-// from stream sequence from on, read on the subject itself (pendingOn), so the count is that
-// subject's own whatever the new filter adds or keeps. A subject a new one contains, as
-// notifications.team.foo replaced by notifications.team.>, passes nothing over, and a subject
-// with no message waiting on it is left out. A connection loss returns no counts, so the caller
-// retries before it changes the filter. It reads nothing when no narrowed hook is set.
+// passedOverBy counts pending messages on each dropped filter. A GitHub wildcard that still
+// covers every non-CI kind passes over only the CI part not kept by an explicit follow.
+// A lost connection aborts the change so the caller counts again before changing the filter.
 func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *jetstream.ConsumerInfo, filters []string, from uint64) (map[string]uint64, error) {
 	if s.narrowed == nil {
 		return nil, nil
 	}
-	var dropped []string
-	for _, subject := range append(slices.Clone(info.Config.FilterSubjects), info.Config.FilterSubject) {
-		if subject != "" && !slices.ContainsFunc(filters, func(kept string) bool { return SubjectContains(kept, subject) }) {
-			dropped = append(dropped, subject)
-		}
+	kept := func(subject string) bool {
+		return slices.ContainsFunc(filters, func(filter string) bool { return SubjectContains(filter, subject) })
 	}
 	passedOver := map[string]uint64{}
-	for _, subject := range dropped {
+	for _, subject := range append(slices.Clone(info.Config.FilterSubjects), info.Config.FilterSubject) {
+		if subject == "" || kept(subject) {
+			continue
+		}
+		ci := contracts.GithubCIOnlyFromWildcard(subject)
+		if len(ci) != 0 && !slices.ContainsFunc(contracts.GithubTopicWithoutCI(subject), func(filter string) bool {
+			return !kept(filter)
+		}) {
+			for _, part := range ci {
+				if kept(part) {
+					continue
+				}
+				pending, err := s.pendingOutsideFilters(ctx, name, part, filters, from)
+				if err != nil {
+					return nil, err
+				}
+				if pending > 0 {
+					passedOver[part] = pending
+				}
+			}
+			continue
+		}
 		pending, err := s.pendingOn(ctx, name, subject, from)
 		if err != nil {
 			return nil, err
@@ -1694,6 +1722,41 @@ func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *
 		}
 	}
 	return passedOver, nil
+}
+
+// The retained filters are disjoint, so a surviving CI message is subtracted at most once.
+func (s *SessionConsumers) pendingOutsideFilters(ctx context.Context, name, subject string, filters []string, from uint64) (uint64, error) {
+	pending, err := s.pendingOn(ctx, name, subject, from)
+	for _, filter := range filters {
+		if err != nil || pending == 0 {
+			break
+		}
+		if overlap := filterIntersection(subject, filter); overlap != "" {
+			var retained uint64
+			retained, err = s.pendingOn(ctx, name, overlap, from)
+			pending -= min(pending, retained)
+		}
+	}
+	return pending, err
+}
+
+// A pair of overlapping NATS filters intersects at the more specific token of each pair.
+func filterIntersection(a, b string) string {
+	left, right := strings.Split(a, "."), strings.Split(b, ".")
+	if !tokensOverlap(left, right) {
+		return ""
+	}
+	for i := range left {
+		switch {
+		case left[i] == ">":
+			return strings.Join(append(left[:i], right[i:]...), ".")
+		case right[i] == ">":
+			return strings.Join(left, ".")
+		case left[i] == "*":
+			left[i] = right[i]
+		}
+	}
+	return strings.Join(left, ".")
 }
 
 // passedOverConsumerPrefix begins the name of the consumer pendingOn counts through, in place of
@@ -1708,6 +1771,8 @@ const passedOverConsumerPrefix = "p-"
 // so the filter change goes on.
 func (s *SessionConsumers) pendingOn(ctx context.Context, name, subject string, from uint64) (uint64, error) {
 	counter := passedOverConsumerPrefix + strings.TrimPrefix(name, sessionConsumerPrefix)
+	// No Replicas: the counter takes the stream's copies, since nats-server refuses a consumer with
+	// fewer copies than an interest stream (server/consumer.go, v2.15.4).
 	info, err := s.upsert(ctx, counter, jetstream.ConsumerConfig{
 		Name:              counter,
 		FilterSubject:     subject,
@@ -1716,7 +1781,6 @@ func (s *SessionConsumers) pendingOn(ctx context.Context, name, subject string, 
 		AckPolicy:         jetstream.AckNonePolicy,
 		InactiveThreshold: time.Minute,
 		MemoryStorage:     true,
-		Replicas:          1,
 	}, "create")
 	if err != nil {
 		if errors.Is(err, ErrRequestLostWithConnection) {

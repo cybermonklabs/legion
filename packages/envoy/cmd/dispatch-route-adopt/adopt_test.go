@@ -1396,7 +1396,7 @@ func (r *scratchRepo) jjOn(branch string) gitRepo {
 		}
 		r.t.Skip("jj is not installed; the git path is tested above")
 	}
-	r.git("update-ref", "refs/remotes/origin/main", "main")
+	r.git("update-ref", "refs/remotes/origin/main", "refs/heads/main")
 	for _, args := range [][]string{{"git", "init", "--colocate"}, {"new", branch}} {
 		if output, err := r.run("jj", args...); err != nil {
 			r.t.Fatalf("jj %s: %v: %s", strings.Join(args, " "), err, output)
@@ -1445,14 +1445,20 @@ func (r *scratchRepo) runNamed(message, tool string) {
 	}
 }
 
-// Under jj the step merges main@origin when it is given no revision: jj names a remote bookmark
-// <name>@<remote>, and origin/main names nothing it knows.
 func TestUnderJJTheStepMergesMainAtOriginByDefault(t *testing.T) {
 	repo := newScratchRepo(t)
 	base := strings.TrimSpace(repo.git("rev-parse", "HEAD"))
 	repo.addRouteOn("branch-a", base, "a")
 	repo.moveMain()
+	want := strings.TrimSpace(repo.git("rev-parse", "refs/heads/main"))
+	repo.git("tag", "main", base)
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	repo.git("clone", "--quiet", "--bare", repo.root, origin)
+	repo.git("remote", "add", "origin", origin)
 	repo.jjOn("branch-a")
+	if out, err := repo.run("jj", "git", "fetch"); err != nil {
+		t.Fatalf("fetch origin's tag named main: %v\n%s", err, out)
+	}
 	// run reads the checkout of its working directory before -C names the one it acts on, so the
 	// step runs from the scratch repository: under Bazel the test's own working directory is its
 	// runfiles tree, in no checkout.
@@ -1461,11 +1467,8 @@ func TestUnderJJTheStepMergesMainAtOriginByDefault(t *testing.T) {
 	if code := run([]string{"-C", repo.root}, &stdout, &stderr); code != 0 {
 		t.Fatalf("the step with no revision exited %d under jj:\n%s%s", code, stdout.String(), stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "main@origin") {
-		t.Fatalf("the step did not merge main@origin:\n%s", stdout.String())
-	}
-	if parents := repo.jjParents(); len(parents) != 2 {
-		t.Fatalf("@ has parents %v, want the merge's two", parents)
+	if parents := repo.jjParents(); len(parents) != 2 || parents[1] != want {
+		t.Fatalf("@ has parents %v, want its branch and origin's main %s, not tag %s", parents, want, base)
 	}
 }
 

@@ -231,10 +231,8 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		status, body := endpoint.postJSON(t, "/v1/oauth/exchange/pod-sessions", map[string]any{
-			"pod_token": mintPodToken(t, cluster, clusterKey, account, enrolmentAudience, uid),
-			"session":   session, "thumbprint": thumbprint,
-		}, registrar)
+		token := mintPodToken(t, cluster, clusterKey, account, enrolmentAudience, uid)
+		status, body := endpoint.registerPodSession(t, token, session, thumbprint, registrar)
 		if status != http.StatusOK || body["session"] != session {
 			t.Fatalf("register pod %s for %s = status %d; want 200 naming that session", uid, session, status)
 		}
@@ -333,9 +331,8 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 	t.Run("a reserved daemon name cannot be registered or exchanged", func(t *testing.T) {
 		const reserved = "legion-daemon:EXAMPLE"
 		before := readHandoverState(t, db, reserved)
-		status, body := live.postJSON(t, "/v1/oauth/exchange/pod-sessions", map[string]any{
-			"pod_token": mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, "handover-reserved-pod"), "session": reserved,
-		}, registrarToken)
+		token := mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, "handover-reserved-pod")
+		status, body := live.registerPodSession(t, token, reserved, "", registrarToken)
 		if status != http.StatusBadRequest || body["code"] != "SESSION_INVALID" {
 			t.Fatalf("registering a reserved name = status %d code=%v; want 400 SESSION_INVALID", status, body["code"])
 		}
@@ -435,7 +432,7 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 			status, body := trade(t, live, podAccount, "handover-racing-pod", handoverRace)
 			done <- result{status, body}
 		}()
-		const lockedRead = `select principal, expires_at > now() from oauth_session_bindings where session = $1 for update`
+		const lockedRead = `select principal, expires_at > now(), expires_at = 'infinity'::timestamptz from oauth_session_bindings where session = $1 for update`
 		var waiterPID int
 		queryCtx := testwait.Context(t)
 		testwait.Until(t, "the exact broker claim backend to queue behind this transaction", func() (string, bool) {

@@ -48,10 +48,12 @@ readonly driver="$repo/packages/envoy/scripts/project-secrets-check.sh"
 real_sleep="$(command -v sleep)"
 readonly real_sleep
 readonly admin_url='postgres://tester:not-a-secret@127.0.0.1:5999/postgres?sslmode=disable'
-mkdir -p "$state" "$fakes" "$stackbin" "$repo/packages/envoy/scripts/lib" "$repo/packages/cipher-client/scripts"
+mkdir -p "$state" "$fakes" "$stackbin" "$repo/packages/envoy/scripts/lib" "$repo/packages/cipher-client/scripts" \
+  "$repo/scripts/e2e/lib"
 cp "$real_driver" "$driver"
 cp "$script_dir/lib/rig-banner.sh" "$repo/packages/envoy/scripts/lib/rig-banner.sh"
 cp "$script_dir/lib/pg-url.sh" "$repo/packages/envoy/scripts/lib/pg-url.sh"
+cp "$script_dir/../../../scripts/e2e/lib/host-tools.sh" "$repo/scripts/e2e/lib/host-tools.sh"
 : >"$repo/packages/cipher-client/scripts/print-trade.ts"
 
 # fake writes an executable whose first lines name this run's state, the real sleep and the

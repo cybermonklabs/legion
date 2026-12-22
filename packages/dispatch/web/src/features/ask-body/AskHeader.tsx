@@ -936,6 +936,7 @@ function RecordAskHeader({
   trailing,
 }: PlaceProps): ReactNode {
   const author = ask?.author;
+  const firstScreen = useTurnFirstScreen();
   // A failed copy's words take a line of their own under the record's sentence.
   const { copy, failureLine } = useCopyControl(facts, "shrink-0", "mt-1");
   return (
@@ -951,7 +952,7 @@ function RecordAskHeader({
       )}
       {children}
       <div className={`mt-2 flex items-start gap-x-1.5 text-xs ${lineTone}`} data-ask-record-row="">
-        <span className="min-w-0 [&>[data-ask-state-label]]:mr-1.5">
+        <span className="min-w-0 [&>[data-ask-state-label]]:mr-1.5" {...firstScreen}>
           {facts.stateLabel === null ? null : (
             <span
               className={`inline-block rounded-full px-2.5 py-1 text-xs font-medium ${labelTone}`}
