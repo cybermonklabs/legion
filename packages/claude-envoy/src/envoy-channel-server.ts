@@ -2216,7 +2216,7 @@ export function createChannelDelivery(input: {
               // a Send that ran as not run, and Dispatch would then store nothing of its real
               // reply. Recovery answers it instead. The stderr line below says which of the two
               // left it unknown (`answeredAs`).
-              const unknownBy = new Set<"stop" | "tag">()
+              const unknownBy = new Set<"stop" | "tag" | "unread">()
               /** Every attempt of the message this Stop may take, held or ambiguous. */
               const candidates = new Set<string>()
               for (const entry of reservations) {
@@ -2302,8 +2302,10 @@ export function createChannelDelivery(input: {
               // own, and it is withdrawn as any other: left alone, the next read would find no row
               // of it and hand its frame over again. Beside another attempt of the message, the
               // line may be that one's, so this Stop neither withdraws nor names it, and saves it
-              // unknown (`UserTurnState.stopLeftUnknown`). A later read that finds no row of it
-              // leaves it unknown, also after a restart.
+              // unknown where its turn state marks it (`UserTurnState.stopLeftUnknown`), which it
+              // does not for a Send a held row is linked to: the stderr line says a Stop left it
+              // unknown only where the state then says so (`leftUnknownByStop`). A later read that
+              // finds no row of a marked one leaves it unknown, also after a restart.
               // The scans and the records have given their candidates by now, so their order
               // changes nothing.
               if (candidates.size > 1) {
@@ -2318,7 +2320,7 @@ export function createChannelDelivery(input: {
                       )
                     }),
                   )
-                  unknownBy.add("stop")
+                  unknownBy.add(entry.state.leftUnknownByStop(key) ? "stop" : "unread")
                 }
               }
               if (held.size === 0) {
@@ -2333,6 +2335,10 @@ export function createChannelDelivery(input: {
                   if (unknownBy.has("stop")) {
                     reasons.push(
                       "a Stop left it unknown: its transcript read failed beside another candidate attempt of the message, whose line this may be",
+                    )
+                  } else if (unknownBy.has("unread")) {
+                    reasons.push(
+                      "its transcript read failed beside another candidate attempt of the message, whose line this may be",
                     )
                   }
                   input.stderr(

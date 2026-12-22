@@ -543,7 +543,8 @@ export interface TurnState {
    *  line the bridge withdrew. A later read, or a live row, that finds its own row counts it
    *  written and drops the mark, and a read that finds none leaves it unknown, also after a
    *  restart. Resolves once the mark is saved; a failed write leaves it in memory. A withdrawn
-   *  attempt, and one already counted written, is left as it is. */
+   *  attempt, and one already counted written, is left as it is, and so is, in a session that
+   *  keeps records, one a held row is linked to (`linkRow`), which that link decides. */
   stopLeftUnknown(key: string): Promise<void>
   /** Whether the reservation `key` names is still reserved and a Stop left it unknown
    *  (`stopLeftUnknown`), in this process or before a restart, and no row of its own or proof of
@@ -2549,7 +2550,11 @@ function recordTurnState(
       return true
     },
     stopLeftUnknown(key) {
-      if (!mayMarkUnknown(key)) return Promise.resolve()
+      // Claude Code may have a Send a held row is linked to, and the link decides it (`decide`,
+      // cause `link`), which a mark would hide.
+      if (!mayMarkUnknown(key) || (records.get(key)?.links?.length ?? 0) > 0) {
+        return Promise.resolve()
+      }
       leaveUnknown(key)
       return write()
     },
