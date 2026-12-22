@@ -629,13 +629,15 @@ export function legionToolDescription(host: {
     "to; without it, the task goes back to the first implementation step before the step that failed, and stops where there is none. A completion names it only with the verdict " +
     "fail (RETURN_TO_NEEDS_FAIL). A place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
     "(RETURN_REFUSED). " +
-    "A testing or review step in a task with no implementer attests its implementation inputs. A failed report names every failed input " +
-    "with `failed_tasks`, a list of task ids; all other inputs passed that read. A multi-input failure without identities is refused " +
-    "(FAILED_TASKS_REQUIRED). Legion returns those of them whose own pull request has not merged to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
-    "When the work you attest reads several inputs, name the unmerged input whose work can carry the fix. " +
+    "Read the joined work, but distinguish its inputs from the tasks this step attests. " +
+    "In a failed report, name only the tasks this step attests and that failed. Use `failed_tasks`, a list of task ids. " +
+    "A failure without task ids is refused when the step attests several tasks (FAILED_TASKS_REQUIRED). " +
+    "If a failure spans merged and unmerged work, name the unmerged attested task whose work can carry the fix. " +
     "Work whose own pull request merged is on main, and no return takes it back: a failure that names only such inputs is refused (FAILED_INPUTS_ON_MAIN), unspent; pass the step instead, a reviewer after approving the pull request, and tell the architect what fails on main. " +
     "A planning, implementing, testing or reviewing phase completes with `report`, its handoff report: the text of one JSON object of at most " +
     `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give. ` +
+    "For a test or review, report the exact commit you read. A result for older work is unknown for newer work unless Dispatch's rule says it still applies. " +
+    "The issue's architect decides what to request next. " +
     "The daemon writes it as the phase's handoff record on the Dispatch issue, naming your session as the step's, and hands it to the next step. " +
     "This call reads the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
     "and sends `commit`, the head your report names; in implementing, the implementer's must be the commit its " +

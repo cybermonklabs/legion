@@ -1,0 +1,5 @@
+kind: Fixed
+body: The Legion tool distinguishes the work a test or review reads from the work its verdict covers, and tells workers which commit to report.
+time: 2026-12-22T23:53:18.586864084Z
+custom:
+    Issue: pr11832
