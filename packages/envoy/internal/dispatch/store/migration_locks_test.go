@@ -195,7 +195,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261222023259_duty_holds_token_write": {
 			"duty_holds": {"AccessExclusiveLock"},
 		},
-		"20261222060312_agent_token_scopes_settings": {
+		"20261222155212_agent_token_scopes_settings": {
 			"agent_tokens": {"AccessExclusiveLock"},
 		},
 	}

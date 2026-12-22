@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-const agentTokenScopesSettingsVersion = 20261222060312
+const agentTokenScopesSettingsVersion = 20261222155212
 
 // The settings migration admits the new scope without granting it to any stored token, changing
 // the default, weakening approve's person requirement, widening the read-only table or dropping

@@ -1,4 +1,4 @@
--- 20261222060311_new_issue_settings.up.sql — the search bar's new-issue label and session, as a
+-- 20261222155211_new_issue_settings.up.sql — the search bar's new-issue label and session, as a
 -- stored deployment setting that PUT and DELETE /api/v{1,2}/settings/new-issue write.
 --
 -- One row at most (singleton). No row means each process reads its environment default, as

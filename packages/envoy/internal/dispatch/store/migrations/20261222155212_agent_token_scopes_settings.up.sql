@@ -1,4 +1,4 @@
--- 20261222060312_agent_token_scopes_settings.up.sql — a personal token may hold settings.
+-- 20261222155212_agent_token_scopes_settings.up.sql — a personal token may hold settings.
 --
 -- The widening follows 20261211035406_agent_token_scopes_issue_create.up.sql: replace the named
 -- check in one statement, admitting every old scope set and settings, alone or beside the others.
