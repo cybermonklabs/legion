@@ -359,7 +359,7 @@ func TestTheStartRefusesAnEffectiveBurstAbove2000(t *testing.T) {
 		t.Fatalf("a rate of 2,000 a minute with no burst read as %+v (%v), want the burst 2,000", values, err)
 	}
 	values.SenderMessageBurst = 2001
-	_, err = catchup.New(catchup.Config{Settings: values, ProfileHistory: catchuptest.NewHistories()})
+	_, err = catchup.New(catchup.Config{Settings: values, ProfileHistory: catchuptest.NewHistories(), HubGate: catchuptest.HubGate(t)})
 	requireRefused("Values with a burst of 2,001", err)
 }
 
@@ -399,6 +399,7 @@ func TestANewReplicaServesItsContextRecordsSeriesBeforeItStarts(t *testing.T) {
 			ResponseThreshold: time.Hour, DrainLimit: time.Second, LandingWait: time.Second,
 		},
 		ProfileHistory: catchuptest.NewHistories(),
+		HubGate:        catchuptest.HubGate(t),
 	})
 	if err != nil {
 		t.Fatalf("make the catch-up service: %v", err)

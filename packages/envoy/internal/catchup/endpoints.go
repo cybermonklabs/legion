@@ -200,13 +200,17 @@ func refuseBody[Req, Ans listenerwire.CatchupWireType](req *bus.ServiceRequest, 
 // handler on a goroutine of its own for each other request (goTracked), so the endpoint's requests
 // are answered beside each other rather than one after another, each under a context that also ends
 // as the stop channel closes (serviceboot.FromStop). Once Stop has begun, a request still delivered
-// runs on the subscription's goroutine instead, under a context already ended. A failed publish of
-// an answer is logged, unless the request named no reply subject, as one of a kind the service does
-// not serve may: no answer is owed to it.
+// runs on the subscription's goroutine instead, under a context already ended. A request that
+// reaches a replica that serves nothing, or whose hub check refuses (mayWork), is not answered. A
+// failed publish of an answer is logged, unless the request named no reply subject, as one of a
+// kind the service does not serve may: no answer is owed to it.
 func (s *Service) serve(e endpoint) func(context.Context, *bus.ServiceRequest) {
 	run := func(ctx context.Context, req *bus.ServiceRequest) {
 		ctx, cancel := serviceboot.FromStop(ctx, s.stop)
 		defer cancel()
+		if !s.mayWork(ctx) {
+			return
+		}
 		s.inFlight.Add(1)
 		defer s.inFlight.Add(-1)
 		if err := e.handle(ctx, req); err != nil && req.Reply() != "" {

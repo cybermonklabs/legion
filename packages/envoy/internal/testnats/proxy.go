@@ -87,6 +87,9 @@ type Proxy struct {
 	// keepServerEnds is set from KeepServerEnds on: the server's end of a connection whose client
 	// goes stays open (keepServerEnd).
 	keepServerEnds bool
+	// announced is what the first INFO of each connection that opens from now on carries in place
+	// of the server's build (AnnounceBuild, AnnounceUnreadableBuild), nil for the server's own.
+	announced *announcedBuild
 	// pullRequests and keptDeliveries are what the proxy has recorded (Traffic), each in the order
 	// it recorded them, and changed is closed and replaced at each record (recorded).
 	pullRequests   []PullRequest
@@ -301,6 +304,81 @@ func (p *Proxy) KeepServerEnds() {
 	p.keepServerEnds = true
 }
 
+// AnnounceBuild has the server's first line to each connection that opens from the call on, its
+// INFO, name version as its version and gitCommit as its git_commit, as a server of that build
+// does, and every other field as the server sent it; an empty value removes its field, as a build
+// that names none sends it. A connection open before the call keeps the INFO it read.
+func (p *Proxy) AnnounceBuild(version, gitCommit string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.announced = &announcedBuild{version: version, gitCommit: gitCommit}
+}
+
+// AnnounceUnreadableBuild has the server's first INFO to each connection that opens from the call
+// on name its git_commit as a number, so a reader that decodes the build as two strings, as the
+// bus's hub check does, cannot read it, while nats.go, which reads no git_commit, connects as it
+// always does. A connection open before the call keeps the INFO it read.
+func (p *Proxy) AnnounceUnreadableBuild() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.announced = &announcedBuild{unreadable: true}
+}
+
+// announcedBuild is the build a connection's first INFO names in place of the server's own.
+type announcedBuild struct {
+	version, gitCommit string
+	// unreadable keeps the server's version and names git_commit as a number.
+	unreadable bool
+}
+
+// rewrite is line, a server's whole first line, with the build replaced where it is an INFO whose
+// body decodes as a JSON object, and line itself otherwise.
+func (a announcedBuild) rewrite(line []byte) []byte {
+	body, ok := bytes.CutPrefix(bytes.TrimRight(line, "\r\n"), []byte("INFO "))
+	if !ok {
+		return line
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil {
+		return line
+	}
+	if a.unreadable {
+		fields["git_commit"] = json.RawMessage("1234567")
+	} else {
+		for name, value := range map[string]string{"version": a.version, "git_commit": a.gitCommit} {
+			if value == "" {
+				delete(fields, name)
+				continue
+			}
+			fields[name], _ = json.Marshal(value)
+		}
+	}
+	rewritten, err := json.Marshal(fields)
+	if err != nil {
+		return line
+	}
+	return append(append([]byte("INFO "), rewritten...), "\r\n"...)
+}
+
+// firstLine gathers a server's first line to a connection until it is whole, and hands it on
+// rewritten by its announced build, with whatever followed it in the same read.
+type firstLine struct {
+	announced announcedBuild
+	line      []byte
+}
+
+// add takes read, the server's next bytes, and answers what crosses now and whether the first line
+// was whole in them: nothing until it is.
+func (f *firstLine) add(read []byte) ([]byte, bool) {
+	end := bytes.IndexByte(read, '\n')
+	if end < 0 {
+		f.line = append(f.line, read...)
+		return nil, false
+	}
+	f.line = append(f.line, read[:end+1]...)
+	return append(f.announced.rewrite(f.line), read[end+1:]...), true
+}
+
 // Withhold holds back, from the call on, each publish a client sends through the proxy on subject
 // whose message contains contains (an HPUB's headers and payload together), so the server does not
 // receive it, as a network that delays that one message would: every other operation of the
@@ -376,7 +454,7 @@ func (w *Withheld) Held() <-chan struct{} { return w.held }
 // Release ends the Withhold and sends each publish it held back on to the server, in the order it
 // held them, each on its own connection after whatever the proxy had already queued there, as a
 // network delivers a delayed message late; a publish whose connection has closed is dropped.
-// Release acts once however often it is called.
+// Release acts once however often it is called, and not at all after Drop.
 func (w *Withheld) Release() {
 	w.proxy.stopWithholding(w)
 	w.mu.Lock()
@@ -390,6 +468,17 @@ func (w *Withheld) Release() {
 	for _, op := range w.ops {
 		op.queue.put(op.data)
 	}
+	w.ops = nil
+}
+
+// Drop ends the Withhold and discards each publish it held back, so the server never receives
+// them, as a network that loses them; a publish sent from then on crosses. Of Drop and Release,
+// only the first acts.
+func (w *Withheld) Drop() {
+	w.proxy.stopWithholding(w)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.released = true
 	w.ops = nil
 }
 
@@ -545,9 +634,17 @@ func (p *Proxy) join(client net.Conn, number int) {
 		p.untrack(client)
 		return
 	}
-	c := &proxyConn{number: number, client: client, server: server, subscriptions: map[string]string{}}
+	c := &proxyConn{number: number, client: client, server: server, subscriptions: map[string]string{}, announced: p.announcement()}
 	go p.relay(c, false)
 	p.relay(c, true)
+}
+
+// announcement is the build a connection opening now has its first INFO name, nil for the
+// server's own.
+func (p *Proxy) announcement() *announcedBuild {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.announced
 }
 
 // accept counts client, a connection the listener took, and tracks it, under the one lock that
@@ -665,6 +762,9 @@ type proxyConn struct {
 	// subscriptions holds, under the proxy's lock, the subject of each subscription the client
 	// made, by its sid (recordSubscription).
 	subscriptions map[string]string
+	// announced is the build the server's first line to the client names in place of its own,
+	// nil for the server's own (AnnounceBuild).
+	announced *announcedBuild
 }
 
 // keepServerEnd is the proxy's answer to c's client going, which either direction of c can see
@@ -718,9 +818,13 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 	operations := &clientOperations{server: serverToClient}
 	var served *protocolStream
 	var keptLine func(line []byte)
+	var first *firstLine
 	if serverToClient {
 		served = &protocolStream{fromServer: true}
 		keptLine = func(line []byte) { p.recordKept(c, line) }
+		if c.announced != nil {
+			first = &firstLine{announced: *c.announced}
+		}
 	} else {
 		reader = src.RemoteAddr().String()
 		operations.pulled = func(pull PullRequest) { p.recordPull(c, pull) }
@@ -735,16 +839,23 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 		for {
 			p.pass(serverToClient, reader)
 			read, err := src.Read(buffer)
-			if read > 0 {
+			received := buffer[:read]
+			if first != nil && read > 0 {
+				var whole bool
+				if received, whole = first.add(received); whole {
+					first = nil
+				}
+			}
+			if len(received) > 0 {
 				delay, withholds := p.relaying(serverToClient)
 				var due time.Time
 				if delay > 0 {
 					due = p.clock.Now().Add(delay)
 				}
 				if served != nil {
-					served.lines(buffer[:read], keptLine)
+					served.lines(received, keptLine)
 				}
-				data := operations.split(buffer[:read], withholds, queue, due)
+				data := operations.split(received, withholds, queue, due)
 				// split queued what of the read crossed ahead of each message it offered the
 				// Withholds, so data is what crossed after the last: none where every byte is
 				// kept for a Withhold to judge, held back or queued by split.

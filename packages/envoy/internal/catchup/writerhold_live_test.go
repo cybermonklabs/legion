@@ -5,6 +5,7 @@ package catchup_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -318,12 +319,16 @@ func heldWriteEnded(records []slog.Record) bool {
 }
 
 // awaitServing waits until replica a holds all three of its connections again and every member of
-// the cluster holds the interest of each of its endpoints, so the next request reaches it.
+// the cluster holds the interest of each of its endpoints, so the next request reaches it. Health
+// reads only the storage and answering connections, since a closed pinned connection leaves
+// readiness, so the pinned one is read from the replica's standing pinned client.
 func awaitServing(t *testing.T, r *rig, a *replica) {
 	t.Helper()
-	testwait.Until(t, "the replica to hold its three connections again", func() (listenerwire.Health, bool) {
+	testwait.Until(t, "the replica to hold its three connections again", func() (string, bool) {
 		health := a.service.Health()
-		return health, health.Status == listenerwire.HealthHealthy
+		pinned, err := catchup.PinnedForTest(a.service)
+		standing := err == nil && pinned != nil && pinned.Connected()
+		return fmt.Sprintf("health %+v, pinned client standing %t (%v)", health, standing, err), health.Status == listenerwire.HealthHealthy && standing
 	})
 	for _, subject := range catchuptest.EndpointSubjects() {
 		r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))

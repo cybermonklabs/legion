@@ -1245,7 +1245,7 @@ func TestStartRefusesAnAckWaitOf11SecondsAndAThresholdAtTheQueueBoundsSum(t *tes
 		t.Fatalf("read the default settings: %v", err)
 	}
 	values.ResponseThreshold = values.MaxQueueAge + 2*contracts.ClockSkewBound + values.ReadBound + time.Minute
-	if _, err := catchup.New(catchup.Config{Settings: values}); err == nil || !strings.Contains(err.Error(), catchup.ResponseThresholdSetting) {
+	if _, err := catchup.New(catchup.Config{Settings: values, HubGate: catchuptest.HubGate(t)}); err == nil || !strings.Contains(err.Error(), catchup.ResponseThresholdSetting) {
 		t.Errorf("making the service with R at Q + 2S + D + 1 minute returned %v, want a refusal naming %s", err, catchup.ResponseThresholdSetting)
 	}
 

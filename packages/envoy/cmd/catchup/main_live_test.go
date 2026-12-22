@@ -677,7 +677,7 @@ func (r *drainRig) row(t *testing.T) *drainRow {
 		t.Fatalf("open the operator's JetStream: %v", err)
 	}
 	row := &drainRow{t: t, rig: r, writer: catchuptest.NewWriter(t, r.cluster), operator: operator, js: js,
-		proxy: testnats.StartProxy(t, r.cluster.Servers[0].URL())}
+		proxy: testnats.StartProxy(t, r.cluster.URLs()[0])}
 	row.proxy.Withhold("", readerPull)
 	return row
 }

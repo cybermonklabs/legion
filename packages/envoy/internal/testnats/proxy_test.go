@@ -3,9 +3,12 @@
 package testnats
 
 import (
+	"bufio"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -86,6 +89,132 @@ func TestAProxyRelaysUntilCutAndAgainOnceRestored(t *testing.T) {
 		t.Fatalf("flush after the restore: %v", err)
 	}
 	Connect(t, proxy.URL()).Close()
+}
+
+// dialProxy opens a connection to the proxy that reads nothing yet, closed when the test ends.
+func dialProxy(t *testing.T, proxy *Proxy) net.Conn {
+	t.Helper()
+	address, err := url.Parse(proxy.URL())
+	if err != nil {
+		t.Fatalf("read the proxy's URL %q: %v", proxy.URL(), err)
+	}
+	conn, err := (&net.Dialer{}).DialContext(Context(t), "tcp", address.Host)
+	if err != nil {
+		t.Fatalf("dial the proxy: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if deadline, ok := Context(t).Deadline(); ok {
+		_ = conn.SetReadDeadline(deadline)
+	}
+	return conn
+}
+
+// firstINFO is the first line conn reads, its server's INFO, as its fields, each still as JSON.
+func firstINFO(t *testing.T, conn net.Conn) map[string]json.RawMessage {
+	t.Helper()
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		t.Fatalf("read the first line through the proxy: %v", err)
+	}
+	body, ok := strings.CutPrefix(strings.TrimRight(line, "\r\n"), "INFO ")
+	if !ok {
+		t.Fatalf("the first line through the proxy is %q, want an INFO", line)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &fields); err != nil {
+		t.Fatalf("decode the INFO %q: %v", body, err)
+	}
+	return fields
+}
+
+// A connection that opens after AnnounceBuild reads the version and git_commit it was given in its
+// server's first INFO, and neither of them where it was given empty, and nats.go connects through
+// it. A connection opened before the call reads the server's own.
+func TestAProxyAnnouncesTheBuildItIsGiven(t *testing.T) {
+	t.Parallel()
+	server, _ := Start(t)
+	proxy := StartProxy(t, server.URL())
+	ownVersion := Connect(t, server.URL()).ConnectedServerVersion()
+	if got := string(firstINFO(t, dialProxy(t, proxy))["version"]); got != `"`+ownVersion+`"` {
+		t.Errorf("a connection through the proxy before AnnounceBuild reads version %s, want the server's own %q", got, ownVersion)
+	}
+
+	proxy.AnnounceBuild("2.15.4-envoy.1", "abc1234")
+	info := firstINFO(t, dialProxy(t, proxy))
+	if got := string(info["version"]); got != `"2.15.4-envoy.1"` {
+		t.Errorf("the INFO after AnnounceBuild names version %s, want \"2.15.4-envoy.1\"", got)
+	}
+	if got := string(info["git_commit"]); got != `"abc1234"` {
+		t.Errorf("the INFO after AnnounceBuild names git_commit %s, want \"abc1234\"", got)
+	}
+	if err := Connect(t, proxy.URL()).FlushWithContext(Context(t)); err != nil {
+		t.Errorf("flush a client through the proxy: %v", err)
+	}
+
+	proxy.AnnounceBuild("", "")
+	info = firstINFO(t, dialProxy(t, proxy))
+	for _, field := range []string{"version", "git_commit"} {
+		if got, ok := info[field]; ok {
+			t.Errorf("the INFO after an empty AnnounceBuild names %s %s, want none", field, got)
+		}
+	}
+	if err := Connect(t, proxy.URL()).FlushWithContext(Context(t)); err != nil {
+		t.Errorf("flush a client through the proxy: %v", err)
+	}
+}
+
+// A connection that opens after AnnounceUnreadableBuild reads, in its server's first INFO, a
+// git_commit that is a number, which no reader of the build as two strings decodes, and nats.go,
+// which reads no git_commit, connects through it.
+func TestAProxyAnnouncesABuildNoReaderOfItsStringsCanRead(t *testing.T) {
+	t.Parallel()
+	server, _ := Start(t)
+	proxy := StartProxy(t, server.URL())
+	proxy.AnnounceUnreadableBuild()
+	info := firstINFO(t, dialProxy(t, proxy))
+	var build struct {
+		Version   string `json:"version"`
+		GitCommit string `json:"git_commit"`
+	}
+	whole, err := json.Marshal(info)
+	if err != nil {
+		t.Fatalf("encode the INFO again: %v", err)
+	}
+	if err := json.Unmarshal(whole, &build); err == nil {
+		t.Errorf("the INFO after AnnounceUnreadableBuild decodes as version %q and git_commit %q, want no decode", build.Version, build.GitCommit)
+	}
+	if err := Connect(t, proxy.URL()).FlushWithContext(Context(t)); err != nil {
+		t.Errorf("flush a client through the proxy: %v", err)
+	}
+}
+
+// A publish a Withhold holds back and then drops never reaches the server, and a later publish on
+// the same subject crosses: a subscriber on the server receives only the later one.
+func TestADroppedWithholdNeverReachesTheServer(t *testing.T) {
+	t.Parallel()
+	server, _ := Start(t)
+	proxy := StartProxy(t, server.URL())
+	direct := Connect(t, server.URL())
+	received := make(chan string, 4)
+	if _, err := direct.Subscribe("drop.subject", func(msg *natsgo.Msg) { received <- string(msg.Data) }); err != nil {
+		t.Fatalf("subscribe on the server: %v", err)
+	}
+	if err := direct.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
+	client := Connect(t, proxy.URL())
+	withheld := proxy.Withhold("drop.subject", "")
+	if err := client.Publish("drop.subject", []byte("dropped")); err != nil {
+		t.Fatalf("publish the message the proxy drops: %v", err)
+	}
+	testwait.Receive(t, "the proxy to hold the publish back", withheld.Held())
+	withheld.Drop()
+	if err := client.Publish("drop.subject", []byte("after")); err != nil {
+		t.Fatalf("publish after the drop: %v", err)
+	}
+	if got := testwait.Receive(t, "a publish on the subject to reach the subscriber", received); got != "after" {
+		t.Errorf("the subscriber received %q first, want only the publish made after the drop", got)
+	}
 }
 
 // SetLatency slows a proxy that is running: bytes read before it cross at once, and each leg read

@@ -139,10 +139,13 @@ func (s *Service) startCheck(ctx context.Context) bool {
 	return false
 }
 
-// waitAtStart reads both facts every startCheckEvery until both hold (startCheck), then begins
-// serving (beginServing), on a goroutine of its own that the stop channel ends and Stop waits for.
-// It never reads them again in the process.
-func (s *Service) waitAtStart(ctx context.Context) {
+// waitAtStart goes on with the start in the background, on a goroutine of its own that the stop
+// channel ends and Stop waits for: unless checked says the start check has passed already, it
+// reads both facts every startCheckEvery until both hold (startCheck), and it never reads them
+// again in the process; then it stores the served marker, trying every servedRetry until it
+// stands (storeServed), and begins serving (beginServing). checked also says Start's own try of
+// the store has just failed.
+func (s *Service) waitAtStart(ctx context.Context, checked bool) {
 	ctx, cancel := serviceboot.FromStop(context.WithoutCancel(ctx), s.stop)
 	waiting := make(chan struct{})
 	s.mu.Lock()
@@ -151,43 +154,50 @@ func (s *Service) waitAtStart(ctx context.Context) {
 	go func() {
 		defer close(waiting)
 		defer cancel()
-		ticker := time.NewTicker(startCheckEvery)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
+		if !checked {
+			ticker := time.NewTicker(startCheckEvery)
+			defer ticker.Stop()
+			for !checked {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+				checked = s.startCheck(ctx)
+			}
+			if s.servedStored(ctx) {
+				s.begin(ctx)
 				return
-			case <-ticker.C:
 			}
-			if !s.startCheck(ctx) {
-				continue
-			}
-			if err := s.beginServing(ctx); err != nil && ctx.Err() == nil {
-				s.report(listenerwire.HealthUnhealthy, err.Error())
-				s.logger.Error("catch-up start refused", "error", err)
-			}
-			return
+		}
+		if s.storeServed(ctx, true) == nil {
+			s.begin(ctx)
 		}
 	}()
 }
 
-// beginServing ends the start wait (setServing), which adds the endpoints, and while the replica
-// then serves starts what takes work: the queue's consumption, the owner retirements' consumption
-// and the collection.
+// begin is beginServing on the start's background goroutine, which reports a failure as Start
+// reports its own.
+func (s *Service) begin(ctx context.Context) {
+	if err := s.beginServing(ctx); err != nil && ctx.Err() == nil {
+		s.report(listenerwire.HealthUnhealthy, err.Error())
+		s.logger.Error("catch-up start refused", "error", err)
+	}
+}
+
+// beginServing follows the store of the served marker: it starts the served key's reads once a
+// minute (keepServed), ends the start wait (setServing), which adds the endpoints while the hub
+// check passes, begins the collection, whose passes run only while the replica serves, and starts
+// the queue's and the owner retirements' consumptions while it serves (takeWork). The first timer
+// of the served key's reads is made before the endpoints are added.
 func (s *Service) beginServing(ctx context.Context) error {
+	keepCtx, stopKeeping := serviceboot.FromStop(context.WithoutCancel(ctx), s.stop)
+	due, stop := s.hooks.servedTick(keepCtx, servedEvery)
+	s.goTracked(func() {
+		defer stopKeeping()
+		s.keepServed(keepCtx, due, stop)
+	})
 	s.setServing(servingStartWait, true, "")
-	if !s.serving() {
-		return nil
-	}
-	s.mu.Lock()
-	store := s.store
-	s.mu.Unlock()
-	if err := s.consume(ctx, store); err != nil {
-		return err
-	}
-	if err := s.consumeRetirements(ctx); err != nil {
-		return err
-	}
 	s.startCollection(ctx)
-	return nil
+	return s.takeWork(ctx)
 }

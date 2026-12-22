@@ -250,7 +250,11 @@ func TestEveryCatchupEndpointRefusesABodyOfAnotherType(t *testing.T) {
 	}
 	for _, store := range catchuptest.Stores() {
 		want := uint64(0)
-		if store.Name() == bus.Stream {
+		switch store.Name() {
+		case bus.Stream:
+			want = 1
+		case catchuptest.ContextRecordsStream:
+			// The served marker the replica stored at its start.
 			want = 1
 		}
 		stream, err := js.Stream(testnats.Context(t), store.Name())

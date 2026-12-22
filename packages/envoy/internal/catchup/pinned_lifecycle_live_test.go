@@ -41,26 +41,28 @@ func TestTheServiceReplacesOnlyItsEndedPinnedClient(t *testing.T) {
 	if got := proxy.Relayed(); got != 1 {
 		t.Fatalf("startup relayed %d pinned connections, want 1", got)
 	}
-	if subjects := proxy.TakeSubjects(t); len(subjects) != 0 {
-		t.Fatalf("the idle pinned client published on %v, want no stream-subject read", subjects)
+	// The pinned client's one write at the start is its store of served: the guard's read of the
+	// bucket's stream, then the create.
+	served := []string{"$JS.API.STREAM.INFO." + catchuptest.ContextRecordsStream, servedKeySubject}
+	if subjects := proxy.TakeSubjects(t); !slices.Equal(subjects, served) {
+		t.Fatalf("the idle pinned client published on %v, want only its store of served %v and no stream-subject read", subjects, served)
 	}
 
 	proxy.Cut()
 	health := waitPinnedUnavailable(t, service)
-	requireHealthAnswers(t, service, health, http.StatusOK, http.StatusServiceUnavailable)
+	requireHealthAnswers(t, service, health, http.StatusOK, http.StatusOK)
 	if _, err := original.StreamStatus(testwait.Context(t), "KV_"+native.ContextRecordsBucket, ""); !errors.Is(err, bus.ErrConnectionEnded) {
 		t.Fatalf("the old pinned client after the cut answered %v, want ErrConnectionEnded", err)
 	}
 
 	proxy.Restore()
-	health = testwait.Until(t, "the replacement pinned connection to restore readiness", func() (listenerwire.Health, bool) {
-		health := service.Health()
-		return health, health.Status == listenerwire.HealthHealthy
+	replacement := testwait.Until(t, "the replacement pinned connection", func() (*bus.Client, bool) {
+		client, err := catchup.PinnedForTest(service)
+		return client, err == nil && client != original
 	})
-	requireHealthAnswers(t, service, health, http.StatusOK, http.StatusOK)
-	replacement, err := catchup.PinnedForTest(service)
-	if err != nil || replacement == nil || replacement == original {
-		t.Fatalf("replacement pinned client %p, original %p, error %v", replacement, original, err)
+	requireHealthAnswers(t, service, listenerwire.Health{Status: listenerwire.HealthHealthy}, http.StatusOK, http.StatusOK)
+	if replacement == nil || replacement == original {
+		t.Fatalf("replacement pinned client %p, original %p", replacement, original)
 	}
 	if got := proxy.Relayed(); got != 2 {
 		t.Fatalf("restoring the pinned link relayed %d connections, want exactly 2", got)
@@ -440,12 +442,15 @@ func TestAHubReloadThatClosesThePinnedConnectionDialsOneReplacement(t *testing.T
 	}
 }
 
+// waitPinnedUnavailable waits until service has no standing pinned client, so a request that needs
+// one answers unavailable, and answers its health then: healthy, since a closed pinned connection
+// leaves readiness as it leaves the hub check, until its new dial.
 func waitPinnedUnavailable(t *testing.T, service *catchup.Service) listenerwire.Health {
 	t.Helper()
-	return testwait.Until(t, "the service to have no standing pinned client and degraded readiness", func() (listenerwire.Health, bool) {
+	return testwait.Until(t, "the service to have no standing pinned client", func() (listenerwire.Health, bool) {
 		health := service.Health()
 		client, err := catchup.PinnedForTest(service)
-		return health, health.Status == listenerwire.HealthDegraded && health.Error == "the pinned connection to NATS is not connected" && client == nil && catchup.PinnedRefusalCodeForTest(err) == listenerwire.CatchupRefusalUnavailable
+		return health, health.Status == listenerwire.HealthHealthy && client == nil && catchup.PinnedRefusalCodeForTest(err) == listenerwire.CatchupRefusalUnavailable
 	})
 }
 

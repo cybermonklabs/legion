@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -255,12 +256,8 @@ func EndpointSubjects() []string {
 // extra, whose entry for a name wins over one before it (catchup.ReadSettings).
 func Environ(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) []string {
 	t.Helper()
-	urls := make([]string, len(cluster.Servers))
-	for i, server := range cluster.Servers {
-		urls[i] = server.URL()
-	}
 	environ := []string{
-		catchup.NATSURLsSetting + "=" + strings.Join(urls, ","),
+		catchup.NATSURLsSetting + "=" + cluster.URL(),
 		catchup.NATSTokenFileSetting + "=" + cluster.TokenFile(),
 		catchup.ContextCapSetting + "=" + strconv.Itoa(ContextCap),
 		catchup.DispatchHealthURLSetting + "=" + DispatchStepOn(t).URL,
@@ -278,15 +275,16 @@ func New(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) *catch
 // NewWith is New, with configure, when it is not nil, given the service's Config to change before
 // the service is made of it: a test gives the service a clock or a ProfileHistory of its own there,
 // and a test of the catch-up package its hooks. The Config's ProfileHistory is a fresh Histories,
-// its Step StepOn and its Ownership Owned until configure sets others; a test of the start check
-// sets them to nil for the program's own readers.
+// its Step StepOn, its Ownership Owned and its HubGate HubGate(t) until configure sets others; a
+// test of the start check sets Step and Ownership to nil for the program's own readers, and a test
+// of the hub check sets a gate of its own rule (HubGateWith).
 func NewWith(t testing.TB, cluster *testnats.CatchupCluster, configure func(*catchup.Config), extra ...string) *catchup.Service {
 	t.Helper()
 	values, err := catchup.ReadSettings(Environ(t, cluster, extra...))
 	if err != nil {
 		t.Fatalf("the catch-up settings for the cluster: %v", err)
 	}
-	config := catchup.Config{Settings: values, ProfileHistory: NewHistories(), Chain: NewChains(), Step: StepOn{}, Ownership: Owned{}}
+	config := catchup.Config{Settings: values, ProfileHistory: NewHistories(), Chain: NewChains(), Step: StepOn{}, Ownership: Owned{}, HubGate: HubGate(t)}
 	if configure != nil {
 		configure(&config)
 	}
@@ -302,6 +300,20 @@ func NewWith(t testing.TB, cluster *testnats.CatchupCluster, configure func(*cat
 		}
 	})
 	return service
+}
+
+// HubGate is the hub gate maker of a service a test runs in its own process: a gate of t's under
+// natsversion.HubRule{}, a rule that checks no service (bus.NewHubGateForTest), so the service
+// serves on any test server whatever hub rule the test binary takes.
+func HubGate(t testing.TB) bus.HubGateMaker {
+	return HubGateWith(t, natsversion.HubRule{})
+}
+
+// HubGateWith is HubGate under rule.
+func HubGateWith(t testing.TB, rule natsversion.HubRule) bus.HubGateMaker {
+	return func(service natsversion.Service, connections ...func() *natsgo.Conn) *bus.HubGate {
+		return bus.NewHubGateForTest(t, service, rule, connections...)
+	}
 }
 
 // Start is a service of New started on cluster, whose stores the test has made: it returns once

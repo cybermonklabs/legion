@@ -109,10 +109,12 @@ func collectionPass(t *testing.T, c *catchup.CollectorForTest) {
 }
 
 // staysAfterCollection reports whether subject is a key of envoy_context_records that no collection
-// deletes: h.sync, and the generation key a pass creates.
+// deletes: h.sync, the generation key a pass creates, and served, which a replica stores at its
+// start.
 func staysAfterCollection(subject string) bool {
-	_, generation := listenerwire.ParseCatchupGenerationKey(strings.TrimPrefix(subject, "$KV."+native.ContextRecordsBucket+"."))
-	return generation || subject == native.ContextSyncKeySubject
+	key := strings.TrimPrefix(subject, "$KV."+native.ContextRecordsBucket+".")
+	_, generation := listenerwire.ParseCatchupGenerationKey(key)
+	return generation || subject == native.ContextSyncKeySubject || key == listenerwire.CatchupServedKey
 }
 
 func TestCollectionKeepsTheAcceptedSetAndFollowsAfterEarlierRecordsExpire(t *testing.T) {

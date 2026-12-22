@@ -138,8 +138,8 @@ func (c *CatchupCallout) serve(t testing.TB, cluster *CatchupCluster) {
 		o.AllowReconnect, o.MaxReconnect = true, -1
 		return nil
 	}
-	for i, server := range cluster.Servers {
-		conn, err := AwaitConnectSeed(t, server.URL(), cluster.keys.ServiceSeed, reconnect, natsgo.Name("catchup-callout"))
+	for i, url := range cluster.URLs() {
+		conn, err := AwaitConnectSeed(t, url, cluster.keys.ServiceSeed, reconnect, natsgo.Name("catchup-callout"))
 		if err != nil {
 			t.Fatalf("connect the catch-up callout to member %s: %v", cluster.Name(i), err)
 		}
@@ -300,7 +300,7 @@ func (c *CatchupCluster) Callout() *CatchupCallout { return c.callout }
 func (c *CatchupCluster) ConnectCatchup(t testing.TB, member int, user string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
 	token, _ := c.token()
-	conn, err := AwaitConnectSeed(t, c.Servers[member].URL(), "", append([]natsgo.Option{natsgo.UserInfo(user, token)}, opts...)...)
+	conn, err := AwaitConnectSeed(t, c.URLs()[member], "", append([]natsgo.Option{natsgo.UserInfo(user, token)}, opts...)...)
 	if err != nil {
 		t.Fatalf("connect to member %s as %s with the cluster's token: %v", c.Name(member), user, err)
 	}

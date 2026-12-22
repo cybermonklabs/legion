@@ -97,6 +97,14 @@ type CatchupClusterConfig struct {
 	// TokenLife is how long the cluster's token lives from its write (TokenFile, RenewToken); 0
 	// is one hour.
 	TokenLife time.Duration
+	// Image, when not empty, is the NATS image the cluster's three members run as containers,
+	// such as HubImage, routed as one cluster on a Docker network of their own, with the same
+	// accounts, users and auth callout; empty keeps three servers in this process, which link the
+	// module's nats-server and its replace. An image cluster needs Docker and a build with the
+	// natslive tag, and answers what the image's servers do of Connect, ConnectCatchup, URLs, URL,
+	// Name, AwaitReady, AwaitAccountInterest and AwaitStreamApplied, which read its members'
+	// monitoring endpoints; every other method of Cluster reads servers in this process.
+	Image string
 }
 
 // CatchupUser is one nkey user of a catch-up cluster, with the inbox prefix its grant lets it take
@@ -122,10 +130,13 @@ func (u CatchupUser) Options(t testing.TB) []natsgo.Option {
 	return options
 }
 
-// CatchupCluster is a three-server cluster in this process with the two accounts of the native path
-// (StartCatchupCluster), its users, its auth callout and its token.
+// CatchupCluster is a three-server cluster with the two accounts of the native path
+// (StartCatchupCluster), its users, its auth callout and its token: in this process, or in
+// containers of CatchupClusterConfig.Image.
 type CatchupCluster struct {
 	*Cluster
+	// images are the members of an image cluster, nil for one in this process.
+	images []catchupImage
 	// Operator may subscribe to anything and publish anything but a session's requests
 	// (catchupSessionRequests), so no store-account identity forges a request that the service
 	// takes as a session's: the one store-account user that may subscribe to catchupImportReplies
@@ -199,7 +210,8 @@ type CatchupCluster struct {
 // shutdown waits for each replicated consumer to write its last Raft snapshot, which on a loaded
 // node's disk can outlast the stop's bound (Server.stop), and on a memory filesystem waits on no
 // disk. At the test's end it fails the test for each running member whose JetStream is shut down
-// (reportOutOfRoom).
+// (reportOutOfRoom). An image cluster (config.Image) keeps its stores in its containers, and runs
+// neither check.
 func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupCluster {
 	t.Helper()
 	if config.ResponseThreshold <= 0 {
@@ -255,6 +267,15 @@ func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupClus
 			t.Fatalf("a catch-up cluster's session ids name %q twice", sid)
 		}
 		c.sessions[sid] = newCatchupUser(t, "")
+	}
+	if config.Image != "" {
+		if startCatchupImages == nil {
+			t.Fatalf("a catch-up cluster of the image %s needs a build with the natslive tag", config.Image)
+		}
+		c.images = startCatchupImages(t, config.Image, c.authorization(t, config))
+		c.AwaitReady(t)
+		c.callout.serve(t, c)
+		return c
 	}
 	requireMemoryFilesystem(t, memoryRoot)
 	requireMemoryRoom(t, memoryRoot, config.StoreRoom)
@@ -447,7 +468,7 @@ func (c *CatchupCluster) Session(t testing.TB, sid, ctx string) CatchupUser {
 // the test on a refusal.
 func (c *CatchupCluster) Connect(t testing.TB, member int, user CatchupUser, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
-	uri := c.Servers[member].URL()
+	uri := c.URLs()[member]
 	conn, err := AwaitConnectSeed(t, uri, "", append(user.Options(t), opts...)...)
 	if err != nil {
 		t.Fatalf("connect to member %s as %s: %v", c.Name(member), user.Public, err)

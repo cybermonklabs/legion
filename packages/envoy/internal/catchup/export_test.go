@@ -81,13 +81,19 @@ type Hooks struct {
 	// before the next one: it answers the channel the timer fires on, and ctx ends once run no
 	// longer waits for it.
 	PassTimer func(ctx context.Context, d time.Duration) <-chan time.Time
+	// ServedTimer makes each timer of the served key's reads while the replica serves: it answers
+	// the channel the timer fires on, and ctx ends once the replica no longer waits for it.
+	ServedTimer func(ctx context.Context, d time.Duration) <-chan time.Time
 	// RetentionTTL is the session copy TTL the retention rule reads, zero for 72 hours.
 	RetentionTTL time.Duration
 	// VisibilityFreshness is how long before the newest message of ENVOY_NOTIFICATIONS a pass
 	// record may have been stored for the visibility it names to decide a scope, zero for 60
 	// seconds.
 	VisibilityFreshness time.Duration
-	PinnedURLs          []string
+	// PinnedURLs are the URLs the pinned connection dials and AnswerURLs those the answering
+	// connection dials, each nil for Settings.NATSURLs.
+	PinnedURLs []string
+	AnswerURLs []string
 	// ClockSkew is S, the bound the retention rule and the fallback sync's skip window take for the
 	// skew between the replica's clock and the servers', nil for contracts.ClockSkewBound.
 	ClockSkew *time.Duration
@@ -141,6 +147,7 @@ func SetHooks(cfg *Config, h Hooks) {
 		classified:          h.Classified,
 		claimReading:        h.ClaimReading,
 		passTimer:           h.PassTimer,
+		servedTimer:         h.ServedTimer,
 		retentionTTL:        h.RetentionTTL,
 		visibilityFreshness: h.VisibilityFreshness,
 		clockSkew:           h.ClockSkew,
@@ -153,6 +160,7 @@ func SetHooks(cfg *Config, h Hooks) {
 		passApplied:         h.PassApplied,
 		passReading:         h.PassReading,
 		pinnedURLs:          slices.Clone(h.PinnedURLs),
+		answerURLs:          slices.Clone(h.AnswerURLs),
 		owedObserving:       new(atomic.Int64),
 	}
 }

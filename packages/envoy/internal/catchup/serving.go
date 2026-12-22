@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -60,8 +61,9 @@ func (g *servingGate) allHold() bool {
 // served and cause turns false, it at once stops the NATS Services service on the answering
 // connection, so it holds no endpoint subscription and answers no $SRV.PING, runs each function
 // registered with onStopServing, and logs reason. When every cause holds again, it adds the service
-// and its endpoints again (serveEndpoints); a registration that fails reports the replica
-// unhealthy, since nothing then serves while every cause holds.
+// and its endpoints again (serveEndpoints) and starts again the consumptions it stopped
+// (takeWork); a registration that fails reports the replica unhealthy, since nothing then serves
+// while every cause holds.
 func (s *Service) setServing(cause servingCause, holds bool, reason string) {
 	s.servingMu.Lock()
 	defer s.servingMu.Unlock()
@@ -104,6 +106,14 @@ func (s *Service) setServing(cause servingCause, holds bool, reason string) {
 			return
 		}
 		gate.registered = true
+		s.goTracked(func() {
+			ctx, cancel := serviceboot.FromStop(context.Background(), s.stop)
+			defer cancel()
+			if err := s.takeWork(ctx); err != nil && ctx.Err() == nil {
+				s.report(listenerwire.HealthUnhealthy, err.Error())
+				s.logger.Error("catch-up could not take requests again", "error", err)
+			}
+		})
 	}
 }
 
@@ -127,4 +137,54 @@ func (s *Service) onStopServing(stop func(ctx context.Context)) {
 	s.servingMu.Lock()
 	defer s.servingMu.Unlock()
 	s.gate.stops = append(s.gate.stops, stop)
+}
+
+// takeWork starts the queue's consumption (consume) and the owner retirements' consumption
+// (consumeRetirements), each where it does not run, while the replica serves; a stop of serving
+// stops both (dropWork), so a replica that serves nothing pulls no request.
+func (s *Service) takeWork(ctx context.Context) error {
+	s.workMu.Lock()
+	defer s.workMu.Unlock()
+	if !s.serving() || s.stopped() {
+		return nil
+	}
+	s.mu.Lock()
+	store, consuming, retiring := s.store, s.consumption != nil, s.retirements != nil
+	s.mu.Unlock()
+	if !consuming {
+		if err := s.consume(ctx, store); err != nil {
+			return err
+		}
+	}
+	if !retiring {
+		if err := s.consumeRetirements(ctx); err != nil {
+			return err
+		}
+	}
+	if !s.serving() || s.stopped() {
+		s.dropWorkLocked()
+	}
+	return nil
+}
+
+// dropWork stops the queue's and the owner retirements' consumptions: each pulls no more and
+// returns once its handlers have sent their outcomes.
+func (s *Service) dropWork() {
+	s.workMu.Lock()
+	defer s.workMu.Unlock()
+	s.dropWorkLocked()
+}
+
+func (s *Service) dropWorkLocked() {
+	s.mu.Lock()
+	consumption, retirements := s.consumption, s.retirements
+	s.consumption, s.retirements = nil, nil
+	s.mu.Unlock()
+	for _, c := range []*bus.Consumption{consumption, retirements} {
+		if c != nil {
+			if err := c.Stop(); err != nil {
+				s.logger.Warn("catch-up's stop of a consumption failed to send an outcome", "error", err)
+			}
+		}
+	}
 }

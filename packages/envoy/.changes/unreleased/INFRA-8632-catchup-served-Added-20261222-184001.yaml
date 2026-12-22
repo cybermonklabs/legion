@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Once its start check and hub check pass, an `envoy-catchup` replica stores its `served` marker in
+  `envoy_context_records`, on its pinned connection, before it answers any request, makes its first
+  collection pass or stores its first generation key, and serves nothing until the marker stands: a
+  store that is refused, or whose outcome is unknown, is tried again each second. It creates the key
+  where none stands or over a delete or purge marker at that marker's revision, writes over any
+  other put at that put's revision, takes catch-up's own marker, any replica's, as stored, and logs
+  the sequence each store replaced. While it serves it reads the key at the stream's leader once a
+  minute and stores its marker again the same way. It never deletes or purges the key, and a
+  collection pass leaves it alone. `bus.LeaderEntry` gains the headers its message was stored with.
+time: 2026-12-22T18:40:01Z
+custom:
+    Issue: INFRA-8632

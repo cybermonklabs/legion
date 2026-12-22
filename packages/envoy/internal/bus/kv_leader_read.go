@@ -212,16 +212,19 @@ const (
 
 // LeaderEntry is a key's newest message read from the bucket's stream leader (ReadFromLeader),
 // classified: its kind, the sequence it is stored at (Revision, 0 for an absent key, the true
-// stored sequence otherwise and never a copied one), and the value of a writer's put (nil for every
-// other kind). It is the reading every caller of ReadFromLeader that decides a delete, or the
-// revision a write is fenced on, shares. GetLatestFromLeader, the leader read of internal/session's
-// registration writes, builds none: it answers a LatestEntry, with a put the server wrote as Entry
-// nil beside nats.ErrKeyNotFound at the revision that put is stored at. Both judge a put by
-// isServerWritten, so a new kind of server-written message is classified in one place.
+// stored sequence otherwise and never a copied one), and the value and the stored headers of a
+// writer's put (nil for every other kind), so a reader tells a put its own conditional write
+// stored, which keeps that write's Nats-Expected-Last-Subject-Sequence, from another. It is the
+// reading every caller of ReadFromLeader that decides a delete, or the revision a write is fenced
+// on, shares. GetLatestFromLeader, the leader read of internal/session's registration writes,
+// builds none: it answers a LatestEntry, with a put the server wrote as Entry nil beside
+// nats.ErrKeyNotFound at the revision that put is stored at. Both judge a put by isServerWritten,
+// so a new kind of server-written message is classified in one place.
 type LeaderEntry struct {
 	Kind     LeaderKind
 	Revision uint64
 	Value    []byte
+	Header   nats.Header
 }
 
 // WrittenByServer reports whether the leader's newest message for the key is a put the server wrote
@@ -246,7 +249,11 @@ func (kv KeyValue) ReadFromLeader(ctx context.Context, key string) (LeaderEntry,
 	case isServerWritten(newest):
 		return LeaderEntry{Kind: LeaderServerWritten, Revision: newest.Revision()}, nil
 	default:
-		return LeaderEntry{Kind: LeaderPut, Revision: newest.Revision(), Value: newest.Value()}, nil
+		entry := LeaderEntry{Kind: LeaderPut, Revision: newest.Revision(), Value: newest.Value()}
+		if read, ok := newest.(leaderEntry); ok {
+			entry.Header = read.header
+		}
+		return entry, nil
 	}
 }
 

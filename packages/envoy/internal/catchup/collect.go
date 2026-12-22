@@ -88,11 +88,19 @@ func (s *Service) collectContext(ctx context.Context, conn *bus.Client, h head) 
 }
 
 // run starts a pass at once, and each next one every after the start of the pass before, by the
-// service's clock, or at once when that pass ran past its hour mark (markedPass).
+// service's clock, or at once when that pass ran past its hour mark (markedPass). A pass falling
+// due while the replica serves nothing or its hub check refuses (mayWork) does not start, and the
+// next is due every after it.
 func (c collector) run(ctx context.Context) error {
 	for {
 		start := c.s.now()
-		late, err := c.markedPass(ctx)
+		var late bool
+		var err error
+		if c.s.mayWork(ctx) {
+			late, err = c.markedPass(ctx)
+		} else {
+			c.s.logger.Info(passSkippedLine)
+		}
 		if err != nil && ctx.Err() == nil {
 			c.s.logger.Warn("catch-up's collection pass ended early; the next pass starts again from the bucket's first key", "error", err)
 		}
@@ -268,7 +276,7 @@ func (c collector) scan(ctx context.Context) (*collectionPass, error) {
 			continue
 		}
 		key := strings.TrimPrefix(msg.Subject, prefix)
-		if _, generation := listenerwire.ParseCatchupGenerationKey(key); generation || key == native.ContextSyncKey {
+		if _, generation := listenerwire.ParseCatchupGenerationKey(key); generation || key == native.ContextSyncKey || key == listenerwire.CatchupServedKey {
 			continue
 		}
 		// A session's read-fence key names no head; deleteReadFence removes it with the session's
