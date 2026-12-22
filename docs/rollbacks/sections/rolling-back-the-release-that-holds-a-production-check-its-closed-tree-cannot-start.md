@@ -1,6 +1,6 @@
 # Rolling back the release that holds a production check its closed tree cannot start
 
-This release tells the project's controller when a closed tree cannot start the role of an open production check or when an operator must replace its pod.
+This release tells the project's controller when a closed tree cannot start a production check's role or its pod needs operator action before it can be replaced.
 It queues a `controller_notice` row with payload kind `production-check-held`, with no new migration or outbox kind.
 An earlier daemon cannot decode that notice kind and will retry the row, which prevents later writes on the issue's board lane from running in order.
 
