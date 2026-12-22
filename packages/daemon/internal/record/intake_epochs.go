@@ -223,9 +223,9 @@ func AdoptIntakeStream(ctx context.Context, tx pg.Tx, consumer string, epoch int
 func BindIntakeConsumer(ctx context.Context, tx pg.Tx, epoch IntakeEpoch) error {
 	_, err := tx.Exec(ctx, pg.Write(`update intake_epochs set physical = $3, consumer_created = $4, stream_created = $5,
 		start_seq = $6, checkpoint_seq = $7, checkpoint_time = $8, checkpoint_dispatch_id = nullif($9, 0),
-		opened_at = coalesce(opened_at, now()) where consumer = $1 and epoch = $2`,
+		filters = $10, opened_at = coalesce(opened_at, now()) where consumer = $1 and epoch = $2`,
 		epoch.Consumer, epoch.Epoch, epoch.Physical, epoch.ConsumerCreated, epoch.StreamCreated,
-		int64(epoch.StartSeq), int64(epoch.CheckpointSeq), epoch.CheckpointTime, epoch.CheckpointDispatchID))
+		int64(epoch.StartSeq), int64(epoch.CheckpointSeq), epoch.CheckpointTime, epoch.CheckpointDispatchID, epoch.Filters))
 	return err
 }
 
