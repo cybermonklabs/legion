@@ -50,7 +50,7 @@ func newBoundRig(t *testing.T, now time.Time) *boundRig {
 	rig.url = server.URL + "/graphql"
 	rig.counter = NewCounterWithClock(func() time.Time { return rig.now })
 	rig.counter.Register("ghs_first", "101")
-	rig.client = &http.Client{Transport: rig.counter.Transport(nil)}
+	rig.client = &http.Client{Transport: rig.counter.Transport(server.URL, nil)}
 	return rig
 }
 

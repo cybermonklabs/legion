@@ -68,12 +68,13 @@ func (w *driveWorld) cut(t *testing.T) string {
 // a document's text read answers and the one the decisions read answers as an open question, the
 // reasons a review and an approval give, an ask with two options answered with a text, an ask
 // declined with a note, an ask resolved with a reason, the reason an issue's components give for
-// touching none, a priority description edited once, a handoff body holding strings and a proof
-// list, a check result with an observed text, the replies that answer a block, the mentions the
-// reference reads answer, the spec's requirement at proposed, which the proposed read answers, the
-// two questions the related reads find, the publication that carries a person's answer to a
-// session, a person's Rewrite of four asks, whose original wording every ask read answers, and a
-// review of the spec, whose reason the issue, Inbox and replies reads answer in its approval gate.
+// touching none, a priority description edited once to cite a lens, a handoff body holding
+// strings and a proof list, a check result with an observed text, the replies that answer a
+// block, the mentions the reference reads answer, the spec's requirement at proposed, which the
+// proposed read answers, the two questions the related reads find, the publication that carries
+// a person's answer to a session, a person's Rewrite of four asks, whose original wording every
+// ask read answers, and a review of the spec, whose reason the issue, Inbox and replies reads
+// answer in its approval gate.
 // Each write names its answer, so a seed that no longer writes what it wrote fails here rather
 // than leaving a path with no text.
 func (w *driveWorld) seedStoredTexts(t *testing.T) {
@@ -168,10 +169,6 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	// The reason the issue's components give for touching none.
 	write("the reason the issue's components give", http.MethodPatch, "/api/v1/issues/"+issue,
 		map[string]any{"components": map[string]any{"mode": "none", "reason": "It touches no **component**: it changes a read alone."}}, http.StatusOK)
-
-	// The priority's description, edited once, so its history holds an act stating one.
-	write("the priority's description, edited once", http.MethodPatch, "/api/v1/priorities/"+w.values["priority"],
-		map[string]any{"description": "Every read row is driven, and each **tree** read."}, http.StatusOK)
 
 	// A handoff whose body holds strings and a proof list, the latest of its phase.
 	w.asSession(t, driveSession, http.MethodPost, "/api/v1/issues/"+issue+"/handoffs/"+w.values["phase"],
@@ -397,6 +394,12 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	w.values["premortemRef"] = url.QueryEscape(premortem.Address)
 	w.values["riskRef"] = url.QueryEscape(risk.Address)
 	w.values["constraintRef"] = url.QueryEscape(standard.Address)
+
+	// The priority's description, edited once, so its history holds an act stating one. It cites
+	// the lens, so the priorities listings answer the lens among the references the description
+	// cites (description_references), a member whose name carries a tree (nameTreeKinds).
+	write("the priority's description, edited once to cite the lens", http.MethodPatch, "/api/v1/priorities/"+w.values["priority"],
+		map[string]any{"description": "Every read row is driven, and each **tree** read, as " + lens.Address + " decides."}, http.StatusOK)
 
 	// The issue, Inbox and replies reads answer the primary document's gate approval.
 	// Review after the rewrites, so its reason belongs to the latest spec version.
