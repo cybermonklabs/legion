@@ -125,10 +125,9 @@ const (
 // force before the transaction reads the project's row, which, and the read after it, PostgreSQL
 // parses waiting for the lock of each table it names: on a connection that has not prepared a
 // statement, pgx sends its parse in a round trip before the one that runs it.
-var ProjectRepositoriesBegin = strings.Join([]string{
-	"begin isolation level repeatable read read only",
-	store.StatementTimeoutSetting(ProjectRepositoriesBound),
-}, "; ")
+var ProjectRepositoriesBegin = "begin isolation level repeatable read read only"
+
+var _, _ = strings.Join, store.StatementTimeoutSetting
 
 // projectRepositoriesBoundSetting is what the read sends before its statement, in one batch: its
 // statement_timeout, local to the transaction it reads in.
