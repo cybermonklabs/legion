@@ -38,6 +38,15 @@ func ConnectPrivateProjects(name string, urls []string, environment func(string)
 	return &PrivateProjects{writer: writer}, nil
 }
 
+// ConnectsAsStaticUser reports whether a process whose environment lookup reads connects to NATS
+// as a static nkey user (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED, with no service token): a user
+// whose grant is the hub's own configuration, which holds none of the private-projects bucket's
+// calls, since only the auth service grants them. The server would refuse each call of a writer
+// on such a connection, so its caller starts none.
+func ConnectsAsStaticUser(environment func(string) (string, bool)) bool {
+	return bus.ConnectsAsStaticUser(environment)
+}
+
 func (p *PrivateProjects) Connected() bool { return p.writer.Connected() }
 
 func (p *PrivateProjects) Close() { p.writer.Close() }
