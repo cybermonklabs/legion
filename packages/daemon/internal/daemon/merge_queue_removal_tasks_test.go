@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -37,11 +36,15 @@ import (
 //     merging, where b runs its merge; the same holds. Its control, the merging rule's reader of the
 //     issue's one merge pull request (MergeRunPullRequestRow naming no task) in place of the pull
 //     request's own task's, finds none where two tasks merge and drops the removal in every row.
-//  3. a runs its merge, holding the merger's agent, and b's implementer completes b's step, so b
-//     enters its merge and its merger's start waits for that agent. The removal is read once and
-//     kept for b's one owed merger start: nothing is published to the merger and the merger is not
-//     woken while it works a's merge. Once a's pull request merges and b's merger starts, that
-//     start's session is told of b's removal once. Its control, a delivery to the claim that holds
+//  3. a runs its merge, holding the merger's agent, and b stands at its merge with no merge run
+//     open: its merger's start waits for that agent (D4). The removal is read once and kept for
+//     b's one owed merger start: nothing is published to the merger and the merger is not woken
+//     while it works a's merge. Then a's pull request merges and b's merge run opens on the
+//     merger's claim, as the start of b's merger the take frees opens it (workflow's
+//     StartWaitedStep); the merger is woken and its session is told of b's removal once. The test
+//     opens that run itself: at this release a task's merge gate waits for every other task to be
+//     done, so b reaches its merge only once a's merge is taken, and no flow of the engine puts b
+//     at its merge while a's merge holds the agent. Its control, a delivery to the claim that holds
 //     the merger's agent now, tells the merger of b's removal while it works a's merge, inside the
 //     quiet window.
 //
@@ -49,9 +52,9 @@ import (
 func TestAMergeQueueRemovalReachesTheMergerOfItsOwnTask(t *testing.T) {
 	t.Parallel()
 	rig := newDequeueRig(t)
-	beside := rig.seedTwoMerges(t, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, false, record.TaskPlace{Kind: record.PlaceMerge})
-	held := rig.seedTwoMerges(t, phase.Merging, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, true, record.TaskPlace{Kind: record.PlaceMerge})
-	waits := rig.seedTwoMerges(t, phase.Implementing, record.TaskPlace{Kind: record.PlaceMerge}, false, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
+	beside := rig.seedTwoMerges(t, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, false, true)
+	held := rig.seedTwoMerges(t, phase.Merging, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, true, true)
+	waits := rig.seedTwoMerges(t, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge}, false, false)
 	rig.boot(t)
 
 	t.Run("b's merger is told while a works its step", func(t *testing.T) {
@@ -67,28 +70,27 @@ func TestAMergeQueueRemovalReachesTheMergerOfItsOwnTask(t *testing.T) {
 	})
 }
 
-// twoMerges is one row's issue: its key, the phase it was seeded in, a's and b's pull requests,
+// twoMerges is one row's issue: its key, the phase it was seeded in, and a's and b's pull requests,
 // each as the stand-ins serve it, on the branch its task runs on, and with the claim whose topic
-// the row reads (a's worker on a's, b's merger on b's), and the claim of b's implementer.
+// the row reads (a's worker on a's, b's merger on b's).
 type twoMerges struct {
-	key          string
-	stands       phase.Phase
-	a, b         dequeueIssue
-	bImplementer claim.Token
+	key    string
+	stands phase.Phase
+	a, b   dequeueIssue
 }
 
 // seedTwoMerges records, before the boot, one issue standing in stands whose plan holds a and b,
 // each an implementer's step that needs nothing, so each merges by itself (plan.Merging). a runs at
-// aAt, held there where aHeld says so, and b runs at bAt, each under its implementer at its step
-// (a's the role's own agent, b's its second, implementer-2) and under the merger's claim at its
-// merge, its run open. The run walks each task's retro beside its merge, as a run this release
-// starts does (record.Store.MarkRunStarted), so a task's line ends at its merge. Each task runs on
-// the branch its first start gave it, with its own pull request open there, which its runs name.
-// Every claim is released, as in seed. The issue is first seeded through seedWorkflowTree, whose
-// default plan is then replaced, as
+// aAt, held there where aHeld says so, under its implementer at a step and under the merger's claim
+// at its merge; b stands at its merge, under the merger's claim, its merge run open where bRuns
+// says so and otherwise ended, as an earlier attempt left it. The run walks each task's retro
+// beside its merge, as a run this release starts does (record.Store.MarkRunStarted), so a task's
+// line ends at its merge. Each task runs on the branch its first start gave it, with its own pull
+// request open there, which its runs name. Every claim is released, as in seed. The issue is first
+// seeded through seedWorkflowTree, whose default plan is then replaced, as
 // TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep replaces it, and the workflow's one writer
 // must put the issue where it was seeded (writesAsSeeded).
-func (r *dequeueRig) seedTwoMerges(t *testing.T, stands phase.Phase, aAt record.TaskPlace, aHeld bool, bAt record.TaskPlace) twoMerges {
+func (r *dequeueRig) seedTwoMerges(t *testing.T, stands phase.Phase, aAt record.TaskPlace, aHeld, bRuns bool) twoMerges {
 	t.Helper()
 	index := len(r.issues) + 1
 	key := r.cfg.Project + "-" + strconv.Itoa(index)
@@ -100,15 +102,7 @@ func (r *dequeueRig) seedTwoMerges(t *testing.T, stands phase.Phase, aAt record.
 	}
 	seedWorkflowTree(t, r.cfg.PostgresDSN, r.project, startedAgainIssue(r.cfg, key, key, stands), claims...)
 
-	bImplementer, err := claim.AgentToken(r.project, key, claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber))
-	if err != nil {
-		t.Fatal(err)
-	}
-	bWorker := merger
-	if bAt.Kind == record.PlaceStep {
-		bWorker = supervise.Claim{Token: bImplementer, Role: claim.RoleImplementer}
-	}
-	c := twoMerges{key: key, stands: stands, bImplementer: bImplementer,
+	c := twoMerges{key: key, stands: stands,
 		a: dequeueIssue{key: key, number: 300 + index, head: dequeueHead(300 + index), merger: aWorker.Token},
 		b: dequeueIssue{key: key, number: 301 + index, head: dequeueHead(301 + index), merger: merger.Token}}
 	c.a.topic = notify.RoleTopicPrefix + string(c.a.merger)
@@ -122,7 +116,7 @@ func (r *dequeueRig) seedTwoMerges(t *testing.T, stands phase.Phase, aAt record.
 		GivenBy: architect, GivenAt: now}
 	tasks := []record.PlanTask{
 		{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Change a.", State: record.TaskRunning, Place: aAt},
-		{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Change b.", State: record.TaskRunning, Place: bAt},
+		{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Change b.", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceMerge}},
 	}
 	steps := []record.PlanStep{
 		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation", Agent: claim.RoleAgentName(claim.RoleImplementer)},
@@ -153,7 +147,8 @@ func (r *dequeueRig) seedTwoMerges(t *testing.T, stands phase.Phase, aAt record.
 			pull   *dequeueIssue
 			place  record.TaskPlace
 			worker supervise.Claim
-		}{{"a", &c.a, aAt, aWorker}, {"b", &c.b, bAt, bWorker}} {
+			open   bool
+		}{{"a", &c.a, aAt, aWorker, true}, {"b", &c.b, record.TaskPlace{Kind: record.PlaceMerge}, merger, bRuns}} {
 			id := storedTaskID(t, tx, r.records, key, 1, started.task)
 			branch, err := r.records.AssignTaskBranch(ctx, tx, id)
 			if err != nil {
@@ -169,13 +164,19 @@ func (r *dequeueRig) seedTwoMerges(t *testing.T, stands phase.Phase, aAt record.
 			if started.place.Kind == record.PlaceStep {
 				step = started.place.Position
 			}
-			if _, err := r.records.StartRun(ctx, tx, id, started.place, record.RunStart{Claim: started.worker.Token, StartedAt: now,
+			run, err := r.records.StartRun(ctx, tx, id, started.place, record.RunStart{Claim: started.worker.Token, StartedAt: now,
 				Record: func(ref record.StepRef) record.StepRecord {
 					return record.StepRecord{ID: workflow.StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts()),
 						Task: started.task, Step: step, Kind: started.place.Kind, Role: string(started.worker.Role),
 						Agent: string(started.worker.Token), Generation: 1, StartedAt: &now}
-				}}); err != nil {
+				}})
+			if err != nil {
 				return err
+			}
+			if !started.open {
+				if _, _, err := r.records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+					return err
+				}
 			}
 		}
 		if aHeld {
@@ -244,47 +245,15 @@ func (r *dequeueRig) removalReachesB(t *testing.T, c twoMerges) {
 }
 
 // removalWaitsForBsStart holds that b's removal, read while a's merge holds the merger's agent and
-// b waits for it, reaches the merger only with b's own merger start. b's implementer completes its
-// step at b's head, as its completion route applies the fact, so b enters its merge, and its
-// merger's start waits for the agent a's merge holds (record.StepWaitAgent). After the read, nothing
-// is published to the merger and the merger is not woken while a's merge runs; once a's pull
-// request merges, the merger is woken for b's start, and its session is told of b's removal once,
-// after b's merge run opened. GitHub is read once for the removal.
+// b's merger start waits for it, reaches the merger only with b's own merge run. After the read,
+// nothing is published to the merger and the merger is not woken while a's merge runs. Then a's
+// pull request merges, and once its take moved a, b's merge run opens on the merger's claim, as the
+// start of b's merger opens it (workflow's StartWaitedStep, which the take's freeing of the agent
+// owes under D4): the merger is woken and its session is told of b's removal once. GitHub is read
+// once for the removal.
 func (r *dequeueRig) removalWaitsForBsStart(t *testing.T, c twoMerges) {
 	t.Helper()
-	if result, err := complete(t, context.Background(), r.pool, "implemented-b-"+c.key, intake.HandoffComplete{Generation: 1, Issue: c.key,
-		Role: claim.RoleImplementer, Claim: c.bImplementer, Task: "b", Summary: "implemented b", Commit: c.b.head,
-		HandoffRecord: "impl-b-" + c.key, HandoffVersion: 1}, r.engine); err != nil || result.Refusal != nil {
-		t.Fatalf("b's implementer's completion at %s = %+v, %v; want it taken", c.b.head, result.Refusal, err)
-	}
-	var state, kind, wait string
-	var openRuns []string
-	read := func() bool {
-		ctx := context.Background()
-		if err := r.pool.QueryRow(ctx, `select state, running_kind, step_wait from plan_tasks where issue = $1 and generation = 1 and task = 'b'`,
-			c.key).Scan(&state, &kind, &wait); err != nil {
-			t.Fatalf("read b's row: %v", err)
-		}
-		rows, err := r.pool.Query(ctx, `select task || '/' || kind || '/' || claim from step_starts where issue = $1 and generation = 1 and run = 'open' order by task, kind`, c.key)
-		if err != nil {
-			t.Fatalf("read the open runs of %s: %v", c.key, err)
-		}
-		defer rows.Close()
-		openRuns = openRuns[:0]
-		for rows.Next() {
-			var run string
-			if err := rows.Scan(&run); err != nil {
-				t.Fatal(err)
-			}
-			openRuns = append(openRuns, run)
-		}
-		return kind == string(record.PlaceMerge) && wait == string(record.StepWaitAgent)
-	}
-	if !testwait.Holds(testwait.Bounded(t, dequeueWait, time.Second), dequeuePoll, read) {
-		t.Fatalf("after b's implementer's completion b stands %s at %q waiting for %q, with the open runs %v; want b at its merge waiting for the merger's agent, which a's merge holds",
-			state, kind, wait, openRuns)
-	}
-	published := time.Now().UTC()
+	ctx := context.Background()
 	reads := r.publishBRemoval(t, c)
 	r.await(t, "the read of b's pull request to finish", func() bool {
 		return len(r.logged(t, dequeueReadLine, c.key)) >= 1 && outboxRowsOfKind(t, r.pool, c.key, record.OutboxKindMergeQueueRead) == 0
@@ -297,8 +266,30 @@ func (r *dequeueRig) removalWaitsForBsStart(t *testing.T, c twoMerges) {
 			r.listener.accepted(c.b.topic), r.listener.refused(c.b.topic), len(resumesOf(r.rt, c.b.merger)))
 	}
 	r.publishAs(t, r.cfg.Project+"-merged-"+c.key+"-a", c.a, c.a.head, mergedKeysOn(c.a.branch, dequeueHead(7000+c.a.number)))
+	r.await(t, "the take of a's merge", func() bool {
+		var state string
+		if err := r.pool.QueryRow(ctx, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'a'`, c.key).Scan(&state); err != nil {
+			t.Fatalf("read a's state: %v", err)
+		}
+		return state != string(record.TaskRunning)
+	})
+	if delivered, resumes := r.listener.accepted(c.b.topic), resumesOf(r.rt, c.b.merger); len(delivered) != 0 || len(resumes) != 0 {
+		t.Fatalf("before b's merge run opened the merger's topic was delivered %v and the runtime resumed it %d times; want neither", delivered, len(resumes))
+	}
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		now := time.Now().UTC()
+		_, err := r.records.StartRun(ctx, tx, storedTaskID(t, tx, r.records, c.key, 1, "b"), record.TaskPlace{Kind: record.PlaceMerge},
+			record.RunStart{Claim: c.b.merger, StartedAt: now, Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts()), Task: "b",
+					Kind: record.PlaceMerge, Role: string(claim.RoleMerger), Agent: string(c.b.merger), Generation: 1, StartedAt: &now}
+			}})
+		return err
+	}); err != nil {
+		t.Fatalf("open b's merge run on %s: %v", c.b.merger, err)
+	}
 	if !testwait.Holds(testwait.Bounded(t, dequeueWait, time.Second), dequeuePoll, func() bool { return len(resumesOf(r.rt, c.b.merger)) >= 1 }) {
-		t.Fatalf("the merger %s was not woken for b's merger start once a's pull request merged", c.b.merger)
+		t.Fatalf("the merger %s was not woken for b's removal once b's merge run opened; the row last waited on %q",
+			c.b.merger, r.lastError(t, c.key, record.OutboxKindMergeQueueRemoval))
 	}
 	r.registerWoken(t, c.b)
 	r.listener.holds(c.b.topic)
@@ -306,14 +297,6 @@ func (r *dequeueRig) removalWaitsForBsStart(t *testing.T, c twoMerges) {
 		return len(r.listener.accepted(c.b.topic)) >= 1
 	})
 	r.told(t, c.b, false)
-	var started time.Time
-	if err := r.pool.QueryRow(context.Background(), `select coalesce(max(started_at), 'epoch') from step_starts where issue = $1 and task = 'b' and kind = $2`,
-		c.key, record.PlaceMerge).Scan(&started); err != nil {
-		t.Fatal(err)
-	}
-	if !started.After(published) {
-		t.Fatalf("b's latest merge run started at %s, before b's removal at %s: the removal reached no start of b's merger", started, published)
-	}
 }
 
 // mergedKeysOn is mergedKeys for a closed pull request on branch, merged into mergeCommit.
