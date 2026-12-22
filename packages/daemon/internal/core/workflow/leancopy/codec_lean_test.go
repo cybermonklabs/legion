@@ -433,6 +433,19 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			}
 		})
 	}
+	t.Run("ReceiptFields", func(t *testing.T) {
+		t.Parallel()
+		cases := []workflow.Attestation{
+			{ReturnedFor: "é", ReturnedKnown: false},
+			{ReturnedFor: "", ReturnedKnown: false},
+			{ReturnedFor: "x", ReturnedKnown: true},
+			{ReturnedFor: "", ReturnedKnown: true},
+		}
+		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindAttestation, cases,
+			leancopy.PutAttestation, leancopy.GetAttestation, leancopy.MarkAttestation); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("Load", func(t *testing.T) {
 		t.Parallel()
 		for i, s := range codecValues((*codecGen).state) {

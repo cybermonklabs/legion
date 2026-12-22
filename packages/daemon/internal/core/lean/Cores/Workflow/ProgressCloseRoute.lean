@@ -175,7 +175,7 @@ theorem fact1_route :
     (step r0 reported).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
       r1.evidence = [{ task := "a", attester := "c", position := 1, entry := 1, attempt := 1, sourceHead := "a1",
                        readHead := "c1", verdict := VerdictFail, report := "rec-rev",
-                       returnedFor := some "1:1:returned:0" }] ∧
+                       returnedValue := "1:1:returned:0", returnedKnown := true }] ∧
       (r1.tasks.getD 0 default).state = TaskRunning ∧ (r1.tasks.getD 0 default).«at» = 1 ∧
       (r1.tasks.getD 0 default).passedHead = "a1" ∧ StartOwed r1 (r1.tasks.getD 0 default) ∧
       (r1.tasks.getD 1 default).wait = WaitAttestation := by

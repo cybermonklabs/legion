@@ -239,7 +239,7 @@ theorem acts1_ok : FactActs step 210 [] [] r0 [] acts1 := by
 (`core/workflow/attest.go:579, 1153`). -/
 def cFailA : Attestation :=
   { task := "a", attester := "c", position := 1, entry := 3, attempt := 2, sourceHead := "h0", readHead := "hc0",
-    verdict := VerdictFail, report := "rec-c3", returnedFor := some "3:2:returned:0" }
+    verdict := VerdictFail, report := "rec-c3", returnedValue := "3:2:returned:0", returnedKnown := true }
 
 /-- Fact 1 as the copy takes it: `a` runs again at its implementation step, its start owed, its passed head kept; `c`
 waits for its attestation; `b` is done with its pass of `a` at `h0`. -/

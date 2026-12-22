@@ -142,7 +142,7 @@ theorem attestedInputs_shape {s s' : State} (ha : s.attests = s'.attests) (h : s
     implementationInputs_shape h htu]
 
 /-- The return receipt is not part of the pass that `AttestedAtHead` reads. -/
-def dropReceipt (e : Attestation) : Attestation := { e with returnedFor := none }
+def dropReceipt (e : Attestation) : Attestation := { e with returnedValue := "", returnedKnown := false }
 
 theorem markReturned_keeps_evidence_modulo_receipts (ev : List Attestation) (ts : List Task)
     (input attester : String) (place : Int64) :

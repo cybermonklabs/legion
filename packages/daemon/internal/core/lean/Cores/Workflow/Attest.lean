@@ -210,6 +210,12 @@ def returnRecordOf (v : Option String) (entry attempt gap : Int64) : ReturnRecor
     else if s == receiptKey entry attempt false gap then .noReturn
     else .unknown
 
+/-- Legacy unknown is decided by the flag, not by the text preserved by the codec. -/
+theorem unknown_receipt_keeps_legacy_read :
+    let a := { (default : Attestation) with returnedValue := "é", returnedKnown := false }
+    returnRecordOf a.returnedFor 1 1 0 = .unknown := by
+  decide +kernel
+
 /-- Go's `returnedFailure` (`core/workflow/attest.go` at infra-6532/t-g1-wom-p2-mig a4c2beb5): whether an input the
 step at `place` of `t` failed on this attempt (`failedInputs` of `entry`) went back for that failure, which its fail
 keeps the receipt of (`returnedFor`, written with the return by `returnAttested` here and by the engine's). The
@@ -237,8 +243,8 @@ reading that takes nothing back wrongly. A pass and a read return nothing and ke
 `putAttestation` is read by proofs of several other modules (the coordinator's choice of 2026-12-21), so the copy stamps here,
 at each site that writes evidence through it; the rule and every state either holds are the same. -/
 def stampFail (tasks : List Task) (a : Attestation) : Attestation :=
-  if a.verdict == VerdictFail && (a.returnedFor == none || a.returnedFor == some "") then
-    { a with returnedFor := some (receiptKey a.entry a.attempt false (taskOf tasks a.task).1.passGap) }
+  if a.verdict == VerdictFail && a.returnedValue == "" then
+    { a with returnedValue := receiptKey a.entry a.attempt false (taskOf tasks a.task).1.passGap, returnedKnown := true }
   else a
 
 /-- The stamp writes the receipt alone: every other field of the attestation is kept. -/
@@ -267,7 +273,9 @@ def markReturned : List Attestation → List Task → String → String → Int6
   | [], _, _, _, _ => []
   | a :: rest, tasks, input, attester, place =>
     if a.task == input && a.attester == attester && a.position == place then
-      { a with returnedFor := some (receiptKey a.entry a.attempt true (taskOf tasks input).1.passGap) } :: rest
+      { a with
+        returnedValue := receiptKey a.entry a.attempt true (taskOf tasks input).1.passGap
+        returnedKnown := true } :: rest
     else a :: markReturned rest tasks input attester place
 
 /-- The same first-match write as Go's `TestMarkReturnedUpdatesFirstMatchInUnsortedEvidence`. Binary insertion
@@ -279,7 +287,7 @@ theorem markReturned_unsorted :
     let middle : Attestation := { (default : Attestation) with task := "c" }
     let later := { fail with report := "second match" }
     let evidence := [earlier, middle, fail, later]
-    let marked := { fail with returnedFor := some "1:1:returned:7" }
+    let marked := { fail with returnedValue := "1:1:returned:7", returnedKnown := true }
     markReturned evidence [{ (default : Task) with id := "a", passGap := 7 }] "a" "m" 1 =
       [earlier, middle, marked, later] ∧
     putAttestation evidence marked = [marked, earlier, middle, fail, later] := by

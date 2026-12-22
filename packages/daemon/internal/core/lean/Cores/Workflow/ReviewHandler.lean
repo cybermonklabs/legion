@@ -1558,7 +1558,7 @@ stamped it as it wrote the row, so it keeps the record of this fail that no retu
 (`receiptKey 1 1 false 0`, its gap, which no return of this release moves). -/
 def readOfA : Attestation :=
   { task := "a", attester := "m", position := 1, entry := 1, attempt := 1, sourceHead := "a1", readHead := "m1",
-    verdict := VerdictRead, report := "rec-rev", returnedFor := some (receiptKey 1 1 false 0) }
+    verdict := VerdictRead, report := "rec-rev", returnedValue := receiptKey 1 1 false 0, returnedKnown := true }
 
 /-- `a`, the one input `m` attests, on main, `m`'s reviewer completed with verdict pass, its read of `a` kept. -/
 def readReported : State :=
@@ -1810,7 +1810,7 @@ def passBesideRequest : Row := { failBesideRequest.rows.getD 0 default with verd
 def returnedBesideRequest : State :=
   { failBesideRequest with
     evidence := failBesideRequest.evidence.map fun a =>
-      { a with returnedFor := some (receiptKey a.entry a.attempt true 0) } }
+      { a with returnedValue := receiptKey a.entry a.attempt true 0, returnedKnown := true } }
 
 /-- **The case of a request beside a round that returned nothing** (78aa5bad, its receipt at a4c2beb5, the receipt's
 identity at 8fcf4e27; LEGION 2026-12-21): `a` never went back for the failure its evidence holds, and that fail keeps
@@ -1831,11 +1831,11 @@ theorem settle_request_returned :
       (failBesideRequest.tasks.getD 1 default) passBesideRequest = false ∧
     rowRejects returnedBesideRequest (failBesideRequest.tasks.getD 1 default) passBesideRequest = true ∧
     rowRejects { failBesideRequest with
-      evidence := failBesideRequest.evidence.map fun a => { a with returnedFor := none } }
+      evidence := failBesideRequest.evidence.map fun a => { a with returnedValue := "", returnedKnown := false } }
       (failBesideRequest.tasks.getD 1 default) passBesideRequest = true ∧
     rowRejects { failBesideRequest with
       evidence := failBesideRequest.evidence.map fun a =>
-        { a with returnedFor := some (receiptKey (a.entry + 1) a.attempt false 0) } }
+        { a with returnedValue := receiptKey (a.entry + 1) a.attempt false 0, returnedKnown := true } }
       (failBesideRequest.tasks.getD 1 default) passBesideRequest = true ∧
     rowRejects { failBesideRequest with
       tasks := [{ inputAOnBase with passGap := 1 }, failBesideRequest.tasks.getD 1 default] }

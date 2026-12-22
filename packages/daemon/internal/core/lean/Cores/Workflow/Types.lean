@@ -62,12 +62,8 @@ structure MergerReceipt where
   entry : Int64
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.Attestation` (`attest.go`). `returnedFor` is Go's `ReturnedFor` with its `ReturnedKnown`: what the row
-keeps of the return of this fail (INFRA-6532 t-g1-wom). `none` is no record, which only a release before the
-receipt's migration wrote (`ReturnedKnown` false); `some (receiptKey entry attempt returned gap)` is the record of
-that fail, under the identity of the fail it answers and the gap of its input, which the record stamps on every row
-it writes and a return of the fail writes as returned. A value of another identity, or of another gap, answers
-another fail or a return the receipt never saw, and reads as no record. -/
+/-- `workflow.Attestation` (`attest.go`). The codec keeps Go's receipt text and whether it is known as two fields,
+even when the flag is false. The settle reads the receipt through `Attestation.returnedFor`. -/
 structure Attestation where
   task : String
   attester : String
@@ -78,8 +74,14 @@ structure Attestation where
   readHead : String
   verdict : String
   report : String
-  returnedFor : Option String := none
+  returnedValue : String := ""
+  returnedKnown : Bool := false
   deriving DecidableEq, Repr, Inhabited
+
+/-- A false flag reads as legacy unknown, whatever text the wire carries. A known receipt is read against
+the entry, attempt and input gap by `returnRecordOf`. -/
+def Attestation.returnedFor (a : Attestation) : Option String :=
+  if a.returnedKnown then some a.returnedValue else none
 
 /-- `workflow.Told` (`attest.go`). -/
 structure Told where
