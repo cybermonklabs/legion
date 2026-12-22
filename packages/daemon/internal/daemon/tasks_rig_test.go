@@ -120,7 +120,7 @@ type tasksRig struct {
 	attestationCompareControl string
 
 	// What the walk saw.
-	// queue holds the prompts nextPrompt took while waiting for others (takeStarts).
+	// queue holds the prompts nextPrompt took while waiting for others (takeStarts, stepWhere).
 	queue []takenPrompt
 	// prompts is a line for each prompt an agent was given, in order.
 	prompts []string
@@ -1198,19 +1198,37 @@ func (r *tasksRig) walkOn(until func() bool) {
 	}
 }
 
-// nextStep is the next prompt any agent of the issue is given that tells a step of a task
-// (nextPrompt), passing over each that tells none (passOver), taken (take), with its agent.
+// nextStep is the next prompt any agent of the issue is given that tells a step of a task, taken,
+// with its agent: stepWhere of every step.
 func (r *tasksRig) nextStep(what string) (*stepClaimant, taskStep) {
 	r.t.Helper()
+	return r.stepWhere(what, func(taskStep) bool { return true })
+}
+
+// stepWhere is the first prompt any agent of the issue is given (nextPrompt) that tells a step of a
+// task that want holds of, taken (take), with its agent. It passes over each prompt that tells no
+// step (passOver), and holds back each step that want does not hold of (queue), in the order given,
+// for the walk to take after it. The daemon gives some steps to two agents in one move and promises
+// no order between their prompts: the pass of the last step of the task that merges starts its
+// merger and gives its retro beside it (workflow's giveRetroBesideMerge). A test that waits for one
+// such step names it here, so either order of arrival passes, and a step that never comes still
+// fails the wait.
+func (r *tasksRig) stepWhere(what string, want func(taskStep) bool) (*stepClaimant, taskStep) {
+	r.t.Helper()
+	var held []takenPrompt
 	for {
 		c, prompt := r.nextPrompt(what)
 		step, ok := taskStepOf(prompt)
-		if !ok {
+		switch {
+		case !ok:
 			r.passOver(c, prompt)
-			continue
+		case want(step):
+			r.queue = append(held, r.queue...)
+			r.take(c, prompt, step)
+			return c, step
+		default:
+			held = append(held, takenPrompt{agent: c, prompt: prompt})
 		}
-		r.take(c, prompt, step)
-		return c, step
 	}
 }
 
