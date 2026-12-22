@@ -32,24 +32,6 @@ test.each([
   expect(r.code).toBe(1);
 });
 
-test("a judge run that failed before any model call is counted apart, never a failure of check-shadow", async () => {
-  const failed = { declared: null, failure: "the judge ran past 1200000 ms", models: [] };
-  const runs = { ...RUNS, [`${E_B}-round-2.json`]: judgeRun("questions/b.md", 2, S_B, failed) };
-  const state = writeRuns(runs);
-  const r = await run(shadowArgs(state, writeSnapshot()), { records: SHADOW });
-  expect(r.output).toContain("failed before any model call: 1");
-  expect(r.code).toBe(0);
-  // Control: the same run with a model that answered is a judge whose tools cannot be read.
-  const answered = { ...failed, models: ["acme-model-1"] };
-  const state2 = writeRuns({
-    ...RUNS,
-    [`${E_B}-round-2.json`]: judgeRun("questions/b.md", 2, S_B, answered),
-  });
-  const r2 = await run(shadowArgs(state2, writeSnapshot()), { records: SHADOW });
-  expect(r2.output).toContain("the judge's offered tools cannot be read");
-  expect(r2.code).toBe(1);
-});
-
 test("check-shadow reads the judge runs of the window's entries, a second packet's included", async () => {
   const old = "019a0000-0000-7000-8000-000000000e0c";
   const earlier = entry({

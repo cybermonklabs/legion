@@ -121,12 +121,25 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	token, err := s.workerToken(r.Context(), req.Issue, req.Role, req.PlanTask)
 	var several *tasksOfRole
 	var notOfRole *planTaskNotOfRole
-	switch {
-	case errors.As(err, &several):
-		s.refuse(w, r, http.StatusConflict, "spawn refused: "+several.Error()+". This request launched no agent and sent no task.")
-		return
-	case errors.As(err, &notOfRole):
+	if errors.As(err, &notOfRole) {
 		s.refuse(w, r, http.StatusConflict, "spawn refused: "+notOfRole.Error()+". This request launched no agent and sent no task.")
+		return
+	}
+	if req.PlanTask == "" {
+		tokens, readErr := s.ambiguousRoleClaims(r.Context(), req.Issue, req.Role)
+		if readErr != nil {
+			s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, readErr)
+			return
+		}
+		if len(tokens) > 0 {
+			s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
+				"spawn refused: role %s of %s has claims %s; name the task with planTask, or act on one claim with `legion claims retry --claim <token>`. This request launched no agent and sent no task.",
+				req.Role, req.Issue, strings.Join(tokens, ", ")))
+			return
+		}
+	}
+	if errors.As(err, &several) {
+		s.refuse(w, r, http.StatusConflict, "spawn refused: "+several.Error()+". This request launched no agent and sent no task.")
 		return
 	}
 	if err != nil {
@@ -696,7 +709,8 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// The confirmation commits outside any fact, so no fact owes the admission pass a workflow
-		// root waiting for this tree needs (record.PassedTreeCleanup): the handlers are told, and
+		// root waiting for this tree needs (record.PassedOperatorTree while the operator held it,
+		// record.PassedTreeCleanup once its close reserved the cleanup): the handlers are told, and
 		// admission owes it.
 		intake.TellCleanupConfirmed(s.handlers...)
 	}
