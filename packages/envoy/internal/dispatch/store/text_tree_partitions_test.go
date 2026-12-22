@@ -398,6 +398,86 @@ func TestAnEnsureOfAVersionAStandaloneTableNamesDropsItAndMakesThePartition(t *t
 	}
 }
 
+// storeBesideAHolder runs a store at version on a pool of its own (another process's, which has
+// ensured nothing), and answers what it answered, whether it ran its insert, and whether it waited
+// in its transaction at least 100 ms for a lock on a statement like statement (pg_locks' waitstart)
+// before it returned: a store that waits for another session's lock in its transaction holds that
+// transaction open behind the holder.
+func storeBesideAHolder(t *testing.T, store *Store, version int, statement string) (inserted, waited bool, err error) {
+	t.Helper()
+	pool := otherProcessPool(t, store, 1)
+	stored := make(chan error, 1)
+	var ran bool
+	go func() {
+		stored <- InsertTextTrees(context.Background(), pool, version, func(context.Context) error {
+			ran = true
+			return nil
+		})
+	}()
+	var ended error
+	returned := false
+	holdUntilWaitedFor(t, store, 100*time.Millisecond, statement, func() bool {
+		select {
+		case ended = <-stored:
+			returned = true
+		default:
+		}
+		return returned
+	})
+	if !returned {
+		waited = true
+		ended = <-stored
+	}
+	return ran, waited, ended
+}
+
+// A store at a version no partition covers, while another session holds the partition key - an
+// ensure of another process, or a repair that holds it at session level across a FINALIZE - tries
+// the key and, refused, skips the store: the trees are a cache, which the next reader rebuilds from
+// the markdown, and the boot or the display tree fill makes the partition. It never waits for the
+// key in its transaction.
+func TestAStoreBesideAHolderOfThePartitionKeySkipsWithoutWaitingInItsTransaction(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	holder := connectForTest(t, ctx, store)
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, TextTreePartitionLockKey); err != nil {
+		t.Fatalf("hold the partition key: %v", err)
+	}
+
+	inserted, waited, err := storeBesideAHolder(t, store, 50, "%advisory_xact_lock%")
+	if waited {
+		t.Errorf("a store of version 50 beside the partition key's holder waited for the key in its transaction")
+	}
+	if !errors.Is(err, ErrTextTreeStoreSkipped) || inserted {
+		t.Errorf("a store of version 50 beside the partition key's holder answered %v and inserted=%t, want ErrTextTreeStoreSkipped and no insert", err, inserted)
+	}
+	if tableExists(t, store, "text_trees_v50") {
+		t.Errorf("text_trees_v50 exists after the skipped store")
+	}
+}
+
+// A store at a version no partition covers, while another session holds a lock on text_trees that
+// the ATTACH waits for - a retention's DETACH ... CONCURRENTLY or FINALIZE holds SHARE UPDATE
+// EXCLUSIVE up to its 55 s statement bound - attaches under a 1 ms lock_timeout and, refused, rolls
+// back the table it made and skips the store.
+func TestAStoreWhoseAttachMeetsAHolderOfTextTreesSkipsWithoutWaitingInItsTransaction(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	holdLock(t, store, "only public.text_trees", "share update exclusive")
+
+	inserted, waited, err := storeBesideAHolder(t, store, 51, "%attach partition%")
+	if waited {
+		t.Errorf("a store of version 51 beside a holder of text_trees waited for its attach's lock in its transaction")
+	}
+	if !errors.Is(err, ErrTextTreeStoreSkipped) || inserted {
+		t.Errorf("a store of version 51 beside a holder of text_trees answered %v and inserted=%t, want ErrTextTreeStoreSkipped and no insert", err, inserted)
+	}
+	if tableExists(t, store, "text_trees_v51") {
+		t.Errorf("text_trees_v51 exists after the skipped store: its transaction did not roll back")
+	}
+}
+
 // A detach of a table that is no partition any more - someone else finished it (42P01, "is not a
 // partition of relation") - is no error: the pass goes on to the guarded drop.
 func TestADetachOfATableNoLongerAPartitionIsNoError(t *testing.T) {

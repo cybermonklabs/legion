@@ -180,7 +180,8 @@ func appendStoredTree(trees []ModeTree, text string, mode pmdoc.DisplayMode) []M
 // text_trees is partitioned by version, and a row no partition covers is refused, so the insert
 // runs through store.InsertTextTrees, which makes the version's partition before the pool's first
 // store at it - in production the boot has made it, so that is one catalog read per database - and
-// makes it again and inserts once more where retention dropped it since.
+// makes it again and inserts once more where retention dropped it since. Where making it would wait
+// for a lock another session holds, the store is skipped (store.ErrTextTreeStoreSkipped).
 func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 	if t.pool == nil {
 		return errNoPool

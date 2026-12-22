@@ -335,9 +335,14 @@ func TestStoreModesAndReadKeysSpanModesInOneRoundTrip(t *testing.T) {
 // trees it read beside a write's store of what it committed, each its own statement outside any
 // transaction. Every round stores fresh texts, since only a sum not yet stored is one two inserts
 // wait on each other for, and each store is bounded, so one held waiting fails the round rather
-// than the run.
+// than the run. The version's partition is made first, as the boot makes it: two stores that race
+// to make it skip the one refused the partition key (store.ErrTextTreeStoreSkipped).
 func TestOverlappingStoresInOppositeOrdersBothLand(t *testing.T) {
-	table := texttrees.New(storetest.Open(t).Pool)
+	database := storetest.Open(t)
+	if err := store.EnsureTextTreePartition(context.Background(), database.Pool, pmdoc.DisplayTreeVersionNow()); err != nil {
+		t.Fatalf("make the partition of the version the stores write: %v", err)
+	}
+	table := texttrees.New(database.Pool)
 	const rounds, size = 100, 64
 	for round := range rounds {
 		trees := make([]texttrees.ModeTree, size)
