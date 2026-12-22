@@ -965,7 +965,11 @@ theorem merged_own_head_applies :
 /-- The refusal's words at a pull request merged at `h7`: they name the merged head. -/
 def mergedWords : String :=
   "pull request o/r#42 of task a is merged at head h7, not at this completion's commit h2, so this completion cannot move the task; nothing was recorded. " ++
-    "If h7 holds your work, complete again with a report whose head is h7; otherwise your architect decides this issue's phase."
+    "If h7 holds your work, complete again with a report whose head is h7; otherwise open a pull request of the task's branch to its base and complete again."
+
+def mergedMainWords : String :=
+  "pull request o/r#42 of task a is merged at head h7, not at this completion's commit h2, so this completion cannot move the task; nothing was recorded. " ++
+    "If h7 holds your work, complete again with a report whose head is h7; otherwise tell your architect what h7 lacks: it stops task a with stop_task, then gives a plan version with a new task in its place for that work."
 
 /-- Merged at another head (LEGION 2026-12-18 15:40Z): into another issue's branch or into the issue's base, the
 completion at `h2` is refused 409 HANDOFF_NO_PULL_REQUEST with words that name the merged head `h7`; the state is as it
@@ -980,7 +984,7 @@ theorem merged_other_head_refused :
       { mergedPull "h7" false with lastEffect := (mergedPull "h7" false).lastEffect + 1 } ∧
     ((step (mergedPull "h7" false) (NewReport 200 implementer)).2.map fun f =>
       (f.kind, f.refuse.status, f.refuse.code, f.refuse.words)) =
-      [(EffectRefuse, 409, "HANDOFF_NO_PULL_REQUEST", mergedWords)] ∧
+      [(EffectRefuse, 409, "HANDOFF_NO_PULL_REQUEST", mergedMainWords)] ∧
     (mergedPull "h7" true).tasks.map (·.«at») = [2] := by
   decide +kernel
 

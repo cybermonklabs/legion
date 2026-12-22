@@ -286,11 +286,10 @@ def ownOnMainWords (task : String) : String :=
   s!"task {task}'s own pull request is merged to main, so its work is already on main: the failure is main's, and no return can take that work back. " ++
     "Pass this step (a reviewer approves the pull request first, since a review that requests changes fails the step), and tell the architect what fails on main. Nothing was recorded."
 
-/-- The words told the reviewer of `task` where a review of the pull request `pull` at `head` requested changes and every
-task the review fails, `failed`, is on main by its own pull request (LEGION 2026-12-17 22:48Z, (i)(b) and (iii)). -/
+/-- Tell the reviewer that the failure was already on main (`core/workflow/words_attest.go:39–41`). -/
 def failureOnMainWords (pull head task : String) (failed : List String) : String :=
-  s!"Your review of {pull} at head {head} recorded a failure in task {task}'s step. The failed tasks {fmtStrings failed} are already on main, so no work was sent back. " ++
-    "Tell the architect what failed on main."
+  s!"Your review of {pull} at head {head} recorded a failure in task {task}'s step. For tasks {fmtStrings failed}, the failure is main's. " ++
+    "Nothing was sent back. Tell the architect what failed on main."
 
 /-- The words told the reviewer of `task` where a review of the linked pull request `pull` at `head` requested changes and
 `task`'s own pull request holds no decision of the round, so the request names no task (LEGION 2026-12-17 22:48Z, (iv)). -/
@@ -480,11 +479,14 @@ def closedPullRequestWords (task : String) (pr : PullRequest) : String :=
   s!"pull request {pr.repo}#{pr.number} of task {task} is closed without merging, so this completion cannot move the task; nothing was recorded. " ++
     "Your architect was told of the close and decides this issue's phase. Open a pull request of the task's branch to its base and complete again."
 
-/-- The words of the refusal of `task`'s completion at `commit` on a pull request merged at another head, `pr` the
-merged pull request as the state holds it: they name the merged head. -/
+/-- The advice depends on the base into which the pull request merged (`core/workflow/words_attest.go:67–74`). -/
 def mergedAtAnotherHeadWords (task commit : String) (pr : PullRequest) : String :=
+  let next := if pr.mergedIntoIssueBase then
+    "otherwise open a pull request of the task's branch to its base and complete again."
+  else
+    s!"otherwise tell your architect what {pr.head} lacks: it stops task {task} with stop_task, then gives a plan version with a new task in its place for that work."
   s!"pull request {pr.repo}#{pr.number} of task {task} is merged at head {pr.head}, not at this completion's commit {commit}, so this completion cannot move the task; nothing was recorded. " ++
-    s!"If {pr.head} holds your work, complete again with a report whose head is {pr.head}; otherwise your architect decides this issue's phase."
+    s!"If {pr.head} holds your work, complete again with a report whose head is {pr.head}; {next}"
 
 /-- The words of `implementsOnSettledPullRequest`'s refusal of `task`'s completion at `commit`. -/
 def settledPullRequestWords (task commit : String) (pr : PullRequest) : String :=
