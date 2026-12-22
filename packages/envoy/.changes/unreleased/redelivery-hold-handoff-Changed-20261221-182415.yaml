@@ -6,15 +6,16 @@ body: |-
   the sweep moves from Dispatch to the listener, or back after a rollback. Each Dispatch process
   does it at start and every 30 seconds, with no lease, for the hook `DISPATCH_REDELIVERY_HOOK`
   names (unset, the App hook; the setting is read again, and a value that is not a valid hook
-  refuses startup naming it). A limit still in force, by the database's clock, of an earlier
-  Dispatch sweep's backoff (scope `redelivery`, or `redelivery.<hook>`) or of the App (scope
-  `app`) goes into the bucket's `hold` (`<hook>.hold` for a named hook), which the listener's sweep
-  reads before every request. The bucket's `hold`, while in force, goes into the backoff's scope
-  alone, which a Dispatch rolled back to a build that ran the sweep reads before every request of
-  that sweep; it never goes into `app`, so it holds no other call of Dispatch's as the App. Each
-  carry keeps the later deadline and the strikes and `struck_at` of the later strike, so it
-  shortens no hold and continues the run of strikes it carries, writes nothing that changes
-  nothing (a row's `updated_at` stays), and carries nothing already past. Dispatch opens the
+  refuses startup naming it). A limit of an earlier Dispatch sweep's backoff (scope `redelivery`,
+  or `redelivery.<hook>`) still in force, or ended less than an hour ago, which keeps its run of
+  strikes going, or a limit of the App (scope `app`) still in force, by the database's clock, goes
+  into the bucket's `hold` (`<hook>.hold` for a named hook), which the listener's sweep reads,
+  from the bucket stream's leader, before every request. The bucket's `hold` goes into the
+  backoff's scope alone, which a Dispatch rolled back to a build that ran the sweep reads before
+  every request of that sweep; it never goes into `app`, so it holds no other call of Dispatch's
+  as the App. Each carry keeps the later deadline and the strikes and `struck_at` of the later
+  strike, so it shortens no hold and continues the run of strikes it carries, and writes nothing
+  that changes nothing (a row's `updated_at` stays). Dispatch opens the
   bucket as it is and creates none: in a deployment no sweep has run in there is nothing to carry.
   A carried hold or limit is logged once, at INFO (`dispatch: webhook redelivery hold carried
   from the GitHub rate limits into the listener's bucket`, or `... from the listener's bucket into
@@ -22,20 +23,23 @@ body: |-
   WARN (`dispatch: webhook redelivery hold not carried; the next pass carries it again`).
 
   The two sweeps never run at once, by a gate the code keeps, with no change to the earlier build.
-  Each Dispatch process of this release tries every 5 seconds for the lease every earlier
-  Dispatch sweep ran under (`webhook-redelivery`, a session advisory lock), and the one that gets
-  it keeps it for its life, so no earlier sweep starts beside it. Holding it, it sets every
+  Each Dispatch process of this release, once it is admitted to serve (so a start that fails
+  fences nothing), tries every 5 seconds for the lease every earlier Dispatch sweep ran under
+  (`webhook-redelivery`, a session advisory lock), and the one that gets it keeps it for its life,
+  so no earlier sweep starts beside it. Holding it, it sets every
   `duty_passes` row of that lease, and the row of the earlier sweep's 108-second period, to
   9999-12-31: an earlier process that takes the lease after the holder was killed finds its period
   served and skips, however long that takes. It then carries the earlier sweep's limits into the
   bucket's `hold` and opens the bucket's `gate` (`<hook>.gate` for a named hook: `until`,
   `last_until`, the latest `until` it was ever opened to, which a close keeps, `holder` and `epoch`,
-  the Postgres transaction id of the take) for 30 seconds, again every 2 seconds after it has
-  checked that its session still holds the lease. The listener's sweep sends GitHub nothing unless
-  the gate stays open more than 25 seconds (`githubapp.RequestTimeout` and five more), and logs
-  `webhook redelivery gate closed: ...` at INFO for each sweep it holds. A gate write that finds a
-  later `epoch` writes nothing, so a holder that lost the lease cannot open a gate its successor
-  wrote. At SIGTERM the holder writes no more gates and hands the lease back: it closes the gate,
+  the database's clock at the take in microseconds, which goes on growing after a restore or a
+  move of the database) for 30 seconds, again every 2 seconds after it has checked that its session
+  still holds the lease. The listener's sweep sends GitHub nothing unless the gate, read from the
+  bucket stream's leader, stays open more than 25 seconds (`githubapp.RequestTimeout` and five
+  more), and logs `webhook redelivery gate closed: ...` at INFO for each sweep it holds. A gate
+  write that finds a later `epoch` writes nothing, so a holder that lost the lease cannot open a
+  gate its successor wrote. At SIGTERM the holder writes no more gates and hands the lease back: it
+  closes the gate,
   waits until every request the listener can have sent under it has ended, however long the
   listener's read of the gate took (the latest `until` less 25 seconds, plus 20 for the request and
   3 for its strike and the clocks' offset: at most 28 seconds after SIGTERM), carries the
@@ -44,9 +48,13 @@ body: |-
   back its lease`, with `drained_until`). A holder that is killed leaves the fence up: no earlier
   sweep runs until a Dispatch of this release takes the lease again or `envoy-dispatch
   redelivery-handoff` hands it back by hand. The command takes the lease (it waits `--wait`, 30
-  seconds, while another session holds it, and then refuses naming that session), and makes the
-  same hand-back; `--read` prints the lease's holder, the fence, the gate, the listener's hold and
-  the rate limits, and changes nothing. The lease pool keeps a connection for the gate. The
+  seconds, while another session holds it, and then refuses naming that session), closes the gate
+  whatever `epoch` it names, and makes the same hand-back; `--read` prints the lease's holder, the
+  fence, the gate, the listener's hold and the rate limits, and changes nothing. The lease pool
+  keeps a connection for the gate. Dispatch writes the key `DISPATCH_REDELIVERY_HOOK` names and the
+  listener's sweep waits on the one `ENVOY_WEBHOOK_REDELIVERY_HOOK` names, so the two settings
+  must name the same hook; each program logs the key at WARN as it starts (`dispatch: webhook
+  redelivery gate: ...` and `webhook redelivery gate: ...`, with `key` and `hook`). The
   listener's sweep runs only while a Dispatch of this release holds the lease: with none for about
   5 seconds it stops, and it pauses for about half a minute while a rollout of Dispatch moves the
   lease. A rollout and a rollback need no order between Dispatch and the listener's

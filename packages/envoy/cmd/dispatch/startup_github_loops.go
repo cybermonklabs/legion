@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/redeliver"
 )
 
 func (startup *startupState) startGitHubLoops() {
@@ -115,25 +116,25 @@ func (startup *startupState) startGitHubLoops() {
 	// inside a limit the other met, the rollout's and a rollback's alike. Beside it the gate takes
 	// the lease every sweep of that build ran under, fences that build's passes and opens the gate
 	// the listener's sweep waits for, and at shutdown hands the lease back (redeliveryGate), so the
-	// two sweeps never run at once. gateStopped closes once the hand-back is done, and every way
-	// out that waits for the merge-group cancel waits for it too (waitCancel). A serving shutdown
-	// would wait for it anyway, since the lease pool's close waits for the connection the gate holds
-	// (store.Pool.Close); a stop during serve's admission wait closes no pool, and returns from main
-	// once waitCancel does (TestAProcessStoppedWhileWaitingForAdmissionHandsTheSweepBack).
-	gateStopped := make(chan struct{})
+	// two sweeps never run at once. The gate starts once the process is admitted to serve
+	// (startup.serving), past every step of its start that exits it, so a start that fails leaves
+	// the earlier sweep unfenced; from then every way out runs the serving shutdown, whose close of
+	// the lease pool waits for the connection the gate holds (store.Pool.Close), so for its
+	// hand-back.
 	if natsClient != nil {
 		carry := newHoldCarry(natsClient, ratelimit.New(database.Pool), boot.RedeliveryHook)
 		slog.Info("dispatch: carrying the webhook redelivery hold between the GitHub rate limits and the listener's bucket",
 			"hook", boot.RedeliveryHook, "interval", holdCarryInterval)
 		// Woken loop with a pass at start and a due time every interval.
 		go duty.RunWoken(ctx, duty.WokenLoop{MinGap: holdCarryInterval, Pass: carry.pass})
+		slog.Warn("dispatch: webhook redelivery gate: the listener's sweep sends only while this process keeps this key open, so the listener's ENVOY_WEBHOOK_REDELIVERY_HOOK must equal DISPATCH_REDELIVERY_HOOK",
+			"key", redeliver.GateKey(boot.RedeliveryHook), "hook", boot.RedeliveryHook)
 		gate := newRedeliveryGate(leases.redeliveryGate, carry)
-		gateStopped = gate.stopped
-		// Held for the process's life: the earlier sweep's lease, and the gate it opens.
+		gate.start = startup.serving
+		// Held for the process's life once it serves: the earlier sweep's lease, and the gate it opens.
 		go gate.run(ctx)
 	} else {
 		slog.Info("dispatch: webhook redelivery hold not carried and gate not kept: they need NATS")
-		close(gateStopped)
 	}
 	// mergeWindow holds no repository without the App's key, so a mode that writes is checked
 	// against the configured list, before the switch below would only log the window off.
@@ -226,13 +227,8 @@ func (startup *startupState) startGitHubLoops() {
 	default:
 		close(cancelStopped)
 	}
-	// waitCancel waits for the merge-group cancel's worker to stop and for the redelivery gate's
-	// hand-back; only a cancelled ctx stops either. It is the only wait for the hand-back on a way
-	// out that closes no pool: serve's admission wait and exitAfterIntakes.
-	startup.waitCancel = func() {
-		<-cancelStopped
-		<-gateStopped
-	}
+	// waitCancel waits for the merge-group cancel's worker to stop; only a cancelled ctx stops it.
+	startup.waitCancel = func() { <-cancelStopped }
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
 	// Set with NATS or without: the hold's row in the database, whichever process holds it, decides

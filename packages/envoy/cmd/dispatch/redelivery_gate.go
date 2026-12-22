@@ -49,9 +49,11 @@ import (
 //
 // So the listener's sweep sends only while no earlier sweep can run and every limit that sweep met
 // has been carried, and an earlier sweep runs only after every limit the listener met has been
-// carried to it. The gate carries the epoch of its writer's take (txid_current, which grows with
-// every take), and a writer that finds a later epoch writes nothing, so a process that lost the
-// lock while it renewed cannot open a gate its successor closed.
+// carried to it. The gate carries the epoch of its writer's take (the database's clock at the take,
+// which grows with every take and goes on growing after a restore or a move of the database), and a
+// writer that finds a later epoch writes nothing, so a process that lost the lock while it renewed
+// cannot open a gate its successor closed; `envoy-dispatch redelivery-handoff` closes a gate of any
+// epoch, since it holds the lock.
 
 // earlierSweepLease is the lease every sweep of a Dispatch before this release ran under:
 // webhookRedeliveryLease of that build's internal/dispatch/redeliver (cybermonklabs/legion
@@ -148,8 +150,10 @@ type leaseSession interface {
 
 // fence sets the boundary of every duty_passes row of the earlier sweep's lease, and of the row
 // of earlierSweepPeriod, to boundary, in one transaction on session and only while session holds
-// the lease (errLeaseLost otherwise). It answers the transaction's id (txid_current), which grows
-// with every transaction of the cluster: the epoch a take gives its gate.
+// the lease (errLeaseLost otherwise). It answers the database's clock in that transaction, in
+// microseconds since 1970: the epoch a take gives its gate. A transaction id would do on one
+// database, but a database restored from a backup or moved draws its ids again from below the ones
+// its gates were written under, and its clock goes on.
 func fence(ctx context.Context, session leaseSession, boundary time.Time) (int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, gateStatementTimeout)
 	defer cancel()
@@ -173,7 +177,7 @@ func fence(ctx context.Context, session leaseSession, boundary time.Time) (int64
 		return 0, err
 	}
 	var epoch int64
-	if err := tx.QueryRow(ctx, `select txid_current()`).Scan(&epoch); err != nil {
+	if err := tx.QueryRow(ctx, `select (extract(epoch from clock_timestamp()) * 1000000)::bigint`).Scan(&epoch); err != nil {
 		return 0, err
 	}
 	return epoch, tx.Commit(ctx)
@@ -185,6 +189,12 @@ func fence(ctx context.Context, session leaseSession, boundary time.Time) (int64
 // LastUntil and Until and gate's own Until, as its LastUntil, a close's too, and it answers what it
 // wrote.
 func writeGate(ctx context.Context, kv bus.KeyValue, hook string, gate redeliver.GateState) (redeliver.GateState, error) {
+	return putGate(ctx, kv, hook, gate, false)
+}
+
+// putGate is writeGate that, with overrule, writes over a gate of any epoch: what
+// `envoy-dispatch redelivery-handoff` does under the lock, whoever wrote the gate it finds.
+func putGate(ctx context.Context, kv bus.KeyValue, hook string, gate redeliver.GateState, overrule bool) (redeliver.GateState, error) {
 	const tries = 5
 	for range tries {
 		if err := ctx.Err(); err != nil {
@@ -194,7 +204,7 @@ func writeGate(ctx context.Context, kv bus.KeyValue, hook string, gate redeliver
 		if err != nil {
 			return redeliver.GateState{}, err
 		}
-		if current.Epoch > gate.Epoch {
+		if current.Epoch > gate.Epoch && !overrule {
 			return redeliver.GateState{}, errGateSuperseded
 		}
 		written := gate
@@ -217,6 +227,9 @@ type redeliveryGate struct {
 	carry  *holdCarry
 	holder string
 	logger *slog.Logger
+	// start is closed when this process may take the lease: once it is admitted to serve, past
+	// every fatal step of its start, so a start that fails leaves no fence. Nil starts at once.
+	start <-chan struct{}
 	// stopped is closed once run has returned, after the hand-back.
 	stopped chan struct{}
 	// afterCheck, nil in a deployment, runs after each renewal's fence statement and before its
@@ -237,10 +250,17 @@ func newRedeliveryGate(leases duty.Leases, carry *holdCarry) *redeliveryGate {
 	}
 }
 
-// run takes the lease and holds it until ctx ends, then hands it back, and takes it again
-// whenever it lost it. It closes stopped when it returns.
+// run takes the lease once start has closed and holds it until ctx ends, then hands it back, and
+// takes it again whenever it lost it. It closes stopped when it returns.
 func (g *redeliveryGate) run(ctx context.Context) {
 	defer close(g.stopped)
+	if g.start != nil {
+		select {
+		case <-g.start:
+		case <-ctx.Done():
+			return
+		}
+	}
 	for {
 		session := g.take(ctx)
 		if session == nil {
@@ -593,6 +613,19 @@ func redeliveryHandoff(ctx context.Context, args []string, env settingValues, st
 	fmt.Fprintf(stdout, "redelivery-handoff: holding the lease %s, epoch %d\n", earlierSweepLease, epoch)
 	host, _ := os.Hostname()
 	holder := fmt.Sprintf("%s/%d/%s redelivery-handoff", host, os.Getpid(), buildCommit)
+	// This command holds the lock, so whoever wrote the gate in the bucket holds it no longer: it
+	// closes that gate whatever epoch it names (putGate's overrule), which the hand-back's own close
+	// then writes over at this command's epoch.
+	openCtx, cancelOpen := context.WithTimeout(ctx, gateStatementTimeout)
+	kv, err := carry.open(openCtx)
+	if err == nil {
+		_, err = putGate(openCtx, kv, carry.hook, redeliver.GateState{Holder: holder, Epoch: epoch}, true)
+	}
+	cancelOpen()
+	if err != nil && !bus.BucketMissing(err) {
+		fmt.Fprintf(stderr, "redelivery-handoff: close the gate under the lease: %v; the fence stays up, run the command again\n", err)
+		return 1
+	}
 	report, err := handBackEarlierSweep(ctx, session, carry, holder, epoch, func(d time.Duration) {
 		fmt.Fprintf(stdout, "redelivery-handoff: gate closed; waiting %s for a request the listener sent under it\n", d)
 		time.Sleep(d)
