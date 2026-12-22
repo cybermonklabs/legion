@@ -643,8 +643,16 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 	// create, so Dispatch's boot stops at that migration. Cloud SQL offers the flag on POSTGRES_17
 	// and POSTGRES_18 alone and marks it requiresRestart (`gcloud sql flags list
 	// --database-version=POSTGRES_N` lists no such flag for POSTGRES_15 or POSTGRES_16), so the
-	// apply that sets it restarts an instance where it was off, once. The provider
-	// declares settings.database_flags as an optional set that is not computed
+	// apply that sets it restarts an instance where it was off, once.
+	//
+	// DatabaseFlags also sets pg_textsearch.compress_segments to off, which every server Dispatch
+	// runs on must set (docs/site/src/content/docs/dispatch/server/search.md): pg_textsearch 1.5.1
+	// cannot read a compressed posting block near the end of a segment, and every search that reads
+	// such a block fails until a REINDEX (timescale/pg_textsearch#584, fixed in 1.6.0). Cloud SQL's
+	// list of flags (https://cloud.google.com/sql/docs/postgres/flags) marks this one as needing no
+	// restart.
+	//
+	// The provider declares settings.database_flags as an optional set that is not computed
 	// (resource_sql_database_instance.go:558-563 at the commit above), and its settings update
 	// sends the whole set (:3067-3069 and :3149), so the component declares the instance's whole
 	// list of flags: a flag set on the instance outside this program is removed by the next apply
@@ -656,7 +664,10 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 			Tier:                      pulumi.String(s.databaseTier), Edition: pulumi.String("ENTERPRISE"), AvailabilityType: pulumi.String(s.databaseAvailabilityType), DiskType: pulumi.String("PD_SSD"), DiskSize: pulumi.Int(10), DiskAutoresize: pulumi.Bool(true),
 			IpConfiguration:     &sql.DatabaseInstanceSettingsIpConfigurationArgs{Ipv4Enabled: pulumi.Bool(false), PrivateNetwork: network.ID(), SslMode: pulumi.String("ENCRYPTED_ONLY")},
 			BackupConfiguration: &sql.DatabaseInstanceSettingsBackupConfigurationArgs{Enabled: pulumi.Bool(true), PointInTimeRecoveryEnabled: pulumi.Bool(true), StartTime: pulumi.String("08:00"), TransactionLogRetentionDays: pulumi.Int(7), BackupRetentionSettings: &sql.DatabaseInstanceSettingsBackupConfigurationBackupRetentionSettingsArgs{RetainedBackups: pulumi.Int(14)}},
-			DatabaseFlags:       sql.DatabaseInstanceSettingsDatabaseFlagArray{sql.DatabaseInstanceSettingsDatabaseFlagArgs{Name: pulumi.String("cloudsql.enable_pg_textsearch"), Value: pulumi.String("on")}},
+			DatabaseFlags: sql.DatabaseInstanceSettingsDatabaseFlagArray{
+				sql.DatabaseInstanceSettingsDatabaseFlagArgs{Name: pulumi.String("cloudsql.enable_pg_textsearch"), Value: pulumi.String("on")},
+				sql.DatabaseInstanceSettingsDatabaseFlagArgs{Name: pulumi.String("pg_textsearch.compress_segments"), Value: pulumi.String("off")},
+			},
 		},
 	}, instanceOpts...)
 	if err != nil {
