@@ -194,7 +194,13 @@ class PageDataTest(unittest.TestCase):
             {'kind': 'tool_call', 'role': 'bash', 'raw_line': 50, 'text': 'pwd', 'tool_call_id': 'pair'},
             {'kind': 'tool_result', 'raw_line': 51, 'raw': {'content': 'r output', 'toolCallId': 'pair', 'toolName': 'read'}},
             {'kind': 'tool_result', 'raw_line': 52, 'raw': {'content': 'r again', 'toolCallId': 'pair', 'toolName': 'read'}},
-            {'kind': 'tool_result', 'raw_line': 53, 'raw': {'content': 'pwd output', 'toolCallId': 'pair', 'toolName': 'bash'}}]
+            {'kind': 'tool_result', 'raw_line': 53, 'raw': {'content': 'pwd output', 'toolCallId': 'pair', 'toolName': 'bash'}},
+            {'kind': 'tool_call', 'role': 'read', 'raw_line': 60, 'text': 'v.txt', 'tool_call_id': 'cross'},
+            {'kind': 'tool_result', 'raw_line': 61, 'raw': {'content': 'v initial', 'toolCallId': 'cross', 'toolName': 'read'}},
+            {'kind': 'assistant', 'role': 'assistant', 'raw_line': 62, 'text': 'Now a command.'},
+            {'kind': 'tool_call', 'role': 'bash', 'raw_line': 63, 'text': 'date', 'tool_call_id': 'cross'},
+            {'kind': 'async_result', 'raw_line': 64, 'raw': {'content': 'v delayed', 'toolCallId': 'cross', 'toolName': 'read'}},
+            {'kind': 'tool_result', 'raw_line': 65, 'raw': {'content': 'date output', 'toolCallId': 'cross', 'toolName': 'bash'}}]
         [sample] = build_packet([(item, proposal(1))], 'fixture-week')['samples']
         messages = sample['messages']
         self.assertViewerShowsEveryResult(messages)
@@ -206,7 +212,8 @@ class PageDataTest(unittest.TestCase):
         self.assertEqual({shown[i]: text for i, text in results.items()},
                          {'x.txt': 'x output', 'ls': 'ls output', 'make check &': 'started',
                           'log.txt': 'now output', 'cut.txt': 'second try', 'a': 'a output', 'b': 'b output',
-                          'c': 'c output', 'r.txt': 'r output', 'pwd': 'pwd output'})
+                          'c': 'c output', 'r.txt': 'r output', 'pwd': 'pwd output', 'v.txt': 'v initial',
+                          'date': 'date output'})
         contents = [m['content'] for m in messages]
         for line, text in ((16, 'p output'), (17, 'q output')):
             self.assertIn(f'[Source line {line}]\n[Result of one of the tool calls twin above; the transcript gives them '
@@ -217,6 +224,8 @@ class PageDataTest(unittest.TestCase):
         self.assertEqual(contents[now + 1], '[Source line 24]\n[Result of the earlier tool call bg]\ncheck failed')
         pwd = contents.index('[Source line 53]\npwd output')
         self.assertEqual(contents[pwd + 1], '[Source line 52]\n[Result of the earlier tool call pair]\nr again')
+        date = contents.index('[Source line 65]\ndate output')
+        self.assertEqual(contents[date + 1], '[Source line 64]\n[Result of the earlier tool call cross]\nv delayed')
 
     def test_export_keeps_long_parts_of_one_line_apart(self):
         from export import build_packet

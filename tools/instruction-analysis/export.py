@@ -140,9 +140,11 @@ def _viewable(pairs):
     for message, row in pairs:
         if message['role'] == 'tool':
             original = message['tool_call_id']
-            compatible = [i for i in copies.get(original, []) if i in open_calls]
-            named = [i for i in compatible if tool[i] == message.get('function')]
-            match = named or compatible
+            # A tool the result names, if any call of its ID ran that tool, narrows its calls to those,
+            # earlier ones included; an earlier one leaves no open call, and the result becomes text.
+            calls = copies.get(original, [])
+            named = [i for i in calls if tool[i] == message.get('function')]
+            match = [i for i in (named or calls) if i in open_calls]
             if len(match) == 1 and match[0] not in answered:
                 answered.add(match[0])
                 out.append(({**message, 'tool_call_id': match[0]}, row))
