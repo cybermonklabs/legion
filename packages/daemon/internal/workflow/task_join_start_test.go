@@ -176,7 +176,7 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 			t.Fatalf("the implementer's starts of %s after d's join = %+v, want d's one", root.Key, starts)
 		}
 	})
-	t.Run("a start again waits for its join, and its step is told why and moves back", func(t *testing.T) {
+	t.Run("a restart of a task with needs waits at no act, and its first start waits for its join", func(t *testing.T) {
 		t.Parallel()
 		// z, needing a, c and x and never started, is each version's one task that no task needs,
 		// as intake requires (record.HoldPlanSinks).
@@ -209,8 +209,10 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 
 		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitNone)
 		run := entryOf(t, pool, root.Key, claim.RoleImplementer)
-		if run.Ref.Place() != stepPlace(1).StepPlace("c") || run.Entry.Entry == 0 || !run.Entry.MovedBack {
-			t.Fatalf("the implementer's run after c's join is %+v, want c's first step with an entry raised as a move back: the start again asks for the work again", run)
+		c := tasksOf(t, pool, engine, root.Key)["c"]
+		if run.Ref.Place() != stepPlace(1).StepPlace("c") || run.Entry.Entry == 0 || run.Entry.MovedBack || c.Counts.Pass != 1 {
+			t.Fatalf("the implementer's run after c's join is %+v with c's pass %d, want c's first step with an entry raised as a first start "+
+				"and pass 1: a restart whose task needs a task waits at no act, and the workflow core's selection starts it as a waiting task", run, c.Counts.Pass)
 		}
 		if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 1 {
 			t.Fatalf("the implementer's starts of %s after c's join = %+v, want c's one", root.Key, starts)

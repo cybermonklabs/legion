@@ -57,6 +57,7 @@ go_test(
         "draft_load_test.go",
         "enter_test.go",
         "entries_test.go",
+        "entry_carriers_test.go",
         "entry_zero_runs_test.go",
         "export_test.go",
         "fact_lock_test.go",
