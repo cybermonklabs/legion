@@ -222,6 +222,7 @@ func TestASignInReleasesAHold(t *testing.T) {
 		_, held := r.exchange(ada)
 		checkDepartedAnswer(t, "ada's broker token mint after 25 hours without confirmation", held, 400, "membership_held")
 		checkDepartedAnswer(t, "ada's dsp_ token during the outage", r.personalTokenGet(ada, departedWhoami), 401, "MEMBERSHIP_HELD")
+		checkDepartedAnswer(t, "ada's existing broker token during the outage", r.brokerTokenGet(ada, ada.brokerToken, departedWhoami), 401, "MEMBERSHIP_HELD")
 
 		r.google.FailRefreshOf(ada.email, 0)
 		// Standing suppresses its own refreshes briefly after an outage. The cookie's normal
@@ -438,8 +439,9 @@ func checkDepartedExistingBrokerCredentials(t *testing.T, r *credentialsRig, p *
 	checkDepartedAnswer(t, p.email+"'s machine login refresh", r.refreshMachineLogin(p), 200, "")
 	checkDepartedAnswer(t, p.email+"'s existing lease renewal", r.renewLease(p), 200, "")
 	checkDepartedOwner(t, r.brokerTokenGet(p, p.brokerToken, departedWhoami), p.email)
-	checkDepartedAnswer(t, p.email+"'s existing agent-tier grant", r.readGrant(p, p.agentGrant), 200, "")
-	checkDepartedAnswer(t, p.email+"'s existing human-tier grant", r.readGrant(p, p.humanGrant), 200, "")
+	agentName := r.agentSecretOf(p.email)
+	checkDepartedGrantValue(t, r, p, "existing agent-tier grant", p.agentGrant, agentName, strings.ToLower(agentName)+"-v1")
+	checkDepartedGrantValue(t, r, p, "existing human-tier grant", p.humanGrant, "TEST_SECRET", "test-secret-v1")
 }
 
 func checkDepartedNewSession(t *testing.T, r *credentialsRig, p *rigPerson) {
@@ -449,13 +451,31 @@ func checkDepartedNewSession(t *testing.T, r *credentialsRig, p *rigPerson) {
 	// grant and cannot read the human-tier secret without a new approval.
 	fresh := *p
 	fresh.enrollment, fresh.sessionKey = r.client.EnrollSession(t, p.machineKey, p.credential, p.email+"-new-session")
-	agent := r.client.AskForAgentSecret(t, fresh.sessionKey, fresh.enrollment, "after the membership check", r.agentSecretOf(p.email))
+	agentName := r.agentSecretOf(p.email)
+	agent := r.client.AskForAgentSecret(t, fresh.sessionKey, fresh.enrollment, "after the membership check", agentName)
 	if agent.Status != 200 || agent.State != "granted" || agent.GrantID == nil {
 		t.Fatalf("%s's new session did not receive its agent-tier grant: %d %s", p.email, agent.Status, agent.Body)
 	}
-	checkDepartedAnswer(t, p.email+"'s new agent-tier grant", r.readGrant(&fresh, *agent.GrantID), 200, "")
+	checkDepartedGrantValue(t, r, &fresh, "new agent-tier grant", *agent.GrantID, agentName, strings.ToLower(agentName)+"-v1")
 	human := r.client.AskForAgentSecret(t, fresh.sessionKey, fresh.enrollment, "after the membership check", "TEST_SECRET")
 	if human.Status != 200 || human.State != "pending" || human.Approver == nil || *human.Approver != rigAda {
 		t.Fatalf("%s's new human-tier request did not wait for ada's approval: %d %s", p.email, human.Status, human.Body)
+	}
+}
+
+func checkDepartedGrantValue(t *testing.T, r *credentialsRig, p *rigPerson, what, grant, name, value string) {
+	t.Helper()
+	status, body := r.client.Session(t, p.sessionKey, p.enrollment, http.MethodPost, "/v1/grants/"+grant+"/values", nil)
+	if status != http.StatusOK {
+		t.Fatalf("%s's %s for %s answered HTTP %d, want 200", p.email, what, name, status)
+	}
+	var reply struct {
+		Values map[string]string `json:"values"`
+	}
+	if err := json.Unmarshal(body, &reply); err != nil {
+		t.Fatalf("%s's %s for %s returned an unreadable values response", p.email, what, name)
+	}
+	if got, ok := reply.Values[name]; !ok || got != value {
+		t.Fatalf("%s's %s did not return the fixture value for %s", p.email, what, name)
 	}
 }
