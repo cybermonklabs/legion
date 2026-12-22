@@ -1,4 +1,4 @@
-import { Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
+import { Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui/popover";
 import {
   type ComponentType,
   type FocusEvent,

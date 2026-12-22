@@ -1,4 +1,4 @@
-import { PressButton } from "@legion/design/ui";
+import { PressButton } from "@legion/design/ui/button";
 import { type ReactNode, useRef } from "react";
 import { flushSync } from "react-dom";
 

@@ -3,7 +3,7 @@ import {
   Row,
   type RowApproval,
   type RowKind,
-} from "@legion/design/compositions";
+} from "@legion/design/compositions/row";
 import type { PersonValue } from "@legion/design/forms";
 import { type ReactNode, useRef } from "react";
 import type { InboxThreadType, MyReplyRow } from "../../api/types";
