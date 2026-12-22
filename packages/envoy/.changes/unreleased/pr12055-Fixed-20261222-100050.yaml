@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Check text on public repositories no longer reveals through its attribution
+  sentence whether an issue key exists. A branch name or a mention names an
+  issue only of the pull request's own repository, and a `Dispatch:` trailer
+  stops at any key it names, which gives the pull request no issue where no
+  issue of its repository has that key. Where the merge bot reads claims, such a
+  claim leaves the pull request out with `dispatch_claim_unknown_issue` and puts
+  it in no other issue's gate. On a public repository the merge-window check
+  writes `no public Dispatch issue` for a pull request with no Dispatch issue
+  and for one whose issue is of a private project. Only an issue's external link
+  to the pull request's URL gives it an issue of another repository.
+custom:
+  Issue: pr12055
