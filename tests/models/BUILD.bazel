@@ -1,22 +1,20 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "step_test")
 
-# The files the manifest names beside this package's own, which the models command reads to
-# validate and select the models: each model's code and model directory, its fault patches, the
-# airlock axioms script and the tool installer. The stall-notice-envoy model's code paths are held
-# by their packages' all_files.
+# The command validates every manifest entry before listing or selecting models.
+# Proxyrules' public all_files also includes files the manifest does not read;
+# its narrower manifest_paths is private to the runner test.
 _MANIFEST_READS = [
-    ":tree",
-    "//.github/actions/install-model-tools:all_files",
+    ":manifest_paths",
     "//:go_work",
     "//packages/envoy/cmd/dispatch:all_files",
     "//packages/envoy/cmd/listener:all_files",
-    "//packages/envoy/internal/cipher/proxyrules:tree",
+    "//packages/envoy/internal/cipher/proxyrules:all_files",
     "//packages/envoy/internal/dispatch/githubapp:all_files",
-    "//packages/envoy/internal/fold:all_files",
+    "//packages/envoy/internal/fold:go_files",
     "//packages/envoy/internal/mergestate:all_files",
     "//packages/envoy/internal/webhook:all_files",
-    "//packages/envoy/modelreplay/fixturelock:tree",
+    "//packages/envoy/modelreplay/fixturelock:go_files",
     "//packages/envoy/scripts:airlock-lean-axioms.sh",
     "//tools/models/cmd/models",
 ]
@@ -97,14 +95,23 @@ exports_files(
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# The models command reads both Quint models and their patches, as well as the
-# manifest, when the runner tests it inside a copied tree.
+# Every file of a model under this directory, which validation reads: each model's README and Quint
+# or Lean sources, the manifest's fault patches, a Lean model's proofs, an input of any kind and a
+# generator program. A new model is in the data by this glob alone. Not this directory's own
+# BUILD, README or the leg script, which no validation reads.
 # keep
 filegroup(
-    name = "nested_manifest_paths",
-    srcs = ["manifest.json"] + glob([
-        "fixture/**",
-        "stall-notice-envoy/**",
-    ]),
-    visibility = ["//tools/models/internal/runner:__pkg__"],
+    name = "manifest_paths",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            "BUILD.bazel",
+            "README.md",
+            "matrix-leg.sh",
+        ],
+    ),
+    visibility = [
+        "//tools/models/internal/manifest:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
 )
