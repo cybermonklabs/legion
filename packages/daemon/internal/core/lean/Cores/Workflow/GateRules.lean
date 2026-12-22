@@ -73,16 +73,22 @@ def GateRead (t : Task) : Prop :=
 
 instance (t : Task) : Decidable (GateRead t) := by unfold GateRead; infer_instance
 
-/-- doc.go lines 565-568: the merge's gate opens where each task of the issue but `t` is done or stands as on main
-(`inputDone`: its own pull request merged, LEGION's decision of 2026-12-16 22:42Z), and `t`'s own pull request merged to
-main (`onMain`: `t` stands as merged at its gate, LEGION's decision of 2026-12-17 04:13Z, the spec's R7
-and R24 at v104 and v105) or `t`'s attestation is complete: its own head is current, its needs are done, its join is
-current, every attester of `t` and of each input they co-read covered its inputs, and its join holds the heads
-required by the current plan's attesters that do not read `t` (`AttestationComplete`). -/
-def GateOpen (s : State) (t : Task) : Prop :=
-  (∀ u ∈ s.tasks, u.id ≠ t.id → inputDone u = true) ∧ (onMain t = true ∨ AttestationComplete s t)
+/-- The existing pull request supplies the task's nonempty current head. -/
+def PullRequestHeadCurrent (t : Task) : Prop := t.pullHead ≠ "" ∧ t.passedHead = t.pullHead
 
-instance (s : State) (t : Task) : Decidable (GateOpen s t) := by unfold GateOpen; infer_instance
+instance (t : Task) : Decidable (PullRequestHeadCurrent t) := by
+  unfold PullRequestHeadCurrent; infer_instance
+
+/-- The merge gate requires every other task to be done or stand on main. It then admits work
+on main, an existing pull request at its current head, or ordinary work with complete attestation
+(`workflow/attest.go:mergeAttested`). -/
+def GateOpen (s : State) (t : Task) : Prop :=
+  (∀ u ∈ s.tasks, u.id ≠ t.id → inputDone u = true) ∧
+    (onMain t = true ∨ (if t.pullRequestWork then PullRequestHeadCurrent t else AttestationComplete s t))
+
+instance (s : State) (t : Task) : Decidable (GateOpen s t) := by
+  unfold GateOpen
+  by_cases h : t.pullRequestWork = true <;> simp only [h, ↓reduceIte] <;> infer_instance
 
 /-- The gate of the task at index `j` read on the stepping `X`: doc.go line 569, "before it is read, each task whose
 attestation is complete is made done", as `finishAttested` does round by round (`finishPass_tasks`). -/
@@ -429,33 +435,30 @@ theorem others_loop (tid : String) (F : Stepping) : ∀ L : List Task,
       simp only [h', Bool.false_eq_true, ↓reduceIte, List.any_cons, Bool.false_or]
       exact others_loop tid F L
 
-/-- The gate's ancestry read on the rounds' stepping `F` for its task `t`: none where `t`'s work is on main (`onMain`),
-else `queueAttestationRead`. It changes no task, and at most the last effect id of the state. -/
+/-- The gate's ancestry read skips work on main and existing pull requests. It changes no task
+and at most the last effect id. -/
 theorem gateQueue_state (F : Stepping) (t : Task) :
-    (if onMain t then F else queueAttestationRead F F.s t).s = F.s ∨
-      (if onMain t then F else queueAttestationRead F F.s t).s = { F.s with lastEffect := F.s.lastEffect + 1 } := by
-  by_cases hm : onMain t = true
+    (if t.pullRequestWork || onMain t then F else queueAttestationRead F F.s t).s = F.s ∨
+      (if t.pullRequestWork || onMain t then F else queueAttestationRead F F.s t).s =
+        { F.s with lastEffect := F.s.lastEffect + 1 } := by
+  by_cases hm : (t.pullRequestWork || onMain t) = true
   · rw [if_pos hm]
     exact Or.inl rfl
   · rw [if_neg hm]
     exact queue_state F F.s t
 
-/-- doc.go:569-574, where the merge's gate is read: "before it is read, each task whose attestation is complete is made
-done, and the ancestry read T's attestation waits for is asked (read_attestations), once in a step". The gate's
-stepping is the rounds (`finishAttested`), then `T`'s ancestry read (`queueAttestationRead`), whatever the other
-tasks: a gate that another task keeps shut asks the read too. LEGION ruled on 2026-12-15 (22:33Z) that the code
-follows doc.go here. A task whose work is on main (`onMain`) is asked no read at its gate: the gate's stepping is the
-rounds alone (main's `mergeAttested`, `workflow/attestation.go:867-871` at cybermonklabs/legion#9982's 22fa0ba1). -/
+/-- The gate finishes other tasks first and asks for an ancestry read even when another task
+keeps the gate shut. It asks no read for work on main or an existing pull request. -/
 theorem mergeAttested_reads (st : Stepping) (ti : Nat) :
     (mergeAttested st ti).2 =
       (let F := finishAttested st; let t := F.s.tasks.getD ti default;
-        if onMain t then F else queueAttestationRead F F.s t) := by
+        if t.pullRequestWork || onMain t then F else queueAttestationRead F F.s t) := by
   unfold mergeAttested
   simp only [Id.run_bind]
   rw [others_loop]
   generalize finishAttested st = F
   generalize F.s.tasks.getD ti default = t
-  generalize hG : (if onMain t = true then F else queueAttestationRead F F.s t) = G
+  generalize hG : (if (t.pullRequestWork || onMain t) = true then F else queueAttestationRead F F.s t) = G
   by_cases ha : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = true
   · simp only [ha, ↓reduceIte, Id.run_pure]
   · have ha' : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = false := by
@@ -470,7 +473,7 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
   generalize finishAttested st = F
   generalize F.s.tasks.getD ti default = t
   have hGs := gateQueue_state F t
-  generalize (if onMain t = true then F else queueAttestationRead F F.s t) = G at hGs ⊢
+  generalize (if (t.pullRequestWork || onMain t) = true then F else queueAttestationRead F F.s t) = G at hGs ⊢
   have hQt : G.s.tasks = F.s.tasks := by
     rcases hGs with h | h <;> rw [h]
   by_cases ha : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = true
@@ -491,27 +494,24 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
       have := List.any_eq_false.mp ha' u (by rw [hQt]; exact hu)
       simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_and, Bool.not_eq_false] at this
       exact this hne
-    have hconj : ∀ q : State, ((onMain t || (passedHeadCurrent q t && inputsDone q.tasks t &&
-        joinedCurrent q.tasks t && taskAttested q t.id && attesterCovered q t && containsAttestationHeads q t)) = true ↔
-        (onMain t = true ∨ AttestationComplete q t)) := by
-      intro q
-      unfold AttestationComplete
-      simp only [Bool.or_eq_true, Bool.and_eq_true]
+    have ordinary (q : State) : (passedHeadCurrent q t && inputsDone q.tasks t &&
+        joinedCurrent q.tasks t && taskAttested q t.id && attesterCovered q t && containsAttestationHeads q t) = true ↔
+        AttestationComplete q t := by
+      simp only [AttestationComplete, Bool.and_eq_true]
       constructor
-      · rintro (h | ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩)
-        · exact Or.inl h
-        · exact Or.inr ⟨h2, h3, h4, h5, h6, h1⟩
-      · rintro (h | ⟨h2, h3, h4, h5, h6, h1⟩)
-        · exact Or.inl h
-        · exact Or.inr ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
-    rw [hconj]
-    have hQ : (onMain t = true ∨ AttestationComplete G.s t) ↔
-        (onMain t = true ∨ AttestationComplete F.s t) := by
+      · rintro ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
+        exact ⟨h2, h3, h4, h5, h6, h1⟩
+      · rintro ⟨h2, h3, h4, h5, h6, h1⟩
+        exact ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
+    have hQ : AttestationComplete G.s t ↔ AttestationComplete F.s t := by
       rcases hGs with h | h
       · rw [h]
       · rw [h, complete_lastEffect]
-    rw [hQ]
-    exact ⟨fun h => ⟨hall, h⟩, fun h => h.2⟩
+    cases hpr : t.pullRequestWork
+    · simp only [hpr, Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true, ordinary, hQ]
+      exact ⟨fun h => ⟨hall, h⟩, fun h => h.2⟩
+    · simp only [hpr, ↓reduceIte, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, PullRequestHeadCurrent]
+      exact ⟨fun h => ⟨hall, h⟩, fun h => h.2⟩
 
 /-- info: 'Workflow.SettleAttest.growAttested_lastEffect' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms growAttested_lastEffect

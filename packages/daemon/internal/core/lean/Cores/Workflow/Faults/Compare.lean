@@ -414,7 +414,8 @@ def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestE
         let head := mainHead t pr
         st := moveOnMovedBack { st with s.movedAt := «at» } ti
           { word, version := row.version, role := row.role, session := row.session,
-            head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+            head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+            record := row.record } ended worked
         let t := st.s.tasks.getD ti default
         let t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
         st := { st with s.tasks := putTask st.s.tasks ti t }
