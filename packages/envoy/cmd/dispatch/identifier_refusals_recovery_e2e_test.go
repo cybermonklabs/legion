@@ -6583,8 +6583,9 @@ func recoveryRetentionProblems(r *recoveryRetention, version int64) []string {
 // recoveryCopyDatabase copies the database of stack, which no Dispatch process serves then, as a
 // file copy on its server (famMiscReference's), and answers the copy's URL, which t's end drops.
 // Postgres copies only a database no other client is connected to, so it first closes the
-// exercise's own connections there, the idle-duty lease holder and stack's pool, and holds the idle
-// duties again once the copy is made.
+// exercise's own connections there, the idle-duty lease holder, whose release, as the last stack's
+// to share it, first names each write of a refresh of a check deferred on the database
+// (releaseIdleDuties), and stack's pool, and holds the idle duties again once the copy is made.
 func recoveryCopyDatabase(t *testing.T, stack *identifierRoleStack, suffix string) string {
 	t.Helper()
 	server, err := url.Parse(stack.DatabaseURL)
@@ -6597,7 +6598,7 @@ func recoveryCopyDatabase(t *testing.T, stack *identifierRoleStack, suffix strin
 	ctx := context.Background()
 	admin := famMiscAdmin(t, *server)
 	defer func() { _ = admin.Close(ctx) }()
-	stack.releaseIdleDuties()
+	stack.releaseIdleDuties(t)
 	stack.Pool.Reset()
 	testwait.Until(t, "no client connected to the database to copy", func() (string, bool) {
 		var clients []string
@@ -6674,7 +6675,7 @@ func recoveryRetainOnB(t *testing.T, stack *identifierRoleStack, in recoveryInpu
 	defer copyPool.Close()
 	copyStack := &identifierRoleStack{Role: "B", DatabaseURL: copyURL, Pool: copyPool, Rig: &identifierSharedRig{}, natsDisabled: true}
 	copyStack.holdIdleDuties(t, recoveryDrivenDuties...)
-	defer copyStack.releaseIdleDuties()
+	defer copyStack.releaseIdleDuties(t)
 	copied, err := recoveryReadRetentionSnapshot(ctx, copyPool)
 	if err != nil {
 		t.Fatalf("forced retention: read the copy B starts on: %v", err)

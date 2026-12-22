@@ -548,8 +548,8 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 		headProject = "FMXH"
 		baseProject = "FMXB"
 	)
-	settler := newFamKeyedSettler(t)
-	writers := &famMiscWriterLog{settler: settler}
+	settler := newFamKeyedSettler()
+	writers := &famMiscWriterLog{}
 	writers.setUp(t, upgraded, "H", headProject)
 	writers.setUp(t, baseOnUpgraded, "B", baseProject)
 	idRefRegistryMu.Lock()
@@ -685,10 +685,11 @@ type famMiscMixed struct {
 
 // famMiscWriterWindow is one step of a mixed-build case that wrote to a database: the build that
 // ran it (B or H), the entry, the step (builder or request), and the transactions and the time it
-// ran in.
+// ran in, to the close after the work it started (awaitContinuations). own is the transactions
+// the step ran until it returned, empty for a window recorded whole (started).
 type famMiscWriterWindow struct {
 	build, entry, step string
-	xacts              identifierXactWindow
+	xacts, own         identifierXactWindow
 	time               identifierTimeWindow
 }
 
@@ -703,12 +704,10 @@ func (w famMiscWriterWindow) name() string {
 
 // famMiscWriterLog is, by database URL, the writer windows of the family's set-up and of every
 // mixed-build case on that database, in the order they ran. Each window closes once the work its
-// step started has committed (awaitContinuations); settler reads the decisions step's node
-// backfill for that wait.
+// step started has committed (awaitContinuations).
 type famMiscWriterLog struct {
-	mu      sync.Mutex
-	byDB    map[string][]famMiscWriterWindow
-	settler *famKeyedSettler
+	mu   sync.Mutex
+	byDB map[string][]famMiscWriterWindow
 }
 
 func (l *famMiscWriterLog) record(databaseURL string, w famMiscWriterWindow) {
@@ -728,25 +727,65 @@ func (l *famMiscWriterLog) of(databaseURL string) []famMiscWriterWindow {
 
 // wrote runs step, the writer w names, on s's database, and records w with the window of
 // transactions and the time step ran in, which closes once the work step started has committed
-// (awaitContinuations).
+// (awaitContinuations). Outside another window the window first waits for earlier checks, and it
+// names a deferred check's write inside it (famMiscDeferredWindow).
 func (l *famMiscWriterLog) wrote(t *testing.T, label string, s *identifierRoleStack, w famMiscWriterWindow, step func()) famMiscWriterWindow {
 	t.Helper()
 	ctx := context.Background()
-	before, err := identifierReadXact(ctx, s.Pool)
-	if err != nil {
+	if err := famMiscDeferredWindow(s, t.Name(), t.Logf, t.Errorf, label, func() {
+		before, err := identifierReadXact(ctx, s.Pool)
+		if err != nil {
+			t.Fatalf("%s: %v", label, err)
+		}
+		totals := famMiscReadTermTotals(t, label, s)
+		w.time.Start = time.Now()
+		step()
+		returned, err := identifierReadXact(ctx, s.Pool)
+		if err != nil {
+			t.Fatalf("%s: %v", label, err)
+		}
+		w.own = identifierXactWindow{Before: before, After: returned}
+		w.xacts = w.own
+		w.xacts.After, w.time.End = l.awaitContinuations(t, label, s, w.name(), w.own, totals, w.time.Start)
+	}); err != nil {
 		t.Fatalf("%s: %v", label, err)
 	}
-	start := famMiscReadContinuationStart(t, label, s)
-	w.time.Start = time.Now()
-	step()
-	returned, err := identifierReadXact(ctx, s.Pool)
-	if err != nil {
-		t.Fatalf("%s: %v", label, err)
-	}
-	w.xacts = identifierXactWindow{Before: before, After: returned}
-	w.xacts.After, w.time.End = l.awaitContinuations(t, label, s, w.name(), w.xacts, start)
 	l.record(s.DatabaseURL, w)
 	return w
+}
+
+// famMiscDeferredWindow runs body, a builder's or set-up step's writer window labelled label on s's
+// database, for caseName. Outside another window it first waits for the refresh each earlier
+// related check may have started (awaitEarlierTermStats), as a window's readying settle does, since
+// such a refresh committing inside the window would be classed as its writer's write. It then reads
+// the mark of the checks deferred on the database (identifierMarkDeferredTerms) and names their
+// writes inside body (famMiscNameDeferredWrites). It answers what kept it from waiting or reading.
+func famMiscDeferredWindow(s *identifierRoleStack, caseName string, logf, errorf func(string, ...any), label string, body func()) error {
+	if !identifierSweepHeld(s.DatabaseURL) {
+		if err := s.awaitEarlierTermStats(caseName, logf, label); err != nil {
+			return err
+		}
+	}
+	terms, err := identifierMarkDeferredTerms(s.DatabaseURL, label)
+	if err != nil {
+		return fmt.Errorf("read the deferred related checks' term statistics: %w", err)
+	}
+	return famMiscNameDeferredWrites(terms, errorf, label, body)
+}
+
+// famMiscNameDeferredWrites runs body, the rest of the writer window labelled label whose mark terms
+// is, and fails the case through errorf naming each deferred check whose refresh wrote since terms
+// was read (identifierDeferredTermsMark.writes). It answers what kept it from reading again.
+func famMiscNameDeferredWrites(terms *identifierDeferredTermsMark, errorf func(string, ...any), label string, body func()) error {
+	body()
+	named, err := terms.writes()
+	if err != nil {
+		return fmt.Errorf("read the deferred related checks' term statistics: %w", err)
+	}
+	for _, write := range named {
+		errorf("%s: %s", label, write)
+	}
+	return nil
 }
 
 // started records, on s's database, the window of s's own start-up writes as build's set-up
@@ -766,124 +805,15 @@ func (l *famMiscWriterLog) setUp(t *testing.T, s *identifierRoleStack, build, pr
 	})
 }
 
-// famMiscContinuationStart is what a step's continuation wait reads of its database as the step
-// begins (famMiscReadContinuationStart): the newest event's id, and the projects that hold a
-// search_term_totals row. Any other project, one the step creates among them, has its first
-// related-item check start a term-statistics refresh.
-type famMiscContinuationStart struct {
-	events int64
-	totals map[string]bool
-}
-
-func famMiscReadContinuationStart(t *testing.T, label string, s *identifierRoleStack) famMiscContinuationStart {
+// famMiscReadTermTotals is identifierReadTermTotals on s's database as a step begins, failing the
+// case where it cannot be read.
+func famMiscReadTermTotals(t *testing.T, label string, s *identifierRoleStack) map[string]bool {
 	t.Helper()
-	var events int64
-	var totals []string
-	if err := s.Pool.QueryRow(context.Background(), `select coalesce((select max(id) from events), 0),
-		coalesce((select array_agg(project_key) from search_term_totals), '{}')`).Scan(&events, &totals); err != nil {
+	totals, err := identifierReadTermTotals(context.Background(), s.Pool)
+	if err != nil {
 		t.Fatalf("%s: read %s's database as the step begins: %v", label, s.Role, err)
 	}
-	start := famMiscContinuationStart{events: events, totals: map[string]bool{}}
-	for _, project := range totals {
-		start.totals[project] = true
-	}
-	return start
-}
-
-// The bounds of the continuation waits (awaitContinuations), each the most its work takes to
-// commit once the step that started it returns, cited at B da72fb0f:
-//   - famMiscOutboxBound, the quiesce's own bound for outbox publishing (quiesceFor): the outbox
-//     scans on each insert of events (outbox/lease.go:228-233) and holds a mention back
-//     mentionPendingDelay, 2 s (outbox/publisher.go:49);
-//   - famMiscTermStatsBound, SearchTermStatsInterval (api/related_terms.go:46), which bounds the
-//     refresh's context (:435);
-//   - famMiscFoldBound, one fold period with its jitter and one fold's timeout
-//     (coverageFoldInterval, coverageFoldJitter, coverageFoldTimeout, embedqueue/counts.go:43-45);
-//   - famMiscSettlementBound, the quiesce's bound, past the 2 s a room's settlement waits after its
-//     last flushed edit (DefaultSettle, docs/service.go:71-73).
-//
-// The decisions step's node backfill keeps its own bound, two of its ticks
-// (famKeyedSettler.nodeBackfillOwed).
-const (
-	famMiscOutboxBound     = 20 * time.Second
-	famMiscTermStatsBound  = 10 * time.Minute
-	famMiscFoldBound       = 21 * time.Second
-	famMiscSettlementBound = 20 * time.Second
-)
-
-// famMiscRelatedCheckStarts classes the reason a related_checks row records by whether the check
-// reached the term-statistics refresh's start (api/related_terms.go:720-728 at B da72fb0f), as
-// api/suggestions.go there shows it:
-//   - none: blank_text, returned before the pick (:488) or for a pick that found no lexeme
-//     (:587-588), which the pick answers at related_terms.go:717-719; project_unresolved (:475,
-//     :480), before the pick; too_many_blocks (:241-250), a check never run;
-//   - starts: no reason, and each reason a check records only once it has waited for the pick
-//     (:579-588) and the pick answered neither an error nor no lexeme: keywords_only_requested,
-//     no_embedder, meaning_failed, meaning_timeout, embed_failed;
-//   - ambiguous: search_failed, timeout and cancelled, which a check records before the pick
-//     (:439-494), on a pick error that can come after the start (:585, related_terms.go:735-737),
-//     while the pick still runs in its goroutine (:582), or after it (:641, :659, :663).
-var famMiscRelatedCheckStarts = map[string]string{
-	"":                        famMiscCheckStarts,
-	"keywords_only_requested": famMiscCheckStarts,
-	"no_embedder":             famMiscCheckStarts,
-	"meaning_failed":          famMiscCheckStarts,
-	"meaning_timeout":         famMiscCheckStarts,
-	"embed_failed":            famMiscCheckStarts,
-	"blank_text":              famMiscCheckStartsNone,
-	"project_unresolved":      famMiscCheckStartsNone,
-	"too_many_blocks":         famMiscCheckStartsNone,
-	"search_failed":           famMiscCheckAmbiguous,
-	"timeout":                 famMiscCheckAmbiguous,
-	"cancelled":               famMiscCheckAmbiguous,
-}
-
-const (
-	famMiscCheckStarts     = "starts"
-	famMiscCheckStartsNone = "none"
-	famMiscCheckAmbiguous  = "ambiguous"
-)
-
-// famMiscRelatedCheck is a related_checks row a step's window wrote: its project and its reason,
-// "" for none.
-type famMiscRelatedCheck struct {
-	project, reason string
-}
-
-// famMiscTermStatsOwed is, in order, each project without a search_term_totals row as the step
-// began (not in totals, so one the step created too) whose term-statistics refresh one of checks
-// started (famMiscRelatedCheckStarts). A check there whose reason does not show whether it
-// started one, or whose reason no class names, is an error naming it.
-func famMiscTermStatsOwed(totals map[string]bool, checks []famMiscRelatedCheck) ([]string, error) {
-	owed := map[string]bool{}
-	for _, c := range checks {
-		if totals[c.project] {
-			continue
-		}
-		switch famMiscRelatedCheckStarts[c.reason] {
-		case famMiscCheckStarts:
-			owed[c.project] = true
-		case famMiscCheckStartsNone:
-		case famMiscCheckAmbiguous:
-			return nil, fmt.Errorf("a related check on project %s whose record (reason %s) does not show whether it started a term-statistics refresh", c.project, c.reason)
-		default:
-			return nil, fmt.Errorf("a related check on project %s with reason %q, which no class of the term-statistics wait names", c.project, c.reason)
-		}
-	}
-	return slices.Sorted(maps.Keys(owed)), nil
-}
-
-// famMiscTermStatsFailed reports whether output, a process's log, holds the failure line of the
-// term-statistics refresh of project (api/related_terms.go:440 at B da72fb0f), after which the
-// refresh commits nothing.
-func famMiscTermStatsFailed(output, project string) bool {
-	for line := range strings.Lines(output) {
-		if strings.Contains(line, "refresh the search term statistics of a project the related-item check found without them") &&
-			strings.Contains(line, " project="+project+" ") {
-			return true
-		}
-	}
-	return false
+	return totals
 }
 
 // famMiscDocUpdate is a doc_updates row a continuation wait's window wrote, with its image: the
@@ -911,127 +841,220 @@ func famMiscUnsettledDocUpdates(rows []famMiscDocUpdate, settling map[string]boo
 
 // recordClosed records w, a step whose window ran from w.xacts.Before to w.xacts.After as the
 // step returned, on s's database, closing its window once the work the step started has committed
-// (awaitContinuations).
-func (l *famMiscWriterLog) recordClosed(t *testing.T, label string, s *identifierRoleStack, w famMiscWriterWindow, start famMiscContinuationStart) {
+// (awaitContinuations). The request's capture waited for earlier checks as it readied, and read
+// terms, the writer window's mark, while it held the sweep; its own release named and settled each
+// deferred write inside the capture, and the writer window names, through errorf, each in the tail
+// after it (famMiscNameDeferredWrites). A mark not read, or not readable, fails the case.
+func (l *famMiscWriterLog) recordClosed(t *testing.T, label string, s *identifierRoleStack, w famMiscWriterWindow, totals map[string]bool, terms *identifierWriterTerms, errorf func(string, ...any)) {
 	t.Helper()
-	w.xacts.After, w.time.End = l.awaitContinuations(t, label, s, w.name(), w.xacts, start)
+	if !terms.taken || terms.err != nil {
+		t.Fatalf("%s: the writer window's mark of the deferred related checks, read while its capture held the sweep: read=%t, %v", label, terms.taken, terms.err)
+	}
+	w.own = w.xacts
+	if err := famMiscNameDeferredWrites(terms.mark, errorf, label, func() {
+		w.xacts.After, w.time.End = l.awaitContinuations(t, label, s, w.name(), w.own, totals, w.time.Start)
+	}); err != nil {
+		t.Fatalf("%s: %v", label, err)
+	}
 	l.record(s.DatabaseURL, w)
+}
+
+// TestFamMiscDeferredWindowWaitsMarksAndNames holds a mixed-build writer window
+// (famMiscDeferredWindow) on a real database: it first waits out an earlier check that started a
+// refresh, and inside another window's hold it does not wait; a deferred check's refresh that
+// writes inside the window fails the case naming the check, and a write of a project nothing
+// deferred does not.
+func TestFamMiscDeferredWindowWaitsMarksAndNames(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Empty(t)
+	pool, err := pgxpool.New(ctx, database)
+	if err != nil {
+		t.Fatalf("open the window's database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(ctx, `
+		create table related_checks (project_key text not null, created_at timestamptz not null, reason text, terms text[], total_ms integer);
+		create table search_term_totals (project_key text primary key, refreshed_at timestamptz not null default now());
+		insert into related_checks values ('IDWS', now(), null, '{lexeme}', 1)`); err != nil {
+		t.Fatalf("seed the related checks: %v", err)
+	}
+	registration := `time=` + time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano) + ` level=INFO msg="dispatch: registered this server process" instance=control` + "\n"
+	stack := &identifierRoleStack{Role: "B", Pool: pool, DatabaseURL: database, servingOutput: func(text string) (string, error) {
+		if strings.Contains(registration, text) {
+			return registration, nil
+		}
+		return "", nil
+	}}
+	set, err := identifierDeferredOn(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set.add([]identifierRelatedCheck{{project: "IDWU", reason: "timeout"}}, "control/earlier", "earlier window")
+	commit := func(after time.Duration, project string) chan error {
+		committed := make(chan error, 1)
+		time.AfterFunc(after, func() {
+			_, err := pool.Exec(ctx, `insert into search_term_totals (project_key) values ($1)`, project)
+			committed <- err
+		})
+		return committed
+	}
+	var named []string
+	errorf := func(format string, args ...any) { named = append(named, fmt.Sprintf(format, args...)) }
+	committed := commit(300*time.Millisecond, "IDWS")
+	began := time.Now()
+	err = famMiscDeferredWindow(stack, t.Name(), t.Logf, errorf, "writer window", func() {
+		if _, err := pool.Exec(ctx, `insert into search_term_totals (project_key) values ('IDWU'), ('IDWN')`); err != nil {
+			t.Fatalf("write the totals rows inside the window: %v", err)
+		}
+	})
+	held := time.Since(began)
+	if err := <-committed; err != nil {
+		t.Fatalf("commit the earlier check's totals row: %v", err)
+	}
+	if err != nil || held < 250*time.Millisecond || len(named) != 1 || !strings.Contains(named[0], `writer window: a term-statistics refresh of project IDWU wrote its totals row inside the window "writer window"`) {
+		t.Fatalf("a writer window must wait out an earlier started check, then name the deferred check's write inside it and no other: held=%s named=%q, %v", held, named, err)
+	}
+	t.Logf("must-fail control a deferred write in a writer window: %s", named[0])
+	if _, err := pool.Exec(ctx, `insert into related_checks values ('IDWT', now(), null, '{lexeme}', 1)`); err != nil {
+		t.Fatalf("seed a started check: %v", err)
+	}
+	committed = commit(2*time.Second, "IDWT")
+	hold, err := identifierTakeSweepHold(t, database, "outer window")
+	if err != nil || hold == nil {
+		t.Fatalf("take the outer window's hold: hold=%v, %v", hold, err)
+	}
+	began = time.Now()
+	err = famMiscDeferredWindow(stack, t.Name(), t.Logf, errorf, "nested writer window", func() {})
+	held = time.Since(began)
+	if releaseErr := identifierSweepHolds.release(hold); releaseErr != nil {
+		t.Errorf("release the outer window's hold: %v", releaseErr)
+	}
+	if err := <-committed; err != nil {
+		t.Fatalf("commit the started check's totals row: %v", err)
+	}
+	if err != nil || held > time.Second {
+		t.Fatalf("a writer window inside another window's hold must not wait for earlier checks: held=%s, %v", held, err)
+	}
+}
+
+// TestFamMiscWriterLogWaitsAndNamesThroughTheCapturesMark holds the writer log's two window kinds
+// on a database every migration made: a builder's window (wrote) first waits out an earlier check
+// that started a refresh; and a request's window (recordClosed) names, from the mark its capture
+// read while it held the sweep, a deferred check's write in the tail after the capture's release,
+// and not one inside the capture, which that release named and settled.
+func TestFamMiscWriterLogWaitsAndNamesThroughTheCapturesMark(t *testing.T) {
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	url := database.Pool.Config().ConnString()
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('FWWS', 'Started', 'bob'), ('FWWP', 'Gap', 'bob'), ('FWWQ', 'Inside', 'bob');
+		insert into issues (key, project_key, number, title, created_by, rank) values ('FWWS-1', 'FWWS', 1, 'Started', '{"kind":"user","id":"bob"}', 'U');
+		delete from search_items_queue; delete from search_coverage_deltas;
+		insert into related_checks (project_key, source_kind, source_issue_key, actor_kind, actor_id, outcome, search, total_ms)
+			values ('FWWS', 'issue', 'FWWS-1', 'user', 'bob', 'found', 'meaning_and_keywords', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	registration := `time=` + time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano) + ` level=INFO msg="dispatch: registered this server process" instance=control` + "\n"
+	stack := &identifierRoleStack{Role: "B", Pool: pool, DatabaseURL: url, servingOutput: func(text string) (string, error) {
+		if strings.Contains(registration, text) {
+			return registration, nil
+		}
+		return "", nil
+	}}
+	totalsRow := func(project string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `insert into search_term_totals (project_key, items, refreshed_at) values ($1, 1, now())`, project); err != nil {
+			t.Fatalf("write the totals row of %s: %v", project, err)
+		}
+	}
+	committed := make(chan struct{})
+	time.AfterFunc(300*time.Millisecond, func() {
+		defer close(committed)
+		if _, err := pool.Exec(ctx, `insert into search_term_totals (project_key, items, refreshed_at) values ('FWWS', 1, now())`); err != nil {
+			t.Errorf("commit the earlier check's totals row: %v", err)
+		}
+	})
+	l := &famMiscWriterLog{}
+	began := time.Now()
+	l.wrote(t, "control builder", stack, famMiscWriterWindow{build: "B", entry: "control", step: "builder"}, func() {})
+	held := time.Since(began)
+	<-committed
+	if held < 250*time.Millisecond {
+		t.Fatalf("a builder's writer window must first wait out an earlier check that started a refresh: held=%s", held)
+	}
+	t.Logf("must-fail control a builder's window waited %s for an earlier check", held)
+	set, err := identifierDeferredOn(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set.add([]identifierRelatedCheck{{project: "FWWP", reason: "cancelled"}, {project: "FWWQ", reason: "timeout"}}, "control/earlier", "earlier window")
+	totals := famMiscReadTermTotals(t, "control request", stack)
+	hold, err := identifierTakeSweepHold(t, url, "control capture")
+	if err != nil || hold == nil {
+		t.Fatalf("take the capture's hold: hold=%v, %v", hold, err)
+	}
+	terms := &identifierWriterTerms{label: "control request"}
+	terms.read(url)
+	opened, err := identifierReadXact(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	totalsRow("FWWQ")
+	if err := identifierSweepHolds.release(hold); err == nil || !strings.Contains(err.Error(), "project FWWQ") {
+		t.Fatalf("the capture's release must name the deferred write inside the capture: %v", err)
+	}
+	returned, err := identifierReadXact(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	totalsRow("FWWP")
+	var named []string
+	errorf := func(format string, args ...any) { named = append(named, fmt.Sprintf(format, args...)) }
+	l.recordClosed(t, "control request", stack, famMiscWriterWindow{build: "H", entry: "control", step: "request", xacts: identifierXactWindow{Before: opened, After: returned}, time: identifierTimeWindow{Start: time.Now()}}, totals, terms, errorf)
+	if len(named) != 1 || !strings.Contains(named[0], `control request: a term-statistics refresh of project FWWP wrote its totals row inside the window "control request"`) {
+		t.Fatalf("a request's writer window must name, from its capture's mark, the deferred write in its tail and not the one its capture's release named: %q", named)
+	}
+	t.Logf("must-fail control a deferred write after the capture's release: %s", named[0])
 }
 
 // awaitContinuations waits, once a step on s's database has returned (window, its transactions up
 // to then), until the background work the step started has committed, and answers the snapshot
-// the step's window closes at and the time it was taken. Each work is waited for by a fact of its
-// own, within its own bound, and one still owed past it fails the case naming the work and the
-// step; cited at B da72fb0f:
-//   - the outbox's publish record of each event the step wrote, which sets published_at and writes
-//     its delivered_to tuples (outbox/publisher.go:968, :1054-1075): no such event unpublished and
-//     due, as the quiesce reads every event, where s has NATS;
-//   - each term-statistics refresh a related-item check of the step started (famMiscTermStatsOwed,
-//     api/related_terms.go:433-450): its project holds a search_term_totals row, which the refresh
-//     writes with the statistics in one transaction (:318-350), or s's process logged the
-//     refresh's failure (famMiscTermStatsFailed);
-//   - the coverage fold of the step's coverage deltas (embedqueue/counts.go:117-121): no
-//     search_coverage_deltas row left, since a delta goes only with the fold that adds it;
-//   - the decisions step's node backfill (docs/decision_step.go:644): it owes no node
-//     (famKeyedSettler.nodeBackfillOwed);
-//   - the live-edit settlement (docs/service.go:71-73, settlement.go:212): no document marked
-//     pending in the last 5 s and no statement of the settlement's running, as the quiesce reads
-//     them.
+// the step's window closes at and the time it was taken. It is the closing settle a request's
+// window runs (quiesceResult, with the work stepWork reads of the step's window), so the step's
+// window holds every kind of work a request's does; work still owed past its bound fails the case
+// naming the step and the work.
 //
 // Each doc_updates row the wait's own window wrote is logged with its image on a
 // "continuation-doc-update:" line, and one whose document had no settlement pending while the
 // wait read fails the case naming it (famMiscUnsettledDocUpdates). The wait logs, on one
-// "continuation-wait:" line, the step, the time each fact took to hold and the whole wait.
-func (l *famMiscWriterLog) awaitContinuations(t *testing.T, label string, s *identifierRoleStack, step string, window identifierXactWindow, start famMiscContinuationStart) (string, time.Time) {
+// "continuation-wait:" line, the step, each kind of work it waited for with how long, and the
+// whole wait.
+func (l *famMiscWriterLog) awaitContinuations(t *testing.T, label string, s *identifierRoleStack, step string, window identifierXactWindow, totals map[string]bool, since time.Time) (string, time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	began := time.Now()
-	owed := l.termStatsOwed(t, label, s, window, start)
-	settling := map[string]bool{}
-	facts := []struct {
-		name  string
-		bound time.Duration
-		read  func() (string, bool)
-	}{
-		{"outbox", famMiscOutboxBound, func() (string, bool) {
-			if s.natsDisabled {
-				return "no NATS", true
-			}
-			var unpublished int
-			if err := s.Pool.QueryRow(ctx, `select count(*) from events
-				where id > $1 and published_at is null
-				  and (next_attempt_at is null or next_attempt_at <= now())
-				  and (payload ->> 'pending') is distinct from 'true'`, start.events).Scan(&unpublished); err != nil {
-				t.Fatalf("%s: read the events %s wrote on %s's database: %v", label, step, s.Role, err)
-			}
-			return fmt.Sprintf("%d of its events unpublished and due", unpublished), unpublished == 0
-		}},
-		{"term_stats", famMiscTermStatsBound, func() (string, bool) {
-			var refreshed []string
-			if err := s.Pool.QueryRow(ctx, `select coalesce(array_agg(project_key), '{}') from search_term_totals where project_key = any($1)`, owed).Scan(&refreshed); err != nil {
-				t.Fatalf("%s: read the term statistics of %s's projects: %v", label, s.Role, err)
-			}
-			var waiting []string
-			for _, project := range owed {
-				if !slices.Contains(refreshed, project) && !famMiscTermStatsFailed(s.Process.Output.String(), project) {
-					waiting = append(waiting, project)
-				}
-			}
-			return fmt.Sprintf("refreshes started %v, owed %v", owed, waiting), len(waiting) == 0
-		}},
-		{"fold", famMiscFoldBound, func() (string, bool) {
-			var deltas int
-			if err := s.Pool.QueryRow(ctx, `select count(*) from search_coverage_deltas`).Scan(&deltas); err != nil {
-				t.Fatalf("%s: read %s's search coverage deltas: %v", label, s.Role, err)
-			}
-			return fmt.Sprintf("%d search coverage deltas unfolded", deltas), deltas == 0
-		}},
-		{"nodes", 0, func() (string, bool) { return l.settler.nodeBackfillOwed(t, label, s, began) }},
-		{"settlement", famMiscSettlementBound, func() (string, bool) {
-			var recent, pending []string
-			var active int
-			if err := s.Pool.QueryRow(ctx, `select
-				coalesce((select array_agg(artifact_id::text) from doc_settlements_pending where marked_at > now() - interval '5 seconds'), '{}'),
-				coalesce((select array_agg(artifact_id::text) from doc_settlements_pending), '{}'),
-				(select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()
-					and state <> 'idle' and query ilike '%doc_settlements_pending%')`).Scan(&recent, &pending, &active); err != nil {
-				t.Fatalf("%s: read %s's pending settlements: %v", label, s.Role, err)
-			}
-			for _, artifact := range pending {
-				settling[artifact] = true
-			}
-			return fmt.Sprintf("%d documents marked pending in the last 5 s, %d settlement statements running", len(recent), active), len(recent) == 0 && active == 0
-		}},
+	work, owed, err := s.stepWork(ctx, window, totals, since)
+	if err != nil {
+		t.Fatalf("%s: the work %s started on %s's database: %v", label, step, s.Role, err)
 	}
-	took := make([]time.Duration, len(facts))
-	testwait.Until(t, label+": the work "+step+" started on "+s.Role+"'s database to commit", func() (string, bool) {
-		var waiting []string
-		for i, f := range facts {
-			detail, holds := f.read()
-			if holds {
-				if took[i] == 0 {
-					took[i] = max(time.Since(began), time.Nanosecond)
-				}
-				continue
-			}
-			took[i] = 0
-			if f.bound > 0 && time.Since(began) > f.bound {
-				t.Fatalf("%s: work %s started on %s's database has not committed within its bound %s (%s): %s", label, step, s.Role, f.bound, f.name, detail)
-			}
-			waiting = append(waiting, f.name+": "+detail)
-		}
-		return strings.Join(waiting, "; "), len(waiting) == 0
-	})
+	work.settling = map[string]bool{}
+	waits := identifierSettleWaits{}
+	if err := s.quiesceResult(ctx, label, true, 0, waits, nil, false, work); err != nil {
+		t.Fatalf("%s: the work %s started on %s's database has not committed: %v", label, step, s.Role, err)
+	}
 	after, err := identifierReadXact(ctx, s.Pool)
 	if err != nil {
 		t.Fatalf("%s: %v", label, err)
 	}
 	closed := time.Now()
-	parts := make([]string, len(facts))
-	for i, f := range facts {
-		parts[i] = f.name + "=" + took[i].Round(time.Millisecond).String()
-	}
-	t.Logf("continuation-wait: role=%s step=%q waited=%s %s refreshes=%d label=%q", s.Role, step, closed.Sub(began).Round(time.Millisecond), strings.Join(parts, " "), len(owed), label)
+	t.Logf("continuation-wait: role=%s step=%q waited=%s waits=[%s] refreshes=%d label=%q", s.Role, step, closed.Sub(began).Round(time.Millisecond), waits, len(owed), label)
+	settling := work.settling
 	rows := l.docUpdatesIn(t, label, s, identifierXactWindow{Before: window.After, After: after})
 	for _, row := range rows {
 		t.Logf("continuation-doc-update: role=%s step=%q artifact=%s version=%d content_changed=%t bytes=%d sha256=%s xmin=%s pending=%t",
@@ -1041,41 +1064,6 @@ func (l *famMiscWriterLog) awaitContinuations(t *testing.T, label string, s *ide
 		t.Fatalf("%s: the continuation wait of %s on %s's database took doc_updates rows the live-edit settlement cannot have written, their documents never pending while it read: %+v", label, step, s.Role, unsettled)
 	}
 	return after, closed
-}
-
-// termStatsOwed reads the related_checks rows window wrote on s's database, and answers the
-// projects without term statistics as the step began whose refresh they started
-// (famMiscTermStatsOwed), failing the case naming a check that does not show whether it started one.
-func (l *famMiscWriterLog) termStatsOwed(t *testing.T, label string, s *identifierRoleStack, window identifierXactWindow, start famMiscContinuationStart) []string {
-	t.Helper()
-	before, _, ok := window.bounds()
-	if !ok {
-		t.Fatalf("%s: the window of the step on %s's database is unread: %+v", label, s.Role, window)
-	}
-	rows, err := s.Pool.Query(context.Background(), `select project_key, coalesce(reason, ''), xmin::text from related_checks where xmin::text::bigint >= $1`,
-		int64(before.xmin&0xffffffff))
-	if err != nil {
-		t.Fatalf("%s: read %s's related checks: %v", label, s.Role, err)
-	}
-	var checks []famMiscRelatedCheck
-	for rows.Next() {
-		var c famMiscRelatedCheck
-		var xmin string
-		if err := rows.Scan(&c.project, &c.reason, &xmin); err != nil {
-			t.Fatalf("%s: read %s's related checks: %v", label, s.Role, err)
-		}
-		if x, err := strconv.ParseUint(xmin, 10, 64); err == nil && window.xid32Own(x, false) {
-			checks = append(checks, c)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("%s: read %s's related checks: %v", label, s.Role, err)
-	}
-	owed, err := famMiscTermStatsOwed(start.totals, checks)
-	if err != nil {
-		t.Fatalf("%s: %v", label, err)
-	}
-	return owed
 }
 
 // docUpdatesIn is each doc_updates row of s's database whose xmin window ran, with its image.
@@ -1162,7 +1150,7 @@ func (m famMiscMixed) runEntry(t *testing.T, entry identifierInventoryEntry, hea
 	}
 	identifierInventoryNoWToB(t, "W cannot boot on the database H migrated; B's answer there, beside H, is compared with B's on a copy of that database taken before H booted, which only B migrated (b-on-h-database)")
 	sites := m.census.sitesOf(t, entry.Method, entry.Pattern)
-	readTables := identifierWithTables(famMiscSiteTables(sites), famMiscViewerTables)
+	readTables := identifierWithTables(identifierWithTables(famMiscSiteTables(sites), famMiscViewerTables), famMiscCountStateTables)
 
 	// Snapshot H before B writes, so B's intentional write stays outside H's no-effect boundary.
 	seq := m.h.caseCounter.Add(1)
@@ -1185,11 +1173,12 @@ func (m famMiscMixed) runEntry(t *testing.T, entry identifierInventoryEntry, hea
 		t.Logf("mixed-build/%s/head: control: the refused request goes to B, so its no-effect checks must fail", entry.ID)
 		target = base
 	}
-	hContinues := famMiscReadContinuationStart(t, "mixed-build/"+entry.ID+"/head", target.stack)
+	hContinues := famMiscReadTermTotals(t, "mixed-build/"+entry.ID+"/head", target.stack)
+	hReq.writerTerms = &identifierWriterTerms{label: "mixed-build/" + entry.ID + "/head"}
 	hAns, hLogs, before, after, hWindow := famMiscSendSettled(t, m.settler, target, "mixed-build/"+entry.ID+"/head", hReq)
 	m.windows.record(target.stack.DatabaseURL, hWindow, target.serving()...)
 	m.writers.recordClosed(t, "mixed-build/"+entry.ID+"/head", target.stack, famMiscWriterWindow{build: target.name, entry: entry.ID, step: "request",
-		xacts: identifierXactWindow{Before: before.XactEnd, After: after.XactStart}, time: hWindow}, hContinues)
+		xacts: identifierXactWindow{Before: before.XactEnd, After: after.XactStart}, time: hWindow}, hContinues, hReq.writerTerms, t.Errorf)
 	hWant := identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, entry.Branch, hReq.Path, entry.Status, entry.Code, entry.Field)
 	famKeyedAssertHeadRefusal(t, "mixed-build/"+entry.ID+"/head", hWant, hReq, hReq.SideTokens, hAns, hWindow, hLogs)
 	assertEffectSnapshotEqual(t, "mixed-build/"+entry.ID+"/head", before, after)
@@ -1198,12 +1187,13 @@ func (m famMiscMixed) runEntry(t *testing.T, entry identifierInventoryEntry, hea
 	var bReq identifierBuiltRequest
 	var bSeq int64
 	var seeds [2]identifierXactWindow
+	var tokenUses [2]famMiscTokenUse
 	if seeded != nil {
 		bReq = seeded.req
 		seeds = [2]identifierXactWindow{seeded.window, seeded.window}
 	} else {
 		bSeq = m.h.caseCounter.Add(1)
-		bReq, seeds[1] = m.buildIn(t, "mixed-build/"+entry.ID+"/base seed", base, entry.ID, func() identifierBuiltRequest {
+		bReq, seeds[1], tokenUses[1] = m.buildIn(t, "mixed-build/"+entry.ID+"/base seed", base, entry.ID, func() identifierBuiltRequest {
 			return reg.Builder(t, &identifierCaseEnv{Stack: base.stack, Project: base.project, Form: controlForm, Seq: bSeq}, entry, controlForm)
 		})
 	}
@@ -1217,11 +1207,12 @@ func (m famMiscMixed) runEntry(t *testing.T, entry identifierInventoryEntry, hea
 	if base.holdsOutbox {
 		famMiscRequireOutboxHold(t, "mixed-build/"+entry.ID+"/base", base.stack)
 	}
-	bContinues := famMiscReadContinuationStart(t, "mixed-build/"+entry.ID+"/base", base.stack)
+	bContinues := famMiscReadTermTotals(t, "mixed-build/"+entry.ID+"/base", base.stack)
+	bReq.writerTerms = &identifierWriterTerms{label: "mixed-build/" + entry.ID + "/base"}
 	bAns, _, bWindow, bRawLogs, bClocks := base.stack.sendBuiltWitnessed(t, bReq)
 	m.windows.record(base.stack.DatabaseURL, bReq.inventoryEffects.Window, base.serving()...)
 	m.writers.recordClosed(t, "mixed-build/"+entry.ID+"/base", base.stack, famMiscWriterWindow{build: "B", entry: entry.ID, step: "request",
-		xacts: bReq.inventoryEffects.Transactions, time: bReq.inventoryEffects.Window}, bContinues)
+		xacts: bReq.inventoryEffects.Transactions, time: bReq.inventoryEffects.Window}, bContinues, bReq.writerTerms, t.Errorf)
 	bPaired := base.stack.sendPairedGETWitnessed(t, "B "+entry.ID, bReq, bAns, bWindow, bClocks)
 	if bAns.status != entry.Control.WarningStatus {
 		t.Errorf("mixed-build/%s/base: status=%d (code=%q), want warning status %d", entry.ID, bAns.status, bAns.code(), entry.Control.WarningStatus)
@@ -1245,7 +1236,7 @@ func (m famMiscMixed) runEntry(t *testing.T, entry identifierInventoryEntry, hea
 	if seeded != nil {
 		ownReq = seeded.req
 	} else {
-		ownReq, seeds[0] = m.buildIn(t, "mixed-build/"+entry.ID+"/base-own seed", own, entry.ID, func() identifierBuiltRequest {
+		ownReq, seeds[0], tokenUses[0] = m.buildIn(t, "mixed-build/"+entry.ID+"/base-own seed", own, entry.ID, func() identifierBuiltRequest {
 			return reg.Builder(t, &identifierCaseEnv{Stack: own.stack, Project: own.project, Form: controlForm, Seq: bSeq}, entry, controlForm)
 		})
 	}
@@ -1254,22 +1245,28 @@ func (m famMiscMixed) runEntry(t *testing.T, entry identifierInventoryEntry, hea
 	if base.startedFirst {
 		servedFrom = base.stack.startXact
 	}
-	m.compareWithOwn(t, entry, own, base, servedFrom, ownReq, bReq, famMiscSent{bAns, bWindow, bClocks, bPaired}, sharedPrior, sites, seeds)
+	m.compareWithOwn(t, entry, own, base, servedFrom, ownReq, bReq, famMiscSent{bAns, bWindow, bClocks, bPaired}, sharedPrior, sites, seeds, tokenUses)
 }
 
 // buildIn runs build, B's builder's call on b for entry, once every process serving b's database has
-// settled, and answers what it built with the window of transactions it ran in, whose rows are the
-// request's seed there (famMiscSelectPriorRows); the window's span joins m's window log, and the
-// window joins m's writer log as B's builder of entry (wrote).
-func (m famMiscMixed) buildIn(t *testing.T, label string, b famMiscBuild, entry string, build func() identifierBuiltRequest) (identifierBuiltRequest, identifierXactWindow) {
+// settled, and answers what it built with the window of transactions it ran in until it returned,
+// whose rows are the request's seed there (famMiscSelectPriorRows), and what its stamps of its
+// tokens' use are judged on (famMiscTokenUseOf); the window's span, to its close after the work the
+// builder started, joins m's window log, and the window joins m's writer log as B's builder of
+// entry (wrote).
+func (m famMiscMixed) buildIn(t *testing.T, label string, b famMiscBuild, entry string, build func() identifierBuiltRequest) (identifierBuiltRequest, identifierXactWindow, famMiscTokenUse) {
 	t.Helper()
 	for _, s := range b.serving() {
 		s.quiesce(t, label)
 	}
 	var req identifierBuiltRequest
-	w := m.writers.wrote(t, label, b.stack, famMiscWriterWindow{build: "B", entry: entry, step: "builder"}, func() { req = build() })
+	var tokens famMiscTokenUse
+	w := m.writers.wrote(t, label, b.stack, famMiscWriterWindow{build: "B", entry: entry, step: "builder"}, func() {
+		tokens = famMiscTokenUseOf(t, label, b.stack, func() { req = build() })
+	})
+	tokens.step = w.name()
 	m.windows.record(b.stack.DatabaseURL, w.time, b.serving()...)
-	return req, w.xacts
+	return req, w.own, tokens
 }
 
 // famMiscBlockIndexOwedSQL counts what the block-index reconciliation
@@ -1559,10 +1556,11 @@ func (sent famMiscSent) observed(s *identifierRoleStack, req identifierBuiltRequ
 // the left (famMiscBOnHDatabase). Before it compares them it holds the rows the two databases held
 // before the two requests, those each request's seed, its own writes and the route's reads (sites)
 // name, to each other (famMiscPriorState), the check that the copy matched, and judges them
-// (famMiscCompareCase): sharedPrior as sharedReq's capture read shared's, seeds the windows of the
-// builder on own and on shared, the writer windows m's log holds on each database, and hStart the
-// transaction snapshot as the first process after W's seeding served it.
-func (m famMiscMixed) compareWithOwn(t *testing.T, entry identifierInventoryEntry, own, shared famMiscBuild, hStart string, ownReq, sharedReq identifierBuiltRequest, sharedSent famMiscSent, sharedPrior identifierEffectSnapshot, sites []famMiscReadSite, seeds [2]identifierXactWindow) {
+// (famMiscCompareCase): sharedPrior as sharedReq's capture read shared's, seeds the transactions
+// the builder on own and on shared ran until it returned and tokenUses what each builder's stamps
+// of its tokens' use are judged on, the writer windows m's log holds on each database, and hStart
+// the transaction snapshot as the first process after W's seeding served it.
+func (m famMiscMixed) compareWithOwn(t *testing.T, entry identifierInventoryEntry, own, shared famMiscBuild, hStart string, ownReq, sharedReq identifierBuiltRequest, sharedSent famMiscSent, sharedPrior identifierEffectSnapshot, sites []famMiscReadSite, seeds [2]identifierXactWindow, tokenUses [2]famMiscTokenUse) {
 	label := "mixed-build/" + entry.ID + "/base-own"
 	ownReq.UserAgent = m.h.nextUserAgent("mixed-b-own-" + entry.ID)
 	ownReq.inventoryEffects = &identifierRequestEffectDelta{}
@@ -1570,11 +1568,12 @@ func (m famMiscMixed) compareWithOwn(t *testing.T, entry identifierInventoryEntr
 	ownReq.priorState = &ownPrior
 	m.blockIndexPasses(t, label, own, entry.ID)
 	m.settler.settle(t, label, own.stack, famKeyedBuiltAuthorization(own.stack, ownReq), ownReq.ExtraTables, own.beside...)
-	ownContinues := famMiscReadContinuationStart(t, label, own.stack)
+	ownContinues := famMiscReadTermTotals(t, label, own.stack)
+	ownReq.writerTerms = &identifierWriterTerms{label: label}
 	ownAns, _, ownWindow, _, ownClocks := own.stack.sendBuiltWitnessed(t, ownReq)
 	m.windows.record(own.stack.DatabaseURL, ownReq.inventoryEffects.Window, own.serving()...)
 	m.writers.recordClosed(t, label, own.stack, famMiscWriterWindow{build: "B", entry: entry.ID, step: "request",
-		xacts: ownReq.inventoryEffects.Transactions, time: ownReq.inventoryEffects.Window}, ownContinues)
+		xacts: ownReq.inventoryEffects.Transactions, time: ownReq.inventoryEffects.Window}, ownContinues, ownReq.writerTerms, t.Errorf)
 	ownSent := famMiscSent{ownAns, ownWindow, ownClocks, own.stack.sendPairedGETWitnessed(t, label, ownReq, ownAns, ownWindow, ownClocks)}
 	stacks, reqs, priors := [2]*identifierRoleStack{own.stack, shared.stack}, [2]identifierBuiltRequest{ownReq, sharedReq}, [2]identifierEffectSnapshot{ownPrior, sharedPrior}
 	var headers [2]http.Header
@@ -1615,7 +1614,7 @@ func (m famMiscMixed) compareWithOwn(t *testing.T, entry identifierInventoryEntr
 	}
 	prior, selection := famMiscPriorState(famMiscPriorCase{
 		entry: entry.ID, hStart: hStart, sites: sites, census: m.census.BaseCommit,
-		prior: priors, reqs: reqs, headers: headers, credentials: credentials, seeds: seeds, viewers: viewers, personClause: personClause,
+		prior: priors, reqs: reqs, headers: headers, credentials: credentials, seeds: seeds, tokenUses: tokenUses, viewers: viewers, personClause: personClause,
 		writers:    [2][]famMiscWriterWindow{m.writers.of(own.stack.DatabaseURL), m.writers.of(shared.stack.DatabaseURL)},
 		identities: famMiscReadIdentities(t, own.stack), unique: famMiscReadUniqueSchema(t, own.stack),
 		factsAt: m.windows.factsAt([2]string{own.stack.DatabaseURL, shared.stack.DatabaseURL}), logf: t.Logf,
@@ -2110,12 +2109,15 @@ func famMiscSiteTables(sites []famMiscReadSite) []string {
 }
 
 // famMiscSelection is the rows of one side's prior state the check holds, by table and row key,
-// each with why it is held: "seed", a row whose xmin committed inside B's builder window there;
+// each with why it is held: "seed", a row whose xmin committed inside the transactions B's builder
+// there ran until it returned; "continuation of <step>", a row the background work of a step
+// committed in that step's closed window after the step returned (famMiscContinuationOf); "token
+// use of <step>", a token row whose token a request of B's builder there carried (famMiscTokenUse);
 // "request", a row the side's own request changed or deleted; or "read <pos>", a row a census site
 // of the route reads. A keyed site reads the rows each of whose key columns holds a value of the
-// request, of a seed or request row, or of a row held already, until a round holds no new row
-// (rounds); closure is the values of that last round. whole names each table a whole-table site
-// holds whole.
+// request, of a seed, token use or request row, or of a row a read held already, until a round
+// holds no new row (rounds); closure is the values of that last round. whole names each table a
+// whole-table site holds whole.
 type famMiscSelection struct {
 	rows    map[string]map[string][]string
 	whole   map[string]bool
@@ -2419,7 +2421,11 @@ var famMiscServingProcessTables = map[string]string{
 
 // famMiscSelectPriorRows is the rows of snap, one side's prior state, the check holds
 // (famMiscSelection), none of famMiscServingProcessTables among them: its seed rows, by seed, the
-// window of B's builder on that side; the rows its own request's delta changed or deleted; and the
+// transactions B's builder on that side ran until it returned; each row the background work of a
+// step of writers committed in that step's closed window after it returned, on every route, which
+// no read takes values from; each token row whose token a request of that builder carried
+// (famMiscTokenUse.heldFor), stamped or not, so a stamp one side's builder made and the other's did
+// not leaves both rows held and paired; the rows its own request's delta changed or deleted; and the
 // rows sites read, keyed and conflict sites by the values of requestValues (famMiscRequestValues)
 // and of every row held, to a fixpoint, keyed and matched sites by their constants, a conflict site
 // on every unique index unique names (famMiscConflictPlan). Each round, a value that parses as a
@@ -2427,7 +2433,7 @@ var famMiscServingProcessTables = map[string]string{
 // (postgresUUID, api/id_prefix.go:186 at B da72fb0f), and a block's address, owner#block, joins them
 // as its owner too, as B reads the document of a node's address by split_part(id, '#', 1)
 // (StaleSQL, refs/reasoning_nodes.go:188).
-func famMiscSelectPriorRows(snap identifierEffectSnapshot, seed identifierXactWindow, delta *identifierRequestEffectDelta, sites []famMiscReadSite, requestValues []string, unique famMiscUniqueSchema) famMiscSelection {
+func famMiscSelectPriorRows(snap identifierEffectSnapshot, seed identifierXactWindow, writers []famMiscWriterWindow, tokens famMiscTokenUse, delta *identifierRequestEffectDelta, sites []famMiscReadSite, requestValues []string, unique famMiscUniqueSchema) famMiscSelection {
 	sel := famMiscSelection{closure: map[string]bool{}}
 	values := sel.closure
 	for _, v := range requestValues {
@@ -2455,8 +2461,16 @@ func famMiscSelectPriorRows(snap identifierEffectSnapshot, seed identifierXactWi
 		}
 		for _, key := range slices.Sorted(maps.Keys(got.Rows)) {
 			row := got.Rows[key]
-			if x, err := strconv.ParseUint(got.XMin[key], 10, 64); err == nil && seed.xid32Own(x, false) {
-				held(table, key, row, "seed")
+			if x, err := strconv.ParseUint(got.XMin[key], 10, 64); err == nil {
+				if seed.xid32Own(x, false) {
+					held(table, key, row, "seed")
+				}
+				if w, ok := famMiscContinuationOf(x, writers); ok {
+					sel.add(table, key, "continuation of "+w.name())
+				}
+			}
+			if why := tokens.heldFor(table, row); why != "" {
+				held(table, key, row, why)
 			}
 			if dk, ok := famMiscDeltaKey(got.PrimaryKey, row); ok && changed[dk] {
 				held(table, key, row, "request")
@@ -3721,6 +3735,354 @@ func famMiscLateContinuation(d famMiscPriorDiff, writers []famMiscWriterWindow) 
 	return fmt.Sprintf("a continuation that landed after its window closed: %s, of %s", writer, step)
 }
 
+// famMiscContinuationOf is the step of writers whose background work committed x. A window
+// recorded whole, as a stack's start-up is (started), keeps no transactions of its own apart, so
+// it has none.
+func famMiscContinuationOf(x uint64, writers []famMiscWriterWindow) (famMiscWriterWindow, bool) {
+	for _, w := range writers {
+		if w.own.Before != "" && w.xacts.xid32Own(x, false) && !w.own.xid32Own(x, false) {
+			return w, true
+		}
+	}
+	return famMiscWriterWindow{}, false
+}
+
+// famMiscCaseSteps: only the steps of entry's case hold continuations in that case, so an earlier
+// case's continuation rows are compared in that case and are, in a later one, prior state classed
+// by their writer like any other; a set-up step, which no case names, holds none.
+func famMiscCaseSteps(writers []famMiscWriterWindow, entry string) []famMiscWriterWindow {
+	return slices.DeleteFunc(slices.Clone(writers), func(w famMiscWriterWindow) bool { return w.entry != entry })
+}
+
+// famMiscContinuationSeeds is a diff for each row sel holds for seed on side whose xmin a step's
+// background work committed there (famMiscContinuationOf), its finding naming that step: whichever
+// step it is, B's, H's or W's, the check fails naming it (famMiscPriorRecord).
+func famMiscContinuationSeeds(snap identifierEffectSnapshot, sel famMiscSelection, side int, writers []famMiscWriterWindow) []famMiscPriorDiff {
+	var diffs []famMiscPriorDiff
+	for _, table := range slices.Sorted(maps.Keys(sel.rows)) {
+		got, _ := famMiscPriorTable(snap, table)
+		for _, key := range slices.Sorted(maps.Keys(sel.rows[table])) {
+			reasons := sel.rows[table][key]
+			x, err := strconv.ParseUint(got.XMin[key], 10, 64)
+			if !slices.Contains(reasons, "seed") || err != nil {
+				continue
+			}
+			if w, ok := famMiscContinuationOf(x, writers); ok {
+				diffs = append(diffs, famMiscPriorDiff{table: table, key: key, xmin: got.XMin[key], side: side, reasons: reasons,
+					finding: "a continuation of " + w.name() + " counted as seed"})
+			}
+		}
+	}
+	return diffs
+}
+
+func famMiscWithFinding(diffs []famMiscPriorDiff, d famMiscPriorDiff) []famMiscPriorDiff {
+	i := slices.IndexFunc(diffs, func(o famMiscPriorDiff) bool { return o.side == d.side && o.table == d.table && o.key == d.key })
+	if i < 0 {
+		return append(diffs, d)
+	}
+	if diffs[i].finding != "" {
+		diffs[i].finding += "; "
+	}
+	diffs[i].finding += d.finding
+	return diffs
+}
+
+// famMiscTokenTables are the tables of personal tokens whose row a request's authentication stamps
+// with its use (personalTokenActor's recordUse, api/agent_tokens.go:437-442 at B da72fb0f).
+var famMiscTokenTables = []string{"agent_tokens", "agent_read_tokens"}
+
+// famMiscTokenInterval is how much later than a token's last use its next use is stamped:
+// recordUse sets last_used_at = now() only where last_used_at < now() - interval '1 minute'
+// (agentTokenUse, api/agent_tokens.go:45-48 at B da72fb0f).
+const famMiscTokenInterval = time.Minute
+
+// famMiscUsedTokenRow is a token row as a read of its table found it: its table, id and token_hash
+// in hex, its last use, whether it is revoked, and its columns but last_used_at as JSON, which show
+// a change of any other.
+type famMiscUsedTokenRow struct {
+	table, id, hash string
+	lastUsed        *time.Time
+	revoked         bool
+	other           string
+}
+
+// famMiscTokenRead is one read of a database's token rows, by table and id, with skew, the
+// database's clock less the harness's across the read: at least skew[0], at most skew[1].
+type famMiscTokenRead struct {
+	rows map[[2]string]famMiscUsedTokenRow
+	skew [2]time.Duration
+}
+
+// famMiscTokenUse is what a step's stamps of its tokens' use are judged on (famMiscJudgeTokenUse):
+// the step, its database's token rows read as it began and as it returned, and each request the
+// harness presented to that database in between, with its send and answer times
+// (identifierRecordPresentation).
+type famMiscTokenUse struct {
+	step       string
+	start, end famMiscTokenRead
+	presented  []identifierPresentation
+}
+
+func (u famMiscTokenUse) used() map[[2]string]string {
+	carried := map[string]bool{}
+	for _, p := range u.presented {
+		carried[p.TokenSHA256] = true
+	}
+	used := map[[2]string]string{}
+	for _, read := range []famMiscTokenRead{u.start, u.end} {
+		for id, row := range read.rows {
+			if carried[row.hash] {
+				used[id] = row.hash
+			}
+		}
+	}
+	return used
+}
+
+func (u famMiscTokenUse) heldFor(table string, row map[string]json.RawMessage) string {
+	var id string
+	if !slices.Contains(famMiscTokenTables, table) || json.Unmarshal(row["id"], &id) != nil {
+		return ""
+	}
+	if _, ok := u.used()[[2]string{table, id}]; !ok {
+		return ""
+	}
+	return "token use of " + u.step
+}
+
+// famMiscTokenUseOf runs step on s and answers what its stamps of its tokens' use are judged on.
+func famMiscTokenUseOf(t *testing.T, label string, s *identifierRoleStack, step func()) famMiscTokenUse {
+	t.Helper()
+	start := famMiscReadTokens(t, label, s)
+	mark := identifierPresentedCount(s.DatabaseURL)
+	step()
+	presented := identifierPresentedSince(s.DatabaseURL, mark)
+	return famMiscTokenUse{start: start, end: famMiscReadTokens(t, label, s), presented: presented}
+}
+
+// famMiscReadTokens reads the rows of each of famMiscTokenTables s's database has, with the skew of
+// its clock: clock_timestamp() read between two readings of the harness's clock, a and b, puts the
+// database's clock less the harness's between clock_timestamp() less b and clock_timestamp() less
+// a, each a microsecond wider, the resolution of a timestamptz (now() and last_used_at too).
+func famMiscReadTokens(t *testing.T, label string, s *identifierRoleStack) famMiscTokenRead {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	read := famMiscTokenRead{rows: map[[2]string]famMiscUsedTokenRow{}}
+	a := time.Now()
+	var clock time.Time
+	if err := s.Pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&clock); err != nil {
+		t.Fatalf("%s: read %s's database clock: %v", label, s.Role, err)
+	}
+	b := time.Now()
+	read.skew = [2]time.Duration{clock.Sub(b) - time.Microsecond, clock.Sub(a) + time.Microsecond}
+	for _, table := range famMiscTokenTables {
+		var present bool
+		if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.' || $1::text) IS NOT NULL`, table).Scan(&present); err != nil {
+			t.Fatalf("%s: find %s on %s's database: %v", label, table, s.Role, err)
+		}
+		if !present {
+			continue
+		}
+		rows, err := s.Pool.Query(ctx, `SELECT id::text, encode(token_hash, 'hex'), last_used_at, revoked_at IS NOT NULL, (to_jsonb(t) - 'last_used_at')::text FROM `+
+			pgx.Identifier{"public", table}.Sanitize()+` t`)
+		if err != nil {
+			t.Fatalf("%s: read %s on %s's database: %v", label, table, s.Role, err)
+		}
+		for rows.Next() {
+			row := famMiscUsedTokenRow{table: table}
+			if err := rows.Scan(&row.id, &row.hash, &row.lastUsed, &row.revoked, &row.other); err != nil {
+				rows.Close()
+				t.Fatalf("%s: read %s on %s's database: %v", label, table, s.Role, err)
+			}
+			read.rows[[2]string{table, row.id}] = row
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("%s: read %s on %s's database: %v", label, table, s.Role, err)
+		}
+	}
+	return read
+}
+
+// famMiscJudgeTokenUse judges each token row a request of use's step carried the token of (used)
+// by recordUse: a request stamps an unrevoked row exactly where its now(), its statement's
+// transaction start on the database's clock, less the row's last use at that moment exceeds
+// famMiscTokenInterval, and the stamp is that now(). That now() lies in the request's span: its
+// send and answer times on the harness's clock (identifierPresentation), each moved by the database
+// clock's skew as the step's two reads bound it (famMiscTokenStampFinding). Its other columns are
+// as they were. A builder sends its requests one at a time, so two requests carrying one token
+// whose spans overlap leave their order unknown, and fail by name.
+func famMiscJudgeTokenUse(use famMiscTokenUse) map[[2]string]string {
+	lo, hi := min(use.start.skew[0], use.end.skew[0]), max(use.start.skew[1], use.end.skew[1])
+	findings := map[[2]string]string{}
+	for id, hash := range use.used() {
+		start, began := use.start.rows[id]
+		end, ended := use.end.rows[id]
+		var spans [][2]time.Time
+		unanswered, overlapped := false, false
+		var lastAnswer time.Time
+		for _, p := range use.presented {
+			if p.TokenSHA256 != hash {
+				continue
+			}
+			if p.Answered.IsZero() {
+				unanswered = true
+			}
+			if p.At.Before(lastAnswer) {
+				overlapped = true
+			}
+			lastAnswer = p.Answered
+			spans = append(spans, [2]time.Time{p.At.Add(lo), p.Answered.Add(hi)})
+		}
+		var why string
+		switch {
+		case !ended:
+			why = "the row was removed"
+		case began && start.other != end.other:
+			why = "a column other than last_used_at changed"
+		case unanswered:
+			why = "a request carrying its token has no answer time recorded"
+		case overlapped:
+			why = "two requests carrying its token overlapped, so the order of their uses is unknown"
+		case !began:
+			why = famMiscTokenStampFinding(nil, end.lastUsed, end.revoked, spans)
+		default:
+			why = famMiscTokenStampFinding(start.lastUsed, end.lastUsed, start.revoked, spans)
+		}
+		if why != "" {
+			findings[id] = fmt.Sprintf("%s (the database's clock less the harness's measured between %s and %s)", why, lo, hi)
+		}
+	}
+	return findings
+}
+
+// famMiscTokenValue is an interval of the database's clock a token row's last use may lie in, and
+// the request whose stamp it is, -1 for the last use as the step began.
+type famMiscTokenValue struct {
+	lo, hi time.Time
+	by     int
+}
+
+// famMiscTokenStampFinding is why a row whose last use was prior as the step began and last as it
+// returned breaks recordUse, revoked where it was, under spans, in send order, the requests
+// carrying its token on the database's clock; "" where it keeps it. Only the end is read, so it
+// follows every history recordUse allows, request by request: a request whose now() can be at most
+// the last use plus the interval may have stamped nothing, which leaves the last use, and one whose
+// now() can be past it may have stamped, which makes the last use a value in its span past it. The
+// row keeps recordUse where last is a last use some history leaves: prior itself where the step
+// stamped nothing.
+func famMiscTokenStampFinding(prior, last *time.Time, revoked bool, spans [][2]time.Time) string {
+	at := func(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+	stamped := last != nil && (prior == nil || !last.Equal(*prior))
+	switch {
+	case last == nil && prior != nil:
+		return "its last use was cleared"
+	case revoked && stamped:
+		return "a stamp of a revoked token"
+	case revoked:
+		return ""
+	}
+	var values []famMiscTokenValue
+	if prior != nil {
+		values = []famMiscTokenValue{{lo: *prior, hi: *prior, by: -1}}
+	}
+	before := make([][]famMiscTokenValue, len(spans))
+	stampedBy := make([]*famMiscTokenValue, len(spans))
+	priorLeft := -1
+	for i, span := range spans {
+		before[i] = values
+		var next []famMiscTokenValue
+		stampFrom := span[0]
+		if len(values) > 0 {
+			least := values[0].lo
+			for _, v := range values {
+				if !span[0].After(v.hi.Add(famMiscTokenInterval)) {
+					next = append(next, famMiscTokenValue{lo: famMiscLaterOf(v.lo, span[0].Add(-famMiscTokenInterval)), hi: v.hi, by: v.by})
+				} else if v.by < 0 && priorLeft < 0 {
+					priorLeft = i
+				}
+				if v.lo.Before(least) {
+					least = v.lo
+				}
+			}
+			stampFrom = famMiscLaterOf(span[0], least.Add(famMiscTokenInterval+time.Microsecond))
+		}
+		if !stampFrom.After(span[1]) {
+			stampedBy[i] = &famMiscTokenValue{lo: stampFrom, hi: span[1], by: i}
+			next = append(next, *stampedBy[i])
+		}
+		values = next
+	}
+	if !stamped {
+		if prior == nil && len(spans) > 0 {
+			return fmt.Sprintf("no stamp, though a request was sent at %s on a row never used", at(spans[0][0]))
+		}
+		if priorLeft >= 0 {
+			return fmt.Sprintf("no stamp, though a request was sent at %s, surely past its last use plus %s", at(spans[priorLeft][0]), famMiscTokenInterval)
+		}
+		return ""
+	}
+	holds := func(v famMiscTokenValue) bool { return v.by >= 0 && !last.Before(v.lo) && !last.After(v.hi) }
+	if slices.ContainsFunc(values, holds) {
+		return ""
+	}
+	k := slices.IndexFunc(spans, func(span [2]time.Time) bool { return !last.Before(span[0]) && !last.After(span[1]) })
+	if k < 0 {
+		return fmt.Sprintf("a stamp at %s, outside the span of every request carrying its token", at(*last))
+	}
+	for i := k; i < len(spans); i++ {
+		if stampedBy[i] == nil || !holds(*stampedBy[i]) {
+			continue
+		}
+		for _, span := range spans[i+1:] {
+			if span[0].After(last.Add(famMiscTokenInterval)) {
+				return fmt.Sprintf("no second stamp, though a request was sent at %s, surely past the stamp at %s plus %s", at(span[0]), at(*last), famMiscTokenInterval)
+			}
+		}
+	}
+	if len(before[k]) == 0 {
+		return fmt.Sprintf("a stamp at %s that no history of recordUse leaves", at(*last))
+	}
+	latest := before[k][0]
+	for _, v := range before[k] {
+		if v.lo.Before(latest.lo) {
+			latest = v
+		}
+	}
+	if latest.by < 0 {
+		return fmt.Sprintf("a stamp at %s, not past its last use %s plus %s", at(*last), at(*prior), famMiscTokenInterval)
+	}
+	return fmt.Sprintf("a second stamp at %s, within %s of the stamp the request sent at %s made", at(*last), famMiscTokenInterval, at(spans[latest.by][0]))
+}
+
+func famMiscLaterOf(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+// famMiscTokenFindings is a diff for each token row of side whose stamps of use the step broke
+// (famMiscJudgeTokenUse), by its key in snap, the side's prior state, where snap holds it, its
+// finding naming the step and why.
+func famMiscTokenFindings(snap identifierEffectSnapshot, sel famMiscSelection, side int, use famMiscTokenUse) []famMiscPriorDiff {
+	findings := famMiscJudgeTokenUse(use)
+	var diffs []famMiscPriorDiff
+	for _, id := range slices.SortedFunc(maps.Keys(findings), func(a, b [2]string) int { return cmp.Compare(a[0]+"\x00"+a[1], b[0]+"\x00"+b[1]) }) {
+		got, _ := famMiscPriorTable(snap, id[0])
+		d := famMiscPriorDiff{table: id[0], key: fmt.Sprintf(`{"id":%q}`, id[1]), side: side, finding: "a token use of " + use.step + ": " + findings[id]}
+		for key, row := range got.Rows {
+			var rowID string
+			if json.Unmarshal(row["id"], &rowID) == nil && rowID == id[1] {
+				d.key, d.xmin, d.reasons = key, got.XMin[key], sel.rows[id[0]][key]
+			}
+		}
+		diffs = append(diffs, d)
+	}
+	return diffs
+}
+
 // famMiscDocUpdateImage is, for a doc_updates row of snap under key, its image as a log line's
 // tail: its document, version, whether it changed the content, and its update's digest; "" for
 // a row of any other table or one snap does not hold.
@@ -3737,18 +4099,68 @@ func famMiscDocUpdateImage(snap identifierEffectSnapshot, table, key string) str
 		row["artifact_id"], row["version"], row["content_changed"], sha256HexString(string(row["update"]))[:16])
 }
 
+// famMiscIssueCoverageKind is the coverage kind of issues (issueKind, embedqueue/coverage.go:41 at B
+// da72fb0f), whose count the counts loop keeps from the issues' state rows (issueClasses).
+const famMiscIssueCoverageKind = "issue"
+
+// famMiscIssueClass is the class of an issue's coverage: its search_coverage_issues row's model,
+// matched and dead.
+type famMiscIssueClass struct {
+	model         string
+	matched, dead bool
+}
+
+// famMiscIssueClassOf is the class issueClasses' predicate gives row, a search_coverage_issues row
+// (embedqueue/counts.go:158-161 at B da72fb0f: grouped by model, matched and dead where has_text),
+// read from the row's own columns (store/migrations/20261124011834_search_coverage_counts.up.sql:
+// 171-179); ok is false for a row without text, which holds no class, and for none.
+func famMiscIssueClassOf(row map[string]json.RawMessage) (class famMiscIssueClass, ok bool) {
+	var hasText bool
+	if json.Unmarshal(row["has_text"], &hasText) != nil || !hasText {
+		return famMiscIssueClass{}, false
+	}
+	if json.Unmarshal(row["model"], &class.model) != nil || json.Unmarshal(row["matched"], &class.matched) != nil || json.Unmarshal(row["dead"], &class.dead) != nil {
+		return famMiscIssueClass{}, false
+	}
+	return class, true
+}
+
 // famMiscDeriveCounts names each row of diffs a background pass derives from rows H wrote, which
 // famMiscPriorRecord classes h-writes under that name; any other row keeps its class. A
 // search_coverage_counts class both sides hold, of a kind that counts every row of its table
 // (famMiscCoverageCountTables), is derived where B-shared's items exceed B-own's by exactly
 // B-shared's rows of that table, in the full prior snapshot, whose xmin committed in an H window,
-// less B-own's. A backlink_counts row of B-shared's is derived where it counts an ask that is a
-// B-shared asks row whose xmin committed in an H window, with count 0 and no keys or deltas: the
-// kept-count worker's row of an ask H wrote (refs/kept_counts.go at B da72fb0f).
-func famMiscDeriveCounts(diffs []famMiscPriorDiff, prior [2]identifierEffectSnapshot, writers [2][]famMiscWriterWindow) {
+// less B-own's. One of kind issue is derived where B-shared's items less B-own's is, over each
+// search_coverage_issues key whose B-shared row committed in an H window, one for that row where
+// its class is the count's, less one for B-own's row of the same key where its class is
+// (famMiscIssueClassOf), so an issue H's write moved between classes counts on both; where either
+// side's snapshot holds no search_coverage_issues the count fails by name, and so does, as a diff
+// of its own that famMiscDeriveCounts answers, each issue state row B-own holds and B-shared does
+// not, which has no xmin there to class. A backlink_counts row of B-shared's is derived where it
+// counts an ask that is a B-shared asks row whose xmin committed in an H window, with count 0 and no
+// keys or deltas: the kept-count worker's row of an ask H wrote (refs/kept_counts.go at B
+// da72fb0f).
+func famMiscDeriveCounts(diffs []famMiscPriorDiff, prior [2]identifierEffectSnapshot, writers [2][]famMiscWriterWindow) []famMiscPriorDiff {
 	row := func(side int, table, key string) map[string]json.RawMessage {
 		got, _ := famMiscPriorTable(prior[side], table)
 		return got.Rows[key]
+	}
+	issues := func(class famMiscIssueClass) (int64, bool) {
+		shared, sharedOK := famMiscPriorTable(prior[1], "search_coverage_issues")
+		own, ownOK := famMiscPriorTable(prior[0], "search_coverage_issues")
+		var n int64
+		for key, r := range shared.Rows {
+			if !famMiscHWrote(shared.XMin[key], writers[1]) {
+				continue
+			}
+			if c, ok := famMiscIssueClassOf(r); ok && c == class {
+				n++
+			}
+			if c, ok := famMiscIssueClassOf(own.Rows[key]); ok && c == class {
+				n--
+			}
+		}
+		return n, sharedOK && ownOK
 	}
 	hRows := func(side int, table string) (int64, bool) {
 		got, ok := famMiscPriorTable(prior[side], table)
@@ -3768,7 +4180,10 @@ func famMiscDeriveCounts(diffs []famMiscPriorDiff, prior [2]identifierEffectSnap
 			coverage[d.key] = p
 		}
 	}
-	for key, p := range coverage {
+	var ownOnly []famMiscPriorDiff
+	ownOnlyRead := false
+	for _, key := range slices.Sorted(maps.Keys(coverage)) {
+		p := coverage[key]
 		if p[0] == 0 || p[1] == 0 {
 			continue
 		}
@@ -3778,13 +4193,45 @@ func famMiscDeriveCounts(diffs []famMiscPriorDiff, prior [2]identifierEffectSnap
 		if json.Unmarshal(shared["kind"], &kind) != nil || json.Unmarshal(own["items"], &items[0]) != nil || json.Unmarshal(shared["items"], &items[1]) != nil {
 			continue
 		}
-		table := famMiscCoverageCountTables[kind]
-		hOwn, ownOK := hRows(0, table)
-		hShared, sharedOK := hRows(1, table)
-		if table == "" || !ownOK || !sharedOK || items[1]-items[0] != hShared-hOwn {
+		var expected int64
+		var name string
+		switch table := famMiscCoverageCountTables[kind]; {
+		case kind == famMiscIssueCoverageKind:
+			var class famMiscIssueClass
+			if json.Unmarshal(shared["model"], &class.model) != nil || json.Unmarshal(shared["matched"], &class.matched) != nil || json.Unmarshal(shared["dead"], &class.dead) != nil {
+				continue
+			}
+			n, ok := issues(class)
+			if !ok {
+				const unread = "a count of kind issue whose issue state rows, search_coverage_issues, the prior state did not read"
+				diffs[p[0]-1].finding, diffs[p[1]-1].finding = unread, unread
+				continue
+			}
+			if !ownOnlyRead {
+				ownOnlyRead = true
+				ownIssues, _ := famMiscPriorTable(prior[0], "search_coverage_issues")
+				sharedIssues, _ := famMiscPriorTable(prior[1], "search_coverage_issues")
+				for _, issue := range slices.Sorted(maps.Keys(ownIssues.Rows)) {
+					if _, held := sharedIssues.Rows[issue]; !held {
+						ownOnly = append(ownOnly, famMiscPriorDiff{table: "search_coverage_issues", key: issue, xmin: ownIssues.XMin[issue], side: 0,
+							finding: "an issue state row B-own holds and B-shared does not, which no B-shared xmin classes"})
+					}
+				}
+			}
+			expected, name = n, fmt.Sprintf("a count of the issues of its class, B-shared's %+d being issue state rows H wrote", n)
+		case table != "":
+			hOwn, ownOK := hRows(0, table)
+			hShared, sharedOK := hRows(1, table)
+			if !ownOK || !sharedOK {
+				continue
+			}
+			expected, name = hShared-hOwn, fmt.Sprintf("a count of every %s row, B-shared's %d more being rows H wrote", table, hShared-hOwn)
+		default:
 			continue
 		}
-		name := fmt.Sprintf("a count of every %s row, B-shared's %d more being rows H wrote", table, hShared-hOwn)
+		if items[1]-items[0] != expected {
+			continue
+		}
 		diffs[p[0]-1].derived, diffs[p[1]-1].derived = name, name
 	}
 	asks, _ := famMiscPriorTable(prior[1], "asks")
@@ -3816,6 +4263,7 @@ func famMiscDeriveCounts(diffs []famMiscPriorDiff, prior [2]identifierEffectSnap
 			}
 		}
 	}
+	return ownOnly
 }
 
 // famMiscBlockIndexOwners is, by block-index table, the table of the row it indexes and the column
@@ -3974,7 +4422,8 @@ func famMiscBindFactsBuild(side int, key string, value map[string]any, factsAt f
 // background pass derives from rows H wrote (famMiscDeriveCounts), or a B-own row of a row H wrote
 // first on B-shared (famMiscPriorStateDiffs), the rule that names it so, and a note its record row
 // carries after its writer: on a table keyed by its own sequence, a first write two rows match, or
-// the other side's nearest rows with the sequence masked.
+// the other side's nearest rows with the sequence masked; and finding, why a rule the row breaks
+// fails the check whatever its class (famMiscContinuationSeeds, famMiscTokenFindings).
 type famMiscPriorDiff struct {
 	table, key, xmin string
 	side             int
@@ -3982,6 +4431,7 @@ type famMiscPriorDiff struct {
 	project          string
 	derived          string
 	note             string
+	finding          string
 }
 
 // famMiscPriorCase is one case's prior-state check: the entry and hStart, the transaction snapshot
@@ -3989,12 +4439,13 @@ type famMiscPriorDiff struct {
 // route's read sites and the commit of B the census was taken at; and by side, B-own then
 // B-shared, the prior state its request's capture read, the request with its request-effect delta,
 // the headers it was sent with (famMiscSentHeaders) and the values its credential carries beyond
-// them (famMiscCredentialValues), the window of the builder there (seeds: B's, or W's for a seeded
-// request, which the copy keeps), every writer window recorded on that side's database so far
-// (writers: each case's B and H builders and requests), the viewer B's code computes from its read
-// of VisibleProjectsSQL (famMiscReadViewer), nil where that read is none, and how
-// access.PersonClause answers each login it is asked on that side's prior state
-// (famMiscReadPersonClause), nil where the route's sites hold no PersonClause or
+// them (famMiscCredentialValues), the transactions the builder there ran until it returned
+// (seeds: B's, or W's for a seeded request, which the copy keeps), what the builder there stamped
+// of its tokens' use is judged on (tokenUses, famMiscTokenUseOf; none for a seeded request), every
+// writer window recorded on that side's database so far (writers: each case's B and H builders and
+// requests), the viewer B's code computes from its read of VisibleProjectsSQL (famMiscReadViewer),
+// nil where that read is none, and how access.PersonClause answers each login it is asked on that
+// side's prior state (famMiscReadPersonClause), nil where the route's sites hold no PersonClause or
 // no viewer resolves. identities and factsAt are famMiscPriorInput's, and unique names the unique
 // indexes a conflict site meets.
 type famMiscPriorCase struct {
@@ -4007,6 +4458,7 @@ type famMiscPriorCase struct {
 	headers      [2]http.Header
 	credentials  [2][]string
 	seeds        [2]identifierXactWindow
+	tokenUses    [2]famMiscTokenUse
 	writers      [2][]famMiscWriterWindow
 	viewers      [2]*famMiscViewer
 	personClause [2]func(logins []string) (map[string]bool, error)
@@ -4050,12 +4502,19 @@ func famMiscPriorState(c famMiscPriorCase, binder *identifierIDBinder) (*identif
 	var kept [2]famMiscSelection
 	for side := range 2 {
 		values := append(famMiscRequestValues(c.reqs[side], c.headers[side]), c.credentials[side]...)
-		kept[side] = famMiscSelectPriorRows(c.prior[side], c.seeds[side], c.reqs[side].inventoryEffects, sites, values, c.unique)
+		kept[side] = famMiscSelectPriorRows(c.prior[side], c.seeds[side], famMiscCaseSteps(c.writers[side], c.entry), c.tokenUses[side], c.reqs[side].inventoryEffects, sites, values, c.unique)
 		famMiscHoldNamedEvents(&kept[side], c.prior[side], c.identities)
 	}
 	diffs := famMiscPriorStateDiffs(c.prior[0], c.prior[1], famMiscPriorInput{kept: kept, identities: c.identities, factsAt: c.factsAt, writers: c.writers, logf: c.logf}, binder)
-	famMiscDeriveCounts(diffs, c.prior, c.writers)
+	findings := famMiscDeriveCounts(diffs, c.prior, c.writers)
 	famMiscDerivePassRows(diffs, c.prior, c.writers)
+	for side := range 2 {
+		findings = append(findings, famMiscContinuationSeeds(c.prior[side], kept[side], side, c.writers[side])...)
+		findings = append(findings, famMiscTokenFindings(c.prior[side], kept[side], side, c.tokenUses[side])...)
+	}
+	for _, d := range findings {
+		diffs = famMiscWithFinding(diffs, d)
+	}
 	var seesKept [2]int
 	if c.viewers[0] != nil && c.viewers[1] != nil {
 		viewers := [2]famMiscViewer{*c.viewers[0], *c.viewers[1]}
@@ -4092,17 +4551,20 @@ func famMiscPriorState(c famMiscPriorCase, binder *identifierIDBinder) (*identif
 // The holds famMiscHoldOf names, strongest first.
 const (
 	famMiscHoldOwn          = "own"
+	famMiscHoldTokenUse     = "token use"
+	famMiscHoldContinuation = "continuation"
 	famMiscHoldKeyed        = "keyed"
 	famMiscHoldWhole        = "whole"
 	famMiscHoldUnclassified = "unclassified"
 )
 
 // famMiscHoldOf is the strongest of the reads that held d: the request's own seed or writes
-// (famMiscHoldOwn), a keyed, matched or conflict read or the viewer (famMiscHoldKeyed), a
+// (famMiscHoldOwn), the builder's use of a token (famMiscHoldTokenUse), a step's background work
+// (famMiscHoldContinuation), a keyed, matched or conflict read or the viewer (famMiscHoldKeyed), a
 // classified whole-table read (famMiscHoldWhole), or a read the census could not classify, or of a
 // route it does not hold (famMiscHoldUnclassified).
 func famMiscHoldOf(d famMiscPriorDiff, sites []famMiscReadSite) string {
-	rank := map[string]int{famMiscHoldOwn: 4, famMiscHoldKeyed: 3, famMiscHoldWhole: 2, famMiscHoldUnclassified: 1}
+	rank := map[string]int{famMiscHoldOwn: 6, famMiscHoldTokenUse: 5, famMiscHoldContinuation: 4, famMiscHoldKeyed: 3, famMiscHoldWhole: 2, famMiscHoldUnclassified: 1}
 	best := famMiscHoldUnclassified
 	raise := func(hold string) {
 		if rank[hold] > rank[best] {
@@ -4113,8 +4575,15 @@ func famMiscHoldOf(d famMiscPriorDiff, sites []famMiscReadSite) string {
 		raise(famMiscHoldKeyed)
 	}
 	for _, reason := range d.reasons {
-		if reason == "seed" || reason == "request" {
+		switch {
+		case reason == "seed" || reason == "request":
 			raise(famMiscHoldOwn)
+			continue
+		case strings.HasPrefix(reason, "token use of "):
+			raise(famMiscHoldTokenUse)
+			continue
+		case strings.HasPrefix(reason, "continuation of "):
+			raise(famMiscHoldContinuation)
 			continue
 		}
 		for _, s := range sites {
@@ -4178,6 +4647,11 @@ const famMiscResolvePos = "internal/dispatch/access/access.go:552"
 // store/accessrule/access_rule.go:28-41 at B da72fb0f and the head), which each B request's
 // capture reads so its prior state holds them for famMiscReadViewer.
 var famMiscViewerTables = []string{"projects", "people", "project_access", "access_group_members"}
+
+// famMiscCountStateTables are the state tables the issue count is derived from (famMiscDeriveCounts),
+// which each B request's capture reads, since every capture reads search_coverage_counts
+// (defaultSnapshotTables).
+var famMiscCountStateTables = []string{"search_coverage_issues"}
 
 // famMiscViewer is what B's code takes from VisibleProjectsSQL (access.Resolve, access.go:552-560):
 // every project the caller sees, whether it is a restricted member, whether any project is private,
@@ -4532,9 +5006,11 @@ func famMiscPriorFinding(class string) bool {
 // (diffs), and unread, the sides whose prior state no capture read (class unread): each row classed
 // by who wrote it (famMiscPriorStateClass), a row its diff names derived taking h-writes under that
 // name, a B-own row of W's seeding taking h-writes where the B-shared row of its table and key is
-// h-writes, the copy's state of a row H's side changed, and a VisibleProjectsSQL sees= difference
+// h-writes, the copy's state of a row H's side changed, a VisibleProjectsSQL sees= difference
 // taking h-writes where it names the key of a B-shared projects row that is h-writes, a project
-// H's side wrote. The record names the first
+// H's side wrote, and a row whose diff has a finding unclassed, named by its own writer and class
+// and then the finding, whatever its writer (famMiscContinuationSeeds, famMiscTokenFindings,
+// famMiscDeriveCounts). The record names the first
 // idRefMixedBuildRowsKept rows, findings first, with its writer, its xmin and why the check held
 // each, and takes the first of unread, unclassed, b-seeds, w-seeds and h-writes any row has as its
 // class, so no row the comparison does not leave out is hidden under a class it does.
@@ -4570,6 +5046,9 @@ func famMiscPriorRecord(entry string, diffs []famMiscPriorDiff, unread []string,
 		}
 		if classes[i] == famMiscPriorUnclassed && wrote[i] == "" && d.derived == "" {
 			wrote[i] = famMiscLateContinuation(d, writers[d.side])
+		}
+		if d.finding != "" {
+			classes[i], wrote[i] = famMiscPriorUnclassed, cmp.Or(wrote[i], "no recorded writer")+" ("+classes[i]+"); "+d.finding
 		}
 		rec.RowsByClass[classes[i]]++
 		if rank[classes[i]] > rank[rec.Class] {
@@ -5482,8 +5961,8 @@ func TestMixedBuildPriorStateReadsNamedEventsDerivedCountsAndSignIns(t *testing.
 	passes("a document_version count that differs by the one artifact_versions row H wrote", judge(coverage("document_version", 2, "1300", "700", "1202"), coverage("document_version", 3, "800", "700", "952", "900"), nil, "search_coverage_counts"))
 	failsNaming("a document_version count off by one more than the rows H wrote", judge(coverage("document_version", 2, "1300", "700", "1202"), coverage("document_version", 4, "800", "700", "952", "900"), nil, "search_coverage_counts"),
 		on("search_coverage_counts", "kind=document_version", "B-shared")+" (unclassed;")
-	failsNaming("a count of another kind that differs by the rows H wrote", judge(coverage("issue", 2, "1300", "700", "1202"), coverage("issue", 3, "800", "700", "952", "900"), nil, "search_coverage_counts"),
-		on("search_coverage_counts", "kind=issue", "B-shared")+" (unclassed;")
+	failsNaming("a count of a kind no rule derives", judge(coverage("ask", 2, "1300", "700", "1202"), coverage("ask", 3, "800", "700", "952", "900"), nil, "search_coverage_counts"),
+		on("search_coverage_counts", "kind=ask", "B-shared")+" (unclassed;")
 
 	kept := func(count int) rows {
 		return rows{
@@ -5942,41 +6421,61 @@ func TestFamMiscLateContinuationNamesItsStepAndWriter(t *testing.T) {
 }
 
 // TestFamMiscTermStatsOwedFollowsTheCheckReasons holds the term-statistics wait to the reason each
-// related check records (famMiscRelatedCheckStarts): on a project with no totals row as the step
+// related check records (identifierRelatedCheckStarts): on a project with no totals row as the step
 // began, one the step created among them, a check that reached the refresh's start is waited for
-// and one that returned before it adds no wait; a project that held its totals row adds none; and
-// a check whose reason does not show whether it started a refresh, or whose reason no class
-// names, fails the step by name.
+// and one that returned before it adds no wait; a project that held its totals row adds none; a
+// search_failed check that recorded its pick's terms started its refresh, and one that recorded
+// none does not show it, nor does a timeout or cancelled check, terms or not, since only
+// search_failed is split by the site it records; such a check of the writer's own fails the step by
+// name, and an earlier case's is deferred, neither waited for nor failed (identifierChecksOwed); a
+// reason no class names fails by name; and a failure line ends the wait of its own project only
+// where it was logged since the check began (identifierTermStatsFailedSince).
 func TestFamMiscTermStatsOwedFollowsTheCheckReasons(t *testing.T) {
 	t.Parallel()
 	totals := map[string]bool{"R": true}
+	check := func(project, reason string) identifierRelatedCheck {
+		return identifierRelatedCheck{project: project, reason: reason}
+	}
 	for _, reason := range []string{"", "keywords_only_requested", "no_embedder", "meaning_failed", "meaning_timeout", "embed_failed"} {
-		if owed, err := famMiscTermStatsOwed(totals, []famMiscRelatedCheck{{"Q", reason}, {"R", reason}}); err != nil || !slices.Equal(owed, []string{"Q"}) {
+		if owed, err := identifierTermStatsOwed(totals, []identifierRelatedCheck{check("Q", reason), check("R", reason)}); err != nil || !slices.Equal(owed, []string{"Q"}) {
 			t.Errorf("a check with reason %q reached the refresh's start, so its project without totals must be waited for and no other: owed=%v err=%v", reason, owed, err)
 		}
 	}
-	for _, reason := range []string{"blank_text", "project_unresolved", "too_many_blocks"} {
-		if owed, err := famMiscTermStatsOwed(totals, []famMiscRelatedCheck{{"Q", reason}}); err != nil || len(owed) != 0 {
+	for _, reason := range []string{"blank_text", "project_unresolved", "too_many_blocks", "already_exists"} {
+		if owed, err := identifierTermStatsOwed(totals, []identifierRelatedCheck{check("Q", reason)}); err != nil || len(owed) != 0 {
 			t.Errorf("a check with reason %q returned before the refresh's start, so it must add no wait: owed=%v err=%v", reason, owed, err)
 		}
 	}
-	for _, reason := range []string{"search_failed", "timeout", "cancelled"} {
-		_, err := famMiscTermStatsOwed(totals, []famMiscRelatedCheck{{"P", ""}, {"Q", reason}})
-		if err == nil || !strings.Contains(err.Error(), "project Q whose record (reason "+reason+") does not show whether it started a term-statistics refresh") {
-			t.Errorf("a check with reason %q on a project without totals must fail the step by name: %v", reason, err)
+	unclear := []identifierRelatedCheck{check("Q", "search_failed"), check("Q", "timeout"), check("Q", "cancelled"), {project: "Q", reason: "timeout", picked: true}}
+	for _, c := range unclear {
+		_, err := identifierTermStatsOwed(totals, []identifierRelatedCheck{check("P", ""), c})
+		if err == nil || !strings.Contains(err.Error(), "project Q whose record (reason "+c.reason+") does not show whether it started a term-statistics refresh") {
+			t.Errorf("an own check with reason %q (terms recorded: %t) on a project without totals must fail the step by name: %v", c.reason, c.picked, err)
 			continue
 		}
-		t.Logf("must-fail control a check with reason %s: %v", reason, err)
-		if owed, err := famMiscTermStatsOwed(totals, []famMiscRelatedCheck{{"R", reason}}); err != nil || len(owed) != 0 {
-			t.Errorf("a check with reason %q on a project that held its totals starts no refresh: owed=%v err=%v", reason, owed, err)
+		t.Logf("must-fail control an own check with reason %s (terms recorded: %t): %v", c.reason, c.picked, err)
+		if owed, deferred, err := identifierChecksOwed([]identifierRelatedCheck{c}, false); err != nil || len(owed) != 0 || len(deferred) != 1 {
+			t.Errorf("an earlier case's check with reason %q must be deferred, neither waited for nor failed by name: owed=%v deferred=%v err=%v", c.reason, owed, deferred, err)
+		}
+		c.project = "R"
+		if owed, err := identifierTermStatsOwed(totals, []identifierRelatedCheck{c}); err != nil || len(owed) != 0 {
+			t.Errorf("a check with reason %q on a project that held its totals starts no refresh: owed=%v err=%v", c.reason, owed, err)
 		}
 	}
-	if _, err := famMiscTermStatsOwed(totals, []famMiscRelatedCheck{{"Q", "already_exists"}}); err == nil || !strings.Contains(err.Error(), "which no class of the term-statistics wait names") {
+	picked := identifierRelatedCheck{project: "Q", reason: "search_failed", picked: true}
+	if owed, err := identifierTermStatsOwed(totals, []identifierRelatedCheck{picked}); err != nil || !slices.Equal(owed, []string{"Q"}) {
+		t.Errorf("a search_failed check that recorded its pick's terms started its refresh, so its project must be waited for: owed=%v err=%v", owed, err)
+	}
+	if _, err := identifierTermStatsOwed(totals, []identifierRelatedCheck{check("Q", "a_reason_no_build_writes")}); err == nil || !strings.Contains(err.Error(), "which no class of the term-statistics wait names") {
 		t.Errorf("a reason no class names must fail the step by name: %v", err)
 	}
+	at := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
 	output := `time=2026-12-22T00:00:00Z level=WARN msg="dispatch: refresh the search term statistics of a project the related-item check found without them" project=Q error="boom"` + "\n"
-	if !famMiscTermStatsFailed(output, "Q") || famMiscTermStatsFailed(output, "P") {
+	if !identifierTermStatsFailedSince(output, "Q", at) || identifierTermStatsFailedSince(output, "P", at) {
 		t.Errorf("the refresh's failure line must end the wait of its own project alone")
+	}
+	if identifierTermStatsFailedSince(output, "Q", at.Add(time.Millisecond)) {
+		t.Errorf("a failure line logged before the check began is an earlier refresh's and must not end the wait")
 	}
 }
 
@@ -5995,6 +6494,417 @@ func TestFamMiscUnsettledDocUpdatesNamesARowNoSettlementWrote(t *testing.T) {
 		return
 	}
 	t.Logf("must-fail control a doc_updates row no settlement wrote: %+v", got[0])
+}
+
+// famMiscTestClosedBuilders is B's builder of r01-test on each side, B-own then B-shared, each
+// window closed after the builder's background work (xacts) past the transactions it ran until it
+// returned (own).
+var famMiscTestClosedBuilders = [2]famMiscWriterWindow{
+	{build: "B", entry: "r01-test", step: "builder", xacts: identifierXactWindow{Before: "1201:1201:", After: "1310:1310:"}, own: identifierXactWindow{Before: "1201:1201:", After: "1210:1210:"}},
+	{build: "B", entry: "r01-test", step: "builder", xacts: identifierXactWindow{Before: "951:951:", After: "1000:1000:"}, own: identifierXactWindow{Before: "951:951:", After: "960:960:"}},
+}
+
+// famMiscJudgeClosedBuilders judges r01-test's prior state of own and shared, with B's builders'
+// windows closed after their background work (famMiscTestClosedBuilders) ahead of H's on B-shared,
+// and seeds as each builder's seed on its side.
+func famMiscJudgeClosedBuilders(t *testing.T, own, shared identifierEffectSnapshot, seeds [2]identifierXactWindow, sites ...famMiscReadSite) *famMiscFakeJudgeT {
+	t.Helper()
+	c := famMiscTestCase(own, shared, sites...)
+	c.writers = [2][]famMiscWriterWindow{{famMiscTestClosedBuilders[0]}, append([]famMiscWriterWindow{famMiscTestClosedBuilders[1]}, c.writers[1]...)}
+	c.seeds = seeds
+	rec, sel := famMiscPriorState(c, newIdentifierIDBinder())
+	fake := &famMiscFakeJudgeT{fakeInventoryT: fakeInventoryT{name: "TestIdentifierRefusalsLive/mixed-build/r01-test"}}
+	famMiscJudgePriorState(fake, "r01-test", rec, sel, func(identifierInventoryT, identifierMixedBuildRecord) {})
+	fake.end()
+	return fake
+}
+
+// TestFamMiscBuilderContinuationRowsCompareUnderTheClassRules holds a row a builder's background
+// work commits inside its closed window, which is no seed of the builder's, to the class and
+// derived-count rules on a route that reads none of its table: the coverage fold's count, written
+// after the builder returned, that differs by exactly the rows H wrote is left out as the derived
+// count, and one that differs by more fails the case naming it as the builder's write; an issues
+// row, of a table no derived rule names, that differs at all fails it too, and one alike passes.
+func TestFamMiscBuilderContinuationRowsCompareUnderTheClassRules(t *testing.T) {
+	t.Parallel()
+	coverage := func(items int, xmin string, versions ...string) identifierEffectSnapshot {
+		var out []famMiscTestRow
+		for i, v := range versions {
+			out = append(out, famMiscTestRow{key: fmt.Sprintf("id=V%d", i), xmin: v, cols: map[string]any{"id": fmt.Sprintf("0195d1a0-3242-7000-8000-%012x", i), "markdown": "x"}})
+		}
+		return famMiscTestSnapshot(t, map[string]famMiscTestTable{
+			"artifact_versions":      {pk: []string{"key"}, rows: out},
+			"search_coverage_counts": {pk: []string{"key"}, rows: []famMiscTestRow{{key: "kind=document_version", xmin: xmin, cols: map[string]any{"kind": "document_version", "model": "", "matched": false, "dead": false, "items": items}}}},
+		})
+	}
+	seeds := [2]identifierXactWindow{famMiscTestClosedBuilders[0].own, famMiscTestClosedBuilders[1].own}
+	elsewhere := famMiscTestSite("projects", "projects.go:1")
+	if fake := famMiscJudgeClosedBuilders(t, coverage(2, "1300", "700", "1202"), coverage(3, "990", "700", "952", "900"), seeds, elsewhere); fake.Failed() {
+		t.Errorf("a fold's count that differs by exactly the row H wrote must be left out as the derived count: %v", fake.errors)
+	}
+	fake := famMiscJudgeClosedBuilders(t, coverage(2, "1300", "700", "1202"), coverage(4, "990", "700", "952", "900"), seeds, elsewhere)
+	named := "search_coverage_counts[sha256=" + sha256HexString("kind=document_version")[:16] + "] on B-shared (b-seeds; B builder of r01-test; xmin 990; held for continuation of B builder of r01-test)"
+	if !fake.Failed() || len(fake.errors) != 1 || !strings.Contains(fake.errors[0], "prior-state finding") || !strings.Contains(fake.errors[0], named) {
+		t.Errorf("a fold's count no route reads that differs by more than the rows H wrote must fail the case naming %q: errors=%v logs=%v", named, fake.errors, fake.logs)
+		return
+	}
+	t.Logf("must-fail control a continuation row on a table no route reads, beyond the derived count: %s", fake.errors[0])
+	issue := func(xmin, title string) identifierEffectSnapshot {
+		return famMiscTestSnapshot(t, map[string]famMiscTestTable{"issues": {pk: []string{"key"}, rows: []famMiscTestRow{{key: "key=FMXB-1", xmin: xmin, cols: map[string]any{"key": "FMXB-1", "title": title}}}}})
+	}
+	if fake := famMiscJudgeClosedBuilders(t, issue("1300", "t"), issue("990", "t"), seeds, elsewhere); fake.Failed() {
+		t.Errorf("a continuation row alike on both sides must pass: %v", fake.errors)
+	}
+	fake = famMiscJudgeClosedBuilders(t, issue("1300", "t"), issue("990", "u"), seeds, elsewhere)
+	named = "issues[sha256=" + sha256HexString("key=FMXB-1")[:16] + "] on B-own (b-seeds; B builder of r01-test; xmin 1300; held for continuation of B builder of r01-test)"
+	if !fake.Failed() || len(fake.errors) != 1 || !strings.Contains(fake.errors[0], "prior-state finding") || !strings.Contains(fake.errors[0], named) {
+		t.Errorf("a continuation row of a table no derived rule names that differs must fail the case naming %q: errors=%v logs=%v", named, fake.errors, fake.logs)
+		return
+	}
+	t.Logf("must-fail control a continuation row with no derived rule that differs: %s", fake.errors[0])
+}
+
+// TestFamMiscContinuationRowCountedAsSeedFailsByName holds a step's seed to the transactions it
+// ran until it returned: a row its background work committed inside its closed window is no seed,
+// and where a seed spans that work, the row it holds for seed fails the case naming it as a
+// continuation of the step counted as seed (famMiscContinuationSeeds) beside its own writer and
+// class, whichever step it is: B's builder, H's, whose rows are h-writes, or W's. A row that also
+// pairs with none is named once, with both.
+func TestFamMiscContinuationRowCountedAsSeedFailsByName(t *testing.T) {
+	t.Parallel()
+	issue := func(xmin, title string) identifierEffectSnapshot {
+		return famMiscTestSnapshot(t, map[string]famMiscTestTable{"issues": {pk: []string{"key"}, rows: []famMiscTestRow{{key: "key=FMXB-1", xmin: xmin, cols: map[string]any{"key": "FMXB-1", "title": title}}}}})
+	}
+	own := [2]identifierXactWindow{famMiscTestClosedBuilders[0].own, famMiscTestClosedBuilders[1].own}
+	if fake := famMiscJudgeClosedBuilders(t, issue("1300", "t"), issue("990", "t"), own); fake.Failed() {
+		t.Errorf("a row the builder's background work wrote is no seed of its: %v", fake.errors)
+	}
+	judge := func(step famMiscWriterWindow, sharedTitle string) *famMiscFakeJudgeT {
+		c := famMiscTestCase(issue("1300", "t"), issue("990", sharedTitle))
+		c.writers = [2][]famMiscWriterWindow{{step}, append([]famMiscWriterWindow{famMiscTestClosedBuilders[1]}, c.writers[1]...)}
+		c.seeds = [2]identifierXactWindow{step.xacts, famMiscTestClosedBuilders[1].own}
+		rec, sel := famMiscPriorState(c, newIdentifierIDBinder())
+		fake := &famMiscFakeJudgeT{fakeInventoryT: fakeInventoryT{name: "TestIdentifierRefusalsLive/mixed-build/r01-test"}}
+		famMiscJudgePriorState(fake, "r01-test", rec, sel, func(identifierInventoryT, identifierMixedBuildRecord) {})
+		fake.end()
+		return fake
+	}
+	named := func(step famMiscWriterWindow, class string) string {
+		return "issues[sha256=" + sha256HexString("key=FMXB-1")[:16] + "] on B-own (unclassed; " + step.name() + " (" + class + "); a continuation of " + step.name() +
+			" counted as seed; xmin 1300; held for seed, continuation of " + step.name() + ", read " + famMiscUnlistedRoute + ")"
+	}
+	for _, c := range []struct {
+		step  famMiscWriterWindow
+		class string
+	}{
+		{famMiscTestClosedBuilders[0], famMiscPriorBSeeds},
+		{famMiscWriterWindow{build: "H", entry: "r01-test", step: "builder", xacts: famMiscTestClosedBuilders[0].xacts, own: famMiscTestClosedBuilders[0].own}, famMiscPriorHWrites},
+		{famMiscWriterWindow{build: "W", entry: "r01-test", step: "seed", xacts: famMiscTestClosedBuilders[0].xacts, own: famMiscTestClosedBuilders[0].own}, famMiscPriorBSeeds},
+	} {
+		fake := judge(c.step, "t")
+		if want := named(c.step, c.class); !fake.Failed() || len(fake.errors) != 1 || !strings.Contains(fake.errors[0], "prior-state finding") || !strings.Contains(fake.errors[0], want) {
+			t.Errorf("a continuation row of %s counted as seed must fail the case naming %q: errors=%v logs=%v", c.step.name(), want, fake.errors, fake.logs)
+			continue
+		}
+		t.Logf("must-fail control a continuation row of %s counted as seed: %s", c.step.name(), fake.errors[0])
+	}
+	fake := judge(famMiscTestClosedBuilders[0], "u")
+	want := named(famMiscTestClosedBuilders[0], famMiscPriorBSeeds)
+	if !fake.Failed() || len(fake.errors) != 1 || !strings.Contains(fake.errors[0], want) || strings.Count(fake.errors[0], "on B-own (") != 1 {
+		t.Errorf("a row that pairs with none and is a continuation counted as seed must be named once, naming %q: errors=%v logs=%v", want, fake.errors, fake.logs)
+		return
+	}
+	t.Logf("must-fail control an unpaired continuation row counted as seed: %s", fake.errors[0])
+}
+
+// TestFamMiscContinuationsAreHeldInTheirOwnCaseOnly holds the continuation hold to the case whose
+// steps ran the work (famMiscCaseSteps): an earlier case's continuation row that differs fails by
+// name in that case, and a later case on the same databases neither holds it nor names that step
+// as a continuation. A window of the case recorded whole, keeping no transactions of its own
+// apart, holds none, and a set-up step's background rows, which no case names, are prior state
+// classed by their writer, held as no continuation.
+func TestFamMiscContinuationsAreHeldInTheirOwnCaseOnly(t *testing.T) {
+	t.Parallel()
+	issue := func(xmin, title string) identifierEffectSnapshot {
+		return famMiscTestSnapshot(t, map[string]famMiscTestTable{"issues": {pk: []string{"key"}, rows: []famMiscTestRow{{key: "key=FMXB-E", xmin: xmin, cols: map[string]any{"key": "FMXB-E", "title": title}}}}})
+	}
+	earlier := [2]famMiscWriterWindow{
+		{build: "B", entry: "r01-earlier", step: "builder", xacts: identifierXactWindow{Before: "1101:1101:", After: "1150:1150:"}, own: identifierXactWindow{Before: "1101:1101:", After: "1110:1110:"}},
+		{build: "B", entry: "r01-earlier", step: "builder", xacts: identifierXactWindow{Before: "901:901:", After: "950:950:"}, own: identifierXactWindow{Before: "901:901:", After: "910:910:"}},
+	}
+	judge := func(entry string, seeds [2]identifierXactWindow, ownStep famMiscWriterWindow) *famMiscFakeJudgeT {
+		c := famMiscTestCase(issue("1140", "t"), issue("940", "u"), famMiscTestSite("projects", "projects.go:1"))
+		c.entry = entry
+		c.writers = [2][]famMiscWriterWindow{{earlier[0], ownStep}, append([]famMiscWriterWindow{earlier[1], famMiscTestClosedBuilders[1]}, c.writers[1]...)}
+		c.seeds = seeds
+		rec, sel := famMiscPriorState(c, newIdentifierIDBinder())
+		fake := &famMiscFakeJudgeT{fakeInventoryT: fakeInventoryT{name: "TestIdentifierRefusalsLive/mixed-build/" + entry}}
+		famMiscJudgePriorState(fake, entry, rec, sel, func(identifierInventoryT, identifierMixedBuildRecord) {})
+		fake.end()
+		return fake
+	}
+	fake := judge("r01-earlier", [2]identifierXactWindow{earlier[0].own, earlier[1].own}, famMiscTestClosedBuilders[0])
+	named := "issues[sha256=" + sha256HexString("key=FMXB-E")[:16] + "] on B-own (b-seeds; B builder of r01-earlier; xmin 1140; held for continuation of B builder of r01-earlier)"
+	if !fake.Failed() || len(fake.errors) != 1 || !strings.Contains(fake.errors[0], named) {
+		t.Errorf("an earlier case's continuation row that differs must fail its own case naming %q: errors=%v logs=%v", named, fake.errors, fake.logs)
+	} else {
+		t.Logf("must-fail control a continuation row that differs, in its own case: %s", fake.errors[0])
+	}
+	fake = judge("r01-test", [2]identifierXactWindow{famMiscTestClosedBuilders[0].own, famMiscTestClosedBuilders[1].own}, famMiscTestClosedBuilders[0])
+	if fake.Failed() || slices.ContainsFunc(append(slices.Clone(fake.errors), fake.logs...), func(s string) bool { return strings.Contains(s, "continuation of B builder of r01-earlier") }) {
+		t.Errorf("a later case must not hold an earlier case's continuation row: errors=%v logs=%v", fake.errors, fake.logs)
+	}
+	whole := famMiscWriterWindow{build: "B", entry: "r01-test", step: "builder", xacts: identifierXactWindow{Before: "1101:1101:", After: "1150:1150:"}}
+	if fake := judge("r01-test", [2]identifierXactWindow{famMiscTestClosedBuilders[0].own, famMiscTestClosedBuilders[1].own}, whole); fake.Failed() {
+		t.Errorf("a window recorded whole must hold no continuation: errors=%v logs=%v", fake.errors, fake.logs)
+	}
+	earlier = [2]famMiscWriterWindow{
+		{build: "B", step: "set-up of project FMXB", xacts: earlier[0].xacts, own: earlier[0].own},
+		{build: "B", step: "set-up of project FMXB", xacts: earlier[1].xacts, own: earlier[1].own},
+	}
+	fake = judge("r01-test", [2]identifierXactWindow{famMiscTestClosedBuilders[0].own, famMiscTestClosedBuilders[1].own}, famMiscTestClosedBuilders[0])
+	if fake.Failed() || slices.ContainsFunc(append(slices.Clone(fake.errors), fake.logs...), func(s string) bool { return strings.Contains(s, "continuation of B set-up of project FMXB") }) {
+		t.Errorf("a set-up step's background rows must be held as no continuation: errors=%v logs=%v", fake.errors, fake.logs)
+	}
+}
+
+// TestFamMiscIssueCountsDeriveFromTheIssuesHWrote holds a search_coverage_counts row of kind issue
+// to the derived-count rule as issueClasses counts it (famMiscIssueClassOf): it is left out where
+// B-shared's items less B-own's is, over each issue whose B-shared state row H wrote, one where that
+// row is of the count's class less one where B-own's row of the issue is, so an issue H's write
+// moved between classes passes on both counts; and fails the case by name where the difference is
+// one beyond that, where an issue H wrote of another class (matched, model or dead) or with no text
+// is counted, where the issue's move was not H's, for a kind with no rule, where the prior state
+// read no issue state rows, and for an issue state row B-own holds and B-shared does not.
+func TestFamMiscIssueCountsDeriveFromTheIssuesHWrote(t *testing.T) {
+	t.Parallel()
+	type issue struct {
+		key, xmin string
+		matched   bool
+		cols      map[string]any
+	}
+	type count struct {
+		kind    string
+		matched bool
+		items   int
+	}
+	countKey := func(c count) string { return fmt.Sprintf("kind=%s,model=m,matched=%t,dead=false", c.kind, c.matched) }
+	counts := func(countXMin string, counts []count) []famMiscTestRow {
+		var rows []famMiscTestRow
+		for _, c := range counts {
+			rows = append(rows, famMiscTestRow{key: countKey(c), xmin: countXMin, cols: map[string]any{"kind": c.kind, "model": "m", "matched": c.matched, "dead": false, "items": c.items}})
+		}
+		return rows
+	}
+	snap := func(countXMin string, cs []count, issues []issue) identifierEffectSnapshot {
+		var issueRows []famMiscTestRow
+		for _, i := range issues {
+			cols := map[string]any{"key": i.key, "has_text": true, "model": "m", "matched": i.matched, "dead": false}
+			maps.Copy(cols, i.cols)
+			issueRows = append(issueRows, famMiscTestRow{key: "key=" + i.key, xmin: i.xmin, cols: cols})
+		}
+		return famMiscTestSnapshot(t, map[string]famMiscTestTable{
+			"search_coverage_counts": {pk: []string{"key"}, rows: counts(countXMin, cs)},
+			"search_coverage_issues": {pk: []string{"key"}, rows: issueRows},
+		})
+	}
+	seeds := [2]identifierXactWindow{famMiscTestClosedBuilders[0].own, famMiscTestClosedBuilders[1].own}
+	site := famMiscTestSite("search_coverage_counts", "counts.go:1")
+	judge := func(own, shared identifierEffectSnapshot) *famMiscFakeJudgeT {
+		return famMiscJudgeClosedBuilders(t, own, shared, seeds, site)
+	}
+	failsNaming := func(what string, fake *famMiscFakeJudgeT, named string) {
+		t.Helper()
+		if !fake.Failed() || len(fake.errors) != 1 || !strings.Contains(fake.errors[0], "prior-state finding") || !strings.Contains(fake.errors[0], named) {
+			t.Errorf("%s must fail the case naming %q: errors=%v logs=%v", what, named, fake.errors, fake.logs)
+			return
+		}
+		t.Logf("must-fail control %s: %s", what, fake.errors[0])
+	}
+	countNamed := func(c count) string {
+		return fmt.Sprintf("search_coverage_counts[sha256=%s] on B-shared (b-seeds; B builder of r01-test; xmin 990; held for continuation of B builder of r01-test, read counts.go:1)", sha256HexString(countKey(c))[:16])
+	}
+	base := []issue{{"K1", "700", true, nil}, {"K2", "700", true, nil}}
+	own := snap("1300", []count{{"issue", true, 2}}, base)
+	hWrote := func(cols map[string]any) []issue { return append(slices.Clone(base), issue{"K3", "900", true, cols}) }
+	if fake := judge(own, snap("990", []count{{"issue", true, 3}}, hWrote(nil))); fake.Failed() {
+		t.Errorf("an issue count one more by the issue H wrote of its class must be left out as derived: %v", fake.errors)
+	}
+	failsNaming("an issue count one beyond the issues H wrote of its class", judge(own, snap("990", []count{{"issue", true, 4}}, hWrote(nil))), countNamed(count{"issue", true, 4}))
+	for what, cols := range map[string]map[string]any{
+		"not matched": {"matched": false}, "of another model": {"model": "n"}, "dead": {"dead": true}, "with no text": {"has_text": false},
+	} {
+		failsNaming("an issue count one more by an issue H wrote "+what, judge(own, snap("990", []count{{"issue", true, 3}}, hWrote(cols))), countNamed(count{"issue", true, 3}))
+	}
+	failsNaming("a count of a kind no rule derives", judge(snap("1300", []count{{"ask", true, 2}}, base), snap("990", []count{{"ask", true, 3}}, hWrote(nil))), countNamed(count{"ask", true, 3}))
+	movedOwn := snap("1300", []count{{"issue", false, 2}, {"issue", true, 1}}, []issue{{"K1", "700", false, nil}, {"K2", "700", true, nil}, {"K3", "700", false, nil}})
+	moved := func(xmin string) identifierEffectSnapshot {
+		return snap("990", []count{{"issue", false, 1}, {"issue", true, 2}}, []issue{{"K1", "700", false, nil}, {"K2", "700", true, nil}, {"K3", xmin, true, nil}})
+	}
+	if fake := judge(movedOwn, moved("900")); fake.Failed() {
+		t.Errorf("an issue H's write moved between classes must leave both counts out as derived: %v", fake.errors)
+	}
+	failsNaming("an issue moved between classes by a write not H's", judge(movedOwn, moved("700")), countNamed(count{"issue", true, 2}))
+	unread := func(countXMin string, cs []count) identifierEffectSnapshot {
+		return famMiscTestSnapshot(t, map[string]famMiscTestTable{"search_coverage_counts": {pk: []string{"key"}, rows: counts(countXMin, cs)}})
+	}
+	failsNaming("an issue count whose issue state rows the prior state did not read", judge(unread("1300", []count{{"issue", true, 2}}), unread("990", []count{{"issue", true, 3}})),
+		fmt.Sprintf("search_coverage_counts[sha256=%s] on B-shared (unclassed; B builder of r01-test (b-seeds); a count of kind issue whose issue state rows, search_coverage_issues, the prior state did not read; xmin 990;",
+			sha256HexString(countKey(count{"issue", true, 3}))[:16]))
+	ownOnly := snap("1300", []count{{"issue", true, 2}}, append(slices.Clone(base), issue{"K9", "700", true, map[string]any{"has_text": false}}))
+	failsNaming("an issue state row B-own holds and B-shared does not", judge(ownOnly, snap("990", []count{{"issue", true, 3}}, hWrote(nil))),
+		"search_coverage_issues[sha256="+sha256HexString("key=K9")[:16]+"] on B-own (unclassed; W's seeding (w-seeds); an issue state row B-own holds and B-shared does not")
+}
+
+// TestFamMiscTokenUseFollowsRecordUse holds a builder's stamps of its tokens' use to recordUse
+// (famMiscJudgeTokenUse), each request judged against the latest stamp: a stamp past the last use
+// plus the interval inside its request's span, no stamp where no request was surely past it,
+// either outcome for a request whose span holds the last use plus the interval, and a chain of
+// stamps each past the one before plus the interval pass; a stamp not past the last use plus the
+// interval, no stamp though a request was sent surely past it, a stamp outside every request's
+// span, a second stamp within the interval of the one before, no second stamp though a request was
+// sent surely past the first plus the interval, and a change of another column each fail by name,
+// on the prior state too, naming the row, why and the measured skew. A stamp one side's builder
+// made and the other's did not leaves both rows held and paired.
+func TestFamMiscTokenUseFollowsRecordUse(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	at := func(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
+	ptr := func(v time.Time) *time.Time { return &v }
+	span := func(send, answer int) [2]int { return [2]int{send, answer} }
+	spans := func(ms ...[2]int) [][2]time.Time {
+		var out [][2]time.Time
+		for _, s := range ms {
+			out = append(out, [2]time.Time{at(s[0]), at(s[1])})
+		}
+		return out
+	}
+	cases := []struct {
+		what  string
+		last  time.Time
+		other string
+		spans [][2]int
+		want  string
+	}{
+		{"a stamp past the last use plus the interval", at(61100), "", [][2]int{span(61000, 61200)}, ""},
+		{"no stamp where no request was surely past the interval", t0, "", [][2]int{span(30000, 30200)}, ""},
+		{"a stamp by a request whose span holds the interval's end", at(60100), "", [][2]int{span(59900, 60300)}, ""},
+		{"no stamp by a request whose span holds the interval's end", t0, "", [][2]int{span(59900, 60300)}, ""},
+		{"one stamp, the later request within the interval", at(61100), "", [][2]int{span(61000, 61200), span(62000, 62200)}, ""},
+		{"a stamp, none within its interval, then a stamp past it", at(125100), "", [][2]int{span(61000, 61200), span(100000, 100200), span(125000, 125200)}, ""},
+		{"a second stamp just past the first's earliest value plus the interval", at(121100), "", [][2]int{span(61000, 61200), span(121000, 121200)}, ""},
+		{"a stamp not past the last use plus the interval", at(59200), "", [][2]int{span(59000, 59500)}, "not past its last use"},
+		{"no stamp, the request sent surely past the interval", t0, "", [][2]int{span(61000, 61200)}, "no stamp, though a request was sent"},
+		{"a stamp outside the request's span", at(65000), "", [][2]int{span(61000, 61200)}, "outside the span of every request"},
+		{"a second stamp within the interval of the one before", at(62100), "", [][2]int{span(61000, 61200), span(62000, 62200)}, "a second stamp at"},
+		{"no second stamp though a request was sent surely past the first plus the interval", at(61100), "", [][2]int{span(61000, 61200), span(122000, 122200)}, "no second stamp"},
+		{"no second stamp though a request sent within the first stamp's span past its earliest value had to stamp", at(61100), "", [][2]int{span(61000, 61200), span(121150, 121300)}, "no second stamp"},
+		{"a column other than last_used_at changed", at(61100), `{"name":"renamed"}`, [][2]int{span(61000, 61200)}, "a column other than last_used_at changed"},
+	}
+	for _, c := range cases {
+		if c.other != "" {
+			continue
+		}
+		got := famMiscTokenStampFinding(ptr(t0), ptr(c.last), false, spans(c.spans...))
+		if c.want == "" && got != "" || c.want != "" && !strings.Contains(got, c.want) {
+			t.Errorf("%s: finding %q, want %q", c.what, got, c.want)
+		}
+	}
+	minute := t0.Add(famMiscTokenInterval)
+	for _, c := range []struct {
+		what      string
+		last      time.Time
+		send, ans time.Time
+		want      string
+	}{
+		{"a stamp exactly the interval past the last use", minute, minute.Add(-time.Millisecond), minute.Add(time.Millisecond), "not past its last use"},
+		{"a stamp a microsecond more than the interval past the last use", minute.Add(time.Microsecond), minute.Add(-time.Millisecond), minute.Add(time.Millisecond), ""},
+		{"no stamp, the request sent exactly the interval past the last use", t0, minute, minute.Add(time.Millisecond), ""},
+		{"no stamp, the request sent a microsecond more than the interval past the last use", t0, minute.Add(time.Microsecond), minute.Add(time.Millisecond), "no stamp, though a request was sent"},
+	} {
+		got := famMiscTokenStampFinding(ptr(t0), ptr(c.last), false, [][2]time.Time{{c.send, c.ans}})
+		if c.want == "" && got != "" || c.want != "" && !strings.Contains(got, c.want) {
+			t.Errorf("%s: finding %q, want %q", c.what, got, c.want)
+		}
+	}
+	token := func(id, secret string, xmin int, last time.Time) identifierEffectSnapshot {
+		return famMiscTestSnapshot(t, map[string]famMiscTestTable{"agent_tokens": {pk: []string{"id"}, rows: []famMiscTestRow{{
+			key: "id=" + id, xmin: strconv.Itoa(xmin), cols: map[string]any{
+				"id": id, "name": "idref-person", "owner": idRefPersonEmail, "scopes": []string{"person"},
+				"token_hash": `\x` + famMiscSecretHash(secret), "prefix": secret[4:12], "last_used_at": last.Format(time.RFC3339Nano),
+			}}}}})
+	}
+	creds := [2]identifierCredentials{{PersonalPersonToken: "dsp_ownPERSONsecret"}, {PersonalPersonToken: "dsp_sharedPERSONsecret"}}
+	ids := [2]string{"0195d1a0-3242-7000-8000-0000000000a1", "0195d1a0-3242-7000-8000-0000000000b1"}
+	builderUse := func(side int, end time.Time, endOther string, sent ...[2]int) famMiscTokenUse {
+		h := famMiscSecretHash(creds[side].PersonalPersonToken)
+		row := func(last time.Time, other string) famMiscTokenRead {
+			return famMiscTokenRead{rows: map[[2]string]famMiscUsedTokenRow{{"agent_tokens", ids[side]}: {table: "agent_tokens", id: ids[side], hash: h, lastUsed: ptr(last), other: other}},
+				skew: [2]time.Duration{-time.Microsecond, time.Microsecond}}
+		}
+		u := famMiscTokenUse{step: "B builder of r01-test", start: row(t0, "{}"), end: row(end, cmp.Or(endOther, "{}"))}
+		for _, s := range sent {
+			u.presented = append(u.presented, identifierPresentation{TokenSHA256: h, At: at(s[0]), Answered: at(s[1])})
+		}
+		return u
+	}
+	check := func(own famMiscTokenUse, held bool) *famMiscFakeJudgeT {
+		c := famMiscTestCase(token(ids[0], creds[0].PersonalPersonToken, 1203, at(61100)), token(ids[1], creds[1].PersonalPersonToken, 700, t0),
+			famMiscTestSite("projects", "projects.go:1"))
+		c.seeds = [2]identifierXactWindow{{Before: "1201:1201:", After: "1210:1210:"}, {Before: "951:951:", After: "960:960:"}}
+		c.writers = famMiscTestBWriters(c, "r01-test", c.seeds)
+		if held {
+			c.tokenUses = [2]famMiscTokenUse{own, builderUse(1, t0, "", span(30000, 30200))}
+		}
+		binder := newIdentifierIDBinder()
+		if err := famMiscBindStackSecrets(creds[0], creds[1], binder); err != nil {
+			t.Fatal(err)
+		}
+		rec, sel := famMiscPriorState(c, binder)
+		fake := &famMiscFakeJudgeT{fakeInventoryT: fakeInventoryT{name: "TestIdentifierRefusalsLive/mixed-build/r01-test"}}
+		famMiscJudgePriorState(fake, "r01-test", rec, sel, func(identifierInventoryT, identifierMixedBuildRecord) {})
+		fake.end()
+		return fake
+	}
+	if fake := check(builderUse(0, at(61100), "", span(61000, 61200)), false); !fake.Failed() {
+		t.Errorf("with no token use held, B-own's stamped row must pair with none: %v", fake.logs)
+	}
+	edge := at(61200).Add(time.Microsecond)
+	tokenID := [2]string{"agent_tokens", ids[0]}
+	if got := famMiscJudgeTokenUse(builderUse(0, edge, "", span(61000, 61200))); len(got) != 0 {
+		t.Errorf("a stamp at the answer moved by the skew's upper bound lies in the request's span: %v", got)
+	}
+	if got := famMiscJudgeTokenUse(builderUse(0, edge.Add(time.Microsecond), "", span(61000, 61200))); !strings.Contains(got[tokenID], "outside the span of every request") {
+		t.Errorf("a stamp a microsecond past the answer moved by the skew's upper bound must fail by name: %v", got)
+	}
+	low := at(61000).Add(-time.Microsecond)
+	if got := famMiscJudgeTokenUse(builderUse(0, low, "", span(61000, 61200))); len(got) != 0 {
+		t.Errorf("a stamp at the send moved by the skew's lower bound lies in the request's span: %v", got)
+	}
+	if got := famMiscJudgeTokenUse(builderUse(0, low.Add(-time.Microsecond), "", span(61000, 61200))); !strings.Contains(got[tokenID], "outside the span of every request") {
+		t.Errorf("a stamp a microsecond before the send moved by the skew's lower bound must fail by name: %v", got)
+	}
+	if got := famMiscJudgeTokenUse(builderUse(0, at(61100), "", span(61000, 61200), span(61100, 61300))); !strings.Contains(got[tokenID], "two requests carrying its token overlapped") {
+		t.Errorf("two requests carrying one token that overlap must fail by name: %v", got)
+	} else {
+		t.Logf("must-fail control overlapping requests: %s", got[tokenID])
+	}
+	named := "agent_tokens[sha256=" + sha256HexString("id=" + ids[0])[:16] + "] on B-own (unclassed; B builder of r01-test (b-seeds); a token use of B builder of r01-test: "
+	for _, c := range cases {
+		fake := check(builderUse(0, c.last, c.other, c.spans...), true)
+		if c.want == "" {
+			if fake.Failed() {
+				t.Errorf("%s: a stamp recordUse allows must leave both rows held and paired: %v", c.what, fake.errors)
+			}
+			continue
+		}
+		if !fake.Failed() || len(fake.errors) != 1 || !strings.Contains(fake.errors[0], named) || !strings.Contains(fake.errors[0], c.want) ||
+			!strings.Contains(fake.errors[0], "the database's clock less the harness's measured between -1µs and 1µs") {
+			t.Errorf("%s must fail the case naming %q, why (%q) and the skew: errors=%v logs=%v", c.what, named, c.want, fake.errors, fake.logs)
+			continue
+		}
+		t.Logf("must-fail control %s, on the prior state: %s", c.what, fake.errors[0])
+	}
 }
 
 // TestMixedBuildPriorStateFindingsFailByName holds the prior-state check's classes to their rules
@@ -6363,11 +7273,11 @@ func TestMixedBuildPriorStateKeepsACopysEqualRowsComparable(t *testing.T) {
 
 // TestMixedBuildPriorStateFollowsTheRuling holds each rule of the prior-state check (ruling
 // d98ab83b) to its control, the check run with the rule and without it: (d) the rows held, B's seed
-// by its builder window, the rows its request's delta names, keyed reads to a fixpoint of the
-// request's values, its credential's included, and whole reads, an unclassified one among them;
-// (a) request_keys.response read through; (b) integer identities bound by pairs alone; and (c) a
-// computed_build bound to the one process whose facts pass wrote it. Each must-fail control logs its
-// record's rows.
+// by the transactions its builder ran until it returned, the rows its request's delta names, keyed
+// reads to a fixpoint of the request's values, its credential's included, and whole reads, an
+// unclassified one among them; (a) request_keys.response read through; (b) integer identities
+// bound by pairs alone; and (c) a computed_build bound to the one process whose facts pass wrote it.
+// Each must-fail control logs its record's rows.
 func TestMixedBuildPriorStateFollowsTheRuling(t *testing.T) {
 	t.Parallel()
 	uuid := func(n int) string { return fmt.Sprintf("0195d1a0-3242-7000-8000-%012x", n) }
@@ -7431,7 +8341,9 @@ func famMiscAgentTokenWrite(t *testing.T, stack *identifierRoleStack, entry iden
 // facts loop move theirs only after the commit that wakes them, so a snapshot read right after an
 // accepted write can find the window's event ahead of a cursor. No other writer is waited for, so
 // the window still holds what an accepted write leaves for the workers it starts, such as its
-// search_items_queue row.
+// search_items_queue row. Where req carries a writer mark (identifierWriterTerms), it is read once
+// the opening snapshot has taken the hold of the suggestion outcome sweep, which the closing one
+// releases.
 func famMiscSendSettled(t *testing.T, settler *famKeyedSettler, b famMiscBuild, label string, req identifierBuiltRequest) (httpAnswer, []string, identifierEffectSnapshot, identifierEffectSnapshot, identifierTimeWindow) {
 	t.Helper()
 	auth := famKeyedBuiltAuthorization(b.stack, req)
@@ -7440,6 +8352,9 @@ func famMiscSendSettled(t *testing.T, settler *famKeyedSettler, b famMiscBuild, 
 		famMiscRequireOutboxHold(t, label, b.stack)
 	}
 	before := captureEffectSnapshot(t, context.Background(), b.stack.Pool, b.stack.Probes, req.ExtraTables)
+	if req.writerTerms != nil {
+		req.writerTerms.read(b.stack.DatabaseURL)
+	}
 	ans, window, logLines := b.stack.sendBuilt(t, req)
 	r4AwaitCursors(t, b.stack.Pool, label, before)
 	after := captureEffectSnapshot(t, context.Background(), b.stack.Pool, b.stack.Probes, req.ExtraTables)
