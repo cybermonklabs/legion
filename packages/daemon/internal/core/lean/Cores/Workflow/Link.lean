@@ -8,7 +8,7 @@ import Cores.Workflow.Faults.Compare
 
 `load` decodes the state a comparison starts from; `stepBytes` applies one encoded event to the
 state Lean keeps and answers the next state with the encoding of it and the effects; `roundtrip` decodes,
-marks and encodes a value of one workflow type for the codec's test. The two fault exports are
+marks and encodes a value of one workflow type for the codec's test. The three fault exports are
 `stepBytes` over the planted comparison faults of `Faults/Compare.lean`.
 -/
 
@@ -36,6 +36,10 @@ def stepMovedAtBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :
 @[export cores_workflow_step_fault_moved_back]
 def stepMovedBackBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :=
   answer Faults.Compare.stepMovedBack s b
+
+@[export cores_workflow_step_fault_unspent_dropped]
+def stepUnspentDroppedBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :=
+  answer Faults.Compare.stepUnspentDropped s b
 
 /-- The copy's models of a read, by `kind`, from the encoding of the state and a task's id, then:
 - kind 0, the answer's inputs, the digest and the compared inputs' value: the task the engine's write of a read's

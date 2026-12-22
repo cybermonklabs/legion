@@ -1640,7 +1640,7 @@ func (c *Client) OwnCalls(installationID int64) (core, graphql, points, bound ma
 	if c == nil || c.rate == nil {
 		return map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
 	}
-	return c.rate.OwnWithPoints(strconv.FormatInt(installationID, 10))
+	return c.rate.OwnWithPoints(strconv.FormatInt(installationID, 10), true)
 }
 
 // AppJWTCalls is the answered calls the App's JWT signed since the client's Counter was made, by

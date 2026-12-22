@@ -5,7 +5,7 @@ import { z } from "zod";
 export const EXPECTS_REPLY_VALUES = [false,"optional","required"] as const;
 export const EnvelopeSchema = z.object({format: z.number().refine(Number.isInteger).min(1).optional(),
 event_id: z.string().min(1),
-source: z.enum(["agent","human","envoy","github","slack","whatsapp","ghostwispr","dispatch"]),
+source: z.enum(["agent","human","envoy","github","slack","whatsapp","ghostwispr","dispatch","dispatch-repair"]),
 source_event_id: z.string().min(1),
 source_session: z.string().optional(),
 source_dedupe_key: z.string().min(1).optional(),
