@@ -1096,17 +1096,17 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if err != nil {
 		return intake.Result{}, err
 	}
-	// The reviewer's entry is its run's, the run of its step where the task stands (entryRunOn).
-	entry, err := e.entryRunOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return intake.Result{}, err
-	}
 	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if strings.EqualFold(fact.State, "dismissed") {
 		return intake.Result{}, e.dismissReview(ctx, tx, s, pr, reviewer, pulls, fact)
+	}
+	// The reviewer's entry is its run's, the run of its step where the task stands (entryRunOn).
+	entry, err := e.entryRunOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return intake.Result{}, err
 	}
 	if err := e.attachSubmittedReview(ctx, tx, &fact); err != nil {
 		return intake.Result{}, err
@@ -1277,7 +1277,6 @@ func (e *Engine) dismissReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *
 	if fact.ID == 0 {
 		return nil
 	}
-	wasSeen := fact.ID == pr.ReviewSeen.ID
 	if !e.cfg.CommentReviews || !e.byReviewApp(fact.Author) {
 		if err := e.seeReview(ctx, tx, pr, fact); err != nil {
 			return err
@@ -1291,19 +1290,19 @@ func (e *Engine) dismissReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *
 		pulls.others = linked.scoped
 	}
 	before := e.reviewRound(s.roundAt(), reviewer, pulls)
-	matches := func(d *record.ReviewDecision, onSource bool) bool {
-		// Earlier records have only the source pull request's review mark, not a review ID on each copy.
-		return d != nil && d.State != "" && (d.ReviewID == fact.ID || d.ReviewID == 0 && onSource && wasSeen)
+	matches := func(d *record.ReviewDecision) bool {
+		// ReviewSeen can advance without a decision, so it cannot identify an old decision.
+		return d != nil && d.ReviewID == fact.ID
 	}
 	changed := false
-	if matches(reviewer.Decision, pulls.own == pr) {
+	if matches(reviewer.Decision) {
 		reviewer.Decision = nil
 		if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
 			return err
 		}
 		changed = true
 	}
-	if matches(pr.ReviewDecision, true) {
+	if matches(pr.ReviewDecision) {
 		pr.ReviewDecision = nil
 		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 			return err
@@ -1314,7 +1313,7 @@ func (e *Engine) dismissReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *
 		other := &pulls.others[i]
 		if e.samePullRequest(*other, *pr) {
 			*other = *pr
-		} else if matches(other.ReviewDecision, false) {
+		} else if matches(other.ReviewDecision) {
 			other.ReviewDecision = nil
 			if err := e.PutLinkedDecision(ctx, tx, other.Repo, other.Number, nil); err != nil {
 				return err

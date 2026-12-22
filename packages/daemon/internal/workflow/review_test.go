@@ -1140,7 +1140,7 @@ func TestAReopenedPullRequestKeepsItsNewestReview(t *testing.T) {
 }
 
 func TestADismissalDeliveredBeforeItsReviewStillDismissesIt(t *testing.T) {
-	apply, decision, approval := dismissalRound(t)
+	apply, decision, approval := dismissalRound(t, false)
 	dismissal := approval
 	dismissal.State = "dismissed"
 	apply(dismissal)
@@ -1151,7 +1151,7 @@ func TestADismissalDeliveredBeforeItsReviewStillDismissesIt(t *testing.T) {
 }
 
 func TestADismissalDeliveredAfterItsReviewDismissesIt(t *testing.T) {
-	apply, decision, approval := dismissalRound(t)
+	apply, decision, approval := dismissalRound(t, false)
 	dismissal := approval
 	dismissal.State = "dismissed"
 	apply(approval)
@@ -1174,7 +1174,7 @@ func TestAReviewerCanApproveAgainAfterADismissal(t *testing.T) {
 		{name: "same submission time with a larger id", id: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			apply, decision, approval := dismissalRound(t)
+			apply, decision, approval := dismissalRound(t, false)
 			dismissal := approval
 			dismissal.State = "dismissed"
 			apply(approval)
@@ -1194,14 +1194,34 @@ func TestAReviewerCanApproveAgainAfterADismissal(t *testing.T) {
 	}
 }
 
-func dismissalRound(t *testing.T) (func(intake.PullRequestReview), func() string, intake.PullRequestReview) {
+func TestADismissalReplayCannotReassignAnOldApproval(t *testing.T) {
+	apply, decision, dismissed := dismissalRound(t, true)
+	dismissed.State = "dismissed"
+	if got := decision(); got != "approved" {
+		t.Fatalf("seeded review decision = %q; want approved", got)
+	}
+	for i := 1; i <= 2; i++ {
+		apply(dismissed)
+		if got := decision(); got != "approved" {
+			t.Fatalf("review decision after delivery %d of another review's dismissal = %q; want approved", i, got)
+		}
+	}
+}
+
+func dismissalRound(t *testing.T, legacyApproval bool) (func(intake.PullRequestReview), func() string, intake.PullRequestReview) {
 	t.Helper()
 	pool := migratedPool(t)
 	issue := reviewRoot()
 	issue.Repo, issue.GitHubRepo = "acme/widgets", "acme/widgets"
 	seedAt(t, pool, issue, phase.Reviewing)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: issue.Repo,
-		Number: 42, Branch: claim.IssueBranch(issue.Key), HeadSHA: headOne})
+	pr := record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: issue.Repo,
+		Number: 42, Branch: claim.IssueBranch(issue.Key), HeadSHA: headOne}
+	if legacyApproval {
+		pr.ReviewSeen.ID = 10
+		seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer,
+			Decision: &record.ReviewDecision{State: "approved", Head: headOne, Person: true}})
+	}
+	seedPR(t, pool, pr)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	publish := streamPublisherWith(t, pool, engine, intake.ConsumerSpec{
 		Project: issue.Project, Repositories: []ghrepo.Repository{ghrepo.MustParse(issue.Repo)},
