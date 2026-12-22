@@ -7,13 +7,15 @@
 -- chooses itself). Every unrelated schema raise must defer still-staged elements to its version
 -- plus one. Every other element keeps its numbers, and none becomes creatable.
 --
--- This file follows 20261222052235_graph_supertags_plan_task_needs, which reads at 21, and
--- 20261222052053_graph_supertags_plan_task_pull_request, which reads at 20, and requires both
+-- This file follows 20261222111101_graph_supertags_plan_task_needs, which reads at 21, and
+-- 20261222111001_graph_supertags_plan_task_pull_request, which reads at 20, and requires both
 -- to be applied first. It writes on the eight supertags every field those files left there,
 -- ask's waits_on_person and plan_role's creatable_since 19 among them, and changes only the
 -- version of each, from 21 to 22. It moves the creation those files staged at 22 to 23 and 24,
 -- so version 22 creates none of them. The workspace attribute node follows plan_task/pull_request
--- at position 12.
+-- at position 12. Its version sorts after both files, since it updates the attribute nodes they
+-- create (plan_task/pull_request and plan_task/attests) and the field they add to plan_task/needs,
+-- and the runner applies missing versions in numeric order.
 --
 -- Bounded writes only: one new attribute node, literal tuples, primary-key updates to the whole
 -- attributes of the eight type nodes and to one field of three attribute nodes. No existing
