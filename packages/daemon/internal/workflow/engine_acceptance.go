@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/core/childwait"
@@ -76,7 +75,8 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 }
 
 // completionChildren reads the open children and the work beneath issue that hold its saved retro
-// or merge start, for the reconcile of that wait (terminalChildren).
+// or merge start, in their one order (record.ChildrenAndBeneath), for the reconcile of that wait
+// (terminalChildren).
 func (e *Engine) completionChildren(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.OpenChild, error) {
 	members, err := e.treeMembers(ctx, tx, issue)
 	if err != nil {
@@ -86,12 +86,7 @@ func (e *Engine) completionChildren(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return nil, err
 	}
-	for _, key := range record.WorkBeneath(issue, members) {
-		if !slices.ContainsFunc(open, func(child record.OpenChild) bool { return child.Key == key }) {
-			open = append(open, record.OpenChild{Key: key})
-		}
-	}
-	return open, nil
+	return record.ChildrenAndBeneath(open, record.WorkBeneath(issue, members)), nil
 }
 
 // terminalChildren reads the default integration task's child input. Explicit tasks and a

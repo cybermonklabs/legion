@@ -77,11 +77,27 @@ func OpenBeneath(issue Issue, members []Issue) []string {
 // WorkBeneath is the issues beneath issue whose work has still to happen: OpenBeneath less the
 // issues whose close waits in verifying, whose work merged and is on the base already (D10). It
 // is what the acceptance of an issue waits for — the architect's sign-off (workflow's
-// acceptanceHeldOver) and a parent's hold before its retro (openBeneathIn, and acceptanceHeldOver
-// in the workflow) — where its close waits for OpenBeneath whole, a child in verifying included:
+// acceptanceHeldOver, and the pass's openBeneathIn) and a parent's saved retro or merge start
+// (ChildrenAndBeneath) — where its close waits for OpenBeneath whole, a child in verifying included:
 // the parent's head should carry that child's fix, and its own close waits until the child closes.
 func WorkBeneath(issue Issue, members []Issue) []string {
 	return keysBeneath(issue, members, RunsAgain)
+}
+
+// ChildrenAndBeneath is what holds a parent's saved retro or merge start (ChildrenWait at a
+// terminal phase): open, its open Dispatch children, in their order, then each key of beneath, the
+// issues beneath it whose work has still to happen (WorkBeneath), that open does not name, in
+// beneath's order. It is the one order of that list, which the engine's reconcile of the wait
+// (workflow's completionChildren) and the admission pass's facts (readTerminalChildWaits) both
+// read, so the pass never skips a reconcile the engine would make. It appends to open's array, so
+// a caller whose open is shared passes a copy.
+func ChildrenAndBeneath(open []OpenChild, beneath []string) []OpenChild {
+	for _, key := range beneath {
+		if !slices.ContainsFunc(open, func(child OpenChild) bool { return child.Key == key }) {
+			open = append(open, OpenChild{Key: key})
+		}
+	}
+	return open
 }
 
 func keysBeneath(issue Issue, members []Issue, include func(Issue) bool) []string {

@@ -1198,8 +1198,8 @@ func readSignOffChildWaits(ctx context.Context, tx pgx.Tx, store Store, facts Li
 // plan in force (LineFacts.OwnerPlans) or the selected pull request of the task the wait holds
 // (ChildrenWait.Owner) has merged to main (childwait.Hold), and else its open Dispatch children
 // (LineFacts.StartedParentWaits), then each issue beneath it whose work has still to happen
-// (openBeneathIn) that is not among them, the order the reconcile keeps them in (workflow's
-// completionChildren). A parent that nothing holds has no entry. It reads the selected pull
+// (openBeneathIn) that is not among them, in the one order of that list (ChildrenAndBeneath) the
+// reconcile reads too. A parent that nothing holds has no entry. It reads the selected pull
 // requests of the parents something holds in one statement, and nothing where none is.
 func readTerminalChildWaits(ctx context.Context, tx pgx.Tx, store Store, facts LineFacts, pass *passChain) (map[string][]OpenChild, error) {
 	var parents map[string]struct{}
@@ -1219,14 +1219,11 @@ func readTerminalChildWaits(ctx context.Context, tx pgx.Tx, store Store, facts L
 				}
 			}
 		}
-		holders := slices.Clone(facts.StartedParentWaits[issue.Key].Open)
+		var beneath []string
 		if _, hasRecordedChild := parents[issue.Key]; hasRecordedChild {
-			for _, key := range openBeneathIn(issue, pass.chain()) {
-				if !slices.ContainsFunc(holders, func(child OpenChild) bool { return child.Key == key }) {
-					holders = append(holders, OpenChild{Key: key})
-				}
-			}
+			beneath = openBeneathIn(issue, pass.chain())
 		}
+		holders := ChildrenAndBeneath(slices.Clone(facts.StartedParentWaits[issue.Key].Open), beneath)
 		if len(holders) == 0 {
 			continue
 		}
