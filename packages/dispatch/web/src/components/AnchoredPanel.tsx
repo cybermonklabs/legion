@@ -11,7 +11,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import { moveTheBox, nearestScroll, whereTheReaderIs } from "../features/doc/readers-place";
+import { moveTheBox, placeInView, whereTheReaderIs } from "../features/doc/readers-place";
 import { hearPresses } from "../features/issue-page/focus-keeper";
 import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { dialogOpenWithin } from "../features/shell/useDialog";
@@ -224,8 +224,8 @@ export type PanelDismissal = "dialog" | "escape" | "gone" | "press" | "tab";
  * it, by the rule its edges and every dialog's trap follow (`focusableIn`), else to the panel
  * itself, unless the host opens it without (`focusOnOpen`).
  *
- * If the anchor starts outside the window, opening first scrolls to show it, where it can
- * (`moveAnchor`). A cut panel is never cut below its least height (`leastHeight`): the shared
+ * Opening first brings the anchor into its scrollport, including its scroll padding
+ * (`placeInView`). A cut panel is never cut below its least height (`leastHeight`): the shared
  * list's text box, one option and its Clear foot. Where the roomier side has less room than
  * that, the panel takes that side at its least height and the page scrolls the least that
  * shows it within the window. Where the page cannot scroll so far, it is cut to the room it
@@ -377,15 +377,12 @@ export function AnchoredPanel({
         return;
       }
       const viewportHeight = window.innerHeight;
-      // An anchor focused without scrolling can open its panel from outside the window. Bring
-      // the anchor itself into view once, before choosing a side, not after a later scroll.
+      // A keyboard action can open this panel without scrolling its trigger. Reveal it once
+      // through the existing scroll chain before choosing a side.
       if (!placedOnce.current) {
         placedOnce.current = true;
-        const by = nearestScroll(box, { bottom: viewportHeight, top: 0 });
-        if (by !== 0) {
-          moveAnchor(anchor, by);
-          box = anchor.getBoundingClientRect();
-        }
+        placeInView(anchor, { block: "nearest" });
+        box = anchor.getBoundingClientRect();
       }
       const panel = panelRef.current;
       const width = Math.min(panel?.offsetWidth || PANEL_WIDTH, window.innerWidth - 16);
