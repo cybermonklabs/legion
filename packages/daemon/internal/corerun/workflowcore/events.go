@@ -392,9 +392,11 @@ func handedOff(ctx context.Context, subject string, o workflow.Owe) (handOff, bo
 	return h, ok && h.issue == subject && h.task == o.Task && h.place == o.Place
 }
 
-// SelectMergeEntry loads just the entry inputs for an engine-written move. The core selects the
-// same credit and retro as for its own moves. Save the consumed mark here; the caller opens the
-// selected retro in this transaction, after the start.
+// SelectMergeEntry loads the task's recorded line, the raw sign-off marks and the task retro's
+// opened time after an engine move or release. startsMerger includes a start that will wait for
+// its agent. The same rule as a core move selects the credit and the retro; this door saves the
+// exact mark removal before returning. The caller writes the start or wait and then the retro
+// in the same transaction, without applying the move again.
 func (e Events) SelectMergeEntry(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, startsMerger bool) (workflow.SignOffCredit, workflow.RetroBesideMerge, error) {
 	var credit workflow.SignOffCredit
 	var retro workflow.RetroBesideMerge

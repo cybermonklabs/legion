@@ -79,7 +79,10 @@ type CoreEvents interface {
 	// one done task no other done task needs. It writes nothing where a task is named, outside
 	// verifying, for a run with no plan rows, and where more than one task fits.
 	NameVerifyingTask(ctx context.Context, tx pgx.Tx, issue string) error
-	// SelectMergeEntry selects and saves the consume for an engine-written move into merging.
+	// SelectMergeEntry asks the core which sign-off and retro apply to a move or release the
+	// engine already wrote at the task's merge. It removes the selected mark in tx. startsMerger
+	// includes a start that waits for its agent. The caller writes that start or wait before
+	// opening the returned retro; no retro is selected when its Place is zero.
 	SelectMergeEntry(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, startsMerger bool) (coreworkflow.SignOffCredit, coreworkflow.RetroBesideMerge, error)
 }
 
