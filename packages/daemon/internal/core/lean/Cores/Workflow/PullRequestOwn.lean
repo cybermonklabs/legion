@@ -53,26 +53,25 @@ def settled (st : Stepping) (ti : Nat) (by_ : String) : State × List Effect :=
 /-- A pull request event of a pull request that is not the task's own (`¬ PullRequestRules.Own`) changes nothing but
 what S3's decided rules make of it:
 - S1's rule on its own domain, the implementing gate's own event (`cause = ""`): nothing changes (S1, unchanged);
-- a change of another pull request (a `cause` other than `review`): nothing changes where the task is not found or
-  stands at implementing (S1's gate); else the state's one write is `Linked` (`linkedAfter`, N5), and then the round
-  settles (`settled`, R27), except for a passed task whose work is on main (S1's guard);
-- a review (`cause = review`): the round's review cause (`roundEvent`, whose `reviewOn` LEGION's Q5 decides).
-Restated from S3's, whose forward cause (`cause = forward`, the comparison's answer) is gone with the comparison
-(INFRA-3570 spec v117, R13; the owner's answer to D7): every word but `review` is now a change, a stronger statement. -/
+- a change of another pull request (a `cause` other than `review`): nothing changes where the task is not found, where
+  the change is one only the round reads and the task's round neither stands nor is held (`roundSkips`, Go 8b3e3a2f), or
+  where the task stands at implementing (S1's gate); else the state's one write is `Linked` (`linkedAfter`, N5), and
+  then the round settles (`settled`, R27), except for a passed task whose work is on main (S1's guard);
+- a GitHub review (`cause = review`): neither the state nor its effects change. -/
 def OwnOnly (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventPullRequest → ¬ Own s e.pullRequest →
     (e.pullRequest.cause = "" → stepFn s e = (s, [])) ∧
     (e.pullRequest.cause ≠ "" → e.pullRequest.cause ≠ CauseReview →
       stepFn s e =
-        if !(taskIndex s.tasks e.pullRequest.task).2 ||
+        if !(taskIndex s.tasks e.pullRequest.task).2 || roundSkips s e.pullRequest ||
             standing (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) == Implementing then (s, [])
         else settled { s := { s with linked := linkedAfter s.linked e.pullRequest.pullRequest }, effects := [],
                        «at» := e.«at» } (taskIndex s.tasks e.pullRequest.task).1 e.pullRequest.cause) ∧
-    (e.pullRequest.cause = CauseReview → stepFn s e = roundEvent s e.«at» e.pullRequest)
+    (e.pullRequest.cause = CauseReview → stepFn s e = (s, []))
 
 /-- `changeOn` on a pull request that is not the task's own writes only `Linked` (N5). -/
 theorem changeOn_foreign (st : Stepping) (ti : Nat) (p : PullRequestEvent)
-    (hn : ownPullRequest st.s p.pullRequest = false) :
+    (hn : State.ownsPullRequest st.s p.pullRequest = false) :
     changeOn st ti p = { st with s := { st.s with linked := linkedAfter st.s.linked p.pullRequest } } := by
   unfold changeOn linkedAfter
   simp only [hn, Bool.false_eq_true, ↓reduceIte]
@@ -81,14 +80,14 @@ theorem changeOn_foreign (st : Stepping) (ti : Nat) (p : PullRequestEvent)
 
 /-- The copy meets `OwnOnly`. -/
 theorem own_only : OwnOnly step := fun s e hk hn => by
-  have hb : ownPullRequest s e.pullRequest.pullRequest = false := by
+  have hb : State.ownsPullRequest s e.pullRequest.pullRequest = false := by
     simpa [PullRequestRules.own_iff] using hn
   refine ⟨fun hc => ?_, fun hc hr => ?_, fun hrv => ?_⟩
   · rw [pull_request_event_rule s e hk hc]
     unfold outcome
     simp only [hn, not_false_eq_true, ↓reduceIte]
   · rw [pull_request_round_event s e hk hc]
-    unfold roundEvent settled
+    unfold roundEvent settled roundSkips
     have hrb : (e.pullRequest.cause == CauseReview) = false := by simpa using hr
     simp only [hrb, Bool.false_eq_true, ↓reduceIte]
     cases ht : (taskIndex s.tasks e.pullRequest.task) with
@@ -96,17 +95,24 @@ theorem own_only : OwnOnly step := fun s e hk hn => by
       cases found
       · rfl
       · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.false_or]
-        by_cases hi : (standing (s.tasks.getD ti default) == Implementing) = true
-        · simp only [hi, bne, hrb, Bool.not_false, Bool.and_true, ↓reduceIte, Id.run_pure]
-          try rw [PullRequestRules.pullRequestEvent_eq]
-          try unfold outcome
-          try simp only [hn, not_false_eq_true, ↓reduceIte]
-        · simp only [hi, bne, hrb, Bool.not_false, Bool.and_true, Bool.false_eq_true,
-            ↓reduceIte, Id.run_pure]
-          rw [changeOn_foreign _ _ _ hb]
+        by_cases hg : (roundOnly e.pullRequest.cause && !roundStands (s.tasks.getD ti default) &&
+            !roundHeld (s.tasks.getD ti default)) = true
+        · simp only [hg, Bool.true_or, ↓reduceIte, Id.run_pure]
+        · have hg' : (roundOnly e.pullRequest.cause && !roundStands (s.tasks.getD ti default) &&
+              !roundHeld (s.tasks.getD ti default)) = false := by simpa using hg
+          simp only [hg', Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+          by_cases hi : (standing (s.tasks.getD ti default) == Implementing) = true
+          · simp only [hi, bne, hrb, Bool.not_false, Bool.and_true, ↓reduceIte, Id.run_pure]
+            try rw [PullRequestRules.pullRequestEvent_eq]
+            try unfold outcome
+            try simp only [hn, not_false_eq_true, ↓reduceIte]
+          · simp only [hi, bne, hrb, Bool.not_false, Bool.and_true, Bool.false_eq_true,
+              ↓reduceIte, Id.run_pure]
+            rw [changeOn_foreign _ _ _ hb]
   · have hc : e.pullRequest.cause ≠ "" := by
       rw [hrv]; decide
-    exact pull_request_round_event s e hk hc
+    rw [pull_request_round_event s e hk hc]
+    simp only [roundEvent, hrv, beq_self_eq_true, ↓reduceIte, Id.run_pure]
 
 /-- An implementing gate's own pull request event (no `cause`) that changes anything, the state or the effects, is of
 the task's own pull request. -/

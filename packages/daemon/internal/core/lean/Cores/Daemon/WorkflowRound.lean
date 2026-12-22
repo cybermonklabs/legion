@@ -7,11 +7,16 @@ import Cores.Workflow.RoundObligation
 LEGION's decision of 2026-12-19 07:21:25Z on INFRA-6532 spec R7's row "A reviewer's completion leaves a review round
 that answers nothing: no task moves, the task runs, waits for nothing and is owed to no one ... | s + 1 minute, the
 start limit | the round is answered by a decision at the head, or it comes to wait on GitHub's merge state, which
-closes the obligation (a moot close) | the issue's architect": the composed route opens a table entry from the core's
-round effect (`roundOpen`: kind `round`, subject `<issue>/<task>/reviewer/round`, episode the round effect's id, which
-the task keeps as its `round`, owed by the issue's owner, its architect, with the start limit), closes it `answered` at
-the next report of that task by that role (`answerRound`: the report whose step cleared the episode, `clearRound`),
-and ends it at the core's round Moot (`endRound` at the wait on GitHub or a decision at the head, `rejoinAttester`).
+closes the obligation (a moot close) | the issue's architect". Since c2101c3a the workflow core itself opens, closes
+and moots the round obligation, and the composed route gives the table each of them as it gives every Open, Close and
+Moot of the core, in the order the core emitted them (Go `core/daemon/workflow.go:86-113` at c2101c3a; the copy's
+`core` and `coreEffect`). The core opens it (`Workflow.openRound`, Go `core/workflow/review.go:540-550`: kind `round`,
+subject `<issue>/<task>/reviewer/round`, episode the Open's own id, which the task keeps as its `round`, owed by the
+issue's owner, its architect, with the start limit); closes it `answered` as the last effect of the reviewer's next
+accepted report, after the next round's Open (Go `core/workflow/step.go:293-299`; test
+`TestStepRoundObligationReopensBeforeClosing`); and moots it where the round ends (`endRound` at the wait on GitHub or
+a decision at the head, `rejoinAttester`). The route's own `roundOpen`, `answerRound` and its scan of the issue state
+before and after the step are gone.
 
 This line's table has the alert point (R7, version of 2026-12-19; #10082's head 878283a5, "the alert point replaces the
 controller point"): the entry's owner, the architect, is told at its work point, its issue is alerted, to no recipient,
@@ -19,14 +24,18 @@ at its alert point, and the entry joins the outage item at its outage point (`Ta
 P = s/2 + n + 4r). Under the default limits the round's work point is 15 minutes after the completion
 (`Limits.workStart`; R7 proposes s + 1 minute) and its deadline 46 min 40 s after it.
 
-- `workflow_round_opens`: a round effect, its key above its Highest and the only Open of it the route takes, opens
-  exactly one entry keyed `roundID`, made by that step (`MadeBy`), unless the same step ends it.
-- `workflow_round_ends`: a round entry is gone after a step if and only if the step's report cleared its episode or the
-  core mooted it (`RoundEnded`). With the core's (c) of `RoundObligation.lean`: `workflow_round_report` (the reviewer's
-  next report), `workflow_round_github` (the wait on GitHub, a decision at the head) and `workflow_round_settle` (a
-  rejoin): where the core's round ends, the entry is gone.
+- `workflow_round_opens`: an Open of kind `round` of the core's answer, its key above its Highest and the only Open of
+  its kind and subject in the answer, opens exactly one entry of its key, made by that step (`MadeBy`), unless the same
+  step ends it.
+- `workflow_round_ends`: a round entry is gone after a step if and only if the core's answer closes or moots it
+  (`RoundEnded`). `workflow_round_report`: every Close of kind `round` of the core's answer is `answered`, at a report
+  of the issue's core, of an episode that is not 0 and the round subject of one of the issue's tasks, and its entry is
+  gone. With the core's (c) of `RoundObligation.lean`: `workflow_round_github` (the wait on GitHub, a decision at the
+  head) and `workflow_round_settle` (a rejoin): where the core's round ends, the entry is gone.
 - Its points: `workflow_deadline_met`, `workflow_acts_once`, `workflow_owner_told_at_check`, `workflow_alerted` and
-  `workflow_outage_item_holds` read no kind, so they cover kind `round`; `reviewer_gone_told` is a run of it.
+  `workflow_outage_item_holds` read no kind, so they cover kind `round`; `reviewer_gone_told` is a run of it, and
+  `next_round_opens_before_outage_ends` the run of the Go test "the next round opens before the prior outage ends"
+  (`workflow_round_test.go` at c2101c3a).
 -/
 
 namespace Daemon
@@ -35,33 +44,34 @@ open Core
 
 /-! ## The statements -/
 
-/-- The key of the round obligation the route opens on the round effect `f` of `issue`'s core (`roundOpen`): kind
-`round`, subject `<issue>/<task>/reviewer/round`, episode the effect's id. -/
-def roundID (issue : String) (f : Workflow.Effect) : ID :=
-  ⟨"round", Workflow.roundSubject issue f.owe.task, f.id⟩
-
 /-- LEGION 2026-12-19 07:21:25Z, INFRA-6532 spec R7's row "A reviewer's completion leaves a review round that answers
-nothing": a round effect of the core's answer, its key above the Highest of its kind and subject and the only Open of
-them the route takes, opens exactly one entry keyed `roundID`: made by that step (`MadeBy`: created at the core's
-step's runner time, owed by its issue's owner, the architect, its work point that time plus the start limit, R7's
-deadline and points), the only entry of its key; unless the same step ends it (`EndedByCore`). -/
+nothing": an Open of kind `round` of the core's answer (since c2101c3a the core's own, `Workflow.openRound`), its key
+above the Highest of its kind and subject and the only Open of them in the answer, opens exactly one entry of its key:
+made by that step (`MadeBy`: created at the core's step's runner time, owed by its issue's owner, the architect, its work
+point that time plus the start limit, R7's deadline and points), the only entry of its key; unless the same step ends
+it (`EndedByCore`). Old form, before c2101c3a: over a round effect `f` (`f.kind = EffectRound`) and the key the route
+made of it (`roundID`), with the Opens the route took (`taken`). -/
 def WorkflowRoundOpens (R : RouteFn) : Prop :=
-  ∀ l s e, Inv s.table → ∀ f ∈ answer s e, f.kind = Workflow.EffectRound →
-    above s.table.highest (roundID (answeredIssue e) f) = true →
-    (taken s e).countP (opensOf "round" (Workflow.roundSubject (answeredIssue e) f.owe.task)) = 1 →
-    (∃ x, find? (roundID (answeredIssue e) f) (R l s e).1.table.entries = some x ∧
-        MadeBy l s e (roundID (answeredIssue e) f) x ∧
-        (R l s e).1.table.entries.countP (·.id == roundID (answeredIssue e) f) = 1) ∨
-      EndedByCore s e (roundID (answeredIssue e) f)
+  ∀ l s e, Inv s.table → ∀ f ∈ answer s e, f.kind = Workflow.EffectOpen → f.open.kind = Workflow.ObligationRound →
+    above s.table.highest (openID f.open) = true →
+    (answer s e).countP (opensOf f.open.kind f.open.subject) = 1 →
+    (∃ x, find? (openID f.open) (R l s e).1.table.entries = some x ∧ MadeBy l s e (openID f.open) x ∧
+        (R l s e).1.table.entries.countP (·.id == openID f.open) = 1) ∨
+      EndedByCore s e (openID f.open)
 
-/-- How the core's step ends round obligation `id` in the route of `e`: a report whose step cleared its episode (the
-round close the route takes, `answeredCloses`), or the core's round Moot of it (the round comes to wait on GitHub, a
-decision at the head moves the task out of its round, a rejoin). -/
+/-- How the core's step ends obligation `id` in the route of `e`: a Close of it in the core's answer (for a round, its
+`answered` close at the reviewer's next report, c2101c3a `step.go:293-299`), or a Moot of it (the round comes to wait
+on GitHub, a decision at the head moves the task out of its round, a rejoin). Old form, before c2101c3a: its first
+disjunct was the round close the route made itself at a report whose step cleared the episode (`answeredCloses`). -/
 def RoundEnded (s : WorkflowState) (e : WorkflowEvent) (id : ID) : Prop :=
-  (∃ c ∈ answeredCloses s e, closeID c = id) ∨ (∃ f ∈ answer s e, f.kind = Workflow.EffectMoot ∧ mootID f.moot = id)
+  (∃ f ∈ answer s e, f.kind = Workflow.EffectClose ∧ closeID f.close = id) ∨
+    (∃ f ∈ answer s e, f.kind = Workflow.EffectMoot ∧ mootID f.moot = id)
+
+instance (s : WorkflowState) (e : WorkflowEvent) (id : ID) : Decidable (RoundEnded s e id) := by
+  unfold RoundEnded; infer_instance
 
 /-- LEGION 2026-12-19 07:21:25Z: a round entry is closed or mooted exactly when the core's step ends its round: it is
-gone after the step if and only if the step's report cleared its episode or the core mooted it (`RoundEnded`). -/
+gone after the step if and only if the core's answer closes or moots it (`RoundEnded`). -/
 def WorkflowRoundEnds (R : RouteFn) : Prop :=
   ∀ l s e, Inv s.table → ∀ id x, find? id s.table.entries = some x → id.kind = "round" →
     (Gone (R l s e).1.table id ↔ RoundEnded s e id)
@@ -77,65 +87,66 @@ theorem countP_id_one {t : Table} (hinv : Inv t) {id : ID} {x : Entry} (hx : fin
   exact h
 
 theorem workflow_round_opens : WorkflowRoundOpens stepWorkflow := by
-  intro l s e hinv f hf hk habove hone
-  have hg := take_mem_taken hf
-  rw [takeEffect_round hk] at hg
-  rcases (workflow_obligation_created l s e).2.2.2.1 hinv _ hg rfl habove hone with ⟨x, hx, hm⟩ | hend
+  intro l s e hinv f hf hk _ habove hone
+  rcases (workflow_obligation_created l s e).2.2.2.1 hinv f hf hk habove hone with ⟨x, hx, hm⟩ | hend
   · exact Or.inl ⟨x, hx, hm, countP_id_one (workflow_keeps_inv l s e hinv) hx⟩
   · exact Or.inr hend
 
 theorem workflow_round_ends : WorkflowRoundEnds stepWorkflow := by
-  intro l s e hinv id x hx hk
+  intro l s e hinv id x hx _
   constructor
   · intro hgone
-    rcases (workflow_obligation_kept l s e hinv id x hx).2 with ⟨x', hx', -⟩ | hend
+    rcases (workflow_obligation_kept l s e hinv id x hx).2 with ⟨x', hx', -⟩ |
+        ⟨f, hf, ⟨hfk, hid, -⟩ | ⟨hfk, hid, -⟩⟩
     · rw [hgone.1] at hx'; cases hx'
-    · obtain ⟨f, hf, ⟨hfk, hid, -⟩ | ⟨hfk, hid, -⟩⟩ := hend
-      · rcases mem_taken hf with ⟨g, hg, rfl⟩ | ⟨c, hc, rfl⟩
-        · exfalso
-          by_cases hr : g.kind = Workflow.EffectRound
-          · exact absurd ((takeEffect_kind_round hr).symm.trans hfk) (by decide)
-          · rw [takeEffect_of_ne hr] at hfk hid
-            rcases Workflow.close_only_at_outcome _ _ g (mem_answer hg).2 hfk with ⟨o, _, hc, _⟩ | ⟨hkind, -⟩
-            · have h1 : g.close.kind = Workflow.ObligationStep := by rw [hc]
-              have h2 : id.kind = Workflow.ObligationStep := (congrArg ID.kind hid).symm.trans h1
-              rw [hk] at h2
-              exact absurd h2 (by decide)
-            · have h2 : id.kind = "start" := (congrArg ID.kind hid).symm.trans hkind
-              rw [hk] at h2
-              exact absurd h2 (by decide)
-        · exact Or.inl ⟨c, hc, hid⟩
-      · exact Or.inr ⟨f, taken_moot hf hfk, hfk, hid⟩
+    · exact Or.inl ⟨f, hf, hfk, hid⟩
+    · exact Or.inr ⟨f, hf, hfk, hid⟩
   · intro hend
-    apply ended_gone l s e hinv id x hx
-    rcases hend with ⟨c, hc, hid⟩ | ⟨f, hf, hfk, hid⟩
-    · obtain ⟨-, -, hco⟩ := answeredCloses_shape hc
-      refine ⟨closeEffect c, close_mem_taken hc, Or.inl ⟨rfl, hid, ?_⟩⟩
-      rw [hk]
-      exact Or.inr (Or.inr ⟨rfl, hco⟩)
-    · have hr : f.kind ≠ Workflow.EffectRound := by rw [hfk]; decide
-      have hft : f ∈ taken s e := by
-        have h := take_mem_taken hf
-        rwa [takeEffect_of_ne hr] at h
-      refine ⟨f, hft, Or.inr ⟨hfk, hid, ?_⟩⟩
-      obtain ⟨-, -, hround⟩ := Workflow.workflow_moot_reason _ _ f (mem_answer hf).2 hfk
-      have hmk : f.moot.kind = "round" := (congrArg ID.kind hid).trans hk
-      rw [hround hmk]
-      decide
+    refine ended_gone l s e hinv id x hx (coreEnds_ended ?_)
+    rcases hend with ⟨f, hf, hfk, hid⟩ | ⟨f, hf, hfk, hid⟩
+    · exact ⟨f, hf, Or.inl ⟨hfk, hid⟩⟩
+    · exact ⟨f, hf, Or.inr ⟨hfk, hid⟩⟩
 
 /-- The reviewer's next report (LEGION 2026-12-19 07:21:25Z: "closes it on the next report of that task by that
-role"): at a report of an issue `s` holds, the round entry of a task whose episode the core's step cleared is gone. -/
+role"), since c2101c3a the core's own close (Go `core/workflow/step.go:293-299`; C5 (b)'s `Workflow.RoundCloseOK`):
+every Close of kind `round` of the core's answer is `answered`, at a report of the issue's core (no work point closes a
+round), of an episode that is not 0 and the round subject of one of the issue's tasks, and the entry it names is gone
+after the step. Old form, before c2101c3a: at a report of an issue `s` holds, for a task `t` of the issue whose episode
+the core's step cleared (`cleared`), the route's own round close (`roundClose`) left the entry of `t`'s episode gone;
+that the reviewer's accepted report closes the episode its task held is now the core's (`step.go:293-299`), stated with
+the core's round obligation (`RoundObligation.lean`). -/
 theorem workflow_round_report (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (hinv : Inv s.table)
-    (hp : e.part = partWorkflow) (hr : e.workflow.kind = Workflow.EventReport)
-    (hf : (issueIndex s.issues e.issue).2 = true) (t : Workflow.Task)
-    (ht : t ∈ (s.issues.getD (issueIndex s.issues e.issue).1 default).tasks)
-    (hc : cleared (Workflow.step (s.issues.getD (issueIndex s.issues e.issue).1 default) e.workflow).1 t = true)
-    (x : Entry) (hx : find? (closeID (roundClose e.issue t)) s.table.entries = some x) :
-    Gone (stepWorkflow l s e).1.table (closeID (roundClose e.issue t)) := by
-  refine (workflow_round_ends l s e hinv _ x hx rfl).2 (Or.inl ⟨roundClose e.issue t, ?_, rfl⟩)
-  unfold answeredCloses roundCloses
-  rw [ite_eq_left ⟨hp, hf⟩, ite_eq_left hr]
-  exact List.mem_map.mpr ⟨t, List.mem_filter.mpr ⟨ht, hc⟩, rfl⟩
+    (f : Workflow.Effect) (hf : f ∈ answer s e) (hk : f.kind = Workflow.EffectClose)
+    (hkind : f.close.kind = Workflow.ObligationRound) (x : Entry)
+    (hx : find? (closeID f.close) s.table.entries = some x) :
+    e.part = partWorkflow ∧ e.workflow.kind = Workflow.EventReport ∧ f.close.outcome = Answered ∧
+      f.close.episode ≠ 0 ∧
+      (∃ t ∈ (s.issues.getD (issueIndex s.issues e.issue).1 default).tasks,
+        f.close.subject = Workflow.roundSubject (s.issues.getD (issueIndex s.issues e.issue).1 default).issue t.id) ∧
+      Gone (stepWorkflow l s e).1.table (closeID f.close) := by
+  have hstep := (mem_answer hf).2
+  rcases Workflow.close_only_at_outcome _ _ f hstep hk with ⟨o, -, hc, -⟩ | ⟨hs, -⟩ |
+      ⟨-, hout, hrep, hep, t, ht, hsub⟩
+  · have h1 : f.close.kind = Workflow.ObligationStep := by rw [hc]
+    rw [hkind] at h1
+    exact absurd h1 (by decide)
+  · rw [hkind] at hs
+    exact absurd hs (by decide)
+  · by_cases hp : e.part = partWorkflow
+    · have hev : answeredEvent e = e.workflow := by simp [answeredEvent, hp]
+      have hiss : answeredIssue e = e.issue := by simp [answeredIssue, hp]
+      rw [hev] at hrep
+      rw [hiss] at ht hsub
+      refine ⟨hp, hrep, hout, hep, ⟨t, ht, hsub⟩, ?_⟩
+      exact (workflow_round_ends l s e hinv _ x hx (by show f.close.kind = "round"; exact hkind)).2
+        (Or.inl ⟨f, hf, hk, rfl⟩)
+    · exfalso
+      have hev : answeredEvent e =
+          Workflow.NewWorkPoint e.table.at_ e.table.ref.kind e.table.ref.subject e.table.ref.episode := by
+        simp [answeredEvent, hp]
+      rw [hev, show (Workflow.NewWorkPoint e.table.at_ e.table.ref.kind e.table.ref.subject
+        e.table.ref.episode).kind = Workflow.EventWorkPoint from rfl] at hrep
+      exact absurd hrep (by decide)
 
 /-- The wait on GitHub and a decision at the head: at a pull request event that settles a round
 (`RoundObligation.SettlesRound`, from issue state `si` whose task ids are distinct), where the round of the event's task
@@ -210,15 +221,16 @@ def opened : WorkflowState := (stepWorkflow defaultLimits start completed).1
 /-- The round obligation the completion opens. -/
 def roundRef : ID := (opened.table.entries.headD default).id
 
-/-- The reviewer's next report at 300, before the round's work point: a later completion of the same run's entry 1, its
-own handoff key `reviewer-2`. The round's words ask the reviewer for it (`roundWords`, the round effect's `message`), and
-the core takes it as the round's next completion: `report` (Step.lean) refuses only another entry than the run's, a
-lower one as stale and a higher one as unraised (Step.lean:1131-1135; Go step.go:135-136), takes the report as current
-at the review (Step.lean:1149-1156), and clears the episode, settles the round again and asks its wait (1258-1261), so
-the round, answering nothing again, opens a new episode (`settleRound`'s exits through `roundOpens`; Go review.go
-`settleRound`, each exit that moves nothing calls `openRound`). -/
-def answeredAgain : WorkflowEvent :=
-  workflowCoreEvent "LEG-7" (NewReport 300 { reviewerReport with key := "reviewer-2", record := "rec-2" })
+/-- The reviewer's next report at `at_`: a later completion of the same run's entry 1, its own handoff key
+`reviewer-2`. The core takes it as the round's next completion (it refuses only another entry than the run's, a lower
+one as stale and a higher one as unraised), clears the episode the task held, settles the round again and, the round
+answering nothing again, opens a new episode (`settleRound`'s exits through `roundOpens`; Go `review.go:397-457` at
+c2101c3a), then closes the cleared episode `answered` as its last effect (Go `step.go:293-299`). -/
+def reportedAt (at_ : Time) : WorkflowEvent :=
+  workflowCoreEvent "LEG-7" (NewReport at_ { reviewerReport with key := "reviewer-2", record := "rec-2" })
+
+/-- The reviewer's next report at 300, before the round's work point. -/
+def answeredAgain : WorkflowEvent := reportedAt 300
 
 /-- A review of the head approving it, at 300. -/
 def approved : WorkflowEvent := workflowCoreEvent "LEG-7" (reviewEvent (review DecisionApproved))
@@ -237,6 +249,11 @@ def answeredRun : List WorkflowEvent := [completed, answeredAgain, workDue]
 /-- The round coming to wait on GitHub: the completion, an approval at the head, then the round's work point. -/
 def githubRun : List WorkflowEvent := [completed, approved, workDue]
 
+/-- The Go test "the next round opens before the prior outage ends" (`workflow_round_test.go`,
+`wfRoundOutageAnswered`, at c2101c3a): the completion, the first episode's outage point, where it joins outage item 1,
+then the reviewer's next report 1 ms after it. -/
+def outageAnsweredRun : List WorkflowEvent := [completed, outageDue, reportedAt 2790201]
+
 /-- Each step's table effects as kinds and the owner they tell. -/
 def tableActs (R : RouteFn) (evs : List WorkflowEvent) (i : Nat) : List (String × String) :=
   ((wfEffectsAt R defaultLimits start evs i).filter (·.part == partTable)).map fun f => (f.table.kind, f.table.to)
@@ -245,9 +262,10 @@ end RoundWitness
 
 open RoundWitness Workflow in
 /-- The completion opens one round entry: kind `round`, subject `LEG-7/a/reviewer/round`, episode the task's `round`
-(the round effect's id), owed by `LEG-7/architect`, created at 200, its work point 15 minutes later (the start limit),
-its alert point 2r before its deadline, its outage point r before it, and its deadline 46 min 40 s after the completion
-(P = s/2 + n + 4r = 31 min 40 s); the step asks for its three points, and passes on no round effect. -/
+(the id of the core's round Open), owed by `LEG-7/architect`, created at 200, its work point 15 minutes later (the start
+limit), its alert point 2r before its deadline, its outage point r before it, and its deadline 46 min 40 s after the
+completion (P = s/2 + n + 4r = 31 min 40 s); the step asks for its three points, and passes on no round Open (Go
+`wfRoundOpened`: "the route passed the round effect on"). -/
 theorem round_opens_entry :
     roundRef.kind = "round" ∧ roundRef.subject = "LEG-7/a/reviewer/round" ∧
       roundRef.episode = ((opened.issues.headD default).tasks.headD default).round ∧ roundRef.episode ≠ 0 ∧
@@ -255,7 +273,7 @@ theorem round_opens_entry :
         x.deadline)) = [("LEG-7/architect", 200, 900200, 2780200, 2790200, 2800200)] ∧
       tableActs stepWorkflow goneRun 0 = [("ask_point", ""), ("ask_point", ""), ("ask_point", "")] ∧
       ((stepWorkflow defaultLimits start completed).2.filter
-        (fun f => f.part == partWorkflow && f.workflow.kind == EffectRound)) = [] := by
+        (fun f => f.part == partWorkflow && f.workflow.kind == EffectOpen)) = [] := by
   decide +kernel
 
 open RoundWitness in
@@ -269,9 +287,9 @@ theorem reviewer_gone_told :
   decide +kernel
 
 open RoundWitness in
-/-- The control: the reviewer reports again at 300, before the work point. The core clears the episode the task held
-and asks a new round, so the route closes the first entry `answered` and opens the second; at the first entry's work
-point no entry is left of it and nobody is told. -/
+/-- The control: the reviewer reports again at 300, before the work point. The core clears the episode the task held,
+opens a new round and closes the first episode `answered`, so the table holds the second entry alone; at the first
+entry's work point no entry is left of it and nobody is told. -/
 theorem reviewer_answers_in_time :
     (find? roundRef (wfStateAt stepWorkflow defaultLimits start answeredRun 2).table.entries).isNone = true ∧
       (wfStateAt stepWorkflow defaultLimits start answeredRun 2).table.entries.map (·.id.kind) = ["round"] ∧
@@ -285,6 +303,18 @@ theorem github_ends_by_moot :
     (answer opened approved).any (fun f => f.kind == Workflow.EffectMoot && mootID f.moot == roundRef) = true ∧
       (find? roundRef (wfStateAt stepWorkflow defaultLimits start githubRun 2).table.entries).isNone = true ∧
       tableActs stepWorkflow githubRun 2 = [] := by
+  decide +kernel
+
+open RoundWitness in
+/-- The Go test "the next round opens before the prior outage ends" (`wfRoundOutageAnswered` at c2101c3a): the first
+episode joins outage item 1 at its outage point; at the reviewer's next report the core opens the next round before it
+closes the first episode (`step.go:293-299`), so the step asks the next round's three points and only then ends the
+outage item the first episode leaves. -/
+theorem next_round_opens_before_outage_ends :
+    tableActs stepWorkflow outageAnsweredRun 1 = [("outage_join", "")] ∧
+      (wfStateAt stepWorkflow defaultLimits start outageAnsweredRun 2).table.outage ≠ 0 ∧
+      ((wfEffectsAt stepWorkflow defaultLimits start outageAnsweredRun 2).filter (·.part == partTable)).map
+        (·.table.kind) = ["ask_point", "ask_point", "ask_point", "outage_end"] := by
   decide +kernel
 
 /-- info: 'Daemon.countP_id_one' depends on axioms: [propext, Quot.sound] -/
@@ -307,5 +337,7 @@ theorem github_ends_by_moot :
 #guard_msgs in #print axioms reviewer_answers_in_time
 /-- info: 'Daemon.github_ends_by_moot' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms github_ends_by_moot
+/-- info: 'Daemon.next_round_opens_before_outage_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms next_round_opens_before_outage_ends
 
 end Daemon

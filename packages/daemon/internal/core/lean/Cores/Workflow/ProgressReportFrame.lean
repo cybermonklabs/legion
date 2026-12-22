@@ -193,17 +193,28 @@ theorem stepAt_before {t : Task} {p : Int64} (hok : (stepAt t t.«at»).2 = true
         omega
     simp [this]
 
-/-- A taken report of its task's current run returns, where it names a place, to one before its task's place. -/
-theorem returnTo_lt {s : State} {r : Report} (h : Taken s r) (hC : Current s r) (hp : 0 < r.returnTo) :
-    r.returnTo < (Case.task s r).«at» := by
+/-- The return bound is the site checked by Go (`core/workflow/step.go:167–178`): a failing review
+rerun uses its own place; another current report uses the task's place. -/
+theorem returnTo_lt {s : State} {r : Report} (h : Taken s r) (_hC : Current s r) (hp : 0 < r.returnTo) :
+    r.returnTo < site s r := by
   have hn : ¬ ReturnRefused s r := fun hr => h.2 (Or.inr (Or.inr (Or.inl hr)))
   have he : returnRefusal s.issue (Case.task s r) (site s r) (Case.reported s r) r.returnTo = "" :=
     Classical.byContradiction fun hw => hn ⟨hp, hw⟩
-  have hsite : site s r = (Case.task s r).«at» := by
-    have fc : Case.current s r = true := hC
-    simp only [site, fc, ↓reduceIte]
-  rw [hsite] at he
   exact returnRefusal_lt _ _ _ _ _ he
+
+/-- If the checked site is a step, a positive destination the report accepts is a step of the same line. -/
+theorem returnTo_step {s : State} {r : Report} (h : Taken s r) (hC : Current s r) (hp : 0 < r.returnTo)
+    (hcurrent : (stepAt (Case.task s r) (Case.task s r).«at»).2 = true)
+    (hrerun : Case.rerun s r = true → (stepAt (Case.task s r) (Case.place s r)).2 = true) :
+    (stepAt (Case.task s r) r.returnTo).2 = true := by
+  have hs : (stepAt (Case.task s r) (site s r)).2 = true := by
+    unfold site reportReturnSite
+    split
+    · rename_i hh
+      exact hrerun ((Bool.and_eq_true.mp (Bool.and_eq_true.mp hh).1).1)
+    · have fc : Case.current s r = true := hC
+      simpa only [fc, ↓reduceIte] using hcurrent
+  exact stepAt_before (t := { Case.task s r with «at» := site s r }) hs hp (returnTo_lt h hC hp)
 
 /-- info: 'Workflow.ProgressReport.entry_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms entry_spec
