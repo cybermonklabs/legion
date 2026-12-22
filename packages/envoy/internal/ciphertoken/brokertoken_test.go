@@ -130,6 +130,15 @@ func newRig(t *testing.T, options ...func(*ciphertoken.Options)) *rig {
 	return &rig{broker: broker, clock: tick, verifier: verifier}
 }
 
+// liveUntilCaller is verifier's LiveUntil without the instant it answers beside the caller, for a
+// row that holds the caller it answers to the one Verify answers.
+func liveUntilCaller(verifier *ciphertoken.Verifier) func(context.Context, *http.Request) (ciphertoken.Caller, error) {
+	return func(ctx context.Context, r *http.Request) (ciphertoken.Caller, error) {
+		caller, _, err := verifier.LiveUntil(ctx, r)
+		return caller, err
+	}
+}
+
 // sourceAddress is the deployment's rule for which address a bucket is keyed on, as Options
 // takes it: every request of this suite comes from callerAddress, so one bucket serves a test.
 // Dispatch passes auth.ForwardedAddress here, which this package no longer reads for itself.
@@ -241,8 +250,8 @@ func readOnlyToken(jkt string, life time.Duration) ciphertoken.Introspection {
 // minted only by an account entry naming no person, whose service is the account
 // (TestANamedAnswerNamingNoPersonIsItsAccount), so the same answer naming any other service is
 // no token the broker mints; each such row holds no OAuth scope, so the service alone refuses
-// it. The proof-checked Verify and the answer-only Live refuse every one, so an open connection
-// cannot keep one alive either.
+// it. The proof-checked Verify and the answer-only LiveUntil refuse every one, so an open
+// connection cannot keep one alive either.
 func TestATokenThatIsNoSessionsCredentialIsRefused(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
@@ -415,11 +424,11 @@ func TestAConsentedTokenCarriesOnlyReaderSupportedScopes(t *testing.T) {
 	}
 }
 
-// TestLiveRefusesANamedAnswerItCannotRead: a named token is an operator's entry's, which names
-// one project, or none for an account entry naming none. An answer of that scope naming two,
-// sixteen or seventeen projects is no token the exchange minted and is refused, so a Dispatch
-// reader never takes it as a caller no project limits.
-func TestLiveRefusesANamedAnswerItCannotRead(t *testing.T) {
+// TestLiveUntilRefusesANamedAnswerItCannotRead: a named token is an operator's entry's, which
+// names one project, or none for an account entry naming none. An answer of that scope naming
+// two, sixteen or seventeen projects is no token the exchange minted and is refused, so a
+// Dispatch reader never takes it as a caller no project limits.
+func TestLiveUntilRefusesANamedAnswerItCannotRead(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
 	tooMany := make([]string, 17)
@@ -482,8 +491,7 @@ func TestANamedAnswerNamingNoProjectIsAPublicSession(t *testing.T) {
 			return rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
 		},
 		"LiveUntil": func() (ciphertoken.Caller, error) {
-			decided, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
-			return decided, err
+			return liveUntilCaller(rig.verifier)(t.Context(), caller.at(resourcePath, token))
 		},
 	} {
 		decided, err := decide()
@@ -495,11 +503,11 @@ func TestANamedAnswerNamingNoProjectIsAPublicSession(t *testing.T) {
 
 // TestANamedAnswerNamingNoPersonIsItsAccount: an account entry naming no person and no project
 // mints a named token naming no person, no project and no OAuth scope, whose service is the
-// account it acts as; its answer is that caller, under Verify, LiveUntil and the NATS auth service's
-// SessionCaller alike, and so is the answer of such an entry that fixes its session (<service
-// account>===<session>), whose service is the same account. The same answer naming no service,
-// or holding an OAuth scope word, is no token the exchange mints. The same answer naming one
-// project is a job's named token (TestSessionCallerIsTheVerifyRule).
+// account it acts as; its answer is that caller, under Verify, LiveUntil and the NATS auth
+// service's SessionCaller alike, and so is the answer of such an entry that fixes its session
+// (<service account>===<session>), whose service is the same account. The same answer naming no
+// service, or holding an OAuth scope word, is no token the exchange mints. The same answer naming
+// one project is a job's named token (TestSessionCallerIsTheVerifyRule).
 func TestANamedAnswerNamingNoPersonIsItsAccount(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-public"
 	rig := newRig(t)
@@ -514,8 +522,7 @@ func TestANamedAnswerNamingNoPersonIsItsAccount(t *testing.T) {
 			return rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
 		},
 		"LiveUntil": func() (ciphertoken.Caller, error) {
-			decided, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
-			return decided, err
+			return liveUntilCaller(rig.verifier)(t.Context(), caller.at(resourcePath, token))
 		},
 		"SessionCaller": func() (ciphertoken.Caller, error) { return ciphertoken.SessionCaller(answer) },
 	} {
@@ -540,11 +547,11 @@ func TestANamedAnswerNamingNoPersonIsItsAccount(t *testing.T) {
 	}
 }
 
-// TestLiveRefusesAServiceAnswerWithProjects: a token that names a service and no person under the
-// project scope person names no project (the exchange refuses a machine's trade naming one), so an
-// answer that does is no token the exchange minted. A job's token names its service and its
-// projects under the scope named or public, which TestSessionCallerIsTheVerifyRule holds.
-func TestLiveRefusesAServiceAnswerWithProjects(t *testing.T) {
+// TestLiveUntilRefusesAServiceAnswerWithProjects: a token that names a service and no person
+// under the project scope person names no project (the exchange refuses a machine's trade naming
+// one), so an answer that does is no token the exchange minted. A job's token names its service
+// and its projects under the scope named or public, which TestSessionCallerIsTheVerifyRule holds.
+func TestLiveUntilRefusesAServiceAnswerWithProjects(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
 	answer := serviceToken(caller.jkt, time.Hour)
@@ -730,7 +737,7 @@ func TestAReadOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) {
 // cut carries), and a cut that is not an RFC 3339 time. The controls are the golden machine
 // login's answer with a cut, which the switch accepts with its cut, and the named token with no
 // cut, which both verifiers accept unmarked, so each refusal of a cut is the cut's. Each row goes
-// through Verify and through Live.
+// through Verify and through LiveUntil.
 func TestANarrowedAnswerIsACallerOnlyToAVerifierThatServesReadOnly(t *testing.T) {
 	caller := newSigner(t)
 	const session = "ses_narrowed"
@@ -890,7 +897,7 @@ func TestANarrowedAnswerIsACallerOnlyToAVerifierThatServesReadOnly(t *testing.T)
 // grants as read person, reads the same with its scope written person read: the same Caller,
 // marked read-only and carrying its cut, to a verifier that serves a read-only token, and the
 // same refusal to one that does not and to SessionCaller, as a read-only token's shape reads from
-// outside. Each row goes through Verify and through Live.
+// outside. Each row goes through Verify and through LiveUntil.
 func TestShapeOfReadsTheScopeAsASet(t *testing.T) {
 	caller := newSigner(t)
 	const session = "ses_scope_set"
@@ -929,10 +936,7 @@ func TestShapeOfReadsTheScopeAsASet(t *testing.T) {
 				for _, read := range []struct {
 					name string
 					call func(context.Context, *http.Request) (ciphertoken.Caller, error)
-				}{{"Verify", rig.verifier.Verify}, {"LiveUntil", func(ctx context.Context, r *http.Request) (ciphertoken.Caller, error) {
-					caller, _, err := rig.verifier.LiveUntil(ctx, r)
-					return caller, err
-				}}} {
+				}{{"Verify", rig.verifier.Verify}, {"LiveUntil", liveUntilCaller(rig.verifier)}} {
 					want, wantErr := read.call(t.Context(), caller.at(resourcePath, granted))
 					if serves && (wantErr != nil || !want.ReadOnly) {
 						t.Fatalf("%s of the scope read person = %+v, %v; want a read-only Caller", read.name, want, wantErr)
@@ -1668,12 +1672,13 @@ func TestLiveUntilAnswersWhenTheTokenStopsBeingLive(t *testing.T) {
 }
 
 // TestLiveUntilSpendsNoAddressBucket: LiveUntil is the recheck of a connection whose opening
-// request Verify already admitted with its proof (the listener's relay socket), so it introspects
-// with the source address's bucket spent, where Verify is refused ErrRateLimited: a
-// stranger who empties the bucket of an address, which every client behind one load balancer
-// shares, cannot close the sockets opened from it. The bucket is spent by a token the broker does
-// not know, since a live answer gives its request back to the bucket. Control: Verify, with the
-// same bucket spent, is refused ErrRateLimited and reaches no broker.
+// request Verify already admitted with its proof (the listener's relay socket; Dispatch's sockets
+// ask LiveKeptUntil, which reads the answer the same way), so it introspects with the source
+// address's bucket spent, where Verify is refused ErrRateLimited: a stranger who empties the
+// bucket of an address, which every client behind one load balancer shares, cannot close the
+// sockets opened from it. The bucket is spent by a token the broker does not know, since a live
+// answer gives its request back to the bucket. Control: Verify, with the same bucket spent, is
+// refused ErrRateLimited and reaches no broker.
 func TestLiveUntilSpendsNoAddressBucket(t *testing.T) {
 	rig := newRig(t, func(o *ciphertoken.Options) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Minute, Burst: 1}
@@ -1692,6 +1697,9 @@ func TestLiveUntilSpendsNoAddressBucket(t *testing.T) {
 	rig.broker.Says("a-websocket-token", liveToken(caller.jkt, time.Hour))
 	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, "a-websocket-token")); !errors.Is(err, ciphertoken.ErrRateLimited) {
 		t.Fatalf("Verify with the address's bucket spent = %v, want ErrRateLimited", err)
+	}
+	if rig.broker.Count() != 2 {
+		t.Fatalf("Verify with the address's bucket spent reached the broker: %d introspections in all, want 2", rig.broker.Count())
 	}
 }
 

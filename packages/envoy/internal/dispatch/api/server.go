@@ -927,13 +927,18 @@ type RouteMux interface {
 // several records leave each member's route to answer the token. Every other read and GET
 // /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. Every route that states neither
 // ResultsScope (routeDecl.ResultsScope), which no /api/v2 row states, nor CallerIntrospection
-// answers a results token 403 RESULTS_ONLY_TOKEN.
-// These refusals come before anything else the route does (refuseLimitedToken).
+// answers a results token 403 RESULTS_ONLY_TOKEN, and every route that the approve list does not
+// name (apiRoute.ApproveOnly) and that states no CallerIntrospection an approve-only token 403
+// APPROVE_ONLY_TOKEN. These refusals come before anything else the route does
+// (refuseLimitedToken). GET /ws/doc/{room} answers each of those broker-issued tokens as GET
+// /ws/live does, and reads no personal token, a read-only one included
+// (refuseDocumentSocketCredential).
 //
 // The server holds the delivery hub (LEGION-690), which starts its goroutines on the first
 // subscription and runs them until lifetime ends, and mounts GET /ws/live beside the document
-// websocket. The live socket takes a bearer as well as a cookie, so it runs under
-// decideBrokerToken; the document websocket takes a cookie alone and does not. It also holds the
+// websocket. The live socket takes every credential the API takes, a bearer among them. The
+// document websocket takes a sign-in or a broker-issued token, and reads no bearer. Both run
+// under decideBrokerToken (liveSocketHandler, documentSocketHandler). It also holds the
 // event stream relay (INFRA-66), which every events subscription reads and which starts its own
 // listening connection on the first of them, also on lifetime. lifetime is the process's own
 // context, cancelled when the server is shutting down (server.lifetime says what else it ends).
@@ -1242,6 +1247,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		rosters: rosterCache{
 			ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 		}}
+	s.brokerTokenHeartbeat = s.brokerTokenStillLive
 	s.issueMapWalkLimit = issueMapWalkBound
 	s.questionMapSeal = newQuestionMapETagSeal(deps.QuestionMapETagKeys)
 	s.questionBlocksCache = refs.DefaultQuestionBlocksCache()
@@ -1339,16 +1345,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		mux.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
 	}
 	if websocket, ok := deps.Docs.(documentSocket); ok {
-		// The document service admits a socket by its sign-in cookie alone, so its check
-		// re-checks that cookie and nothing the request carries beside it, with the person's read
-		// of the document's project (signInStillReadsRoom), and the check of the document's project
-		// at the upgrade reads that same sign-in (seenDocumentSocket), which is the upgrade's time on
-		// authentication: seenDocumentSocket reads it through DocumentSocketIdentity on the request
-		// timeAuth marks just inside whileCallerResolves, whose checks resolve on a copy of the
-		// request taken outside it and so add nothing.
-		pattern := documentSocketPath.Pattern()
-		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.paceRoomReads(s.whileCallerResolves(s.signInStillReadsRoom,
-			s.timeAuth(trackTransactions(s.refuseUnstorableParameters(pattern, s.seenDocumentSocket(websocket)))))), s.clock(), s.deps.Logger))
+		// The chain that admits a document socket, a sign-in or a broker-issued token, is
+		// documentSocketHandler's (document_socket.go). Its check re-checks the credential that
+		// admitted the socket and nothing the request carries beside it, with that credential's read
+		// of the document's project (documentSocketStillResolves), and the check of the document's
+		// project at the upgrade reads that same credential (seenDocumentSocket).
+		documentSocketPath.Handle(mux, s.documentSocketHandler(websocket))
 	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
 	return s
@@ -1547,7 +1549,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// checks and the Idempotency-Key, none of which it reaches, so it claims no key. It is inside
 	// the drain, as the scope gate is, so a client that asked to be told to continue is handled as
 	// for every other early answer.
-	handler = s.refuseLimitedToken(route, handler)
+	handler = s.refuseLimitedToken(route.Method+" "+route.Pattern, route, handler)
 	// One place for the whole table: every answer says its body depends on Dispatch-Trees
 	// (varyOnDisplayTrees), so no cache between a browser and Dispatch hands a reader with
 	// trees an answer written for a reader without them. It is outside the scope gate and the
@@ -1583,8 +1585,8 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 //
 // The limited-token gate sits just inside decideBrokerToken, whose decision it reads, and ahead
 // of the upgrade. The socket is no row of the table and no read, since a socket delivers whatever
-// its views carry, so it passes the gate the zero route, which the gate names GET /ws/live
-// (liveSocketRoute): it classes nothing as a read and states neither ResultsScope nor ApproveOnly.
+// its views carry, so it passes the gate its own name (liveSocketRoute) and the empty route
+// (apiRoute{}), which classes nothing as a read and states neither ResultsScope nor ApproveOnly.
 // A read-only token of every kind is answered 403 before a socket is ever opened for it:
 // AS_OF_TOKEN_NOT_SERVED for a token that carries a cut, since the socket holds no past answer,
 // and READ_ONLY_TOKEN for every other. A results token is answered 403 RESULTS_ONLY_TOKEN and an
@@ -1601,7 +1603,7 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // (trackBrokerSocketKept, outside whileCallerResolves so the check's copy shares it), seeded once
 // the upgrade is verified (seedBrokerSocketKept), which bounds each check's wait for the broker.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
-	admitted := s.seedBrokerSocketKept(s.refuseLimitedToken(apiRoute{},
+	admitted := s.seedBrokerSocketKept(s.refuseLimitedToken(liveSocketRoute, apiRoute{},
 		trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))
 	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(s.whileCallerResolves(
 		s.callerStillResolves, s.timeAuth(s.decideBrokerToken(admitted)))), s.clock(), s.deps.Logger)
@@ -1653,20 +1655,23 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // confirms, a revoked token) it cancels the connection's context, on which the document server and
 // the live socket close the socket. stillResolves is the mount's own admission asked again, never
 // a wider one: the live socket's is callerStillResolves, which resolves whichever credential
-// admitted it, and the document socket's is signInStillReadsRoom, the browser credential alone
-// (a sign-in cookie, or an Identity-Aware Proxy assertion), since that is all the document service
-// admits it by, with that person's read of the document's project. A check that resolved anything
-// the request carries would let a credential that admitted nothing keep the socket open once the
-// one that did had ended. The check runs beside the handler, which holds pooled connections of its
-// own while it admits the socket, so it marks a context of its own for the pool
-// (poolguard.ErrNestedAcquire), and it resolves on a context detached from the access-log line,
-// which names the caller the socket was admitted as (accesslog.Detached).
+// admitted it, and the document socket's is documentSocketStillResolves, which asks only of the
+// credential that admitted it - a broker-issued token, or the browser credential (a sign-in
+// cookie, or an Identity-Aware Proxy assertion) - with that credential's read of the document's
+// project, and never of a bearer sent beside the cookie. A check that resolved anything the
+// request carries would let a credential that admitted nothing keep the socket open once the one
+// that did had ended. The check runs beside the handler, which holds pooled connections of its
+// own while it admits and serves the socket, so it takes a mark of its own for the pool
+// (poolguard.ForConcurrentWorker), never the request's, which the handler may hold: on the
+// document socket it runs inside trackTransactions (poolguard.ErrNestedAcquire). It resolves on a
+// context detached from the access-log line, which names the caller the socket was admitted as
+// (accesslog.Detached).
 //
 // The check is apart from the live socket's ping, which it sends every defaultStreamHeartbeat,
 // fifteen seconds, so a check each second (defaultCredentialCheck) costs the page no frame. It
 // reads the process's identity cache and a broker token's kept answer, so it costs no statement
 // and no introspection while the entry it reads stands. The document socket's read of its
-// person's project, which is statements, runs once each roomReadInterval (paceRoomReads).
+// credential's project, which is statements, runs once each roomReadInterval (paceRoomReads).
 //
 // From the cancel on, whatever its cause - the refusal's, which has none, or the expiry's below - a
 // document socket carries no room update, only the remaining payload of a frame already admitted
@@ -1707,7 +1712,7 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
-		check := r.WithContext(poolguard.WithTransactionTracking(accesslog.Detached(ctx)))
+		check := r.WithContext(poolguard.ForConcurrentWorker(accesslog.Detached(ctx)))
 		go func() {
 			// The check runs on the server's clock, so a test that drives a fake decides when
 			// the caller is resolved again rather than shortening the interval.
@@ -1730,8 +1735,9 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 				// Without waking at the kept answer's end, the check that finds it ended starts
 				// anywhere inside the CredentialCheck second before its deadline, so a sound
 				// socket would close for a reopen whenever the broker's answer took longer than
-				// what remained of that second.
-				if until := kept.get(); !until.IsZero() && until.Before(next) {
+				// what remained of that second. An end already past, which a check that did not
+				// ask the verifier leaves, waits for the next check instead of firing at once.
+				if until := kept.get(); !until.IsZero() && until.Before(next) && until.After(s.clock().Now()) {
 					next = until
 					checks.ResetAt(until)
 				}
@@ -1747,9 +1753,9 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 					}
 					checks.Reset(s.deps.CredentialCheck)
 					// The check resolves the admission's credential from a detached copy of
-					// the request, which for a broker-issued token on the live socket asks the
-					// broker's answer alone rather than the proof the upgrade already spent
-					// (callerStillResolves).
+					// the request, which for a broker-issued token asks the broker's answer
+					// alone rather than the proof the upgrade already spent
+					// (brokerTokenHeartbeat).
 					err := stillResolves(check)
 					s.heartbeatChecks.Add(1)
 					if err != nil {
@@ -1788,59 +1794,59 @@ func (credentialExpired) CloseCode() (int, string) {
 	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
 }
 
+// signInLogin is the person the request's sign-in resolves to (Identity.Login): the sign-in
+// cookie, or under DISPATCH_IDENTITY=iap the request's IAP assertion. It reads no Authorization
+// header. With no identity configured it is 500 IDENTITY_ERROR. It is the one read of a sign-in
+// that the API's caller (optionalActor), the document socket's credential rule
+// (refuseDocumentSocketCredential) and that socket's checks (signInStillReadsRoom) make.
+func (s *server) signInLogin(r *http.Request) (string, error) {
+	if s.deps.Identity == nil {
+		return "", errorf(apicode.IdentityError, "identity service unavailable")
+	}
+	return s.deps.Identity.Login(r)
+}
+
 // signInStillReadsRoom answers whether the browser credential a document socket was admitted with
 // still resolves, the sign-in cookie or, under DISPATCH_IDENTITY=iap, the upgrade's IAP assertion,
 // and whether the person it names still reads the project of the room's document (roomReadBy), the
-// rule the socket was opened by (seenDocumentSocket). whileCallerResolves asks this at each of that
-// socket's checks, once a second (CredentialCheck). The credential is resolved at each check, from
-// the process's identity cache, and the project is read at most once each roomReadInterval
-// (paceRoomReads), at the first check from that interval on: so a revoked sign-in closes the socket
-// within the credential's bound, and a lost read of the project at the interval after it, as it
-// did when each check was the fifteen-second heartbeat, with no statement at the checks between.
-// The document service admits a socket by that credential and nothing else
-// (docs.Service.requestActor, Identity.Login), the API reads it at the upgrade (seenDocumentSocket,
-// DocumentSocketIdentity), and this asks the API's Identity the same question; cmd/dispatch hands
-// the document service the API's Identity, timed as the upgrade (DocumentSocketIdentity), so they
-// read one credential the same way. It reads no Authorization header.
-// A bearer or a broker-issued token sent beside the cookie admitted nothing, so it keeps nothing
-// open either: resolved here, it would hold the socket open for the token's whole life after the
-// cookie ended, a read-only token's included, which may read a document through the API's reads
-// and never through this socket. A person taken off a private project's access list, or whose
-// project is made private, is refused as a sign-in that no longer resolves is, so the socket closes
-// as it does then, with no close frame.
+// rule the socket was opened by (seenDocumentSocket). The document socket's check asks this of a
+// socket no broker-issued token opened (documentSocketStillResolves), once a second
+// (CredentialCheck). The credential is resolved at each check, from the process's identity cache,
+// and the project is read at most once each roomReadInterval (roomReadDue), at the first check from
+// that interval on: so a revoked sign-in closes the socket within the credential's bound, and a lost
+// read of the project at the interval after it, with no statement at the checks between. The api
+// package admits such a socket by that credential and nothing else (refuseDocumentSocketCredential,
+// signInLogin), and this asks the same Identity the same question. It reads no Authorization
+// header. A bearer sent beside the cookie admitted nothing, so it keeps nothing open either:
+// resolved here, it would hold the socket open for the bearer's whole life after the cookie ended,
+// a read-only token's included, which may read a document through the API's reads and never
+// through this socket. A person taken off a private project's access list, or whose project is
+// made private, is refused as a sign-in that no longer resolves is, so the socket closes as it
+// does then, with no close frame.
 func (s *server) signInStillReadsRoom(r *http.Request) error {
-	if s.deps.Identity == nil {
-		return errorf(apicode.IdentityError, "identity service unavailable")
-	}
-	login, err := s.deps.Identity.Login(r)
+	login, err := s.signInLogin(r)
 	if err != nil {
 		return err
 	}
-	if pace, ok := r.Context().Value(roomReadPaceKey{}).(*roomReadPace); ok {
-		now := s.clock().Now()
-		if now.Before(pace.next) {
-			return nil
-		}
-		pace.next = now.Add(roomReadInterval)
-	}
-	if !s.roomReadBy(r, login) {
+	if s.roomReadDue(r) && !s.roomReadBy(r, model.BrowserActor(login)) {
 		return errorf(apicode.ArtifactNotFound, "%s no longer reads the project of document %s", login, r.PathValue("room"))
 	}
 	return nil
 }
 
-// roomReadInterval is how often an open document socket's checks read whether its person still
-// reads the project of the room's document (signInStillReadsRoom): fifteen seconds, the pace the
-// read ran at when each check of the socket was its heartbeat. The project read is statements, so
-// it keeps that pace while the credential is checked every CredentialCheck from memory.
+// roomReadInterval is how often an open document socket's checks read whether the credential that
+// admitted it still reads the project of the room's document (documentSocketStillResolves):
+// fifteen seconds, the pace the read ran at when each check of the socket was its heartbeat. The
+// project read is statements, so it keeps that pace while the credential is checked every
+// CredentialCheck from memory.
 const roomReadInterval = 15 * time.Second
 
 // roomReadPaceKey is the request-context key of a document socket's roomReadPace.
 type roomReadPaceKey struct{}
 
-// roomReadPace is when a document socket's checks next read its person's project
-// (signInStillReadsRoom). Only the socket's one check loop reads and writes it, one check at a
-// time (whileCallerResolves), so it needs no lock.
+// roomReadPace is when a document socket's checks next read its credential's project
+// (roomReadDue). Only the socket's one check loop reads and writes it, one check at a time
+// (whileCallerResolves), so it needs no lock.
 type roomReadPace struct{ next time.Time }
 
 // paceRoomReads puts a fresh roomReadPace on each document socket's request, outside
@@ -1852,6 +1858,22 @@ func (s *server) paceRoomReads(handler http.HandlerFunc) http.HandlerFunc {
 		pace := &roomReadPace{next: s.clock().Now().Add(roomReadInterval)}
 		handler(w, r.WithContext(context.WithValue(r.Context(), roomReadPaceKey{}, pace)))
 	}
+}
+
+// roomReadDue answers whether a document socket's check reads the project of its room now: at
+// the first check from each roomReadInterval on, and then not again before the next. A request
+// with no roomReadPace, which the mounted chain never sends, reads it every time.
+func (s *server) roomReadDue(r *http.Request) bool {
+	pace, ok := r.Context().Value(roomReadPaceKey{}).(*roomReadPace)
+	if !ok {
+		return true
+	}
+	now := s.clock().Now()
+	if now.Before(pace.next) {
+		return false
+	}
+	pace.next = now.Add(roomReadInterval)
+	return true
 }
 
 // apiError is a refusal a handler returns rather than writes: its code, which carries the name
@@ -2020,10 +2042,7 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 		return actor, false, nil
 	}
 	// What is left is credentialSignIn: no Authorization header, or a blank one.
-	if s.deps.Identity == nil {
-		return model.Actor{}, false, errorf(apicode.IdentityError, "identity service unavailable")
-	}
-	login, err := s.deps.Identity.Login(r)
+	login, err := s.signInLogin(r)
 	if err != nil {
 		return model.Actor{}, false, err
 	}
@@ -2418,14 +2437,19 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // read-only credential (model.Credential.ReadOnly) to the read class, a results-only one
 // (model.Credential.ResultsOnly) to the routes that state ResultsScope, and an approve-only one
 // (model.Credential.ApproveOnly) to the routes the approve list names. Caller-introspection
-// routes are the exception (routeRow.CallerIntrospection). register wraps every route
-// of the table in it, both versions' alike, with the mounted route, which carries all three: its
-// read class (routeRow.Read: a row's own, or a route file's routeDecl.Read, which v1Route copies), whether
-// a results token may call it (apiRoute.ResultsScope: a route file's routeDecl.ResultsScope,
-// which no /api/v2 row states) and whether an approve-only token may (apiRoute.ApproveOnly, which
-// applyApprovePolicy stamps); and GET /ws/live with the zero route, which the gate names GET
-// /ws/live (liveSocketRoute) and which classes nothing as a read and states neither. It reads
-// every credential that can be limited:
+// routes are the exception (routeRow.CallerIntrospection). name is the route as the gate names
+// it, in the refusal of a cut and in whether it refuses a cut at all. register wraps every route
+// of the table in it, both versions' alike, with the route's "<method> <pattern>" and the mounted
+// route, which carries all three: its read class (routeRow.Read: a row's own, or a route file's
+// routeDecl.Read, which v1Route copies), whether a results token may call it
+// (apiRoute.ResultsScope: a route file's routeDecl.ResultsScope, which no /api/v2 row states) and
+// whether an approve-only token may (apiRoute.ApproveOnly, which applyApprovePolicy stamps); and
+// GET /ws/live with its own name (liveSocketRoute) and the empty route (apiRoute{}), which
+// classes nothing as a read and states neither, nor CallerIntrospection, so the exception never
+// applies to a socket. GET /ws/doc/{room} runs it with its own name (documentSocketRoute) and the
+// empty route too, but only on a request that presents a broker-issued token
+// (refuseDocumentSocketCredential), so there it resolves no personal token. It reads every
+// credential that can be limited:
 //
 //   - A broker-issued token is already decided by decideBrokerToken, which runs outside it and
 //     carries its decision on the context (resolvedCallerKey); verifying it again would present
@@ -2447,15 +2471,17 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // answered 403 RESULTS_ONLY_TOKEN on every route that does not state ResultsScope
 // (apiRoute.ResultsScope), and one whose credential is approve-only, likewise a broker-issued
 // token's alone, 403 APPROVE_ONLY_TOKEN on every route the approve list does not name
-// (apiRoute.ApproveOnly), GET /ws/live among them for both, and next does not run. Then a caller
-// whose credential is read-only (readOnlyCredential, which a results read reads the caller by too)
-// and carries a cut (model.Credential.Cut) is answered 403 AS_OF_TOKEN_NOT_SERVED, naming the cut
-// and the row, on GET /ws/live and on every read of kind asOfNoHistory, and next does not run:
-// such a row holds no answer at a past time, and it must not answer the token with the present.
-// The reads of several records (asOfMemberReads) admit that token, so each single read they run
-// answers it through its own limited-token and as_of gates.
+// (apiRoute.ApproveOnly), GET /ws/live and GET /ws/doc/{room} among them for both, and next does
+// not run. Then a caller whose credential is read-only (readOnlyCredential, which a results read
+// reads the caller by too) and carries a cut (model.Credential.Cut) is answered 403
+// AS_OF_TOKEN_NOT_SERVED, naming the cut and the row, on GET /ws/live, on GET /ws/doc/{room} and
+// on every read of kind asOfNoHistory, and next does not run: such a row holds no answer at a past
+// time, and it must not answer the token with the present. A socket is refused for its cut first,
+// since a socket delivers the present as it changes. The reads of several records
+// (asOfMemberReads) admit that token, so each single read they run answers it through its own
+// limited-token and as_of gates.
 // Every other read-only credential is refused with 403 READ_ONLY_TOKEN on every row that is
-// not a read (readWritesNothing), every live conversation read, and GET /ws/live.
+// not a read (readWritesNothing), every live conversation read, and both sockets.
 // In each case next does not run. Other requests run next: whoami and GET /api/v2/me name the
 // token's cut, a row of kind answers answers as of it (asOfGate), and the reads of several records
 // leave each member's route to answer it. The broker's verifier marks a credential as at most one
@@ -2475,17 +2501,13 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 //
 // The gate's work, the personal token's resolution included, is the request's time on
 // authentication (authTime), which ends before anything is answered or next runs.
-func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+func (s *server) refuseLimitedToken(name string, route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	read := route.Read.Writes == readWritesNothing
-	// The socket passes the zero route (liveSocketHandler); every row states a pattern.
-	name := liveSocketRoute
-	if route.Pattern != "" {
-		name = route.Method + " " + route.Pattern
-	}
-	// A cut holds no answer on the socket, nor on a read that holds no history (asOfNoHistory).
-	// whoami and GET /api/v2/me (asOfCaller) name the cut, and a row of kind answers answers at it.
-	// The reads of several records (asOfMemberReads) leave each single read to answer that token.
-	refusesACut := name == liveSocketRoute || (read && route.Read.AsOf == asOfNoHistory)
+	// A cut holds no answer on either socket, which the gate knows by its name since each passes
+	// the empty route, nor on a read that holds no history (asOfNoHistory). whoami and GET
+	// /api/v2/me (asOfCaller) name the cut, and a row of kind answers answers at it. The reads of
+	// several records (asOfMemberReads) leave each single read to answer that token.
+	refusesACut := name == liveSocketRoute || name == documentSocketRoute || (read && route.Read.AsOf == asOfNoHistory)
 	noPastAnswer := "; " + name + " holds no past answer"
 	introspection, resultsScope, approveOnly := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly
 	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
@@ -2608,6 +2630,11 @@ const readOnlyRefusal = "this request's credential is a read-only token, which m
 
 // liveSocketRoute is GET /ws/live as the limited-token gate names it.
 const liveSocketRoute = http.MethodGet + " " + liveSocketPattern
+
+// documentSocketRoute is GET /ws/doc/{room} as the limited-token gate names it, the name
+// refuseDocumentSocketCredential passes the gate: the gate refuses a cut there as it does on the
+// live socket.
+const documentSocketRoute = http.MethodGet + " " + documentSocketPattern
 
 // cutText is a cut (model.Credential.Cut) as Dispatch writes it, in the answers of GET
 // /api/v1/whoami and GET /api/v2/me and in the refusal of a token that carries a cut: RFC 3339 in

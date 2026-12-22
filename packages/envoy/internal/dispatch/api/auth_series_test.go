@@ -346,11 +346,11 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 }
 
 // newAuthSocketRig is a documentSocketTokenRig (newDocumentSocketTokenRig) whose server registers
-// its metrics on registry and whose document service reads the cookie identity as cmd/dispatch
-// hands it one, timed as the document socket's upgrade (DocumentSocketIdentity). The API's
-// Identity is the cookie identity counting its lookups (rig.logins), which is every socket check's
-// once the setup's requests have answered; the checks run on fake, the server's clock, every
-// check. It has no broker: no row here presents a broker-issued token.
+// its metrics on registry, and whose document socket's upgrade is timed where the API reads its
+// sign-in (refuseDocumentSocketCredential). The API's Identity is the cookie identity counting its
+// lookups (rig.logins), which is every socket check's once the setup's requests have answered;
+// the checks run on fake, the server's clock, every check. It has no broker: no row here presents
+// a broker-issued token.
 func newAuthSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake, registry *metrics.Registry) *documentSocketTokenRig {
 	t.Helper()
 	database := storetest.Open(t)
@@ -358,7 +358,7 @@ func newAuthSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake, r
 	person := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions}
 	rig.logins = &countedLogins{Identity: person}
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: DocumentSocketIdentity(person), Settle: time.Hour})
+	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: person, Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
@@ -415,7 +415,7 @@ func TestASocketUpgradeIsTimedOnceAndItsChecksAreNot(t *testing.T) {
 		{
 			name:    "the document socket",
 			prepare: func(t *testing.T, rig *documentSocketTokenRig) { rig.createSpec(t) },
-			open:    func(t *testing.T, rig *documentSocketTokenRig) { rig.openDocument(t, nil) },
+			open:    func(t *testing.T, rig *documentSocketTokenRig) { rig.openDocument(t, rig.artifactID, true, nil) },
 		},
 	} {
 		t.Run(socket.name, func(t *testing.T) {

@@ -133,13 +133,14 @@ var (
 // may take up to introspectTimeout to complete. A revoked broker token, a read-only one included,
 // therefore stops resolving within ten seconds of revocation: this five-second window plus the
 // five-second introspectTimeout. This bounds token resolution, not when an open socket closes:
-// the end of this window does not itself close a socket. Dispatch checks each live socket every
-// second (api.Deps.CredentialCheck), and the check at a kept answer's end asks the broker again
-// (LiveKeptUntil) and waits at most one check more for its answer. A not-live answer closes the
-// socket 1008, as a revoke, and no answer by then closes it 4001 (reason "credential expired"),
-// on which its client reopens it at once and the reopened upgrade asks the broker afresh. So the
-// socket closes within about six seconds of a revoke when the broker answers at once, and at most
-// about 11 seconds after it.
+// the end of this window does not itself close a socket. Dispatch checks each live socket and
+// each document socket every second (api.Deps.CredentialCheck), and the check at a kept answer's
+// end asks the broker again (LiveKeptUntil) and waits at most one check more for its answer. A
+// not-live answer closes the socket as a revoke (a live socket 1008), and no answer by then closes
+// it as an admission that ended (a live socket 4001, reason "credential expired"), on which its
+// client reopens it at once and the reopened upgrade asks the broker afresh. So the socket closes
+// within about six seconds of a revoke when the broker answers at once, and at most about 11
+// seconds after it.
 const AffirmativeCacheTTL = 5 * time.Second
 
 // AffirmativeCacheSize bounds how many answers are remembered at once, so a flood of distinct
@@ -537,22 +538,27 @@ func (v *Verifier) Lapsed(caller Caller) bool {
 	return !caller.Held && !caller.NotHeldUntil.IsZero() && !caller.NotHeldUntil.After(v.now())
 }
 
-// LiveUntil is Verify without the proof check — the broker's answer alone, cached or fresh — plus
-// the instant the broker's answer says the token stops being live: its 'exp', or the zero time
-// when the broker named none. It is for a connection that outlives the request that opened it and
-// whose caller has to keep resolving while it is open, where the opening request's proof already
-// authenticated the caller (a proof is single use by its 'jti' and 'htu', so presenting that one
-// again is a replay). Nothing admits a caller through it. The expiry lets a connection tell a
-// token whose life ended from one the broker ended early, since both answer ErrNotActive once they
-// are over and only the first was due: the listener's relay socket closes the one for a fresh
-// trade at once and the other as a refusal (cmd/listener, relay_socket.go).
+// LiveUntil is Verify without the proof check: the broker's answer alone, cached or fresh, and the
+// instant that answer says the token stops being live, its 'exp', or the zero time when the broker
+// named none.
 //
-// It spends nothing of the source address's bucket. Its caller is the listener's relay socket: at
-// its upgrade, whose request Verify has just admitted with its proof and so spent the bucket, and
-// again at an interval the listener sets, the socket's 20 s check of at most
-// relaySocketMaxPerListener sockets. Charging it would let a stranger who empties the bucket of an
-// address, which every client behind one load balancer shares, close every connection opened from
-// it. Dispatch's live socket check reads LiveKeptUntil, which spends nothing either.
+// It is for a connection that outlives the request that opened it and whose caller has to keep
+// resolving while it is open, where the opening request's proof already authenticated the caller:
+// the listener's relay socket (cmd/listener, relay_socket.go). Dispatch's document and live sockets
+// ask LiveKeptUntil, its twin that answers when the kept answer ends (api.brokerTokenStillLive). A
+// proof is single use by its 'jti' and 'htu', so presenting that one again is a replay and would
+// close a sound connection; what is left to ask of an open connection is whether the token is
+// still live, which is this. Nothing admits a caller through it. A connection reads the instant to
+// tell a token whose life ended from one the broker ended early, since both answer ErrNotActive
+// once they are over and only the first was due: the relay socket closes the one for a fresh trade
+// at once and the other as a refusal.
+//
+// Unlike Verify, it spends nothing of the source address's bucket: its caller is a connection
+// whose opening request Verify admitted with its proof, which spent the bucket then, and which
+// asks again at an interval its own process sets (the relay socket's 20 s check of at most
+// relaySocketMaxPerListener sockets). Charging it would let a stranger who empties the bucket of
+// an address, which every client behind one load balancer shares, close every connection opened
+// from it.
 func (v *Verifier) LiveUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
 	_, entry, caller, err := v.live(ctx, r, false)
 	if err != nil {
@@ -707,7 +713,7 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 //
 // With spend false the bucket is neither taken from nor given back to. Two readers pass it:
 // LiveUntil, which the listener's relay socket calls at its upgrade and at each of its checks, and
-// LiveKeptUntil, which Dispatch's live socket check calls (api.callerStillResolves). Either can
+// LiveKeptUntil, which Dispatch's socket checks call (api.brokerTokenStillLive). Either can
 // join a flight a spending caller opened, and that flight answers ErrRateLimited when the opener's
 // address has nothing left in its bucket. That answer says nothing of the token, so a caller that
 // spends nothing then asks once more under a flight of its own that spends nothing

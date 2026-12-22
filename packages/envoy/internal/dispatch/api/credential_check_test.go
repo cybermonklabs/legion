@@ -713,9 +713,9 @@ func TestTheSocketCheckSpendsNoAddressBucket(t *testing.T) {
 	const check = time.Second
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
-	rig := newDocumentSocketTokenRig(t, check, fake, func(options *ciphertoken.Options) {
+	rig := newDocumentSocketTokenRig(t, check, fake, brokerTokenOptions(func(options *ciphertoken.Options) {
 		options.AddressLimit = ratelimit.Limit{Every: time.Hour, Burst: 1}
-	})
+	}))
 	caller := newBrokerCaller(t)
 	const token = "a-token-whose-socket-outlives-an-empty-bucket"
 	rig.broker.Says(token, liveNamedToken(caller.jkt))
@@ -779,7 +779,7 @@ func TestASocketCheckJoinedToARateLimitedRequestGetsTheBrokersAnswer(t *testing.
 	opened := fake.Now()
 	var holdNext atomic.Bool
 	atAddress, letGo := make(chan struct{}, 1), make(chan struct{})
-	rig := newDocumentSocketTokenRig(t, check, fake, func(o *ciphertoken.Options) {
+	rig := newDocumentSocketTokenRig(t, check, fake, brokerTokenOptions(func(o *ciphertoken.Options) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Hour, Burst: 1}
 		o.Now = cacheClock.now
 		address := o.Address
@@ -790,7 +790,7 @@ func TestASocketCheckJoinedToARateLimitedRequestGetsTheBrokersAnswer(t *testing.
 			}
 			return address(r)
 		}
-	})
+	}))
 	release := sync.OnceFunc(func() { close(letGo) })
 	testcleanup.Add(t, release)
 	caller := newBrokerCaller(t)
@@ -1238,9 +1238,9 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		fake := clocktest.New(time.Now())
 		opened := fake.Now()
 		transport := &slowIntrospectTransport{}
-		rig := newDocumentSocketTokenRig(t, check, fake, func(o *ciphertoken.Options) {
+		rig := newDocumentSocketTokenRig(t, check, fake, brokerTokenOptions(func(o *ciphertoken.Options) {
 			o.HTTP = &http.Client{Transport: transport}
-		})
+		}))
 		writer := newPickHold(t)
 		rig.served.liveWriterBeforePick = writer.beforePick
 		caller := newBrokerCaller(t)
@@ -1342,10 +1342,10 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		cacheClock := &verifierClock{fake: clocktest.New(fake.Now())}
 		opened := fake.Now()
 		transport := &slowIntrospectTransport{}
-		rig := newDocumentSocketTokenRig(t, check, fake, func(o *ciphertoken.Options) {
+		rig := newDocumentSocketTokenRig(t, check, fake, brokerTokenOptions(func(o *ciphertoken.Options) {
 			o.HTTP = &http.Client{Transport: transport}
 			o.Now = cacheClock.now
-		})
+		}))
 		caller := newBrokerCaller(t)
 		const token = "a-token-whose-flight-belongs-to-another-request"
 		rig.broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
@@ -1417,9 +1417,9 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		fake := clocktest.New(time.Now())
 		opened := fake.Now()
 		transport := &slowIntrospectTransport{}
-		rig := newDocumentSocketTokenRig(t, check, fake, func(o *ciphertoken.Options) {
+		rig := newDocumentSocketTokenRig(t, check, fake, brokerTokenOptions(func(o *ciphertoken.Options) {
 			o.HTTP = &http.Client{Transport: transport}
-		})
+		}))
 		caller := newBrokerCaller(t)
 		const token = "a-token-revoked-inside-the-second"
 		rig.broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
@@ -1448,9 +1448,9 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		fake := clocktest.New(time.Now())
 		opened := fake.Now()
 		transport := &slowIntrospectTransport{}
-		rig := newDocumentSocketTokenRig(t, check, fake, func(o *ciphertoken.Options) {
+		rig := newDocumentSocketTokenRig(t, check, fake, brokerTokenOptions(func(o *ciphertoken.Options) {
 			o.HTTP = &http.Client{Transport: transport}
-		})
+		}))
 		caller := newBrokerCaller(t)
 		const token = "a-token-renewed-inside-the-second"
 		rig.broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
@@ -1507,9 +1507,9 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		fake := clocktest.New(time.Now())
 		opened := fake.Now()
 		transport := &slowIntrospectTransport{}
-		rig := newDocumentSocketTokenRig(t, check, fake, func(o *ciphertoken.Options) {
+		rig := newDocumentSocketTokenRig(t, check, fake, brokerTokenOptions(func(o *ciphertoken.Options) {
 			o.HTTP = &http.Client{Transport: transport}
-		})
+		}))
 		caller := newBrokerCaller(t)
 		const token = "a-token-whose-broker-is-unreachable"
 		rig.broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
@@ -1530,9 +1530,9 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		fake := clocktest.New(time.Now())
 		opened := fake.Now()
 		transport := &slowIntrospectTransport{}
-		rig := newDocumentSocketTokenRig(t, check, fake, func(o *ciphertoken.Options) {
+		rig := newDocumentSocketTokenRig(t, check, fake, brokerTokenOptions(func(o *ciphertoken.Options) {
 			o.HTTP = &http.Client{Transport: transport}
-		})
+		}))
 		caller := newBrokerCaller(t)
 		const token = "a-token-whose-broker-stalls-at-the-upgrade"
 		rig.broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
@@ -1620,9 +1620,9 @@ func TestARequestJoinedToASocketChecksIntrospectionGetsTheBrokersAnswer(t *testi
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	transport := &slowIntrospectTransport{}
-	rig := newDocumentSocketTokenRig(t, check, fake, func(o *ciphertoken.Options) {
+	rig := newDocumentSocketTokenRig(t, check, fake, brokerTokenOptions(func(o *ciphertoken.Options) {
 		o.HTTP = &http.Client{Transport: transport}
-	})
+	}))
 	caller := newBrokerCaller(t)
 	const token = "a-token-whose-socket-check-opens-the-flight"
 	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, opened))

@@ -254,24 +254,28 @@ func revokeAtTheBroker(t *testing.T, rig *ciphertest.Rig, token string) time.Tim
 	return answered
 }
 
-// Across two processes: on B, a cookie opens a live socket and a document socket,
-// and a personal token and a broker token each open a live socket, each subscribed to the event
-// feed, which a writer on A feeds an event every 200 ms; within 3 seconds of each open its
-// credential is revoked: a sign-out through A, a sign-in ended as Membership ends one (the
-// person's session generation advanced and their sign-in forgotten in the database, GroupRule.End;
-// the dev sign-in confirms no membership, so no process ends one itself), a revoke of the personal
-// token through A, and a revoke of the broker token at the broker. A personal token minted 30
-// seconds ahead also reaches its expiry. For each, the row measures the time from the
-// revocation's commit, or the expiry, to each socket's close on B and to B's first refused
-// request: at most 10 seconds for the sign-ins and the personal tokens, and for the broker token at
-// most a second more than the verifier kept the broker's answer (ciphertoken.AffirmativeCacheTTL,
-// or less where the token's own expiry comes sooner, read from the broker's introspection of it).
-// Each live socket ends on a close frame of 1008, after which gorilla delivers no frame; the
-// document socket ends with none. The test logs the times as one table.
+// Across two processes: on B, a cookie opens a live socket and a document socket, a personal
+// token opens a live socket, and a broker token opens a live socket and, in a row of its own with
+// a token of its own, a document socket, each live socket subscribed to the event feed, which a
+// writer on A feeds an event every 200 ms; within 3 seconds of each open its credential is
+// revoked: a sign-out through A, a sign-in ended as Membership ends one (the person's session
+// generation advanced and their sign-in forgotten in the database, GroupRule.End; the dev sign-in
+// confirms no membership, so no process ends one itself), a revoke of the personal token through
+// A, and a revoke of each broker token at the broker. A personal token minted 30 seconds ahead
+// also reaches its expiry. For each, the row measures the time from the revocation's commit, or
+// the expiry, to each socket's close on B and to B's first refused request: at most 10 seconds for
+// the sign-ins and the personal tokens, and for a broker token at most a second more than the
+// verifier kept the broker's answer (ciphertoken.AffirmativeCacheTTL, or less where the token's
+// own expiry comes sooner, read from the broker's introspection of it). Each live socket ends on a
+// close frame of 1008, after which gorilla delivers no frame; each document socket ends with none.
+// The test logs the times as one table.
 //
 // Its negative control is DISPATCH_REVOKE_TEST_CHECK=15s in the test's environment, given to both
 // processes as DISPATCH_TEST_CREDENTIAL_CHECK: the first check then falls 15 seconds after each
-// open, and the cookie's socket on B outlives the sign-out by more than 10 seconds.
+// open, and the cookie's socket on B outlives the sign-out by more than 10 seconds. The broker
+// token's document-socket row has a control of its own, a build of the processes whose document
+// socket asks after a broker token only each roomReadInterval (15 s), as a check on the heartbeat
+// would: that row alone fails, its socket outliving the hold and a second.
 func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -303,9 +307,10 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 	writer := signInOn(t, a, "writer@d.example")
 	revokeCall(t, a, http.MethodPost, "/api/v1/projects", `{"key":"EXAMPLE","name":"Example"}`, writer, http.StatusCreated)
 	var issue struct {
-		Key string `json:"key"`
+		Key               string `json:"key"`
+		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}
-	if err := json.Unmarshal(revokeCall(t, a, http.MethodPost, "/api/v1/issues", `{"project":"EXAMPLE","title":"Renamed every 200 ms","spec":"A spec.","force":true}`, writer, http.StatusCreated), &issue); err != nil || issue.Key == "" {
+	if err := json.Unmarshal(revokeCall(t, a, http.MethodPost, "/api/v1/issues", `{"project":"EXAMPLE","title":"Renamed every 200 ms","spec":"A spec.","force":true}`, writer, http.StatusCreated), &issue); err != nil || issue.Key == "" || issue.PrimaryArtifactID == "" {
 		t.Fatalf("create the writer's issue: %v", err)
 	}
 	stop, written := make(chan struct{}), make(chan struct{})
@@ -444,15 +449,16 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 			t.Errorf("B refused the expired token with %q, want TOKEN_EXPIRED", row.code)
 		}
 	})
-	t.Run("a broker token's revoke at the broker", func(t *testing.T) {
-		t.Parallel()
+	// brokerRow opens, with a broker token of its own, the socket open answers for that token and
+	// key, revokes the token at the broker, and checks the row.
+	brokerRow := func(t *testing.T, name, what string, open func(token string, key *ecdsa.PrivateKey) *revokeSocket) {
+		t.Helper()
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
 			t.Fatal(err)
 		}
 		token := brokerToken(t, rig, key)
-		row := &revokeRow{name: "a broker token's revoke", sockets: map[string]*revokeSocket{}}
-		row.sockets["live socket"] = openLiveOn(t, b, brokerHeaders(t, key, token, http.MethodGet, "/ws/live"))
+		row := &revokeRow{name: name, sockets: map[string]*revokeSocket{what: open(token, key)}}
 		// The verifier keeps the answer its upgrade's introspection read AffirmativeCacheTTL, or
 		// until the token's own expiry where that comes first (ciphertoken's answerCache).
 		row.hold = ciphertoken.AffirmativeCacheTTL
@@ -474,6 +480,19 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		if row.code != "BROKER_TOKEN_NOT_ACTIVE" {
 			t.Errorf("B refused the revoked broker token with %q, want BROKER_TOKEN_NOT_ACTIVE", row.code)
 		}
+	}
+	t.Run("a broker token's revoke at the broker", func(t *testing.T) {
+		t.Parallel()
+		brokerRow(t, "a broker token's revoke", "live socket", func(token string, key *ecdsa.PrivateKey) *revokeSocket {
+			return openLiveOn(t, b, brokerHeaders(t, key, token, http.MethodGet, "/ws/live"))
+		})
+	})
+	t.Run("a broker token's document socket, revoked at the broker", func(t *testing.T) {
+		t.Parallel()
+		document := "/ws/doc/" + issue.PrimaryArtifactID
+		brokerRow(t, "a broker token's revoke", "document socket", func(token string, key *ecdsa.PrivateKey) *revokeSocket {
+			return openDocumentOn(t, b, issue.PrimaryArtifactID, brokerHeaders(t, key, token, http.MethodGet, document))
+		})
 	})
 }
 

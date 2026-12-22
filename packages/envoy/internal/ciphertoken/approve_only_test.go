@@ -32,9 +32,9 @@ func approveOnlyToken(jkt string, life time.Duration) ciphertoken.Introspection 
 // sign-in's token, the scope set {person, approve} under the project scope person, is admitted by
 // every verifier as an ordinary session marked Approve, in either order and with or without
 // projects, and the same words twice, with no person, beside a service, a cut or a run, or under
-// any other project scope are refused. Each row goes through Verify and through Live, with the
-// switch and without it, and through SessionCaller, the NATS auth service's reading, which serves
-// no approve-only token.
+// any other project scope are refused. Each row goes through Verify and through LiveUntil, with
+// the switch and without it, and through SessionCaller, the NATS auth service's reading, which
+// serves no approve-only token.
 func TestAnApproveOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) {
 	caller := newSigner(t)
 	approveOnly := approveOnlyToken(caller.jkt, time.Hour)

@@ -48,8 +48,8 @@ func resultsRun() *ciphertoken.CIRun {
 	}
 }
 
-// decides is what Verify and LiveUntil answer for token on rig, failing the test when either answers
-// otherwise than the other.
+// decides is what Verify and LiveUntil answer for token on rig, failing the test when either
+// answers otherwise than the other.
 func decides(t *testing.T, rig *rig, caller *signer, token string) (ciphertoken.Caller, error) {
 	t.Helper()
 	decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))

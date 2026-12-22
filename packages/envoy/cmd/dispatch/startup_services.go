@@ -55,21 +55,17 @@ func (startup *startupState) prepareServices() {
 	if boot.IAPAudience != "" {
 		slog.Info("dispatch: naming people from Identity-Aware Proxy's signed assertion", "audience", boot.IAPAudience, "keys", boot.IAPKeySetURL, "domain", boot.SignInDomain)
 	}
-	// The process's one identity cache: the request identity (and the document service, which
-	// shares it) keeps each sign-in's answer there, and the API each personal token's, for at most
-	// identity.IdentityCacheTTL, and every writer that ends a credential drops its entry there.
+	// The process's one identity cache: the request identity keeps each sign-in's answer there,
+	// and the API each personal token's, for at most identity.IdentityCacheTTL, and every writer
+	// that ends a credential drops its entry there.
 	identityCache := identity.NewCache(clock.Real())
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
 	broker := events.NewBroker()
-	// The document service reads the request identity through the API's timing of a document
-	// socket's upgrade (api.DocumentSocketIdentity): its Login is that upgrade's one resolution of
-	// its caller, and the time it takes is served on /metrics as the API's own resolutions are
-	// (envoy_dispatch_auth_duration_seconds). The API, built below, reads requestIdentity itself.
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
-		Identity:    api.DocumentSocketIdentity(requestIdentity),
+		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
 	})
 	// The restoration main runs after this stage (restoreDecidedWordings) schedules settlements,

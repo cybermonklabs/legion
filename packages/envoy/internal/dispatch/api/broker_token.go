@@ -7,8 +7,9 @@ package api
 //
 // A DPoP proof is single use by its 'jti' and 'htu' (dpopreplay.DPoPProofs), which is what the two
 // pieces below are for: decideBrokerToken decides a request's presentation once however many
-// times its handler resolves the caller, and callerStillResolves asks at a connection's check only
-// whether the token is still live, never checking the proof the upgrade already spent.
+// times its handler resolves the caller, and brokerTokenStillLive, the one check that the checks
+// of GET /ws/live and GET /ws/doc/{room} both ask, asks the broker only whether the token is still
+// live, never checking the proof the upgrade already spent.
 
 import (
 	"context"
@@ -65,13 +66,13 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// brokerSocketKeptKey carries a broker-token live socket's *brokerSocketKept on the request's
-// context, shared between the upgrade (seedBrokerSocketKept, just inside decideBrokerToken) and
-// each check (callerStillResolves, which runs on a copy detached from the access-log line only,
-// keeping every other context value).
+// brokerSocketKeptKey carries a broker-token socket's *brokerSocketKept on the request's context,
+// shared between the upgrade (seedBrokerSocketKept, just inside decideBrokerToken) and each check
+// (brokerTokenStillLive, which runs on a copy detached from the access-log line only, keeping
+// every other context value).
 type brokerSocketKeptKey struct{}
 
-// brokerSocketKept is one broker-token live socket's record of the verifier's kept answer for its
+// brokerSocketKept is one broker-token socket's record of the verifier's kept answer for its
 // token. until is when the last kept answer ends, so whileCallerResolves can wake at that end
 // (rather than up to CredentialCheck after it) and each check bounds its wait at CredentialCheck
 // past that end on the server's clock. verified closes once the upgrade's own verification has
@@ -129,66 +130,76 @@ func (s *server) seedBrokerSocketKept(handler http.HandlerFunc) http.HandlerFunc
 // callerStillResolves answers whether the caller a live socket was admitted as still resolves,
 // which is what whileCallerResolves asks at each of that socket's checks. For every credential
 // but one that is the request's own resolution, unchanged. The document socket asks something
-// narrower, the sign-in cookie alone, which is all it is admitted by (signInStillReadsRoom).
+// narrower, the credential that admitted it and nothing beside it (documentSocketStillResolves).
 //
 // The exception is a broker-issued token. The check's copy of the request still carries the
 // proof that opened the connection, and that proof is spent: checking it again would be the
 // replay it looks like and would close a sound socket at its first check. It authenticated the
-// upgrade, so what is left to ask is whether the broker still holds the token live, which is
-// ciphertoken.Verifier.LiveKeptUntil: Verify spends the source address's rate bucket, whereas
-// LiveKeptUntil reads the same kept answer (or introspects fresh once it ends) and spends none of
-// that bucket. The upgrade spent it, and a check each second would otherwise spend it at each kept
-// answer's end, so a stranger who empties an address's bucket would close every socket opened
-// from that address at its next introspection. Nothing is admitted through this, only kept.
+// upgrade, so what is left to ask is whether the broker still holds the token live, which is the
+// one check both sockets ask of a token (server.brokerTokenHeartbeat, brokerTokenStillLive), so a
+// check added to it holds on the document socket too. Nothing is admitted through this, only
+// kept.
+func (s *server) callerStillResolves(r *http.Request) error {
+	if _, presented := ciphertoken.Presented(r); presented {
+		return s.brokerTokenHeartbeat(r)
+	}
+	_, _, err := s.optionalActor(r)
+	return err
+}
+
+// brokerTokenStillLive is the check an open socket asks at each of its checks of the
+// broker-issued token its upgrade presented, the live socket's and the document socket's alike:
+// whether the broker still holds the token live, read from the broker's answer alone and never
+// from the proof the upgrade spent (ciphertoken.Verifier.LiveKeptUntil). It spends nothing of the
+// source address's introspection bucket: the upgrade spent it, and a check each second would
+// otherwise spend it at each kept answer's end, so a stranger who empties the bucket of an address
+// that every client behind one load balancer shares would close every socket opened from it.
+// register sets server.brokerTokenHeartbeat to it.
 //
 // The check bounds its wait on the server's clock at CredentialCheck after the verifier's last
 // kept answer ended (read from the socket's brokerSocketKept on r's context, falling back to
 // CredentialCheck from now when absent or zero, for instance on a direct call or a full verifier
-// cache). On the live socket whileCallerResolves asks this only once the upgrade's own
-// verification has returned, so the first check's kept end is the one that verification left
-// (seedBrokerSocketKept), and no check's deadline ends the context the upgrade's verification
-// waits on. A fresh live answer by then updates the kept end and keeps the socket open; no answer
-// by then (ciphertoken.ErrBrokerUnreachable: slow or unreachable broker, or deadline elapsed even
-// when joined to another caller's singleflight) returns identity.ErrCredentialExpired so
+// cache). whileCallerResolves asks this only once the upgrade's own verification has returned,
+// so the first check's kept end is the one that verification left (seedBrokerSocketKept), and no
+// check's deadline ends the context the upgrade's verification waits on. A fresh live answer by
+// then updates the kept end and keeps the socket open; no answer by then
+// (ciphertoken.ErrBrokerUnreachable: slow or unreachable broker, or deadline elapsed even when
+// joined to another caller's singleflight) returns identity.ErrCredentialExpired, so
 // whileCallerResolves closes the socket with errCredentialExpired (reopen). LiveKeptUntil never
 // answers ciphertoken.ErrRateLimited: a check that joined a request's flight the address bucket
 // refused asks the broker again, spending nothing, within the same deadline
 // (ciphertoken.Verifier.known), so an emptied bucket closes no sound socket. Every other error is
-// the broker's answer and is returned as it is (close 1008).
-func (s *server) callerStillResolves(r *http.Request) error {
-	if _, presented := ciphertoken.Presented(r); presented {
-		if s.deps.BrokerTokens == nil {
-			return errNoBrokerConfigured()
-		}
-		window := s.deps.CredentialCheck
-		if window <= 0 {
-			window = defaultCredentialCheck
-		}
-		kept, _ := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
-		var lastKept time.Time
-		if kept != nil {
-			lastKept = kept.get()
-		}
-		deadline := s.clock().Now().Add(window)
-		if !lastKept.IsZero() {
-			deadline = lastKept.Add(window)
-		}
-		checkCtx, cancel := s.clock().WithDeadline(r.Context(), deadline)
-		defer cancel()
-
-		_, nextKept, err := s.deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
-		if err == nil {
-			if kept != nil {
-				kept.set(nextKept)
-			}
-			return nil
-		}
-		if errors.Is(err, ciphertoken.ErrBrokerUnreachable) {
-			return identity.ErrCredentialExpired
-		}
-		return err
+// the broker's answer and is returned as it is, which closes the socket as a revoke.
+func (s *server) brokerTokenStillLive(r *http.Request) error {
+	if s.deps.BrokerTokens == nil {
+		return errNoBrokerConfigured()
 	}
-	_, _, err := s.optionalActor(r)
+	window := s.deps.CredentialCheck
+	if window <= 0 {
+		window = defaultCredentialCheck
+	}
+	kept, _ := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
+	var lastKept time.Time
+	if kept != nil {
+		lastKept = kept.get()
+	}
+	deadline := s.clock().Now().Add(window)
+	if !lastKept.IsZero() {
+		deadline = lastKept.Add(window)
+	}
+	checkCtx, cancel := s.clock().WithDeadline(r.Context(), deadline)
+	defer cancel()
+
+	_, nextKept, err := s.deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
+	if err == nil {
+		if kept != nil {
+			kept.set(nextKept)
+		}
+		return nil
+	}
+	if errors.Is(err, ciphertoken.ErrBrokerUnreachable) {
+		return identity.ErrCredentialExpired
+	}
 	return err
 }
 
@@ -275,13 +286,13 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 // Its credential is marked read-only (model.Credential.ReadOnly), with the token's cut
 // (model.Credential.Cut), and refuseLimitedToken answers it 403 READ_ONLY_TOKEN on every route
 // outside the read class (routeDecl.Read, routeRow.Read) but the caller-introspection routes,
-// and on GET /ws/live, ahead of the scope gate, the sign-in check, an account entry's write as its
-// account and everything else the route does. A token that carries a cut is answered as of its
-// cut on every read of kind answers (asOfGate); GET /api/v1/whoami and GET /api/v2/me name the cut
-// (asOfCaller), caller-introspection routes answer with no cut, and the reads of several records
-// (asOfMemberReads) leave each single read's own layers to answer it. Every other read and GET
-// /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. On a read it serves, it is the session it names,
-// reading as that session does.
+// on GET /ws/live and on GET /ws/doc/{room}, ahead of the scope gate, the sign-in check, an
+// account entry's write as its account and everything else the route does. A token that carries
+// a cut is answered as of its cut on every read of kind answers (asOfGate); GET /api/v1/whoami and
+// GET /api/v2/me name the cut (asOfCaller), caller-introspection routes answer with no cut, and
+// the reads of several records (asOfMemberReads) leave each single read's own layers to answer
+// it. Every other read and both sockets answer it 403 AS_OF_TOKEN_NOT_SERVED. On a read it
+// serves, it is the session it names, reading as that session does.
 //
 // A results token is held to its list the same way: the scope results alone, the project scope
 // results, a person, one project and the CI run it was minted for (ciphertoken.Caller.ResultsOnly,
@@ -289,8 +300,10 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 // is marked results-only with the run (model.Credential.ResultsOnly, model.Credential.CI) and
 // holds no OAuth scope, its project rides on model.Actor.Project as a named token's does, and
 // refuseLimitedToken answers it 403 RESULTS_ONLY_TOKEN on every route that states neither
-// ResultsScope (routeDecl.ResultsScope) nor CallerIntrospection, ahead of everything else the
-// route does.
+// ResultsScope (routeDecl.ResultsScope) nor CallerIntrospection, both sockets among them, ahead
+// of everything else the route does. An approve-only token is held to the routes the approve list
+// names (apiRoute.ApproveOnly) and the caller-introspection routes the same way, and answered 403
+// APPROVE_ONLY_TOKEN on every other route, both sockets among them (below).
 //
 // Each refusal is its own code, and none of them repeats the token the caller presented:
 //

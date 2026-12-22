@@ -9,7 +9,7 @@ package api
 // issue create is requireAuthenticated, then requireActor), so the series observes the sum of
 // those places and never a span from the first to the last: each resolution (optionalActor, a
 // DPoP presentation's decision in decideBrokerToken, a non-table mount's Identity.Login through
-// TimeSignIn, and the document socket's Identity.Login through DocumentSocketIdentity) and each
+// TimeSignIn, and the document socket's sign-in in refuseDocumentSocketCredential) and each
 // gate (refuseLimitedToken, gateRouteScopes) adds the time it took to the request's authTime, and
 // the request is observed once, however many of them it went through. A gate's time holds the
 // resolution it makes; a span inside another span adds nothing of its own, so no time is counted
@@ -164,12 +164,14 @@ func (t *authTime) observe() {
 // (routeHandler), outside every layer that resolves the caller, so the request is observed as its
 // line is written, once, whatever the layers inside resolved; the mounts beside the table that
 // resolve a caller (the /auth routes that resolve one, the RUM forward and the GitHub proxy) wrap
-// their access-log lines with it through Background.TimeAuth. A
-// socket mounts it just inside whileCallerResolves, so the socket's checks, which run on a copy of
-// the request taken outside it, carry none and add nothing; its upgrade is observed when the
-// upgrade's resolution returns (serveLiveSocket, DocumentSocketIdentity), because the upgraded
-// request runs for the socket's whole life, and this observes it only where the request ended
-// before that resolution. A server with no registry times nothing and adds no layer.
+// their access-log lines with it through Background.TimeAuth. The live socket mounts it just
+// inside whileCallerResolves, so the socket's checks, which run on a copy of the request taken
+// outside it, carry none and add nothing; the document socket mounts it outside its checks, which
+// sit inside its credential rule, and hands them a request that carries none
+// (observeUpgradeAuth). A socket's upgrade is observed when the upgrade's resolution returns
+// (serveLiveSocket, observeUpgradeAuth), because the upgraded request runs for the socket's whole
+// life, and this observes it only where the request ended before that resolution. A server with
+// no registry times nothing and adds no layer.
 func (s *server) timeAuth(next http.HandlerFunc) http.HandlerFunc {
 	if s.authSeconds == nil {
 		return next
@@ -237,37 +239,13 @@ func presentedAs(presented bool, credential authCredential) authCredential {
 // TimeSignIn runs signIn.Login(r) as a span of r's authentication time (authTimeOf), under the
 // browser credential signIn reads (signInCredential), for the mounts beside the route table that
 // resolve a caller (the /auth routes that resolve one, the RUM forward and the GitHub proxy).
-// Unlike DocumentSocketIdentity, it does not observe as it returns:
-// the mount's Background.TimeAuth observes once the request finishes, as every row of the route
-// table does. On a request no TimeAuth wrapped, it runs signIn.Login(r) alone.
+// It does not observe as it returns: the mount's Background.TimeAuth observes once the request
+// finishes, as every row of the route table does. On a request no TimeAuth wrapped, it runs
+// signIn.Login(r) alone.
 func TimeSignIn(signIn identity.Identity, r *http.Request) (string, error) {
 	timed := authTimeOf(r.Context())
 	timed.start()
 	defer timed.stop()
 	timed.name(credentialSignIn, signIn, r)
 	return signIn.Login(r)
-}
-
-// DocumentSocketIdentity is signIn as a document socket's upgrade reads it: the API's own read of
-// the upgrade's sign-in (seenDocumentSocket), and the document service's socket admission
-// (docs.Service.requestActor) for a room the API hands it unread. Each Login there is the upgrade's
-// one resolution of its caller, so it adds its time to the upgrade's authentication time, under
-// the browser credential signIn reads (signInCredential), and observes it as it returns, because
-// the upgraded request runs for the socket's whole life (timeAuth). cmd/dispatch hands it to the
-// document service, which it builds before the API exists; the API's other reads of signIn, its
-// socket checks among them (signInStillReadsRoom), read it bare, and each request is observed once
-// it ends, which a Login that observed would cut short. A Login on a request no API mount timed,
-// as a test's document server of its own serves, adds and observes nothing.
-func DocumentSocketIdentity(signIn identity.Identity) identity.Identity {
-	return documentSocketIdentity{signIn: signIn}
-}
-
-// documentSocketIdentity is DocumentSocketIdentity's Identity.
-type documentSocketIdentity struct{ signIn identity.Identity }
-
-// Login is signIn's Login, timed and observed as the document socket's upgrade.
-func (i documentSocketIdentity) Login(r *http.Request) (string, error) {
-	login, err := TimeSignIn(i.signIn, r)
-	authTimeOf(r.Context()).observe()
-	return login, err
 }
