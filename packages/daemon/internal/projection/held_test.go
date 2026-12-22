@@ -50,7 +50,8 @@ func shutGate(root string) map[record.DesignStep]record.DesignGate {
 // C1 of dispatch://INFRA-3107: every issue of the project the daemon's record holds in the
 // workflow stands in admission.active, in admission.waiting or in admission.held, and no issue
 // stands in held and in one of the other two. The fixture carries one issue for each word of the
-// ladder (record.HeldReasons, which the test walks) — a member of a closed tree, a member of a
+// ladder (record.HeldReasons, which the test walks) — a member of a tree whose root's request for
+// new work waits for its merge read, a member of a closed tree, a member of a
 // parked tree, a root whose label is off, a root whose Dispatch chain reaches another live root,
 // a member of a tree whose root waits on a person, a parent that holds a phase start while a child
 // of it is open (awaiting_children), a member under a shut design gate, a child an unfinished
@@ -141,11 +142,16 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	waitingRoot := treeRoot("LEGION-185", "todo", phase.Admitted)
 	waitingParent := treeMember("LEGION-186", "LEGION-185", "LEGION-185", "in_progress", phase.AwaitingChildren)
 	waitingParent.ChildrenWait = &record.ChildrenWait{Start: phase.Reviewing, Since: releasedAt}
+	// The pending merge read must hold the member even though a root at done gets no row of its own.
+	readingRoot := treeRoot("LEGION-198", "todo", phase.Done)
+	readingRoot.MergeReadWaits = true
+	readingMember := treeMember("LEGION-199", "LEGION-198", "LEGION-198", "todo", phase.Admitted)
 
 	store := projectionStore{
 		issues: []record.Issue{closedRoot, closedMember, parkedRoot, parkedMember, unlabelled, queuedRoot, underQueued,
 			askingRoot, askingMember, gatedRoot, gatedMember, openRoot, blockedChild, merging, beneathMerging, unplaced,
-			slotHolder, verifyingMember, linkedRoot, parentOfOpen, answeredRoot, heldParent, childAtWork, stoppedTask, waitingRoot, waitingParent},
+			slotHolder, verifyingMember, linkedRoot, parentOfOpen, answeredRoot, heldParent, childAtWork, stoppedTask, waitingRoot, waitingParent,
+			readingRoot, readingMember},
 		slots: []record.Slot{
 			{Issue: "LEGION-150", Index: 0, AdmittedAt: projectedAt},
 			{Issue: "LEGION-160", Index: 1, AdmittedAt: projectedAt},
@@ -200,6 +206,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		{Issue: "LEGION-186", Reason: record.HeldAwaitingChildren, HeldBy: []string{"LEGION-187"}},
 		{Issue: "LEGION-195", Reason: record.HeldChildrenBeforeRetro, HeldBy: []string{"LEGION-196"}},
 		{Issue: "LEGION-197", Reason: record.HeldTaskStopped},
+		{Issue: "LEGION-199", Reason: record.HeldRootMergeRead, HeldBy: []string{"LEGION-198"}},
 	}
 	if !reflect.DeepEqual(got.Admission.Held, wantHeld) {
 		t.Fatalf("admission.held = %#v, want %#v", got.Admission.Held, wantHeld)
@@ -327,6 +334,29 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 		issue string
 		want  api.HeldIssue
 	}{
+		{
+			// A shut gate would hold this member if the root's earlier merge were known.
+			name: "a root whose request waits for its merge read under a shut gate",
+			store: projectionStore{issues: []record.Issue{func() record.Issue {
+				root := treeRoot("LEGION-1", "todo", phase.Done)
+				root.MergeReadWaits = true
+				return root
+			}(), treeMember("LEGION-2", "LEGION-1", "LEGION-1", "todo", phase.Admitted)},
+				gates: map[string]map[record.DesignStep]record.DesignGate{"LEGION-1": shutGate("LEGION-1")}},
+			issue: "LEGION-2",
+			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldRootMergeRead, HeldBy: []string{"LEGION-1"}},
+		},
+		{
+			// A stale read does not outrank a park once the root is no longer at todo.
+			name: "a root moved to backlog while its merge read stands",
+			store: projectionStore{issues: []record.Issue{func() record.Issue {
+				root := treeRoot("LEGION-1", "backlog", phase.Done)
+				root.MergeReadWaits = true
+				return root
+			}(), treeMember("LEGION-2", "LEGION-1", "LEGION-1", "todo", phase.Admitted)}},
+			issue: "LEGION-2",
+			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldTreeParked, HeldBy: []string{"LEGION-1"}},
+		},
 		{
 			// tree_closed before design_gate: the daemon starts no issue of a closed tree, whatever
 			// its gate says.

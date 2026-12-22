@@ -832,8 +832,8 @@ func TestTheLeakCheckInstallsVerificationIsHeldFromThePodsReaperWhileItRuns(t *t
 		err  error
 	}
 	read := make(chan reading, 1)
-	// The bound is read here, on the test's goroutine: beforeDeadline fails t when no time is left.
-	bound := beforeDeadline(t)
+	// The bound is read here, on the test's goroutine: waitBound fails t when no time is left.
+	bound := waitBound(t)
 	go func() {
 		// The check is let go on every path, so the install the test waits on below ends.
 		defer func() { _ = os.WriteFile(release, nil, 0o600) }()

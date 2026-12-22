@@ -697,6 +697,12 @@ func (c *HTTPClient) PutPlan(ctx context.Context, key, id string, plan PlanWrite
 	}, nil)
 }
 
+func (c *HTTPClient) PutAttestation(ctx context.Context, issue string, key AttestationKey, write AttestationWrite) error {
+	path := fmt.Sprintf("/api/v1/issues/%s/attestations/%d/%s/%s/%d", url.PathEscape(issue), key.Generation,
+		url.PathEscape(key.Task), url.PathEscape(key.Attester), key.Place)
+	return c.request(ctx, http.MethodPut, path, attestationWrite{AttestationWrite: write, Actor: c.actor(issue)}, nil)
+}
+
 // PostMessage writes a durable notice. Dispatch replays the answer for the same key and request;
 // an empty idempotencyKey sends an unkeyed request.
 func (c *HTTPClient) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {

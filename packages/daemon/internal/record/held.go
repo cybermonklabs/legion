@@ -19,10 +19,10 @@ type HeldReason string
 // The words of C1. The order they are read in is the order of the ladder's own body and
 // is written there alone; this block is the vocabulary, one constant per word.
 const (
-	// HeldTreeClosed is an issue of a tree whose root has finished, or a
-	// member of a tree whose re-admitted root waits in the line, its design gate open, for the
-	// promotion that opens its tree again (reopensAtPromotion): the daemon starts no issue of such a
-	// tree, and in that last case the root's promotion is what ends the hold.
+	// HeldRootMergeRead takes precedence over other holds because an unread merge
+	// needs a person to link the merged pull request or move the root through backlog to todo.
+	HeldRootMergeRead HeldReason = "root_merge_read"
+	// HeldTreeClosed includes members waiting for their queued root's promotion to reopen the tree.
 	HeldTreeClosed HeldReason = "tree_closed"
 	// HeldTreeParked is an issue of a tree that was parked, its root in backlog or icebox: the
 	// two statuses of OutOfWorkflowStatuses that stop work without finishing it.
@@ -117,6 +117,7 @@ const (
 // words that test requires of the table; a word added there is added here and to
 // `LEGION_HELD_REASONS` in `packages/contracts/src/legion-api.ts`.
 var HeldReasons = []HeldReason{
+	HeldRootMergeRead,
 	HeldTreeClosed,
 	HeldTreeParked,
 	HeldLabelOff,
@@ -324,15 +325,15 @@ func retroHeldBy(issue Issue, facts LineFacts) []string {
 // The state and the controller's tick both read it, over the same candidates and the same facts,
 // so one issue reads one word wherever it is read.
 //
-// Status is the daemon's own status field throughout, never DispatchStatus: it is what
-// OutOfWorkflow reads, so a word that says a tree is closed or parked and a release that acts on
-// it agree.
+// Read the daemon's own status, not DispatchStatus, so the hold agrees with OutOfWorkflow.
 func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	root, recorded := facts.treeRoot(issue.Tree)
 	// Each of these is read where its own word is, and not before it: the ancestry scan and
 	// the two map reads cost nothing for an issue an earlier word answers for, which on a
 	// project of hundreds of records is most of them.
 	switch {
+	case recorded && root.MergeReadWaits && root.Status == "todo":
+		return HeldRootMergeRead, []string{issue.Tree}
 	case recorded && (root.Status == DoneStatus ||
 		(!claim.IsTreeRoot(issue.Key, issue.Tree) && reopensAtPromotion(root, facts.Facts))):
 		return HeldTreeClosed, []string{issue.Tree}

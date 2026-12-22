@@ -1440,7 +1440,7 @@ only the task's wait to `WaitVerifying`. `settle_moves` in `SettleAttest.lean` a
 `register_plan` reads plans through
 `plan.FromBlocks` (`packages/daemon/internal/api/plan.go:417`), which refuses a repeated id across
 task or role blocks (`packages/daemon/internal/plan/blocks.go:46-53,66-69`; tested in
-`packages/daemon/internal/plan/plan_test.go:294-302`). The store also keys `plan_tasks` by
+`packages/daemon/internal/plan/plan_test.go:404-413`). The store also keys `plan_tasks` by
 `(issue, generation, task)` (`packages/daemon/internal/store/migrations/20261117034837_issue_plans.up.sql:75-95`).
 The hypothesis is not implied by the Lean State type: `settle_moves_false_dup` shows why it is needed.
 -/

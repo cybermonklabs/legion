@@ -433,14 +433,8 @@ func judgeChildren(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	return childWaits(pass, children, byKey(rows)), nil
 }
 
-// ChildWaitRows is the children-first waits as the rows the state's `blocked` and a tick
-// controller notice carry. Each waiting parent gives one row naming the open children under it,
-// and each cycle among them gives a second row, naming the child and the ancestor its own
-// blocked_by link holds it under: the link is a fact about the child, not about the parent, and
-// a reader that saw only the parent's row could not tell a child waiting to start
-// from one that cannot start until the cycle is broken. The architect's notice says the same two things in
-// words (ChildCycleReason). They are built from the judgement the line is held by, so what a
-// reader sees is what the decider decided.
+// A cycle gets its own row so readers can tell a wait that needs a person to break it
+// from one that ends when a blocker finishes.
 func ChildWaitRows(waits map[string]ChildWait) []BlockedIssue {
 	rows := make([]BlockedIssue, 0, len(waits))
 	for parent, wait := range waits {
@@ -448,7 +442,7 @@ func ChildWaitRows(waits map[string]ChildWait) []BlockedIssue {
 		for _, child := range wait.Open {
 			by = append(by, child.Key)
 			if child.Cycle != "" {
-				rows = append(rows, BlockedIssue{Issue: child.Key, BlockedBy: []string{child.Cycle}})
+				rows = append(rows, BlockedIssue{Issue: child.Key, BlockedBy: []string{child.Cycle}, Cycle: child.Cycle})
 			}
 		}
 		rows = append(rows, BlockedIssue{Issue: parent, BlockedBy: by})

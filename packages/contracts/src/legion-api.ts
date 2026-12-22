@@ -1618,14 +1618,13 @@ const legionContract = z.object({
   caller: z.number().int().positive().optional(),
 });
 
-/** `api.BlockedIssue` (`record.BlockedIssue`) — one issue Legion waits on another issue for, one
- * it has still to start or one it started that gave its admission slot back for the wait, and the
- * issues it waits on that are not done, in the order Dispatch lists them. A blocker the daemon has
- * not yet observed as an issue of its own counts as unfinished, so `blockedBy` can name a key the
- * state's `issues` does not. */
+/** `blockedBy` can name an issue outside the state snapshot: an unseen blocker counts as unfinished.
+ * `cycle` names an ancestor that is both a blocker of this issue and waiting for it.
+ * A person must break that cycle; it cannot end on its own. */
 const legionBlockedIssue = z.object({
   issue: issueKey.optional(),
   blockedBy: z.array(issueKey).optional(),
+  cycle: issueKey.optional(),
 });
 
 /**
@@ -1636,12 +1635,16 @@ const legionBlockedIssue = z.object({
  * `withoutUnadmittedHeldWords`). `awaiting_children` came with entry 20261125161152 (gate-basis); a caller below it is
  * served each such row as `children_first`. `close_waits` came with entry 20261203053525
  * (defect-calls); a caller below it is served each such row as `at_work`, the word a merged issue
- * whose close waits read before that entry gave the wait a held word of its own. Those are the
- * two words that strip stands another in for (`heldReasonStandIn`).
+ * whose close waits read before that entry gave the wait a held word of its own. `root_merge_read`
+ * came with entry 20261220050804 (blocked-cycle-and-merge-read): an issue of a tree whose root's
+ * request for new work waits for the daemon's read of its earlier merge; a caller below it is
+ * served each such row as `tree_closed`, with its `heldBy`. Those are the three words that strip
+ * stands another in for (`heldReasonStandIn`).
  * `at_work` names an issue in `accepting`, `retro` or `merging`, which keeps no admission slot;
  * `record.HeldAtWork` says which issues read it.
  */
 export const LEGION_HELD_REASONS = [
+  "root_merge_read",
   "tree_closed",
   "tree_parked",
   "label_off",
@@ -4125,6 +4128,8 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "admission",
     "admission.blocked[].issue",
     "admission.blocked[].blockedBy",
+    // The summary's `blocked` line names a blocked_by cycle after the blockers.
+    "admission.blocked[].cycle",
     // The summary's `held` lines name each held issue, its reason and the issues that hold it.
     // Its `trees` line reads `admission.trees` off the summary's own `admission`, as it reads
     // `cap`, `active` and `waiting`, which the census pairs with no parent. The census reads
