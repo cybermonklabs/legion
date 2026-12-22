@@ -312,6 +312,14 @@ exports_files(
     ],
 )
 
+exports_files(
+    [
+        "e2e/issue-create-clients.ts",
+        "e2e/issue-create-receiver.ts",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
 # Job test-arm64: issue-create-clients.sh's settings-drops control, applied to a copy of the tree
 # and the dashboard's app program type-checked, as the driver type-checks it before it builds the
 # bundle (scripts/e2e/docs/control-patches.md). It stands here, not in packages/dispatch, whose

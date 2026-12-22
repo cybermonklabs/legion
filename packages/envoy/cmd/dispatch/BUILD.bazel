@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_in
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test", "dispatch_next_release_build", "dispatch_tree_build")  # keep
 load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
 
@@ -585,6 +586,56 @@ go_test(
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
+)
+
+# keep
+go_test_part(
+    name = "issue_create_inner",
+    of = "dispatch_test",
+    args = [],
+    data = [],
+    deadline = 0,
+    env = {},
+    gotags = ["e2e", "testhooks"],
+    services = [],
+    tags = ["ci-inner", "manual"],
+)
+
+# The driver receives each service and binary independently. The receiver
+# starts no browser and never touches the dashboard or the released CLI.
+# keep
+_ISSUE_CREATE_DATA = [
+    "issue-create.sh",
+    ":dispatch_test_plain",
+    ":issue_create_inner",
+    "//:bazel_pins",
+    "//packages/envoy/cmd/cipherd",
+    "//packages/envoy/scripts:issue_create_producer",
+    "//packages/envoy-client:dispatch_cli",
+    "//packages/envoy-client:srcs",
+    "//scripts/e2e/lib:go-tests-passed.sh",
+    "//scripts/e2e/lib:print-log.sh",
+]
+
+# keep
+_ISSUE_CREATE_ENV = {
+    "ISSUE_CREATE_BASE_BIN": "$(rlocationpath //packages/envoy/scripts:issue_create_producer)/envoy-dispatch",
+    "ISSUE_CREATE_BROKER_BIN": "$(rlocationpath //packages/envoy/cmd/cipherd)",
+    "ISSUE_CREATE_DISPATCH_BIN": "$(rlocationpath :dispatch_test_plain)",
+    "ISSUE_CREATE_DRIVER": "$(rlocationpath :issue_create_inner)",
+}
+
+# keep
+with_tools_test(
+    name = "issue_create_receiver_test",
+    size = "large",
+    test = "//bazel/sh:checkout.sh",
+    args = ["packages/envoy/cmd/dispatch/issue-create.sh", "TestIssueCreateReceiverLive"],
+    data = _ISSUE_CREATE_DATA + ["//scripts:e2e/issue-create-receiver.ts"],
+    deadline = 720,
+    env = _ISSUE_CREATE_ENV,
+    services = ["postgres"],
+    tools = ["bun", "bun_checkout", "source_tree"],
 )
 
 # The full-margin test's paired GOGC=5 edit measurements dominate the memory suite's CPU
