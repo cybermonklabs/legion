@@ -47,6 +47,7 @@ type testReportRunFixture struct {
 	attemptNumber, jobAttempt            int
 	checkRunID                           int64
 	workflow, tokenWorkflow, checkRunURL string
+	tokenWorkflowBranch                  string
 	jobHead, jobName                     string
 	duplicateJob                         bool
 	jobsStatus                           int
@@ -127,15 +128,20 @@ func TestADefaultRepositoryPinRequiresConfirmationToFollowNameReuse(t *testing.T
 
 func (rig *testReportRig) seedStaging(t *testing.T, run testReportRunFixture, numbers ...int) {
 	t.Helper()
+	rig.seedStagingIn(t, "acme/widgets", run, numbers...)
+}
+
+func (rig *testReportRig) seedStagingIn(t *testing.T, repo string, run testReportRunFixture, numbers ...int) {
+	t.Helper()
 	members := make([]map[string]any, len(numbers))
 	for i, number := range numbers {
 		members[i] = map[string]any{"number": number, "head": run.Commit}
 	}
 	const id = "019404f0-0000-7000-8000-000000000001"
 	seedExec(t, rig.db, "staging", `insert into merge_bot_stagings (repo,id,group_id,base_sha,members,sha,commits)
-		values ('acme/widgets',$1,$1,$2,$3,$4,'[]')`, id, testReportMerge, members, run.Commit)
+		values ($5,$1,$1,$2,$3,$4,'[]')`, id, testReportMerge, members, run.Commit, repo)
 	seedExec(t, rig.db, "staging run", `insert into merge_bot_staging_pushes (repo,staging,n,ref,reason,sent_at,run)
-		values ('acme/widgets',$1,1,$2,'first',now(),$3)`, id, run.Branch, run.RunID)
+		values ($4,$1,1,$2,'first',now(),$3)`, id, run.Branch, run.RunID, repo)
 }
 
 func (rig *testReportRig) post(t *testing.T, run testReportRunFixture, tests []testReportTest) *httptest.ResponseRecorder {
@@ -156,6 +162,12 @@ func TestATestReportIsTakenOnlyFromItsVerifiedRun(t *testing.T) {
 		code   string
 	}{
 		{"verified pull request head", func(_ *testReportRunFixture, input *testReportInput) { input.Repository = "ACME/Widgets" }, 201, ""},
+		{"original CI job is not the reusable publisher", func(run *testReportRunFixture, _ *testReportInput) {
+			run.tokenWorkflow = ".github/workflows/ci.yaml"
+		}, 409, "CHECK_NOT_THIS_JOBS"},
+		{"publisher workflow on a different branch", func(run *testReportRunFixture, _ *testReportInput) {
+			run.tokenWorkflow, run.tokenWorkflowBranch = ".github/workflows/test-report.yaml", "topic"
+		}, 409, "CHECK_NOT_THIS_JOBS"},
 		{"same repository name with another repository id", func(run *testReportRunFixture, _ *testReportInput) { run.attemptRepository = 45 }, 403, "REPOSITORY_NOT_THE_PROJECTS"},
 		{"reused repository name in both GitHub answers", func(run *testReportRunFixture, _ *testReportInput) {
 			run.repositoryID, run.attemptRepository, run.headRepository = 45, 45, 45
@@ -250,12 +262,14 @@ func TestATestReportIsTakenOnlyFromItsVerifiedRun(t *testing.T) {
 				return
 			}
 			var repository, commit string
-			var repositoryID int64
-			if err := rig.db.Pool.QueryRow(t.Context(), `select repository, repository_id, commit_sha from test_reports`).Scan(&repository, &repositoryID, &commit); err != nil {
+			var repositoryID, ownerID int64
+			if err := rig.db.Pool.QueryRow(t.Context(), `select repository, repository_id, repository_owner_id, commit_sha from test_reports`).
+				Scan(&repository, &repositoryID, &ownerID, &commit); err != nil {
 				t.Fatal(err)
 			}
-			if count != 1 || repository != "acme/widgets" || repositoryID != 44 || commit != input.Commit {
-				t.Fatalf("stored %d rows, last identity %s/%d at %s; want one acme/widgets/44 at %s", count, repository, repositoryID, commit, input.Commit)
+			if count != 1 || repository != "acme/widgets" || repositoryID != 44 || ownerID != 11 || commit != input.Commit {
+				t.Fatalf("stored %d rows, last identity %s/%d owned by %d at %s; want one acme/widgets/44 owned by 11 at %s",
+					count, repository, repositoryID, ownerID, commit, input.Commit)
 			}
 		})
 	}
@@ -336,9 +350,7 @@ func TestAGroupTestReportRequiresTheExactStagingBinding(t *testing.T) {
 	t.Parallel()
 	rig := newTestReportRig(t)
 	run := testReportRunFixture{Commit: testReportHead, RunID: 78, RunAttempt: 3, RunKind: "group", Branch: testReportStaging}
-	rig.seedStaging(t, run, 56, 57)
-	seedExec(t, rig.db, "mixed-case staging repository", `update merge_bot_stagings set repo = 'Acme/Widgets' where repo = 'acme/widgets'`)
-	seedExec(t, rig.db, "mixed-case push repository", `update merge_bot_staging_pushes set repo = 'Acme/Widgets' where repo = 'acme/widgets'`)
+	rig.seedStagingIn(t, "Acme/Widgets", run, 56, 57)
 	for _, wrong := range []testReportRunFixture{
 		{Commit: testReportMerge, RunID: 78, RunAttempt: 3, RunKind: "group", Branch: testReportStaging},
 		{Commit: testReportHead, RunID: 79, RunAttempt: 3, RunKind: "group", Branch: testReportStaging},
@@ -394,15 +406,19 @@ func (run testReportRunFixture) token(jkt, project string) ciphertoken.Introspec
 		// The broker answers an expired access token as inactive, with no expiry or other claims.
 		return ciphertoken.Introspection{}
 	}
-	const workflow = ".github/workflows/ci.yaml"
+	const workflow = ".github/workflows/test-report.yaml"
 	refWorkflow := run.tokenWorkflow
 	if refWorkflow == "" {
 		refWorkflow = workflow
 	}
+	workflowBranch := run.tokenWorkflowBranch
+	if workflowBranch == "" {
+		workflowBranch = "main"
+	}
 	answer := resultsOnlyToken(jkt, project)
 	answer.CI.Repository = "acme/widgets"
 	answer.Session = "ci-results:acme/widgets/" + refWorkflow
-	answer.CI.WorkflowRef = "acme/widgets/" + refWorkflow + "@refs/heads/main"
+	answer.CI.WorkflowRef = "acme/widgets/" + refWorkflow + "@refs/heads/" + workflowBranch
 	answer.CI.EventName, answer.CI.Ref, answer.CI.SHA = run.event()
 	answer.CI.JobWorkflowSHA = testReportHead
 	answer.CI.RunID = strconv.FormatInt(run.RunID, 10)

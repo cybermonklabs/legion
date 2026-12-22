@@ -24,7 +24,7 @@ const (
 )
 
 func report(commit, kind string, run int64, attempt int) Report {
-	return Report{Project: "ACME", Repository: repo, RepositoryID: 1, Commit: commit, RunKind: kind,
+	return Report{Project: "ACME", Repository: repo, RepositoryID: 1, RepositoryOwnerID: 10, Commit: commit, RunKind: kind,
 		RunID: run, RunAttempt: attempt, PayloadSHA256: fmt.Sprintf("%064x", run*100+int64(attempt)), Branch: "main"}
 }
 
@@ -402,6 +402,14 @@ func TestReplayReturnsTheOriginalReceipt(t *testing.T) {
 	replay(id, `{"refused": 1}`)
 	r.Project = "PRIVATE"
 	replay(0, "")
+	r.Project = "ACME"
+	r.RepositoryOwnerID = repinnedRepositoryOwnerID
+	replay(0, "")
+	transferred, added := insert(t, db, r, binding(testA, "pass", revision))
+	if !added || transferred == id {
+		t.Fatalf("transfer gave (%d, %v); want a new row, not the former owner's row %d", transferred, added, id)
+	}
+	replay(transferred, `{"refused": 0}`)
 }
 
 func TestAManualLabelsReportCannotAuthorizeMainButItsFailureCanVeto(t *testing.T) {
@@ -447,5 +455,103 @@ func TestAManualLabelsReportCannotAuthorizeMainButItsFailureCanVeto(t *testing.T
 	answer = wantState(t, db, basis, "unknown")
 	if answer.RunID != 21 || len(answer.Observations) != 4 || answer.Observations[0].State != "fail" {
 		t.Fatalf("answer = %+v; want the full report vetoed by the labels-only failure", answer)
+	}
+}
+
+const repinnedRepositoryID = 5_000_000_002
+const repinnedRepositoryOwnerID = 15_000_000_007
+
+func TestAFormerRepositoryIDCannotDecideOrVetoAtTheSameNamedCommit(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	old := report(merge, "main", 10, 1)
+	old.Repository = "ACME/Widgets"
+	insert(t, db, old, binding(testB, "fail", revision))
+
+	basis := MainAt(repo, merge).WithRepositoryIdentity(repinnedRepositoryID, 10)
+	answer := wantState(t, db, basis, "none")
+	if len(answer.Observations) != 1 || answer.Observations[0].Applicable || answer.Observations[0].State != "fail" {
+		t.Fatalf("old-only observations = %+v; want the old failure visible but inapplicable", answer.Observations)
+	}
+	inventory, err := SelectDeclarations(t.Context(), db.Pool, issue, []Basis{basis})
+	if err != nil || inventory != nil {
+		t.Fatalf("old-only declarations = %v, %v; want no report for the pinned ID", inventory, err)
+	}
+
+	current := report(merge, "main", 10, 1)
+	current.RepositoryID = repinnedRepositoryID
+	current.PayloadSHA256 = strings.Repeat("d", 64)
+	insert(t, db, current, binding(testA, "pass", revision))
+	answer = wantState(t, db, basis, "pass")
+	if !slices.Equal(answer.Tests, []Test{
+		{TestID: "//checks:a_test", Outcome: "pass", Revision: 18, Freshness: "fresh"},
+	}) || len(answer.Observations) != 2 || !answer.Observations[0].Applicable ||
+		answer.Observations[0].AttemptConflict || answer.Observations[1].Applicable || answer.Observations[1].State != "fail" {
+		t.Fatalf("answer = %+v; want only the current repository to decide and the old failure in history", answer)
+	}
+	inventory, err = SelectDeclarations(t.Context(), db.Pool, issue, []Basis{basis})
+	if err != nil || !slices.Equal(inventory[block], []string{"//checks:a_test"}) {
+		t.Fatalf("declarations = %v, %v; want only the pinned repository's declaration", inventory, err)
+	}
+}
+
+func TestAnEmptyInventoryOfAFormerRepositoryIDDoesNotRemoveADeclaration(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	current := report(head, "pull_request", 10, 1)
+	current.RepositoryID = repinnedRepositoryID
+	insert(t, db, current, binding(testA, "pass", revision))
+	insert(t, db, report(merge, "main", 20, 1))
+
+	bases := []Basis{MainAt(repo, merge).WithRepositoryIdentity(repinnedRepositoryID, 10), PullRequestHead(repo, head).WithRepositoryIdentity(repinnedRepositoryID, 10)}
+	inventory, err := SelectDeclarations(t.Context(), db.Pool, issue, bases)
+	if err != nil || !slices.Equal(inventory[block], []string{"//checks:a_test"}) {
+		t.Fatalf("declarations = %v, %v; want the pull request declaration, not the old repository's empty inventory", inventory, err)
+	}
+	empty := report(merge, "main", 30, 1)
+	empty.RepositoryID = repinnedRepositoryID
+	insert(t, db, empty)
+	inventory, err = SelectDeclarations(t.Context(), db.Pool, issue, bases)
+	if err != nil || inventory == nil || len(inventory) != 0 {
+		t.Fatalf("declarations = %v, %v; want the current repository's accepted empty inventory", inventory, err)
+	}
+}
+
+func TestAnUnpinnedBasisUsesTheIssuingProjectsRepositoryPin(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	old := report(merge, "main", 10, 1)
+	old.Project = "ISSUER"
+	insert(t, db, old, binding(testB, "fail", revision))
+	basis := MainAt(repo, merge)
+	wantState(t, db, basis, "fail")
+
+	if _, err := db.Pool.Exec(t.Context(), `insert into project_default_repo_ids (project, repo, repo_id, owner_id)
+		values ('ISSUER', 'acme/widgets', 1, $1)`, int64(repinnedRepositoryOwnerID)); err != nil {
+		t.Fatal(err)
+	}
+	answer := wantState(t, db, basis, "none")
+	if len(answer.Observations) != 1 || answer.Observations[0].Applicable || answer.Observations[0].State != "fail" {
+		t.Fatalf("observations = %+v; want the old report visible but inapplicable", answer.Observations)
+	}
+	inventory, err := SelectDeclarations(t.Context(), db.Pool, issue, []Basis{basis})
+	if err != nil || inventory != nil {
+		t.Fatalf("declarations = %v, %v; want no report with the issuing project's pin", inventory, err)
+	}
+
+	current := report(merge, "main", 10, 1)
+	current.Project, current.RepositoryOwnerID = "ISSUER", repinnedRepositoryOwnerID
+	current.PayloadSHA256 = strings.Repeat("d", 64)
+	insert(t, db, current, binding(testA, "pass", revision))
+	for _, pinned := range []Basis{basis, basis.WithRepositoryIdentity(1, repinnedRepositoryOwnerID)} {
+		answer = wantState(t, db, pinned, "pass")
+		if len(answer.Observations) != 2 || answer.Observations[0].AttemptConflict ||
+			answer.Observations[1].Applicable || answer.Observations[1].RepositoryOwnerID != 10 {
+			t.Fatalf("observations = %+v; want the former owner's failure retained but inapplicable", answer.Observations)
+		}
+	}
+	inventory, err = SelectDeclarations(t.Context(), db.Pool, issue, []Basis{basis})
+	if err != nil || !slices.Equal(inventory[block], []string{"//checks:a_test"}) {
+		t.Fatalf("declarations = %v, %v; want the issuing project's newly pinned declaration", inventory, err)
 	}
 }

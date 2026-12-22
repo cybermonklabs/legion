@@ -252,7 +252,7 @@ func (startup *startupState) startStoreLoops() {
 	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.
 	// Timer that stays.
 	go api.RunIssueAskRepair(ctx, appCtx.APIDeps(), issueAskRepairLeases)
-	// Timer that stays.
+	// One boot pass; the delivery intake handles later authority changes.
 	go api.RunDefaultRepositoryIDsFill(ctx, appCtx.APIDeps())
 }
 

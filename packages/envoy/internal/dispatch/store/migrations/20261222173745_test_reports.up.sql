@@ -4,6 +4,7 @@ create table test_reports (
     project text not null,
     repository text not null,
     repository_id bigint not null,
+    repository_owner_id bigint not null check (repository_owner_id > 0),
     commit_sha text not null,
     run_id bigint not null,
     run_attempt integer not null,
@@ -16,7 +17,7 @@ create table test_reports (
 );
 
 create unique index test_reports_payload on test_reports
-    (project, lower(repository), run_id, run_attempt, payload_sha256);
+    (project, lower(repository), repository_id, repository_owner_id, run_id, run_attempt, payload_sha256);
 create index test_reports_commit on test_reports (lower(repository), commit_sha);
 
 create table test_report_bindings (
@@ -54,3 +55,23 @@ create table project_default_repo_ids (
     check ((repo_id is not null and owner_id is not null and refusal is null)
         or (repo_id is null and owner_id is null and refusal is not null))
 );
+
+-- A numeric identity change can affect the same checks without changing projects.default_repo.
+create function check_states_owe_project(p_project text) returns void language plpgsql as $$
+begin
+  perform check_states_owe(held.issue_key)
+  from (
+    select h.issue_key from pull_request_heads h join issues i on i.key = h.issue_key
+    where i.project_key = p_project and h.state = 'open'
+    union
+    select l.issue_key from issue_external_links l join issues i on i.key = l.issue_key
+    where i.project_key = p_project
+      and l.url ~ '^https://github\.com/([A-Za-z0-9][A-Za-z0-9_-]{0,38})/([A-Za-z0-9._-]+)/pull/([1-9][0-9]{0,8})$'
+  ) held;
+end $$;
+
+create or replace function check_states_owe_project() returns trigger language plpgsql as $$
+begin
+  perform check_states_owe_project(new.key);
+  return null;
+end $$;

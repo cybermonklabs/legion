@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -267,5 +269,88 @@ func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testin
 			t.Fatalf("%s appended %+v, want one browser event", row.name, logged)
 		}
 		requireInvalidatedEvent(t, row.name, logged[0], row.every, row.ids...)
+	}
+}
+
+func TestApplyingGitHubAuthorityFillsOnlyTheRepositoriesItNames(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, payload   string
+		seedKnownID     bool
+		wantOtherPinned bool
+	}{
+		{name: "repository name"},
+		{name: "installation repository ID", payload: `{"kind":"installation","action":"created","installation_id":"2","repository_ids":"3130"}`, seedKnownID: true},
+		{name: "installation repository name before its ID is known", payload: `{"kind":"installation_repositories","action":"added","installation_id":"2","repository_ids":"3130","repository_names":"acme/widgets"}`},
+		{name: "every repository", payload: `{"kind":"installation","action":"created","installation_id":"2","repositories_truncated":"true"}`, wantOtherPinned: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pool, ctx := deliveryTestPool(t)
+			if _, err := pool.Exec(ctx, `insert into projects (key, name, default_repo) values
+				('WIDGETS', 'Widgets', 'acme/widgets'), ('OTHER', 'Other', 'acme/other')`); err != nil {
+				t.Fatal(err)
+			}
+			if row.seedKnownID {
+				seedAuthorityGeneration(t, ctx, pool)
+			}
+			fake := newFakeGitHub(t)
+			var available atomic.Bool
+			var widgetReads atomic.Int64
+			available.Store(row.payload != "")
+			fake.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+				widgetReads.Add(1)
+				if !available.Load() {
+					http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+					return
+				}
+				fmt.Fprint(w, `{"id":3130,"full_name":"acme/widgets","owner":{"id":13}}`)
+			})
+			fake.handle("GET /repos/acme/other", func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprint(w, `{"id":3131,"full_name":"acme/other","owner":{"id":13}}`)
+			})
+			in := &Intake{pool: pool, github: fake.newTestClient(), events: events.NewBroker(),
+				attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+			envelope := authorityTestEnvelope(t, "default-repository-confirmation", "publicized")
+			if row.payload != "" {
+				envelope.Payload = row.payload
+			}
+			if row.payload == "" {
+				if _, err := in.route(ctx, nil, envelope); err != nil {
+					t.Fatal(err)
+				}
+				var count int
+				if err := pool.QueryRow(ctx, `select count(*) from project_default_repo_ids`).Scan(&count); err != nil || count != 0 {
+					t.Fatalf("GitHub 404 left %d pins, err %v; want none", count, err)
+				}
+				if got := widgetReads.Load(); got != 1 {
+					t.Fatalf("GitHub 404 was asked %d times, want one", got)
+				}
+				available.Store(true)
+				if _, err := in.route(ctx, nil, envelope); err != nil {
+					t.Fatal(err)
+				}
+				if got := widgetReads.Load(); got != 1 {
+					t.Fatalf("the same delivery triggered another repository read: %d total", got)
+				}
+				envelope = authorityTestEnvelope(t, "default-repository-confirmation-retry", "publicized")
+			}
+			if handled, err := in.route(ctx, nil, envelope); handled || err != nil {
+				t.Fatalf("route authority event: handled=%v err=%v", handled, err)
+			}
+			var widgets, owner, other int64
+			if err := pool.QueryRow(ctx, `select
+				coalesce((select repo_id from project_default_repo_ids where project = 'WIDGETS'), 0),
+				coalesce((select owner_id from project_default_repo_ids where project = 'WIDGETS'), 0),
+				coalesce((select repo_id from project_default_repo_ids where project = 'OTHER'), 0)`).Scan(&widgets, &owner, &other); err != nil {
+				t.Fatal(err)
+			}
+			wantOther := int64(0)
+			if row.wantOtherPinned {
+				wantOther = 3131
+			}
+			if widgets != 3130 || owner != 13 || other != wantOther {
+				t.Fatalf("authority event confirmed widgets=%d owner=%d other=%d, want 3130/13/%d", widgets, owner, other, wantOther)
+			}
+		})
 	}
 }

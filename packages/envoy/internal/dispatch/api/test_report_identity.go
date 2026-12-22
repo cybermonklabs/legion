@@ -19,18 +19,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
-const testReportCIWorkflow = ".github/workflows/ci.yaml"
+const (
+	testReportCIWorkflow = ".github/workflows/ci.yaml"
+	testReportPublisher  = ".github/workflows/test-report.yaml@refs/heads/main"
+)
 
 type testReportIdentity struct {
-	Repository   string
-	RepositoryID int64
-	Commit       string
-	RunID        int64
-	RunAttempt   int
-	RunKind      string
-	DispatchMode string
-	Branch       string
-	Members      []int
+	Repository        string
+	RepositoryID      int64
+	RepositoryOwnerID int64
+	Commit            string
+	RunID             int64
+	RunAttempt        int
+	RunKind           string
+	DispatchMode      string
+	Branch            string
+	Members           []int
 }
 
 type testReportRepository struct {
@@ -55,8 +59,8 @@ func (s *server) verifyTestReportRun(ctx context.Context, project string, run oa
 	if input.RunID != run.ID || int64(input.RunAttempt) != run.Attempt {
 		return testReportIdentity{}, errorf(apicode.CheckRunNotTheRuns, "this token is for run %d attempt %d", run.ID, run.Attempt)
 	}
-	if run.Workflow != testReportCIWorkflow {
-		return testReportIdentity{}, errorf(apicode.CheckNotThisJobs, "only a job of ci.yaml writes test reports")
+	if run.WorkflowRef != run.Repository+"/"+testReportPublisher {
+		return testReportIdentity{}, errorf(apicode.CheckNotThisJobs, "only a job of test-report.yaml at refs/heads/main writes test reports")
 	}
 	branch, branchRef := strings.CutPrefix(run.Ref, "refs/heads/")
 	switch input.RunKind {
@@ -141,7 +145,7 @@ func (s *server) verifyTestReportRun(ctx context.Context, project string, run oa
 	} else if input.Commit != attempt.HeadSHA {
 		return testReportIdentity{}, errorf(apicode.CommitNotTheRuns, "the report names commit %s, but this run tested %s", input.Commit, attempt.HeadSHA)
 	}
-	identity := testReportIdentity{Repository: strings.ToLower(run.Repository), RepositoryID: pinned.ID,
+	identity := testReportIdentity{Repository: strings.ToLower(run.Repository), RepositoryID: pinned.ID, RepositoryOwnerID: pinned.OwnerID,
 		Commit: input.Commit, RunID: run.ID, RunAttempt: input.RunAttempt, RunKind: input.RunKind,
 		DispatchMode: mode, Branch: attempt.HeadBranch}
 	if input.RunKind == "group" {

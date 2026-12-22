@@ -64,7 +64,8 @@ func (s *server) storeTestReport(ctx context.Context, project string, identity t
 	}
 	report := testreport.Report{
 		Project: project, Repository: identity.Repository, RepositoryID: identity.RepositoryID,
-		Commit: identity.Commit, RunID: identity.RunID, RunAttempt: identity.RunAttempt, RunKind: identity.RunKind,
+		RepositoryOwnerID: identity.RepositoryOwnerID,
+		Commit:            identity.Commit, RunID: identity.RunID, RunAttempt: identity.RunAttempt, RunKind: identity.RunKind,
 		DispatchMode: identity.DispatchMode, Branch: identity.Branch, PayloadSHA256: fmt.Sprintf("%x", sha256.Sum256(payload)),
 	}
 	answer := testReportReceipt{Refused: []testReportRefusal{}}
@@ -434,7 +435,7 @@ func readTestReportEvidence(ctx context.Context, q queryer, subjects []testRepor
 		read, held := readers[subject.issue]
 		if !held {
 			attributed := heads[subject.issue]
-			candidates, err := loadTestReportHeads(ctx, q, attributed, set.project)
+			candidates, err := loadTestReportHeads(ctx, q, attributed, subject.issue, set.project)
 			if err != nil {
 				return nil, err
 			}

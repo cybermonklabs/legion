@@ -8,6 +8,7 @@ import (
 // Basis pins the commits and runs that can authorize a check. Its project and branch scope also limit vetoes.
 type Basis struct {
 	repository, commit, kind, project string
+	repositoryID, repositoryOwnerID   int64
 	runID                             int64
 	attempt                           int
 	branchApplies                     func(string) bool
@@ -39,6 +40,13 @@ func (basis Basis) WithProject(project string) Basis {
 	return basis
 }
 
+// WithRepositoryIdentity pins evidence to the verified repository and owner. Older identities
+// with the same name stay in history. A zero pair uses the issuing project's pin if one exists.
+func (basis Basis) WithRepositoryIdentity(id, ownerID int64) Basis {
+	basis.repositoryID, basis.repositoryOwnerID = id, ownerID
+	return basis
+}
+
 func (basis Basis) matches(o Observation) bool {
 	return o.RunKind == basis.kind &&
 		(basis.kind != "main" || o.DispatchMode == "" || o.DispatchMode == "full") &&
@@ -65,47 +73,60 @@ type Answer struct {
 // Observation preserves reported outcomes, including stale or out-of-scope failures and both
 // payloads of a conflicted attempt. State describes its tests, not its authority to decide.
 type Observation struct {
-	ReportID        int64
-	RunID           int64
-	RunAttempt      int
-	RunKind         string
-	DispatchMode    string
-	Branch          string
-	State           string
-	Tests           []Test
-	AttemptConflict bool
-	Applicable      bool
+	ReportID          int64
+	RepositoryID      int64
+	RepositoryOwnerID int64
+	RunID             int64
+	RunAttempt        int
+	RunKind           string
+	DispatchMode      string
+	Branch            string
+	State             string
+	Tests             []Test
+	AttemptConflict   bool
+	Applicable        bool
 }
 
 // The attempt probe ranges over the report headers, so a payload that omits the check or falls
 // outside its current scope can still contradict a payload that binds it.
 const observationsAt = `
-select r.id, r.run_id, r.run_attempt, r.run_kind, coalesce(r.dispatch_mode, ''), r.branch, r.project, lower(r.repository),
-       exists (select 1 from test_reports other
+select r.id, r.repository_id, r.repository_owner_id, r.run_id, r.run_attempt, r.run_kind, coalesce(r.dispatch_mode, ''), r.branch, r.project, lower(r.repository),
+       scope.compatible, scope.compatible and exists (select 1 from test_reports other
                where other.project = r.project and lower(other.repository) = lower(r.repository)
+                 and (other.repository_id, other.repository_owner_id) = (r.repository_id, r.repository_owner_id)
                  and other.run_id = r.run_id and other.run_attempt = r.run_attempt
                  and other.payload_sha256 <> r.payload_sha256),
        b.test_id, b.outcome, b.revision, b.branch
 from test_reports r
 left join test_report_bindings b on b.report_id = r.id and b.issue_key = $3 and b.block_id = $4
+left join project_default_repo_ids pin on pin.project = r.project and pin.repo = lower(r.repository)
+    and ($6::bigint, $7::bigint) = (0, 0)
+cross join lateral (
+    select (($6, $7) = (0, 0) or (r.repository_id, r.repository_owner_id) = ($6, $7))
+       and (pin.repo_id is null or (r.repository_id, r.repository_owner_id) = (pin.repo_id, pin.owner_id)) as compatible
+) scope
 where lower(r.repository) = lower($1) and r.commit_sha = $2
   and ($5 = '' or r.project = $5)
 order by r.run_id desc, r.run_attempt desc, r.id desc, b.test_id, b.revision, b.outcome, b.branch`
 
 type attemptKey struct {
 	project, repository string
+	repositoryID        int64
+	repositoryOwnerID   int64
 	runID               int64
 	attempt             int
 }
 
 type observedReport struct {
 	Observation
-	key    attemptKey
-	scoped []Test
+	key        attemptKey
+	compatible bool
+	scoped     []Test
 }
 
 func readObservations(ctx context.Context, q Querier, issueKey, checkID string, revision int, basis Basis) ([]observedReport, error) {
-	rows, err := q.Query(ctx, observationsAt, basis.repository, basis.commit, issueKey, checkID, basis.project)
+	rows, err := q.Query(ctx, observationsAt, basis.repository, basis.commit, issueKey, checkID, basis.project,
+		basis.repositoryID, basis.repositoryOwnerID)
 	if err != nil {
 		return nil, err
 	}
@@ -117,12 +138,17 @@ func readObservations(ctx context.Context, q Querier, issueKey, checkID string, 
 		var project, repository string
 		var testID, outcome, branch *string
 		var taggedRevision *int
-		if err := rows.Scan(&header.ReportID, &header.RunID, &header.RunAttempt, &header.RunKind, &header.DispatchMode, &header.Branch, &project, &repository,
-			&header.AttemptConflict, &testID, &outcome, &taggedRevision, &branch); err != nil {
+		var compatible bool
+		if err := rows.Scan(&header.ReportID, &header.RepositoryID, &header.RepositoryOwnerID, &header.RunID, &header.RunAttempt, &header.RunKind,
+			&header.DispatchMode, &header.Branch, &project, &repository, &compatible, &header.AttemptConflict, &testID, &outcome, &taggedRevision, &branch); err != nil {
 			return nil, err
 		}
 		if current == nil || current.ReportID != header.ReportID {
-			reports = append(reports, observedReport{Observation: header, key: attemptKey{project, repository, header.RunID, header.RunAttempt}})
+			reports = append(reports, observedReport{
+				Observation: header,
+				key:         attemptKey{project, repository, header.RepositoryID, header.RepositoryOwnerID, header.RunID, header.RunAttempt},
+				compatible:  compatible,
+			})
 			current = &reports[len(reports)-1]
 		}
 		if testID == nil {
@@ -133,7 +159,7 @@ func readObservations(ctx context.Context, q Querier, issueKey, checkID string, 
 			test.Freshness = "stale"
 		}
 		current.Tests = appendTest(current.Tests, test)
-		if basis.branchApplies != nil && basis.branchApplies(*branch) {
+		if basis.branchApplies != nil && current.compatible && basis.branchApplies(*branch) {
 			current.scoped = appendTest(current.scoped, test)
 		}
 	}
@@ -142,7 +168,9 @@ func readObservations(ctx context.Context, q Querier, issueKey, checkID string, 
 	}
 	if basis.branchApplies == nil {
 		for i := range reports {
-			reports[i].scoped = reports[i].Tests
+			if reports[i].compatible {
+				reports[i].scoped = reports[i].Tests
+			}
 		}
 	}
 	return reports, nil

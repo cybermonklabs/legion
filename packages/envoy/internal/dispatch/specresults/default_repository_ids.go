@@ -53,13 +53,18 @@ func DefaultRepositoryIDs(ctx context.Context, q store.Queryer, project, reposit
 }
 
 // RecordDefaultRepositoryIDs writes a new pin only after an authorized repository set.
-func RecordDefaultRepositoryIDs(ctx context.Context, tx pgx.Tx, project, repository string, ids RepositoryIDs) error {
+// Where the name did not change, its project trigger does not mark the checks owed.
+func RecordDefaultRepositoryIDs(ctx context.Context, tx pgx.Tx, project, repository string, ids RepositoryIDs, sameName bool) error {
 	_, err := tx.Exec(ctx, `
-		insert into project_default_repo_ids (project, repo, repo_id, owner_id)
-		values ($1, lower($2), $3, $4)
-		on conflict (project, repo) do update set repo_id = excluded.repo_id, owner_id = excluded.owner_id, refusal = null
-		where (project_default_repo_ids.repo_id, project_default_repo_ids.owner_id)
-			is distinct from (excluded.repo_id, excluded.owner_id)`, project, repository, ids.ID, ids.OwnerID)
+		with written as (
+			insert into project_default_repo_ids (project, repo, repo_id, owner_id)
+			values ($1, lower($2), $3, $4)
+			on conflict (project, repo) do update set repo_id = excluded.repo_id, owner_id = excluded.owner_id, refusal = null
+			where (project_default_repo_ids.repo_id, project_default_repo_ids.owner_id)
+				is distinct from (excluded.repo_id, excluded.owner_id)
+			returning repo_id
+		)
+		select check_states_owe_project($1) from written where $5`, project, repository, ids.ID, ids.OwnerID, sameName)
 	if err != nil {
 		return fmt.Errorf("record the default repository IDs of %s: %w", project, err)
 	}
@@ -70,32 +75,38 @@ type ProjectOwingRepositoryIDs struct {
 	Project, Repo string
 }
 
-func ProjectsOwingRepositoryIDs(ctx context.Context, q store.Queryer) ([]ProjectOwingRepositoryIDs, error) {
+func ProjectsOwingRepositoryIDs(ctx context.Context, q store.Queryer, change store.GitHubAuthorityChange) ([]ProjectOwingRepositoryIDs, error) {
 	rows, err := q.Query(ctx, `
 		select p.key, p.default_repo from projects p
 		where p.default_repo is not null and not exists (
 			select 1 from project_default_repo_ids i where i.project = p.key and i.repo = lower(p.default_repo))
-		order by p.key`)
+		and ($3 or lower(p.default_repo) = any($2::text[]) or lower(p.default_repo) in (
+			select lower(repository) from github_repository_generations where repository_id = any($1::bigint[])
+			union
+			select lower(repository) from github_repository_visibility where repository_id = any($1::bigint[])
+			union
+			select lower(repo) from pull_request_texts where base_repo_id = any($1::bigint[])
+			union
+			select repo from project_default_repo_ids where repo_id = any($1::bigint[])))
+		order by p.default_repo, p.key`, change.RepositoryIDs, change.Repositories, change.EveryRepository)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[ProjectOwingRepositoryIDs])
 }
 
-// KnownRepositoryIDs includes GitHub identities already observed under the name, including
-// the stored pull-request texts: a newer visibility read cannot erase their earlier IDs.
-func KnownRepositoryIDs(ctx context.Context, q store.Queryer, repository string) ([]int64, error) {
+func knownRepositoryIDs(ctx context.Context, q store.Queryer, repository string) ([]RepositoryIDs, error) {
 	rows, err := q.Query(ctx, `
-		select base_repo_id from pull_request_texts where lower(repo) = lower($1) and base_repo_id is not null
+		select base_repo_id, 0::bigint from pull_request_texts where lower(repo) = lower($1) and base_repo_id is not null
 		union
-		select repository_id from github_repository_visibility where lower(repository) = lower($1)
+		select repository_id, 0::bigint from github_repository_visibility where lower(repository) = lower($1)
 		union
-		select repo_id from project_default_repo_ids where repo = lower($1) and repo_id is not null
+		select repo_id, owner_id from project_default_repo_ids where repo = lower($1) and repo_id is not null
 		order by 1`, repository)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[int64])
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[RepositoryIDs])
 }
 
 // FillDefaultRepositoryIDs rechecks the default under the same lock as the setter. The fill
@@ -104,15 +115,20 @@ func FillDefaultRepositoryIDs(ctx context.Context, tx pgx.Tx, pending ProjectOwi
 	if err := store.LockOwner(ctx, tx, store.ProjectOwner(pending.Project)); err != nil {
 		return err
 	}
-	known, err := KnownRepositoryIDs(ctx, tx, pending.Repo)
+	known, err := knownRepositoryIDs(ctx, tx, pending.Repo)
 	if err != nil {
 		return err
 	}
 	var repo, owner *int64
 	var refusal *string
 	for _, previous := range known {
-		if previous != ids.ID {
-			message := fmt.Sprintf("GitHub now names repository %d, but Dispatch previously read repository %d under this name", ids.ID, previous)
+		if previous.ID != ids.ID {
+			message := fmt.Sprintf("GitHub now names repository %d, but Dispatch previously read repository %d under this name", ids.ID, previous.ID)
+			refusal = &message
+			break
+		}
+		if previous.OwnerID != 0 && previous.OwnerID != ids.OwnerID {
+			message := fmt.Sprintf("GitHub now names owner %d, but Dispatch previously read owner %d under this repository name", ids.OwnerID, previous.OwnerID)
 			refusal = &message
 			break
 		}
@@ -121,9 +137,13 @@ func FillDefaultRepositoryIDs(ctx context.Context, tx pgx.Tx, pending ProjectOwi
 		repo, owner = &ids.ID, &ids.OwnerID
 	}
 	_, err = tx.Exec(ctx, `
-		insert into project_default_repo_ids (project, repo, repo_id, owner_id, refusal)
-		select key, lower(default_repo), $3, $4, $5 from projects
-		where key = $1 and lower(default_repo) = lower($2)
-		on conflict (project, repo) do nothing`, pending.Project, pending.Repo, repo, owner, refusal)
+		with written as (
+			insert into project_default_repo_ids (project, repo, repo_id, owner_id, refusal)
+			select key, lower(default_repo), $3, $4, $5 from projects
+			where key = $1 and lower(default_repo) = lower($2)
+			on conflict (project, repo) do nothing
+			returning repo_id
+		)
+		select check_states_owe_project($1) from written where repo_id is not null`, pending.Project, pending.Repo, repo, owner, refusal)
 	return err
 }

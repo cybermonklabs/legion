@@ -5,12 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -96,7 +93,7 @@ func (s *server) readDefaultRepositoryIDs(ctx context.Context, repo *string) *sp
 	if repo == nil || s.deps.GitHub == nil {
 		return nil
 	}
-	ids, err := s.fetchDefaultRepositoryIDs(ctx, *repo)
+	ids, err := specresults.FetchRepositoryIDs(ctx, s.deps.GitHub, *repo)
 	if err == nil {
 		return &ids
 	}
@@ -106,50 +103,15 @@ func (s *server) readDefaultRepositoryIDs(ctx context.Context, repo *string) *sp
 	return nil
 }
 
-func (s *server) fetchDefaultRepositoryIDs(ctx context.Context, repo string) (specresults.RepositoryIDs, error) {
-	owner, name, _ := strings.Cut(repo, "/")
-	token, err := s.deps.GitHub.RepositoryToken(ctx, owner, name)
-	if err != nil {
-		return specresults.RepositoryIDs{}, err
-	}
-	return specresults.ReadRepositoryIDs(ctx, s.deps.GitHub, token, repo)
-}
-
-const DefaultRepositoryIDsFillInterval = 10 * time.Minute
-
-// RunDefaultRepositoryIDsFill verifies unconfirmed defaults at boot and after each interval.
+// RunDefaultRepositoryIDsFill makes one boot pass. The delivery intake targets later authority changes.
 func RunDefaultRepositoryIDsFill(ctx context.Context, deps Deps) {
-	if deps.GitHub == nil {
-		return
-	}
-	ctx = githubrate.WithCaller(ctx, "default_repository_ids_fill")
 	s := &server{deps: deps}
-	for ctx.Err() == nil {
-		s.fillDefaultRepositoryIDs(ctx)
-		if err := s.clock().Sleep(ctx, DefaultRepositoryIDsFillInterval); err != nil {
-			return
-		}
-	}
+	s.fillDefaultRepositoryIDs(ctx)
 }
 
 func (s *server) fillDefaultRepositoryIDs(ctx context.Context) {
-	pending, err := specresults.ProjectsOwingRepositoryIDs(ctx, s.deps.Store.Pool)
-	if err != nil {
-		s.log().Warn("dispatch: could not list unconfirmed default repositories", "error", err)
-		return
-	}
-	for _, project := range pending {
-		ids, err := s.fetchDefaultRepositoryIDs(ctx, project.Repo)
-		if err != nil {
-			s.log().Warn("dispatch: default repository ID fill could not read GitHub", "project", project.Project, "repository", project.Repo, "error", err)
-			continue
-		}
-		if err := pgx.BeginFunc(ctx, s.deps.Store.Pool, func(tx pgx.Tx) error {
-			return specresults.FillDefaultRepositoryIDs(ctx, tx, project, ids)
-		}); err != nil {
-			s.log().Warn("dispatch: default repository ID fill could not store its decision", "project", project.Project, "repository", project.Repo, "error", err)
-		}
-	}
+	specresults.RefreshDefaultRepositoryIDs(ctx, s.deps.Store.Pool, s.deps.GitHub, s.log(),
+		store.GitHubAuthorityChange{EveryRepository: true})
 }
 
 // writeProjectDefaultRepository stores repo, nil for none, as the default repository of the
@@ -183,7 +145,7 @@ func (s *server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, a
 		return model.Project{}, nil, err
 	}
 	if ids != nil {
-		if err := specresults.RecordDefaultRepositoryIDs(ctx, tx, key, *repo, *ids); err != nil {
+		if err := specresults.RecordDefaultRepositoryIDs(ctx, tx, key, *repo, *ids, written.RowsAffected() == 0); err != nil {
 			return model.Project{}, nil, err
 		}
 	}

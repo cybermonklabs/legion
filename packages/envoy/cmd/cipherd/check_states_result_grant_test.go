@@ -43,10 +43,11 @@ func TestCheckStatesResultGrantFixture(t *testing.T) {
 		t.Fatal("the driver must supply a repository and project")
 	}
 	path := "/api/v2/projects/" + projectKey + "/test-reports"
-	const workflow = ".github/workflows/ci.yaml"
+	const callerWorkflow = ".github/workflows/ci.yaml"
+	const publisherWorkflow = ".github/workflows/test-report.yaml"
 	const daemonAccount = "system:serviceaccount:example-ns:check-states-daemon"
 	e := newResultsEnvironment(t,
-		"BROKER_EXCHANGE_RESULT_WORKFLOWS="+repo+"="+workflow+"=refs/heads/main=refs/pull/*/merge="+projectKey+"="+person,
+		"BROKER_EXCHANGE_RESULT_WORKFLOWS="+repo+"="+publisherWorkflow+"=refs/heads/main=refs/pull/*/merge="+projectKey+"="+person,
 		"BROKER_PROFILES_FILE="+profilesFile(t, fmt.Sprintf(`{"profiles":[{"name":"DISPATCH_RESULTS_TOKEN","proxy":{"hosts":[%q],"headers":["Authorization"],"allow":[{"method":"POST","pathPrefix":%q}],"kind":"dpop"}}]}`, resultsBoundHost, path)),
 	)
 	for i, setting := range e.env {
@@ -113,8 +114,8 @@ func TestCheckStatesResultGrantFixture(t *testing.T) {
 				"iss": e.github.URL(), "sub": "repo:" + repo + ":pull_request", "aud": workflowAudience,
 				"iat": now.Add(-time.Minute).Unix(), "exp": now.Add(5 * time.Minute).Unix(),
 				"jti":        "check-states-" + run,
-				"repository": repo, "workflow_ref": repo + "/" + workflow + "@" + call.Ref,
-				"job_workflow_ref": repo + "/" + workflow + "@refs/heads/main", "job_workflow_sha": call.WorkflowSHA,
+				"repository": repo, "workflow_ref": repo + "/" + callerWorkflow + "@" + call.Ref,
+				"job_workflow_ref": repo + "/" + publisherWorkflow + "@refs/heads/main", "job_workflow_sha": call.WorkflowSHA,
 				"ref": call.Ref, "sha": call.SHA, "event_name": "pull_request", "run_id": run, "run_attempt": "1",
 				"runner_environment": "github-hosted", "check_run_id": strconv.FormatInt(call.CheckRunID, 10),
 			})

@@ -10,10 +10,10 @@ Read it from the check's `version` field in `GET /api/v2/issues/{key}/checks`.
 ## Submit a report
 
 Send `POST /api/v2/projects/{key}/test-reports` with a result grant for the GitHub Actions job.
-The secrets broker issues the grant from the job's GitHub identity; an ordinary agent token cannot submit a report.
-Dispatch checks the project's default repository by its numeric GitHub repository ID, and checks the run, attempt, workflow and sending job with GitHub before it writes anything.
-Dispatch records repository and owner IDs when an operator sets the project's default repository.
-For an existing default that has no IDs recorded, Dispatch fills them in the background when GitHub answers and its answer agrees with any identity Dispatch already knows for that name.
+The secrets broker grants access to the reusable `test-report.yaml` job on `main`, called by `ci.yaml`. An ordinary agent token or a job written in `ci.yaml` cannot submit a report.
+Before writing anything, Dispatch checks the repository and owner IDs against the project's records and verifies the workflow run, attempt, and sending job with GitHub.
+Dispatch records the IDs when an operator sets the default repository. For existing defaults, it fills missing IDs at startup and when GitHub notifies Dispatch of changed repository access.
+Dispatch does not fill an ID that conflicts with an identity it already knows for that repository name.
 If Dispatch has not recorded the IDs yet, it refuses reports rather than trusting the name alone.
 If GitHub cannot answer, Dispatch returns a temporary error and saves no report.
 

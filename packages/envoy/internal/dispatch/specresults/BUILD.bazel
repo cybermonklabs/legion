@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "specresults",
     srcs = [
+        "default_repository_fill.go",
         "default_repository_ids.go",
         "reads.go",
         "specresults.go",
@@ -10,7 +11,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/specresults",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/bytelru",

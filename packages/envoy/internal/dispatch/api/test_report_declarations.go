@@ -32,6 +32,8 @@ func reportHeadKey(head delivery.AttributedHead) testReportHeadKey {
 type testReportCandidate struct {
 	head               testReportHeadKey
 	repo, commit, kind string
+	repositoryID       int64
+	repositoryOwnerID  int64
 	run                int64
 	attempt            int
 	headIndex          int
@@ -55,7 +57,8 @@ type testReportHeads []testReportCandidate
 
 // Load candidates only for attributed pull requests, including those known to this read but not stored.
 // Report receipt time cannot put an older push ahead of a newer one.
-func loadTestReportHeads(ctx context.Context, q queryer, heads []delivery.AttributedHead, project string) (testReportHeads, error) {
+// Keep staging attempts separate because a newer attempt may be outside the report basis.
+func loadTestReportHeads(ctx context.Context, q queryer, heads []delivery.AttributedHead, issue, project string) (testReportHeads, error) {
 	if len(heads) == 0 {
 		return nil, nil
 	}
@@ -67,10 +70,18 @@ func loadTestReportHeads(ctx context.Context, q queryer, heads []delivery.Attrib
 		repos[i], numbers[i], commits[i], open[i] = strings.ToLower(head.Repo), head.Number, head.HeadSHA, head.Open
 	}
 	rows, err := q.Query(ctx, `
-		with pulls as (
-			select p.*, check_states_repo_spellings(p.repo) as spellings
+		with issue_default as (
+			select pin.repo, pin.repo_id, pin.owner_id
+			from issues i
+			join projects p on p.key = i.project_key
+			join project_default_repo_ids pin on pin.project = p.key and pin.repo = lower(p.default_repo)
+			where i.key = $6
+		), pulls as (
+			select p.*, check_states_repo_spellings(p.repo) as spellings,
+				coalesce(d.repo_id, 0) as repository_id, coalesce(d.owner_id, 0) as repository_owner_id
 			from unnest($1::text[], $2::int[], $3::text[], $4::boolean[]) with ordinality
 			  as p(repo, number, head, open, idx)
+			left join issue_default d on d.repo = p.repo
 			where exists (
 				select from test_reports r where lower(r.repository) = p.repo and ($5::text = '' or r.project = $5)
 			)
@@ -97,13 +108,17 @@ func loadTestReportHeads(ctx context.Context, q queryer, heads []delivery.Attrib
 			join merge_bot_staging_pushes push on push.repo = st.repo and push.staging = st.id
 			where st.sha is not null and push.run is not null and push.sent_at is not null
 		)
-		select c.idx, c.commit, c.kind, coalesce(c.run, 0),
-			case when c.kind = 'group' then max(r.run_attempt) else 0 end, c.former, c.observed
+		select distinct c.idx, c.commit, c.kind, coalesce(c.run, 0),
+			case when c.kind = 'group' then r.run_attempt else 0 end, c.former, c.observed, p.repository_id, p.repository_owner_id
 		from candidates c join pulls p on p.idx = c.idx
 		join test_reports r on lower(r.repository) = p.repo and r.commit_sha = c.commit
 			and r.run_kind = c.kind and (c.run is null or c.run = r.run_id)
 			and ($5 = '' or r.project = $5)
-		group by c.idx, c.commit, c.kind, c.run, c.former, c.observed`, repos, numbers, commits, open, project)
+		left join project_default_repo_ids issuer on issuer.project = r.project and issuer.repo = p.repo and p.repository_id = 0
+		where (r.repository_id, r.repository_owner_id) = (
+			coalesce(nullif(p.repository_id, 0), issuer.repo_id, r.repository_id),
+			coalesce(nullif(p.repository_owner_id, 0), issuer.owner_id, r.repository_owner_id)
+		)`, repos, numbers, commits, open, project, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read test report candidates: %w", err)
 	}
@@ -114,7 +129,8 @@ func loadTestReportHeads(ctx context.Context, q queryer, heads []delivery.Attrib
 		var candidate testReportCandidate
 		var idx int64
 		var observed *time.Time
-		if err := rows.Scan(&idx, &candidate.commit, &candidate.kind, &candidate.run, &candidate.attempt, &candidate.former, &observed); err != nil {
+		if err := rows.Scan(&idx, &candidate.commit, &candidate.kind, &candidate.run, &candidate.attempt,
+			&candidate.former, &observed, &candidate.repositoryID, &candidate.repositoryOwnerID); err != nil {
 			return nil, fmt.Errorf("read test report candidate: %w", err)
 		}
 		head := heads[idx-1]
@@ -176,6 +192,9 @@ func compareTestReportCandidates(a, b testReportCandidate) int {
 	if byRun := cmp.Compare(b.run, a.run); byRun != 0 {
 		return byRun
 	}
+	if byAttempt := cmp.Compare(b.attempt, a.attempt); byAttempt != 0 {
+		return byAttempt
+	}
 	return cmp.Compare(a.commit, b.commit)
 }
 
@@ -195,7 +214,7 @@ func testReportHeadsForIssue(ctx context.Context, q queryer, issue string, heads
 	if err != nil {
 		return nil, "", err
 	}
-	candidates, err := loadTestReportHeads(ctx, q, heads, project)
+	candidates, err := loadTestReportHeads(ctx, q, heads, issue, project)
 	return candidates, project, err
 }
 
@@ -205,7 +224,8 @@ func (candidates testReportHeads) declarations(ctx context.Context, q queryer, i
 		if eligible != nil && !eligible(candidate) {
 			continue
 		}
-		basis := candidate.basis().WithProject(project)
+		basis := candidate.basis().WithProject(project).
+			WithRepositoryIdentity(candidate.repositoryID, candidate.repositoryOwnerID)
 		if branchScope != nil {
 			basis = basis.WithBranchScope(branchScope(candidate.repo))
 		}

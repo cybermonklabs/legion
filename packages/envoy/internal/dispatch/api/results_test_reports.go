@@ -89,7 +89,8 @@ func (r testReportRead) decide(ctx context.Context, q queryer, check displaymode
 		basis = testreport.PullRequestHead(candidate.repo, target.commit)
 	}
 	answer, err := testreport.Decide(ctx, q, check.IssueKey, check.BlockID, check.Version,
-		basis.WithProject(r.project).WithBranchScope(testReportBranchScope(r.doc, check.BlockID, candidate.repo)))
+		basis.WithProject(r.project).WithRepositoryIdentity(candidate.repositoryID, candidate.repositoryOwnerID).
+			WithBranchScope(testReportBranchScope(r.doc, check.BlockID, candidate.repo)))
 	return testReportEvidence{declared: declared, answer: answer}, err
 }
 

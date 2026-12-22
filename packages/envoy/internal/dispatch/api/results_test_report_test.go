@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -29,6 +30,13 @@ func readerTestReportKind(t *testing.T, database *store.Store, commit, branch, k
 
 func readerTestReportFor(t *testing.T, database *store.Store, project, repo, commit, branch, kind string, run int64, bindings ...readerReportBinding) {
 	t.Helper()
+	readerTestReportForRepositoryIdentity(t, database, project, repo, commit, branch, kind, 42, 8, run, bindings...)
+}
+
+func readerTestReportForRepositoryIdentity(t *testing.T, database *store.Store, project, repo, commit, branch, kind string,
+	repositoryID, ownerID, run int64, bindings ...readerReportBinding,
+) {
+	t.Helper()
 	ctx := t.Context()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -37,9 +45,9 @@ func readerTestReportFor(t *testing.T, database *store.Store, project, repo, com
 	defer tx.Rollback(ctx)
 	var id int64
 	if err := tx.QueryRow(ctx, `insert into test_reports
-		(project, repository, repository_id, commit_sha, run_id, run_attempt, run_kind, payload_sha256, branch)
-		values ($6, $1, 42, $2, $3, 1, $5, repeat('a', 64), $4) returning id`,
-		repo, commit, run, branch, kind, project).Scan(&id); err != nil {
+		(project, repository, repository_id, repository_owner_id, commit_sha, run_id, run_attempt, run_kind, payload_sha256, branch)
+		values ($6, $1, $7, $8, $2, $3, 1, $5, repeat('a', 64), $4) returning id`,
+		repo, commit, run, branch, kind, project, repositoryID, ownerID).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	for _, b := range bindings {
@@ -367,4 +375,68 @@ func TestAPrivateIssueUsesOnlyItsProjectsTestReports(t *testing.T) {
 	if check.PassStands.Answer != "yes" || check.Report == nil || check.Report.RunID != 100 || len(check.Report.History) != 0 {
 		t.Fatalf("private issue uses a foreign declaration, veto, or history row: %+v, report %+v", check.PassStands, check.Report)
 	}
+}
+
+func TestARepositoryRepinKeepsOldTestReportsOnlyAsHistory(t *testing.T) {
+	t.Parallel()
+	t.Run("repository ID changes", func(t *testing.T) {
+		testRepositoryRepin(t, 84, 8)
+	})
+	t.Run("only owner ID changes", func(t *testing.T) {
+		testRepositoryRepin(t, 42, 9)
+	})
+}
+
+func testRepositoryRepin(t *testing.T, newRepositoryID, newOwnerID int64) {
+	t.Helper()
+	rig := newCheckStatesRig(t, headRuleVerification)
+	pin := func(project string, id, owner int64) {
+		t.Helper()
+		seedExec(t, rig.database, "pin the default repository", `
+			insert into project_default_repo_ids (project, repo, repo_id, owner_id)
+			values ($1, lower($2), $3, $4)
+			on conflict (project, repo) do update set repo_id = excluded.repo_id, owner_id = excluded.owner_id`,
+			project, ciJobRepository, id, owner)
+	}
+	const issuer = "OTHER"
+	if created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": issuer, "name": "Other report issuer"}, "alice"); created.Code != http.StatusCreated {
+		t.Fatalf("create the report issuer's project: %d %s", created.Code, created.Body)
+	}
+	setDefaultRepository(t, rig.handler, issuer, ciJobRepository)
+	pin(issuer, 42, 8)
+	pin(ciJobProject, 42, 8)
+	pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
+	settleOwed(t, rig)
+	binding := readerReportBinding{rig.issue, "k1", "//:one", "fail", 1}
+	readerTestReportFor(t, rig.database, issuer, ciJobRepository, eachHeadH1, "legion/work", "pull_request", 103, binding)
+	wantReportEvent(t, rig, eachHeadH1, "no", "fail", "test_fail")
+
+	pin(ciJobProject, newRepositoryID, newOwnerID)
+	inherited := checkOf(t, readResults(t, rig.handler, rig.issue), "k1")
+	if inherited.Report != nil || inherited.PassStands.Answer != "no" {
+		t.Fatalf("the old repository still declares the check after the re-pin: %+v, report %+v", inherited.PassStands, inherited.Report)
+	}
+	binding.outcome = "pass"
+	readerTestReportForRepositoryIdentity(t, rig.database, ciJobProject, ciJobRepository, eachHeadH1, "legion/work", "pull_request",
+		newRepositoryID, newOwnerID, 101, binding)
+	wantReportEvent(t, rig, eachHeadH1, "yes", "", "test_pass")
+
+	requireNewPass := func() {
+		t.Helper()
+		check := checkOf(t, readResults(t, rig.handler, rig.issue), "k1")
+		if check.PassStands.Answer != "yes" || check.Report == nil || check.Report.RunID != 101 {
+			t.Fatalf("the re-pinned repository did not decide the pass: %+v, report %+v", check.PassStands, check.Report)
+		}
+		if !slices.ContainsFunc(check.Report.History, func(old model.CheckReportObservation) bool {
+			return old.RunID == 103 && !old.Applicable && len(old.Tests) == 1 && old.Tests[0].Outcome == "fail"
+		}) {
+			t.Fatalf("the old repository failure must remain non-applicable history: %+v", check.Report.History)
+		}
+	}
+	requireNewPass()
+
+	readerTestReportFor(t, rig.database, issuer, ciJobRepository, eachHeadH1, "legion/work", "pull_request", 104)
+	wantEvents(t, "an empty inventory from the old repository cannot remove the declaration", settleOwed(t, rig))
+	requireNewPass()
 }

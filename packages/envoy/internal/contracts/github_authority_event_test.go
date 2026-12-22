@@ -77,10 +77,41 @@ func TestGitHubAuthorityEventNormalizerPublishesEachActionThatEndsAuthority(t *t
 	}
 }
 
-// An action that ends no authority is published nowhere: a repository's edit, an installation
-// made, unsuspended or given new permissions, repositories added to an installation, and an
-// authorization action GitHub does not send. So is an authority delivery that names no id of what
-// it would end, since the intake could end nothing by it.
+func TestGitHubAuthorityPublishesInstallationAccessGrants(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		kind, action, repositoryField string
+		wantAll                       bool
+	}{
+		{"installation", "created", "repositories", false},
+		{"installation_repositories", "added", "repositories_added", false},
+		{"installation", "unsuspend", "", true},
+	} {
+		t.Run(test.kind+"."+test.action, func(t *testing.T) {
+			body := authorityAction(t, "installation.deleted.provider-example.json", test.action)
+			delete(body, "repositories")
+			if test.repositoryField != "" {
+				body[test.repositoryField] = []any{map[string]any{"id": 1296269, "full_name": "Octo/First"}}
+			}
+			envelopes := authorityEnvelopes(t, test.kind, body)
+			if len(envelopes) != 1 {
+				t.Fatalf("published %d installation access events, want one", len(envelopes))
+			}
+			got, ok, err := DecodeGitHubAuthorityEvent(envelopes[0])
+			want := GitHubAuthorityEvent{Kind: test.kind, Action: test.action, InstallationID: 2,
+				Delivery: envelopes[0].SourceEventID, EveryRepository: test.wantAll}
+			if !test.wantAll {
+				want.RepositoryIDs = []int64{1296269}
+				want.RepositoryNames = []string{"octo/first"}
+			}
+			if err != nil || !ok || !reflect.DeepEqual(got, want) {
+				t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want %+v", got, ok, err, want)
+			}
+		})
+	}
+}
+
+// An unrelated action or a delivery without the identity needed for invalidation publishes no event.
 func TestGitHubAuthorityEventNormalizerPublishesNoOtherAction(t *testing.T) {
 	t.Parallel()
 	noRepositoryID := readGitHubEvent(t, "repository.privatized.provider-example.json")
@@ -95,10 +126,7 @@ func TestGitHubAuthorityEventNormalizerPublishesNoOtherAction(t *testing.T) {
 	}{
 		{"repository edited", "repository", authorityAction(t, "repository.privatized.provider-example.json", "edited")},
 		{"repository with no action", "repository", authorityAction(t, "repository.privatized.provider-example.json", "")},
-		{"installation created", "installation", authorityAction(t, "installation.deleted.provider-example.json", "created")},
-		{"installation unsuspend", "installation", authorityAction(t, "installation.suspend.provider-example.json", "unsuspend")},
 		{"installation new_permissions_accepted", "installation", authorityAction(t, "installation.deleted.provider-example.json", "new_permissions_accepted")},
-		{"installation_repositories added", "installation_repositories", authorityAction(t, "installation_repositories.removed.provider-example.json", "added")},
 		{"github_app_authorization granted", "github_app_authorization", authorityAction(t, "github_app_authorization.revoked.provider-example.json", "granted")},
 		{"repository with no id", "repository", noRepositoryID},
 		{"installation_repositories with no installation", "installation_repositories", noInstallation},

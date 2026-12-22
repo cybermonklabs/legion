@@ -43,8 +43,8 @@ const (
 // and the intake decides what each action ends.
 var githubAuthorityActions = map[string][]string{
 	GitHubAuthorityKindRepository:               {"created", "deleted", "renamed", "transferred", "publicized", "privatized", "archived", "unarchived"},
-	GitHubAuthorityKindInstallationRepositories: {"removed"},
-	GitHubAuthorityKindInstallation:             {"deleted", "suspend"},
+	GitHubAuthorityKindInstallationRepositories: {"added", "removed"},
+	GitHubAuthorityKindInstallation:             {"created", "deleted", "suspend", "unsuspend"},
 	GitHubAuthorityKindAuthorization:            {"revoked"},
 }
 
@@ -68,6 +68,8 @@ type GitHubAuthorityEvent struct {
 	// RepositoryIDs are the numeric ids of the repositories that the event names, in the order of
 	// the delivery. It is nil where the event names no repository.
 	RepositoryIDs []int64
+	// RepositoryNames are the normalized names in an installation access-grant delivery.
+	RepositoryNames []string
 	// EveryRepository is true where an installation delivery listed more repositories than the
 	// envelope's text bound holds (maxEnvelopeTextRunes). Then the event names every repository.
 	EveryRepository bool
@@ -110,11 +112,18 @@ func githubAuthorityPayload(event, repo string, body map[string]any) map[string]
 		}
 		data["account"] = nestedString(body, "installation", "account", "login")
 		listed := "repositories"
+		grantsAccess := action == "created" || action == "added" || action == "unsuspend"
 		if event == GitHubAuthorityKindInstallationRepositories {
 			listed = "repositories_removed"
+			if action == "added" {
+				listed = "repositories_added"
+			}
 		}
 		repositories := sliceValue(body[listed])
-		var ids strings.Builder
+		if grantsAccess && event == GitHubAuthorityKindInstallation && len(repositories) == 0 {
+			data["repositories_truncated"] = "true"
+		}
+		var ids, names strings.Builder
 		for _, repository := range repositories {
 			id := githubAuthorityID(mapValue(repository)["id"])
 			if id == "" {
@@ -134,9 +143,26 @@ func githubAuthorityPayload(event, repo string, body map[string]any) map[string]
 				ids.WriteByte(',')
 			}
 			ids.WriteString(id)
+			if grantsAccess {
+				name := strings.ToLower(stringValue(mapValue(repository)["full_name"]))
+				if name == "" {
+					continue
+				}
+				if names.Len()+len(name)+1 > maxEnvelopeTextRunes {
+					data["repositories_truncated"] = "true"
+					break
+				}
+				if names.Len() != 0 {
+					names.WriteByte(',')
+				}
+				names.WriteString(name)
+			}
 		}
 		if data["repositories_truncated"] == "" {
 			data["repository_ids"] = ids.String()
+			if names.Len() != 0 {
+				data["repository_names"] = names.String()
+			}
 		}
 	case GitHubAuthorityKindAuthorization:
 		id := githubAuthorityID(nested(body, "sender", "id"))
@@ -256,6 +282,13 @@ func DecodeGitHubAuthorityEvent(item Envelope) (GitHubAuthorityEvent, bool, erro
 				}
 				event.RepositoryIDs = append(event.RepositoryIDs, repository)
 			}
+		}
+		names, err := read("repository_names")
+		if err != nil {
+			return GitHubAuthorityEvent{}, false, err
+		}
+		if names != "" {
+			event.RepositoryNames = strings.Split(names, ",")
 		}
 	case GitHubAuthorityKindAuthorization:
 		if event.GitHubUserID, err = id("github_user_id", true); err != nil {

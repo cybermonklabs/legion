@@ -185,7 +185,7 @@ func TestAnOpenHeadReportEventComparesOnlyScopedDecidingEvidence(t *testing.T) {
 	// This accepted inventory predates the branch restriction. Its other-branch failure remains
 	// in history, but is not in the active declaration list.
 	if _, inserted, err := testreport.Insert(t.Context(), r.db.Pool, testreport.Report{
-		Project: "ACME", Repository: "acme/widgets", RepositoryID: 44,
+		Project: "ACME", Repository: "acme/widgets", RepositoryID: 44, RepositoryOwnerID: 11,
 		Commit: group.Commit, RunID: group.RunID, RunAttempt: group.RunAttempt, RunKind: group.RunKind,
 		Branch: group.Branch, PayloadSHA256: "older-scoped-fixture",
 	}, []testreport.Binding{
