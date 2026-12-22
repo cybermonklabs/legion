@@ -4,7 +4,6 @@ package docs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -607,10 +606,10 @@ func TestJobRowTheNearBoundDocumentsWithAnUnreadableBlockSlowedPastH(t *testing.
 				if baseErr != nil {
 					printRow("hold-path/unreadable-near-bound", jobWrite{path: "upload", took: took, holds: holds, spellings: spellings}, name,
 						fields("base-refusal", took, before, reference, ratio, 0), countsField(counts))
-					for _, kind := range []error{pmdoc.ErrMisreadRendering, pmdoc.ErrRenderingRefused} {
-						if errors.Is(refusal, kind) != errors.Is(baseErr, kind) {
-							t.Fatalf("the upload answered %v, want the release before's refusal %v", refusal, baseErr)
-						}
+					// The upload's answer is the release before's refusal in its words after the
+					// write's own refusal (renderTreeError), which keeps no kind of it.
+					if refusal == nil || !strings.HasSuffix(refusal.Error(), baseErr.Error()) {
+						t.Fatalf("the upload answered %v, want the release before's refusal %v", refusal, baseErr)
 					}
 					if refusal == nil || took < holdBound || took > before+holdBound+bound {
 						t.Fatalf("the upload took %s, %s of it before its place, and answered %v, want the release before's refusal within %s after H (%s)", took, before, refusal, bound, holdBound)
