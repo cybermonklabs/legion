@@ -46,8 +46,10 @@ type InsertBarrier struct {
 }
 
 // HeldInsert is an insert an InsertBarrier holds: the server that runs it, its query id, the keys
-// of the rows of events.bus it inserted that the barrier watches, in order, and when the server
-// began it, its time in system.processes taken from the moment Await read it.
+// of the rows of events.bus it inserted that the barrier watches, in order, and Began, a moment no
+// later than the one the server began it: the moment Await asked for its time in
+// system.processes, less that time. The server reads that time after the question leaves, so a
+// slow answer moves Began earlier, never later.
 type HeldInsert struct {
 	Server  string
 	QueryID string
@@ -100,6 +102,7 @@ func (b *InsertBarrier) Await(t testing.TB, deadline time.Time) HeldInsert {
 				continue
 			}
 			id, _, _ := strings.Cut(ids, "\n")
+			asked := time.Now()
 			elapsed := b.query(t, server, "SELECT elapsed FROM system.processes WHERE query_id = "+quote(id))
 			if elapsed == "" {
 				return reading{passed: server + "'s insert " + id + " of key " + strconv.FormatUint(b.trigger, 10) + " is no longer running"}, true
@@ -108,7 +111,7 @@ func (b *InsertBarrier) Await(t testing.TB, deadline time.Time) HeldInsert {
 			if err != nil {
 				t.Fatalf("%s's system.processes answered the elapsed time %q for %s", server, elapsed, id)
 			}
-			held := HeldInsert{Server: server, QueryID: id, Began: time.Now().Add(-time.Duration(seconds * float64(time.Second)))}
+			held := HeldInsert{Server: server, QueryID: id, Began: asked.Add(-time.Duration(seconds * float64(time.Second)))}
 			held.Keys = b.keys(t, server, "query_id = "+quote(id))
 			return reading{held: held}, true
 		}
