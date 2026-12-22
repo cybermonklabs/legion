@@ -345,7 +345,7 @@ func deliverApprovalRun(t *testing.T, r *WindowReconcile, number int, head strin
 		suite := lane.id + 100000
 		messages = append(messages, ciEnvelope(contracts.GithubCheckSuite, delivery(), fmt.Sprintf(`{"action":"completed","check_suite":{"id":%d,`+
 			`"head_sha":%q,"head_branch":"feature-%d","status":"completed","conclusion":"success","latest_check_runs_count":1,`+
-			`"updated_at":"2026-01-01T00:20:00Z","app":{"id":15368,"slug":"github-actions"},"pull_requests":[{"number":%d}]},`+
+			`"created_at":"2026-01-01T00:05:00Z","updated_at":"2026-01-01T00:20:00Z","app":{"id":15368,"slug":"github-actions"},"pull_requests":[{"number":%d}]},`+
 			`"repository":{"id":%d,"full_name":"acme/widgets"}}`, suite, head, number, number, windowLaneRepoIDs["acme/widgets"])))
 		messages = append(messages, ciEnvelope(contracts.GithubWorkflowRun, delivery(), fmt.Sprintf(`{"action":"completed","workflow_run":{"id":%d,`+
 			`"run_attempt":1,"check_suite_id":%d,"head_sha":%q,"path":".github/workflows/%s.yaml","event":"pull_request",`+

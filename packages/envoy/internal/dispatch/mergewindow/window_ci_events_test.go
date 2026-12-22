@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -47,6 +48,10 @@ func TestTheWindowRecordsAFailedRunFromTheEventFedRecordAndReadsOnlyItsApprovalC
 	t.Parallel()
 	requireDatabaseInCI(t)
 	database := storetest.Open(t)
+	// The record holds a head whole only on a lane activated before its facts' GitHub times
+	// (cievents.GapLaneNotActive, GapBeforeActivation); the feed's times all come after
+	// cieventstest.LaneActivatedAt.
+	cieventstest.ActivateLongAgo(t, database.Pool)
 	record := cievents.StoreReader{Queryer: database.Pool}
 	h := mergewindowtest.NewHarness(t, database, mergewindowtest.WithApprovalCheck(legionVerification), mergewindowtest.CountGitHub(),
 		mergewindowtest.WithCIReader(record))
@@ -66,7 +71,7 @@ func TestTheWindowRecordsAFailedRunFromTheEventFedRecordAndReadsOnlyItsApprovalC
 		laneEnvelope(t, contracts.GithubCheckSuite, "completed", "lane-suite", map[string]any{"action": "completed", "repository": repository,
 			"check_suite": map[string]any{"id": laneSuite, "head_sha": head, "head_branch": "b1", "status": "completed", "conclusion": "failure",
 				"latest_check_runs_count": 1, "app": map[string]any{"id": 15368, "slug": "github-actions"},
-				"pull_requests": []any{map[string]any{"number": 1}}, "updated_at": "2026-12-19T05:02:00Z"}}),
+				"pull_requests": []any{map[string]any{"number": 1}}, "created_at": "2026-12-19T04:59:00Z", "updated_at": "2026-12-19T05:02:00Z"}}),
 		laneEnvelope(t, contracts.GithubWorkflowRun, "completed", "lane-workflow-run", map[string]any{"action": "completed",
 			"repository": map[string]any{"id": laneRepository, "full_name": mergewindowtest.Repo, "default_branch": "main"},
 			"workflow_run": map[string]any{"id": laneWorkflowRun, "name": "CI", "run_attempt": 1, "check_suite_id": laneSuite, "head_sha": head,
