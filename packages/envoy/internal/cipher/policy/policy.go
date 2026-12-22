@@ -906,8 +906,7 @@ type CredentialPolicies interface {
 type Set struct {
 	// Head is the committed complete identity. Revision zero means this set has no committed
 	// revision and cannot be used by a serving request machine.
-	Head     policyrev.Head
-	policies CredentialPolicies
+	Head policyrev.Head
 	// observed is every source's raw metadata, including refused and pending sources. It
 	// excludes value versions and local value-read outcomes.
 	observed map[string]*sourceMetadata
@@ -971,9 +970,6 @@ type Set struct {
 	// carries its own proxy tag.
 	redundantProxy []string
 }
-
-// Policies returns nil if the set has no Cedar snapshot.
-func (s *Set) Policies() CredentialPolicies { return s.policies }
 
 // ProfilesOf is the names of the profiles of other names the set's profiles file makes from
 // source, in the file's order, whether they pass or fail (Profiles.Of): such a source is served

@@ -699,8 +699,7 @@ type Config struct {
 	// list, getRepositoryInstallation's, is 403 APP_REPOSITORY_NOT_PERMITTED before anything is
 	// signed. An account no entry names keeps its operations unscoped. Each account's list is kept
 	// on its BROKER_API_ACCOUNTS entry (api.Account.Repositories), not in this field.
-	AppOperations      map[string]appops.Binding
-	LegacyGitHubInputs LegacyGitHubInputs
+	AppOperations map[string]appops.Binding
 	// BROKER_DIRECTORY_URL: the base URL of the Directory API the broker reads each group's
 	// members at (internal/cipher/groups), an absolute https URL, or http to a loopback host for a
 	// run on one machine, since the reader account's token goes to it; read without the slashes it
@@ -3723,7 +3722,6 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := scopeAppRepositories(cfg.APIAccounts, "BROKER_GITHUB_APP_REPOSITORIES", getenv("BROKER_GITHUB_APP_REPOSITORIES")); err != nil {
 		return Config{}, err
 	}
-	cfg.LegacyGitHubInputs = legacyGitHubInputs(cfg.AppOperations, cfg.APIAccounts, cfg.PolicyConfiguration)
 	// Each kind of entry needs the issuer whose tokens its callers present, and only that one: a
 	// deployment whose callers are all Google accounts is told about no cluster, and one whose
 	// callers are all Kubernetes accounts needs no Google audience. Each provider answers for

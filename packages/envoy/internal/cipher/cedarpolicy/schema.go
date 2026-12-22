@@ -25,15 +25,6 @@ var loadValidator = sync.OnceValues(func() (*validate.Validator, error) {
 	return validate.New(s, validate.WithStrict()), nil
 })
 
-// Schema returns Cipher's read-only resolved schema. An invalid embedded schema is a build defect.
-func Schema() *resolved.Schema {
-	s, err := loadSchema()
-	if err != nil {
-		panic(err)
-	}
-	return s
-}
-
 func CheckSchema(text []byte) error {
 	_, err := checkedSchema(text)
 	return err
