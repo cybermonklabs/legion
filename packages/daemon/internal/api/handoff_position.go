@@ -230,12 +230,17 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			return err
 		}
 		// The base of the completing task's pull request, where it is a need's branch or its join
-		// branch rather than the issue's default branch (record.StoredPlan.BaseOf): the
-		// implementer's completion is held to a pull request against it (implementationPullRequest).
+		// branch rather than the issue's default branch: the base the task started on where a later
+		// version moved the plan's answer (record.PlanTask.StartedBase), else the plan's
+		// (record.StoredPlan.BaseOf). The implementer's completion is held to a pull request against
+		// it (implementationPullRequest).
 		if pos.plan != nil && !pos.noStep {
 			base, err := pos.plan.BaseOf(*issue, pos.task)
 			if err != nil {
 				return err
+			}
+			if row, ok := pos.plan.TaskOf(pos.task); ok && row.StartedBase != "" {
+				base = row.StartedBase
 			}
 			if base != issue.DefaultBranch {
 				pos.base = base
@@ -415,7 +420,7 @@ func (s *server) readCompletionRetro(ctx context.Context, tx pgx.Tx, p *completi
 
 	// A retro phase that was still running at the close has no marker. Only the same
 	// claim, generation and entry can report the retro the close kept for its turn.
-	run, entry := servedRetroEntry(c)
+	run, entry := servedRetroEntry(c, p.retroRole())
 	if run == 0 || entry == 0 {
 		return nil
 	}
@@ -440,10 +445,20 @@ func (s *server) readCompletionRetro(ctx context.Context, tx pgx.Tx, p *completi
 	return nil
 }
 
-// servedRetroEntry reads the generation and entry together. A confirmed phase or look replaces
-// a retained retro turn; an unread delivery cannot lend its entry to the retired generation.
-func servedRetroEntry(c supervise.Claim) (uint64, int64) {
-	role := record.PlaceRole(record.PlaceRetro, record.PlanStep{})
+// retroRole is the role the claim serves a retro under: its run's recorded role where that run is
+// the retro's (stepRole), which a start names after the task's last implementation step, so a
+// custom implementation role's retro is served under that role; else the implementer.
+func (p completionPosition) retroRole() claim.Role {
+	if p.completion == phase.Retro {
+		return p.stepRole(claim.RoleImplementer)
+	}
+	return claim.RoleImplementer
+}
+
+// servedRetroEntry reads the generation and entry together of the retro c serves under role. A
+// confirmed phase or look replaces a retained retro turn; an unread delivery cannot lend its entry
+// to the retired generation.
+func servedRetroEntry(c supervise.Claim, role claim.Role) (uint64, int64) {
 	deliveryRole, retired := role, c.RoleEntries[role].Served
 	if supervise.OwnRole(c.Role, role) {
 		deliveryRole, retired = "", c.ServedEntry

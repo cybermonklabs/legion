@@ -191,7 +191,7 @@ func legacyAgentWaitStartsAfterTheMigration(t *testing.T, kept bool) {
 // seedLegacyRetroWait seeds key with tasks x and r, each of whose implementation steps agent k
 // works: x implements at its step 1 with its pull request open at head-x, and r, which needs x and
 // so is the plan's one task no task needs, stands at its retro waiting for k, as the release before
-// wrote that wait. r's line holds its retro (record.StoredPlan.MergingTask, linesOf).
+// wrote that wait. r's line holds its retro (record.StoredPlan.MergesTask, linesOf).
 func seedLegacyRetroWait(t *testing.T, pool *store.Pool, records *record.Postgres, key string) {
 	t.Helper()
 	ctx := context.Background()

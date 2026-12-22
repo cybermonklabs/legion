@@ -141,9 +141,6 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/freshsession.go", "server.answersAsBefore", "at.restore < entryNumber(claimStartContract)"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(claimStartContract)"),
 	}},
-	{row: "A plan rating is required", compares: []comparisonSite{
-		comparedIn("internal/api/handoff.go", "server.answerCompletion", "c.PluginContract >= PlanRatingContract"),
-	}},
 	// The daemon that knows no contract of its own marks no edge (Deps.PluginContract 0), which
 	// is the roll edge's own first term.
 	{row: "The roll edge", compares: []comparisonSite{
@@ -211,12 +208,12 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/controller.go", "server.registerController", "req.PluginContract != DaemonAPIVersion()"),
 		comparedIn("internal/api/controller.go", "server.refuseIfStaleController", "stored.PluginContract == DaemonAPIVersion()"),
 	}},
-	// A claim of a role the deployment defines that registers from a plugin below
+	// A claim of a role the issue's plan defines that registers from a plugin below
 	// deploymentRolesContract's entry, where no relaunch can move it onto a newer plugin, is refused
 	// before its machine records it, since the answer's role is read with an enumeration of
 	// Legion's six there (TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt).
-	{row: "A deployment role's registration", compares: []comparisonSite{
-		comparedIn("internal/api/claims.go", "server.refusedDeploymentRole", "pluginContract >= first"),
+	{row: "A plan role's registration", compares: []comparisonSite{
+		comparedIn("internal/api/claims.go", "server.refusedPlanRole", "pluginContract >= first"),
 	}},
 }
 

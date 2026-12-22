@@ -135,6 +135,20 @@ func TestStepBackwardOfTheTesterMovesTheTaskBack(t *testing.T) {
 	}
 }
 
+func TestBackwardTargetNamesTwoEarlierPlacesOfOnePhase(t *testing.T) {
+	t.Parallel()
+	task := Task{At: 5, Line: []LineStep{
+		{Phase: Implementing},
+		{Phase: Planning},
+		{Phase: Implementing},
+		{Phase: Implementing},
+		{Phase: Accepting},
+	}}
+	if target, choices := backwardPlace(task, Accepting, Implementing); target != 0 || !slices.Equal(choices, []int64{3, 4}) {
+		t.Fatalf("backwardPlace to implementing = (%d, %v), want (0, [3 4])", target, choices)
+	}
+}
+
 func TestStepBackwardRefusals(t *testing.T) {
 	t.Parallel()
 	reentered := s6At(3)
@@ -149,6 +163,14 @@ func TestStepBackwardRefusals(t *testing.T) {
 	notBefore.ReturnTo, notBefore.To = 3, Testing
 	staleGeneration := testerBack()
 	staleGeneration.Role, staleGeneration.Generation = Architect, 2
+	repeatedImplementing := ownerAt(false, 5)
+	repeatedImplementing.Tasks[0].Line = []LineStep{
+		{Phase: Implementing, Role: Implementer, Claim: "i1", Implements: true},
+		{Phase: Implementing, Role: Implementer, Claim: "i2", Implements: true},
+		{Phase: Testing, Role: Tester, Claim: "t"},
+		{Phase: Reviewing, Role: Reviewer, Claim: "v"},
+		{Phase: Accepting, Role: Architect, Claim: "L-1/architect", Type: "acceptance", Owner: true, Key: "owner"},
+	}
 	for _, c := range []struct {
 		name string
 		s    State
@@ -164,6 +186,10 @@ func TestStepBackwardRefusals(t *testing.T) {
 		// engine_test.go's TestABackwardMoveNoRowServesIsRefused.
 		{"no earlier place runs as the phase named", s6At(3), toReviewing, "BACKWARD_REFUSED",
 			backwardUnservedWords(Testing, Reviewing, Tester, "L-7")},
+		{"more than one earlier place runs as the phase named", repeatedImplementing, ownerBack(Implementing, 0), "BACKWARD_REFUSED",
+			"task a of L-7 has more than one earlier step that runs as implementing; the two nearest are 1 (implementer) and 2 (implementer), " +
+				"so a move back to implementing does not say which one the task returns to; this move changed nothing. A move back from accepting names " +
+				"the place with request_backward_move and returnTo, sent by the architect."},
 		// deployment_step_test.go's TestABackwardMoveNamesItsPlaceWithReturnTo.
 		{"returnTo names a step of another phase", s6At(3), wrongPhase, "BACKWARD_REFUSED",
 			backwardReturnPhaseWords(1, 1, Planner, "a", Planning, Implementing)},

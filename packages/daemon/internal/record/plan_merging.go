@@ -17,7 +17,14 @@ func (p StoredPlan) TaskMerges(task PlanTask) bool {
 			}
 		}
 	}
-	return plan.TaskMerges(task.Block(), needed, len(task.Needs) == 0 && p.Implements(task.Task))
+	return plan.TaskMerges(task.Block(), needed, len(task.Needs) == 0 && stepsImplement(p.Steps[task.Task]))
+}
+
+// stepsImplement says whether a task on steps, its stored steps, does work of the type
+// implementation: a step of that type, or no stored step at all, since such a task runs the
+// project's default steps, which hold one.
+func stepsImplement(steps []PlanStep) bool {
+	return len(steps) == 0 || implements(steps)
 }
 
 // MergesTask says whether the task of p whose id is id merges by itself (TaskMerges): its line ends
@@ -37,7 +44,7 @@ func (p *StoredPlan) MergingTasks() []string {
 	if p == nil {
 		return nil
 	}
-	return mergingOf(p.Tasks, p.Implements)
+	return mergingOf(p.Tasks, func(id string) bool { return stepsImplement(p.Steps[id]) })
 }
 
 // WorksLinks says whether task of p works the pull requests its issue links that no task holds:
@@ -54,7 +61,7 @@ func (p *StoredPlan) WorksLinks(task string) bool {
 }
 
 // mergingOf is each of tasks, one plan's, that merges by itself (plan.Merging), in id order, where
-// implements says whether the task of an id has a step of the type implementation.
+// implements says whether the task of an id does work of the type implementation (stepsImplement).
 func mergingOf(tasks []PlanTask, implements func(string) bool) []string {
 	shape := make([]plan.Task, len(tasks))
 	for i := range tasks {

@@ -161,7 +161,7 @@ func TestALateReportIsTakenAfterAnEventAndRefusedWhileItsTaskIsHeld(t *testing.T
 		move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 		// The type is forged: no plan of this release writes it. Each failed step of Legion's a plan
 		// can hold comes after its implementer (plan.Supported), so only a stored type that no plan
-		// gives, or a role of the deployment standing before the implementer, reaches the engine's
+		// gives, or a plan-defined role standing before the implementer, reaches the engine's
 		// stop of a return with nowhere to go (returnTarget), which holds the issue.
 		if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
 			t.Fatalf("store the implementer step's type as review: %v", err)
