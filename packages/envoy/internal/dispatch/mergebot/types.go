@@ -81,12 +81,10 @@ const WaitsRulesetNotCutOver LandingWait = "ruleset_not_cut_over"
 // Member is one pull request of a Group: its number, the head the group holds it at, and its
 // delivery rank as the window read it at that pass.
 type Member struct {
-	Number       int
-	Head         string
-	Rank         mergewindow.DeliveryRank
-	Lower        int // the member this pull request is stacked on, 0 for none
-	OrderLink    string
-	OrderHolders []int
+	Number int
+	Head   string
+	Rank   mergewindow.DeliveryRank
+	Lower  int // the member this pull request is stacked on, 0 for none
 }
 
 // LeftOut is one pull request of the window's admission list that a Group does not hold: its
