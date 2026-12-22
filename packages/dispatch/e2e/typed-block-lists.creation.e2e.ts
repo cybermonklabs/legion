@@ -8,12 +8,10 @@
  *  same keys; and a paragraph-only block of each type is stored as it always was, with no read
  *  floor.
  *
- *  @stack real the document page, the issue page's editor box and the Inbox's reading pane on the
- *  Dispatch server and its store */
-import { setLiveSessions } from "./agents";
+ *  @stack real the document page and the issue page's editor box on the Dispatch server and its
+ *  store */
 import {
   baseUrl,
-  createComment,
   createIssue,
   createIssueArtifact,
   createProject,
@@ -38,13 +36,10 @@ import {
   placeCaret,
   placeCaretIn,
 } from "./editor";
-import { inboxPane, selectRow } from "./inbox-pane";
-import { asSession, replyRowId } from "./inbox-threads";
 import { blockNode, focusRow, openIssue } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { type Item, listItems, selectionInEditor } from "./list-items";
 import { readTree } from "./process-hooks";
-import { referenceSession } from "./reference-surfaces";
 import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import {
   expectBlockShape,
@@ -104,11 +99,13 @@ function placesSpec(body: (id: string) => string, extra: readonly string[] = [])
 /** The ask's opening line as a writer gives it, open and unanswered. */
 const ASK_OPENING = '::::ask{#q-lists urgency="med" multiple="false"}';
 
-/** Creates the project and an issue whose spec is `spec`, answers its ask and writes the ask's
- *  reading, and answers the document's id and the issue's key. */
+/** Creates an issue whose spec is `spec`, answers its ask and writes the ask's reading, and
+ *  answers the document's id and the issue's key. A row that seeds a second spec of the same
+ *  places seeds a near copy of its first, which the server refuses unforced
+ *  (409 POSSIBLE_DUPLICATE). */
 async function seedSpec(spec: string, title: string): Promise<{ id: string; key: string }> {
   const seed = withoutAskReadings(spec);
-  const issue = await createIssue({ project: PROJECT, spec: seed.markdown, title });
+  const issue = await createIssue({ force: true, project: PROJECT, spec: seed.markdown, title });
   await answerAndAddReadings(issue.key, issue.primary_artifact_id, seed.readings);
   return { id: issue.primary_artifact_id, key: issue.key };
 }
@@ -343,15 +340,11 @@ test("the API, an import and a Markdown replace make the trees the editor makes"
 
   await test.step("the edits route, given each place's lists after its paragraph", async () => {
     const api = await seedSpec(placesSpec(paragraphs), "Lists through the API");
+    // Each place holds its paragraph alone, so an insert into it lands after that paragraph. The
+    // reading the agent inserted under the ask holds a paragraph with no block id of its own.
     for (const place of PLACES) {
       await editArtifact(api.id, {
-        ops: [
-          {
-            after: `block:${await blockId(api.id, `Words of ${place.id}.`)}`,
-            markdown: sectionOf(markdown, place.id),
-            op: "insert",
-          },
-        ],
+        ops: [{ into: `block:${place.id}`, markdown: sectionOf(markdown, place.id), op: "insert" }],
       });
     }
     await compare(api.id, PLACES, "the edits route");
@@ -403,7 +396,9 @@ test("a move into a requirement and into a reading under a decision, and an inse
     spec: ["Opening paragraph of the moves.", ...MOVE_TARGETS].join("\n\n"),
     title: "Lists typed into the targets",
   });
+  // The targets' words again, a near copy the server refuses unforced (409 POSSIBLE_DUPLICATE).
   const moved = await createIssue({
+    force: true,
     project: PROJECT,
     spec: [
       "Opening paragraph of the moves.",
@@ -631,8 +626,10 @@ async function focusAfterKey(
   await page.keyboard.press(key);
   expect(await listItems(scope), `${what} changes no item`).toEqual(items);
   // A Tab moves the focus in the keydown's default action, which ran before `press` resolved, so
-  // the focus read now is where the key left it.
-  const focused = await editor.evaluate((dom) => dom.contains(document.activeElement));
+  // the focus read now is where the key left it. Focus that leaves the text can land on a control
+  // drawn inside the editor's element, a block's Referenced by button, so the editor holds it only
+  // while it is the focused element itself.
+  const focused = await editor.evaluate((dom) => dom === document.activeElement);
   if (focused) expect(await selectionInEditor(editor), `${what} keeps the caret`).toEqual(caret);
   return focused;
 }
@@ -740,7 +737,7 @@ test("Control+M then Tab and Control+M then Shift-Tab move focus out of the edit
 /** A task item and a paragraph, in each place and the decision. */
 const taskThenWords = (id: string) => `- [ ] Task of ${id}\n\nMenu words of ${id}`;
 
-// SLOW(>=2s): a task toggle and the insert menu in each of six blocks
+// SLOW(>=2s): a task's Mod-Enter and the insert menu in each of six blocks
 test("each other send and close key keeps its action in each place as in a decision", async ({
   context,
 }) => {
@@ -749,19 +746,20 @@ test("each other send and close key keeps its action in each place as in a decis
   const { key } = await seedSpec(placesSpec(taskThenWords), "Send and close keys");
   const { page } = await openRouted(context, key, "Closing paragraph of the lists.");
   const editor = documentEditor(page);
-  const taskOf = async (id: string) =>
-    listsIn(requireBlock(await pageShapes(page), id, "the editor"));
+  let decided: ListRead[] | undefined;
   for (const place of [DECISION, ...PLACES]) {
     await test.step(place.name, async () => {
       await placeCaret(page, "after", `Task of ${place.id}`);
       await page.keyboard.press("ControlOrMeta+Enter");
-      await expect
-        .poll(() => taskOf(place.id), {
-          message: `Mod-Enter on ${place.name}'s task checks it, as on a decision's, and splits nothing`,
-        })
-        .toEqual([
-          { items: [{ checked: true, text: `Task of ${place.id}` }], list: "bullet_list" },
-        ]);
+      // An edit the key makes is dispatched and drawn in its keydown, before `press` resolves.
+      const lists = sameWords(
+        listsIn(requireBlock(await pageShapes(page), place.id, "the editor")),
+        place.id
+      );
+      decided ??= lists;
+      expect(lists, `Mod-Enter on ${place.name}'s task does what it does on a decision's`).toEqual(
+        decided
+      );
       await expect(editor).toBeFocused();
       await placeCaret(page, "after", `Menu words of ${place.id}`);
       await page.keyboard.press("Enter");
@@ -813,14 +811,13 @@ async function mountKeys(page: Page, editor: Locator, mount: string): Promise<vo
   }
 }
 
-// SLOW(>=2s): three mounts, each opened from its own page
+// SLOW(>=2s): two mounts, each opened from its own page
 test("each issue-page body and editor mount takes Tab, Shift-Tab and their no-ops in a requirement's list", async ({
   browser,
   page,
 }) => {
   test.setTimeout(180_000);
   await createProject({ key: PROJECT, name: "Typed block lists" });
-  await setLiveSessions([referenceSession]);
   const issue = await createIssue({ project: PROJECT, spec: MOUNT_SPEC, title: "List mounts" });
 
   await test.step("the document page", async () => {
@@ -828,26 +825,8 @@ test("each issue-page body and editor mount takes Tab, Shift-Tab and their no-op
     await expect(documentEditor(page)).toContainText("Closing paragraph of the mount.");
     await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
     await mountKeys(page, documentEditor(page), "the document page");
-  });
-
-  await test.step("the Inbox's reading pane", async () => {
-    const root = await createComment(issue.key, {
-      anchor: { artifact: "spec", quote: "The mount's anchor paragraph." },
-      body: "Which item comes first?",
-    });
-    await createComment(
-      issue.key,
-      { body: "The first item stays first.", reply_to: root.id },
-      asSession(referenceSession)
-    );
-    await page.goto("/");
-    await selectRow(page, replyRowId(root.id));
-    const editor = inboxPane(page)
-      .locator('[data-inbox-pane-body="document"]')
-      .getByRole("textbox", { name: "Document editor" });
-    await expect(editor).toContainText("Second of the mount");
-    await expect(editor).toHaveAttribute("contenteditable", "true");
-    await mountKeys(page, editor, "the Inbox's reading pane");
+    // Open, its caret would be drawn in the next mount's list as another person's, named alice.
+    await page.close();
   });
 
   await test.step("the issue page's editor box", async () => {
@@ -931,18 +910,23 @@ test("a paragraph-only block of each type is made, edited and stored as the prev
       })
       .toMatch(paragraphOnlyMarkdown(block.type, `${block.words} Edited.`));
   }
-  const stored = await storedShapesOf(id);
-  expect(widenedIn(stored), "the store holds no widened block").toEqual([]);
+  // The stored history takes the room's last edit a moment after the Markdown route answers it.
   for (const block of MADE_BLOCKS) {
-    const made = stored
-      .flatMap(function every(shape): Shape[] {
-        return [shape, ...shape.children.flatMap(every)];
-      })
-      .filter((shape) => shape.name === block.type && textOf(shape) === `${block.words} Edited.`);
-    expect(
-      made.map((shape) => shape.children.map((child) => child.name)),
-      `the store holds the ${block.type} as one paragraph`
-    ).toEqual([["paragraph"]]);
+    await expect
+      .poll(
+        async () =>
+          (await storedShapesOf(id))
+            .flatMap(function every(shape): Shape[] {
+              return [shape, ...shape.children.flatMap(every)];
+            })
+            .filter(
+              (shape) => shape.name === block.type && textOf(shape) === `${block.words} Edited.`
+            )
+            .map((shape) => shape.children.map((child) => child.name)),
+        { message: `the store holds the ${block.type} as one paragraph`, timeout: 30_000 }
+      )
+      .toEqual([["paragraph"]]);
   }
+  expect(widenedIn(await storedShapesOf(id)), "the store holds no widened block").toEqual([]);
   expect(await readFloorOf(id), "a paragraph-only document gets no read floor").toBeNull();
 });

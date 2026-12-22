@@ -36,7 +36,7 @@ import {
 import { changeOf, clientDoc, contextOn, paragraphText } from "./document-checks";
 import { documentEditor, paste, placeCaret } from "./editor";
 import { keptEditsLine, storedRows } from "./kept-edits";
-import { killProcess, startProcess, stopProcess } from "./process-control";
+import { deregisterKilledProcess, killProcess, startProcess, stopProcess } from "./process-control";
 import { yjsStateOn } from "./process-hooks";
 import { sql } from "./psql";
 import { type Browser, expect, type Page, test } from "./test";
@@ -185,30 +185,28 @@ test("case1 a list inside a decision and a heading at the top level are stored a
   }
 });
 
-/** Drops `html` onto the requirement's last paragraph, as a drag from another page does. */
-async function dropOnRequirement(page: Page, html: string): Promise<void> {
-  const target = documentEditor(page).locator('[data-block-id="r-case"] p').last();
-  // The caller's Enter made this paragraph and the editor drew it before `press` resolved, so its
-  // box is laid out at this instant.
-  const box = await target.boundingBox();
-  if (box === null) throw new Error("the requirement's last paragraph is not drawn");
-  await documentEditor(page).evaluate(
-    (root, { html, x, y }) => {
-      const data = new DataTransfer();
-      data.setData("text/html", html);
-      data.setData("text/plain", "");
-      root.dispatchEvent(
-        new DragEvent("drop", {
-          bubbles: true,
-          cancelable: true,
-          clientX: x,
-          clientY: y,
-          dataTransfer: data,
-        })
-      );
-    },
-    { html, x: box.x + 8, y: box.y + box.height / 2 }
-  );
+/** Drops `html` onto the paragraph that holds the caret, as a drag from another page does. */
+async function dropAtCaret(page: Page, html: string): Promise<void> {
+  await documentEditor(page).evaluate((root, html) => {
+    const anchor = getSelection()?.anchorNode ?? null;
+    const paragraph = (anchor instanceof Element ? anchor : anchor?.parentElement)?.closest("p");
+    if (paragraph === null || paragraph === undefined || !root.contains(paragraph)) {
+      throw new Error("the caret is in no paragraph of the editor");
+    }
+    const box = paragraph.getBoundingClientRect();
+    const data = new DataTransfer();
+    data.setData("text/html", html);
+    data.setData("text/plain", "");
+    root.dispatchEvent(
+      new DragEvent("drop", {
+        bubbles: true,
+        cancelable: true,
+        clientX: box.x + 8,
+        clientY: box.y + box.height / 2,
+        dataTransfer: data,
+      })
+    );
+  }, html);
 }
 
 /** A three-item list as HTML, its items named `item(n)`. */
@@ -264,7 +262,7 @@ const DECLINED_INPUTS: readonly {
     kept: (on) => [`first dropped on ${on}`, `second dropped on ${on}`, `third dropped on ${on}`],
     name: "a drop of a three-item list",
     put: (page, on) =>
-      dropOnRequirement(
+      dropAtCaret(
         page,
         htmlList((n) => `${n} dropped on ${on}`)
       ),
@@ -329,12 +327,25 @@ for (const input of DECLINED_INPUTS) {
   });
 }
 
+/** Whether the row running killed Dispatch B, whose registry row it then owes the rows after it. */
+let killedThePreviousRelease = false;
+
 /** Kills Dispatch B, the previous release, which leaves its registry row, and waits until its
  *  heartbeat has left Dispatch A's live window. */
 async function killThePreviousRelease(): Promise<void> {
   await killProcess("b");
+  killedThePreviousRelease = true;
   await previousReleaseLeftTheWindow();
 }
+
+// The registry keeps a killed process's row for `processes.PruneAge`, and a later row waits until
+// no row of the previous release is left (`stopThePreviousRelease`), so a row that killed B
+// deletes that row as B's own deregister would have.
+test.afterEach(async () => {
+  if (!killedThePreviousRelease) return;
+  killedThePreviousRelease = false;
+  await deregisterKilledProcess("b");
+});
 
 // SLOW(>=2s): two live windows of Dispatch A's registry and a re-check pass
 test("case4 after a re-check, with no reload, the open head pages learn creation is allowed: the line goes, a list typed in a requirement is stored and relayed, and a server write's list is stored", async ({
@@ -344,7 +355,13 @@ test("case4 after a re-check, with no reload, the open head pages learn creation
   await previousReleaseServesThisPage();
   await previousReleaseLive();
   const { id, key } = await seedCase("Allowed after a re-check");
-  const written = await createIssue({ project: PROJECT, spec: CASE_SPEC, title: "A server write" });
+  // The case's own spec again, a near copy the server refuses unforced (409 POSSIBLE_DUPLICATE).
+  const written = await createIssue({
+    force: true,
+    project: PROJECT,
+    spec: CASE_SPEC,
+    title: "A server write",
+  });
   const pages = await pagesOnBoth(browser, key);
   try {
     for (const { on, open } of pages) {

@@ -10,8 +10,11 @@
  *  @stack real two Dispatch processes over one Postgres, B the previous release's envoy-dispatch
  *  serving this build's dist (e2e/creation-hold-rollback-run.sh), each page's document sockets
  *  routed */
+import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
+
 import { createIssue, createProject } from "./api";
 import { builtSchemaVersion, installedVersion } from "./block-schema";
+import { connectionStatus } from "./creation-hold-daemons";
 import {
   DOES_NOT_TAKE,
   expectLine,
@@ -317,10 +320,21 @@ async function widenedThenRollBack(browser: Browser): Promise<{
   const open = await openSpecOn(browser, "a", key, "Closing paragraph of the widened document.");
   await markLoad(open.page);
   await rollBack();
+  // Stopping A closes the page's socket too, and the page is offline until it reaches B.
+  await expect
+    .poll(
+      () =>
+        open.transport
+          .closes()
+          .filter((close) => close.by === "server" && close.code === DOCUMENT_SCHEMA_CLOSE_CODE)
+          .length,
+      { message: "the previous release closes the page's socket as outside its schema" }
+    )
+    .toBeGreaterThan(0);
   await expect(
-    connectedDot(open.page),
+    connectionStatus(open.page),
     "the previous release's outside-schema close leaves the page offline"
-  ).not.toHaveText("connected", { timeout: 60_000 });
+  ).toHaveAccessibleName(/^offline/u);
   return { id, key, open };
 }
 
@@ -368,7 +382,10 @@ test("another build's outside-schema answer is offline with no repair", async ({
   const { key, open } = await widenedThenRollBack(browser);
   try {
     await expectKeptWithNoRepair(open.page, "the outside-schema close of an open page");
+    // The widened document's words again, a near copy the server refuses unforced
+    // (409 POSSIBLE_DUPLICATE).
     const plain = await createIssue({
+      force: true,
       project: PROJECT,
       spec: PLAIN_SPEC,
       title: "A plain document",
