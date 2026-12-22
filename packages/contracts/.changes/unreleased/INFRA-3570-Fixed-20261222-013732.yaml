@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  A merger's handoff request can include the pull request and its merge commit for the daemon to
+  verify with GitHub.
+time: 2026-12-22T01:37:32Z
+custom:
+  Issue: INFRA-3570

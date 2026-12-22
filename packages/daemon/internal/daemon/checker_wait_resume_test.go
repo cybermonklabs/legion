@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -278,7 +279,7 @@ func checkerWaitBeforeMessageMark(t *testing.T, r *retroOutboxRig, before func()
 		t.Fatalf("open the checker wake's interleaving pool: %v", err)
 	}
 	t.Cleanup(raw.Close)
-	r.runner.pool = store.NewPool(raw)
+	r.runner.pool = testpg.ForProject(raw).(*store.Pool)
 }
 
 type checkerWakeMessageMark struct {

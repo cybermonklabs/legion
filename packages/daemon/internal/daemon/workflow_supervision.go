@@ -113,14 +113,14 @@ func (w *workflowRuntime) messageMarked(token claim.Token, mark time.Time) {
 // state, so it is worth landing even while the daemon is going down, and nothing of the stop can
 // make it untrue.
 //
-// No deadline ends it either: the fact waits its turn on the fact serializer (intake.ApplyFact's
-// one advisory lock) for as long as the facts queued ahead of it take, and is applied once the
-// serializer is free. That lock is a queue behind every fact, and intake gives a message at least
+// No deadline ends it either: the fact waits its turn on the project barrier (intake.ApplyFact's
+// exclusive scope) for as long as the facts queued ahead of it take, and is applied once the
+// barrier is free. That barrier is a queue behind every fact, and intake gives a message at least
 // ten minutes for the same wait (intake.HandlerLimitFor), so a wait of tens of seconds is load and
 // not a fault; and an error here ends the workflow (w.failed) and with it the daemon, so a bound
 // would turn a slow queue into a restart. The wait still ends
 // when the real work ahead of it ends. By default the pool's connections carry the idle bound
-// (internal/store's idleBound, 30 s), so a holder of the serializer that sits in its transaction
+// (internal/store's idleBound, 30 s), so a holder of the barrier that sits in its transaction
 // with no statement running loses its connection, and the lock with it. A DSN can override or
 // disable that default (store.Open).
 // The boot's bound stays the boot's own:
@@ -152,8 +152,16 @@ func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState
 // claimDurableState is the daemon's one durable-state callback, because a supervisor keeps one
 // (supervisor.OnDurableState): a claim's ready and its failure are workflow facts (terminal), and
 // the same transitions measure a released pod's resume — its replacement pod is up at the first
-// ready, and the woken role took its work at the first turn (podResume).
+// ready, and the woken role took its work at the first turn (podResume). Two of the three states
+// it reports also end the wait a delivery makes for a claim a boot found stopped by a project
+// release (releaseStoppedClaims): working is a session that holds its role, and a failed claim
+// holds it no more. A ready ends no such wait: the plugin takes the role after the ready, at the
+// session's first turn or at the first-turn bound (supervise.SaidReady), and the set reads that
+// bound from the claim's own ready (releaseStoppedClaims.comingBack).
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
+	if state == supervise.StateWorking || state == supervise.StateFailed {
+		w.releaseStopped.settled(c.Token)
+	}
 	w.podResume(c, state)
 	if state == supervise.StateReady || state == supervise.StateFailed {
 		w.terminal(c, state)

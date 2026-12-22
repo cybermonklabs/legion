@@ -895,6 +895,7 @@ func TestReconcileOrphansRetiresProjectRulesFromTheHeldControllerTemplate(t *tes
 	pod.Spec = *spec.DeepCopy()
 	g := newRig(t, []k8sruntime.Object{held, pod}, withoutController(), withOptions(func(o *Options) {
 		o.RetireProjectRulesConfigMap = configMap
+		o.RetireProjectRulesApply = true
 	}))
 	if stored, err := g.r.storedObject(s.Name); err != nil || stored == nil || !reflect.DeepEqual(stored.Object, held.Object) {
 		t.Fatalf("the informer did not see the held controller template: %v", err)

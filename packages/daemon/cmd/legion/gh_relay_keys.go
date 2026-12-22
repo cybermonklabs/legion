@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/backoff"
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/xdgstate"
@@ -695,7 +696,7 @@ func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghK
 				continue
 			}
 			session, ok := strings.CutSuffix(entry.Name(), ".json")
-			if !ok || session == w.session || !sessionIDRule.MatchString(session) {
+			if !ok || session == w.session || !legionclaim.SessionIDRule.MatchString(session) {
 				continue
 			}
 			other, info, err := ghOpenPrivate(w.dir, entry.Name(), w.uid)

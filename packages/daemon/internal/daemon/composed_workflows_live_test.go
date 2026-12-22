@@ -165,7 +165,7 @@ func composedReaders(t *testing.T) {
 	if !issueFound || !stepsFound {
 		t.Fatalf("actual version lost issue or older attributes: %s", body)
 	}
-	read, err := dispatch.New(r.baseURL, dispatch.BearerTransport(r.scratch.token, nil)).PlanDocument(context.Background(), artifact, 1)
+	read, err := dispatch.New(r.baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(r.scratch.token, nil)).PlanDocument(context.Background(), artifact, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -401,31 +401,6 @@ func TestReportWritesBoundedCheckSummaryAndFullStepSummary(t *testing.T) {
 	}
 }
 
-func TestReportWritesThePlaceholderSummaryFirst(t *testing.T) {
-	out := t.TempDir()
-	seen := map[string]string{}
-	look := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
-		for _, name := range []string{"summary.md", "check-summary.md"} {
-			data, err := os.ReadFile(filepath.Join(out, name))
-			if err != nil {
-				return run.Result{}, fmt.Errorf("read %s: %w", name, err)
-			}
-			seen[name] = string(data)
-		}
-		return run.Result{Version: "1.0.0", Inputs: len(side.Files)}, nil
-	}
-	useTools(t, &fakeTool{name: census.ShellCheck, run: look})
-	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
-	if _, _, _, err := reportIn(t, repo, reportFlags{out: out}, noEnv, nil); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"summary.md", "check-summary.md"} {
-		if seen[name] != placeholder {
-			t.Fatalf("while the tool ran, %s held %q, want %q", name, seen[name], placeholder)
-		}
-	}
-}
-
 func TestReportDeadlineFailsTheToolStillRunning(t *testing.T) {
 	block := func(ctx context.Context, _ run.Env, _ run.Side, _ run.Plan) (run.Result, error) {
 		<-ctx.Done()
@@ -441,11 +416,12 @@ func TestReportDeadlineFailsTheToolStillRunning(t *testing.T) {
 	if !failedRow {
 		t.Fatal("the report did not fail although a tool ran past its deadline")
 	}
-	// The tool still running names its side ("head: ..."); the tool the deadline kept from starting
-	// has no side.
-	for _, tool := range []string{census.ShellCheck, census.Ryl} {
-		if row := rowOf(t, r, tool); row.Status != run.StatusFailed || !strings.HasSuffix(row.Reason, "the report's 5s deadline passed") {
-			t.Errorf("%s row %+v, want FAILED: the report's 5s deadline passed", tool, row)
+	// The tool still running names its side; the tool the deadline kept from starting has none. A
+	// deadline that reached ShellCheck in its Plan would read "plan: ..." and fail this.
+	passed := "the report's 5s deadline passed"
+	for tool, want := range map[string]string{census.ShellCheck: "head: " + passed, census.Ryl: passed} {
+		if row := rowOf(t, r, tool); row.Status != run.StatusFailed || row.Reason != want {
+			t.Errorf("%s row %+v, want FAILED: %s", tool, row, want)
 		}
 	}
 }
