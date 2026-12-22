@@ -203,7 +203,7 @@ func treeSequences() []sequence {
 		return step{NewReport(200, reviewerReport()), next, []Effect{
 			reviewFinished,
 			{ID: 2, Kind: EffectAwaitChildren, Owe: Owe{Claim: token, Role: role, Task: "a", Place: 5, Phase: to, Report: reviewHandoff()},
-				Children: []OpenChild{child}},
+				Notice: Notice{Why: "a review approved the head"}, Children: []OpenChild{child}},
 			{ID: 3, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeAwaitingChildren, Task: "a", Place: 5, Role: Architect,
 				Phase: Reviewing, Summary: "reviewed", Why: words}},
 			reviewerEnd(4, ResultPassed, 0),

@@ -726,26 +726,33 @@
 // a task still owed there is mooted, T stands running at its merge with no entry raised and no task
 // owed, and the move's phase-finished notice follows.
 // A move holds the start of the place it reaches, entering nothing, in two cases, where from is the
-// phase T stood at:
+// phase T stood at. The issue's children hold its work where ExplicitPlan is false (the
+// daemon-default plan, whose task takes the issue's unbound open children as its inputs) and
+// PullRequest has not merged to main (merged, not MergedIntoIssueBase) (childwait.Hold):
 //   - The place is T's retro, or its merge on the line of the retro beside the merge, which holds
 //     no retro place (the engine's retroHeld at Walk.afterSteps), and one of the three holds on the
 //     issue's acceptance holds it, the first in this order: Beneath (SIGNOFF_CHILD_IN_WORKFLOW),
-//     Resting (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), OpenChildren (SIGNOFF_CHILD_OPEN). T is
-//     held_for_children there, RetroHeldMovedBack the move's movedBack; notice (phase-finished) tells
-//     Owner; and where RetroHeldTold lacks the hold's code, it gains it and notice (retro-held) tells
-//     Owner, naming the move that entered the hold (moved back from merging where RetroHeldMovedBack,
-//     else passed its last step) and what it holds T before: its retro, or its merge and its retro.
+//     Resting (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), OpenChildren (SIGNOFF_CHILD_OPEN); Beneath and
+//     OpenChildren hold only where the children hold the issue's work, Resting on any plan. Where
+//     Resting holds it, T is held_for_children there, RetroHeldMovedBack the move's movedBack;
+//     notice (phase-finished) tells Owner; and where RetroHeldTold lacks the hold's code, it gains it
+//     and notice (retro-held) tells Owner, naming the move that entered the hold (moved back from
+//     merging where RetroHeldMovedBack, else passed its last step) and what it holds T before: its
+//     retro, or its merge and its retro. Where Beneath or OpenChildren holds it, notice
+//     (phase-finished) tells Owner, then T waits as in the second case, on OpenChildren and each
+//     issue Beneath, except that ChildrenWaitedAt and the runs' BeforeWait do not change, since the
+//     return out of a wait at the retro or the merge repeats no earlier step.
 //     The sign-off pass of a Settle reads the same holds before it moves a task out of the owner's
 //     acceptance, so a task whose last step is the acceptance is held there too; no report moves a
 //     task out of that step.
 //   - from and the place's phase are each one of planning, implementing, testing, reviewing, step
-//     and accepting, PullRequest has not merged as the issue's own (merged, not
-//     MergedIntoIssueBase), ChildrenWait holds no start, Tasks holds one task, and OpenChildren is
-//     not empty. T is awaiting_children there; ChildrenWait is T's, the place's phase, the reason
-//     (the review's approval or request for changes from reviewing, else the left role's completion
-//     of from, and the open children), t and the children's keys; ChildrenWaitedAt is t, and every
-//     run is BeforeWait; await_children names the start, and notice (awaiting-children) tells Owner
-//     in place of the move's phase-finished.
+//     and accepting, the children hold the issue's work, ChildrenWait holds no start, and
+//     OpenChildren is not empty. T is awaiting_children there; ChildrenWait is T's, the place's
+//     phase, the reason (the review's approval or request for changes from reviewing, else the left
+//     role's completion of from, and the open children), t and the children's keys;
+//     ChildrenWaitedAt is t, and every run is BeforeWait; await_children names the start, with the
+//     move's reason and that cause, and notice (awaiting-children) tells Owner in place of the
+//     move's phase-finished.
 //
 // To settle the attestations, where Attests and the tree does not linger: each task whose
 // attestation is complete is made done; then each task whose join is ready (each input it joins
