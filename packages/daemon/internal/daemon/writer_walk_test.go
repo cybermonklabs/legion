@@ -19,10 +19,8 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
-// lockSite is one call of the daemon's production code that takes the project barrier: the
-// scoped runner, or a take of the barrier inside a caller's transaction
-// (treelock.Take, Ensure, RequireTrees, RequireIssues), keyed by its file and enclosing function,
-// with the scope it passes as source text.
+// lockSite identifies a direct barrier call or a reference to a barrier function as a value.
+// It records the enclosing function (or package) and the call's scope as source text.
 type lockSite struct{ file, function, call, scope string }
 
 func (s lockSite) String() string {
@@ -69,16 +67,18 @@ const testpgImport = daemonInternal + "testpg"
 // calleeName names a direct call to a package function using the resolved object. A
 // local variable or a method with the same spelling cannot certify a barrier take.
 func calleeName(info *types.Info, call *ast.CallExpr, inStore bool) string {
-	if info == nil {
-		return ""
-	}
-	var name *ast.Ident
 	switch fun := ast.Unparen(call.Fun).(type) {
 	case *ast.Ident:
-		name = fun
+		return lockFunctionName(info, fun, inStore)
 	case *ast.SelectorExpr:
-		name = fun.Sel
+		return lockFunctionName(info, fun.Sel, inStore)
 	default:
+		return ""
+	}
+}
+
+func lockFunctionName(info *types.Info, name *ast.Ident, inStore bool) string {
+	if info == nil {
 		return ""
 	}
 	fn, ok := info.Uses[name].(*types.Func)
@@ -99,6 +99,27 @@ func calleeName(info *types.Info, call *ast.CallExpr, inStore bool) string {
 		return "treelifecycle." + fn.Name()
 	}
 	return ""
+}
+
+// isDirectCallee reports whether the last node in stack names the function called,
+// rather than a function value assigned or passed to another call.
+func isDirectCallee(stack []ast.Node) bool {
+	operand := stack[len(stack)-1]
+	for i := len(stack) - 2; i >= 0; i-- {
+		switch parent := stack[i].(type) {
+		case *ast.SelectorExpr:
+			if parent.Sel != operand {
+				return false
+			}
+		case *ast.ParenExpr:
+		case *ast.CallExpr:
+			return parent.Fun == operand
+		default:
+			return false
+		}
+		operand = stack[i]
+	}
+	return false
 }
 
 type lockSource struct {
@@ -138,8 +159,8 @@ func typedLockSources(module string, fset *token.FileSet) (map[string]lockSource
 	return sources, nil
 }
 
-// walkLockSites parses every production file of module and answers each site that takes the
-// barrier, and each problem: a call that takes the barrier inside a closure handed to a plain
+// walkLockSites reads the tracked production Go files and returns each barrier call, each
+// barrier function taken as a value, and each problem: a take inside a closure handed to a plain
 // transaction, which opens its own transaction around the take, outside the gate and the runner
 // (treelock refuses such a take at any depth, ErrNotRunner; the walk names the ones a closure makes
 // itself), a mark of a held record as the runner's anywhere but in the runner, a waiver of a held
@@ -190,33 +211,41 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 			}
 		}
 		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			function := fn.Name.Name
-			if fn.Recv != nil && len(fn.Recv.List) == 1 {
-				recv := fn.Recv.List[0].Type
-				if star, ok := recv.(*ast.StarExpr); ok {
-					recv = star.X
+			node, function := ast.Node(decl), "<package>"
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				if fn.Body == nil {
+					continue
 				}
-				switch generic := recv.(type) {
-				case *ast.IndexExpr:
-					recv = generic.X
-				case *ast.IndexListExpr:
-					recv = generic.X
-				}
-				if ident, ok := recv.(*ast.Ident); ok {
-					function = ident.Name + "." + function
+				node, function = fn.Body, fn.Name.Name
+				if fn.Recv != nil && len(fn.Recv.List) == 1 {
+					recv := fn.Recv.List[0].Type
+					if star, ok := recv.(*ast.StarExpr); ok {
+						recv = star.X
+					}
+					switch generic := recv.(type) {
+					case *ast.IndexExpr:
+						recv = generic.X
+					case *ast.IndexListExpr:
+						recv = generic.X
+					}
+					if ident, ok := recv.(*ast.Ident); ok {
+						function = ident.Name + "." + function
+					}
 				}
 			}
 			var stack []ast.Node
-			ast.Inspect(fn.Body, func(node ast.Node) bool {
+			ast.Inspect(node, func(node ast.Node) bool {
 				if node == nil {
 					stack = stack[:len(stack)-1]
 					return true
 				}
 				stack = append(stack, node)
+				if ident, ok := node.(*ast.Ident); ok {
+					name := lockFunctionName(source.info, ident, inStore)
+					if _, takes := barrierCalls[name]; (takes || lifecycleTakes[name]) && !isDirectCallee(stack) {
+						sites = append(sites, lockSite{file: path, function: function, call: name, scope: "function value"})
+					}
+				}
 				call, ok := node.(*ast.CallExpr)
 				if !ok {
 					return true
@@ -389,7 +418,7 @@ func TestEveryTreeWriterTakesTheBarrier(t *testing.T) {
 	slices.Sort(want)
 	for _, site := range got {
 		if !slices.Contains(want, site) {
-			t.Errorf("a site takes the barrier that the table does not hold, or with another scope: %s", site)
+			t.Errorf("a barrier use is not in the table, or has another scope: %s", site)
 		}
 	}
 	for _, site := range want {
