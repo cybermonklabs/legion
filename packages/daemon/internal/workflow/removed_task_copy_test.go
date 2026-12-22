@@ -108,7 +108,7 @@ func TestAPlanOfOneTaskQueuesNoRemovalOfAWorkingCopy(t *testing.T) {
 		t.Fatalf("the owner's stop of x was refused: %+v", result.Refusal)
 	}
 
-	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y"}))))
+	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y", "tester:y"}))))
 	if _, ok := tasksOf(t, pool, engine, root.Key)["x"]; ok {
 		t.Fatalf("the plan of %s holds x after version 2 replaced it", root.Key)
 	}

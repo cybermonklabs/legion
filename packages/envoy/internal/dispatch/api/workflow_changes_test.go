@@ -83,7 +83,6 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	seedPeople(t, database, "alice", "bob")
 	issue := createTestIssue(t, handler, "WF", "A planned issue")
 	hidden := createTestIssue(t, handler, "PRIV", "A private planned issue")
-	seedExec(t, database, "private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
 
 	plan, privatePlan := uuid.NewString(), uuid.NewString()
 	for _, write := range []struct{ issue, project, id string }{{issue, "WF", plan}, {hidden, "PRIV", privatePlan}} {
@@ -92,6 +91,10 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 			"tasks": []map[string]any{{"id": "a", "steps": []string{"implementer", "acceptance:owner"}, "needs": []string{}}},
 		})
 	}
+	// The daemon's session writes with the shared agent token, which sees the public projects alone
+	// (access.Resolve), and the sight gate holds the plan write to that, so PRIV turns private once
+	// its plan is written; every read below is made after.
+	seedExec(t, database, "private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
 	implementer := startRun(t, handler, "WF", issue, "a", "implementer", 1, 1, at(0))
 	acceptance := startRun(t, handler, "WF", issue, "a", "acceptance", 2, 1, at(10))
 	putStepOK(t, handler, issue, acceptance, map[string]any{

@@ -322,6 +322,7 @@ DEPLOY_COMMIT_UNKNOWN 400 # #5416, a deploy names a commit its repository holds
 DEPLOY_INPUT 400 # #5416, record a program's deployed build
 DEPLOY_NOT_NEWEST 409 # #5416, a deploy older than the program's current one is refused
 DOCUMENT_RETIRED 409 # #4173, a retired document takes no new text
+DOC_SOCKET_CREDENTIAL_REFUSED 401 # #5588, the document socket admits a sign-in or a broker-issued token and refuses every other credential
 EPOCH_INPUT 400 # dispatch://INFRA-7307, Dispatch refuses a write from a deposed Legion daemon
 EPOCH_NOT_RAISED 409 # dispatch://INFRA-7307, Dispatch refuses a write from a deposed Legion daemon
 FENCE_BUSY 503 # dispatch://INFRA-7307, Dispatch refuses a write from a deposed Legion daemon
