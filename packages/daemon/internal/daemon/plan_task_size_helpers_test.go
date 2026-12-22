@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -302,7 +303,7 @@ func readSizeDocument(r *ownerStepsRig, conn *pgx.Conn, artifact string, version
 // which decodes Dispatch's answer as versionBlockAnswer), which must succeed; what names the read.
 func readSizePlan(r *ownerStepsRig, what, artifact string, version int) dispatch.DocumentVersion {
 	r.t.Helper()
-	typed, err := dispatch.New(r.dispatch.base, dispatch.BearerTransport(r.dispatch.token, nil)).PlanDocument(r.t.Context(), artifact, version)
+	typed, err := dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.dispatch.token, nil)).PlanDocument(r.t.Context(), artifact, version)
 	if err != nil {
 		r.t.Fatalf("%s: the daemon's plan read (versionBlockAnswer) of version %d: %v", what, version, err)
 	}
