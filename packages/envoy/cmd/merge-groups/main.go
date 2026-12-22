@@ -17,9 +17,9 @@
 // where all but number and head may be left out: rank is then the candidate's place in the file,
 // priority 0 (P0, the highest), and the base branch the default branch. A candidate whose base
 // branch is another candidate's head branch is a layer of a stack on it. --open takes the JSON
-// array from `gh pr list --json number,headRefOid`. --landed takes a JSON file with the number,
-// head and head_branch of each pull request already squashed into a synthetic base, in landing
-// order. The head of each candidate and of each landed pull request must be in the clone.
+// array from `gh pr list --json number,headRefOid`. --landed takes a JSON array of chain links
+// (number, head, head_branch, commit) for the pull requests already squashed into the base.
+// Each approved head and each landed squash commit must be in the clone.
 // --migrations sets the pattern for a migration path; capture the directory and then the stamp.
 //
 // It prints the plan as JSON on standard output, a summary on standard error, and writes round 1's
@@ -78,7 +78,7 @@ func plan(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	defaultBranch := flags.String("default-branch", "main", "the default branch's name")
 	candidatesPath := flags.String("candidates", "", "the JSON file of the candidates, - for standard input")
 	openPath := flags.String("open", "", "the JSON file of the open pull requests' heads, as gh pr list --json number,headRefOid prints it")
-	landedPath := flags.String("landed", "", "the JSON file of pull requests already squashed into the base (number, head, head_branch)")
+	landedPath := flags.String("landed", "", "the JSON file of chain links already squashed into the base (number, head, head_branch, commit)")
 	migrations := flags.String("migrations", cleangroups.DefaultMigrations.String(), "the pattern of a migration file's path: directory, then stamp")
 	workers := flags.Int("workers", runtime.NumCPU(), "how many probes run at once")
 	if err := flags.Parse(args); err != nil {
@@ -130,13 +130,9 @@ func plan(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 		if err != nil {
 			return usageError{fmt.Errorf("--landed: %w", err)}
 		}
-		rows, err := parseCandidates(data)
+		landed, err = parseLanded(data)
 		if err != nil {
 			return usageError{fmt.Errorf("--landed: %w", err)}
-		}
-		landed = make([]cleangroups.Landed, len(rows))
-		for i, row := range rows {
-			landed[i] = cleangroups.Landed{Number: row.Number, Head: row.Head, HeadBranch: row.HeadBranch}
 		}
 	}
 
@@ -152,12 +148,12 @@ func plan(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	if in.Main, err = repo.Resolve(ctx, *mainRev); err != nil {
 		return usageError{err}
 	}
-	heads := make([]string, 0, len(candidates)+len(landed))
+	heads := make([]string, 0, len(candidates)+2*len(landed))
 	for _, c := range candidates {
 		heads = append(heads, c.Head)
 	}
 	for _, l := range landed {
-		heads = append(heads, l.Head)
+		heads = append(heads, l.Head, l.Commit)
 	}
 	missing, err := repo.Missing(ctx, heads)
 	if err != nil {
@@ -175,6 +171,9 @@ func plan(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 		}
 		for _, l := range landed {
 			describe(l.Number, l.Head)
+			if slices.Contains(missing, l.Commit) {
+				lines = append(lines, fmt.Sprintf("#%d's squash commit %s from the earlier chain", l.Number, l.Commit))
+			}
 		}
 		return usageError{fmt.Errorf("the clone holds no commit of %s", strings.Join(lines, ", "))}
 	}
@@ -217,16 +216,8 @@ func parseCandidates(data []byte) ([]cleangroups.Candidate, error) {
 		BaseBranch string `json:"base_branch"`
 		HeadBranch string `json:"head_branch"`
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&rows); err != nil {
+	if err := decodeRows(data, &rows); err != nil {
 		return nil, err
-	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return nil, errors.New("text follows the JSON array")
-	}
-	if rows == nil {
-		return nil, errors.New("expected a JSON array")
 	}
 	candidates := make([]cleangroups.Candidate, len(rows))
 	for k, row := range rows {
@@ -241,6 +232,37 @@ func parseCandidates(data []byte) ([]cleangroups.Candidate, error) {
 			Hold: row.Hold, BaseBranch: row.BaseBranch, HeadBranch: row.HeadBranch}
 	}
 	return candidates, nil
+}
+
+func parseLanded(data []byte) ([]cleangroups.Landed, error) {
+	var rows []cleangroups.Landed
+	if err := decodeRows(data, &rows); err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if !commitid.Valid(row.Head) {
+			return nil, fmt.Errorf("#%d's head %q is not %s", row.Number, row.Head, commitid.Words)
+		}
+		if !commitid.Valid(row.Commit) {
+			return nil, fmt.Errorf("#%d's squash commit %q is not %s", row.Number, row.Commit, commitid.Words)
+		}
+	}
+	return rows, nil
+}
+
+func decodeRows[T any](data []byte, rows *[]T) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(rows); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("text follows the JSON array")
+	}
+	if *rows == nil {
+		return errors.New("expected a JSON array")
+	}
+	return nil
 }
 
 // parseOpen reads gh pr list's JSON of numbers and heads, refusing a number listed twice.

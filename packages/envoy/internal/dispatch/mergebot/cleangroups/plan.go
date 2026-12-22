@@ -34,11 +34,12 @@ type Candidate struct {
 	HeadBranch string `json:"head_branch,omitempty"`
 }
 
-// Landed identifies a pull request already represented by a squash commit in Base.
+// Landed records the approved head and the squash commit that represents it in Base.
 type Landed struct {
 	Number     int    `json:"number"`
 	Head       string `json:"head"`
 	HeadBranch string `json:"head_branch"`
+	Commit     string `json:"commit"`
 }
 
 // Input is what Plan groups.
@@ -97,16 +98,9 @@ type Git interface {
 	Unique(ctx context.Context, commit, base string) ([]string, error)
 	// Contains reports whether ancestor is commit or one of its ancestors.
 	Contains(ctx context.Context, commit, ancestor string) (bool, error)
-	// Squashes lists the single-parent commits on head's first-parent history since base.
-	Squashes(ctx context.Context, base, head string) ([]Squash, error)
 	// Commit writes tree as a commit whose one parent is parent, for the candidate number at
 	// head, and answers it.
 	Commit(ctx context.Context, parent, tree string, number int, head string) (string, error)
-}
-
-type Squash struct {
-	Parent string
-	Tree   string
 }
 
 // DefaultMigrations is Options.Migrations where it is nil: a file whose name starts with a

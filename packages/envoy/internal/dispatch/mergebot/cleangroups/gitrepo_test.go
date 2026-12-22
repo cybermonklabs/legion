@@ -540,7 +540,7 @@ func TestALandedBranchLayerKeepsItsResolutionOfTheSyntheticBase(t *testing.T) {
 	squash := r.commit(map[string]*string{"f": new("landed resolution\n")}, main)
 	upper := r.commit(map[string]*string{"f": new("approved upper resolution\n")}, lower, squash)
 	got, err := Plan(t.Context(), openRepo(t, r), Input{Base: squash, Main: main, DefaultBranch: "main",
-		Landed:     []Landed{{Number: 1, Head: lower, HeadBranch: "lower"}},
+		Landed:     []Landed{{Number: 1, Head: lower, HeadBranch: "lower", Commit: squash}},
 		Candidates: []Candidate{{Number: 2, Head: upper, BaseBranch: "lower"}},
 	}, Options{})
 	if err != nil {
@@ -595,10 +595,10 @@ func TestAnUpperLayerCanRevertEitherIndependentLowerHead(t *testing.T) {
 		{"active", Input{Base: main, Main: main, Candidates: []Candidate{
 			{Number: 1, Head: a}, {Number: 2, Head: b}, {Number: 3, Head: upper},
 		}}, []int{1, 2, 3}, ""},
-		{"landed", Input{Base: squashB, Main: main, Landed: []Landed{{Number: 1, Head: a}, {Number: 2, Head: b}},
+		{"landed", Input{Base: squashB, Main: main, Landed: []Landed{{Number: 1, Head: a, Commit: squashA}, {Number: 2, Head: b, Commit: squashB}},
 			Candidates: []Candidate{{Number: 3, Head: upper}}},
 			[]int{3}, ""},
-		{"mixed", Input{Base: squashA, Main: main, Landed: []Landed{{Number: 1, Head: a}},
+		{"mixed", Input{Base: squashA, Main: main, Landed: []Landed{{Number: 1, Head: a, Commit: squashA}},
 			Candidates: []Candidate{{Number: 2, Head: b}, {Number: 3, Head: upper}}},
 			[]int{2, 3}, ""},
 		{"newer main", Input{Base: newMain, Main: newMain, Candidates: []Candidate{
@@ -641,7 +641,7 @@ func TestALandedStackLayerUsesTheSyntheticForkBeforeAnUnrelatedSquash(t *testing
 	c3 := r.commit(map[string]*string{"src/g": new("keep me\n")}, c2)
 	upper := r.commit(map[string]*string{"src/f": new("upper\n")}, lo, c2)
 	got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: c3, DefaultBranch: "main",
-		Landed:     []Landed{{Number: 1, Head: lo, HeadBranch: "lower"}, {Number: 2, Head: mid}},
+		Landed:     []Landed{{Number: 1, Head: lo, HeadBranch: "lower", Commit: c1}, {Number: 2, Head: mid, Commit: c2}},
 		Candidates: []Candidate{{Number: 4, Head: upper, BaseBranch: "lower"}},
 	}, Options{})
 	if err != nil {
@@ -670,7 +670,10 @@ func TestAStackLayerDoesNotRestoreAChangeRevertedAfterItsSyntheticFork(t *testin
 	combined := r.commit(map[string]*string{"unrelated": new("first\n")}, lower, c1)
 	upper := r.commit(map[string]*string{"own": new("approved\n")}, combined)
 	got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: c3, DefaultBranch: "main",
-		Landed:     []Landed{{Number: 1, Head: pre}, {Number: 2, Head: lower, HeadBranch: "lower"}, {Number: 3, Head: revert}},
+		Landed: []Landed{
+			{Number: 1, Head: pre, Commit: c1}, {Number: 2, Head: lower, HeadBranch: "lower", Commit: c2},
+			{Number: 3, Head: revert, Commit: c3},
+		},
 		Candidates: []Candidate{{Number: 4, Head: upper, BaseBranch: "lower"}},
 	}, Options{})
 	if err != nil {
@@ -800,5 +803,85 @@ func TestAChainMoveTakesTheNextRoundOverAHigherRankLeftover(t *testing.T) {
 	}
 	if want := [][]int{{11, 12}, {13}, {14}}; !slices.EqualFunc(roundMembers(got), want, slices.Equal) || len(got.Moved) != 1 || got.Moved[0].Number != 13 {
 		t.Fatalf("rounds %v, moved %+v; want %v with #13 moved", roundMembers(got), got.Moved, want)
+	}
+}
+
+func TestAStackedSquashInTheSharedForkIsNotFoldedAgain(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, change, want string }{
+		{"revert", "main\n", "second\n"},
+		{"amend", "amended\n", "upper\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			main := r.commit(map[string]*string{"f": new("main\n")})
+			a := r.commit(map[string]*string{"f": new("first\n")}, main)
+			b := r.commit(map[string]*string{"f": new("second\n")}, a)
+			follow := r.commit(map[string]*string{"f": &test.change}, b)
+			s1 := r.squash(a, main)
+			s2 := r.squash(b, s1)
+			s3 := r.squash(follow, s2)
+			later := r.commit(map[string]*string{"z": new("keep\n")}, main)
+			s4 := r.commit(map[string]*string{"z": new("keep\n")}, s3)
+			upper := r.commit(map[string]*string{"f": &test.want, "own": new("approved\n")}, b, s3)
+			got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: s4, DefaultBranch: "main",
+				Landed: []Landed{
+					{Number: 1, Head: a, Commit: s1}, {Number: 2, Head: b, HeadBranch: "lower", Commit: s2},
+					{Number: 3, Head: follow, Commit: s3}, {Number: 4, Head: later, Commit: s4},
+				},
+				Candidates: []Candidate{{Number: 5, Head: upper, BaseBranch: "lower"}},
+			}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s := statusOf(t, got, 5); s.Class != ClassRound1 {
+				t.Fatalf("status %+v, want #5 in round 1", s)
+			}
+			for file, want := range map[string]string{"f": strings.TrimSpace(test.want), "z": "keep", "own": "approved"} {
+				if content := r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":"+file); content != want {
+					t.Errorf("%s: got %q, want approved content %q", file, content, want)
+				}
+			}
+		})
+	}
+}
+
+func TestAnUnrelatedNoOpSquashDoesNotHideALaterLowerLayer(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	const original = "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\n"
+	lowerText := strings.Replace(original, "line 2\n", "lower\n", 1)
+	afterRevert := strings.Replace(original, "line 11\n", "independent\n", 1)
+	main := r.commit(map[string]*string{"f": new(original)})
+	temp := r.commit(map[string]*string{"f": &lowerText, "other": new("keep\n")}, main)
+	duplicate := r.git(nil, "", "commit-tree", temp+"^{tree}", "-p", main, "-m", "different approved head")
+	lower := r.commit(map[string]*string{"f": &lowerText}, main)
+	undoTemp := r.commit(map[string]*string{"f": new(original)}, temp)
+	undoLower := r.commit(map[string]*string{"f": &afterRevert}, lower)
+	s1 := r.squash(temp, main)
+	s2 := r.squash(duplicate, s1)
+	s3 := r.squash(undoTemp, s2)
+	s4 := r.commit(map[string]*string{"f": &lowerText}, s3)
+	s5 := r.commit(map[string]*string{"f": &afterRevert}, s4)
+	combined := r.commit(map[string]*string{"other": new("keep\n")}, lower, s3)
+	upper := r.commit(map[string]*string{"own": new("approved\n")}, combined)
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: s5, DefaultBranch: "main",
+		Landed: []Landed{
+			{Number: 1, Head: temp, Commit: s1}, {Number: 2, Head: duplicate, Commit: s2}, {Number: 3, Head: undoTemp, Commit: s3},
+			{Number: 4, Head: lower, HeadBranch: "lower", Commit: s4}, {Number: 5, Head: undoLower, Commit: s5},
+		},
+		Candidates: []Candidate{{Number: 6, Head: upper, BaseBranch: "lower"}},
+	}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := statusOf(t, got, 6); s.Class != ClassRound1 {
+		t.Fatalf("status %+v, want #6 in round 1", s)
+	}
+	for file, want := range map[string]string{"f": strings.TrimSpace(afterRevert), "other": "keep", "own": "approved"} {
+		if content := r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":"+file); content != want {
+			t.Errorf("%s: got %q, want %q", file, content, want)
+		}
 	}
 }

@@ -90,6 +90,9 @@ func newPlanner(git Git, in Input, opts Options) (*planner, error) {
 		if landed.Number <= 0 || landed.Head == "" {
 			return nil, refuse("cleangroups: landed pull request #%d needs a positive number and a head", landed.Number)
 		}
+		if !objectID(landed.Commit) {
+			return nil, refuse("cleangroups: #%d's squash commit %q is not a whole commit ID", landed.Number, landed.Commit)
+		}
 		if _, ok := p.landed[landed.Number]; ok {
 			return nil, refuse("cleangroups: landed pull request #%d is listed twice", landed.Number)
 		}
@@ -484,7 +487,7 @@ func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork 
 		return Merge{}, err
 	}
 	if bf != "" {
-		return p.foldSyntheticStack(ctx, c.Number, mainFork, bf, tips)
+		return p.foldSyntheticStack(ctx, c.Number, bf, tips)
 	}
 	if len(tips) == 1 {
 		holds, err := p.git.Contains(ctx, tips[0].Head, mainFork)
@@ -616,37 +619,21 @@ nextHead:
 	return tips, nil
 }
 
-func (p *planner) foldSyntheticStack(ctx context.Context, number int, mainFork, fork string, tips []Landed) (Merge, error) {
-	var prefix []Squash
-	readPrefix := false
+func (p *planner) foldSyntheticStack(ctx context.Context, number int, fork string, tips []Landed) (Merge, error) {
 	pending := tips[:0]
 	var bases []string
 	for _, tip := range tips {
-		holds, err := p.git.Contains(ctx, fork, tip.Head)
+		ancestor := tip.Head
+		if tip.Commit != "" {
+			// The squash records when a landed layer entered the chain; its approved head is not a parent.
+			ancestor = tip.Commit
+		}
+		holds, err := p.git.Contains(ctx, fork, ancestor)
 		if err != nil {
 			return Merge{}, fmt.Errorf("check #%d's synthetic fork against lower layer #%d: %w", number, tip.Number, err)
 		}
 		if holds {
 			continue
-		}
-		if landed, ok := p.landed[tip.Number]; ok {
-			if fork == p.in.Base {
-				continue
-			}
-			if !readPrefix {
-				prefix, err = p.git.Squashes(ctx, mainFork, fork)
-				if err != nil {
-					return Merge{}, fmt.Errorf("list the squashes in #%d's synthetic fork: %w", number, err)
-				}
-				readPrefix = true
-			}
-			holds, err := p.replayedIn(ctx, mainFork, landed.Head, prefix)
-			if err != nil {
-				return Merge{}, fmt.Errorf("check the squash of lower layer #%d in #%d's synthetic fork: %w", tip.Number, number, err)
-			}
-			if holds {
-				continue
-			}
 		}
 		points, err := p.git.ForkPoints(ctx, fork, tip.Head)
 		if err != nil {
@@ -659,23 +646,4 @@ func (p *planner) foldSyntheticStack(ctx context.Context, number int, mainFork, 
 		bases = append(bases, points[0])
 	}
 	return p.foldLowers(ctx, number, fork, pending, bases)
-}
-
-// A squash does not preserve the lower head's ancestry. Require an exact replay in the
-// shared prefix before treating a lower introduced by squash as present at that fork.
-func (p *planner) replayedIn(ctx context.Context, mainFork, head string, prefix []Squash) (bool, error) {
-	forks, err := p.git.ForkPoints(ctx, mainFork, head)
-	if err != nil || len(forks) != 1 {
-		return false, err
-	}
-	for _, step := range prefix {
-		m, err := p.chainMerge(ctx, step.Parent, head, forks[0])
-		if err != nil {
-			return false, err
-		}
-		if m.Clean() && m.Tree == step.Tree {
-			return true, nil
-		}
-	}
-	return false, nil
 }

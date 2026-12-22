@@ -275,23 +275,6 @@ func (r *Repository) Unique(ctx context.Context, commit, base string) ([]string,
 	return strings.Fields(string(out)), nil
 }
 
-func (r *Repository) Squashes(ctx context.Context, base, head string) ([]Squash, error) {
-	out, err := r.run(ctx, nil, "log", "--first-parent", "--min-parents=1", "--max-parents=1", "--format=%P %T",
-		"--end-of-options", head, "^"+base, "--")
-	if err != nil {
-		return nil, err
-	}
-	ids := strings.Fields(string(out))
-	if len(ids)%2 != 0 {
-		return nil, fmt.Errorf("git log returned an incomplete parent and tree")
-	}
-	squashes := make([]Squash, 0, len(ids)/2)
-	for j := 0; j < len(ids); j += 2 {
-		squashes = append(squashes, Squash{Parent: ids[j], Tree: ids[j+1]})
-	}
-	return squashes, nil
-}
-
 // Contains reports whether ancestor is commit or one of its ancestors.
 func (r *Repository) Contains(ctx context.Context, commit, ancestor string) (bool, error) {
 	_, err := r.run(ctx, nil, "merge-base", "--is-ancestor", "--", ancestor, commit)

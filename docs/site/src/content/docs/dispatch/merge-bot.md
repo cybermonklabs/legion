@@ -787,11 +787,11 @@ While round 1 runs in continuous integration, round 2's owners merge its chain h
 approval at the new heads. Refresh the open pull request list and write only the candidates
 approved at their current heads to `round-2-candidates.json`. Use the default branch's tip for
 `--main` and the first chain's head for `--base`. Pass the pull requests squashed into that base
-with `--landed`. The planner needs their original heads to recognize stacked layers and ignore
-their entries in the open list because a squash commit does not include those heads in its history.
+with `--landed`. The original head identifies a stacked layer, and the squash commit tells the
+planner when that layer entered the chain. Both commits must exist in the clone.
 
 ```sh
-jq '[.chain.links[] | {number, head, head_branch}]' plan.json > landed.json
+jq '[.chain.links[] | {number, head, head_branch, commit}]' plan.json > landed.json
 gh pr list -R cybermonklabs/legion --json number,headRefOid --limit 3000 > round-2-open.json
 go run ./cmd/merge-groups --repo <clone> --main <default-branch-tip> \
   --base "$(jq -r .chain.head plan.json)" --landed landed.json \

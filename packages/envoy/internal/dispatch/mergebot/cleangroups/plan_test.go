@@ -161,10 +161,6 @@ func (f *fakeGit) Contains(_ context.Context, commit, ancestor string) (bool, er
 	return true, nil
 }
 
-func (*fakeGit) Squashes(context.Context, string, string) ([]Squash, error) {
-	return nil, nil
-}
-
 func (f *fakeGit) Commit(_ context.Context, parent, tree string, number int, head string) (string, error) {
 	return setID("c", numbersOf(tree)), nil
 }
@@ -553,7 +549,10 @@ func TestPlanReportsAnOperationalPairFailureWithBothNumbers(t *testing.T) {
 func TestLandedHeadsAndBranchesAreNotWaitingOnOpenPullRequests(t *testing.T) {
 	t.Parallel()
 	in := Input{Base: "base", Main: "main", DefaultBranch: "main", Open: map[int]string{1: "h9", 2: "h2"},
-		Landed: []Landed{{Number: 1, Head: "h1", HeadBranch: "lower"}, {Number: 2, Head: "h2"}},
+		Landed: []Landed{
+			{Number: 1, Head: "h1", HeadBranch: "lower", Commit: strings.Repeat("a", 40)},
+			{Number: 2, Head: "h2", Commit: strings.Repeat("b", 40)},
+		},
 		Candidates: []Candidate{
 			{Number: 3, Head: "h3", BaseBranch: "lower", After: []int{1}},
 			{Number: 4, Head: "h4"},

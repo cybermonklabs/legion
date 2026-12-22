@@ -122,6 +122,12 @@ func TestTheCommandRefusesWrongInput(t *testing.T) {
 		{"an open pull request twice", []string{"--repo", dir, "--base", base, "--candidates", open, "--open", writeFile(t, `[{"number": 4, "headRefOid": "`+base+`"}, {"number": 4, "headRefOid": "`+absent+`"}]`)}, "--open: #4 is listed twice"},
 		{"a head the clone lacks", []string{"--repo", dir, "--base", base, "--open", open, "--candidates", writeFile(t, `[{"number": 7, "head": "`+absent+`"}]`)}, "#7's head " + absent + " (git fetch origin pull/7/head)"},
 		{"a base the clone lacks", []string{"--repo", dir, "--base", absent, "--open", open, "--candidates", open}, "names no commit"},
+		{"missing landed squash", []string{"--repo", dir, "--base", base, "--open", open, "--candidates", open,
+			"--landed", writeFile(t, fmt.Sprintf(`[{"number": 1, "head": %q}]`, base))}, "#1's squash commit"},
+		{"short landed squash", []string{"--repo", dir, "--base", base, "--open", open, "--candidates", open,
+			"--landed", writeFile(t, fmt.Sprintf(`[{"number": 1, "head": %q, "commit": "main"}]`, base))}, "#1's squash commit"},
+		{"unknown landed squash", []string{"--repo", dir, "--base", base, "--open", open, "--candidates", open,
+			"--landed", writeFile(t, fmt.Sprintf(`[{"number": 1, "head": %q, "commit": %q}]`, base, absent))}, "#1's squash commit " + absent},
 		{"a number the plan refuses", []string{"--repo", dir, "--base", base, "--open", open, "--candidates", writeFile(t, `[{"number": 1, "head": "`+base+`"}, {"number": 1, "head": "`+base+`"}]`)}, "#1 is listed twice"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -164,21 +170,12 @@ func TestTheCommandRerunsWithLandedBranchesAndHeads(t *testing.T) {
 	first := runPlan(t, dir, "main", open, fmt.Sprintf(`[
 		{"number": 1, "head": %q, "head_branch": "lower-one"},
 		{"number": 2, "head": %q, "head_branch": "lower-two"}]`, lower1, lower2))
-	var rows []map[string]any
-	out, err := json.Marshal(first.Chain.Links)
-	if err != nil {
-		t.Fatal(err)
+	links := first.Chain.Links
+	if len(links) != 2 || links[0].Head != lower1 || links[0].HeadBranch != "lower-one" || links[0].Commit == lower1 ||
+		links[1].Head != lower2 || links[1].Commit != first.Chain.Head {
+		t.Fatalf("chain links %+v, want both approved heads and their squash commits", links)
 	}
-	if err := json.Unmarshal(out, &rows); err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 2 || rows[0]["head"] != lower1 || rows[0]["head_branch"] != "lower-one" || rows[1]["head"] != lower2 {
-		t.Fatalf("chain links %+v, want the approved heads and branches of both landed pull requests", rows)
-	}
-	for _, row := range rows {
-		delete(row, "commit")
-	}
-	landed, err := json.Marshal(rows)
+	landed, err := json.Marshal(links)
 	if err != nil {
 		t.Fatal(err)
 	}
