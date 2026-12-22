@@ -73,14 +73,28 @@
 # each; a row of the merge base that matches no row of the head is printed as `  unmatched row:
 # <processes> process(es): <title> is <status> at the merge base, and the head has no row of that
 # title`, then `  unmatched rows: <count>`, recorded in summary.json as unmatched, and makes the
-# run one that could not run. A process count is judged only where every shard of both sides ran
-# its rows and left their report; otherwise it prints `  <processes> process(es): not judged,
-# since ...`, and the row coverage gives the run its verdict, 3 where such a shard reached no
-# verdict. The controls, the row coverage, the comparisons and every other guard hold as in a run
-# of the check's rows, and it reads pinned cache objects alone as a check run does, but it is no
-# check run: it holds no row to its expectation, so c-structural counts none. Its verdict line
-# reads `<verdict> (not c-structural's run: --rows all judges each row against the merge base;
-# regressions: <count>)` where it has no --grep. It takes both sides.
+# run one that could not run. A row the merge base classes `recorded only` asserts nothing there,
+# so it passes whatever main did, and the driver judges it by the losses its witness record's
+# judgement names instead (the one record in the row's output directory, which the row's last
+# result attaches), a loss being its surface, kind and what, counted. The head's row is then a
+# regression where its judgement loses anything the merge base's does not, whatever either row's
+# status, printed as `  regression: <processes> process(es): <title> is recorded only at the merge
+# base and <status> at the head, which loses what the record of the merge base does not:
+# <surface>: <kind> <what>, ...` and recorded with its class and those losses (lost); where the
+# head's record holds no judgement, it is a regression only where it failed, with lost null. A
+# merge-base row of that class whose record holds no judgement, and a head row that passed with
+# none opposite one whose record holds one, cannot be judged: each is printed as `  unjudged row:
+# <processes> process(es): <title> is <status> at the merge base, whose record holds no
+# judgement`, or `... at the head, whose record holds no judgement, and recorded only at the merge
+# base`, then `  unjudged rows: <count>`, recorded in summary.json as unjudged, and makes the run
+# one that could not run. A process count is judged only where every shard of both sides ran its
+# rows and left their report; otherwise it prints `  <processes> process(es): not judged, since
+# ...`, and the row coverage gives the run its verdict, 3 where such a shard reached no verdict. The
+# controls, the row coverage, the comparisons and every other guard hold as in a run of the check's
+# rows, and it reads pinned cache objects alone as a check run does, but it is no check run: it
+# holds no row to its expectation, so c-structural counts none. Its verdict line reads `<verdict>
+# (not c-structural's run: --rows all judges each row against the merge base; regressions:
+# <count>)` where it has no --grep. It takes both sides.
 #
 # Every result depends on this file's bytes, so it runs only from a checkout of the commit it
 # builds: it refuses to run, a dry run too, when its checkout's HEAD is not --commit, when the file
@@ -292,9 +306,9 @@
 # skips it may not make, the controls' verdicts, the rows of each side and process count, each
 # comparison's output and exit status, why a row count or a comparison falls short or a comparison
 # did not run, the row selection (row_selection, all where --rows all) and, where --rows all, each
-# row that passed at the merge base and failed at the head (regressions) and each row of the merge
-# base that matches no row of the head (unmatched), the grep, the cache, and the start and end
-# times.
+# row that regresses at the head from the merge base (regressions), each row of the merge base that
+# matches no row of the head (unmatched) and each row of class recorded only that could not be
+# judged for want of a judgement (unjudged), the grep, the cache, and the start and end times.
 #
 # Needs: a kubeconfig (--kubeconfig) whose identity may create, read and delete Jobs in the
 # namespace (--namespace); kubectl, jq, git that reaches GitHub, gcloud with read access to the
@@ -316,8 +330,10 @@
 # Exit statuses:
 #
 #   0  every control passed and skipped nothing in every Job, every row passed in every Job (where
-#      --rows all, every row that passed at the merge base passed at the head, and every row of the
-#      merge base matched one of the head) and
+#      --rows all, every row that passed at the merge base passed at the head, every row of the
+#      head lost nothing that the record of a merge-base row of class recorded only did not, and
+#      every row of the merge base matched one of the head and, where of that class, recorded a
+#      judgement) and
 #      none skipped but, on the base side, exactly the report rows its listing holds, every Job kept
 #      its witness records, every shard's record is the commit and script this driver named, the
 #      shards together ran every row each file lists, and compare-controls.ts exited 0 for each
@@ -329,8 +345,10 @@
 #      that its Job may not skip or a report row ran on the base side, or a Job's record names
 #      another commit or script than this driver's, or a file of its checkout that it ran differs
 #      from its blob at the commit; where --rows all, a row that fails fails the run only where it
-#      passed at the merge base, and a report of the rows that holds an error outside its rows
-#      fails it too. A controls or rows report that ran no test and holds an error
+#      passed at the merge base, other than one the merge base classes recorded only, which fails
+#      it where its judgement loses what the merge base's record does not, failed or passed, or
+#      where it failed with no judgement; and a report of the rows that holds an error outside its
+#      rows fails it too. A controls or rows report that ran no test and holds an error
 #      is never one: it says the harness did not start, which is a 2 or, where each of its errors
 #      is a wait that ran out, a 3.
 #   2  the harness could not run: a usage error, a missing input, a checkout whose HEAD is not
@@ -356,8 +374,9 @@
 #      own records can be read without its seal, so a Job stopped at its deadline before it sealed
 #      its results is a 2, not a 3; or shards that together did not run every row or a comparison
 #      without every shard's records, for a cause other than a Job that reached no verdict; or,
-#      where --rows all, a row of the merge base that matches no row of the head. Nothing is proved
-#      either way.
+#      where --rows all, a row of the merge base that matches no row of the head, or a row of class
+#      recorded only that cannot be judged: its record at the merge base holds no judgement, or the
+#      head's row passed with a record that holds none. Nothing is proved either way.
 #   3  a Job reached no verdict, as its sealed results say: its controls or its rows had not
 #      finished by its deadline, one of its steps reached its time budget, or the harness of its
 #      controls or rows did not start within its own wait, so their report ran no test and holds
@@ -1901,11 +1920,13 @@ for part in "${parts[@]}"; do
 done
 
 # structural_witness_report_of <file>: a Playwright JSON report's counts, errors and failing and
-# skipped titles, or null.
+# skipped titles, or null. Each spec's records are the paths its last result attaches as its witness
+# record, which the run of every row reads (structural_witness_part_rows_of).
 # shellcheck disable=SC2016 # $path, $specs and $title are jq's own variables
 specs_filter='def specs($path):
     ((.specs // [])[] | {title: (($path + [.title]) | map(select(. != "")) | join(" › ")),
-      statuses: [.tests[]?.status], expected: [.tests[]?.expectedStatus]}),
+      statuses: [.tests[]?.status], expected: [.tests[]?.expectedStatus],
+      records: [.tests[]? | (.results // [])[-1] | (.attachments // [])[] | select(.name == "witness record") | .path]}),
     ((.suites // [])[] | specs($path + [.title]));
   def titles: [(.suites // [])[] | specs([.title])];
   def rows: [titles[] | .title as $title | .expected[] | $title];'
@@ -2375,25 +2396,87 @@ done
 # packages/dispatch/e2e/witness/expectations.ts), so the two sides' rows match on the title without
 # it; a row of the merge base that matches no row of the head is unmatched, and the run, which then
 # cannot judge that row, could not run.
-# shellcheck disable=SC2016 # $base, $head, $at_head, $at_base, $processes and $title are jq's own variables
-regressions_filter="$specs_filter"'
-  def statuses($reports): [$reports[] | titles[]
-    | {key: (.title | sub(" \\[main: [^\\]]*\\]$"; "")), value: {title, status: .statuses[0]}}] | from_entries;
-  statuses($head) as $at_head
-  | statuses($base) as $at_base
-  | {regressions: [$at_base | to_entries[] | select(.value.status == "expected") | .key as $title
-                   | select($at_head[$title] != null and $at_head[$title].status != "expected")
-                   | {processes: $processes, title: $title, head: $at_head[$title].status}],
-     unmatched: [$at_base | to_entries[] | select($at_head[.key] == null)
-                 | {processes: $processes, title: .value.title, base: .value.status}]}'
+# A merge-base row of class `recorded only` asserts nothing (resultFailures in expectations.ts), so
+# it passes whatever main did, and its status says nothing: it is judged by its witness record's
+# judgement instead. The head's row regresses where its judgement loses anything the merge base's
+# does not, a loss being its surface, kind and what, whatever either row's status; where the head's
+# record holds no judgement, it regresses only where it failed. A merge-base row whose record holds
+# no judgement, and a head row that passed with none opposite one that holds one, cannot be judged:
+# they are unjudged, and the run could not run.
+
+# structural_witness_records_of <Job dir>: one line for each witness record the Job kept after its
+# rows, {dir, lost}: dir the record's directory under results/collect, which is its row's output
+# directory under packages/dispatch in the Job, and lost each loss its judgement names, as
+# {surface, kind, what}, or null where it holds no judgement. Each record is read by a jq of its
+# own, so one that cannot be read is absent alone.
+# shellcheck disable=SC2016 # $root is jq's own variable
+record_filter='{dir: (input_filename | ltrimstr($root + "/") | split("/") | .[:-1] | join("/")),
+  lost: (.judgement | if type == "object" then [(.lost // [])[] | {surface, kind, what}] else null end)}'
+structural_witness_records_of() {
+  find "$1/results/collect" -name 'witness-*.json' -not -path '*/attachments/*' \
+    -exec jq -c --arg root "$1/results/collect" "$record_filter" {} \; 2> /dev/null || true
+}
+# structural_witness_part_rows_of <Job dir> <1 where it kept its records>: one JSON array of the rows
+# of the Job's report of its rows, each {key, title, status, class, lost}: key the title without the
+# merge base's ` [main: <class>]`, and class that class, or null; lost the losses of the one record
+# in the row's output directory, which the row's last result attaches as its witness record, or null
+# where it attaches none, its directory holds no record or more than one, or the record holds no
+# judgement. The attachment's path is the record's in the Job, whose results keep the record under
+# results/collect by its path under packages/dispatch.
+# shellcheck disable=SC2016 # $records, $lost and $dir are jq's own variables
+part_rows_filter="$specs_filter"'
+  ($records | group_by(.dir) | map(select(length == 1) | {key: .[0].dir, value: .[0].lost}) | from_entries) as $lost
+  | [titles[]
+     | ((.records | if length == 1 then .[0] | capture("/packages/dispatch/(?<dir>.+)/attachments/[^/]+$").dir else empty end) // null) as $dir
+     | {key: (.title | sub(" \\[main: [^\\]]*\\]$"; "")), title, status: .statuses[0],
+        class: ((.title | capture(" \\[main: (?<class>[^\\]]*)\\]$").class) // null),
+        lost: (if $dir == null then null else $lost[$dir] end)}]'
+structural_witness_part_rows_of() {
+  jq -c --slurpfile records <(if [ "$2" = 1 ]; then structural_witness_records_of "$1"; fi) \
+    "$part_rows_filter" "$1/collect-report.json"
+}
+# structural_witness_rows_found_of <processes> <head rows> <base rows>: {regressions, unmatched,
+# unjudged} of a process count, from each side's rows, one array a Job as
+# structural_witness_part_rows_of writes it. Losses are counted, since a fixture can hold a word
+# twice and a surface lose it once or twice.
+# shellcheck disable=SC2016 # $processes, $head, $base and the rest are jq's own variables
+regressions_filter='
+  def counted: group_by(.) | map({key: (.[0] | tojson), value: length}) | from_entries;
+  def beyond($other): ($other | counted) as $known | counted | to_entries
+    | map(select(.value > ($known[.key] // 0)) | .key | fromjson);
+  def keyed($parts): [$parts[][] | {key, value: .}] | from_entries;
+  keyed($head) as $at_head
+  | [keyed($base)[] | {base: ., head: $at_head[.key]}] as $pairs
+  | {regressions: [$pairs[] | .base as $b | .head as $h | select($h != null)
+       | if $b.class != "recorded only" then
+           select($b.status == "expected" and $h.status != "expected")
+           | {processes: $processes, title: $b.key, head: $h.status}
+         elif $b.lost == null then empty
+         elif $h.lost == null then
+           select($h.status != "expected")
+           | {processes: $processes, title: $b.key, head: $h.status, class: $b.class, lost: null}
+         else
+           ($h.lost | beyond($b.lost)) as $more | select($more != [])
+           | {processes: $processes, title: $b.key, head: $h.status, class: $b.class, lost: $more}
+         end],
+     unmatched: [$pairs[] | select(.head == null) | .base | {processes: $processes, title, base: .status}],
+     unjudged: [$pairs[] | select(.head != null and .base.class == "recorded only")
+       | if .base.lost == null then .base | {processes: $processes, title, base: .status}
+         elif .head.lost == null and .head.status == "expected" then .head | {processes: $processes, title, head: .status}
+         else empty end]}'
+structural_witness_rows_found_of() {
+  jq -nc --argjson processes "$1" --slurpfile head "$2" --slurpfile base "$3" "$regressions_filter"
+}
 regressions='[]'
 unmatched='[]'
+unjudged='[]'
 if [ "$row_selection" = all ] && [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ]; then
   echo
-  echo "== the rows that pass at the merge base and fail at the head"
+  echo "== the rows that regress at the head from the merge base"
+  found=()
   for processes in 1 2; do
-    head_reports=()
-    base_reports=()
+    head_parts=()
+    base_parts=()
     short_late=0
     short_other=0
     for part in "${parts[@]}"; do
@@ -2403,8 +2486,8 @@ if [ "$row_selection" = all ] && [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ];
         continue
       fi
       case "$part" in
-        head-*) head_reports+=("$out/jobs/$part/collect-report.json") ;;
-        base-*) base_reports+=("$out/jobs/$part/collect-report.json") ;;
+        head-*) head_parts+=("$part") ;;
+        base-*) base_parts+=("$part") ;;
       esac
     done
     # Without every shard's report, the other side's rows of a missing shard would read as
@@ -2416,17 +2499,29 @@ if [ "$row_selection" = all ] && [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ];
       echo "  $processes process(es): not judged, since a shard of either side reached no verdict"
       continue
     fi
-    found=$(jq -nc --argjson processes "$processes" --slurpfile head <(cat -- "${head_reports[@]}" /dev/null) \
-      --slurpfile base <(cat -- "${base_reports[@]}" /dev/null) "$regressions_filter")
-    regressions=$(jq -c --argjson found "$found" '. + $found.regressions' <<< "$regressions")
-    unmatched=$(jq -c --argjson found "$found" '. + $found.unmatched' <<< "$unmatched")
+    # A Job that could not keep its records holds no set of them, so its rows read as having none.
+    found+=("$(structural_witness_rows_found_of "$processes" \
+      <(for part in "${head_parts[@]}"; do structural_witness_part_rows_of "$out/jobs/$part" "${collected_part[$part]:-0}"; done) \
+      <(for part in "${base_parts[@]}"; do structural_witness_part_rows_of "$out/jobs/$part" "${collected_part[$part]:-0}"; done))")
   done
-  jq -r '.[] | "  regression: \(.processes) process(es): \(.title) passes at the merge base and is \(.head) at the head"' <<< "$regressions"
+  # The lists, with each regression's losses, can outgrow one argument, so jq reads them as input.
+  regressions=$(printf '%s\n' "${found[@]}" | jq -sc 'map(.regressions[])')
+  unmatched=$(printf '%s\n' "${found[@]}" | jq -sc 'map(.unmatched[])')
+  unjudged=$(printf '%s\n' "${found[@]}" | jq -sc 'map(.unjudged[])')
+  jq -r '.[] | "  regression: \(.processes) process(es): \(.title) "
+    + (if .class == null then "passes at the merge base and is \(.head) at the head"
+       elif .lost == null then "is \(.class) at the merge base and \(.head) at the head, whose record holds no judgement"
+       else "is \(.class) at the merge base and \(.head) at the head, which loses what the record of the merge base does not: \(.lost | map("\(.surface): \(.kind) \(.what)") | join(", "))" end)' <<< "$regressions"
   echo "  regressions: $(jq length <<< "$regressions")"
   jq -r '.[] | "  unmatched row: \(.processes) process(es): \(.title) is \(.base) at the merge base, and the head has no row of that title"' <<< "$unmatched"
   echo "  unmatched rows: $(jq length <<< "$unmatched")"
+  jq -r '.[] | "  unjudged row: \(.processes) process(es): \(.title) "
+    + (if has("base") then "is \(.base) at the merge base, whose record holds no judgement"
+       else "is \(.head) at the head, whose record holds no judgement, and recorded only at the merge base" end)' <<< "$unjudged"
+  echo "  unjudged rows: $(jq length <<< "$unjudged")"
   [ "$regressions" = '[]' ] || any_fail=1
   [ "$unmatched" = '[]' ] || any_cannot=1
+  [ "$unjudged" = '[]' ] || any_cannot=1
 fi
 
 # structural_witness_comparison <processes> <exit> <reason> <checked at>: summary.json's record of
@@ -2528,7 +2623,8 @@ jq -n \
   --argjson shards_one "$shards_one" --argjson shards_two "$shards_two" \
   --arg grep "$grep_rows" --argjson grep_given "$grep_given" --argjson check_run "$check_run" \
   --arg check_rows "$check_rows" --arg job_grep "$job_grep" \
-  --arg row_selection "$row_selection" --argjson regressions "$regressions" --argjson unmatched "$unmatched" \
+  --arg row_selection "$row_selection" --slurpfile regressions <(printf '%s' "$regressions") \
+  --slurpfile unmatched <(printf '%s' "$unmatched") --slurpfile unjudged <(printf '%s' "$unjudged") \
   --argjson not_check_run "$(printf '%s\n' "${not_check_run[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))')" \
   --arg started_at "$started_at" --arg ended_at "$ended_at" \
   --slurpfile jobs <(for part in "${parts[@]}"; do cat "$out/jobs/$part/verdict.json"; done) \
@@ -2563,8 +2659,9 @@ jq -n \
     shards: {one_process: $shards_one, two_processes: $shards_two},
     check_rows: $check_rows, job_grep: $job_grep,
     row_selection: $row_selection,
-    regressions: (if $row_selection == "all" then $regressions else null end),
-    unmatched: (if $row_selection == "all" then $unmatched else null end),
+    regressions: (if $row_selection == "all" then $regressions[0] else null end),
+    unmatched: (if $row_selection == "all" then $unmatched[0] else null end),
+    unjudged: (if $row_selection == "all" then $unjudged[0] else null end),
     grep: (if $grep_given == 1 then $grep else null end),
     started_at: $started_at, ended_at: $ended_at,
     jobs: $jobs,

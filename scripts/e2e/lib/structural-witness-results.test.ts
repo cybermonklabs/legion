@@ -27,6 +27,7 @@ import {
   jobFiles,
   judging,
   keyOf,
+  type Loss,
   programs,
   reasonsOf,
   report,
@@ -337,14 +338,16 @@ test("a bunfig.toml where the driver runs preloads nothing into the check of eac
   expect(result.code).toBe(0);
 });
 
-// A run of every row (--rows all), which fails only on a row that passes at the merge base and
-// fails at the head.
+// A run of every row (--rows all), which fails only on a row the head regresses from the merge
+// base: one that passes there and fails at the head, or, where the merge base classes it `recorded
+// only`, one whose head loses what the merge base's record does not.
 
 /** The collect report of the one-process shard of `bothSides`, whose first row fails. */
 const firstFails = JSON.stringify(
   report(rows(100, 2), (title) => (title === rows(100, 1)[0] ? "unexpected" : "expected"))
 );
 const firstTitle = `concurrent-witness.e2e.ts › ${rows(100, 1)[0]}`;
+const secondTitle = `concurrent-witness.e2e.ts › ${rows(101, 1)[0]}`;
 
 test("a run of every row fails on a row that passes at the merge base and fails at the head, and lists it", () => {
   const result = judge(
@@ -429,6 +432,154 @@ test("a run of every row could not run where a row of the merge base has no row 
   expect(result.summary.regressions).toEqual([]);
   expect(result.summary.verdict).toBe("could not run");
   expect(result.code).toBe(2);
+});
+
+// A merge-base row of class `recorded only` asserts nothing, so it passes whatever main did: a run
+// of every row judges it by the losses of its witness record's judgement.
+
+const recordedOnly = (title: string) => `${title} [main: recorded only]`;
+const [firstRow, secondRow] = rows(100, 2) as [string, string];
+const roomCharlie: Loss = {
+  surface: "room:a",
+  process: "a",
+  kind: "word",
+  what: "CHARLIE",
+  detail: "no text of the surface holds it",
+};
+const storedCharlie: Loss = {
+  surface: "stored",
+  kind: "word",
+  what: "CHARLIE",
+  detail: "no text of the surface holds it",
+};
+const storedStrong: Loss = {
+  surface: "stored",
+  kind: "mark",
+  what: "strong of DELTA",
+  detail: "the surface holds no DELTA",
+};
+
+/** `bothSides`, with the merge base's one-process rows classed `recorded only` as its run names
+ *  them and the records `base` gives, by the row's own title, and the head's one-process shard
+ *  changed by `head`. */
+function recordedOnlyRun(
+  base: Readonly<Record<string, readonly Loss[] | null>>,
+  head: Partial<Shard>
+): Shard[] {
+  return bothSides().map((shard) => {
+    if (shard.processes !== 1) return shard;
+    if (shard.side === "head") return { ...shard, ...head };
+    const named = shard.ran.map(recordedOnly);
+    const records = Object.entries(base).map(([title, lost]) => [recordedOnly(title), lost]);
+    return {
+      ...shard,
+      listed: named,
+      given: named,
+      ran: named,
+      records: Object.fromEntries(records),
+    };
+  });
+}
+
+test("a run of every row lists no recorded-only row of the merge base whose head loses what its record loses, or less, failed or passed", () => {
+  const result = judge(
+    scratch("all-rows-recorded-same"),
+    recordedOnlyRun(
+      { [firstRow]: [roomCharlie, storedStrong], [secondRow]: [roomCharlie, storedStrong] },
+      {
+        failed: [firstRow],
+        records: {
+          [firstRow]: [
+            { ...storedStrong, detail: "the surface holds DELTA without strong over all of it" },
+            roomCharlie,
+          ],
+          [secondRow]: [roomCharlie],
+        },
+      }
+    ),
+    { rows: "all" }
+  );
+  expect(result.out).toContain("  regressions: 0");
+  expect(result.summary.regressions).toEqual([]);
+  expect(result.summary.unjudged).toEqual([]);
+  expect(result.summary.verdict).toBe("pass");
+  expect(result.code).toBe(0);
+});
+
+test("a run of every row could not run where a recorded-only row of the merge base recorded no judgement, and lists it", () => {
+  const result = judge(
+    scratch("all-rows-recorded-unjudged"),
+    recordedOnlyRun({ [firstRow]: null }, { records: { [firstRow]: [], [secondRow]: [] } }),
+    { rows: "all" }
+  );
+  const titles = [firstRow, secondRow].map(
+    (row) => `concurrent-witness.e2e.ts › ${recordedOnly(row)}`
+  );
+  for (const title of titles) {
+    expect(result.out).toContain(
+      `  unjudged row: 1 process(es): ${title} is expected at the merge base, whose record holds no judgement`
+    );
+  }
+  expect(result.out).toContain("  unjudged rows: 2");
+  expect(result.summary.unjudged).toEqual(
+    titles.map((title) => ({ processes: 1, title, base: "expected" }))
+  );
+  expect(result.summary.regressions).toEqual([]);
+  expect(result.summary.verdict).toBe("could not run");
+  expect(result.code).toBe(2);
+});
+
+test("a run of every row lists a head row with no judgement against a recorded-only row of the merge base: a regression where it failed, and unjudged where it passed", () => {
+  const result = judge(
+    scratch("all-rows-recorded-head-unjudged"),
+    recordedOnlyRun(
+      { [firstRow]: [roomCharlie], [secondRow]: [roomCharlie] },
+      { failed: [firstRow], records: { [firstRow]: null } }
+    ),
+    { rows: "all" }
+  );
+  expect(result.out).toContain(
+    `  regression: 1 process(es): ${firstTitle} is recorded only at the merge base and unexpected at the head, whose record holds no judgement`
+  );
+  expect(result.summary.regressions).toEqual([
+    { processes: 1, title: firstTitle, head: "unexpected", class: "recorded only", lost: null },
+  ]);
+  expect(result.out).toContain(
+    `  unjudged row: 1 process(es): ${secondTitle} is expected at the head, whose record holds no judgement, and recorded only at the merge base`
+  );
+  expect(result.summary.unjudged).toEqual([{ processes: 1, title: secondTitle, head: "expected" }]);
+  expect(result.summary.verdict).toBe("fail");
+  expect(result.code).toBe(1);
+});
+
+test("a run of every row lists a recorded-only row of the merge base where the head loses anything its record does not, on any surface, passed or failed", () => {
+  const result = judge(
+    scratch("all-rows-recorded-more"),
+    recordedOnlyRun(
+      { [firstRow]: [roomCharlie], [secondRow]: [roomCharlie] },
+      {
+        failed: [secondRow],
+        records: { [firstRow]: [roomCharlie, storedCharlie], [secondRow]: [storedCharlie] },
+      }
+    ),
+    { rows: "all" }
+  );
+  for (const [title, head] of [
+    [firstTitle, "expected"],
+    [secondTitle, "unexpected"],
+  ]) {
+    expect(result.out).toContain(
+      `  regression: 1 process(es): ${title} is recorded only at the merge base and ${head} at the head, which loses what the record of the merge base does not: stored: word CHARLIE`
+    );
+  }
+  expect(result.out).toContain("  regressions: 2");
+  const lost = [{ surface: "stored", kind: "word", what: "CHARLIE" }];
+  expect(result.summary.regressions).toEqual([
+    { processes: 1, title: firstTitle, head: "expected", class: "recorded only", lost },
+    { processes: 1, title: secondTitle, head: "unexpected", class: "recorded only", lost },
+  ]);
+  expect(result.summary.verdict).toBe("fail");
+  expect(result.code).toBe(1);
 });
 
 test("a run of every row judges no row of a process count where a shard of either side ran no whole set of rows, and leaves the verdict to the row coverage", () => {

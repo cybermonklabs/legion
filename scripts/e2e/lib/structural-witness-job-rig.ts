@@ -207,10 +207,21 @@ export const jobFiles = {
   builder: "packages/envoy/scripts/build-dispatch-build.sh",
 };
 
+/** A loss a witness record's judgement names (`Loss` in packages/dispatch/e2e/witness/judge.ts). */
+export interface Loss {
+  surface: string;
+  kind: "word" | "mark" | "box";
+  what: string;
+  process?: string;
+  detail: string;
+}
+
 /** One Job of a run whose every step passed, or where `late` whose rows reached their time budget
  *  and left no report: `listed` its listing of the file, `given` its listing of its shard, `ran` the
- *  rows its report holds, each passed but those of `skipped`, which skipped; `files`, by name, are
- *  written over what such a Job writes. */
+ *  rows its report holds, each passed but those of `skipped`, which skipped, and of `failed`, which
+ *  failed; each row of `ran` that `records` names wrote its witness record in its output directory,
+ *  which its result attaches, with a judgement that loses those losses, or with none where null;
+ *  `files`, by name, are written over what such a Job writes. */
 export interface Shard {
   side: Side;
   processes: 1 | 2;
@@ -221,6 +232,8 @@ export interface Shard {
   ran: readonly string[];
   late?: boolean;
   skipped?: readonly string[];
+  failed?: readonly string[];
+  records?: Readonly<Record<string, readonly Loss[] | null>>;
   files?: Readonly<Record<string, string>>;
 }
 
@@ -242,8 +255,11 @@ interface Verdict {
     rows: { side: Side; processes: number; exhaustive: boolean; reason?: string }[];
     comparisons: { processes: number; exit: number | null; reason?: string }[];
     jobs: { part: string; verdict: string; reasons: string[]; results_generation: string | null }[];
-    regressions?: { processes: number; title: string; head: string }[] | null;
+    regressions?:
+      | { processes: number; title: string; head: string; class?: string; lost?: unknown }[]
+      | null;
     unmatched?: { processes: number; title: string; base: string }[] | null;
+    unjudged?: { processes: number; title: string; base?: string; head?: string }[] | null;
   };
 }
 
@@ -252,8 +268,13 @@ const partOf = (shard: Shard) => `${shard.side}-${shard.processes}-${shard.shard
 export type Status = "expected" | "skipped" | "unexpected";
 
 /** A Playwright JSON report, or a `--list` listing, of `titles` in one anonymous describe, each test
- *  of `status`, or of the status `status` gives its title. */
-export function report(titles: readonly string[], status: Status | ((title: string) => Status)) {
+ *  of `status`, or of the status `status` gives its title, and with a result that attaches the path
+ *  `attached` gives its title as its witness record, where it gives one. */
+export function report(
+  titles: readonly string[],
+  status: Status | ((title: string) => Status),
+  attached: (title: string) => string | undefined = () => undefined
+) {
   const statuses = titles.map((title) => (typeof status === "string" ? status : status(title)));
   const count = (each: Status) => statuses.filter((one) => one === each).length;
   return {
@@ -264,10 +285,20 @@ export function report(titles: readonly string[], status: Status | ((title: stri
         suites: [
           {
             title: "",
-            specs: titles.map((title, i) => ({
-              title,
-              tests: [{ expectedStatus: "passed", status: statuses[i] }],
-            })),
+            specs: titles.map((title, i) => {
+              const path = attached(title);
+              const attachment = { name: "witness record", contentType: "application/json", path };
+              return {
+                title,
+                tests: [
+                  {
+                    expectedStatus: "passed",
+                    status: statuses[i],
+                    ...(path === undefined ? {} : { results: [{ attachments: [attachment] }] }),
+                  },
+                ],
+              };
+            }),
           },
         ],
       },
@@ -324,9 +355,30 @@ export function writeJob(dir: string, shard: Shard): void {
   json("controls-report.json", report(controlRows, "expected"));
   if (!shard.late) {
     const skipped = shard.skipped ?? [];
+    const failed = shard.failed ?? [];
+    const records = shard.records ?? {};
+    // The row's output directory under packages/dispatch, where the Job's harness writes its record
+    // and under which the Job's results keep it.
+    const outputOf = (title: string) =>
+      `e2e/test-results/witness-${shard.side}/${shard.processes === 1 ? "one" : "two"}/row-${shard.ran.indexOf(title)}-chromium`;
+    for (const [title, lost] of Object.entries(records)) {
+      const output = join("results", "collect", outputOf(title));
+      mkdirSync(join(dir, output), { recursive: true });
+      json(join(output, "witness-record.json"), {
+        judgement: lost === null ? null : { verdict: lost.length > 0 ? "loss" : "no loss", lost },
+      });
+    }
     json(
       "collect-report.json",
-      report(shard.ran, (title) => (skipped.includes(title) ? "skipped" : "expected"))
+      report(
+        shard.ran,
+        (title) =>
+          skipped.includes(title) ? "skipped" : failed.includes(title) ? "unexpected" : "expected",
+        (title) =>
+          Object.hasOwn(records, title)
+            ? `/work/src/packages/dispatch/${outputOf(title)}/attachments/witness-record-${createHash("sha1").update(title).digest("hex")}.json`
+            : undefined
+      )
     );
     write(join("results", "collect", "witness-row.json"), "{}");
   }
