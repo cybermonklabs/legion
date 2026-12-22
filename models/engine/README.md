@@ -58,7 +58,14 @@ The five duplicated facts are represented without duplicating authority: Dispatc
 
 `ChargedProgress` proves P1: a started issue reaches `done`, gets an open Dispatch ask telling a person what is owed, or records an authorized stop. The issue counter charges new answered request IDs (commits or refusals), accepted waits, outcome reports and session starts in the current run epoch. Output, `stillWorking`, replay and stale epochs neither charge nor reset the quiet clock. A person answer resets the window only after an ask already met P1. The failed-close control shows a fresh refusal counts even though the status does not change.
 
-`p1ForObservedWindow` has two premises. `ObservedBeforeResolution` applies the concrete counter at each logical time tick, with no uncharged clock reset. `DueEscalationDelivered` is the service obligation: the daemon and Dispatch deliver a told-person ask when the count or final quiet deadline comes due, unless done or an authorized stop already resolves the issue. This is not implied by agent fairness. An unbounded count reaches the threshold. A bounded count eventually stops growing, so the quiet deadline expires. Neither branch assumes that an architect eventually finishes.
+`p1ForIssueRun` proves P1 over every infinite run of the issue-level `IssueStep` relation:
+
+```lean
+theorem p1ForIssueRun {budget deadline : Nat} (run : IssueRun budget deadline)
+    (service : DueEscalationDelivered run.monitor budget deadline) : P1 run.monitor
+```
+
+`IssueRun.valid` requires a legal step at every natural-number index. `unresolvedRunUsesChargedCounter` proves that every unresolved tick applies the concrete counter: a reset by a person answer requires an already-open ask. The one named hypothesis, `DueEscalationDelivered`, assigns prompt delivery to the daemon and Dispatch when the count or final quiet deadline comes due, unless done or an authorized stop already resolves the issue. Agent fairness alone does not prove that service obligation. An unbounded count reaches the threshold. A bounded count eventually stops growing, so the quiet deadline expires. The proof covers the entire run from admission, not a finite window, and does not assume an architect eventually finishes. `doneWitness`, `askWitness` and `quietAskWitness` satisfy the premise on concrete infinite runs reaching done, a count-triggered ask and a quiet-deadline ask, respectively.
 
 `Recovery` checks the last rule at an empty architect end. The issue keeps its deadline while no session runs. An active issue with no current architect and no person wait can launch a replacement; an empty end spends one restart, and exhaustion owes a Dispatch ask. The control that loses the issue deadline with the session never reaches the quiet threshold.
 

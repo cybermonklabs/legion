@@ -6,6 +6,7 @@ import Engine.RulesV3
 import Engine.RulesV4
 import Engine.ChargedProgress
 import Engine.Recovery
+import Engine.IssueRun
 
 #print axioms Engine.singleOwnership
 #print axioms Engine.progressFalse
@@ -44,3 +45,8 @@ import Engine.Recovery
 #print axioms Engine.Charged.emptyEndPreservesDeadline
 #print axioms Engine.Charged.architectRecoveryControls
 #print axioms Engine.Charged.droppingDeadlineWithSessionFailsP1
+#print axioms Engine.Charged.unresolvedRunUsesChargedCounter
+#print axioms Engine.Charged.p1ForIssueRun
+#print axioms Engine.Charged.doneWitness
+#print axioms Engine.Charged.askWitness
+#print axioms Engine.Charged.quietAskWitness
