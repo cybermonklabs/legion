@@ -57,7 +57,6 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
@@ -162,7 +161,7 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	// Both columns the project read compares hold names in lower case, as does every key of the
 	// shared cache and authority rows, and GitHub answers a name in any case.
 	repository := strings.ToLower(owner + "/" + name)
-	viewer, err := access.Resolve(r.Context(), pool, caller)
+	viewer, err := s.viewerAt(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

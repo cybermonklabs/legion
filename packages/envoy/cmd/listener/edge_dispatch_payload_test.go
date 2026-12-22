@@ -99,6 +99,25 @@ func payloadJSON(t *testing.T, v any) string {
 	return string(data)
 }
 
+// readdressed is the frame dispatchFramesFile holds under name, on session's agent subject in
+// place of payloadSession's. Only the topic changes, so the frame stays the one Dispatch wrote:
+// TestARoutedFrameForAnotherSessionDiffersOnlyInItsTopic in internal/dispatch/envoy holds that,
+// and a frame whose payload names payloadSession is refused, since a new topic would leave that
+// name behind.
+func readdressed(t *testing.T, name, session string) contracts.Envelope {
+	t.Helper()
+	var item contracts.Envelope
+	if err := json.Unmarshal(dispatchFrame(t, name), &item); err != nil {
+		t.Fatal(err)
+	}
+	if item.Topic != contracts.LegacyAgentSubject(payloadSession) || strings.Contains(item.Payload, payloadSession) {
+		t.Fatalf("frame %q is on %s with payload %.200s: only a frame on %s's agent subject whose payload names no session can be readdressed",
+			name, item.Topic, item.Payload, payloadSession)
+	}
+	item.Topic = contracts.LegacyAgentSubject(session)
+	return item
+}
+
 // withPayload is frame, an envelope, with its payload replaced by payload.
 func withPayload(t *testing.T, frame []byte, payload string) []byte {
 	t.Helper()

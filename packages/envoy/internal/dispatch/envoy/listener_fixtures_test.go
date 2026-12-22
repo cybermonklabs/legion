@@ -243,9 +243,10 @@ func sentFrame(t *testing.T, event model.Event, delivery map[string]any, key, ro
 
 // edgeVerdictFrames are the frames the listener's edge frame rule judges
 // (TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject,
-// TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation and
-// edge_withheld_log_test.go in cmd/listener), each by its row's name: every kind Dispatch sends
-// an issue's or a document's event to a session by, built as Dispatch builds it.
+// TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation,
+// edge_withheld_log_test.go and edge_notice_isolation_test.go in cmd/listener), each by its row's
+// name: every kind Dispatch sends an issue's or a document's event to a session by, built as
+// Dispatch builds it.
 func edgeVerdictFrames(t *testing.T) map[string]string {
 	t.Helper()
 	own := contracts.LegacyAgentSubject(frameSession)
@@ -295,6 +296,8 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 		frameAPIEvent("PRIV-1", "message.created", frameMessagePayload("PRIV-1", "PRIV's message", target)), mention, "m-1:steer", "")
 	frames["control: the token's project's document event on the document's topic"] = routedFrame(t,
 		frameDocumentEvent("PRIV", "artifact.updated", map[string]any{"version": 2}), "notifications.dispatch.document.PRIV.spec.artifact.updated", "", "")
+	frames["owner route: OTHER's issue event"] = routedFrame(t,
+		frameIssueEvent("OTHER", "comment.created", frameCommentPayload("OTHER-1", "OTHER's comment")), own, "", "")
 
 	conversation := func(change func(*model.MessageEventPayload)) string {
 		payload := frameMessagePayload("", "Look at the build.", target)
@@ -453,6 +456,29 @@ func TestTheListenersDispatchFramesAreWhatDispatchWrites(t *testing.T) {
 		QueuedMessage:    queuedCopyMessage(),
 		Requests:         clientRequests(t),
 	})
+}
+
+// TestARoutedFrameForAnotherSessionDiffersOnlyInItsTopic holds the listener's readdressed
+// (cmd/listener/edge_dispatch_payload_test.go), which moves an owner route's frame from
+// frameSession's agent subject to another session's: the frame Dispatch writes for the other
+// session is the fixture's frame with that topic, and nothing else.
+func TestARoutedFrameForAnotherSessionDiffersOnlyInItsTopic(t *testing.T) {
+	t.Parallel()
+	other := contracts.LegacyAgentSubject("ses_w")
+	for _, project := range []string{"PRIV", "OTHER"} {
+		event := frameIssueEvent(project, "comment.created", frameCommentPayload(project+"-1", project+"'s comment"))
+		var fixture, written contracts.Envelope
+		if err := json.Unmarshal([]byte(routedFrame(t, event, contracts.LegacyAgentSubject(frameSession), "", "")), &fixture); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(routedFrame(t, event, other, "", "")), &written); err != nil {
+			t.Fatal(err)
+		}
+		fixture.Topic = other
+		if !reflect.DeepEqual(written, fixture) {
+			t.Errorf("%s's owner route frame for ses_w is %+v, want the frame for %s on ses_w's subject, %+v", project, written, frameSession, fixture)
+		}
+	}
 }
 
 // jsonKeysOf is every key encoding/json writes for a value of the struct type of, embedded

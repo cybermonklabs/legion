@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A call whose earlier attempt's call has just ended takes that attempt, and a third identical call
@@ -50,10 +52,10 @@ func TestACallEndingAsTheNextOpensItsLockLeavesTheAttemptHeld(t *testing.T) {
 		b.attempt, b.earlier, b.sending, b.err = w.begin(ctx, key)
 		result <- b
 	}()
-	<-opened
+	testwait.Receive(t, "B to open A's lock file", opened)
 	(&ghKeyedWrite{sending: sending}).done()
 	close(ended)
-	b := <-result
+	b := testwait.Receive(t, "B's begin", result)
 	if b.err != nil || !b.earlier || b.attempt.ID != a.ID {
 		t.Fatalf("B took %+v (earlier %v, %v); want A's attempt %s, taken again", b.attempt, b.earlier, b.err, a.ID)
 	}
