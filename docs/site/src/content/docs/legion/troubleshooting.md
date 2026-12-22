@@ -2040,22 +2040,27 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   against the prompt budget (`prompt_failure_limit`, then `prompt_retire_limit`), so an agent that
   never takes its tasks is retired and relaunched, and its claim fails when that budget runs out
   ([An issue is held](#an-issue-is-held)). The task stays marked read, since its card may still be
-  taken, and goes again under its key: to the same session the listener answers it as a repeat,
-  and a relaunched session gets a message of its own. A `working` claim is not charged: its agent
-  reads its cards at its next step, which a long step holds back, and the end of its turn starts
-  the wait again.
-- **`supervise: the listener answered the task's publish as a repeat of a message whose event id
-  this daemon never kept; no card can be matched to it, and the bound for its take decides`** at
-  Warn, with `delivery=` and `key=`, is a publish the listener answered from a message it held under
-  that key, whose event id the pending task does not record. No card can be read as the take of
-  that message, so the wait for the take (above) decides the task.
+  taken, and goes again under its key: to the same session the listener answers it as a repeat
+  that names the copy it stored, and a relaunched session gets a message of its own. When the wait
+  runs out again after such a repeat, the task goes under `<delivery>.again.<event id>` as a new
+  copy, and a take of either copy is the take. Before it charges, the daemon asks the agent
+  whether it is streaming: an agent that is (a run the daemon did not see start, such as one that
+  began before its ready) is not charged, and the claim goes to `working`. A `working` claim is
+  not charged either: its agent reads its cards at its next step, which a long step holds back,
+  and the end of its turn starts the wait again.
 - **`supervise: the task was not published; the delivery waits`** at Warn, with `delivery=` and
-  `error=`, is a send that the listener did not store for the claim's own session: no live session
-  holds the role (`no live session holds the role`), the listener stored it for another session
-  (`the listener stored the task for session "<holder>", not the claim's session "<session>"`),
-  the listener refused it, or the publish got no answer. Such a send is charged nothing. The task
-  keeps its id and records the failed send, and goes again at the next sweep, hello, turn end or
-  ready.
+  `error=`, is a publish the listener refused because no live session holds the role (`no live
+  session holds the role`) or stored for another session (`the listener stored the task for
+  session "<holder>", not the claim's session "<session>"`), as in the seconds between a fresh
+  launch's ready and its plugin's claim of the role. Such a send is charged nothing. The task keeps
+  its id and goes again after 1 second, then after twice the last wait, up to
+  `probe_interval_seconds`.
+- **`supervise: the task publish outcome is unknown; the delivery waits`** at Warn, with
+  `delivery=` and `error=`, is any other publish that did not end in a stored task: the listener
+  refused it, the publish got no answer, or its answer could not be read. The listener may have
+  stored it. Such a send is charged nothing. The task keeps its id and goes again at the next
+  sweep, hello, turn end or ready; a repeat then names the copy the listener stored, and a card of
+  that copy is the take.
 - **`supervise: the claim's plugin reads no task from an Envoy card; the task waits for the process
   that replaces it`** at Warn, once for each task, with `delivery=`, `pluginContract=` and
   `envoyTaskContract=`, is a claim whose process registered on a plugin contract below the first one
