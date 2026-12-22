@@ -215,11 +215,19 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	if err != nil {
 		return err
 	}
-	task, _ := s.plan.TaskOf(s.walk.Task)
 	var reports []record.PhaseRow
 	if len(joinedReports) > 0 {
 		reports = joinedReports[0]
 	}
+	return e.returnAttestedEvidence(ctx, tx, s, trigger, row, evidence, reports, nil)
+}
+
+// returnAttestedEvidence returns the other tasks a step failed. A review event supplies the inputs
+// it can return in only; other callers already fenced the failure and pass nil.
+func (e *Engine) returnAttestedEvidence(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow,
+	evidence []record.Attestation, reports []record.PhaseRow, only []string,
+) error {
+	task, _ := s.plan.TaskOf(s.walk.Task)
 	if reports == nil {
 		reports = []record.PhaseRow{row}
 	}
@@ -230,6 +238,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	}
 	failed := make(map[string]failedReport)
 	var failedOrder []string
+	ownFailed := false
 	for _, report := range reports {
 		position := task.Place.Position
 		if report.StepTask == task.Task && report.StepPlace > 0 {
@@ -240,6 +249,13 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 			return err
 		}
 		for _, id := range failedInputs(s.plan, task, position, run.Entry.Entry, evidence) {
+			if only != nil && !slices.Contains(only, id) {
+				continue
+			}
+			if id == task.Task {
+				ownFailed = true
+				continue
+			}
 			if _, exists := failed[id]; exists {
 				continue
 			}
@@ -251,8 +267,10 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	if len(failedOrder) == 0 {
 		return fmt.Errorf("return inputs of task %s: the failure identifies no failed input", task.Task)
 	}
-	if err := e.waitAttestation(ctx, tx, s, trigger, row); err != nil {
-		return err
+	if !ownFailed {
+		if err := e.waitAttestation(ctx, tx, s, trigger, row); err != nil {
+			return err
+		}
 	}
 	var joinedText string
 	if len(reports) > 1 {
@@ -335,7 +353,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 			return err
 		}
 	}
-	if !held {
+	if !held || ownFailed {
 		return nil
 	}
 	// Its inputs stay where they stand until the verifying ends, so the attester waits for that
@@ -487,26 +505,11 @@ func (e *Engine) returnable(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return back, nil
 }
 
-// failureOnMain is whether a failure that names failed is the failure of main: it names a task, and
-// none it names can go back (returnable). A completion's report of such a failure is the workflow
-// core's to refuse; a pull request review that requests changes, which this engine path still
-// applies (handleReview's round), asks it here (rejectionReturnsWork).
-func (e *Engine) failureOnMain(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed []string) (bool, error) {
-	if len(failed) == 0 {
-		return false, nil
-	}
-	back, err := e.returnable(ctx, tx, issue, stored, failed)
-	return err == nil && len(back) == 0, err
-}
-
-// rejectedAttestation is whether a pull request review that requests changes of task's step is
-// applied, on a plan that attests or for a task whose own pull request merged. own is the round's
-// own pull request; rejected the pull request the issue links that the review rejected, nil for
-// the task's own. A task whose own pull request merged returns nothing, whatever the review
-// rejected: the failure is main's, and its reviewer is told once (tellOwnWorkOnMain). A task that
-// implements is failed by its own review, and a rejection of a linked pull request is of other
-// work: both are applied. A task that implements nothing fails its inputs; where each is merged, main's.
-func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, own, rejected *record.PullRequest) (bool, error) {
+// rejectedAttestation decides whether the round can continue the attester's ordinary return
+// or joined report. Its second result says whether it already handled failed inputs. A request
+// that attests several tasks needs fail evidence at the decision's head for this entry and attempt;
+// it cannot decide on the attester's own work by default.
+func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, own, rejected *record.PullRequest, joined int) (bool, bool, error) {
 	task, _ := s.plan.TaskOf(s.walk.Task)
 	// The core's branch (core/workflow's rejectedAttestation and rejectionTell): no step changes a task
 	// whose own work is on main except to close it, so a rejection returns neither that work nor its
@@ -517,26 +520,23 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 	// own merge alone is read, on any plan. The plan read below is set: settleReview asks this only in
 	// an open round, which a run with no plan rows never has (it stands where derivedStanding puts it).
 	if record.IssueMerged(own) {
-		return false, e.tellOwnWorkOnMain(ctx, tx, s, row, rejected)
-	}
-	if s.plan.Implements(task.Task) {
-		return true, nil
+		return false, false, e.tellOwnWorkOnMain(ctx, tx, s, row, rejected)
 	}
 	position := task.Place.Position
-	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 {
+	if joined > 0 {
 		position = joined
 	}
 	inputs := s.plan.AttestedInputs(task.Task, position)
-	if len(inputs) == 0 {
-		return true, nil
+	if len(inputs) == 0 || len(inputs) == 1 && inputs[0] == task.Task {
+		return true, false, nil
 	}
 	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	failed := failedInputs(s.plan, task, position, run.Entry.Entry, evidence)
 	if len(failed) > 0 && row.Decision != nil {
@@ -544,48 +544,59 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 			a, _ := evidenceOf(evidence, id, task.Task, position)
 			input, _ := s.plan.TaskOf(id)
 			if a.ReadHead != row.Decision.Head || a.SourceHead != input.PassedHead {
-				return false, nil
+				return false, false, nil
 			}
 		}
-		return e.rejectionReturnsWork(ctx, tx, s, row, run, failed, rejected)
+		back, err := e.returnableRejection(ctx, tx, s, row, run, failed, rejected)
+		if err != nil || len(back) == 0 {
+			return false, false, err
+		}
+		if joined > 0 || !s.plan.Implements(task.Task) {
+			return true, false, nil
+		}
+		ownFailed := slices.Contains(back, task.Task)
+		if ownFailed && len(back) == 1 {
+			return true, false, nil
+		}
+		if err := e.returnAttestedEvidence(ctx, tx, s, TriggerReviewRejected, row, evidence, nil, back); err != nil {
+			return false, false, err
+		}
+		return ownFailed, true, nil
 	}
 	if len(inputs) != 1 || row.Decision == nil {
 		if row.Decision != nil {
 			if err := e.clarifyAttestationFailure(ctx, tx, s, row, inputs); err != nil {
-				return false, err
+				return false, false, err
 			}
 		}
-		return false, nil
+		return false, false, nil
 	}
 	input, _ := s.plan.TaskOf(inputs[0])
 	head := row.Decision.Head
 	if input.PassedHead == "" || !(head == input.PassedHead || task.JoinedHead == head && task.JoinedInputs[input.Task] == input.PassedHead) {
-		return false, nil
+		return false, false, nil
 	}
-	ready, err := e.rejectionReturnsWork(ctx, tx, s, row, run, []string{input.Task}, rejected)
-	if err != nil || !ready {
-		return false, err
+	back, err := e.returnableRejection(ctx, tx, s, row, run, []string{input.Task}, rejected)
+	if err != nil || len(back) == 0 {
+		return false, false, err
 	}
 	err = e.store.PutAttestation(ctx, tx, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation,
 		Task: input.Task, Attester: task.Task, Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt,
 		SourceHead: input.PassedHead, ReadHead: head, Verdict: "fail", Report: row.HandoffRecord})
-	return err == nil, err
+	return err == nil, false, err
 }
 
-// rejectionReturnsWork is whether a rejected review that fails the inputs failed returns any of
-// them. Where the failure is main's (failureOnMain), the rejection is not applied, so nothing waits
-// on it or starts its reviewer again, and the reviewer is told once of the pull request the review
-// rejected: rejected where the issue links it, else the task's own, at the head of the round's
-// decision.
-func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, run record.Run, failed []string,
+// returnableRejection returns the failed inputs that are not on main. If they are all on main,
+// nothing returns and the reviewer is told once at the head of the round's decision.
+func (e *Engine) returnableRejection(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, run record.Run, failed []string,
 	rejected *record.PullRequest,
-) (bool, error) {
-	if onMain, err := e.failureOnMain(ctx, tx, s.issue, s.plan, failed); err != nil || !onMain {
-		return err == nil, err
+) ([]string, error) {
+	if back, err := e.returnable(ctx, tx, s.issue, s.plan, failed); err != nil || len(back) != 0 {
+		return back, err
 	}
 	token, err := entryWorker(s, claim.RoleReviewer, run)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	pull, head := fmt.Sprintf("task %s's pull request", s.walk.Task), ""
 	if row.Decision != nil {
@@ -597,13 +608,13 @@ func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScop
 	key := fmt.Sprintf("%s:%d:%s:%d:%d:%s", s.issue.Key, s.issue.Generation, s.walk.Task, run.Entry.Entry, s.walk.JoinAttempt, head)
 	fresh, err := e.store.MarkProcessed(ctx, tx, "attestation-failure-on-main", key)
 	if err != nil || !fresh {
-		return false, err
+		return nil, err
 	}
 	sorted := slices.Sorted(slices.Values(failed))
 	body := fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every implementation task that step fails, %s, "+
 		"is merged as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. "+
 		"Approve the pull request, then pass this step, and tell the architect what fails on main.", pull, head, s.walk.Task, strings.Join(sorted, ", "))
-	return false, e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
+	return nil, e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
 
 // tellOwnWorkOnMain tells the reviewer of the task s walks, whose own pull request merged, once
