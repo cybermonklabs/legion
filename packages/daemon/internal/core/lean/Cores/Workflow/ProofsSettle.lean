@@ -320,18 +320,18 @@ theorem mootAgentTask_tasks (a : Stepping) (task : String) (by_ : Core.Withdrawa
 
 theorem same_clearRejoinedRound (a : Stepping) (t : Task) (place : Int64) (step : LineStep) :
     Same a (clearRejoinedRound a t place step) := by
-  obtain ⟨rows, linked, h⟩ := clearRejoinedRound_frame a t place step
+  obtain ⟨rows, linked, marks, h⟩ := clearRejoinedRound_frame a t place step
   rw [h]
   exact ⟨rfl, rfl, rfl, [], by simp⟩
 
 theorem same_clearSignOff (a : Stepping) (t : Task) : Same a (clearSignOff a t) := by
-  obtain ⟨rows, h⟩ := clearSignOff_eq a t
+  obtain ⟨rows, marks, h⟩ := clearSignOff_eq a t
   rw [h]
   exact ⟨rfl, rfl, rfl, [], by simp⟩
 
 /-- The first step of `enter` keeps the tasks. -/
 theorem same_enterFirst (a : Stepping) (t : Task) : Same a (clearSignOff (forgetRunningAgent a t.id) t) := by
-  obtain ⟨ra, rows, h⟩ := clearSignOff_forget_eq a t
+  obtain ⟨ra, rows, marks, h⟩ := clearSignOff_forget_eq a t
   rw [h]
   exact ⟨rfl, rfl, rfl, [], by simp⟩
 

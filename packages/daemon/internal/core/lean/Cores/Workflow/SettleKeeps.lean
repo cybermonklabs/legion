@@ -409,7 +409,7 @@ theorem Kept.passAttested {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (p
 
 theorem Kept.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step : LineStep} (h : Kept a st) :
     Kept a (clearRejoinedRound st t place step) := by
-  obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
+  obtain ⟨rows, linked, marks, hr⟩ := clearRejoinedRound_frame st t place step
   rw [hr]; exact h
 
 theorem Kept.waitVerifying {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (waitVerifying st ti) := by

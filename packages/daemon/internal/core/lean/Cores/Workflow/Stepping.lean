@@ -472,4 +472,12 @@ the owner's acceptance, a sign-off: the move passes none (`default`), as the sig
 def moveEnding (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) : Notice × StepRecord :=
   (if stands == Accepting then default else (endingOf s t stands row entry).1, (endingOf s t stands row entry).2)
 
+
+/-- Remove only the first matching sign-off mark, regardless of generation. -/
+def dropSignOffMark (s : State) (task : String) (place : Int64) : SignOffMark × State :=
+  let atPlace := fun (m : SignOffMark) => m.task == task && m.place == place
+  match s.signOffs.findIdx? atPlace with
+  | none => (default, s)
+  | some i => (s.signOffs.getD i default, { s with signOffs := s.signOffs.eraseIdx i })
+
 end Workflow

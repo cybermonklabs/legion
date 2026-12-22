@@ -462,15 +462,17 @@ theorem clearRejoinedRound_eq (st : Stepping) (t : Task) (place : Int64) (step :
       { st with s.rows := st.s.rows.map (fun row =>
                   if row.task == t.id && row.place == place && row.role == step.role then rejoinedRow row step.phase
                   else row),
-                s.linked := if step.role == Reviewer then withoutLinkedDecisions st.s.linked else st.s.linked } := by
+                s.linked := if step.role == Reviewer then withoutLinkedDecisions st.s.linked else st.s.linked,
+                s.signOffs := if step.phase == Accepting then (dropSignOffMark st.s t.id place).2.signOffs else st.s.signOffs } := by
   unfold clearRejoinedRound
   dsimp only [Id.run, pure, bind]
-  split <;> rfl
+  split <;> split <;> rfl
 
-/-- `clearRejoinedRound` changes no field but the rows and the linked pull requests. -/
+/-- `clearRejoinedRound` changes only rows, linked pull requests and acceptance marks. -/
 theorem clearRejoinedRound_frame (st : Stepping) (t : Task) (place : Int64) (step : LineStep) :
-    ∃ rows linked, clearRejoinedRound st t place step = { st with s.rows := rows, s.linked := linked } :=
-  ⟨_, _, clearRejoinedRound_eq st t place step⟩
+    ∃ rows linked marks, clearRejoinedRound st t place step =
+      { st with s.rows := rows, s.linked := linked, s.signOffs := marks } :=
+  ⟨_, _, _, clearRejoinedRound_eq st t place step⟩
 
 theorem mem_emitted_moot {issue : String} {by_ : Core.Withdrawal} {last : Core.EffectID} {l : List Owed} {f : Effect}
     (h : f ∈ emitted (mootOf issue by_) last l) : f.kind = EffectMoot ∧ f.moot.by_ = by_ := by

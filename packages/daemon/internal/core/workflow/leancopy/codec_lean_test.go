@@ -91,7 +91,14 @@ func (g *codecGen) state() workflow.State {
 		RunningAgents: codecList(g, (*codecGen).agentOccupant), AwaitingPerson: g.flag(), OwnState: g.text(),
 		OpenStep: g.stepEntry(), LostWorkers: codecList(g, (*codecGen).lostWorker), OpenRuns: codecList(g, func(g *codecGen) workflow.OpenRun {
 			return workflow.OpenRun{Task: g.text(), Entry: g.num(), Auxiliary: g.flag()}
-		})}
+		}), SignOffs: codecList(g, func(g *codecGen) workflow.SignOffMark {
+			return workflow.SignOffMark{Task: g.text(), Place: g.num(), Generation: g.num(), SignedAt: core.Time(g.num()), Unproved: g.text()}
+		}), EntryPullRequest: g.pullRequest(), EntryForwardReadPresent: g.flag(),
+		EntryCurrentPhase: workflow.Phase(g.text()), EntryEffectivePhase: workflow.Phase(g.text()),
+		EntryWorkers: workflow.EntryWorkers{RunningRole: g.text(), LatestRunRole: g.text(), HoldRole: g.text(),
+			ImplementationRole: g.text(), HoldClaim: g.text(), AskedClaim: g.text(), ImplementationClaim: g.text(), MergerClaim: g.text()},
+		EntryReask: workflow.EntryReask{Known: g.flag(), Task: g.text(), Left: g.flag(), Effective: workflow.Phase(g.text()),
+			Row: g.pullRequest(), RunningRole: g.text(), Recipient: g.text(), AskedClaim: g.text()}}
 }
 
 func (g *codecGen) stepEntry() workflow.StepEntry {
@@ -185,7 +192,7 @@ func (g *codecGen) task() workflow.Task {
 		PullRepo: g.text(), PullNumber: g.num(), Forward: g.forward(),
 		AttestationTargets: codecList(g, (*codecGen).text), EndedUnmerged: g.flag(),
 		WaitingForNeeds: g.flag(), RecordLeft: g.flag(), FirstStepAvailability: g.text(),
-		OnIssueBranch: g.flag(), MergeMoved: g.flag()}
+		OnIssueBranch: g.flag(), MergeMoved: g.flag(), RetroOpened: g.flag()}
 }
 
 func (g *codecGen) forward() workflow.Forward {
@@ -263,7 +270,8 @@ func (g *codecGen) event() workflow.Event {
 			CompletedTask: g.text(), CompletedRole: g.text(), Trigger: g.text(), Cause: g.text()},
 		FirstStart: workflow.ReadyFirstStart{Generation: g.num(), Task: g.text(),
 			Origin: workflow.ReadyOrigin(g.text()), Source: workflow.ReadySource(g.text()), Trigger: g.text(),
-			CompletedRole: g.text(), Cause: g.text(), Opening: g.flag(), StoppedAt: g.num(), Waiting: g.flag(), Pass: g.num()}}
+			CompletedRole: g.text(), Cause: g.text(), Opening: g.flag(), StoppedAt: g.num(), Waiting: g.flag(), Pass: g.num()},
+		Entry: workflow.EntryApplied{Generation: g.num(), Task: g.text(), Place: g.num(), Kind: workflow.EntryKind(g.text())}}
 }
 
 func (g *codecGen) backward() workflow.Backward {
@@ -315,7 +323,13 @@ func (g *codecGen) effect() workflow.Effect {
 		Ready: workflow.ReadyOp{Act: workflow.ReadyAct(g.text()), Task: g.text(), Origin: workflow.ReadyOrigin(g.text()),
 			Source: workflow.ReadySource(g.text()), Trigger: g.text(), CompletedTask: g.text(), CompletedRole: g.text(),
 			Cause: g.text(), Opening: g.flag(), StoppedAt: g.num(), Waiting: g.flag(), Pass: g.num(), Join: g.flag(),
-			Children: codecList(g, (*codecGen).openChild)}}
+			Children: codecList(g, (*codecGen).openChild)},
+		Retro:  workflow.RetroBesideMerge{Task: g.text(), Place: g.num(), Generation: g.num()},
+		Credit: workflow.SignOffCredit{Proved: g.flag(), Unproved: g.text()},
+		ForwardOps: codecList(g, func(g *codecGen) workflow.MergeForwardOp {
+			return workflow.MergeForwardOp{Kind: workflow.MergeForwardOpKind(g.text()), Row: g.pullRequestKey(), Head: g.text(),
+				Role: g.text(), Phase: workflow.Phase(g.text()), Own: g.flag(), Why: g.text(), Recipient: g.text(), ReplacedRole: g.text()}
+		})}
 }
 
 func (g *codecGen) stepRecord() workflow.StepRecord {

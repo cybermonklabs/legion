@@ -411,7 +411,7 @@ theorem RunsAt.forgetRunningAgent {st : Stepping} {task : String} (h : RunsAt a 
   rw [hr]; exact h
 
 theorem RunsAt.clearSignOff {st : Stepping} {t : Task} (h : RunsAt a st) : RunsAt a (clearSignOff st t) := by
-  obtain ⟨rows, hr⟩ := clearSignOff_eq st t
+  obtain ⟨rows, marks, hr⟩ := clearSignOff_eq st t
   rw [hr]; exact h
 
 theorem RunsAt.rememberRunningAgent {st : Stepping} {t : Task} {step : LineStep} {claim : String}
@@ -478,7 +478,7 @@ theorem RunsAt.leftFrom {st : Stepping} {t : Task} {d : Int64} (h : RunsAt a st)
 
 theorem RunsAt.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step : LineStep} (h : RunsAt a st) :
     RunsAt a (clearRejoinedRound st t place step) := by
-  obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
+  obtain ⟨rows, linked, marks, hr⟩ := clearRejoinedRound_frame st t place step
   rw [hr]; exact h
 
 theorem RunsAt.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}

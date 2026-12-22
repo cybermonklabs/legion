@@ -483,6 +483,7 @@ MODULES = {
         "Cores.Workflow.DoneOnly",
         "Cores.Workflow.DoneOnlyStep",
         "Cores.Workflow.DoneOnlyWalk",
+        "Cores.Workflow.Entry",
         "Cores.Workflow.EntryZeroRuns",
         "Cores.Workflow.Faults.AcceptanceReport",
         "Cores.Workflow.Faults.AcceptedUnnamed",
@@ -816,6 +817,9 @@ MODULES = {
         "Cores.Workflow.DoneOnly",
         "Cores.Workflow.SettleRepeat",
         "Cores.Workflow.SignOffRest",
+    ],
+    "Cores.Workflow.Entry": [
+        "Cores.Workflow.Review",
     ],
     "Cores.Workflow.EntryZeroRuns": [
         "Cores.Workflow.CaseRules",
@@ -1952,6 +1956,7 @@ MODULES = {
         "Cores.Workflow.StartRunFrame",
     ],
     "Cores.Workflow.Step": [
+        "Cores.Workflow.Entry",
         "Cores.Workflow.Merger",
         "Cores.Workflow.RequestWords",
         "Cores.Workflow.Techread",

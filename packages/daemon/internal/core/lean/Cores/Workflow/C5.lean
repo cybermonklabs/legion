@@ -871,7 +871,7 @@ theorem forgetRunningAgent_tasks (st : Stepping) (task : String) :
     (forgetRunningAgent st task).s.tasks = st.s.tasks := (keeps_forgetRunningAgent st task).tasks
 
 theorem keeps_clearSignOff (st : Stepping) (t : Task) : Keeps st (clearSignOff st t) := by
-  obtain ⟨rows, hr⟩ := clearSignOff_eq st t
+  obtain ⟨rows, marks, hr⟩ := clearSignOff_eq st t
   rw [hr]
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, WaitersFrom.refl _ _, ⟨rfl, rfl⟩⟩
 

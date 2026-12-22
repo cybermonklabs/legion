@@ -471,7 +471,7 @@ theorem Lw.passAttested {st : Stepping} {ti : Nat} (h : Lw W st) : Lw W (passAtt
 
 theorem Lw.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step : LineStep} (h : Lw W st) :
     Lw W (clearRejoinedRound st t place step) := by
-  obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
+  obtain ⟨rows, linked, marks, hr⟩ := clearRejoinedRound_frame st t place step
   rw [hr]; exact h
 
 /-- The hold of the inputs while a task verifies holds one task at a time (`waitVerifying`). -/

@@ -2,6 +2,7 @@ import Cores.Workflow.Techread
 import Cores.Workflow.Tree
 import Cores.Workflow.Merger
 import Cores.Workflow.RequestWords
+import Cores.Workflow.Entry
 
 /-!
 # `Workflow.step`: the functions of the workflow core that move a task
@@ -165,7 +166,8 @@ def mootAgentTask (st : Stepping) (task : String) (by_ : Core.Withdrawal) : Step
 
 /-- Go's `waitAgent`: `start` names the start's Claim, MovedBack, Report, Reason, Failed and Fresh; `since` is the
 wait's Since. -/
-def waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) : Stepping := Id.run do
+def waitAgentEntry (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time)
+    (entering : Bool) : Stepping × RetroBesideMerge := Id.run do
   let mut st := mootAgentTask st t.id Core.EntrySuperseded
   let claim := start.claim
   let o : Owe := { (default : Owe) with
@@ -174,6 +176,9 @@ def waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since 
   let a := agentOfStep step claim
   let identity : AgentWaitIdentity :=
     { generation := st.s.generation, since, agent := a.planned, claimAgent := a.claim }
+  let (next, t, retro) :=
+    if entering && step.phase == Merging then creditMergeStart st t else (st, t, default)
+  st := next
   let (id, next) := emit st { (default : Effect) with kind := EffectAwaitAgent, owe := o, agentWait := identity }
   st := next
   let w : AgentWaiter := { generation := identity.generation, task := t.id, place := t.«at», role := step.role,
@@ -185,7 +190,10 @@ def waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since 
   st := { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitAgent } }
   let opened : Core.Open := { kind := "start", subject := agentWaitSubject st.s.issue w, episode := id,
                               owner := st.s.owner, workLimit := Core.StartBound, «until» := 0 }
-  return (emit st { (default : Effect) with kind := EffectOpen, «open» := opened }).2
+  return ((emit st { (default : Effect) with kind := EffectOpen, «open» := opened }).2, retro)
+
+def waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) : Stepping :=
+  (waitAgentEntry st t step start since false).1
 
 def giveAuxiliary (st : Stepping) (o : Owe) : Stepping :=
   let o := { o with entry := max (highestEntry st.s.runs o.role) (roleEntry st.s.entries o.role) + 1 }
@@ -307,14 +315,20 @@ def mergerDebtAfterTake (debts : List MergerDebt) (task : String) (entry : Run �
     put remaining ({ task, entry := entry.1.entry } : MergerDebt) (fun x y => compare x.task y.task)
   else remaining
 
-def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) : Stepping := Id.run do
+def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice)
+    (entering : Bool := false) : Stepping := Id.run do
   let st := forgetRunningAgent st t.id
+  let (st, t, retro) := if entering then
+    let (next, task, _, retro) := enterMerge st t false
+    (next, task, retro)
+  else (st, t, default)
   let entry := entryRun st.s.runs t.id t.«at» step.role
   let (ti, _) := taskIndex st.s.tasks t.id
   let debt := mergerDebtAfterTake st.s.mergerOwed t.id entry
   let state := if lastToFinish st.s.tasks t.id then TaskVerifying else TaskDone
   let mut st := { st with s.mergerOwed := debt, s.tasks := putTask st.s.tasks ti { t with state } }
   st := tellEnded st ended
+  st := openEntryRetro st retro
   return (emit st { (default : Effect) with
     kind := EffectTakeMerge
     step := { (default : StepRecord) with task := t.id, place := t.«at», role := step.role, claim }
@@ -324,7 +338,7 @@ def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (end
 held fresh is owed fresh; every move's own entry passes false. -/
 def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (movedBack : Bool)
     (carried : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)
-    (fresh : Bool := false) : Stepping := Id.run do
+    (fresh : Bool := false) (entering : Bool := !fromAgent) : Stepping := Id.run do
   let mut st := st
   if !fromAgent then
     st := mootAgentTask st t.id Core.EntrySuperseded
@@ -337,19 +351,26 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
   st := mootOwed st (fun o => !o.auxiliary && o.task == t.id && o.place == t.«at» && o.role == step.role)
     Core.EntrySuperseded
   if step.phase == Merging && takesMergeAtMove st.s t then
-    return takeMerge st t step claim ended
+    return takeMerge st t step claim ended entering
   if step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase then
-    return tellEnded st ended
+    let (st, retro) := if entering then
+      let (next, task, _, retro) := enterMerge st t false
+      (keepEntryRetro next task retro, retro)
+    else (st, default)
+    return openEntryRetro (tellEnded st ended) retro
   let entry := max (highestEntry st.s.runs step.role) (roleEntry st.s.entries step.role) + 1
   st := { st with s.runs := putRun st.s.runs { (default : Run) with task := t.id, place := t.«at», role := step.role,
                                                                     claim, entry, movedBack, given := true } }
   if step.role == Reviewer then
     st := { st with s.linked := withoutLinkedDecisions st.s.linked }
+  let (next, t, retro) := if entering && step.phase == Merging then creditMergeStart st t else (st, t, default)
+  st := keepEntryRetro next t retro
   st := owe st EffectOweTask { (default : Owe) with
     claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, entry, movedBack, report := carried,
     reason, failed, fromAgentWait := fromAgent, fresh }
   st := rememberRunningAgent st t step claim
   st := tellEnded st ended
+  st := openEntryRetro st retro
   if step.phase == Merging && onMainByOwnPullRequest t then
     st := (emit st { (default : Effect) with
       kind := EffectTellCloseHolds
@@ -367,16 +388,17 @@ entry is left. -/
 def clearSignOff (st : Stepping) (t : Task) : Stepping :=
   let step := (stepAt t t.«at»).1
   if step.phase != Accepting then st
-  else { st with s.rows := st.s.rows.map fun row =>
-    if row.task == t.id && row.place == t.«at» && row.role == step.role then { row with completed := 0 } else row }
+  else (clearAcceptanceMark st t.id t.«at» step.role).2
 
-/-! The proofs of `enter` read its first step through these: `clearSignOff` writes the rows alone. -/
+/-! Acceptance entry clears the recorded mark and its synthetic row (`workflow/entry.go:53–68`). -/
 
-theorem clearSignOff_eq (q : Stepping) (t : Task) : ∃ rows, clearSignOff q t = { q with s.rows := rows } := by
+theorem clearSignOff_eq (q : Stepping) (t : Task) :
+    ∃ rows marks, clearSignOff q t = { q with s.rows := rows, s.signOffs := marks } := by
   unfold clearSignOff
-  dsimp only
-  repeat' split
-  all_goals first | exact ⟨q.s.rows, rfl⟩ | exact ⟨_, rfl⟩
+  split
+  · exact ⟨q.s.rows, q.s.signOffs, rfl⟩
+  · unfold clearAcceptanceMark dropSignOffMark
+    split <;> exact ⟨_, _, rfl⟩
 
 /-- `clearSignOff` writes nothing where `t`'s step is not its owner's acceptance. -/
 theorem clearSignOff_of_ne (q : Stepping) (t : Task) (ha : (stepAt t t.«at»).1.phase ≠ Accepting) :
@@ -386,8 +408,8 @@ theorem clearSignOff_of_ne (q : Stepping) (t : Task) (ha : (stepAt t t.«at»).1
   simp only [ha', ↓reduceIte]
 
 theorem clearSignOff_s (q : Stepping) (t : Task) :
-    clearSignOff q t = { q with s.rows := (clearSignOff q t).s.rows } := by
-  obtain ⟨rows, h⟩ := clearSignOff_eq q t
+    clearSignOff q t = { q with s.rows := (clearSignOff q t).s.rows, s.signOffs := (clearSignOff q t).s.signOffs } := by
+  obtain ⟨rows, marks, h⟩ := clearSignOff_eq q t
   rw [h]
 
 theorem clearSignOff_tasks (q : Stepping) (t : Task) : (clearSignOff q t).s.tasks = q.s.tasks := by
@@ -441,17 +463,18 @@ private theorem forgetRunningAgent_only (q : Stepping) (task : String) :
     · exact ⟨_, rfl⟩
     · exact ⟨q.s.runningAgents, rfl⟩
 
-/-- The first step of `enter` writes the running agents and the rows alone. -/
+/-- The first step of `enter` writes the running agents, rows and sign-off marks alone. -/
 theorem clearSignOff_forget_eq (st : Stepping) (t : Task) :
-    ∃ ra rows, clearSignOff (forgetRunningAgent st t.id) t = { st with s.runningAgents := ra, s.rows := rows } := by
+    ∃ ra rows marks, clearSignOff (forgetRunningAgent st t.id) t =
+      { st with s.runningAgents := ra, s.rows := rows, s.signOffs := marks } := by
   obtain ⟨ra, hf⟩ := forgetRunningAgent_only st t.id
-  obtain ⟨rows, h⟩ := clearSignOff_eq (forgetRunningAgent st t.id) t
-  exact ⟨ra, rows, by rw [h, hf]⟩
+  obtain ⟨rows, marks, h⟩ := clearSignOff_eq (forgetRunningAgent st t.id) t
+  exact ⟨ra, rows, marks, by rw [h, hf]⟩
 
 /-- Go's `enter` and `enterFresh`: the start is fresh where `fresh` (`Owe.fresh`). The retry of a step no run has
 entered passes the retry's Fresh (`retryJudge`); every move enters with `fresh` false. -/
 def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice)
-    (fresh : Bool := false) : Stepping := Id.run do
+    (fresh : Bool := false) (entering : Bool := true) : Stepping := Id.run do
   let st := clearSignOff (forgetRunningAgent st t.id) t
   let (holds, st) := holdsStart st t movedBack carried ended reason
   if holds then return rememberHeldRetroAgent st t.id
@@ -466,9 +489,10 @@ def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (rea
     let (row, stands) := enteredRow st.s t step
     if stands then st := { st with s.rows := putRow st.s.rows row }
     st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
-    st := waitAgent st t step { (default : Owe) with claim, movedBack, report := carried, reason, fresh } st.«at»
-    return tellEnded st ended
-  return enterReady st t step claim movedBack carried reason ended false default fresh
+    let (next, retro) := waitAgentEntry st t step { (default : Owe) with claim, movedBack, report := carried, reason, fresh }
+      st.«at» entering
+    return openEntryRetro (tellEnded next ended) retro
+  return enterReady st t step claim movedBack carried reason ended false default fresh entering
 
 /-- Go's `moveOn`: the run of the step it left ends as `worked` says, passed unless the caller named
 another result. A task that moves on, or finishes past its last place, leaves its place: each start still owed to it
@@ -705,12 +729,13 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
   let target := returnPlace t returnTo
   if target == 0 then
     return st
+  let entering := target != t.«at»
   st := leftFrom st t target
   t := { t with wait := "" }
   let worked := { worked with result := ResultFailed, returnedTo := target }
   t := { t with «at» := target, pass := t.pass + 1 }
   st := { st with s.tasks := putTask st.s.tasks ti t }
-  st := enter st t true carried reason ended
+  st := enter st t true carried reason ended false entering
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
@@ -1735,7 +1760,7 @@ def restartOut (s : State) («at» : Core.Time) : Restart → State × List Effe
     let st := (emit { s, effects := [], «at» } { (default : Effect) with kind := EffectOweEntry, owe := { o with resent := true } }).2
     (st.s, st.effects)
   | .enter ti fresh reason =>
-    let st := Workflow.enter { s, effects := [], «at» } (s.tasks.getD ti default) false default reason default fresh
+    let st := Workflow.enter { s, effects := [], «at» } (s.tasks.getD ti default) false default reason default fresh false
     (st.s, st.effects)
   | .stopped o lost limit =>
     let st := keepLost { s, effects := [], «at» } (some lost)
@@ -2180,7 +2205,7 @@ def signOff (s : State) (at_ : Core.Time) (task : String) : State × List Effect
   else
     let t := s.tasks.getD j.2.2 default
     let st := settleAttestations
-      { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
+      (keepSignOffMark { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ } t)
     (st.s, st.effects)
 
 /-- Go's inner `stepEvent`. `stepWithReady` applies the outer ready selection. -/
@@ -2196,6 +2221,7 @@ def step (s : State) (e : Event) : State × List Effect :=
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
   else if e.kind == EventSignOff then signOff s e.«at» e.signOffTask
+  else if e.kind == EventEntryApplied then entryApplied s e.«at» e.entry
   else if e.kind == EventBackward then backward s e.«at» e.backward
   else if e.kind == EventRetry then retry s e.«at» e.retry
   else if e.kind == EventWorkerLost then workerLost s e.«at» e.workerLost

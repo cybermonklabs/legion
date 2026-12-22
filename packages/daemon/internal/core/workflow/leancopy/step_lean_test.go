@@ -3847,8 +3847,8 @@ func stepCases() []stepCase {
 		{
 			name: "merged_pull_taken", start: merged, events: []workflow.Event{workflow.NewReport(200, testerPass)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "take merge", effects[0], workflow.EffectNotice, workflow.EffectTakeMerge, workflow.EffectEndStep)
-				if states[0].Tasks[0].State != workflow.TaskVerifying || effects[0][1].Merge.Number != 7 {
+				wantKinds(t, "take merge", effects[0], workflow.EffectNotice, workflow.EffectRetroBesideMerge, workflow.EffectTakeMerge, workflow.EffectEndStep)
+				if states[0].Tasks[0].State != workflow.TaskVerifying || effects[0][2].Merge.Number != 7 {
 					t.Fatalf("take merge state/effects: %+v %+v", states[0].Tasks[0], effects[0])
 				}
 			},
@@ -3857,8 +3857,8 @@ func stepCases() []stepCase {
 			name: "merged_pull_close_held", start: heldMerge, events: []workflow.Event{workflow.NewReport(200, testerPass)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "held merge", effects[0], workflow.EffectOweTask, workflow.EffectOpen,
-					workflow.EffectNotice, workflow.EffectTellCloseHolds, workflow.EffectEndStep)
-				if states[0].Tasks[0].State != workflow.TaskRunning || effects[0][3].Merge.Number != 7 {
+					workflow.EffectNotice, workflow.EffectRetroBesideMerge, workflow.EffectTellCloseHolds, workflow.EffectEndStep)
+				if states[0].Tasks[0].State != workflow.TaskRunning || effects[0][4].Merge.Number != 7 {
 					t.Fatalf("held merge state/effects: %+v %+v", states[0].Tasks[0], effects[0])
 				}
 			},
@@ -3866,7 +3866,7 @@ func stepCases() []stepCase {
 		{
 			name: "merged_other_issue_base", start: otherBase, events: []workflow.Event{workflow.NewReport(200, testerPass)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "other issue base", effects[0], workflow.EffectNotice, workflow.EffectEndStep)
+				wantKinds(t, "other issue base", effects[0], workflow.EffectNotice, workflow.EffectRetroBesideMerge, workflow.EffectEndStep)
 				if states[0].Tasks[0].State != workflow.TaskRunning || states[0].Tasks[0].At != 4 {
 					t.Fatalf("other issue base state: %+v", states[0].Tasks[0])
 				}
@@ -6968,6 +6968,99 @@ func TestChildWaitOwnerDoesNotReserveAgent(t *testing.T) {
 		t.Fatalf("reservation plant must disagree on the hand-off: difference=%v error=%v", d, err)
 	}
 	t.Logf("reservation plant detected: %v", d)
+}
+
+func TestStepAgreesWithLean_Entry(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	compare := func(t *testing.T, s workflow.State, e workflow.Event) {
+		t.Helper()
+		d, err := compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{e}, nil)
+		if err != nil || d != nil {
+			t.Fatalf("entry comparison: %v, %v", d, err)
+		}
+	}
+	t.Run("last sign-off and one retro", func(t *testing.T) {
+		line := []workflow.LineStep{
+			{Phase: workflow.Accepting, Role: workflow.Architect},
+			{Phase: workflow.Accepting, Role: workflow.Architect},
+			{Phase: workflow.Merging, Role: workflow.Merger, Claim: "LEG-7/merger"},
+		}
+		for _, c := range []struct {
+			name       string
+			mark       int64
+			opened     bool
+			wantCredit bool
+		}{
+			{"current mark and unopened retro", 3, false, true},
+			{"stale mark and already opened retro", 2, true, false},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				s := workflow.State{Issue: "LEG-7", Generation: 3, LastEffect: 20,
+					Tasks: []workflow.Task{{ID: "a", At: 2, State: workflow.TaskRunning, Line: line, RetroOpened: c.opened}},
+					Rows:  []workflow.Row{{Task: "a", Place: 2, Role: workflow.Architect, Completed: 150}},
+					SignOffs: []workflow.SignOffMark{{Task: "a", Place: 1, Generation: 3, SignedAt: 100},
+						{Task: "a", Place: 2, Generation: c.mark, SignedAt: 150}},
+				}
+				e := workflow.NewSettle(200)
+				next, effects := workflow.Step(s, e)
+				var credits []workflow.SignOffCredit
+				var retros []workflow.RetroBesideMerge
+				for _, effect := range effects {
+					switch effect.Kind {
+					case workflow.EffectSignOffCredit:
+						credits = append(credits, effect.Credit)
+					case workflow.EffectRetroBesideMerge:
+						retros = append(retros, effect.Retro)
+					}
+				}
+				if !slices.Equal(next.SignOffs, s.SignOffs[:1]) {
+					t.Fatalf("the entry must consume just the last sign-off: %v", next.SignOffs)
+				}
+				if c.wantCredit {
+					if !slices.Equal(credits, []workflow.SignOffCredit{{Proved: true}}) {
+						t.Fatalf("credits = %v, want one proved credit", credits)
+					}
+				} else if len(credits) != 0 {
+					t.Fatalf("a stale mark must not give credit: %v", credits)
+				}
+				if c.opened {
+					if len(retros) != 0 {
+						t.Fatalf("an opened retro must not reopen: %v", retros)
+					}
+				} else if !slices.Equal(retros, []workflow.RetroBesideMerge{{Task: "a", Place: 3, Generation: 3}}) {
+					t.Fatalf("retros = %v, want one for a at its merge", retros)
+				}
+				compare(t, s, e)
+			})
+		}
+	})
+	t.Run("entry drops then tells", func(t *testing.T) {
+		pr := workflow.PullRequest{Repo: "acme/widgets", Number: 12, Head: "new", ConflictingHead: "new",
+			State: workflow.PullRequestOpen, MergeForward: workflow.MergeForward{Head: "old"}}
+		s := workflow.State{Issue: "LEG-7", Generation: 3, EntryPullRequest: pr, EntryCurrentPhase: workflow.Implementing,
+			EntryEffectivePhase: workflow.Implementing,
+			Tasks: []workflow.Task{{ID: "a", At: 1, State: workflow.TaskRunning,
+				Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Implements: true}}}},
+		}
+		entry := workflow.EntryApplied{Generation: 3, Task: "a", Place: 1, Kind: workflow.EntryMove}
+		e := workflow.NewEntryApplied(200, entry)
+		_, effects := workflow.Step(s, e)
+		wantKinds(t, "merge-forward at entry", effects, workflow.EffectMergeForward)
+		row := workflow.PullRequestKey{Repo: pr.Repo, Number: pr.Number}
+		want := []workflow.MergeForwardOp{{Kind: workflow.ForwardDrop, Row: row, Head: "new", Phase: workflow.Implementing},
+			{Kind: workflow.ForwardTell, Row: row, Head: "new", Phase: workflow.Implementing}}
+		if !slices.Equal(effects[0].ForwardOps, want) {
+			t.Fatalf("ordered operations = %+v, want %+v", effects[0].ForwardOps, want)
+		}
+		compare(t, s, e)
+		entry.Generation--
+		stale := workflow.NewEntryApplied(200, entry)
+		if _, effects := workflow.Step(s, stale); len(effects) != 0 {
+			t.Fatalf("a stale entry must do nothing: %v", effects)
+		}
+		compare(t, s, stale)
+	})
 }
 
 func TestStepAgreesWithLean_Ready(t *testing.T) {

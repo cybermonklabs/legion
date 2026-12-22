@@ -206,7 +206,7 @@ theorem KeepsStarts.forgetRunningAgent {a x : Stepping} {task : String} (h : Kee
 
 theorem KeepsStarts.clearSignOff {a x : Stepping} {t : Task} (h : KeepsStarts a x) :
     KeepsStarts a (clearSignOff x t) := by
-  obtain ⟨rows, hr⟩ := clearSignOff_eq x t
+  obtain ⟨rows, marks, hr⟩ := clearSignOff_eq x t
   rw [hr]; exact h
 
 theorem KeepsStarts.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineStep} {claim : String}
@@ -798,7 +798,7 @@ theorem KeepsStarts.passAttested {a x : Stepping} {ti : Nat} (h : KeepsStarts a 
 
 theorem KeepsStarts.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64} {step : LineStep}
     (h : KeepsStarts a x) : KeepsStarts a (clearRejoinedRound x t place step) := by
-  obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
+  obtain ⟨rows, linked, marks, hr⟩ := clearRejoinedRound_frame x t place step
   rw [hr]; exact h
 
 theorem KeepsStarts.waitVerifying {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :

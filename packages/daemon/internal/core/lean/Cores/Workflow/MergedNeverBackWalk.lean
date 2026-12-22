@@ -412,7 +412,7 @@ theorem KeepsMerged.forgetRunningAgent {a x : Stepping} {task : String} (h : Kee
   rw [hra]
   exact KeepsMerged.mk h rfl
 
-/-- The entry's visit guard (`clearSignOff`, INFRA-6532 S4) writes the rows alone. -/
+/-- The visit guard clears the acceptance's mark and row without changing the tasks. -/
 theorem KeepsMerged.clearSignOff {a x : Stepping} {t : Task} (h : KeepsMerged a x) :
     KeepsMerged a (clearSignOff x t) := by
   rw [clearSignOff_s]
@@ -1095,7 +1095,7 @@ theorem KeepsMerged.returnMoved {a p : Stepping} {id : String} {why : FailedInpu
 
 theorem KeepsMerged.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64} {step : LineStep}
     (h : KeepsMerged a x) : KeepsMerged a (clearRejoinedRound x t place step) := by
-  obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
+  obtain ⟨rows, linked, marks, hr⟩ := clearRejoinedRound_frame x t place step
   rw [hr]; exact h
 
 /-- A rejoin of a task not on main. -/

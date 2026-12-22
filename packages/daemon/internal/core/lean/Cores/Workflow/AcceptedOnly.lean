@@ -395,7 +395,7 @@ theorem AccIn.forgetRunningAgent {x : Stepping} {task : String} (h : AccIn s x) 
   repeat' acc_step
 
 theorem AccIn.clearSignOff {x : Stepping} {t : Task} (h : AccIn s x) : AccIn s (clearSignOff x t) := by
-  obtain ⟨rows, hr⟩ := clearSignOff_eq x t
+  obtain ⟨rows, marks, hr⟩ := clearSignOff_eq x t
   rw [hr]; exact h
 
 theorem AccIn.rememberRunningAgent {x : Stepping} {t : Task} {step : LineStep} {claim : String} (h : AccIn s x) :

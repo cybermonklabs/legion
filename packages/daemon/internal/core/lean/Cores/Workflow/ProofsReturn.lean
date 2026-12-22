@@ -454,7 +454,7 @@ theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
         WriteShape st' (enter st t mb c reason ended fresh)
           (taskIndex st'.s.tasks (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default).id).1
           (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default)) := by
-  obtain ⟨ra, rows, hf⟩ := clearSignOff_forget_eq st t
+  obtain ⟨ra, rows, marks, hf⟩ := clearSignOff_forget_eq st t
   have h : WriteShape st (holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason).2
       (taskIndex st.s.tasks t.id).1 t := by
     rw [hf]

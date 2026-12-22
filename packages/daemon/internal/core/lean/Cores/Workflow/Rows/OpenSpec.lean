@@ -229,7 +229,7 @@ theorem opensIn_forget {issue owner : String} (st : Stepping) (task : String) (h
 
 theorem opensIn_clearSignOff {issue owner : String} (st : Stepping) (t : Task) (h : OpensIn issue owner st) :
     OpensIn issue owner (clearSignOff st t) := by
-  obtain ⟨rows, hr⟩ := clearSignOff_eq st t
+  obtain ⟨rows, marks, hr⟩ := clearSignOff_eq st t
   rw [hr]
   exact h
 

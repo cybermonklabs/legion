@@ -301,6 +301,7 @@ structure Task where
   onIssueBranch : Bool := false
   /-- The loaded line keeps a merge that the plan in force no longer gives the task. -/
   mergeMoved : Bool := false
+  retroOpened : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -494,6 +495,47 @@ structure StepEntry where
   starts : Int64
   deriving DecidableEq, Repr, Inhabited
 
+structure SignOffMark where
+  task : String
+  place : Int64
+  generation : Int64
+  signedAt : Core.Time
+  unproved : String
+  deriving DecidableEq, Repr, Inhabited
+
+structure SignOffCredit where
+  proved : Bool
+  unproved : String
+  deriving DecidableEq, Repr, Inhabited
+
+structure RetroBesideMerge where
+  task : String
+  place : Int64
+  generation : Int64
+  deriving DecidableEq, Repr, Inhabited
+
+structure EntryWorkers where
+  runningRole : String
+  latestRunRole : String
+  holdRole : String
+  implementationRole : String
+  holdClaim : String
+  askedClaim : String
+  implementationClaim : String
+  mergerClaim : String
+  deriving DecidableEq, Repr, Inhabited
+
+structure EntryReask where
+  known : Bool
+  task : String
+  left : Bool
+  effective : Phase
+  row : PullRequest
+  runningRole : String
+  recipient : String
+  askedClaim : String
+  deriving DecidableEq, Repr, Inhabited
+
 structure State where
   issue : String
   tree : String
@@ -544,6 +586,13 @@ structure State where
   /-- Go's `LostWorkers`: the points the core keeps of the lost workers of the issue's generation (`workerLostJudge`),
   in the order the core kept them. -/
   lostWorkers : List LostWorker := []
+  signOffs : List SignOffMark := []
+  entryPullRequest : PullRequest := default
+  entryForwardReadPresent : Bool := false
+  entryCurrentPhase : Phase := ""
+  entryEffectivePhase : Phase := ""
+  entryWorkers : EntryWorkers := default
+  entryReask : EntryReask := default
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.EventKind`. The restart (`EventRestart`, `NewRestart`) is gone: the core has no case for it, and the
@@ -692,6 +741,15 @@ structure ReadyFirstStart where
   pass : Int64
   deriving DecidableEq, Repr, Inhabited
 
+structure EntryApplied where
+  generation : Int64
+  task : String
+  place : Int64
+  kind : String
+  deriving DecidableEq, Repr, Inhabited
+
+def EventEntryApplied : EventKind := "entry_applied"
+
 structure Event where
   kind : EventKind
   «at» : Core.Time
@@ -708,6 +766,7 @@ structure Event where
   workerLost : WorkerLost := default
   ready : Ready := default
   firstStart : ReadyFirstStart := default
+  entry : EntryApplied := default
   deriving DecidableEq, Repr, Inhabited
 
 def NewReady (at_ : Core.Time) (r : Ready) : Event :=
@@ -715,6 +774,9 @@ def NewReady (at_ : Core.Time) (r : Ready) : Event :=
 
 def NewReadyFirstStart (at_ : Core.Time) (r : ReadyFirstStart) : Event :=
   { (default : Event) with kind := EventReadyFirstStart, «at» := at_, firstStart := r }
+
+def NewEntryApplied (at_ : Core.Time) (e : EntryApplied) : Event :=
+  { (default : Event) with kind := EventEntryApplied, «at» := at_, entry := e }
 
 /-- `workflow.NewReport`. -/
 def NewReport (at_ : Core.Time) (r : Report) : Event :=
@@ -940,6 +1002,22 @@ structure ReadyOp where
   children : List OpenChild
   deriving DecidableEq, Repr, Inhabited
 
+structure MergeForwardOp where
+  kind : String
+  row : PullRequestKey
+  head : String
+  role : String
+  phase : Phase
+  own : Bool
+  why : String
+  recipient : String
+  replacedRole : String
+  deriving DecidableEq, Repr, Inhabited
+
+def EffectSignOffCredit : EffectKind := "sign_off_credit"
+def EffectRetroBesideMerge : EffectKind := "retro_beside_merge"
+def EffectMergeForward : EffectKind := "merge_forward"
+
 structure Effect where
   id : Core.EffectID
   kind : EffectKind
@@ -961,6 +1039,9 @@ structure Effect where
   forward : ReadForward := default
   children : List OpenChild := []
   ready : ReadyOp := default
+  credit : SignOffCredit := default
+  retro : RetroBesideMerge := default
+  forwardOps : List MergeForwardOp := []
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"

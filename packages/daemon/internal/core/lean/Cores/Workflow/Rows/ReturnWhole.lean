@@ -227,7 +227,7 @@ theorem opensSince_forget {issue owner : String} {pre : List Effect} (st : Stepp
 
 theorem opensSince_clearSignOff {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task)
     (h : OpensSince issue owner pre st) : OpensSince issue owner pre (clearSignOff st t) := by
-  obtain ⟨rows, hr⟩ := clearSignOff_eq st t
+  obtain ⟨rows, marks, hr⟩ := clearSignOff_eq st t
   rw [hr]
   exact h
 

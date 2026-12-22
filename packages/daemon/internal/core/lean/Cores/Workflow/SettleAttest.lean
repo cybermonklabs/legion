@@ -2632,7 +2632,7 @@ theorem finishPass_reads (st : Stepping) :
 
 theorem grows_clearRejoinedRound (a : Stepping) (t : Task) (place : Int64) (step : LineStep) :
     Grows a (clearRejoinedRound a t place step) := by
-  obtain ⟨rows, linked, h⟩ := clearRejoinedRound_frame a t place step
+  obtain ⟨rows, linked, marks, h⟩ := clearRejoinedRound_frame a t place step
   rw [h]
   exact grows_of_eq rfl
 

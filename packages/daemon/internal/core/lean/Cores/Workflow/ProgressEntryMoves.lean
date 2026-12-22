@@ -156,7 +156,7 @@ theorem enter_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P 
     (forgetRunningAgent_keeps (Or.inr hI) t.id).fr (fr_clearSignOff _ t)
   have hFt : (clearSignOff (forgetRunningAgent st t.id) t).s.tasks = st.s.tasks := by
     rw [clearSignOff_tasks]; exact SettleFrame.forgetRunningAgent_tasks _ _
-  obtain ⟨ra, rows, hra⟩ := clearSignOff_forget_eq st t
+  obtain ⟨ra, rows, marks, hra⟩ := clearSignOff_forget_eq st t
   have hgone := forgetRunningAgent_gone st t.id hc.contract.parts.2.1 hc.occupants.1
   have hH := fr_holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c n (reason := reason)
     (by rw [hra]; exact hbn) (by rw [hra]; exact hrs) (by rw [hra]; exact hoc)

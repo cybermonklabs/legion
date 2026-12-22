@@ -352,6 +352,7 @@ def withoutLinkedDecisions (linked : List PullRequest) : List PullRequest :=
 it (`rejoinAttester`): each row of the step's role there is the `rejoinedRow`, and at a reviewer's step no linked pull
 request holds a decision, as at a reviewer's start (`withoutLinkedDecisions`). It writes nothing else. -/
 def clearRejoinedRound (st : Stepping) (t : Task) (place : Int64) (step : LineStep) : Stepping := Id.run do
+  let st := if step.phase == Accepting then { st with s.signOffs := (dropSignOffMark st.s t.id place).2.signOffs } else st
   let mut st := { st with s.rows := st.s.rows.map fun row =>
     if row.task == t.id && row.place == place && row.role == step.role then rejoinedRow row step.phase else row }
   if step.role == Reviewer then

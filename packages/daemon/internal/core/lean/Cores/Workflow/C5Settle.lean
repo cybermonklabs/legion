@@ -93,7 +93,7 @@ theorem AddsOwes.forgetRunningAgent {a x : Stepping} {task : String} (h : AddsOw
   AddsOwes.keeps (keeps_forgetRunningAgent x task) h
 
 theorem AddsOwes.clearSignOff {a x : Stepping} {t : Task} (h : AddsOwes a x) : AddsOwes a (clearSignOff x t) := by
-  obtain ⟨rows, hr⟩ := clearSignOff_eq x t
+  obtain ⟨rows, marks, hr⟩ := clearSignOff_eq x t
   rw [hr]; exact h
 
 theorem AddsOwes.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineStep} {claim : String}
@@ -487,7 +487,7 @@ theorem AddsOwes.passAttested {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : A
 
 theorem AddsOwes.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64} {step : LineStep} (h : AddsOwes a x) :
     AddsOwes a (clearRejoinedRound x t place step) := by
-  obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
+  obtain ⟨rows, linked, marks, hr⟩ := clearRejoinedRound_frame x t place step
   rw [hr]; exact h
 
 theorem AddsOwes.waitVerifying {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : AddsOwes a (waitVerifying x ti) := by

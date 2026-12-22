@@ -347,7 +347,7 @@ theorem Fields.forgetRunningAgent {st : Stepping} {task : String} (h : Fields a 
   rw [hr]; exact h
 
 theorem Fields.clearSignOff {st : Stepping} {t : Task} (h : Fields a st) : Fields a (clearSignOff st t) := by
-  obtain ⟨rows, hr⟩ := clearSignOff_eq st t
+  obtain ⟨rows, marks, hr⟩ := clearSignOff_eq st t
   rw [hr]; exact h
 
 theorem Fields.rememberRunningAgent {st : Stepping} {t : Task} {step : LineStep} {claim : String}

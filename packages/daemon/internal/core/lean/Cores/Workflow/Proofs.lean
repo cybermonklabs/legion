@@ -3555,9 +3555,9 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
     intro Y hY
     show enter X T' mb c reason ended fresh = _
     rw [enter_eq X T' mb c reason ended fresh, hF, hY]
-  -- The entry's first step clears the earlier visit's sign-off (`clearSignOff`): it writes the rows alone, to `rows`.
-  obtain ⟨rows, hC⟩ : ∃ rows, clearSignOff { X with s.runningAgents := ra } T' =
-      { X with s.runningAgents := ra, s.rows := rows } := clearSignOff_eq _ _
+  -- Entry into acceptance clears both the recorded mark and the synthetic row of the earlier visit.
+  obtain ⟨rows, marks, hC⟩ : ∃ rows marks, clearSignOff { X with s.runningAgents := ra } T' =
+      { X with s.runningAgents := ra, s.rows := rows, s.signOffs := marks } := clearSignOff_eq _ _
   have hrows := clearSignOff_rows { X with s.runningAgents := ra } T'
   rw [hC] at hrows
   dsimp only at hrows
@@ -7541,7 +7541,7 @@ theorem Al.passAttested {st : Stepping} {ti : Nat} (h : Al L st) : Al L (passAtt
 
 theorem Al.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step : LineStep} (h : Al L st) :
     Al L (clearRejoinedRound st t place step) := by
-  obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
+  obtain ⟨rows, linked, marks, hr⟩ := clearRejoinedRound_frame st t place step
   rw [hr]; exact h
 
 theorem Al.waitVerifying {st : Stepping} {ti : Nat} (h : Al L st) : Al L (waitVerifying st ti) := by

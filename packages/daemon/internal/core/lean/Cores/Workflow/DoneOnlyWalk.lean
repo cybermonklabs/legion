@@ -284,7 +284,7 @@ theorem KeepsDone.forgetRunningAgent {a x : Stepping} {task : String} (h : Keeps
   exact KeepsDone.mk h rfl rfl rfl
 
 theorem KeepsDone.clearSignOff {a x : Stepping} {t : Task} (h : KeepsDone a x) : KeepsDone a (clearSignOff x t) := by
-  obtain ⟨rows, hr⟩ := clearSignOff_eq x t
+  obtain ⟨rows, marks, hr⟩ := clearSignOff_eq x t
   rw [hr]; exact h
 
 theorem KeepsDone.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineStep} {claim : String}
@@ -649,7 +649,7 @@ theorem KeepsDone.waitAttestation {a x : Stepping} {ti : Nat} (h : KeepsDone a x
 
 theorem KeepsDone.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64} {step : LineStep}
     (h : KeepsDone a x) : KeepsDone a (clearRejoinedRound x t place step) := by
-  obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
+  obtain ⟨rows, linked, marks, hr⟩ := clearRejoinedRound_frame x t place step
   rw [hr]; exact h
 
 theorem KeepsDone.waitVerifying {a x : Stepping} {ti : Nat} (h : KeepsDone a x) : KeepsDone a (waitVerifying x ti) := by

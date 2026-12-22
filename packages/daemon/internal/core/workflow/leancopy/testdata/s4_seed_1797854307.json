@@ -1,574 +1,4 @@
 {
-  "before": {
-    "Issue": "LEG-7",
-    "Tree": "LEG-1",
-    "Generation": 3,
-    "Owner": "LEG-1/architect",
-    "Lingers": false,
-    "MergerOwed": null,
-    "Receipts": [
-      {
-        "Claim": "LEG-7/merger",
-        "Commit": "m2",
-        "Generation": 2,
-        "Entry": 1
-      }
-    ],
-    "Attests": false,
-    "Evidence": null,
-    "Told": null,
-    "PullRequest": {
-      "State": "",
-      "Head": "",
-      "Draft": false,
-      "Repo": "",
-      "Number": 0,
-      "Task": "",
-      "Branch": "",
-      "MergedIntoIssueBase": false,
-      "WorkingCopy": "",
-      "MergeForward": {
-        "Head": "",
-        "Base": "",
-        "Role": "",
-        "Phase": "",
-        "Own": false,
-        "Landed": "",
-        "Earlier": null,
-        "Withdrawn": false
-      },
-      "Pushes": null,
-      "MergeState": "",
-      "Mergeability": "",
-      "HeadChecks": "",
-      "Checks": "",
-      "ReviewRequests": 0,
-      "ReviewRequestsRead": false,
-      "NullMergeableReads": 0,
-      "NullMergeableSince": 0,
-      "StateReadAt": 0,
-      "EvidenceReadAt": 0,
-      "ConflictRead": "",
-      "ConflictingHead": "",
-      "Decision": {
-        "State": "",
-        "Head": "",
-        "Body": "",
-        "Person": false,
-        "Refused": "",
-        "Deferred": {
-          "Repo": "",
-          "Number": 0,
-          "Head": "",
-          "Record": "",
-          "Version": 0
-        },
-        "ToldHead": "",
-        "ToldState": "",
-        "Told": null
-      },
-      "CommentReviews": false
-    },
-    "Implementer": "legion-infra-LEG-7-impl",
-    "MovedAt": 1724009533045,
-    "Tasks": [
-      {
-        "ID": "a",
-        "Line": [
-          {
-            "Phase": "planning",
-            "Role": "planner",
-            "Claim": "LEG-7/planner",
-            "Implements": false,
-            "Attests": false,
-            "Type": "planning",
-            "Owner": false,
-            "Agent": "",
-            "ClaimAgent": ""
-          },
-          {
-            "Phase": "step",
-            "Role": "tester",
-            "Claim": "LEG-7/tester",
-            "Implements": false,
-            "Attests": false,
-            "Type": "testing",
-            "Owner": false,
-            "Agent": "",
-            "ClaimAgent": ""
-          },
-          {
-            "Phase": "accepting",
-            "Role": "architect",
-            "Claim": "LEG-1/architect",
-            "Implements": false,
-            "Attests": false,
-            "Type": "acceptance",
-            "Owner": true,
-            "Agent": "",
-            "ClaimAgent": ""
-          },
-          {
-            "Phase": "retro",
-            "Role": "implementer",
-            "Claim": "LEG-7/implementer",
-            "Implements": false,
-            "Attests": false,
-            "Type": "",
-            "Owner": false,
-            "Agent": "",
-            "ClaimAgent": ""
-          }
-        ],
-        "At": 2,
-        "State": "running",
-        "Pass": 1,
-        "OwnersRetro": true,
-        "RetroHeldTold": null,
-        "Needs": null,
-        "PassedHead": "",
-        "JoinedHead": "",
-        "JoinedInputs": null,
-        "JoinAttempt": 0,
-        "Wait": "",
-        "JoinBlocked": false,
-        "JoinUnqueued": false,
-        "PullState": "merged",
-        "PullHead": "h9",
-        "PullMergeForward": {
-          "Head": "",
-          "Base": "",
-          "Role": "",
-          "Phase": "",
-          "Own": false,
-          "Landed": "",
-          "Earlier": null,
-          "Withdrawn": false
-        },
-        "PullMergedIntoIssueBase": false,
-        "PassedHeadOnMain": false,
-        "ReadCompared": null,
-        "ReadComparedKnown": false,
-        "PullRepo": "acme/widgets",
-        "PullNumber": 7,
-        "Forward": {
-          "From": "",
-          "To": "",
-          "Carries": false
-        }
-      }
-    ],
-    "Runs": [
-      {
-        "Task": "a",
-        "Place": 1,
-        "Role": "planner",
-        "Claim": "LEG-7/planner",
-        "Entry": 1,
-        "MovedBack": false,
-        "Given": true,
-        "Reviewed": "",
-        "Phase": "planning",
-        "ReviewType": false,
-        "BeforeWait": false
-      },
-      {
-        "Task": "a",
-        "Place": 2,
-        "Role": "tester",
-        "Claim": "LEG-7/tester",
-        "Entry": 1,
-        "MovedBack": false,
-        "Given": true,
-        "Reviewed": "",
-        "Phase": "step",
-        "ReviewType": false,
-        "BeforeWait": false
-      },
-      {
-        "Task": "a",
-        "Place": 2,
-        "Role": "tester",
-        "Claim": "LEG-7/tester",
-        "Entry": 2,
-        "MovedBack": true,
-        "Given": true,
-        "Reviewed": "",
-        "Phase": "step",
-        "ReviewType": false,
-        "BeforeWait": false
-      },
-      {
-        "Task": "a",
-        "Place": 3,
-        "Role": "architect",
-        "Claim": "LEG-1/architect",
-        "Entry": 0,
-        "MovedBack": false,
-        "Given": false,
-        "Reviewed": "",
-        "Phase": "",
-        "ReviewType": false,
-        "BeforeWait": false
-      }
-    ],
-    "Rows": [
-      {
-        "Task": "a",
-        "Place": 1,
-        "Role": "planner",
-        "Claim": "LEG-7/planner",
-        "Commit": "abcdef0123456789abcdef0123456789abcdef01",
-        "Verdict": "",
-        "Summary": "",
-        "Record": "rec-k-1",
-        "Version": 1,
-        "Report": "{\"verdict\":\"pass\"}",
-        "Session": "s-planner",
-        "Completed": 1724009533015,
-        "FailedTasks": null,
-        "Decision": {
-          "State": "",
-          "Head": "",
-          "Body": "",
-          "Person": false,
-          "Refused": "",
-          "Deferred": {
-            "Repo": "",
-            "Number": 0,
-            "Head": "",
-            "Record": "",
-            "Version": 0
-          },
-          "ToldHead": "",
-          "ToldState": "",
-          "Told": null
-        },
-        "Rating": 0,
-        "Reason": "",
-        "ReviewedHead": "",
-        "Reviews": null
-      },
-      {
-        "Task": "a",
-        "Place": 2,
-        "Role": "tester",
-        "Claim": "LEG-7/tester",
-        "Commit": "",
-        "Verdict": "",
-        "Summary": "",
-        "Record": "",
-        "Version": 0,
-        "Report": "",
-        "Session": "",
-        "Completed": 0,
-        "FailedTasks": null,
-        "Decision": {
-          "State": "",
-          "Head": "",
-          "Body": "",
-          "Person": false,
-          "Refused": "",
-          "Deferred": {
-            "Repo": "",
-            "Number": 0,
-            "Head": "",
-            "Record": "",
-            "Version": 0
-          },
-          "ToldHead": "",
-          "ToldState": "",
-          "Told": null
-        },
-        "Rating": 0,
-        "Reason": "",
-        "ReviewedHead": "",
-        "Reviews": null
-      },
-      {
-        "Task": "a",
-        "Place": 3,
-        "Role": "architect",
-        "Claim": "LEG-1/architect",
-        "Commit": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
-        "Verdict": "",
-        "Summary": "",
-        "Record": "",
-        "Version": 0,
-        "Report": "",
-        "Session": "",
-        "Completed": 1724009533045,
-        "FailedTasks": null,
-        "Decision": {
-          "State": "",
-          "Head": "",
-          "Body": "",
-          "Person": false,
-          "Refused": "",
-          "Deferred": {
-            "Repo": "",
-            "Number": 0,
-            "Head": "",
-            "Record": "",
-            "Version": 0
-          },
-          "ToldHead": "",
-          "ToldState": "",
-          "Told": null
-        },
-        "Rating": 0,
-        "Reason": "",
-        "ReviewedHead": "",
-        "Reviews": null
-      }
-    ],
-    "Applied": [
-      {
-        "Key": "k-1",
-        "Report": "{\"verdict\":\"pass\"}"
-      },
-      {
-        "Key": "ké-2",
-        "Report": ""
-      },
-      {
-        "Key": "ké-3",
-        "Report": "{\"note\":\"é\"}"
-      }
-    ],
-    "Owed": [
-      {
-        "Effect": 5,
-        "Claim": "LEG-7/tester",
-        "Task": "a",
-        "Place": 2,
-        "Role": "tester",
-        "Entry": 2
-      }
-    ],
-    "LastEffect": 8,
-    "PlanRoles": [
-      "critic"
-    ],
-    "OutOfWorkflow": false,
-    "OwnArchitect": "LEG-7/architect",
-    "ChildrenWait": {
-      "Owner": "",
-      "Start": "",
-      "Reason": "",
-      "Since": 0,
-      "Children": null
-    },
-    "ChildrenWaitedAt": 0,
-    "ExplicitPlan": false,
-    "OpenChildren": null,
-    "Beneath": null,
-    "Resting": null,
-    "Linked": [
-      {
-        "State": "open",
-        "Head": "l2",
-        "Draft": false,
-        "Repo": "o/r",
-        "Number": 9,
-        "Task": "",
-        "Branch": "",
-        "MergedIntoIssueBase": false,
-        "WorkingCopy": "",
-        "MergeForward": {
-          "Head": "",
-          "Base": "",
-          "Role": "",
-          "Phase": "",
-          "Own": false,
-          "Landed": "",
-          "Earlier": null,
-          "Withdrawn": false
-        },
-        "Pushes": null,
-        "MergeState": "",
-        "Mergeability": "MERGEABLE",
-        "HeadChecks": "",
-        "Checks": "GitHub reported on head h2: unit success",
-        "ReviewRequests": 1,
-        "ReviewRequestsRead": false,
-        "NullMergeableReads": 3,
-        "NullMergeableSince": -9223372036854774961,
-        "StateReadAt": 1724009484184,
-        "EvidenceReadAt": 1724009484184,
-        "ConflictRead": "",
-        "ConflictingHead": "",
-        "Decision": {
-          "State": "",
-          "Head": "",
-          "Body": "",
-          "Person": false,
-          "Refused": "",
-          "Deferred": {
-            "Repo": "",
-            "Number": 0,
-            "Head": "",
-            "Record": "",
-            "Version": 0
-          },
-          "ToldHead": "l2",
-          "ToldState": "blocked",
-          "Told": null
-        },
-        "CommentReviews": false
-      }
-    ],
-    "CloseHeld": false,
-    "Entries": null,
-    "AgentWaiters": null,
-    "RunningAgentsKnown": false,
-    "RunningAgents": null,
-    "OpenRuns": null,
-    "TreeWaits": false,
-    "MergeCannotLand": false,
-    "AwaitingPerson": false,
-    "OwnState": ""
-  },
-  "event": {
-    "Kind": "report",
-    "At": 1724009533076,
-    "Report": {
-      "Key": "k-4",
-      "Claim": "LEG-7/tester",
-      "Role": "tester",
-      "Task": "a",
-      "Generation": 3,
-      "Serving": 3,
-      "ClaimHolds": "",
-      "Entry": 2,
-      "Commit": "h1",
-      "Verdict": "pass",
-      "Summary": "tests pass",
-      "ReturnTo": 0,
-      "FailedTasks": null,
-      "Body": "",
-      "Record": "",
-      "Version": 0,
-      "Session": "",
-      "GitHubUnread": false,
-      "Rating": 0,
-      "Reason": "",
-      "MustRate": true,
-      "OwnClaim": false,
-      "Read": {
-        "Task": "",
-        "Position": 0,
-        "Entry": 0,
-        "Attempt": 0,
-        "Head": "",
-        "Inputs": null
-      }
-    },
-    "Effect": 0,
-    "Point": {
-      "Kind": "",
-      "Subject": "",
-      "Episode": 0
-    },
-    "PullRequest": {
-      "Task": "",
-      "PullRequest": {
-        "State": "",
-        "Head": "",
-        "Draft": false,
-        "Repo": "",
-        "Number": 0,
-        "Task": "",
-        "Branch": "",
-        "MergedIntoIssueBase": false,
-        "WorkingCopy": "",
-        "MergeForward": {
-          "Head": "",
-          "Base": "",
-          "Role": "",
-          "Phase": "",
-          "Own": false,
-          "Landed": "",
-          "Earlier": null,
-          "Withdrawn": false
-        },
-        "Pushes": null,
-        "MergeState": "",
-        "Mergeability": "",
-        "HeadChecks": "",
-        "Checks": "",
-        "ReviewRequests": 0,
-        "ReviewRequestsRead": false,
-        "NullMergeableReads": 0,
-        "NullMergeableSince": 0,
-        "StateReadAt": 0,
-        "EvidenceReadAt": 0,
-        "ConflictRead": "",
-        "ConflictingHead": "",
-        "Decision": {
-          "State": "",
-          "Head": "",
-          "Body": "",
-          "Person": false,
-          "Refused": "",
-          "Deferred": {
-            "Repo": "",
-            "Number": 0,
-            "Head": "",
-            "Record": "",
-            "Version": 0
-          },
-          "ToldHead": "",
-          "ToldState": "",
-          "Told": null
-        },
-        "CommentReviews": false
-      },
-      "Own": false,
-      "Tells": false
-    },
-    "AgentGeneration": 0,
-    "AgentStart": {
-      "Claim": "",
-      "Role": "",
-      "Task": "",
-      "Place": 0,
-      "Phase": "",
-      "Entry": 0,
-      "MovedBack": false,
-      "Report": {
-        "Word": "",
-        "Version": 0,
-        "Role": "",
-        "Session": "",
-        "Head": "",
-        "Verdict": "",
-        "Summary": "",
-        "Body": ""
-      },
-      "Reason": "",
-      "Failed": {
-        "Task": "",
-        "Place": 0,
-        "Input": "",
-        "Head": "",
-        "ReviewHead": "",
-        "ReviewBody": "",
-        "Lacking": null,
-        "Unread": false
-      },
-      "Resent": false,
-      "FromAgentWait": false,
-      "Accepted": 0
-    },
-    "Starting": {
-      "Task": "",
-      "Place": 0,
-      "Entry": 0,
-      "Role": ""
-    },
-    "SignOffTask": ""
-  },
   "after": {
     "Issue": "LEG-7",
     "Tree": "LEG-1",
@@ -1004,7 +434,564 @@
       "Place": 0,
       "Starts": 0
     },
-    "LostWorkers": null
+    "LostWorkers": null,
+    "SignOffs": null,
+    "EntryPullRequest": {
+      "State": "",
+      "Head": "",
+      "Draft": false,
+      "Repo": "",
+      "Number": 0,
+      "Task": "",
+      "Branch": "",
+      "MergedIntoIssueBase": false,
+      "WorkingCopy": "",
+      "MergeForward": {
+        "Head": "",
+        "Base": "",
+        "Role": "",
+        "Phase": "",
+        "Own": false,
+        "Landed": "",
+        "Earlier": null,
+        "Withdrawn": false
+      },
+      "Pushes": null,
+      "MergeState": "",
+      "Mergeability": "",
+      "HeadChecks": "",
+      "Checks": "",
+      "ReviewRequests": 0,
+      "ReviewRequestsRead": false,
+      "NullMergeableReads": 0,
+      "NullMergeableSince": 0,
+      "StateReadAt": 0,
+      "EvidenceReadAt": 0,
+      "ConflictRead": "",
+      "ConflictingHead": "",
+      "Decision": {
+        "State": "",
+        "Head": "",
+        "Body": "",
+        "Person": false,
+        "Refused": "",
+        "Deferred": {
+          "Repo": "",
+          "Number": 0,
+          "Head": "",
+          "Record": "",
+          "Version": 0
+        },
+        "ToldHead": "",
+        "ToldState": "",
+        "Told": null
+      },
+      "CommentReviews": false
+    },
+    "EntryForwardReadPresent": false,
+    "EntryCurrentPhase": "",
+    "EntryEffectivePhase": "",
+    "EntryWorkers": {
+      "RunningRole": "",
+      "LatestRunRole": "",
+      "HoldRole": "",
+      "ImplementationRole": "",
+      "HoldClaim": "",
+      "AskedClaim": "",
+      "ImplementationClaim": "",
+      "MergerClaim": ""
+    },
+    "EntryReask": {
+      "Known": false,
+      "Task": "",
+      "Left": false,
+      "Effective": "",
+      "Row": {
+        "State": "",
+        "Head": "",
+        "Draft": false,
+        "Repo": "",
+        "Number": 0,
+        "Task": "",
+        "Branch": "",
+        "MergedIntoIssueBase": false,
+        "WorkingCopy": "",
+        "MergeForward": {
+          "Head": "",
+          "Base": "",
+          "Role": "",
+          "Phase": "",
+          "Own": false,
+          "Landed": "",
+          "Earlier": null,
+          "Withdrawn": false
+        },
+        "Pushes": null,
+        "MergeState": "",
+        "Mergeability": "",
+        "HeadChecks": "",
+        "Checks": "",
+        "ReviewRequests": 0,
+        "ReviewRequestsRead": false,
+        "NullMergeableReads": 0,
+        "NullMergeableSince": 0,
+        "StateReadAt": 0,
+        "EvidenceReadAt": 0,
+        "ConflictRead": "",
+        "ConflictingHead": "",
+        "Decision": {
+          "State": "",
+          "Head": "",
+          "Body": "",
+          "Person": false,
+          "Refused": "",
+          "Deferred": {
+            "Repo": "",
+            "Number": 0,
+            "Head": "",
+            "Record": "",
+            "Version": 0
+          },
+          "ToldHead": "",
+          "ToldState": "",
+          "Told": null
+        },
+        "CommentReviews": false
+      },
+      "RunningRole": "",
+      "Recipient": "",
+      "AskedClaim": ""
+    }
+  },
+  "before": {
+    "Issue": "LEG-7",
+    "Tree": "LEG-1",
+    "Generation": 3,
+    "Owner": "LEG-1/architect",
+    "Lingers": false,
+    "MergerOwed": null,
+    "Receipts": [
+      {
+        "Claim": "LEG-7/merger",
+        "Commit": "m2",
+        "Generation": 2,
+        "Entry": 1
+      }
+    ],
+    "Attests": false,
+    "Evidence": null,
+    "Told": null,
+    "PullRequest": {
+      "State": "",
+      "Head": "",
+      "Draft": false,
+      "Repo": "",
+      "Number": 0,
+      "Task": "",
+      "Branch": "",
+      "MergedIntoIssueBase": false,
+      "WorkingCopy": "",
+      "MergeForward": {
+        "Head": "",
+        "Base": "",
+        "Role": "",
+        "Phase": "",
+        "Own": false,
+        "Landed": "",
+        "Earlier": null,
+        "Withdrawn": false
+      },
+      "Pushes": null,
+      "MergeState": "",
+      "Mergeability": "",
+      "HeadChecks": "",
+      "Checks": "",
+      "ReviewRequests": 0,
+      "ReviewRequestsRead": false,
+      "NullMergeableReads": 0,
+      "NullMergeableSince": 0,
+      "StateReadAt": 0,
+      "EvidenceReadAt": 0,
+      "ConflictRead": "",
+      "ConflictingHead": "",
+      "Decision": {
+        "State": "",
+        "Head": "",
+        "Body": "",
+        "Person": false,
+        "Refused": "",
+        "Deferred": {
+          "Repo": "",
+          "Number": 0,
+          "Head": "",
+          "Record": "",
+          "Version": 0
+        },
+        "ToldHead": "",
+        "ToldState": "",
+        "Told": null
+      },
+      "CommentReviews": false
+    },
+    "Implementer": "legion-infra-LEG-7-impl",
+    "MovedAt": 1724009533045,
+    "Tasks": [
+      {
+        "ID": "a",
+        "Line": [
+          {
+            "Phase": "planning",
+            "Role": "planner",
+            "Claim": "LEG-7/planner",
+            "Implements": false,
+            "Attests": false,
+            "Type": "planning",
+            "Owner": false,
+            "Agent": "",
+            "ClaimAgent": ""
+          },
+          {
+            "Phase": "step",
+            "Role": "tester",
+            "Claim": "LEG-7/tester",
+            "Implements": false,
+            "Attests": false,
+            "Type": "testing",
+            "Owner": false,
+            "Agent": "",
+            "ClaimAgent": ""
+          },
+          {
+            "Phase": "accepting",
+            "Role": "architect",
+            "Claim": "LEG-1/architect",
+            "Implements": false,
+            "Attests": false,
+            "Type": "acceptance",
+            "Owner": true,
+            "Agent": "",
+            "ClaimAgent": ""
+          },
+          {
+            "Phase": "retro",
+            "Role": "implementer",
+            "Claim": "LEG-7/implementer",
+            "Implements": false,
+            "Attests": false,
+            "Type": "",
+            "Owner": false,
+            "Agent": "",
+            "ClaimAgent": ""
+          }
+        ],
+        "At": 2,
+        "State": "running",
+        "Pass": 1,
+        "OwnersRetro": true,
+        "RetroHeldTold": null,
+        "Needs": null,
+        "PassedHead": "",
+        "JoinedHead": "",
+        "JoinedInputs": null,
+        "JoinAttempt": 0,
+        "Wait": "",
+        "JoinBlocked": false,
+        "JoinUnqueued": false,
+        "PullState": "merged",
+        "PullHead": "h9",
+        "PullMergeForward": {
+          "Head": "",
+          "Base": "",
+          "Role": "",
+          "Phase": "",
+          "Own": false,
+          "Landed": "",
+          "Earlier": null,
+          "Withdrawn": false
+        },
+        "PullMergedIntoIssueBase": false,
+        "PassedHeadOnMain": false,
+        "ReadCompared": null,
+        "ReadComparedKnown": false,
+        "PullRepo": "acme/widgets",
+        "PullNumber": 7,
+        "Forward": {
+          "From": "",
+          "To": "",
+          "Carries": false
+        }
+      }
+    ],
+    "Runs": [
+      {
+        "Task": "a",
+        "Place": 1,
+        "Role": "planner",
+        "Claim": "LEG-7/planner",
+        "Entry": 1,
+        "MovedBack": false,
+        "Given": true,
+        "Reviewed": "",
+        "Phase": "planning",
+        "ReviewType": false,
+        "BeforeWait": false
+      },
+      {
+        "Task": "a",
+        "Place": 2,
+        "Role": "tester",
+        "Claim": "LEG-7/tester",
+        "Entry": 1,
+        "MovedBack": false,
+        "Given": true,
+        "Reviewed": "",
+        "Phase": "step",
+        "ReviewType": false,
+        "BeforeWait": false
+      },
+      {
+        "Task": "a",
+        "Place": 2,
+        "Role": "tester",
+        "Claim": "LEG-7/tester",
+        "Entry": 2,
+        "MovedBack": true,
+        "Given": true,
+        "Reviewed": "",
+        "Phase": "step",
+        "ReviewType": false,
+        "BeforeWait": false
+      },
+      {
+        "Task": "a",
+        "Place": 3,
+        "Role": "architect",
+        "Claim": "LEG-1/architect",
+        "Entry": 0,
+        "MovedBack": false,
+        "Given": false,
+        "Reviewed": "",
+        "Phase": "",
+        "ReviewType": false,
+        "BeforeWait": false
+      }
+    ],
+    "Rows": [
+      {
+        "Task": "a",
+        "Place": 1,
+        "Role": "planner",
+        "Claim": "LEG-7/planner",
+        "Commit": "abcdef0123456789abcdef0123456789abcdef01",
+        "Verdict": "",
+        "Summary": "",
+        "Record": "rec-k-1",
+        "Version": 1,
+        "Report": "{\"verdict\":\"pass\"}",
+        "Session": "s-planner",
+        "Completed": 1724009533015,
+        "FailedTasks": null,
+        "Decision": {
+          "State": "",
+          "Head": "",
+          "Body": "",
+          "Person": false,
+          "Refused": "",
+          "Deferred": {
+            "Repo": "",
+            "Number": 0,
+            "Head": "",
+            "Record": "",
+            "Version": 0
+          },
+          "ToldHead": "",
+          "ToldState": "",
+          "Told": null
+        },
+        "Rating": 0,
+        "Reason": "",
+        "ReviewedHead": "",
+        "Reviews": null
+      },
+      {
+        "Task": "a",
+        "Place": 2,
+        "Role": "tester",
+        "Claim": "LEG-7/tester",
+        "Commit": "",
+        "Verdict": "",
+        "Summary": "",
+        "Record": "",
+        "Version": 0,
+        "Report": "",
+        "Session": "",
+        "Completed": 0,
+        "FailedTasks": null,
+        "Decision": {
+          "State": "",
+          "Head": "",
+          "Body": "",
+          "Person": false,
+          "Refused": "",
+          "Deferred": {
+            "Repo": "",
+            "Number": 0,
+            "Head": "",
+            "Record": "",
+            "Version": 0
+          },
+          "ToldHead": "",
+          "ToldState": "",
+          "Told": null
+        },
+        "Rating": 0,
+        "Reason": "",
+        "ReviewedHead": "",
+        "Reviews": null
+      },
+      {
+        "Task": "a",
+        "Place": 3,
+        "Role": "architect",
+        "Claim": "LEG-1/architect",
+        "Commit": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+        "Verdict": "",
+        "Summary": "",
+        "Record": "",
+        "Version": 0,
+        "Report": "",
+        "Session": "",
+        "Completed": 1724009533045,
+        "FailedTasks": null,
+        "Decision": {
+          "State": "",
+          "Head": "",
+          "Body": "",
+          "Person": false,
+          "Refused": "",
+          "Deferred": {
+            "Repo": "",
+            "Number": 0,
+            "Head": "",
+            "Record": "",
+            "Version": 0
+          },
+          "ToldHead": "",
+          "ToldState": "",
+          "Told": null
+        },
+        "Rating": 0,
+        "Reason": "",
+        "ReviewedHead": "",
+        "Reviews": null
+      }
+    ],
+    "Applied": [
+      {
+        "Key": "k-1",
+        "Report": "{\"verdict\":\"pass\"}"
+      },
+      {
+        "Key": "ké-2",
+        "Report": ""
+      },
+      {
+        "Key": "ké-3",
+        "Report": "{\"note\":\"é\"}"
+      }
+    ],
+    "Owed": [
+      {
+        "Effect": 5,
+        "Claim": "LEG-7/tester",
+        "Task": "a",
+        "Place": 2,
+        "Role": "tester",
+        "Entry": 2
+      }
+    ],
+    "LastEffect": 8,
+    "PlanRoles": [
+      "critic"
+    ],
+    "OutOfWorkflow": false,
+    "OwnArchitect": "LEG-7/architect",
+    "ChildrenWait": {
+      "Owner": "",
+      "Start": "",
+      "Reason": "",
+      "Since": 0,
+      "Children": null
+    },
+    "ChildrenWaitedAt": 0,
+    "ExplicitPlan": false,
+    "OpenChildren": null,
+    "Beneath": null,
+    "Resting": null,
+    "Linked": [
+      {
+        "State": "open",
+        "Head": "l2",
+        "Draft": false,
+        "Repo": "o/r",
+        "Number": 9,
+        "Task": "",
+        "Branch": "",
+        "MergedIntoIssueBase": false,
+        "WorkingCopy": "",
+        "MergeForward": {
+          "Head": "",
+          "Base": "",
+          "Role": "",
+          "Phase": "",
+          "Own": false,
+          "Landed": "",
+          "Earlier": null,
+          "Withdrawn": false
+        },
+        "Pushes": null,
+        "MergeState": "",
+        "Mergeability": "MERGEABLE",
+        "HeadChecks": "",
+        "Checks": "GitHub reported on head h2: unit success",
+        "ReviewRequests": 1,
+        "ReviewRequestsRead": false,
+        "NullMergeableReads": 3,
+        "NullMergeableSince": -9223372036854774961,
+        "StateReadAt": 1724009484184,
+        "EvidenceReadAt": 1724009484184,
+        "ConflictRead": "",
+        "ConflictingHead": "",
+        "Decision": {
+          "State": "",
+          "Head": "",
+          "Body": "",
+          "Person": false,
+          "Refused": "",
+          "Deferred": {
+            "Repo": "",
+            "Number": 0,
+            "Head": "",
+            "Record": "",
+            "Version": 0
+          },
+          "ToldHead": "l2",
+          "ToldState": "blocked",
+          "Told": null
+        },
+        "CommentReviews": false
+      }
+    ],
+    "CloseHeld": false,
+    "Entries": null,
+    "AgentWaiters": null,
+    "RunningAgentsKnown": false,
+    "RunningAgents": null,
+    "OpenRuns": null,
+    "TreeWaits": false,
+    "MergeCannotLand": false,
+    "AwaitingPerson": false,
+    "OwnState": ""
   },
   "effects": [
     {
@@ -1478,5 +1465,145 @@
         "To": ""
       }
     }
-  ]
+  ],
+  "event": {
+    "Kind": "report",
+    "At": 1724009533076,
+    "Report": {
+      "Key": "k-4",
+      "Claim": "LEG-7/tester",
+      "Role": "tester",
+      "Task": "a",
+      "Generation": 3,
+      "Serving": 3,
+      "ClaimHolds": "",
+      "Entry": 2,
+      "Commit": "h1",
+      "Verdict": "pass",
+      "Summary": "tests pass",
+      "ReturnTo": 0,
+      "FailedTasks": null,
+      "Body": "",
+      "Record": "",
+      "Version": 0,
+      "Session": "",
+      "GitHubUnread": false,
+      "Rating": 0,
+      "Reason": "",
+      "MustRate": true,
+      "OwnClaim": false,
+      "Read": {
+        "Task": "",
+        "Position": 0,
+        "Entry": 0,
+        "Attempt": 0,
+        "Head": "",
+        "Inputs": null
+      }
+    },
+    "Effect": 0,
+    "Point": {
+      "Kind": "",
+      "Subject": "",
+      "Episode": 0
+    },
+    "PullRequest": {
+      "Task": "",
+      "PullRequest": {
+        "State": "",
+        "Head": "",
+        "Draft": false,
+        "Repo": "",
+        "Number": 0,
+        "Task": "",
+        "Branch": "",
+        "MergedIntoIssueBase": false,
+        "WorkingCopy": "",
+        "MergeForward": {
+          "Head": "",
+          "Base": "",
+          "Role": "",
+          "Phase": "",
+          "Own": false,
+          "Landed": "",
+          "Earlier": null,
+          "Withdrawn": false
+        },
+        "Pushes": null,
+        "MergeState": "",
+        "Mergeability": "",
+        "HeadChecks": "",
+        "Checks": "",
+        "ReviewRequests": 0,
+        "ReviewRequestsRead": false,
+        "NullMergeableReads": 0,
+        "NullMergeableSince": 0,
+        "StateReadAt": 0,
+        "EvidenceReadAt": 0,
+        "ConflictRead": "",
+        "ConflictingHead": "",
+        "Decision": {
+          "State": "",
+          "Head": "",
+          "Body": "",
+          "Person": false,
+          "Refused": "",
+          "Deferred": {
+            "Repo": "",
+            "Number": 0,
+            "Head": "",
+            "Record": "",
+            "Version": 0
+          },
+          "ToldHead": "",
+          "ToldState": "",
+          "Told": null
+        },
+        "CommentReviews": false
+      },
+      "Own": false,
+      "Tells": false
+    },
+    "AgentGeneration": 0,
+    "AgentStart": {
+      "Claim": "",
+      "Role": "",
+      "Task": "",
+      "Place": 0,
+      "Phase": "",
+      "Entry": 0,
+      "MovedBack": false,
+      "Report": {
+        "Word": "",
+        "Version": 0,
+        "Role": "",
+        "Session": "",
+        "Head": "",
+        "Verdict": "",
+        "Summary": "",
+        "Body": ""
+      },
+      "Reason": "",
+      "Failed": {
+        "Task": "",
+        "Place": 0,
+        "Input": "",
+        "Head": "",
+        "ReviewHead": "",
+        "ReviewBody": "",
+        "Lacking": null,
+        "Unread": false
+      },
+      "Resent": false,
+      "FromAgentWait": false,
+      "Accepted": 0
+    },
+    "Starting": {
+      "Task": "",
+      "Place": 0,
+      "Entry": 0,
+      "Role": ""
+    },
+    "SignOffTask": ""
+  }
 }
