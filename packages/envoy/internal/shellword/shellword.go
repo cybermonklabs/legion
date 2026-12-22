@@ -24,7 +24,7 @@ func Word(s string) string {
 func Command(prefix string, words ...string) string {
 	quoted := make([]string, len(words))
 	for i, w := range words {
-		quoted[i] = Word(w)
+		quoted[i] = w
 	}
 	return prefix + "agent-secrets " + strings.Join(quoted, " ")
 }
