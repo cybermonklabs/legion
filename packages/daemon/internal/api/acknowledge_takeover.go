@@ -14,13 +14,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
+// AcknowledgeTakeoverRequest's Revision is a pointer because revision 0 (no takeover yet) is a
+// value the manager must name, so only an absent field is missing.
 type AcknowledgeTakeoverRequest struct {
-	GrantID   string `json:"grantId"`
-	Issue     string `json:"issue"`
-	Tree      string `json:"tree"`
-	Parent    string `json:"parent,omitempty"`
-	Revision  uint64 `json:"revision"`
-	Operation string `json:"operation"`
+	GrantID   string  `json:"grantId"`
+	Issue     string  `json:"issue"`
+	Tree      string  `json:"tree"`
+	Parent    string  `json:"parent,omitempty"`
+	Revision  *uint64 `json:"revision"`
+	Operation string  `json:"operation"`
 }
 
 type AcknowledgeTakeoverResponse struct {
@@ -32,10 +34,7 @@ type AcknowledgeTakeoverResponse struct {
 const AnswerAcknowledgeTakeover AnswerID = "acknowledge-takeover"
 
 func (s *server) acknowledgeTakeover(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		AcknowledgeTakeoverRequest
-		Revision *uint64 `json:"revision"`
-	}
+	var req AcknowledgeTakeoverRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
 		field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"tree", req.Tree}, field{"operation", req.Operation}) {
 		return

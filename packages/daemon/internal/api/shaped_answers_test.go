@@ -1380,10 +1380,8 @@ func TestTheServedContractsOfACallerBelowTheFloor(t *testing.T) {
 // its own is an answer this names and that does not, which is a programming error rather than a
 // body served unshaped.
 //
-// Each row is handed a body its own route could write, because the eight rows that shape a body
-// of their own shape a State, an Issue, the release records, a refusal, the two registrations,
-// the agent actions' answer and the owed answer, and panic on anything else: a row handed the
-// wrong type would fail here as an answer with no row does, and never serve that body unshaped.
+// Each typed row is handed a body its route could write. Identity rows can use any body.
+// A typed row given the wrong type panics rather than serving that body unshaped.
 func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 	state := populatedState(t)
 	for _, answer := range Answers() {
@@ -1498,6 +1496,16 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				if shaped, _ := shapeAnswer(AnswerOwed, owed, entryNumber(stepRunWaitsContract), entryNumber(stepRunWaitsContract)); !reflect.DeepEqual(shaped, any(owed)) {
 					t.Errorf("the owed answer was shaped to %+v at the step-run waits entry's number, want the body it was given", shaped)
 				}
+			case AnswerTakeIn:
+				take := TakeInResponse{Operation: takeInFixtureOperation, State: record.TakeInPending, Kind: record.TakeInKindTakeover}
+				at := entryNumber(takeoverContract)
+				if shaped, _ := shapeAnswer(AnswerTakeIn, take, at, at); shaped != any(take) {
+					t.Errorf("take-in at the takeover contract = %+v, want %+v", shaped, take)
+				}
+				legacy := TakeInResponse{Operation: takeInFixtureOperation, State: record.TakeInPending}
+				if shaped, _ := shapeAnswer(AnswerTakeIn, take, at-1, at-1); shaped != any(legacy) {
+					t.Errorf("take-in before the takeover contract = %+v, want %+v", shaped, legacy)
+				}
 			default:
 				body := map[string]string{"shape": "unmoved"}
 				if shaped, _ := shapeAnswer(answer.ID, body, ServingFloor, ServingFloor); !reflectEqualBody(shaped, body) {
@@ -1508,11 +1516,9 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 	}
 }
 
-// The eight rows that shape a body of their own panic on a body of another type, as a row that
-// does not exist panics: a route that wrote a State under AnswerIssueRecord would otherwise
-// have it served unshaped and in silence.
+// A typed row panics on the wrong body instead of serving it unshaped.
 func TestShapeAnswerPanicsOnABodyItsRowCannotShape(t *testing.T) {
-	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerAgentAction, AnswerOwed} {
+	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerAgentAction, AnswerOwed, AnswerTakeIn} {
 		t.Run(string(id), func(t *testing.T) {
 			defer func() {
 				if recover() == nil {
