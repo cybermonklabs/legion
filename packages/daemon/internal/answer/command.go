@@ -320,7 +320,7 @@ func (e *Engine) bound(model any, original, command string) error {
 	if !ok {
 		return nil
 	}
-	fields["maxTokens"] = e.answers.Bounds.OutputTokens
+	fields["maxTokens"] = 8192
 	delete(fields, "omitMaxOutputTokens")
 	if err := rekey(fields["headers"], original, command); err != nil {
 		return err
