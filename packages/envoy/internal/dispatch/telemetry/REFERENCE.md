@@ -2008,7 +2008,7 @@ The life of each issue whose events the store holds, one row each (LINUX-2194 R3
 
 ### events.issue_state_spans
 
-Each span of a Legion daemon's state of an issue, from its state lane's `change` events: one row for each value of a field from the change that set it to the next change of the same field (of the same role, for a claim, and step, for a design gate), with no end while it stands. Changes are ordered by their transaction's commit time, then store, sequence and place in the event. A value of none (a NULL slot, a claim of no state) is no span.
+Each span of a Legion daemon's state of an issue, from its state lane's `change` events: one row for each value of a field from the change that set it to the next change of the same field (of the same role, for a claim, and step, for a design gate), with no end while it stands. A design gate's span, of any step, also ends at the next `designGate` change that names no step, and at the next move of the phase to `done`, whichever comes first (migration `20261222123147_design_gate_stepless`): a daemon from cybermonklabs/legion#11628 on writes the gate with no step (a `closed` when the owner starts the work before the person's approval, then an `open` at the approval; or one `open` at the work start where the approval came first), so a step's `closed` that an older daemon wrote ends there and does not run on past the issue's done. Changes are ordered by their transaction's commit time, then store, sequence and place in the event. A value of none (a NULL slot, a claim of no state) is no span.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2016,10 +2016,10 @@ Each span of a Legion daemon's state of an issue, from its state lane's `change`
 | `issue_key` | `String` | The issue. |
 | `field` | `String` | `phase`, `slot`, `claim`, `designGate` or `waitingOn`. |
 | `role` | `String` | For a phase, the role that works it: `admitted` and `accepting` the architect, `planning` the planner, `implementing` and `retro` the implementer, `testing` the tester, `reviewing` the reviewer, `merging` the merger, `step` its `stepRole`; empty for a phase no role works. For a claim, the claim's role. |
-| `step` | `String` | A design gate's step (`spec`, `criteria`); empty otherwise. |
+| `step` | `String` | A design gate's step (`spec`, `criteria`), empty for a `designGate` change that names no step; empty for every other field. |
 | `value` | `String` | The phase; `held` for a slot; the claim's state; the gate's answer (`open`, `closed`); the kind of a person's wait (`ask`, `gate`). |
 | `started_at` | `DateTime64(3, 'UTC')` | The commit time of the change that set it. |
-| `ended_at` | `Nullable(DateTime64(3, 'UTC'))` | The commit time of the next change of the field; NULL while it stands. |
+| `ended_at` | `Nullable(DateTime64(3, 'UTC'))` | The commit time of the next change of the field, or for a design gate the first of the ends above; NULL while it stands. |
 
 ### events.issue_pull_requests
 
@@ -2121,8 +2121,8 @@ Each issue's open time, from its filing to its last move to done or to now, cut 
 | `segment` | `String` | The stage, or the wait or gap named above. |
 | `state` | `String` | In a stage, the role's claim state then where the state lane gives one; empty otherwise. |
 | `person` | `String` | In an ask's wait, the person it waits on. |
-| `detail` | `String` | The visit number of a stage, the status, the blocking issues, a gate's step, an ask's kind, or a worked phase's role. |
-| `ref` | `String` | The record: a visit's `vid`, `ask/<id>`, `phase/<phase>`, `gate/<step>`, `status`, `blocked_by` or `pr/<repo>#<number>`; empty for a gap. |
+| `detail` | `String` | The visit number of a stage, the status, the blocking issues, a gate's step (empty for a gate of no step), an ask's kind, or a worked phase's role. |
+| `ref` | `String` | The record: a visit's `vid`, `ask/<id>`, `phase/<phase>`, `gate/<step>` (`gate` for a gate of no step), `status`, `blocked_by` or `pr/<repo>#<number>`; empty for a gap. |
 | `open` | `UInt8` | 1 for the segment that runs to now while the issue is open. |
 
 ### events.issue_timeline

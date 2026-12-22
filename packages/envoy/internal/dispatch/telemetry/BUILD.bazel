@@ -43,6 +43,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_one_record_test": [
         "TestOneRecord",
     ],
+    "telemetry_containers_design_gate_test": [
+        "TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan",
+    ],
     "telemetry_containers_prerequisite_edges_test": [
         "TestAStackedPullRequestIsABlockedByEdgeWithNoLink",
         "TestLegionReaderReadsTheStackEdgesOfAPublicProjectAlone",
@@ -197,6 +200,7 @@ go_test(
         "store_schema_test.go",
         "store_test.go",
         "telemetry_test.go",
+        "timeline_design_gate_test.go",
         "timeline_fixture_test.go",
         "timeline_pull_requests_test.go",
         "timeline_stored_test.go",
