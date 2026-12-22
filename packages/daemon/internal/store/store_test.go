@@ -527,8 +527,9 @@ func TestMigrateAppliesNothingASecondTime(t *testing.T) {
 // Two branches can each take the next migration number, and they land in either order: a database
 // migrated by a daemon with the higher one first has to take the lower one when it arrives. Migrate
 // applies every embedded migration the database has not recorded, not only those above its highest,
-// so a database at 0001-0040 and 0042 and later takes 0041 — here child_release_retries, a table no
-// later migration alters — and ends with every version recorded.
+// so a database holding every migration but 20261201154351 takes that one — admission_rank, a
+// table no later migration names (the tree fence gives triggers to the tables of tree state, and
+// admission_rank's fence class is open) — and ends with every version recorded.
 func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -537,7 +538,7 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	const skipped = 41
+	const skipped = 20261201154351
 	for _, migration := range all {
 		if migration.Version == skipped {
 			continue
@@ -546,16 +547,16 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
-	childReleaseRetries := func() bool {
+	admissionRank := func() bool {
 		t.Helper()
 		var exists bool
-		if err := store.pool.QueryRow(ctx, "select to_regclass('public.child_release_retries') is not null").Scan(&exists); err != nil {
-			t.Fatalf("look for the child_release_retries table: %v", err)
+		if err := store.pool.QueryRow(ctx, "select to_regclass('public.admission_rank') is not null").Scan(&exists); err != nil {
+			t.Fatalf("look for the admission_rank table: %v", err)
 		}
 		return exists
 	}
-	if version, err := store.SchemaVersion(ctx); err != nil || version != all[len(all)-1].Version || childReleaseRetries() {
-		t.Fatalf("before Migrate: schema version %d (%v), child_release_retries table %t; want the latest, and no table", version, err, childReleaseRetries())
+	if version, err := store.SchemaVersion(ctx); err != nil || version != all[len(all)-1].Version || admissionRank() {
+		t.Fatalf("before Migrate: schema version %d (%v), admission_rank table %t; want the latest, and no table", version, err, admissionRank())
 	}
 
 	applied, err := store.Migrate(ctx)
@@ -563,8 +564,8 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 	if err != nil || applied != 1 {
 		t.Fatalf("migrate = %d, %v; want the one missing migration applied", applied, err)
 	}
-	if !childReleaseRetries() {
-		t.Error("migration 0041 was recorded as applied, but the child_release_retries table does not exist")
+	if !admissionRank() {
+		t.Errorf("migration %d was recorded as applied, but the admission_rank table does not exist", skipped)
 	}
 	var recorded []int
 	rows, err := store.pool.Query(ctx, "select version from schema_version order by version")
@@ -926,6 +927,11 @@ func migrateThroughKeepingTheAnswerRecords(t *testing.T, store *Store, version i
 		}
 	}
 }
+
+// startFreshVersion names the migration that adds plan_tasks.start_fresh:
+// record's reads of a plan's tasks name it, so a fixture below it that reads through record applies
+// it first (applyVersion).
+const startFreshVersion = 20261222023602
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
 // now where no run raised an entry (record.RoleRowNowRun over no runs: the row with the highest entry,

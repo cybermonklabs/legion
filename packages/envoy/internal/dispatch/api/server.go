@@ -282,6 +282,7 @@ type Deps struct {
 	// production's frozen answer to the question in place of the local search (goingSearch). Nil
 	// is a deployment's, which searches its own store.
 	GoingFrozenSearch *GoingFrozenSearch
+	GoingRunEvents    *GoingRunEventSignal
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning, and how often each of that
 	// Horizon's three warnings repeats - the stall warning while the stall stands, the
@@ -636,6 +637,7 @@ type DepsInput struct {
 	DefineBound time.Duration
 	// GoingFrozenSearch is the card's frozen seeding search; see Deps.GoingFrozenSearch.
 	GoingFrozenSearch *GoingFrozenSearch
+	GoingRunEvents    *GoingRunEventSignal
 	// HorizonStallAfter and HorizonWarnEvery replace the five-second stall threshold and the
 	// thirty-second repeat of every event-horizon warning; see Deps.HorizonStallAfter.
 	HorizonStallAfter time.Duration
@@ -798,6 +800,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
 		DefineBound:              input.DefineBound,
 		GoingFrozenSearch:        input.GoingFrozenSearch,
+		GoingRunEvents:           input.GoingRunEvents,
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,
 		ListenerRosterUncached:   input.ListenerRosterUncached,
@@ -825,7 +828,9 @@ func NewDeps(input DepsInput) (Deps, error) {
 // value for each handler concern. New fields belong to the state file for their concern, so
 // independent work does not converge on this declaration.
 type server struct {
-	deps Deps
+	deps           Deps
+	goingRunEvents *GoingRunEventSignal
+	goingReaders   goingRunReaders
 	// searchItemsFilled holds that the search items fill has finished, once a search has read it
 	// so (searchItemsReady): a finished fill stays finished, so no later search reads it again.
 	searchItemsFilled atomic.Bool
@@ -880,6 +885,7 @@ type server struct {
 	serverQuestionsState
 	serverAuthState
 	serverIssueMapsState
+	serverSessionsState
 }
 
 // warnedProductionRun keys server.warnedUnmatchedRuns: one deploy run under one configured set of
@@ -1262,6 +1268,10 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		rosters: rosterCache{
 			ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 		}}
+	s.goingRunEvents = deps.GoingRunEvents
+	if s.goingRunEvents == nil {
+		s.goingRunEvents = NewGoingRunEventSignal()
+	}
 	s.brokerTokenCheck = s.brokerTokenStillLive
 	s.issueMapWalkLimit = issueMapWalkBound
 	s.questionMapSeal = newQuestionMapETagSeal(deps.QuestionMapETagKeys)
@@ -2873,7 +2883,10 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 			next(w, r)
 			return
 		}
-		if queryDecoded {
+		// A decoded row's decoder refuses a key its query does not declare, as_of among them, so
+		// the gate reads as_of only where the row answers it and its query declares it
+		// (asOfQuery): GET /api/v2/me/inbox (v2AsOf).
+		if queryDecoded && !answers {
 			next(w, r)
 			return
 		}
@@ -3030,17 +3043,18 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 
 // actSessionFromBody records on actor's act the session the request body names, for the
 // person-scope handlers that decode a body actor: an ask's answer and decline (recordAnswer,
-// recordDecline), its reword (rewordAsk), document reviews (recordArtifactReview,
-// createArtifactReviewV2), the issue state (putUserState), an issue mark's write (planMarkWrite),
-// the follower routes (askFollowerActor), the subscriber removals (subscriptionRemover), and the
-// step write and the commits write of an assignee's acceptance (requireStepWriter). A
-// credential that proved no session of its own - a personal token - names its agent nowhere else
-// on a route whose body is already read, so the body's actor is taken for it, exactly as
-// `?session=` is taken on every other route (actingPerson). A credential that did prove one - a
-// broker-issued token - decides it, and a body naming another session is the disagreement
-// bearerSessionActor and actingPerson both refuse, 403 ACTOR_SESSION_MISMATCH, rather than a
-// write recorded as a session the caller merely asked for. The act keeps SessionProven only when
-// the body names the session the credential proved; a session the body alone names is not proven.
+// recordDecline), its reword (rewordAsk), its resolve or retract (askCloser), document reviews
+// (recordArtifactReview, createArtifactReviewV2), the issue state (putUserState), an issue mark's
+// write (planMarkWrite), the follower routes (askFollowerActor), the subscriber removals
+// (subscriptionRemover), and the step write and the commits write of an assignee's acceptance
+// (requireStepWriter). A credential that proved no session of its own - a personal token - names
+// its agent nowhere else on a route whose body is already read, so the body's actor is taken for
+// it, exactly as `?session=` is taken on every other route (actingPerson). A credential that did
+// prove one - a broker-issued token - decides it, and a body naming another session is the
+// disagreement bearerSessionActor and actingPerson both refuse, 403 ACTOR_SESSION_MISMATCH, rather
+// than a write recorded as a session the caller merely asked for. The act keeps SessionProven
+// only when the body names the session the credential proved; a session the body alone names is
+// not proven.
 //
 // Only those routes read it: decodeJSON ignores a member the route's input struct does not
 // declare (it logs the member at debug and decodes the rest), so a body actor on any other route
@@ -3083,10 +3097,11 @@ func warnLoneCRActSession(r *http.Request, actor model.Actor, supplied *model.Ac
 // question every check inside a handler asks that a person's own credential must pass as the
 // person at a browser passes it: taking a live holder's claim and releasing anyone's claim
 // (issue_claim.go), following or unfollowing an ask for any session (ask_followers.go),
-// rewording any ask (asks.go) and reading any direct conversation (messages.go). None of them
-// can read it off the actor they hold: a bearer's recorded actor is the session it acts for,
-// and actorFrom drops the credential from what it hands back (model.Actor.Recorded). A caller
-// that does not resolve at all holds nothing, and the route's own gate answers it.
+// rewording any ask (asks.go), closing another session's ask as its person (askCloser) and
+// reading any direct conversation (messages.go). None of them can read it off the actor they
+// hold: a bearer's recorded actor is the session it acts for, and actorFrom drops the credential
+// from what it hands back (model.Actor.Recorded). A caller that does not resolve at all holds
+// nothing, and the route's own gate answers it.
 func (s *server) callerHoldsScope(r *http.Request, scope string) bool {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {

@@ -353,10 +353,11 @@ func OutboxLanes() []OutboxLane {
 // approved design (design_changes), which reads Dispatch and writes the news record, the read of
 // an issue's checks for its close (close_read), the read of whether a closed issue's work merged
 // (merge_read), the read through Dispatch of whether a head seen in merging is a forward merge
-// alone (forward_merge_read), which records its answer and queues nothing, and the two reads of
-// GitHub for an issue's pull requests, of one its issue links
-// in Dispatch (pull_request_link_read) and of the open ones on each branch a task of it holds
-// (pull_request_branch_read), each of which applies what it read as a fact, a supervise
+// alone (forward_merge_read), which records its answer and queues nothing, and the three reads of
+// GitHub for an issue's pull requests, of one its issue links in Dispatch (pull_request_link_read),
+// of the open ones on each branch a task of it holds (pull_request_branch_read) and of whether a
+// merge into its default branch holds the change a done issue's production check waits for
+// (stacked_carry_read), each of which applies what it read as a fact, a supervise
 // row that stops a role (op `suspend`, `issue_close`, `tree_close`, a stopped task's `step_stop`,
 // and a project pause's `pause_stop`, which stops a live role and keeps its session, phase and
 // task, and stops nothing once its pause has ended), the retirement of the task of a phase the
@@ -796,6 +797,12 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // `pr-link-refused` is a link of the issue that the daemon took into no set (LinkRefusal): a pull
 // request whose head is in a fork, or that the record holds for another issue (workflow's
 // refuseLink).
+//
+// `worker-restarts-stopped` tells the architect that the workflow core owes no more the entry of a
+// step whose worker's sessions ended launch_failure_limit times at that run, whenever each fell
+// (the core's workerLostJudge): the reason names the claim, the run and the way on. No earlier
+// release decodes it, so the way back of the start_fresh migration deletes its unsent
+// rows.
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
@@ -808,7 +815,7 @@ var validNoticeKinds = []NoticeKind{
 	ClaimWriteRefusedNotice,
 	"task-stopped", "plan-not-taken", "retro-held",
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
-	"next-change-workspace",
+	"next-change-workspace", "worker-restarts-stopped",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
 	CloseWaitStandingNotice, "checks-unapproved",
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
@@ -881,6 +888,7 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	MemoryGuardKillNotice:          ClassWake,
 	ProviderErrorsNotice:           ClassWake,
 	ClosedCheckFailedNotice:        ClassWake,
+	ProductionCheckHeldNotice:      ClassWake,
 	MergeUnreadNotice:              ClassWake,
 	"held":                         ClassEscalation,
 	ArchitectEscalationNotice:      ClassEscalation,

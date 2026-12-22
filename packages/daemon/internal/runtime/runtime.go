@@ -311,6 +311,17 @@ var ErrResumeDirectoryUnknown = errors.New("the pod cannot show that its Oh My P
 // cannot be made, keeps that pod.
 const BreakingDrift = "[breaks the pod] "
 
+// CredentialRefreshCaller is the caller kind (githubrate.WithCaller) of the GitHub calls a
+// runtime's refresh of its processes' credentials makes: each tick's mints of the roles' bundles,
+// of the pods' provisioning tokens and of the repository caches' tokens. A read inside a mint that
+// names a narrower kind keeps it (token mode's check of a released token, token_identity). The
+// daemon's rate reading and its GitHub call series count those calls by it.
+const CredentialRefreshCaller = "credential_refresh"
+
+// OrphanSweepCaller distinguishes token mints from the repository cache pass, which runs after
+// boot and on each orphan sweep tick, from the separate credential refresh pass.
+const OrphanSweepCaller = "orphan_sweep"
+
 // Breaks is whether reason is of a drift that breaks the pod: it opens on BreakingDrift. It reads
 // a round's recorded reasons (RoundReasons): those open on the mark exactly where one of the
 // round's reasons does, and the mark inside a displayed value further on says nothing.
@@ -378,8 +389,18 @@ func (t TakenPod) Tells() bool { return t.Err != nil || t.Work.HoldsWork() }
 // runtime hands it before the replacement takes anything (internal/daemon's recordLaunchTakes):
 // the daemon keeps what the replacement is about to take, durably, so that the architect's notice
 // of it goes out even where the launch or the daemon stops once the disk is taken (Sol's points 1
-// and 2 on #5285). An error is the launch's, which then takes nothing.
+// and 2 on #5285). An error is the launch's, which then takes nothing. An error that is
+// ErrPauseStopCovers is the record's refusal of the act: the launch keeps the pod and waits for
+// its update round, charging nothing, as it does where its own reading of the stops finds one.
 type LaunchTakes func(ctx context.Context, taken TakenPod) error
+
+// ErrPauseStopCovers is the daemon's refusal of a replacement of an issue pod at the replacement's
+// record (internal/store's RecordPodReplacement): an update round's replacement, or a launch's own
+// (LaunchTakes). A stop of a project's pause whose record committed after the last reading of the
+// stops before the act (for a launch's own, its PauseStopCovers) and before the record covers the
+// pod the act takes, and the act was not decided over the clean read of every head of that pod's
+// disk. The daemon wrote no record, and the act takes nothing.
+var ErrPauseStopCovers = errors.New("a stop of a project's pause covers the pod the act would take, and the act was not decided over the clean read of every head of its disk")
 
 // LaunchTook is the daemon's word of a launch's own replacement of an issue pod, which the runtime
 // hands it once the act is made and confirmed (internal/daemon's tellLaunchTook): the pod gone,
@@ -1167,6 +1188,32 @@ type WorkspaceWork struct {
 // not hold.
 func (w WorkspaceWork) HoldsWork() bool { return w.Changed || w.Count > 0 }
 
+// ReadAttrs is a read of an issue's workspace as the lines of an act after it name it: what it
+// found (workspaceRead: "found work", "found no work" or "failed"), who made it (by: the role, or
+// "launcher" for the pod's launcher), its scope (shimwire.ReadScope of allHeads) and the pod it
+// read, then the working-copy commit, whether it held a change, the first work commits and how
+// many there are in all, the merged heads the read was sent (WorkspaceWork.MergedHeads) and the
+// commits the runtime left out because origin's branches or tags hold them
+// (WorkspaceWork.OriginHeld), so a reader can tell which commits kept the pod and against which
+// heads; or the error it failed with.
+// The update round's lines and the release's (internal/daemon's workspaceRead.attrs) and a
+// launch's own (internal/runtime/sandbox's launchRead.attrs) name a read by it, so each names a
+// read in the same words.
+func ReadAttrs(by string, allHeads bool, pod string, work WorkspaceWork, err error) []any {
+	scope := shimwire.ReadScope(allHeads)
+	if err != nil {
+		return []any{"workspaceRead", "failed", "workspaceReadBy", by, "workspaceReadScope", scope, "workspaceReadPod", pod,
+			"workspaceReadError", err.Error()}
+	}
+	found := "found no work"
+	if work.HoldsWork() {
+		found = "found work"
+	}
+	return []any{"workspaceRead", found, "workspaceReadBy", by, "workspaceReadScope", scope, "workspaceReadPod", pod,
+		"workspaceHead", work.Head, "workspaceChanged", work.Changed, "workspaceCommits", work.Commits, "workspaceCommitCount", work.Count,
+		"workspaceMergedHeads", work.MergedHeads, "workspaceOriginHeld", work.OriginHeld}
+}
+
 // ErrWorkspaceSideHeadsNotRead means an older reader answered clean without affirming that its read
 // included side heads. Its answer cannot establish that the pod holds no work.
 var ErrWorkspaceSideHeadsNotRead = errors.New("workspace reader did not affirm that its read counted side heads")
@@ -1296,6 +1343,75 @@ type VolumeReported func(ctx context.Context, issue, podUID string, report shimw
 // pod, so the role is launched once rather than into a pod the round is about to replace. An error
 // fails the launch as any of its steps does.
 type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string) (bool, error)
+
+// PauseStopCovers is the daemon's reading of the stops of a project's pauses that stopped a role of
+// issue (internal/daemon's pauseStopCovers) for podUID, a pod of issue's Sandbox that the launch of
+// token's claim would end for a reason of its own (a live pod, or one that is not live and not
+// already being deleted). A stop covers the pod where it names that pod, or names no pod yet. The
+// stops are the store's stopped rows, of any pause, ended or open, and the stops the machines of
+// the issue's claims owe the store, from the moment a machine makes one. The runtime asks it under
+// the pod's launch turn, and the answer is one of three (PauseStopAnswer): no stop covers the pod;
+// a stop covers it, so a launcher of the pod reads every head of its disk first and the launch keeps
+// the pod where that read finds work or cannot be made, as it cannot for a pod that is not live,
+// which runs no launcher; or the launch keeps the pod now, with no read, for the reason the answer
+// gives. A launch that makes a read of its own before its act (a replacement's ordinary read of a
+// live pod) asks again after that read where its first answer was that no stop covers the pod, and
+// a stop that covers it then keeps the pod, since the stop came during a read that was not of every
+// head. An error fails the launch as any of its steps does.
+type PauseStopCovers func(ctx context.Context, token claim.Token, issue, podUID string) (PauseStopAnswer, error)
+
+// PauseStopAnswer is the daemon's answer to a launch's question of PauseStopCovers: its outcome,
+// and for PauseStopKeepNow why the launch keeps the pod. The zero answer is PauseStopNone.
+type PauseStopAnswer struct {
+	Outcome PauseStopOutcome
+	// Why is why the launch keeps the pod with no read, in words that follow "the daemon keeps the
+	// pod: " (PauseStopKeepNow), and "" for the other outcomes.
+	Why string
+}
+
+// PauseStopOutcome is which of three things the daemon's answer to PauseStopCovers says of a pod.
+type PauseStopOutcome int
+
+const (
+	// PauseStopNone is a pod no stop of a project's pause covers: the launch's act goes on as it
+	// would with no stop.
+	PauseStopNone PauseStopOutcome = iota
+	// PauseStopReadEveryHead is a pod a stop covers whose disk a launcher of the pod reads every
+	// head of before the act, which goes on only where that read finds nothing that origin lacks.
+	PauseStopReadEveryHead
+	// PauseStopKeepNow is a pod the launch keeps now, with no read, for PauseStopAnswer.Why: a
+	// stop covers it and the issue's decline of the pod stands, after a read that found work that
+	// origin lacks or could not be made, so a read now would find the same; or a pause of the
+	// project is in force and a sibling claim's machine is in a decision, which can be the
+	// pause's stop of that claim, not yet published as owed or recorded.
+	PauseStopKeepNow
+)
+
+// PauseStopKept is the daemon's record of a launch's keep of a pod a stop of a project's pause
+// covers, over the launcher's read of every head of its disk that found work that origin lacks or
+// could not be made (internal/daemon's recordPauseStopKept): the issue's decline of the pod, which
+// tells nobody, as an update round's keep over that read records it. While that decline stands, the
+// daemon answers the next launch that asks of the pod PauseStopKeepNow, so a launch that waits for
+// the pod's update round, and is tried again every minute, reads the disk again only once something
+// that can change what the read finds has happened: a live claim of the issue starts a turn, a
+// claim's process is started again, the issue has another pod, or, for a read that could not be
+// made, the retry time passes. The runtime calls it under the pod's launch turn, once for each such
+// read. It returns nothing: the launch keeps the pod whatever becomes of the record, and the daemon
+// logs a record the store does not take.
+type PauseStopKept func(ctx context.Context, kept KeptPod)
+
+// KeptPod is a launch's keep of a pod a stop of a project's pause covers (PauseStopKept): the claim
+// whose launch kept it, its issue, the pod's uid, the moment the launcher's read of every head of
+// the pod's disk began, and what that read found (Work) or the error it failed with (Err), a pod
+// that is not live among them.
+type KeptPod struct {
+	Claim  claim.Token
+	Issue  string
+	PodUID string
+	At     time.Time
+	Work   WorkspaceWork
+	Err    error
+}
 
 // RegistrationDeadline is the registration deadline's base Boot×RegistrationIntervals bound plus
 // grace: the supervisor's armRegistration calls it with ProvisionBound before a claim's hello and
@@ -1514,14 +1630,12 @@ func (s SpawnSpec) RoleProfile() string {
 // and the key the operator wrote those overlays under (config.Variant.ConfigFilesField). An arm
 // that names no overlay adds nothing to PI_CONFIG_FILES, so a launch carrying only such arms names
 // the overlays a unit in no experiment gets; its prompt still ends with the copy of any
-// instructions those arms name (PromptParts.VariantInstructionsPaths). Only an arm that names
+// instructions those arms name (PromptParts.VariantInstructions). Only an arm that names
 // neither file is the control the others are measured against, and a launch carrying such arms
 // alone is the launch a unit in no experiment gets.
 //
-// The instructions an arm names are no field of this: no runtime reads them off an arm, and what
-// a launch's prompt ends with is the daemon's own copy of each of them
-// (PromptParts.VariantInstructionsPaths, which internal/experiment's Launch answers beside these
-// arms).
+// A launch's prompt names the daemon's own copy of each instructions file separately
+// (PromptParts.VariantInstructions), including when a kept pod lacks an arm's overlays.
 //
 // ConfigFilesField is what a refusal and a pod's drift name the arm's overlays by, so both name
 // the key an operator can find in the file rather than a path each reader works out for itself:
@@ -1655,17 +1769,22 @@ const (
 // for the launch, "" for a launch that reads none or whose repository holds none (internal/daemon's
 // specs.repositoryRole). PlanGuidancePath is the daemon's own copy of the deployment's plan
 // guidance (config.WritePlanGuidance) for an owner's launch, and "" for every other launch and for
-// every launch of a deployment that sets none. VariantInstructionsPaths are the daemon's own copies
-// of the variants' instructions files, one per variant that names one, in the order the project's
-// file declares the experiments (SpawnSpec.Variants); empty for every launch whose variants name
-// none and for every launch in no experiment, whose prompt ends at the deployment's own.
+// every launch of a deployment that sets none. VariantInstructions names the daemon's copies of
+// the arms' instructions files in experiment declaration order.
 type PromptParts struct {
 	RolePromptPaths            []string
 	RepositoryRole             string
 	Addressing                 string
 	PlanGuidancePath           string
 	DeploymentInstructionsPath string
-	VariantInstructionsPaths   []string
+	VariantInstructions        []VariantInstruction
+}
+
+type VariantInstruction struct {
+	Experiment string
+	Arm        string
+	Path       string
+	LiveTrial  bool
 }
 
 // ObservationKind is what a runtime can say about a process.
