@@ -130,8 +130,9 @@ export interface RelaySocketStandIn {
   trades: "mint" | "refuse";
   /** How many trades the broker was asked, answered or refused. */
   tradesAsked: number;
-  /** How long each token the broker mints lives: an hour by default, past the token client's
-   *  five-minute renewal window, so a token in hand is presented again rather than traded anew. */
+  /** How long each token the broker mints lives: an hour by default, so the token client holds a
+   *  token for half an hour, its half life, and a token in hand is presented again rather than
+   *  traded anew. */
   tokenSeconds: number;
   /** A status every upgrade is refused with while set, as an edge whose broker is away (503). */
   refuseUpgrades: number | undefined;
