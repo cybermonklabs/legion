@@ -4,6 +4,7 @@ package catchup_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -90,10 +91,11 @@ func TestAReadOfLastSucceededSeqTakesNoValidationRecordAsARead(t *testing.T) {
 }
 
 // Each reader of catch-up of an authority subject or of the pass subject follows a validation record
-// that is its subject's newest message to the record that it names: the read of the newest pass
-// record (the project's visibility), the read of a project's last successful pass through the
-// newest pass record's failed line (lastRead), and the read of a repository key's set in force
-// (visibleRepositories).
+// to the record that it names: the read of the newest pass record (the project's visibility) and the
+// read of a project's last successful pass through the newest pass record's failed line (lastRead),
+// each where the validation record is its subject's newest message, and the read of a repository
+// key's set in force (visibleRepositories) where the applied pass record's authority index lists the
+// validation record for the key.
 func TestEveryAuthorityAndPassReaderFollowsAValidationRecord(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
@@ -124,8 +126,13 @@ func TestEveryAuthorityAndPassReaderFollowsAValidationRecord(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r.writer.ValidationRecord(subject, set)
-			r.writer.PassRecord(succeeded(catchuptest.CopyProject))
+			validation := r.writer.ValidationRecord(subject, set)
+			index := r.writer.AuthorityIndex(listenerwire.CatchupAuthorityIndex{Keys: []listenerwire.CatchupAuthorityIndexKey{
+				{Key: strings.TrimPrefix(subject, native.AuthorityRecordPrefix), Seq: validation},
+			}})
+			pass := succeeded(catchuptest.CopyProject)
+			pass.AuthorityIndexSeq = index
+			r.writer.PassRecord(pass)
 			got, err := catchup.VisibleRepositoriesForTest(testwait.Context(t), a.service, native.ProjectScopeNamed, []string{catchuptest.CopyProject}, githubSubject)
 			if want := []string{githubOwner + "/" + githubRepo}; err != nil || !slices.Equal(got, want) {
 				t.Fatalf("a context of %s sees the repositories %v (%v) of %s's key through a validation record naming its set, want %v", catchuptest.CopyProject, got, err, githubSubject, want)
