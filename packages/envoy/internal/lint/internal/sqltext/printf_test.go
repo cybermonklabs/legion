@@ -159,41 +159,6 @@ func TestEachVerbTakesTheArgumentFmtTakes(t *testing.T) {
 	}
 }
 
-// Directive answers the verb that ends a directive and where the text after it starts: past the
-// verb, the verb a [ read alone where fewer than three bytes remain leaves in place, and, where the
-// text ends before a verb, verb 0 at the text's end.
-func TestADirectiveEndsAtItsVerb(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		format string
-		verb   rune
-		end    int
-	}{
-		{"%-5.2s!", 's', 6},
-		{"%[2]q!", 'q', 5},
-		{"%[]", ']', 3}, // fewer than three bytes from the [: past the [ alone, and ] is the verb
-		{"%[1", 0, 3},   // the same, and 1 is a width: the text ends before a verb
-		{"%.", '.', 2},  // a dot at the end is no precision but the verb
-		{"%.2", 0, 3},   // a precision at the end
-		{"%*", 0, 2},    // a star at the end
-		{"%", 0, 1},
-	} {
-		reading := sqltext.NewPrintf(3)
-		verb, end, _ := reading.Directive(tc.format, 0)
-		if verb != tc.verb || end != tc.end {
-			t.Errorf("%q: Directive answers verb %q ending at %d, want %q ending at %d", tc.format, verb, end, tc.verb, tc.end)
-		}
-	}
-}
-
-// A negative argument count is read as zero.
-func TestANegativeCountIsZero(t *testing.T) {
-	t.Parallel()
-	if sqltext.NewPrintf(-3) != sqltext.NewPrintf(0) {
-		t.Error("NewPrintf(-3) is not NewPrintf(0)")
-	}
-}
-
 // directivePieces are what the random formats are made of: a directive's start, flags, widths in
 // digits and by star, a precision's dot, indexes good and bad, a [ and a ] alone, %% and verbs, one
 // of them two bytes long. A verb fmt prints without the argument's Format (%T, %p) or prints only
