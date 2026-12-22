@@ -238,8 +238,8 @@ if [[ -n "$holds_case" ]]; then
     v87-missing-review-entry) assertion="v87 missing review entry refused the earlier session's actual report" ;;
     v87-repeat-launch) assertion='v87 repeated launch of the same entered claim' ;;
     v87-omit-default-migration) assertion='v87 default-plan migration did not give legacy-' ;;
-    v87-reject-stored-plan) assertion='v87 grandfathered plan stopped before continuing its stored entry' ;;
-    v87-accept-later-plan) assertion='v87 took the invalid text-only later plan version' ;;
+    v87-reject-stored-plan) assertion='v87 stored unattested plan stopped at boot before continuing its stored entry' ;;
+    v87-accept-later-plan) assertion='v87 refused the text-only later plan version' ;;
     v87-drop-owner-hint) assertion='obsolete-holds architect launch lacked the planner-block parent instruction' ;;
     *) refuse_input "unknown obsolete-holds control $control" ;;
   esac

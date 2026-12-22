@@ -180,7 +180,9 @@ The reviewer fixtures require no physical start before the ordinary round judge 
 It resumes the undecided entry once, advances the current-head approval without launching a reviewer, and leaves the newer unapproved head in review.
 Each case reads back the same technical handoff from Dispatch.
 The failed-claim case also lets the ordinary start's lease expire after a failed finish and requires replay to keep the first confirmed delivery and launch count.
-The plan cases take the same older unattested version with one warning, refuse a text-only later version, and finish on the original plan. The planner-block case keeps each original block under one default task.
+The plan cases take the same older unattested version again with one warning, and take a text-only later version of the second unattested plan as version 2.
+Each goes on with the steps its plan stored, starts no tester or reviewer and reaches done.
+The planner-block case keeps each original block under one default task.
 The `planner-blocks` writer predates role profiles, so the candidate's first launch of its implementer ends the stored run and starts the same step again under the same claim and entry (a relaunch on another role profile).
 The stored-entry check accepts that later run only when each run from the stored one is ended at the same claim, entry and entry text, and the daemon's log names that many relaunches on another role profile of the place.
 `TestComposedWorkflowsObsoleteHoldsKeptEntry` (`-tags e2e`, PostgreSQL only) checks this rule. With `LEGION_E2E_COMPOSED_KEPT_ENTRY_CONTROL=kept-entry-no-split-log` (no relaunch line) or `kept-entry-changed-text` (another entry text on the second start), it must fail with `obsolete-holds stored plan did not keep its implementing entry`.
@@ -225,8 +227,8 @@ Run each negative case separately with `--control NAME` and a fresh evidence dir
 | `v87-missing-review-entry` | The earlier reviewer's actual report is refused at the missing persisted entry. |
 | `v87-ended-pause` | The earlier controller ended the original pause before the candidate boot. |
 | `v87-repeat-launch` | Once the paused boot stops, its own runtime, the one its daemon launched through, takes each Spawn and Resume of the first boot again. The two-boot launch check, which every run makes on the paused boot's runtime record, then finds a claim that launches two times. |
-| `v87-reject-stored-plan` | Applying the later-plan check at boot stops the grandfathered entry from continuing. |
-| `v87-accept-later-plan` | The invalid text-only version is accepted and stored as version 2. |
+| `v87-reject-stored-plan` | The missing-attester refusal, restored at boot, stops the first issue with an unattested task before its stored entry continues. |
+| `v87-accept-later-plan` | The missing-attester refusal, restored for a later plan version only, refuses the second issue's text-only version at registration. |
 | `v87-drop-owner-hint` | The earlier planner blocks survive, but the continued owner's launch omits the repair instruction. |
 
 Each control requires an observed failure at the listed assertion and writes no `obsolete-holds-complete.json`.

@@ -26,6 +26,7 @@ import (
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -534,10 +535,13 @@ func observeObsoleteReview(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixtu
 func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixture) {
 	t.Helper()
 	owner := &ownerStepsRig{stepRecordsRig: r}
-	if f.Form == "grandfathered-plan" && os.Getenv("LEGION_E2E_COMPOSED_HOLDS_CONTROL") == "v87-reject-stored-plan" {
-		if want := r.d.state().Issues[f.Issue].Phase; want != phase.Implementing ||
+	// Verification v115: each issue with an unattested task goes on at boot with its plan as stored.
+	// The v87-reject-stored-plan control restores the missing-attester refusal at boot, which stops
+	// the first such issue there, and fails here.
+	if f.Form == "grandfathered-plan" || f.Form == "later-unattested" {
+		if r.d.state().Issues[f.Issue].Phase != phase.Implementing ||
 			!testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool { return len(launchesSince(r.rt, f.Entry.Claim, 0)) > 0 }) {
-			t.Fatal("v87 grandfathered plan stopped before continuing its stored entry")
+			t.Fatalf("v87 stored unattested plan stopped at boot before continuing its stored entry: %s", f.Form)
 		}
 	}
 	assertKeptObsoleteHoldsEntry(t, r.st.Pool(), r.logs, f)
@@ -623,6 +627,11 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 		r.merge()
 		r.waitPhase(phase.Done)
 	case "grandfathered-plan", "later-unattested":
+		pool := r.st.Pool()
+		// Verification v115: the stored unattested task and the text-only later version both run
+		// with the steps the plan stored, and Legion inserts no attester.
+		steps := v87UnattestedSteps(t, pool, f)
+		wantVersions := []int{1}
 		worker := r.workerForObsoleteHoldsClaim(f.Entry)
 		worker.take()
 		if f.Form == "grandfathered-plan" {
@@ -644,40 +653,49 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 		if f.Form == "later-unattested" {
 			r.workerForObsoleteHoldsClaim(f.Architect)
 			previous := owner.live(f.Document)
-			const text = "Make the change the issue asks for."
+			const text, clarified = "Make the change the issue asks for.", "Make the same change, with the clarified text."
 			if strings.Count(previous.Markdown, text) != 1 {
 				t.Fatal("obsolete-holds old unattested document lacks the exact text to replace")
 			}
-			given := v87PlanVersion(t, owner, f, strings.Replace(previous.Markdown, text, "Make the same change, with the clarified text.", 1), previous.Token)
+			given := v87PlanVersion(t, owner, f, strings.Replace(previous.Markdown, text, clarified, 1), previous.Token)
 			if given.id != f.Document || given.version != 2 {
-				t.Fatal("obsolete-holds owner did not submit an invalid later version of the original plan")
+				t.Fatal("obsolete-holds owner did not write the text-only later version of the original plan")
 			}
-			status, body := owner.registerPlan(f.Document, 2)
-			if status == http.StatusOK && os.Getenv("LEGION_E2E_COMPOSED_HOLDS_CONTROL") == "v87-accept-later-plan" {
-				var version int
-				if err := r.st.Pool().QueryRow(t.Context(), `select max(version) from issue_plans where issue = $1 and generation = $2`,
-					f.Issue, f.Generation).Scan(&version); err != nil || version != 2 {
-					t.Fatalf("v87 plan control got HTTP 200 without storing version 2: %v", err)
-				}
-				t.Fatal("v87 took the invalid text-only later plan version")
-			}
-			if status != http.StatusConflict || !strings.Contains(body, "PLAN_REFUSED") || !strings.Contains(body, "task a has no step that attests") {
-				t.Fatalf("obsolete-holds invalid later version not refused for missing attestation: HTTP %d", status)
+			// Legion takes the second issue's text-only version. The v87-accept-later-plan control
+			// restores the missing-attester refusal for a later version only, and fails here.
+			if status, body := owner.registerPlan(f.Document, 2); status != http.StatusOK {
+				t.Fatalf("v87 refused the text-only later plan version: HTTP %d: %s", status, body)
 			}
 			var version int
-			if err := r.st.Pool().QueryRow(t.Context(), `select max(version) from issue_plans where issue = $1 and generation = $2`,
-				f.Issue, f.Generation).Scan(&version); err != nil || version != 1 {
-				t.Fatalf("obsolete-holds invalid later version changed the saved plan to %d: %v", version, err)
+			var taskText string
+			if err := pool.QueryRow(t.Context(), `select (select max(version) from issue_plans where issue = $1 and generation = $2),
+				(select block_text from plan_tasks where issue = $1 and generation = $2 and task = $3)`,
+				f.Issue, f.Generation, f.Task).Scan(&version, &taskText); err != nil || version != 2 ||
+				!strings.Contains(taskText, clarified) || strings.Contains(taskText, text) {
+				t.Fatalf("v87 took the text-only later plan version without storing version 2 with task %s's new text: version %d, text %q: %v",
+					f.Task, version, taskText, err)
 			}
+			if now := v87UnattestedSteps(t, pool, f); !slices.Equal(now, steps) {
+				t.Fatalf("v87 text-only later plan version changed the stored steps to %v, want %v", now, steps)
+			}
+			wantVersions = []int{1, 2}
 		}
 		r.finish(worker, "implement", api.HandoffCompleteRequest{Summary: "Old plan's change is ready", Commit: f.Head}, r.lastStepInto())
 		r.retro()
 		r.merge()
 		r.waitPhase(phase.Done)
 		var versions []int
-		if err := r.st.Pool().QueryRow(t.Context(), `select array_agg(version order by version) from issue_plans
-			where issue = $1 and generation = $2`, f.Issue, f.Generation).Scan(&versions); err != nil || !slices.Equal(versions, []int{1}) {
-			t.Fatalf("v87 carried plan reached completion with versions %v, want only version 1: %v", versions, err)
+		if err := pool.QueryRow(t.Context(), `select array_agg(version order by version) from issue_plans
+			where issue = $1 and generation = $2`, f.Issue, f.Generation).Scan(&versions); err != nil || !slices.Equal(versions, wantVersions) {
+			t.Fatalf("v87 %s reached completion with plan versions %v, want %v: %v", f.Form, versions, wantVersions, err)
+		}
+		if now := v87UnattestedSteps(t, pool, f); !slices.Equal(now, steps) {
+			t.Fatalf("v87 %s reached done with the steps %v, want the stored steps %v", f.Form, now, steps)
+		}
+		var attesters int
+		if err := pool.QueryRow(t.Context(), `select count(*) from step_starts where issue = $1 and generation = $2
+			and role = any($3)`, f.Issue, f.Generation, []string{string(claim.RoleTester), string(claim.RoleReviewer)}).Scan(&attesters); err != nil || attesters != 0 {
+			t.Fatalf("v87 %s started %d tester or reviewer steps, want none: %v", f.Form, attesters, err)
 		}
 	}
 	if n := len(launchesSince(r.rt, f.Entry.Claim, 0)); n != 1 {
@@ -778,6 +796,39 @@ func v87PlanVersion(t *testing.T, owner *ownerStepsRig, f obsoleteHoldsFixture, 
 	composedCapture(t, f.Form+"-plan-version-cli.json", map[string]any{"issue": f.Issue, "document": f.Document,
 		"version": *now.Version, "exit": code, "stdout": string(out.stdout)})
 	return stored{id: f.Document, version: *now.Version}
+}
+
+// v87UnattestedSteps is each step the store holds for f's plan at f's generation, in order, as
+// `task position role type`. It fails t where the store holds none, or where one has the type
+// testing or review: f's task is one no step attests, and Verification v115 has it go on with the
+// steps its plan stored and no inserted attester.
+func v87UnattestedSteps(t *testing.T, pool *store.Pool, f obsoleteHoldsFixture) []string {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select task, position, role, type from plan_steps
+		where issue = $1 and generation = $2 order by task, position`, f.Issue, f.Generation)
+	if err != nil {
+		t.Fatalf("read the stored steps of %s: %v", f.Issue, err)
+	}
+	defer rows.Close()
+	var steps []string
+	for rows.Next() {
+		var task, role, typ string
+		var position int
+		if err := rows.Scan(&task, &position, &role, &typ); err != nil {
+			t.Fatalf("read the stored steps of %s: %v", f.Issue, err)
+		}
+		if typ == string(planwords.TypeTesting) || typ == string(planwords.TypeReview) {
+			t.Fatalf("v87 %s inserted an attester: step %d of task %s is %s, of the type %s", f.Form, position, task, role, typ)
+		}
+		steps = append(steps, fmt.Sprintf("%s %d %s %s", task, position, role, typ))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the stored steps of %s: %v", f.Issue, err)
+	}
+	if len(steps) == 0 {
+		t.Fatalf("v87 %s holds no stored steps at generation %d", f.Form, f.Generation)
+	}
+	return steps
 }
 
 func obsoleteHoldsStarts(t *testing.T, pool *store.Pool, issue, task string) []record.SuperviseRequest {
