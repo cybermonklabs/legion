@@ -431,8 +431,9 @@ func TestAPromptRetirementWhileASuspensionIsHeldRunsTheHeldStop(t *testing.T) {
 // suspends a claim holding none — idle with a phase's task waiting, whose suspension would retire
 // that task, or ready — is reported, not let through silently; the same row ending a held
 // suspension passes.
+//
+//nolint:paralleltest // it changes table, a variable of the whole test binary.
 func TestOnlyAHeldSuspensionLetsARowEndSuspendedWithoutNamingIt(t *testing.T) {
-	// Not parallel: it changes table, a variable of the whole test binary.
 	for _, tc := range []struct {
 		name    string
 		state   ClaimState

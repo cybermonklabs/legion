@@ -1929,14 +1929,16 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 }
 
 // ownPullRequestMergedInRun reads the generation, not the merge snapshot alone: an issue run
-// again keeps the snapshot of an earlier generation's merge (Issue.Merge). Each clear of a
-// generation deletes every row that is not open (clearPullRequests) but a row whose end was
-// written while its issue worked elsewhere (record's notOpen), which is no row of the issue's own
-// repository, so a merged row is this generation's. The row's merge counts
-// by the rule of the issue's own merge at a leave (madeInRun): where GitHub made it in the
-// second of the run's start or later, where no merged_at is known, or where the record holds
-// no start of that run. Otherwise it counts only if the record still holds the merged row
-// named by its snapshot (heldSnapshotMerge). A row whose merge was into another issue's branch
+// again keeps the snapshot of an earlier generation's merge (Issue.Merge). A generation clear
+// deletes ended rows except those whose end was written while the issue worked in another
+// repository (record's notOpen), which cannot supply the issue's own merge. A tree clear also
+// keeps the own pull request of a member standing at its merge (record.Postgres.keptAtMerge): the
+// member keeps its generation. The row's merge counts by the leave's rule of the issue's own merge
+// (ownMergeOfRun), which counts the merge of the own pull request of a task standing at its merge
+// whatever its date. A merged own row a release before this one wrote counts by it too: migration
+// 20261204192929 set merged_as_own on every merged row not into another issue's branch. Where the
+// rule does not count the row, it counts only if the record still holds the merged row named by
+// its snapshot (heldSnapshotMerge). A row whose merge was into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase) is no merge of the issue.
 func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	row, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
@@ -1947,7 +1949,7 @@ func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue
 	if err != nil {
 		return false, err
 	}
-	if madeInRun(row, true, issue, run) {
+	if ownMergeOfRun(row, issue, run) {
 		return true, nil
 	}
 	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, row, nil), "the close of the issue") != nil, nil
