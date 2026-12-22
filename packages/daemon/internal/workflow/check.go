@@ -804,9 +804,14 @@ func (e *Engine) productionFail(ctx context.Context, tx pgx.Tx, check *record.Pr
 // (endLookPending), whose close queues that same row (markCheckClosed), so endLook queues it only
 // for a look before the last. The close of an issue that waits in verifying is judged again
 // (judgeCheckIssue), as after a pending report, so its stored wait shows that next look at once.
-func (e *Engine) endLook(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, cause string, at time.Time) error {
+// A held start names a recheck instead of the next look.
+func (e *Engine) endLook(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, cause string, at time.Time, startHeld bool) error {
 	check.LookOpen = false
-	check.WakeAt = e.clampWake(*check, at)
+	if startHeld {
+		check.WakeAt = nil
+	} else {
+		check.WakeAt = e.clampWake(*check, at)
+	}
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return err
 	}
@@ -817,7 +822,13 @@ func (e *Engine) endLook(ctx context.Context, tx pgx.Tx, check *record.Productio
 	}
 	e.logOnCommit(ctx, "workflow: production check look ended without a report", "issue", check.Issue, "mergeCommit", check.MergeSHA,
 		"look", check.Looks, "cause", cause, "failedLooks", check.FailedLooks, "wake", check.WakeAt)
-	if err := e.endLookPending(ctx, tx, check, "the retry of a look nobody reported: "+cause); err != nil {
+	var err error
+	if startHeld && !check.Last {
+		err = e.nameHoldRecheck(ctx, tx, check)
+	} else {
+		err = e.endLookPending(ctx, tx, check, "the retry of a look nobody reported: "+cause)
+	}
+	if err != nil {
 		return err
 	}
 	return e.judgeCheckIssue(ctx, tx, check.Issue)
@@ -830,7 +841,7 @@ func (e *Engine) endLook(ctx context.Context, tx pgx.Tx, check *record.Productio
 // outbox, supervise.RequestRetry.OneAttemptLeft).
 func (e *Engine) endFailedLook(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck) error {
 	check.FailedLooks++
-	return e.endLook(ctx, tx, check, failedLookCause(check.FailedLooks), e.failedLookRetry(*check))
+	return e.endLook(ctx, tx, check, failedLookCause(check.FailedLooks), e.failedLookRetry(*check), false)
 }
 
 // failedLookCause is the cause a look whose checking role's claim failed ends with, the failedth
@@ -994,8 +1005,13 @@ func (e *Engine) nameHoldRecheck(ctx context.Context, tx pgx.Tx, check *record.P
 	if at == nil {
 		return nil
 	}
-	return e.enqueueAt(ctx, tx, check.Issue, record.CheckWakeDue{Look: check.Looks, OpenedAt: check.OpenedAt,
-		Reason: "the production check's start hold cleared", RecheckHold: true}, *at)
+	if err := e.enqueueAt(ctx, tx, check.Issue, record.CheckWakeDue{Look: check.Looks, OpenedAt: check.OpenedAt,
+		Reason: "the production check's start hold cleared", RecheckHold: true}, *at); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: production check queues a held recheck", "issue", check.Issue,
+		"mergeCommit", check.MergeSHA, "look", check.Looks, "recheck", *at)
+	return nil
 }
 
 // closeCheck closes the check with outcome (markCheckClosed) and ends the checking role's part in it
@@ -1227,12 +1243,9 @@ func (e *Engine) checkLookEnded(ctx context.Context, tx pgx.Tx, fact intake.Chec
 				return intake.Result{}, err
 			}
 		}
-		if err := e.endLook(ctx, tx, check, fact.Cause, check.BoundAt); err != nil || check.Last {
-			return intake.Result{}, err
-		}
-		return intake.Result{}, e.nameHoldRecheck(ctx, tx, check)
+		return intake.Result{}, e.endLook(ctx, tx, check, fact.Cause, time.Time{}, true)
 	}
-	return intake.Result{}, e.endLook(ctx, tx, check, fact.Cause, e.lookRetry())
+	return intake.Result{}, e.endLook(ctx, tx, check, fact.Cause, e.lookRetry(), false)
 }
 
 // checkWakeDue is a check's wake coming due (intake.CheckWakeDue, the check_wake row nameWake
