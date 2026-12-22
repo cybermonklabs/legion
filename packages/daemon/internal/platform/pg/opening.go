@@ -45,8 +45,14 @@ func (p *Pool) beginOn(ctx context.Context, conn *pgxpool.Conn, options pgx.TxOp
 	}
 	batch.Queue(currentXid)
 	storableBatch(&batch)
+	// The driver can wait for a response inside SendBatch, before readOpening
+	// can read the individual tags. Start the leader clock before sending.
+	var leaderWait lockobserve.Wait
+	if project != "" {
+		leaderWait = locks.Wait(KeyLeader.Label())
+	}
 	results := conn.SendBatch(ctx, &batch)
-	read := readOpening(results, project, first, locks)
+	read := readOpening(results, project, first, locks, leaderWait)
 	ended := results.Close()
 	tx := results.Tx()
 	// A later statement can fail after the gate has already shown that this pool lost leadership.
@@ -78,15 +84,15 @@ type opening struct {
 
 // readOpening reads an opening batch's results in the order beginOn queued them, and stops at the
 // first that failed.
-func readOpening(results pgx.BatchResults, project string, first []Statement, locks *lockobserve.Scope) (read opening) {
+func readOpening(results pgx.BatchResults, project string, first []Statement, locks *lockobserve.Scope, leaderWait lockobserve.Wait) (read opening) {
 	if _, read.err = results.Exec(); read.err != nil {
+		leaderWait.Finish(nil, lockobserve.Failed)
 		return read
 	}
 	if project != "" {
-		observed := locks.Wait(KeyLeader.Label())
 		tag, err := results.Exec()
 		if locks != nil {
-			(registryTake{key: KeyLeader, shared: true}).finish(observed, []any{project}, tag, err)
+			(registryTake{key: KeyLeader, shared: true}).finish(leaderWait, []any{project}, tag, err)
 		}
 		if read.err = err; err != nil {
 			return read

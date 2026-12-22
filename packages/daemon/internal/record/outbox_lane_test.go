@@ -141,7 +141,8 @@ func TestEveryInsertOfAnOutboxRowStoresItsLane(t *testing.T) {
 		start, err := NewOutboxRow("LEGION-1004", SuperviseRequest{Op: "start", Tree: "LEGION-1004", Role: claim.RoleImplementer,
 			Phase: phase.Implementing, Generation: 1, Task: "do work", NeedsSlot: true}, now)
 		must(t, err)
-		must(t, records.EnqueueStart(ctx, tx, start))
+		_, err = records.EnqueueStart(ctx, tx, start)
+		must(t, err)
 		must(t, records.EnqueueGatedSteps(ctx, tx, GatedStepsPublish{Project: "LEGION", Steps: []DesignStep{DesignStepSpec}}, now))
 		must(t, records.EnqueueProjectController(ctx, tx, "LEGION", now))
 		must(t, records.EnqueueDesignGates(ctx, tx, DesignGatesPublish{Issue: "LEGION-1005", Gates: []DesignGateDocument{{Step: DesignStepSpec, ArtifactID: "artifact-spec"}}}, now))
