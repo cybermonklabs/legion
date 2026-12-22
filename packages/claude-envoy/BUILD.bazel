@@ -358,13 +358,6 @@ filegroup(
     ],
 )
 
-# //packages/pi-envoy:bun_test's retention regression checks this entry file's readability in the
-# real smoke preflight, then exits at trap installation without running the server.
-exports_files(
-    ["bin/envoy-channel.ts"],
-    visibility = ["//packages/pi-envoy:__pkg__"],
-)
-
 # //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
 # this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
