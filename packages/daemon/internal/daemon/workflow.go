@@ -306,9 +306,8 @@ type workflowRuntime struct {
 	// it logs while NATS has not reconnected: zero means the production defaults. A test
 	// shortens both to bound how long the warning takes to observe.
 	reconnectPollInterval, reconnectWarnEvery time.Duration
-	// githubAPI is the GitHub REST root the workflow calls: the per-issue read reads under it, and
-	// the outbox's issue_branch rows call under it. Empty, in production, is
-	// https://api.github.com, and a test points it at a stand-in.
+	// githubAPI is the GitHub REST root the workflow and its outbox use. Empty in production means
+	// https://api.github.com; a test may use a stand-in.
 	githubAPI string
 	// defaultBranches is each repository as GitHub names it and its default branch, read under
 	// githubAPI and kept defaultBranchTTL: what an issue's record takes its repository and default

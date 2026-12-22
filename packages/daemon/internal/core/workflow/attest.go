@@ -155,9 +155,8 @@ type FailedInput struct {
 	Moved      string
 }
 
-// ReadInputs is the ancestry read of a passed task's head that its attestation waits for
-// (record.TaskBranch with ReadAttestations): the Task, its join Attempt, and the Position and Entry
-// of its step's latest run.
+// ReadInputs identifies the task's ancestry read (record.TaskAttestationRead) by
+// attempt and by the position and entry of its latest run.
 type ReadInputs struct {
 	Task     string
 	Attempt  int64

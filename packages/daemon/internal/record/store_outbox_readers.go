@@ -130,7 +130,7 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 // rules' kinds and the lifecycle lane's kinds first, then the teardown rule's kind, then the
 // state lane's kinds, then the statement's own.
 func outboxDueArgs(now time.Time, own ...any) []any {
-	return append([]any{now, string(OutboxKindDispatchStatus), string(OutboxKindSupervise), string(OutboxKindIssueBranch),
+	return append([]any{now, string(OutboxKindDispatchStatus), string(OutboxKindSupervise),
 		lifecycleKindNames, string(OutboxKindIssueRelease), stateKindNames}, own...)
 }
 
@@ -221,18 +221,8 @@ func (s *Postgres) NextDue(ctx context.Context, tx pgx.Tx, issue string, kinds [
 	return *next, true, nil
 }
 
-// BranchQueued says whether the outbox still holds an issue_branch row of issue — due, running or
-// backing off — so the branch that row creates may not exist on GitHub yet. The ordering rule
-// (outboxInOrder) holds a start behind an older branch row of its issue; this is the read for a
-// start older than the branch row it must wait for (the outbox's first start of a child's own
-// architect, which can outlast a re-admission that queues the child's branch row again).
-func (s *Postgres) BranchQueued(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
-	return s.OutboxQueued(ctx, tx, issue, OutboxKindIssueBranch)
-}
-
 // OutboxQueued says whether the outbox still holds a row of kind for issue — due, running or
-// backing off. BranchQueued is its read of the issue_branch kind, whose row's branch may not
-// exist on GitHub yet while the row is running too.
+// backing off.
 func (s *Postgres) OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2)`,
@@ -301,23 +291,6 @@ func (s *Postgres) ForwardMergeReadQueued(ctx context.Context, tx pgx.Tx, issue,
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
 		and payload->>'id' = $3)`, issue, string(OutboxKindForwardMergeRead), id).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read whether the forward-merge read %s of %s is queued: %w", id, issue, err)
-	}
-	return queued, nil
-}
-
-// StepStopQueued says whether the outbox still holds a supervise row of issue whose op is
-// step_stop (workflow's stopTask), queued before the row before — due, running or backing off — so
-// the process of the step a stopped task ran may not be stopped yet. A row of the lifecycle lane
-// runs once its own turn comes, and a row that backs off holds none of its issue's later rows back
-// (outboxInOrder), so this is the read for a row that must run after such a stop: the removal of a
-// removed task's working copy (TaskCopyRemove), which the process of the task's step may still be
-// working in. A stop queued after before holds it back from nothing.
-func (s *Postgres) StepStopQueued(ctx context.Context, tx pgx.Tx, issue string, before int64) (bool, error) {
-	var queued bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
-		and payload->>'op' = 'step_stop' and id < $3)`,
-		issue, string(OutboxKindSupervise), before).Scan(&queued); err != nil {
-		return false, fmt.Errorf("read whether a step stop of %s queued before row %d is still in the outbox: %w", issue, before, err)
 	}
 	return queued, nil
 }
@@ -413,13 +386,8 @@ func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project strin
 // (outboxClaimable negated) that has a lifecycle row of its issue running to wait on (outboxLaneFree
 // negated), by next_at then id, each with that row: the oldest of its issue's running lifecycle
 // rows. Issue "" is every issue of project. It is the lanes' own predicates read back, so what the
-// state shows held is exactly what the lanes hold back. A start fenced behind an older issue_branch
-// row of its issue is held while the branch row runs — issue_branch is a lifecycle kind, so the
-// start waits on it — and listed by nothing while the branch row waits unleased for its retry, since
-// it then waits on no running row, as it did before the lanes. A start fenced behind an
-// issue_release row of its issue — an older one, or the teardown of a committed release whatever
-// the start's age (outboxInOrder) — is held and listed the same way: on the release's teardown
-// while it runs, and by nothing while the teardown waits for its retry. Board rows are never held by
+// state shows held is exactly what the lanes hold back. A start fenced behind an issue release
+// is listed while the teardown runs, but not while it waits for its retry. Board rows are never held by
 // the lane rule: their lane runs them as they come due. A role message that an older role message to
 // the same role precedes is not held here either: it runs, and its executor answers it with a wait
 // (OlderRoleMessageQueued, internal/daemon's roleMessage). A row the lane rule holds fails the claim, so the claim's negation

@@ -3297,9 +3297,7 @@ func (a *Admission) logOnCommit(ctx context.Context, msg string, args ...any) {
 // taken back only from an issue that waits on another issue (releaseSlotsForWaits), never to
 // restore rank order: a skip would invert Dispatch's rank order for good. A pass after the hold's
 // release fills the free slots in line order. release, not promote, is what clears pending — it
-// empties the whole set at once, so this need only check membership. An admitted root's
-// architect start is queued behind a row creating its issue branch (record.IssueBranch), which
-// the start waits for.
+// empties the whole set at once, so this need only check membership.
 func (a *operation) promote(ctx context.Context, tx pgx.Tx) (int, []string, error) {
 	// The pass of an event: every fact but the controller's tick and a signal's deadline, which
 	// run their own (applyFact).
@@ -3848,9 +3846,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					if err := a.store.StartHandout(ctx, tx, issue.Key); err != nil {
 						return admitted, released, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
 					}
-				}
-				if err := a.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue), now); err != nil {
-					return admitted, released, err
 				}
 				// The architect's start hands it work it was not on: the derivation's first task
 				// over the record as it stands, if it serves this root one, raised as the
@@ -4846,8 +4841,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	if err := walk(root, carriedSlot); err != nil {
 		return err
 	}
-	// A member whose key yields no claim token names no role run, and its branch row is still
-	// the promotion's to queue, so the read is skipped rather than the pass.
+	// A member whose key yields no claim token names no role run, so the read is skipped.
 	var runs map[claim.Token]record.RoleRun
 	if len(keys) > 0 {
 		read, err := a.store.RoleRuns(ctx, tx, keys)
@@ -4859,11 +4853,6 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	owed := owedStartsByIssue(owedRows)
 	for _, standing := range members {
 		member := standing.issue
-		if member.Key != root.Key {
-			if err := a.enqueue(ctx, tx, member.Key, record.IssueBranchOf(member), now); err != nil {
-				return err
-			}
-		}
 		// Start each step on its own canonical task scope before other claims resume.
 		var held, started bool
 		var err error

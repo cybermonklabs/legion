@@ -48,9 +48,8 @@ import (
 // commit the implementer stands on for retro; and the head GitHub merged for a merger's report.
 // The workflow core's entry rule reads the completion's commit against the head the record holds. The
 // implementer's completion of implementing is also held to an open pull request on its branch at
-// its commit, or a merged one recorded (implementationPullRequest: HANDOFF_NO_PULL_REQUEST). If
-// the task's base is a need's branch or its join branch, the open pull request must be against
-// that base (HANDOFF_PULL_REQUEST_BASE). A check report carries no commit and no report (nothing
+// its commit, or a merged one recorded (implementationPullRequest: HANDOFF_NO_PULL_REQUEST).
+// A check report carries no commit and no report (nothing
 // was pushed or written) and a Verdict of pass, pending or fail; a tester's completion a Verdict
 // of pass or fail.
 // WakeAt is the check report's alone: on a pending it is when the checking agent asks to be woken
@@ -932,9 +931,8 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 // plan rows or a task that holds that branch) are read as the implement App, minted for the owner
 // of the issue's repository in GitHub's spelling (record.Issue.GitHubRepo, which the webhook's
 // facts name it by). A branch can hold several, each onto a base of its own
-// (dispatch://INFRA-5910 D1), so the completion is taken on the task's own pull request among them
-// (taskPullRequest, on the task's base: position.base where it has one, else the issue's default
-// branch), whether or not the issue links it, and that one says whether the completion goes on.
+// and the completion prefers an open one against the issue's default branch when it chooses
+// among them (taskPullRequest), whether or not the issue links it.
 // commit is the head the completion's report names, which the next step's task names.
 //
 // Where the completion goes on at an open pull request at commit, each other open pull request on
@@ -943,11 +941,6 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 // recorded open, so nothing else records one whose opened webhook was lost. It moves nothing, since
 // the workflow moves a task on its own pull request alone, and a refusal records none of them.
 //
-//   - one open against another base than the task's: HANDOFF_PULL_REQUEST_BASE, 409, naming the
-//     task's base and the command that sets it, and nothing is applied. The work of a task that
-//     needs others joins into the task that needs it through its base; against another base the
-//     review would see work that is not the task's. Only tasks whose base is a need's branch or
-//     their join branch have a base to check (position.base).
 //   - one open at another head: HANDOFF_NO_PULL_REQUEST, 409, naming both heads, and nothing is
 //     applied, not even the pull request's opened: the move would hand the next step a commit
 //     the pull request does not hold. If the pull request's head holds the completion's commit,
@@ -1077,17 +1070,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", message)
 		return false, false
 	}
-	base := issue.DefaultBranch
-	if position.base != "" {
-		base = position.base
-	}
-	pull := taskPullRequest(pulls, base)
-	if position.base != "" && pull.Base.Ref != position.base {
-		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_PULL_REQUEST_BASE", fmt.Sprintf(
-			"pull request #%d on %s is against %s, and the base of task %s is %s; nothing was recorded. Set it with gh pr edit %d --base %s, then complete again.",
-			pull.Number, branch, pull.Base.Ref, position.task, position.base, pull.Number, position.base))
-		return false, false
-	}
+	pull := taskPullRequest(pulls, issue.DefaultBranch)
 	if pull.Head.SHA != commit {
 		// The jj commands run in the working copy of the completing task: the issue's
 		// ($LEGION_WORKSPACE) on its own branch, and the task's own, as its task text names it, on a

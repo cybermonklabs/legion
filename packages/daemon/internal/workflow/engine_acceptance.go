@@ -455,18 +455,8 @@ func signOffAccepts(s TaskScope, pr *record.PullRequest) bool {
 // (actScope, which refuses TASK_REQUIRED where two or more do, and TASK_NOT_AT_PHASE for a named
 // task elsewhere or any task of a run with no plan rows), whose standing the holds are read on.
 // The wait's refusal reads the walk of the task the issue stands in on stored (standingScopeOn).
-// A task that stands at accepting while its step waits for the join of
-// its needs (record.StepWaitJoin: the first start of an acceptance-first task, which moveTask puts
-// there, and the rejoin of a task that implements nothing after a need passed again, which the
-// workflow core's rejoinAttester puts at its first attesting place: the acceptance never attests
-// (record.AttestingStep), so the rejoin lands there only through firstAttesting's place 1 on a line
-// with no attesting step, where the acceptance is the first step)
-// is refused SIGNOFF_JOIN_WAITING before the holds, changing nothing and writing no sign-off mark:
-// the move would clear the wait (moveTask), so the join's row would finish without acting and the
-// merge and the retro would start on a branch that never took the needs' work. The owner signs
-// it off once the join lands (LEGION, 2026-12-19 11:10:53Z). Each such refusal writes one log line
-// naming the issue and the task once its transaction commits, the route's read-only judgement or
-// the fact's, so the refused calls can be counted.
+// Sign-off must not move a task past its first step while it waits for pull-request
+// preparation or carries an older implementation join wait the settle has not recovered.
 func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string) (TaskScope, *intake.Refusal, error) {
 	if issue.Phase == phase.AwaitingChildren {
 		standing, err := standingScopeOn(issue, stored)
@@ -485,6 +475,10 @@ func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return TaskScope{}, refused("SIGNOFF_OUTSIDE_ACCEPTING", fmt.Sprintf("%s is in phase %s, not accepting; this sign-off changed nothing", issue.Key, issue.Phase)).Refusal, nil
 	}
 	if s.walk.Wait == record.StepWaitJoin {
+		if s.plan.Implements(s.walk.Task) {
+			return TaskScope{}, refused("SIGNOFF_JOIN_WAITING", fmt.Sprintf("task %s of %s is waiting for its first step to start; sign it off after the step starts",
+				s.walk.Task, s.issue.Key)).Refusal, nil
+		}
 		e.logOnCommit(ctx, "workflow: refused a sign-off of a task that waits for the join of its needs",
 			"issue", s.issue.Key, "tree", s.issue.Tree, "task", s.walk.Task, "code", "SIGNOFF_JOIN_WAITING")
 		return TaskScope{}, refused("SIGNOFF_JOIN_WAITING", fmt.Sprintf("task %s of %s stands at accepting, and the task waits for the join of its needs; sign it off once that join lands; this sign-off changed nothing",

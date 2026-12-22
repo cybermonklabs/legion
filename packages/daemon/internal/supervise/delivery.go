@@ -411,53 +411,34 @@ type StartAt struct {
 // Set is whether s names a start at all.
 func (s StartAt) Set() bool { return s.Bookmark != "" }
 
-// workingCopyLine is the line a phase task of a next change's generation opens with
-// (Delivery.StartAt): the command the role runs to start its working copy at the issue's branch
-// before it changes a file, `legion working-copy` (cmd/legion's working-copy), and the plain jj a
-// role runs instead where its image's `legion` has no such command (startFallback). Each is shell
-// text the role runs as written, so every value in it is one shell word (shellprefix.Word): a base
-// is a GitHub branch, whose name may hold `$` or `;`. It goes in front of every send of every such
-// task, since the daemon moves no working copy and cannot tell which of the generation's tasks a
-// role's copy has seen; a copy already at the branch is not moved. Every other task opens with
-// nothing here: a task of no phase hands its role no work in a working copy, and a task that names
-// no start leaves the copy where the role works.
+// workingCopyLine gives each phase role the command to prepare the branch and start its working
+// copy. An older binary can only check out a branch that does not need preparation.
 func workingCopyLine(d Delivery) string {
 	if d.Phase == "" || !d.StartAt.Set() {
 		return ""
 	}
 	command := shellprefix.Command([]string{"legion", "working-copy", "--branch", d.StartAt.Bookmark, "--base", d.StartAt.Base, "--merged-head", d.StartAt.MergedHead})
-	return fmt.Sprintf("Start your working copy at this change's branch before you change a file: `%s`. With a `legion` that has no working-copy command: `%s`.\n\n",
+	return fmt.Sprintf("Start your working copy at this change's branch before you change a file: `%s`. With an older `legion`, this fallback checks out the branch only if origin needs no move: `%s`.\n\n",
 		command, startFallback(d.StartAt))
 }
 
-// startFallback is the start at s in plain jj, for a role on an image whose `legion` has no
-// working-copy command (a pod the release before made), workspace.StartAtBranch's rule held
-// stricter. In the issue's working copy (LEGION_WORKSPACE), the start's own, it fetches the branch
-// and the base, keeping the commits the fetch leaves unreachable whatever the clone's
-// configuration says (git.abandon-unreachable-commits false, as StartAtBranch's fetch names it):
-// with jj's default, a fetch that moves the branch off the merged head abandons that head and
-// rebases the working copy off it, so even a start the line then refuses would have moved the copy.
-// It reads the commit of the branch's local bookmark and of origin's row of it, each as exactly one
-// commit (a bookmark in conflict, or one that is not there, fails the read), and where they are
-// not the same commit (a move never pushed, a row the clone does not track) it moves nothing and
-// says so. Where the copy's parents are that one commit alone it changes nothing; a copy with a
-// second parent is no copy at the branch. Where the copy reaches a commit that no remote bookmark
-// and not s.MergedHead's ancestry holds, other than one with no change and no description, it
-// moves nothing, names those commits and fails, so the role pushes them first; else it starts a new
-// working-copy commit on the commit it read, by its id, as StartAtBranch names it, never by the
-// bookmark, which another role can move after the read. Work only a local bookmark, a tag or another
-// working copy holds stops it too. Each read is an assignment the line goes on from only where it
-// succeeded, so a read that fails stops the line rather than read as nothing. Every value is one
-// shell word (shellprefix.Word), each revset and the refusal included.
+// startFallback cannot write origin. It may start only when origin's branch is already at the base
+// or holds work outside the merged head's ancestry. The fetch keeps the old commits because
+// abandoning them could rewrite the working copy even on a refusal.
 func startFallback(s StartAt) string {
 	one := func(revset string) string { return shellprefix.Word("exactly(" + revset + ", 1)") }
 	leftBehind := shellprefix.Word(`::@ ~ ::(remote_bookmarks() | present(commit_id(` + s.MergedHead + `))) ~ (empty() & description(exact:""))`)
 	apart := shellprefix.Word("The copy did not move. Bookmark " + s.Bookmark + " does not stand where origin's does: push it, or set it to origin's, then run this again.")
-	return `(cd "$LEGION_WORKSPACE" && jj git fetch --config=git.abandon-unreachable-commits=false --branch ` + shellprefix.Word(s.Bookmark) + ` --branch ` + shellprefix.Word(s.Base) +
-		` && t=$(jj log --no-graph -r ` + one(s.Bookmark) + ` -T commit_id) && o=$(jj log --no-graph -r ` + one(jjrevset.Origin(s.Bookmark)) + ` -T commit_id)` +
-		` && if [ "$t" != "$o" ]; then echo ` + apart + ` >&2; false` +
+	upgrade := shellprefix.Word("The copy did not move. Use a newer Legion binary and run the working-copy command above to prepare origin.")
+	head := one("present(commit_id(" + s.MergedHead + "))")
+	base := one(jjrevset.Origin(s.Base))
+	return `(cd "$LEGION_WORKSPACE" && jj git fetch --ignore-working-copy --config=git.abandon-unreachable-commits=false --branch ` + shellprefix.Word(s.Bookmark) + ` --branch ` + shellprefix.Word(s.Base) +
+		` && if { o=$(jj log --ignore-working-copy --no-graph -r ` + one(jjrevset.Origin(s.Bookmark)) + ` -T commit_id) && b=$(jj log --ignore-working-copy --no-graph -r ` + base + ` -T commit_id) && ` +
+		`{ [ "$o" = "$b" ] || { h=$(jj log --ignore-working-copy --no-graph -r ` + head + ` -T commit_id) && merged=$(jj log --ignore-working-copy --no-graph -r "commit_id($o) & ::commit_id($h)" -T commit_id) && [ -z "$merged" ]; }; }; }; then ` +
+		`t=$(jj log --no-graph -r ` + one(s.Bookmark) + ` -T commit_id) && if [ "$t" != "$o" ]; then echo ` + apart + ` >&2; false` +
 		`; else p=$(jj log --no-graph -r @- -T 'commit_id ++ "\n"') && if [ "$p" != "$t" ]; then w=$(jj log --no-graph -T 'commit_id ++ " "' -r ` + leftBehind + `)` +
-		` && if [ -z "$w" ]; then jj new "commit_id($t)"; else echo "The copy did not move. Push these commits, then run this again: $w" >&2; false; fi; fi; fi)`
+		` && if [ -z "$w" ]; then jj new "commit_id($t)"; else echo "The copy did not move. Push these commits, then run this again: $w" >&2; false; fi; fi; fi` +
+		`; else echo ` + upgrade + ` >&2; false; fi)`
 }
 
 // BranchOf is the GitHub branch this delivery works on, for the issue keyed issue: d.Branch when

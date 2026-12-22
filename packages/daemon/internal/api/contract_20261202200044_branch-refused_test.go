@@ -57,8 +57,8 @@ func branchRefusedState() State {
 // A caller below the branch-refused entry did not ask for `branchRefused`: its band serves every
 // issue without it (withoutBranchRefused), to a caller stating a contract below the entry and to
 // one from a pod whose claims record one, on the record route as on the state. A caller at the
-// entry's contract, and one stating nothing from no pod, reads it as the source holds it, and the
-// source is left as it was.
+// original contract still accepts the historical field; a current caller sees no branch refusal.
+// Shaping leaves the source as it was.
 func TestAnOlderContractSeesNoBranchRefused(t *testing.T) {
 	state := branchRefusedState()
 	const operator = "192.0.2.1:41000"
@@ -74,7 +74,9 @@ func TestAnOlderContractSeesNoBranchRefused(t *testing.T) {
 		{name: "a pod at pauseContract", remote: statePodAddr + ":41000", claims: podClaims(pauseContract)},
 		{name: "a caller stating the contract", remote: operator, claims: podClaims(pauseContract),
 			stated: entryNumber(branchRefusedContract), carried: true},
-		{name: "a caller in no pod stating nothing", remote: operator, claims: podClaims(pauseContract), carried: true},
+		{name: "a caller in no pod stating nothing", remote: operator, claims: podClaims(pauseContract)},
+		{name: "a caller stating the removal contract", remote: operator, claims: podClaims(pauseContract),
+			stated: entryNumber(agentPreparesBranchContract)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			handler := stateServer(t, state, tc.claims)

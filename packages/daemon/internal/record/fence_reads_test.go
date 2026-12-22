@@ -48,10 +48,6 @@ var listedFencedReads = []string{
 // arguments.
 func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) map[string]readCall {
 	return map[string]readCall{
-		"record Postgres.AdmitCloseComment": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.AdmitCloseComment(ctx, tx, NewCloseComment("A-1", "acme/widgets", 1, "closed"), time.Now())
-			return err
-		},
 		"record Postgres.RecentClaimIssues": func(ctx context.Context, tx pgx.Tx) error {
 			now := time.Now()
 			_, err := records.RecentClaimIssues(ctx, tx, "TEST", now.Add(-time.Hour), now)
@@ -282,7 +278,7 @@ var silentRefusals = []string{
 	"record Postgres.RecordLiveStartFailure",
 	"record Postgres.RecordOwnWriteAsker",
 	"record Postgres.RecordRefusedStart",
-	"record Postgres.RefuseBranch",
+	"record Postgres.ParkLegacyJoin",
 	"record Postgres.ReleaseTask",
 	"record Postgres.ReportJoinedStep",
 	"record Postgres.RetractJoinedReport",

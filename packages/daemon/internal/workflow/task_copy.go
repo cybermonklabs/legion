@@ -13,25 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// startTaskCopy gives s's task its branch at a start of the task at its first step, in the
-// transaction that starts it (record.Store.AssignTaskBranch: once, the issue's own branch for the
-// first task of the generation to start, else the first give of the task's slug the generation gave
-// no task, nor, from the issue's newest next change on, a generation before that change, and the
-// issue's own branch again for the one task a later version of a plan of one gives in place of its
-// stopped task). A task whose
-// branch is not the issue's own, or that needs other tasks, then waits for the join of its needs
-// (joinsNeeds): the move that starts it writes the wait (Engine.moveTask), and the start queues the
-// task's task_branch row (Engine.start). The task that holds the issue's own branch and needs none
-// waits for nothing: the issue_branch row its first step queues makes that branch (gateOpened). So
-// the one task of a plan of one takes legion/<KEY> and queues no row. Its callers are the two
-// starts of a task at its first step: the start of each ready task (startReady) and the start again
-// of a stopped one (startAtFirstStep). A task the plan does not hold is refused, naming it
-// (AssignTaskBranch).
-//
-// The plan it reads after the give is s's plan from then on, and s's walk takes the branch the
-// plan's row of the task names (record.PlanTask.BranchOf), so the start's text names the task's
-// working copy (standingPart) with no read of its own, and the move that follows reads the branch
-// the wait for a join is judged by.
+// startTaskCopy assigns the branch named in the brief, then reloads the plan so the
+// start uses that branch.
 func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
 	issue, task := s.issue, s.walk.Task
 	if _, err := e.store.AssignTaskBranch(ctx, tx, s.taskID); err != nil {
@@ -51,22 +34,39 @@ func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) err
 	return nil
 }
 
-// taskJoined applies the end of a task's join (intake.TaskJoined) in the fact's transaction: where
-// the step of the task waits for this join (the task running at the fact's generation, its step
-// waiting for its join, on the branch and with the needs the join read), it writes the needs whose
-// merge GitHub refused as a conflict and whether the join branch merged into the task's branch, in
-// one write (record.Store.SetJoinResult), ends the wait, and starts the step at the task's place
-// through Engine.start, the one place a step starts, with what the start that waited kept
-// (record.PlanTask.WaitedStart): so at no commit does the step wait for nothing with nothing of it
-// started, and its start raises its entry, or writes that the step waits for its agent where that
-// agent runs a step of another task. The task is read as its own scope, never as the task the
-// issue's phase derives. Any other end of a join changes nothing: one of a generation the issue
-// has left, of a task its plan no longer holds or whose step waits for no join, one onto another
-// branch or from other needs, and one of an attempt that is not the task's current one, a row that
-// a stop and a later version of the task left behind, whose start again queued a join of its own,
-// on the same branch with the same needs or not; and one whose start at its task's place is held
-// by its issue's wait on open Dispatch children (record.StartHeldByChildren), whose join and start
-// wait for ReturnFromChildren.
+// snapshotTaskInputs records the input revisions before a start can compose its brief.
+func (e *Engine) snapshotTaskInputs(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
+	issue, stored, task := s.issue, s.plan, s.walk.Task
+	inputs, ready := stored.JoinInputs(task)
+	if !ready && stored.TaskAttestations {
+		return fmt.Errorf("start task %s of %s: input revisions are not ready", task, issue.Key)
+	}
+	if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task, "", inputs); err != nil {
+		return err
+	}
+	// A start held for children composes its brief before reloading the plan.
+	for i := range stored.Tasks {
+		if row := &stored.Tasks[i]; row.Task == task {
+			row.JoinedHead, row.JoinedInputs = "", inputs
+			break
+		}
+	}
+	return nil
+}
+
+// StartCarriedTask starts an implementation task whose persisted join wait the core
+// just cleared. The core saves its inputs first, so the new run reads those revisions.
+func (e *Engine) StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.Issue, id string) error {
+	s, err := e.scopeOf(ctx, tx, issue, id)
+	if err != nil {
+		return err
+	}
+	task, _ := s.plan.TaskOf(id)
+	return e.startWaited(ctx, tx, s, s.walk.endingRole(s.walk.placePhase()), task.WaitedStart, startMarks{})
+}
+
+// taskJoined records an ancestry read or the preparation of a task that has no
+// implementation step. An old preparation result cannot start an implementation task.
 func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoined) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || issue.Generation != fact.Generation {
@@ -83,8 +83,8 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 	if fact.ReadAttestations {
 		return e.attestationJoined(ctx, tx, *issue, stored, joined, fact)
 	}
-	if joined.State != record.TaskRunning || joined.StepWait != record.StepWaitJoin || joined.JoinAttempt != fact.Attempt ||
-		joined.BranchOf(issue.Key) != fact.Branch || !slices.Equal(joined.Needs, fact.Needs) {
+	if stored.Implements(joined.Task) || joined.State != record.TaskRunning || joined.StepWait != record.StepWaitJoin ||
+		joined.JoinAttempt != fact.Attempt || joined.BranchOf(issue.Key) != fact.Branch || !slices.Equal(joined.Needs, fact.Needs) {
 		e.logOnCommit(ctx, "workflow: the end of a join the task's step does not wait for changes nothing", "issue", issue.Key, "task", fact.Task,
 			"state", joined.State, "wait", joined.StepWait, "branch", joined.BranchOf(issue.Key), "needs", joined.Needs,
 			"joined_branch", fact.Branch, "joined_needs", fact.Needs, "attempt", joined.JoinAttempt, "joined_attempt", fact.Attempt)

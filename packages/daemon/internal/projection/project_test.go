@@ -62,9 +62,6 @@ type projectionStore struct {
 	// record.Store.PlanTasksOf answers them.
 	planTasks []record.PlanTask
 	taskActs  map[string]map[string]record.RunningStep
-	// branchRefusals is the refusal of each issue's branch row at the generation it stands in, as
-	// record.Store.BranchRefusals answers them.
-	branchRefusals []record.BranchRefusal
 	// runs holds the real store's open-run and entry-run reads (storedRuns).
 	runs storedRunSet
 }
@@ -79,10 +76,6 @@ func (s projectionStore) PlanTasksOf(context.Context, pgx.Tx, string) ([]record.
 
 func (s projectionStore) TaskActsOf(context.Context, pgx.Tx, string) (map[string]map[string]record.RunningStep, error) {
 	return s.taskActs, nil
-}
-
-func (s projectionStore) BranchRefusals(context.Context, pgx.Tx, string) ([]record.BranchRefusal, error) {
-	return s.branchRefusals, nil
 }
 
 func (s projectionStore) Assignments(context.Context, pgx.Tx, string) (map[string][]record.Assignment, error) {

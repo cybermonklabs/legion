@@ -2360,12 +2360,10 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindIssueRelease:    false,
 		// The gateway-class row writes a Sandbox pod template, not a role message.
 		record.OutboxKindGatewayClass: false,
-		// Task cleanup closes pull requests or removes a working copy without a role message.
-		record.OutboxKindTaskPullRequestsClose: false,
-		record.OutboxKindTaskCopyRemove:        false,
-		// Branch rows create or move branches on GitHub, publishing to no role.
-		record.OutboxKindIssueBranch: false,
-		record.OutboxKindTaskBranch:  false,
+		// Preparation for an automatic pull request and attestation reads apply facts,
+		// but any role message is published by another row.
+		record.OutboxKindTaskBranch:          false,
+		record.OutboxKindTaskAttestationRead: false,
 		// Check rows and a retro's bound apply facts; any role's work is queued in its own row.
 		record.OutboxKindCheckWake:  false,
 		record.OutboxKindCheckLook:  false,
@@ -4939,8 +4937,7 @@ func TestAReopenedIssueStartsItsRolesAfterTheirMachinesWereEvicted(t *testing.T)
 	runner := &outbox{
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		githubAPI: newBranchGitHub(t, nil, branchExists).url,
-		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
+		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return time.Now().Add(time.Hour) }, log: quietLogger(),
 		acts: outboxActs{
 			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
@@ -4991,12 +4988,8 @@ func TestAReopenedIssueStartsItsRolesAfterTheirMachinesWereEvicted(t *testing.T)
 		t.Fatalf("apply the todo: %v", err)
 	}
 	drainFixtureRank(t, pool, admission, runner.dispatch, engine, admission)
-	// The first run creates the re-admitted root's branch, which its architect's start waits for;
-	// the second runs that start.
-	for range 2 {
-		if err := runner.RunOnce(ctx); err != nil {
-			t.Fatalf("run the re-admission effects: %v", err)
-		}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the re-admission effects: %v", err)
 	}
 	restarted, held := sup.Machine(token)
 	if !held || restarted == machine {

@@ -26,8 +26,6 @@ import (
 // it does not ask another tree to adopt a member whose task is still running.
 // The merge-forward case supplies an outstanding request to merge the base, so the synchronize
 // fact must record its landing rather than just move the head.
-// The carry's new branch is treated as delivered at the same boundary as the other
-// admission tests (runBranchRows), so it cannot mask the new start's slot requirement.
 func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.T) {
 	t.Parallel()
 	const work, competitor = pathsChild, "LEGION-300"
@@ -290,7 +288,6 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			assertBindingEndsStart(t, pool, competitor, phase.Implementing, true)
 			pwApplied(t, pool, admission, "dispatch", "competitor-leaves", status(competitor, "backlog", 2))
 			assertSlots(t, pool, []record.Slot{{Issue: work, Index: 0, AdmittedAt: fixedNow}})
-			runBranchRows(t, pool, work)
 			assertBindingEndsStart(t, pool, work, phase.Retro, true)
 		})
 		t.Run("the task does not carry", func(t *testing.T) {

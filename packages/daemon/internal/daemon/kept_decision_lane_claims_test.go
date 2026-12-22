@@ -86,11 +86,8 @@ func (a *keptLaneAudit) ran(site string, row record.OutboxRow) {
 }
 
 // keptBrokenRule names the rule of outboxClaimable that keeps a lane from claiming row at now, by
-// three reads of what the model's schedules can leave in its way: a live lease on the row itself,
-// which only a simulated crash leaves standing (runRow, noteCrash); a live lease on another row of
-// its issue's lifecycle lane, which outboxLaneFree waits on; and, for a supervise start, an older
-// issue_branch row of its issue, which outboxInOrder holds the start behind. A row none of the
-// three holds back breaks another rule of outboxClaimable, and is named so.
+// a live lease on the row itself, which only a simulated crash leaves standing, or a live
+// lease on another row of its issue's lifecycle lane. Other rules apply too.
 func keptBrokenRule(ctx context.Context, tx pgx.Tx, row record.OutboxRow, now time.Time) (string, error) {
 	var leased bool
 	if err := tx.QueryRow(ctx, "select coalesce(lease_until > $2, false) from outbox where id = $1", row.ID, now).
@@ -107,19 +104,6 @@ func keptBrokenRule(ctx context.Context, tx pgx.Tx, row record.OutboxRow, now ti
 		}
 		if running != 0 {
 			return fmt.Sprintf("the issue's lifecycle lane runs row %d", running), nil
-		}
-	}
-	if payload, err := record.DecodeOutboxPayload(row); err == nil {
-		if request, ok := payload.(record.SuperviseRequest); ok && request.Op == "start" {
-			var branch int64
-			err := tx.QueryRow(ctx, "select id from outbox where issue = $1 and kind = $2 and id < $3 order by id limit 1",
-				row.Issue, string(record.OutboxKindIssueBranch), row.ID).Scan(&branch)
-			if err == nil {
-				return fmt.Sprintf("an older issue_branch row of its issue, row %d", branch), nil
-			}
-			if !errors.Is(err, pgx.ErrNoRows) {
-				return "", err
-			}
 		}
 	}
 	return "another rule of outboxClaimable", nil

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -37,36 +38,26 @@ func legionPullRequest(pull githubtest.PullRequest, task, head, base string) str
 	return ""
 }
 
-// Each shape of task gets the pull request R2 of the spec names, once the row of its join ran. A
-// task with no implementation step whose branch holds work ahead of its base gets one from Legion
-// against the base record.StoredPlan.BaseOf gives: e, a reviewer's, needs a and c and merges, so
-// its branch holds their join, against main; d, a reviewer's, needs a and does not merge (z needs
-// it), so its branch holds a's work, against main too, since a task with no implementation step
-// has the default branch for its base. A task with no implementation step and no needs, b, whose
-// branch holds nothing main lacks, gets no pull request, no error and no commit, and the end of
-// its join is applied, so it goes on to its step. A task with an implementation step, f, which
-// needs a, gets none from Legion: its implementer opens it.
-//
-// The fault it catches is a pull request Legion opens for every task with no implementation step
-// (its control: openTaskPullRequest without its compare's AheadBy, under which b's row fails on
-// GitHub's 422 No commits between main and b's branch), and one for a task its implementer
-// serves (its control: taskBranch without its read of record.StoredPlan.Implements, under which f
-// gets one).
+// Automatic preparation opens a pull request only for a task without an implementation
+// step and only when its branch has work ahead of main. An old row for an implementing
+// task must not contact GitHub, even if it matches a saved join wait and attempt.
 func TestEachShapeOfTaskGetsThePullRequestR2Names(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		tasks []plannedTask
-		task  string
-		want  bool
+		name           string
+		tasks          []plannedTask
+		task           string
+		wantPull       bool
+		implementation bool
 	}{
-		{"a task with no implementation step and several needs that merges", []plannedTask{{id: "a"}, {id: "c"},
-			{id: "e", needs: []string{"a", "c"}, stepType: stepplan.TypeReview}}, "e", true},
-		{"a task with no implementation step and one need that does not merge", []plannedTask{{id: "a"},
-			{id: "d", needs: []string{"a"}, stepType: stepplan.TypeReview}, {id: "z", needs: []string{"d"}}}, "d", true},
-		{"a task with no implementation step, no needs and nothing ahead of its base", []plannedTask{{id: "a"},
-			{id: "b", stepType: stepplan.TypeReview}}, "b", false},
-		{"a task with an implementation step", []plannedTask{{id: "a"}, {id: "f", needs: []string{"a"}}}, "f", false},
+		{name: "a task with no implementation step and several needs that merges", tasks: []plannedTask{{id: "a"}, {id: "c"},
+			{id: "e", needs: []string{"a", "c"}, stepType: stepplan.TypeReview}}, task: "e", wantPull: true},
+		{name: "a task with no implementation step and one need that does not merge", tasks: []plannedTask{{id: "a"},
+			{id: "d", needs: []string{"a"}, stepType: stepplan.TypeReview}, {id: "z", needs: []string{"d"}}}, task: "d", wantPull: true},
+		{name: "a task with no implementation step, no needs and nothing ahead of its base", tasks: []plannedTask{{id: "a"},
+			{id: "b", stepType: stepplan.TypeReview}}, task: "b"},
+		{name: "an old join row for a task with an implementation step", tasks: []plannedTask{{id: "a"}, {id: "f", needs: []string{"a"}}},
+			task: "f", implementation: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -77,22 +68,36 @@ func TestEachShapeOfTaskGetsThePullRequestR2Names(t *testing.T) {
 				rig.github.Commit(t, rig.branch(t, need), map[string]string{need + ".txt": need + "\n"}, need)
 			}
 			main := rig.github.Head(t, "main")
+			if tc.implementation {
+				rig.joinsAgain(t, tc.task)
+				rig.serve(t, func(_ http.ResponseWriter, r *http.Request) bool {
+					t.Errorf("old branch row for implementation task %s sent %s %s to GitHub", tc.task, r.Method, r.URL.Path)
+					return false
+				})
+			}
 
 			rig.run(t, tc.task)
 
 			pulls := rig.github.PullRequests()
 			switch {
-			case tc.want && len(pulls) != 1:
+			case tc.wantPull && len(pulls) != 1:
 				t.Fatalf("the pull requests GitHub holds = %+v, want the one Legion opens for task %s", pulls, tc.task)
-			case tc.want:
+			case tc.wantPull:
 				if wrong := legionPullRequest(pulls[0], tc.task, rig.branch(t, tc.task), "main"); wrong != "" {
 					t.Fatalf("the pull request Legion opened for task %s = %+v: %s", tc.task, pulls[0], wrong)
 				}
 			case len(pulls) != 0:
 				t.Fatalf("the pull requests GitHub holds = %+v, want none for task %s", pulls, tc.task)
 			}
-			if facts := handler.facts(); len(facts) != 1 {
-				t.Fatalf("the row of task %s applied %#v, want the end of its join", tc.task, facts)
+			wantFacts := 1
+			if tc.implementation {
+				wantFacts = 0
+			}
+			if facts := handler.facts(); len(facts) != wantFacts {
+				t.Fatalf("the row of task %s applied %#v, want %d facts", tc.task, facts, wantFacts)
+			}
+			if tc.implementation {
+				return
 			}
 			if len(rig.task(t, tc.task).Needs) == 0 {
 				if head := rig.github.Head(t, rig.branch(t, tc.task)); head != main {

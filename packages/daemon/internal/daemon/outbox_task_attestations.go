@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A read-only task_branch operation proves the needing task's second ancestry fence. Keeping
-// this operation in the outbox makes GitHub outages and an input still at work durable waits,
-// without making network calls under the project barrier or resetting any agent's branch. An input
+// The recorded ancestry read proves the needing task's second fence. The outbox makes a GitHub
+// outage or an input still at work a durable wait, without network calls under the project lock.
+// An input
 // still at work is a wait (wait.ErrWaiting), not a failure, and ends once that input passes. A head
 // that lacks an input is a wait of the run that finds it, whose answer the engine keeps and acts on
 // by its own rules; a retry of the row finds that read standing for the same inputs
@@ -24,7 +24,11 @@ import (
 // head of its last own pass, a commit that does not change: where the task's branch or pull
 // request stands now does not fence it, and whether a pass at that head stands at the pull
 // request's head is the workflow core's to read (its carriedTo).
-func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBranch, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) error {
+func (r *outbox) readTaskAttestations(ctx context.Context, row record.OutboxRow, payload record.TaskAttestationRead) error {
+	issue, stored, task, err := r.readBranchTask(ctx, row, payload.Generation, payload.Task)
+	if err != nil || stored == nil {
+		return err
+	}
 	if !stored.TaskAttestations || task.JoinAttempt != payload.Attempt ||
 		!(task.State == record.TaskPassed || task.State == record.TaskRunning && task.StepWait == record.StepWaitAttestation) {
 		return nil

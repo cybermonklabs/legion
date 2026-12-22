@@ -553,9 +553,7 @@ type plan struct {
 	// (bootReads.stateToken, api.Options.StateToken), "" for none.
 	stateToken string
 	secrets    map[string]string
-	// privateNameRules is the deployment's private-name rule file as boot compiled it
-	// (bootReads.privateNameRules), which the outbox's branch create runs (ghbranch.Create); nil
-	// when the deployment names none, and the create then runs no private-name rule.
+	// privateNameRules checks names and text sent when preparing a task's automatic pull request.
 	privateNameRules *leakguard.RuleSet
 	// listener is what every call of the daemon's to the Envoy listener presents: the bearer
 	// secrets' ENVOY_TOKEN holds, or the daemon's own broker token. run sets it once boot has

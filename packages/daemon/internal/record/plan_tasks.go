@@ -244,6 +244,24 @@ func (s *Postgres) WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, gen
 	return attempt, nil
 }
 
+// ParkLegacyJoin makes an implementation task eligible for startReady once its inputs pass.
+// It retains the start data and the attempt that the older release wrote before waiting.
+func (s *Postgres) ParkLegacyJoin(ctx context.Context, tx pgx.Tx, task TaskID) error {
+	description := fmt.Sprintf("return task %s of %s at generation %d to waiting for inputs", task.id, task.issue, task.generation)
+	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'waiting', running_kind = '', position = 0,
+		step_wait = '', step_wait_since = null
+		where issue = $1 and generation = $2 and task = $3 and state = 'running' and step_wait = 'join'`,
+		task.issue, int64(task.generation), task.id)
+	if err != nil {
+		return fmt.Errorf("%s: %w", description, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("%s: the task is not waiting for its old join", description)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
 // SetStepWait writes what the step at the place of the running task of the plan of issue at
 // generation waits for, since at: StepWaitAgent with the moment its wait began, and StepWaitNone
 // with a nil at, which ends a wait, the wait for a join (WaitForJoin) among them. A step that waits

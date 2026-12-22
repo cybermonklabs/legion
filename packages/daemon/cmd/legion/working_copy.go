@@ -19,61 +19,76 @@ import (
 // role starts in, beside which each task's working copy lies.
 const workingCopyEnv = "LEGION_WORKSPACE"
 
-// newWorkingCopyCommand is `legion working-copy`, which a role runs in its own turn where its task
-// names it: the daemon changes no working copy. --branch names the branch the role works: for a
-// task's own branch, the command makes that task's working copy beside the issue's workspace where
-// it is not there yet, or brings the one there up to date (makeTaskCopy), and every role of the
-// task works in that one copy; for the issue's own branch, the copy is the issue's workspace
-// itself. With --base and --merged-head, which a next change's task names, it starts the issue's
-// workspace at the issue's branch after the merge (startWorkingCopy). It prints the working copy's
-// directory on stdout, and what it did on stderr.
+// newWorkingCopyCommand makes or reuses the role's workspace on the named branch and prints its
+// directory. The role uses its own credentials to prepare the branch on origin.
 func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command {
-	var branch, base, mergedHead string
+	var start workspace.WorkingCopyStart
 	command := &cobra.Command{
-		Use:   "working-copy --branch <branch> [--base <branch> --merged-head <commit>]",
-		Short: "Make or bring up a task's working copy, or start the issue's at its branch after a merge, and print its directory (a role runs it, named in its task)",
+		Use:   "working-copy --branch <branch> [--from <revision> | --base <branch> --merged-head <commit>]",
+		Short: "Prepare a branch on origin and print the directory of its working copy",
 		Args:  noArguments,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if branch == "" {
+			if start.Branch == "" {
 				return usageError{fmt.Errorf("--branch names the branch of the working copy to make or start")}
 			}
-			if (base == "") != (mergedHead == "") {
+			if (start.Base == "") != (start.MergedHead == "") {
 				return usageError{fmt.Errorf("--base and --merged-head name the merge a next change starts from, and go together")}
+			}
+			if cmd.Flags().Changed("from") && start.Base != "" {
+				return usageError{fmt.Errorf("--from names the start of a new branch and cannot be used with --base and --merged-head")}
 			}
 			dir := ws.getenv(workingCopyEnv)
 			if dir == "" {
 				return fmt.Errorf("%s is not set, so there is no working copy to make or start; run this command in the role's own session", workingCopyEnv)
 			}
-			copyDir, err := workspace.TaskDir(dir, branch)
+			copyDir, err := workspace.TaskDir(dir, start.Branch)
 			if err != nil {
-				return fmt.Errorf("the working copy of %s: %w", branch, err)
+				return fmt.Errorf("the working copy of %s: %w", start.Branch, err)
 			}
-			jj, ok := lookpath.On(ws.getenv("PATH"), "jj")
-			if !ok {
-				return fmt.Errorf("jj is not on PATH (%s), and this command runs jj", ws.getenv("PATH"))
+			if copyDir != dir && start.Base != "" {
+				return fmt.Errorf("--base starts the working copy of the issue's own branch for a next change, and %s is a task's branch: run this command with --branch %s instead", start.Branch, start.Branch)
 			}
-			switch {
-			case copyDir != dir && base != "":
-				return fmt.Errorf("--base starts the working copy of the issue's own branch for a next change, and %s is a task's branch: run this command with --branch %s alone", branch, branch)
-			case copyDir != dir:
-				if copyDir, err = makeTaskCopy(cmd, ws, jj, dir, branch); err != nil {
+			tools, err := ws.tools("jj", "git")
+			if err != nil {
+				return err
+			}
+			budget := programbound.Of(&commandBudget)
+			bounded, cancel := context.WithTimeout(cmd.Context(), budget)
+			defer cancel()
+			started := time.Now()
+			run := func(args ...string) (string, error) {
+				return workspace.RunCommand(bounded, procgroup.NoReaper, budget, started, ws.environ, dir, nil, args)
+			}
+			create := func(repo, ref, commit string) error {
+				gh, ok := lookpath.On(ws.getenv("PATH"), "gh")
+				if !ok {
+					return fmt.Errorf("the role's gh is not on PATH")
+				}
+				_, err := run(gh, "api", "-X", "POST", "repos/"+repo+"/git/refs", "-f", "ref="+ref, "-f", "sha="+commit)
+				return err
+			}
+			at, err := start.Prepare(run, create, tools["git"], tools["jj"], dir)
+			if err != nil {
+				return err
+			}
+			if copyDir != dir {
+				if copyDir, err = makeTaskCopy(bounded, cmd, ws, budget, tools, dir, start.Branch); err != nil {
 					return err
 				}
 				if ws.getenv(shimwire.WarmCodegraphEnv) == "1" {
 					warmTaskCopy(cmd, ws, copyDir)
 				}
-			case base != "":
-				if err := startWorkingCopy(cmd.Context(), cmd.ErrOrStderr(), ws, jj, dir, branch, base, mergedHead); err != nil {
-					return err
-				}
+			} else if start.Base != "" {
+				reportWorkingCopyStart(cmd.ErrOrStderr(), dir, start.Branch, start.Base, at)
 			}
 			fmt.Fprintln(stdout, copyDir)
 			return nil
 		},
 	}
-	command.Flags().StringVar(&branch, "branch", "", "the branch of the working copy: the issue's own, or a task's")
-	command.Flags().StringVar(&base, "base", "", "the branch the merge this next change starts from went into")
-	command.Flags().StringVar(&mergedHead, "merged-head", "", "the final head of that merge's pull request")
+	command.Flags().StringVar(&start.Branch, "branch", "", "the branch of the working copy: the issue's own, or a task's")
+	command.Flags().StringVar(&start.From, "from", "", "the revision for a branch missing on origin (default: origin's default branch head)")
+	command.Flags().StringVar(&start.Base, "base", "", "the branch the merge this next change starts from went into")
+	command.Flags().StringVar(&start.MergedHead, "merged-head", "", "the final head of that merge's pull request")
 	return command
 }
 
@@ -83,15 +98,8 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 // workspace.CheckoutTimeout, since a whole checkout outlives that budget. Its commands run with the
 // role's own environment, git configuration included, which in an issue pod routes the clone's
 // origin as the operator set it.
-func makeTaskCopy(cmd *cobra.Command, ws workspaceProcess, jj, dir, branch string) (string, error) {
-	git, ok := lookpath.On(ws.getenv("PATH"), "git")
-	if !ok {
-		return "", fmt.Errorf("git is not on PATH (%s), and the working copy of %s is made with git", ws.getenv("PATH"), branch)
-	}
-	budget := programbound.Of(&commandBudget)
-	bounded, cancel := context.WithTimeout(cmd.Context(), budget)
-	defer cancel()
-	run := ws.runner(budget, map[string]string{"git": git, "jj": jj})
+func makeTaskCopy(bounded context.Context, cmd *cobra.Command, ws workspaceProcess, budget time.Duration, tools map[string]string, dir, branch string) (string, error) {
+	run := ws.runner(budget, tools)
 	log := func(line string) { fmt.Fprintln(cmd.ErrOrStderr(), line) }
 	task, err := workspace.ProvisionTask(bounded, cmd.Context(), run, dir, branch, log)
 	if err != nil {
@@ -114,23 +122,7 @@ func warmTaskCopy(cmd *cobra.Command, ws workspaceProcess, dir string) {
 	}
 }
 
-// startWorkingCopy starts the issue's workspace dir at the issue's own branch, branch, for a next
-// change (workspace.StartAtBranch), and tells stderr what the start did. Its commands share one
-// slow-command budget, as one step of a role's turn, and run with the role's own environment, so
-// its fetch uses the role's git credential. A refusal goes out in the start's own words, which
-// name the jj command out of it.
-func startWorkingCopy(ctx context.Context, stderr io.Writer, ws workspaceProcess, jj, dir, branch, base, mergedHead string) error {
-	budget := programbound.Of(&commandBudget)
-	bounded, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
-	started := time.Now()
-	run := func(args ...string) (string, error) {
-		return workspace.RunCommand(bounded, procgroup.NoReaper, budget, started, ws.environ, dir, nil, args)
-	}
-	at, err := workspace.StartAtBranch(run, jj, dir, branch, base, mergedHead)
-	if err != nil {
-		return err
-	}
+func reportWorkingCopyStart(stderr io.Writer, dir, branch, base string, at workspace.StartedAt) {
 	if at.Moved {
 		fmt.Fprintf(stderr, "The working copy %s moved from commit %s to %s, the head of %s after the merge.\n", dir, at.From, at.At, branch)
 	} else {
@@ -140,5 +132,4 @@ func startWorkingCopy(ctx context.Context, stderr io.Writer, ws workspaceProcess
 		fmt.Fprintf(stderr, "Branch %s on origin holds commits that %s does not hold. Merge %s into %s before you start this task.\n",
 			base, branch, base, branch)
 	}
-	return nil
 }

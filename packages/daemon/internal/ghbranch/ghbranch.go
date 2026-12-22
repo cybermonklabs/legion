@@ -24,9 +24,7 @@ import (
 // itself and never release). A branch GitHub already has is left where it is, and Create reports
 // success: GitHub answers its create with 422 "Reference already exists" and writes nothing. Every
 // other answer, to the read of base or to the create, is an error naming the repository, the ref
-// and GitHub's answer (a
-// *githubrest.Answer, its status and body). An error the same call meets again, a 403 or a 422 of
-// the create among them, is a *Refusal naming its kind (refusalKind, PermanentRefusal).
+// and GitHub's answer (a *githubrest.Answer, its status and body).
 //
 // The ref name passes the deployment's private-name rules before anything is sent: rules, the
 // rule set the daemon compiled from the deployment's rule file at boot, run alone
@@ -42,8 +40,7 @@ import (
 // daemon's own making, which can carry one of the deployment's private names and none of what the
 // shared check reads for, a secret, customer text or private code. The write itself is one POST
 // of a ref and a sha.
-func Create(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch, base string, rules *leakguard.RuleSet) (err error) {
-	defer func() { err = withRefusal(err) }()
+func Create(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch, base string, rules *leakguard.RuleSet) error {
 	ref, err := refOf(ctx, repo, branch, rules)
 	if err != nil {
 		return err
@@ -68,8 +65,7 @@ func Create(ctx context.Context, github githubrest.Client, repo ghrepo.Repositor
 // whatever that branch holds now. A branch GitHub already has is left where it is, with success,
 // every other answer is an error as Create's is, an empty commit is an error before anything is
 // sent, and the ref name passes rules first, as Create's does.
-func CreateAt(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch, commit string, rules *leakguard.RuleSet) (err error) {
-	defer func() { err = withRefusal(err) }()
+func CreateAt(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch, commit string, rules *leakguard.RuleSet) error {
 	ref, err := refOf(ctx, repo, branch, rules)
 	if err != nil {
 		return err

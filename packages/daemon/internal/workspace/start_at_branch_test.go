@@ -802,9 +802,9 @@ func TestStartAtBranchMovesAfterAFetchLeftTheMergedHeadHeldByNothing(t *testing.
 	}
 }
 
-// GitHub deletes the branch on merge, an earlier fetch deletes the local bookmark with it, and the
-// daemon recreates the branch at the base for the next change. A fetch the test runs brings it back
-// as an untracked origin row with no local row; the start then tracks it itself, as provisioning does,
+// GitHub deletes the branch on merge, an earlier fetch deletes the local bookmark with it, and
+// the role recreates the branch at the base for the next change. A fetch brings it back as an
+// untracked origin row with no local row; the start then tracks it itself, as provisioning does,
 // rather than refusing it, and moves. The merged head O is held by nothing through all of this, so
 // without subtracting its ancestry the left-behind read would name it and refuse; with it the start
 // moves to the recreated branch's head.
@@ -826,10 +826,9 @@ func TestStartAtBranchMovesWhenTheBranchWasDeletedThenRecreated(t *testing.T) {
 	}
 }
 
-// recreateBranch is GitHub's merge of the branch into main, which deletes the branch, then an
-// earlier fetch that deletes the local bookmark the branch tracked, then the daemon's recreation of
-// the branch at main's head for the next change, which a second fetch brings back as an untracked
-// origin row with no local row. It answers main's head.
+// recreateBranch models the merge deleting the branch, a fetch deleting its local bookmark, and
+// the role's recreation of the branch at main's head. A second fetch brings the branch back as an
+// untracked origin row with no local row. It answers main's head.
 func (f *branchFixture) recreateBranch() string {
 	f.t.Helper()
 	f.writeIn(f.seed, "feature.txt")

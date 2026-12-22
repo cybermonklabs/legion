@@ -237,6 +237,24 @@ func settleSequences() []sequence {
 		s.LastEffect = 1
 	})
 
+	carriedImplementation := with(carried, func(s *State) {
+		s.Attests = true
+		s.Tasks[0].Line = []LineStep{{Phase: Implementing, Role: Implementer, Implements: true}}
+		s.Tasks[0].Needs = []string{"a"}
+		s.Tasks[0].JoinedHead = "old-head"
+		s.Tasks[0].JoinUnqueued = false
+		s.Tasks = append(s.Tasks, Task{ID: "a", State: TaskDone, PassedHead: "head-a"})
+	})
+	startedImplementation := with(carriedImplementation, func(s *State) {
+		s.Tasks[0].Wait, s.Tasks[0].JoinedHead = "", ""
+		s.Tasks[0].JoinedInputs = []Input{{Key: "a", Head: "head-a"}}
+		s.LastEffect = 1
+	})
+	regressedInputs := with(carriedImplementation, func(s *State) { s.Tasks[1].State = TaskRunning })
+	waitingForInputs := with(regressedInputs, func(s *State) {
+		s.Tasks[0].At, s.Tasks[0].Wait = 0, ""
+	})
+
 	// boundHeld is a parent held before its retro for an issue beneath it, whose tree holds a root
 	// resting on it, an open Dispatch child and a linked pull request of another issue's.
 	boundHeld := with(held, func(s *State) {
@@ -441,6 +459,21 @@ func settleSequences() []sequence {
 					Phase: Testing, Carried: true}}}},
 				unchanged(400, joined),
 			},
+		},
+		{
+			name:    "a carried implementation task starts from its input revision without branch preparation",
+			control: "a legacy wait without a pending operation never starts, or leaves an old joined head",
+			start:   carriedImplementation,
+			steps: []step{
+				{NewSettle(300), startedImplementation, []Effect{{ID: 1, Kind: EffectStartCarriedTask, CarriedTask: "c"}}},
+				unchanged(400, startedImplementation),
+			},
+		},
+		{
+			name:    "a carried implementation task with regressed inputs returns to no act",
+			control: "a legacy wait starts even though an input has gone back to work",
+			start:   regressedInputs,
+			steps:   []step{{NewSettle(300), waitingForInputs, nil}, unchanged(400, waitingForInputs)},
 		},
 		{
 			name:    "a settle joins nothing where the issue's generation already queued the join",

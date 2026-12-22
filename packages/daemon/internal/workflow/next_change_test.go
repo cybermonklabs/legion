@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -151,19 +152,11 @@ func (r *waitRig) controllerNotices(issue, kind string) int {
 	return count
 }
 
-// branchRows is issue's issue_branch rows, oldest first, with their ids.
-func (r *waitRig) branchRows(issue string) ([]int64, []record.IssueBranch) {
-	r.t.Helper()
-	var ids []int64
-	var rows []record.IssueBranch
-	for _, row := range issueOutboxOf(r.t, r.pool, issue, string(record.OutboxKindIssueBranch)) {
-		var branch record.IssueBranch
-		if err := json.Unmarshal(row.payload, &branch); err != nil {
-			r.t.Fatalf("decode the branch row %d of %s: %v", row.id, issue, err)
-		}
-		ids, rows = append(ids, row.id), append(rows, branch)
+func assertNoIssueBranchWrite(t *testing.T, pool *pgxpool.Pool, issue string) {
+	t.Helper()
+	if rows := issueOutboxOf(t, pool, issue, "issue_branch"); len(rows) != 0 {
+		t.Fatalf("the daemon queued %d issue branch writes for %s; want none", len(rows), issue)
 	}
-	return ids, rows
 }
 
 // workerStart is issue's first start of a phase worker at generation, with its outbox id: a start
@@ -351,10 +344,8 @@ func approvedGate(t *testing.T, rig *waitRig, issue string) map[record.DesignSte
 // A check that Dispatch computes as a fail after a child's merge starts the child's next change:
 // a new generation at admitted with the record's status todo and its Dispatch status written todo,
 // the design gate kept, the architect told once of the fail and once of the change, and the check's
-// reason recorded with its deciding result and carried by the new generation. The change's first
-// step then queues its branch row, which starts the branch at the base the merge went into and
-// names the head that merged, before the first worker's start, and that start moves the working
-// copy to the branch first (record.StartAt).
+// reason recorded with its deciding result and carried by the new generation. The first
+// worker's start names the branch and the head that merged, without a daemon branch write.
 func TestAComputedFailStartsTheNextChangeOfAChild(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -386,28 +377,18 @@ func TestAComputedFailStartsTheNextChangeOfAChild(t *testing.T) {
 	}
 
 	firstStep(t, rig.pool, rig.engine, waitChild)
-	ids, branches := rig.branchRows(waitChild)
-	if len(branches) != 1 || !reflect.DeepEqual(branches[0], record.IssueBranch{Generation: changeGeneration,
-		From: &record.BranchFrom{Base: "main", MergedHead: headTwo}}) {
-		t.Fatalf("the branch rows of %s = %+v, want one of generation %d from main at the merged head %s", waitChild, branches, changeGeneration, headTwo)
-	}
-	id, start, ok := rig.workerStart(waitChild, changeGeneration)
-	if !ok || id < ids[0] {
-		t.Fatalf("the first worker start of %s = %d %+v (%t), want one after the branch row %d", waitChild, id, start, ok, ids[0])
+	assertNoIssueBranchWrite(t, rig.pool, waitChild)
+	_, start, ok := rig.workerStart(waitChild, changeGeneration)
+	if !ok {
+		t.Fatalf("no worker start for %s at generation %d", waitChild, changeGeneration)
 	}
 	if start.StartAt == nil || *start.StartAt != (record.StartAt{Bookmark: claim.IssueBranch(waitChild), Base: "main", MergedHead: headTwo}) {
 		t.Fatalf("the first worker start of %s starts its working copy at %+v, want %s from main past the merged head %s", waitChild, start.StartAt, claim.IssueBranch(waitChild), headTwo)
 	}
 }
 
-// The operator's retry of the next change's first worker, while that worker's start still waits in
-// the outbox behind the branch row, writes its start in that start's place (record.Store.EnqueueStart).
-// The one start that stands carries the retry's task, still comes after the branch row, and still
-// names the branch first (record.StartAt): every start of a next change on the issue's own branch
-// names it (startAtOf), since the worker starts its working copy there itself and a working copy
-// already there moves nothing, and the row it is written over would hand it on in any case
-// (record.Store.EnqueueStart, whose own test is record's
-// TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch).
+// Retrying a worker replaces its queued start and preserves the instruction that moves its
+// working copy past the last merged head.
 func TestARetryWhileTheFirstStartWaitsKeepsItsStartAtTheBranch(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -416,14 +397,10 @@ func TestARetryWhileTheFirstStartWaitsKeepsItsStartAtTheBranch(t *testing.T) {
 	rig.read(waitChild, answerOf(waitChild, nil, failing("c-after", waitChildMerge)))
 	rig.started(waitChild, changeGeneration, 1)
 	firstStep(t, rig.pool, rig.engine, waitChild)
-	ids, branches := rig.branchRows(waitChild)
-	if len(branches) != 1 {
-		t.Fatalf("the branch rows of %s = %+v, want one", waitChild, branches)
-	}
+	assertNoIssueBranchWrite(t, rig.pool, waitChild)
 	first, start, ok := rig.workerStart(waitChild, changeGeneration)
-	if !ok || first < ids[0] || start.StartAt == nil {
-		t.Fatalf("the first worker start of %s = %d %+v (%t), want one after the branch row %d that starts the working copy at the branch",
-			waitChild, first, start, ok, ids[0])
+	if !ok || start.StartAt == nil {
+		t.Fatalf("the first worker start of %s = %d %+v (%t), want a start at the branch", waitChild, first, start, ok)
 	}
 
 	if result := rig.fact(intake.RestartPhase{Issue: waitChild, Role: start.Role}); result.Refusal != nil {
@@ -444,9 +421,7 @@ func TestARetryWhileTheFirstStartWaitsKeepsItsStartAtTheBranch(t *testing.T) {
 		t.Fatalf("the worker starts of %s at generation %d = %v, the last %+v; want one, the retry's resend, written in place of the first start %d",
 			waitChild, changeGeneration, starts, retry, first)
 	}
-	if starts[0] < ids[0] {
-		t.Fatalf("the retry's start %d of %s comes before the branch row %d, want it after", starts[0], waitChild, ids[0])
-	}
+	assertNoIssueBranchWrite(t, rig.pool, waitChild)
 	if retry.StartAt == nil || *retry.StartAt != (record.StartAt{Bookmark: claim.IssueBranch(waitChild), Base: "main", MergedHead: headTwo}) {
 		t.Fatalf("the retry's start of %s starts its working copy at %+v, want %s from main past the merged head %s, as the start it replaced did",
 			waitChild, retry.StartAt, claim.IssueBranch(waitChild), headTwo)
@@ -481,8 +456,10 @@ func TestAComputedFailStartsTheNextChangeOfARoot(t *testing.T) {
 		t.Fatalf("architect starts after the root's next change = %d, want none: the tree's architect runs on", got)
 	}
 	firstStep(t, rig.pool, rig.engine, waitRoot)
-	if _, branches := rig.branchRows(waitRoot); len(branches) != 1 || branches[0].From == nil || branches[0].From.MergedHead != headOne {
-		t.Fatalf("the branch rows of %s = %+v, want one from the merged head %s", waitRoot, branches, headOne)
+	assertNoIssueBranchWrite(t, rig.pool, waitRoot)
+	_, start, ok := rig.workerStart(waitRoot, changeGeneration)
+	if !ok || start.StartAt == nil || *start.StartAt != (record.StartAt{Bookmark: claim.IssueBranch(waitRoot), Base: "main", MergedHead: headOne}) {
+		t.Fatalf("the first worker start of %s = %+v (%t), want it to start past the merged head %s", waitRoot, start, ok, headOne)
 	}
 	if got := rig.architectStarts(waitRoot); got != 0 {
 		t.Fatalf("architect starts after the change's first step = %d, want none", got)

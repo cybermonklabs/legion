@@ -362,20 +362,9 @@ const CloseWaitNoResultNotice NoticeKind = "close-wait-no-result"
 // is based on merged (validNoticeKinds says when it is written).
 const BaseMergedNotice NoticeKind = "base-merged"
 
-// TaskJoinFailedNotice is the architect's notice of a task whose join of its needs cannot end
-// (validNoticeKinds says when it is written).
-const TaskJoinFailedNotice NoticeKind = "task-join-failed"
-
 // HookPromptUndeliveredNotice is the architect's notice of a hook's prompt that ended undelivered
 // (validNoticeKinds says when it is written).
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
-
-// BranchRefusedNotice is the architect's notice of a branch row refused for good (validNoticeKinds
-// says every meaning it carries). No earlier release decodes it: block A of migration
-// 20261201223437's way back deletes its unsent rows in a rollback to a release that holds
-// 20261202160500 (legion-v26.92.0 and later), and the way back of migration 20261202160500 deletes
-// them in a rollback to a release before it.
-const BranchRefusedNotice NoticeKind = "branch-refused"
 
 // VolumeNearFullNotice is the architect's notice of a sweep of its issue pod's volume that left
 // that volume still above its low mark, or of the trimmer having switched itself off: the one

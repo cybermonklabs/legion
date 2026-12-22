@@ -101,17 +101,20 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
   A tester, reviewer or acceptance step reads a pull request, so in a task with an implementer it comes after the implementer's step, whose pull request it reads.
-  A task with no implementer must need other tasks and have no step of the type implementation: Legion opens its pull request, and its steps' work attests the work of the tasks it needs.
+  A task with no implementation step must need other tasks. The daemon prepares its branch and opens its pull request if that branch holds work the base lacks. Its steps attest the work of the tasks it needs.
   Each task with a step of the type implementation needs a step that attests its work, a testing or review step but acceptance after its last implementation step, or such a step of a task with none of that type that needs it: the engine moves a task to done once every step that attests it passed, which holds nothing where no step attests it, so the workflow refuses a new or newly unattested task when it records a version, against the plan in force under the fact lock, and takes one the plan in force holds unchanged, logging each (`compareVersion`, `plan.Unattested`, `plan.UnattestedSince`, events `plan_refused_unattested` and `plan_would_refuse`).
   The engine's attestation and that check judge which step attests by one rule, `plan.StepAttests`.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
-  A task that needs others joins their work before its first step starts.
-  An input's pass of its own last step lets that start happen but does not make the input done: in a task with no implementer, each testing or review step except acceptance records the input commits it read, and a failed attestation sends back only the inputs it names, then joins their corrected work again; in a task with an implementer, those steps attest only that task's own work.
+  For a task with an implementation step, the daemon records the input revisions and names them in the first step's brief. The agent prepares the branch on origin and joins those revisions in its turn.
+  For a task with no implementation step, the daemon attempts the join before it starts the first step. That step repairs any conflicts that remain.
+  An input's pass of its own last step lets the dependent task start but does not make the input done: in a task with no implementation step, each testing or review step except acceptance records the input commits it read, and a failed attestation sends back only the inputs it names, then joins their corrected work again; in a task with an implementation step, those steps attest only that task's own work.
+  The separate `task_attestation_read` outbox row checks which input revisions the head of the task's last pass contains. It makes no GitHub writes.
 
 - A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
   GitHub keeps a branch and its commits whatever becomes of its task, so a generation never gives one name twice.
   The one exception keeps a plan of one task on the issue's branch: while every name the generation gave went to the sole task of a plan of one, a later version that again holds one task gives that task the issue's branch.
+  Assigning a branch name does not create the branch. The default pull request base is the issue's default branch, but the implementation handoff does not refuse another base.
 
 - A later version that removes a task with implementation work is refused whatever the task's state, but done or left.
   The same check applies before a run's first step, including plans waiting for a parked child to restart or for another tree to release it.
@@ -128,7 +131,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A CI settlement relays conclusions to the workers and moves no issue.
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
 
-- The daemon submits no merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
+- The daemon submits no pull request merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
+  The merging agent closes the issue's other open pull requests that its merge made obsolete and reports those closes.
+  The daemon neither closes those pull requests nor posts an automatic close comment.
   A merger report is a request to read GitHub, not merge evidence on its own.
   The read and GitHub's delivery apply the same merge fact.
   The controller's existing wake names overdue merge tasks from the daemon's record, so the controller can ask the merger to check GitHub when neither delivery arrived.
@@ -171,10 +176,13 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
   Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch: the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
   The daemon's delivery of a task changes no working copy.
-  The task's text offers `legion working-copy --branch <branch>`, which the role runs in its own turn to make or bring up to date its task's working copy, finishing a checkout an interruption cut short, and each phase task of a next change tells its role to start its working copy at the issue's branch with the same command's `--base` and `--merged-head`.
+  The daemon queues no standalone issue-branch creation or reset.
+  The agent runs `legion working-copy --branch <branch> --from <revision>` in its own turn to prepare its branch and print the working copy's directory. The command creates a missing branch on origin at that revision, or at the head of origin's default branch if `--from` is omitted.
+  A next change's phase task on the issue's branch instead gives `legion working-copy --branch <branch> --base <base> --merged-head <commit>`. The commit is the merged pull request's final head, not the merge or squash commit. The command creates a missing branch at the base or resets an existing branch there only if its tip is the merged head or one of its ancestors. It refuses to move the working copy if the move would leave unpushed work behind.
+  The command reports branch creation and reset failures to the agent. The issue record and `legion state` show no branch refusal.
   Every role of a task works in the task's one working copy, so the tester and the reviewer reuse the implementer's.
   A change to the shared clone takes the clone's lock, and a task's checkout takes its own working copy's lock and lets the clone's lock go before it writes files, so one task's checkout does not hold the clone's lock while it writes files.
-  The issue's removal removes every task's working copy before its own, in the process that owns them: the daemon's without a pane user, else the pane user's bounded helper.
+  Removing a task from a plan does not remove its working copy. On tmux, issue-wide removal still removes the task working copies before the issue's own, in the daemon's process without a pane user or in the pane user's bounded helper.
 
 - A role's start warms the workspace's codegraph index under one lease, and roles query the index rather than index it themselves.
 

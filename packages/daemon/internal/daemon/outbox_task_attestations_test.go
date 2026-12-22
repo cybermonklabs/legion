@@ -27,7 +27,48 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+// An implementation run enters on a branch prepared by its agent, not by an outbox row.
+func (r *taskBranchRig) seedImplementationRun(t *testing.T, id, base string) record.Run {
+	t.Helper()
+	issue := taskBranchIssue
+	branch := r.branch(t, id)
+	fixturegit.Isolated(t, t.TempDir()).Run(r.github.Dir(), "git", "branch", branch, base)
+	var run record.Run
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		stored, err := r.records.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		task, ok := stored.TaskOf(id)
+		if !ok {
+			return fmt.Errorf("the plan holds no task %s", id)
+		}
+		step, ok := record.StepAt(stored.Steps[id], task.Place)
+		if !ok || step.Type != stepplan.TypeImplementation {
+			return fmt.Errorf("task %s is not at an implementation step", id)
+		}
+		token, err := record.StepRunClaim("legion", issue.Key, claim.RoleImplementer, step, true)
+		if err != nil {
+			return err
+		}
+		at, text := time.Now(), "Implement task "+id+"."
+		run, err = r.records.StartRun(ctx, tx, task.ID, task.Place, record.RunStart{
+			Claim: token, StartedAt: at, Entry: record.RunEntry{Entry: 1, Task: text, Given: text},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(issue.Key, issue.Generation, ref.Place(), ref.Starts()),
+					Task: id, Step: task.Place.Position, Kind: task.Place.Kind, Role: step.Role, Type: string(step.Type),
+					Agent: string(token), Generation: issue.Generation, StartedAt: &at}
+			},
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("seed the implementation run of task %s on %s: %v", id, branch, err)
+	}
+	return run
+}
 
 func TestAttestingJoinUsesThePassedCommitNotAMovingBranch(t *testing.T) {
 	t.Parallel()
@@ -67,7 +108,7 @@ func TestAttestingJoinUsesThePassedCommitNotAMovingBranch(t *testing.T) {
 func TestAJoinWhoseHeadLacksAnInputNamesIt(t *testing.T) {
 	t.Parallel()
 	r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b", needs: []string{"a"}, stepType: stepplan.TypeReview},
-		plannedTask{id: "c", needs: []string{"b"}})
+		plannedTask{id: "c", needs: []string{"b"}, stepType: stepplan.TypeTesting})
 	first := r.github.Commit(t, r.branch(t, "a"), map[string]string{"a.txt": "first pass\n"}, "A's first pass")
 	git := fixturegit.Isolated(t, t.TempDir())
 	git.Run(r.github.Dir(), "git", "branch", r.branch(t, "b"), first)
@@ -110,10 +151,8 @@ func TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImple
 	a := r.github.Commit(t, r.branch(t, "a"), map[string]string{"a.txt": "implementation\n"}, "A")
 	git.Run(r.github.Dir(), "git", "branch", r.branch(t, "c"), a)
 	attested := r.github.Commit(t, r.branch(t, "c"), map[string]string{"review.txt": "the attester's commit\n"}, "A attested with C's work")
-	git.Run(r.github.Dir(), "git", "branch", r.branch(t, "d"), a)
+	passed := r.seedImplementationRun(t, "d", a)
 	d := r.github.Commit(t, r.branch(t, "d"), map[string]string{"d.txt": "the dependent's own work\n"}, "D started early")
-	// D's join starts its real implementation run, whose nonzero entry fences the ancestry read.
-	r.run(t, "d")
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
@@ -154,9 +193,8 @@ func TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImple
 	}); err != nil {
 		t.Fatal(err)
 	}
-	passed := roleEntryRun(t, r.pool, taskBranchIssue.Key, claim.RoleImplementer)
-	row, err := record.NewOutboxRow(taskBranchIssue.Key, record.TaskBranch{Generation: 1, Task: "d", Attempt: r.task(t, "d").JoinAttempt,
-		ReadAttestations: true, AttestationPosition: 1, AttestationEntry: passed.Entry.Entry}, time.Now())
+	row, err := record.NewOutboxRow(taskBranchIssue.Key, record.TaskAttestationRead{Generation: 1, Task: "d", Attempt: r.task(t, "d").JoinAttempt,
+		AttestationPosition: 1, AttestationEntry: passed.Entry.Entry}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,8 +273,7 @@ func TestTaskAttestationReadsReadTheJoinedHeadAfterBranchDeletion(t *testing.T) 
 			a := r.github.Commit(t, aBranch, map[string]string{"a.txt": "input\n"}, "A's passed work")
 			ctx := t.Context()
 			place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-			// A's pass is recorded before C's join, so the join reads A's passed head as it does
-			// in a run with task attestations.
+			// The implementation starts from A's recorded pass, then passes at its own head.
 			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 				if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
 					return err
@@ -251,17 +288,17 @@ func TestTaskAttestationReadsReadTheJoinedHeadAfterBranchDeletion(t *testing.T) 
 			}); err != nil {
 				t.Fatal(err)
 			}
-			r.run(t, "c")
+			run := r.seedImplementationRun(t, "c", a)
 			branch := r.branch(t, "c")
-			joined := r.task(t, "c")
-			if joined.JoinedHead != r.github.Head(t, branch) || joined.JoinedInputs["a"] != a || joined.StepWait != record.StepWaitNone {
-				t.Fatalf("C's join did not record A's passed head and start its step: %+v", joined)
-			}
 			git := fixturegit.Isolated(t, t.TempDir())
 			if tc.lacksInput {
 				git.Run(r.github.Dir(), "git", "update-ref", "refs/heads/"+branch, r.github.Head(t, "main"))
 			}
 			head := r.github.Commit(t, branch, map[string]string{"c.txt": "own work\n"}, "C's passed work")
+			if tc.readBefore {
+				// The previous release prepared this task through an outbox row.
+				r.joinsAgain(t, "c")
+			}
 			prHead := head
 			if tc.otherHead {
 				prHead = a
@@ -273,9 +310,8 @@ func TestTaskAttestationReadsReadTheJoinedHeadAfterBranchDeletion(t *testing.T) 
 				if err := r.records.SetPassedHead(ctx, tx, taskBranchIssue.Key, 1, "c", head); err != nil {
 					return err
 				}
-				// C's pass carries its join's inputs to its new head, as the engine's pass does.
-				// Only the read's compare can say that this head still contains A.
-				if err := r.records.SetJoinedHeads(ctx, tx, taskBranchIssue.Key, 1, "c", head, joined.JoinedInputs); err != nil {
+				// Only the read's comparison can say that C's passed head still contains A.
+				if err := r.records.SetJoinedHeads(ctx, tx, taskBranchIssue.Key, 1, "c", head, map[string]string{"a": a}); err != nil {
 					return err
 				}
 				return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: taskBranchIssue.Key, Repo: taskBranchIssue.Repo,
@@ -284,17 +320,8 @@ func TestTaskAttestationReadsReadTheJoinedHeadAfterBranchDeletion(t *testing.T) 
 				t.Fatal(err)
 			}
 			before := r.task(t, "c")
-			// The row names the run at C's own place, as the engine's queued read does.
-			var run record.Run
-			var found bool
-			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
-				run, found, err = r.records.LatestRun(ctx, tx, taskBranchIssue.Key, before.Place.StepPlace(before.Task))
-				return err
-			}); err != nil || !found || run.Ref.Task() != before.ID {
-				t.Fatalf("task C's latest run at its place = %+v (found %t), %v; want the run its join started", run, found, err)
-			}
-			row, err := record.NewOutboxRow(taskBranchIssue.Key, record.TaskBranch{Generation: 1, Task: "c", Attempt: before.JoinAttempt,
-				ReadAttestations: true, AttestationPosition: before.Place.Position, AttestationEntry: run.Entry.Entry}, time.Now())
+			row, err := record.NewOutboxRow(taskBranchIssue.Key, record.TaskAttestationRead{Generation: 1, Task: "c", Attempt: before.JoinAttempt,
+				AttestationPosition: before.Place.Position, AttestationEntry: run.Entry.Entry}, time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -397,8 +424,8 @@ func TestTaskAttestationReadsDropStaleEntriesAndPositions(t *testing.T) {
 			t.Parallel()
 			// B keeps the issue in the workflow while A waits for its ancestry read.
 			r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
-			r.run(t, "a")
-			head := r.github.Head(t, r.branch(t, "a"))
+			head := r.github.Head(t, "main")
+			run := r.seedImplementationRun(t, "a", head)
 			ctx := t.Context()
 			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 				if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
@@ -415,9 +442,8 @@ func TestTaskAttestationReadsDropStaleEntriesAndPositions(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			run := roleEntryRun(t, r.pool, taskBranchIssue.Key, claim.RoleImplementer)
 			before := r.task(t, "a")
-			payload := record.TaskBranch{Generation: 1, Task: "a", Attempt: before.JoinAttempt, ReadAttestations: true,
+			payload := record.TaskAttestationRead{Generation: 1, Task: "a", Attempt: before.JoinAttempt,
 				AttestationPosition: before.Place.Position + tc.positionDelta, AttestationEntry: run.Entry.Entry + tc.entryDelta}
 			row, err := record.NewOutboxRow(taskBranchIssue.Key, payload, time.Now())
 			if err != nil {
@@ -487,9 +513,9 @@ func TestTheAncestryReadReadsTheHeadOfThePassPastAMergeOfMain(t *testing.T) {
 			t.Parallel()
 			// B keeps the issue in the workflow while A waits for its ancestry read.
 			r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
-			r.run(t, "a")
+			head := r.github.Head(t, "main")
+			run := r.seedImplementationRun(t, "a", head)
 			branch := r.branch(t, "a")
-			head := r.github.Head(t, branch)
 			moved := head
 			git := fixturegit.Isolated(t, t.TempDir())
 			switch tc.move {
@@ -530,10 +556,9 @@ func TestTheAncestryReadReadsTheHeadOfThePassPastAMergeOfMain(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			run := roleEntryRun(t, r.pool, taskBranchIssue.Key, claim.RoleImplementer)
 			before := r.task(t, "a")
-			row, err := record.NewOutboxRow(taskBranchIssue.Key, record.TaskBranch{Generation: 1, Task: "a", Attempt: before.JoinAttempt,
-				ReadAttestations: true, AttestationPosition: before.Place.Position, AttestationEntry: run.Entry.Entry}, time.Now())
+			row, err := record.NewOutboxRow(taskBranchIssue.Key, record.TaskAttestationRead{Generation: 1, Task: "a", Attempt: before.JoinAttempt,
+				AttestationPosition: before.Place.Position, AttestationEntry: run.Entry.Entry}, time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}

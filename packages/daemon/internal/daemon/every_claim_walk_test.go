@@ -52,9 +52,7 @@ import (
 //     daemon/wake.go), the cancel of a release the project's pause overtook, which records the
 //     pause's stop of each claim the release left released and arms the backstop of the worker of
 //     each open step (pausedCancel's OpenWorkers, through store.CancelIssueRelease's
-//     stopReleasedForPause), the wait of the removal of a removed task's working copy for each
-//     claim of the issue that holds a delivery on the task's branch (removeTaskCopy,
-//     daemon/outbox_task_copy_remove.go), and a pause's catch-up of each live claim its
+//     stopReleasedForPause), and a pause's catch-up of each live claim its
 //     transaction did not name (projectPause.Paused, daemon/pause.go).
 //   - internal/workflow: Engine.suspend, the admission pass's retire_task and the re-admission its
 //     hold keeps (StopForChildren, queuedReadmission), step_stop (stopTask), the production check's
@@ -88,7 +86,7 @@ import (
 // already reads a stop with no claim as the role's own token; its control widens the read to every
 // claim of the role, wrongly resuming the second claim. A walk whose read resolves no role to a
 // claim — an SQL read or a guard over every claim of an issue or a tree (retellWakesUnderRelease,
-// issueStopFences, pendingTreeClaims, removeTaskCopy) or a set keyed by token (projectPause.Paused)
+// issueStopFences, pendingTreeClaims) or a set keyed by token (projectPause.Paused)
 // — is narrowed by reading only the role's own token there. Each control fails its own row alone.
 func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	t.Parallel()
@@ -106,7 +104,6 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		{"the idle release suspends the second claim of a role as released", releaseReachesSecondClaim},
 		{"armBackstops arms the backstop of the second claim of a role that works the step", armBackstopsReachesSecondClaim},
 		{"the paused cancel stops the second claim of a role and arms its backstop as the step's worker", pausedCancelReachesSecondClaim},
-		{"removeTaskCopy waits while the second claim of a role holds a delivery on the task's branch", removeTaskCopyWaitsForSecondClaim},
 		{"projectPause.Paused asks the stop of the second claim of a role the pause's transaction missed", pauseCatchUpReachesSecondClaim},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.reach(t) })
@@ -607,49 +604,6 @@ func pausedCancelReachesSecondClaim(t *testing.T) {
 	if got, want := openBackstopTokens(t, r.pool, pauseIssue), []string{string(second)}; !slices.Equal(got, want) {
 		t.Fatalf("the paused cancel of %s's release armed the backstops %q, want %q: the second claim of the role, the open step's worker, and not the role's own claim",
 			pauseIssue, got, want)
-	}
-}
-
-// removeTaskCopyWaitsForSecondClaim seeds the copy rig's issue with two claims of its
-// implementer: the role's own, queued and holding no delivery, and a numbered agent's, started on
-// the branch of task b by a start that names its claim, so its pending
-// delivery is on that branch. The removal of b's working copy (removeTaskCopy) waits while any
-// claim of the issue that is not retired holds a pending delivery on the branch, so it waits on
-// the second claim and removes nothing. A guard narrowed to the role's own token sees only the own
-// claim, which holds no delivery there, and removes the copy the second claim's turn works in.
-func removeTaskCopyWaitsForSecondClaim(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	rig := newCopyRig(t, copyIssue, "a")
-	sup := rig.runner.supervisor
-	own := mustClaimToken(t, copyIssue.Key, claim.RoleImplementer)
-	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: own, Project: "legion", Tree: copyIssue.Tree, Issue: copyIssue.Key,
-		Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
-		t.Fatalf("create the own claim %s: %v", own, err)
-	}
-	const branch = "legion/LEGION-208.b"
-	second := secondAgentToken(t, copyIssue.Key, claim.RoleImplementer)
-	start := mustOutboxRow(t, copyIssue.Key, record.SuperviseRequest{Op: "start", Tree: copyIssue.Tree, Role: claim.RoleImplementer,
-		Claim: second, Task: "Build b.", Generation: 1, Branch: branch}, time.Now())
-	start.ID = 1
-	if err := rig.runner.execute(ctx, start); err != nil {
-		t.Fatalf("start the second claim %s on b's branch: %v", second, err)
-	}
-	machine, found := sup.Machine(second)
-	if !found || machine.Claim().Pending == nil || machine.Claim().Pending.Branch != branch {
-		t.Fatalf("premise: the second claim %s holds a pending delivery on %s, found %t", second, branch, found)
-	}
-	if ownMachine, found := sup.Machine(own); !found || ownMachine.Claim().Pending != nil {
-		t.Fatalf("premise: the own claim %s stands with no pending delivery, found %t", own, found)
-	}
-	row := rig.enqueue(t, copyIssue.Key, record.TaskCopyRemove{Task: "b", Branch: branch})
-	err := rig.runner.execute(ctx, row)
-	if !errors.Is(err, wait.ErrWaiting) || len(rig.removed) != 0 {
-		t.Fatalf("the removal of b's working copy = %v (removed %+v), want a wait and nothing removed while the second claim %s holds a delivery on %s",
-			err, rig.removed, second, branch)
-	}
-	if !strings.Contains(err.Error(), string(second)) {
-		t.Fatalf("the removal of b's working copy waits on %v, want it to name the second claim %s", err, second)
 	}
 }
 

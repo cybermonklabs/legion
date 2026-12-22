@@ -96,7 +96,7 @@ func TestTheJoinRepairCommandsKeepTheWorkingCopyAsOneLiteralShellArgument(t *tes
 			{"git", "push", "--bookmark", branch},
 			{"new"},
 		}},
-		{"repair join", planTold{base: join, join: join, conflicts: conflict}, [][]string{
+		{"repair join", planTold{join: join, conflicts: conflict}, [][]string{
 			{"git", "fetch"},
 			{"bookmark", "track", join + "@origin"},
 			{"new", joinRev, need, "-m", "LEGION-208: join the work of task c"},

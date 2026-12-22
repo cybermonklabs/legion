@@ -646,34 +646,13 @@ func MergingTaskOf(tasks []PlanTask) (string, bool) {
 	return merging, merging != ""
 }
 
-// BaseOf returns the base of a task's pull request: the default branch for a task with no needs,
-// the task that merges and a task with no step of the type implementation, the need's branch for a
-// task with one need, and the task's join branch (JoinBranchOf) for any other. A task the plan
-// does not hold, or a need of the task it does not hold, is an error naming it.
+// BaseOf returns the default base for the task's pull request. An agent can open it against
+// another base when its task requires one.
 func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
-	task, ok := p.TaskOf(id)
-	if !ok {
+	if _, ok := p.TaskOf(id); !ok {
 		return "", fmt.Errorf("the base of task %s of %s: its plan holds no such task", id, issue.Key)
 	}
-	var first PlanTask
-	for i, name := range task.Needs {
-		need, ok := p.TaskOf(name)
-		if !ok {
-			return "", fmt.Errorf("the base of task %s of %s: it needs %s, which its plan holds no task of", id, issue.Key, name)
-		}
-		if i == 0 {
-			first = need
-		}
-	}
-	merging, _ := p.MergingTask()
-	switch {
-	case len(task.Needs) == 0 || id == merging || !p.Implements(id):
-		return issue.DefaultBranch, nil
-	case len(task.Needs) == 1:
-		return first.BranchOf(issue.Key), nil
-	default:
-		return task.JoinBranchOf(issue.Key), nil
-	}
+	return issue.DefaultBranch, nil
 }
 
 // Implements reports whether the task has a step of type implementation: the step that opens the

@@ -801,14 +801,6 @@ type Store interface {
 	PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
 	SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string, id int64) (*SubmittedReview, error)
 	SubmittedReviewsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]SubmittedReview, error)
-	// AdmitCloseComment, ReattemptCloseComment, RecordCloseComment and ClearCloseCommentAttempt are
-	// the comments a close of task pull requests writes (CloseComment, close_comments): the close
-	// admits a comment's key before it sends it, and a run after a send whose outcome is not known
-	// reads the pull request's comments for the row's marker before it sends again.
-	AdmitCloseComment(ctx context.Context, tx pgx.Tx, c CloseComment, now time.Time) (CloseCommentAdmission, error)
-	ReattemptCloseComment(ctx context.Context, tx pgx.Tx, key string, attempted, now time.Time) (time.Time, bool, error)
-	RecordCloseComment(ctx context.Context, tx pgx.Tx, key string, commentID int64, now time.Time) error
-	ClearCloseCommentAttempt(ctx context.Context, tx pgx.Tx, key string, attempted time.Time) error
 	// IssueClaims is every stored claim of issue in project (the claims' project token), in any
 	// state, with its stored role, ordered by token: what a walk over every claim of an issue
 	// reads (workflow's claimTargets), so each row it writes names one stored claim.
@@ -1034,18 +1026,6 @@ type Store interface {
 	PutCheckRead(ctx context.Context, tx pgx.Tx, read CheckRead) (bool, error)
 	// NewestCheckRead is the issue's newest stored read, nil where none is stored.
 	NewestCheckRead(ctx context.Context, tx pgx.Tx, issue string) (*CheckRead, error)
-	// RefuseBranch records refusal, the refusal for good of an issue_branch row, as its issue's
-	// refusal of its generation, where none of that generation stands. It answers whether it was
-	// recorded: a second refused row of the generation finds the first, so its architect is told
-	// once (internal/daemon's finishRefused).
-	RefuseBranch(ctx context.Context, tx pgx.Tx, refusal BranchRefusal) (bool, error)
-	// ClearBranchRefusals deletes every refusal issue records: a later row's create of its branch
-	// ended with no error (so GitHub holds the branch under the issue's name), or a next change's
-	// move took a write on GitHub.
-	ClearBranchRefusals(ctx context.Context, tx pgx.Tx, issue string) error
-	// BranchRefusals is the refusal of each issue of project at the generation it stands in now,
-	// by issue key: what the state names (api.Issue.BranchRefused).
-	BranchRefusals(ctx context.Context, tx pgx.Tx, project string) ([]BranchRefusal, error)
 	// StartRun inserts the run of the stored task at place, open at the next count of starts,
 	// with the claim, moment, entry, pull request decision and record start names. An undecided
 	// pull request is chosen on the task's branch (ownOnBranch). TaskID supplies the generation.
@@ -1262,6 +1242,8 @@ type Store interface {
 	// WaitForJoin writes that the step at a running task's place waits for the join of its task's
 	// needs, since at, and answers the attempt of that join, one more than the task's last.
 	WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time) (int, error)
+	// ParkLegacyJoin preserves a carried implementation task's start while waiting for inputs again.
+	ParkLegacyJoin(ctx context.Context, tx pgx.Tx, task TaskID) error
 	// KeepWaitedStart writes what the start of the step at a running task's place, which waits for
 	// its join or its agent, kept for the start after the wait.
 	KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error
@@ -1649,23 +1631,15 @@ type Store interface {
 	// NextDue is the earliest next_at after now among issue's rows of kinds no live lease holds;
 	// false is none. Kinds nil is every kind.
 	NextDue(ctx context.Context, tx pgx.Tx, issue string, kinds []OutboxKind, now time.Time) (time.Time, bool, error)
-	// BranchQueued says whether the outbox still holds an issue_branch row of issue, whatever its
-	// lease or its next_at: the branch the row creates may not exist on GitHub yet. It is
-	// OutboxQueued of that kind.
-	BranchQueued(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	// TaskBranchQueued says whether the outbox still holds a task_branch row of task of issue at
 	// generation that serves the join of attempt, whatever its lease or its next_at: that join has
 	// not ended.
 	TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error)
 	// TaskAttestationReadQueued fences a computed read to one step entry as well as its join.
-	TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskBranch) (bool, error)
+	TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskAttestationRead) (bool, error)
 	// ForwardMergeReadQueued says whether the outbox still holds the forward_merge_read row of issue
 	// whose observation is id, whatever its lease or its next_at: that read has not finished.
 	ForwardMergeReadQueued(ctx context.Context, tx pgx.Tx, issue, id string) (bool, error)
-	// StepStopQueued says whether the outbox still holds a supervise row of issue whose op is
-	// step_stop, queued before the row before, whatever its lease or its next_at: the process of a
-	// stopped task's step may still run.
-	StepStopQueued(ctx context.Context, tx pgx.Tx, issue string, before int64) (bool, error)
 	// OutboxQueued says whether the outbox still holds a row of kind for issue, whatever its lease
 	// or its next_at, the row a lane runs now among them.
 	OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (bool, error)
@@ -1690,9 +1664,7 @@ type Store interface {
 	// then lane.
 	UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error)
 	// HeldRows is every due, unleased lifecycle row of project held at now behind a lifecycle row
-	// of its issue under a live lease — the oldest such; for a start fenced by its issue_branch
-	// row, that row while it runs — by next_at then id. A start behind a branch row no one is
-	// running is not listed. Issue "" is every issue of project.
+	// of its issue under a live lease, by next_at then id. Issue "" is every issue of project.
 	HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error)
 	// StartsWaitingForPodSince is, for each issue of project, the starts whose row waits because the
 	// issue's pod was built without the slot its claim runs in or the role of its step

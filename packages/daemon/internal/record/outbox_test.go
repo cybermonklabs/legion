@@ -183,8 +183,6 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 			Generation: 2, RegisteredAt: now.Add(-time.Hour + 123*time.Microsecond)},
 		ReparentSeed{Parent: "LEGION-301", Tree: "LEGION-300", Ran: "it ran as a tree of its own from 2026-11-01"},
 		Notice{Kind: "basis-changes-requested", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-100/spec", Reason: "name the rollback path"},
-		Notice{Kind: BranchRefusedNotice, Role: claim.RoleArchitect,
-			Reason: "Legion could not create branch legion/LEGION-208 on GitHub, and this create is not retried. Ask a person to fix the refusal."},
 		LingerClose{Generation: 7},
 		WorkspaceRemove{Linger: 3},
 		GatedStepsPublish{Project: "LEGION", Steps: []DesignStep{DesignStepCriteria, DesignStepSpec}},
@@ -194,19 +192,13 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		// behind, which names that session (store's putClaim queues it).
 		ClaimRelease{},
 		ClaimRelease{Session: "ses-1"},
-		IssueBranch{Generation: 2},
-		// The merge's close of the other tasks' pull requests (workflow's closeOtherTaskPullRequests),
-		// and the close of a removed task's pull request and the removal of its working copy, which
-		// the workflow no longer queues and the outbox still runs.
-		TaskPullRequestsClose{Generation: 2, Numbers: []int{41, 43}, Comment: "Merged in #42."},
-		TaskPullRequestsClose{Generation: 3, Numbers: []int{44}, Comment: "Task c was removed from the plan."},
-		TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"},
-		TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b.2"},
-		IssueBranch{Generation: 4, From: &BranchFrom{Base: "main", MergedHead: strings.Repeat("a", 40)}},
+		TaskBranch{Generation: 2, Task: "review", Attempt: 3, Heads: map[string]string{"legion/LEGION-208.build": strings.Repeat("a", 40)}},
+		TaskAttestationRead{Generation: 2, Task: "review", Attempt: 3, AttestationPosition: 4, AttestationEntry: 5},
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 4, Phase: phase.Planning, Task: "Plan the next change.",
 			StartAt: &StartAt{Bookmark: "legion/LEGION-208", Base: "main"}},
 		CloseRead{Generation: 3},
 		CloseWaitPublish{Generation: 3},
+		WaitDue{ID: "a5984ee7-c342-4250-a534-cd58d340ef16"},
 		MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "issue.updated todo by user:a-person"},
 		MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "issue.updated todo by a-person", Person: "a-person"},
 		MergeRead{Issue: "LEGION-208", Generation: 3, Requester: claim.RoleController, Request: "set_status todo",
@@ -357,30 +349,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 	}
 }
 
-// Every branch row is built by IssueBranchOf. A generation that is a next change of the issue
-// (Issue.NextChange) starts its branch at the base of the merge the change starts from, the newest
-// merge of the run in the issue's own repository (Issue.NextChangeStart), and names that merge's
-// head. Any other generation carries no start: the first run of the issue, a generation after a
-// next change ended, and a next change whose start merge names no merge. A working copy's start
-// on anything but a supervise start is refused.
-func TestTheBranchRowOfANextChangeCarriesFrom(t *testing.T) {
-	merge := Merge{Number: 41, Head: strings.Repeat("a", 40), SHA: strings.Repeat("b", 40), Base: "release/v7", Repo: "acme/widgets"}
-	for _, tc := range []struct {
-		name  string
-		issue Issue
-		want  IssueBranch
-	}{
-		{"a next change", Issue{Key: "ACME-1", Generation: 4, NextChange: 4, NextChangeStart: merge},
-			IssueBranch{Generation: 4, From: &BranchFrom{Base: "release/v7", MergedHead: merge.Head}}},
-		{"the first run", Issue{Key: "ACME-1", Generation: 1}, IssueBranch{Generation: 1}},
-		{"a generation after a next change", Issue{Key: "ACME-1", Generation: 5, NextChange: 4, Merge: merge}, IssueBranch{Generation: 5}},
-		{"a merged issue that runs no next change", Issue{Key: "ACME-1", Generation: 4, Merge: merge}, IssueBranch{Generation: 4}},
-		{"a next change whose start merge names no merge", Issue{Key: "ACME-1", Generation: 4, NextChange: 4}, IssueBranch{Generation: 4}},
-	} {
-		if got := IssueBranchOf(tc.issue); !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("%s: IssueBranchOf = %+v, want %+v", tc.name, got, tc.want)
-		}
-	}
+func TestOnlyAStartWithABaseCanNameWhereAWorkingCopyStarts(t *testing.T) {
 	if _, err := NewOutboxRow("ACME-1", SuperviseRequest{Op: "suspend", Tree: "ACME-1", Role: claim.RolePlanner, Generation: 4,
 		StartAt: &StartAt{Bookmark: "legion/ACME-1", Base: "main"}}, time.Now()); err == nil {
 		t.Error("a suspend that names where the working copy starts was taken, want it refused")
@@ -526,7 +495,7 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord}
 	every := append(records, OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
-		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
+		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindTaskBranch, OutboxKindTaskAttestationRead,
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
@@ -564,6 +533,11 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	// check's rows do, so it runs on the lifecycle lane.
 	if got := LaneOf(OutboxKindRetroBound); got != LaneLifecycle {
 		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindRetroBound, got, LaneLifecycle)
+	}
+	for _, kind := range []OutboxKind{OutboxKindTaskBranch, OutboxKindTaskAttestationRead} {
+		if got := LaneOf(kind); got != LaneLifecycle {
+			t.Errorf("LaneOf(%s) = %q, want %q", kind, got, LaneLifecycle)
+		}
 	}
 	// A gateway-class mark patch runs on its own lane so it waits behind no launch, suspend or seed
 	// of the lifecycle lane.
@@ -630,8 +604,8 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindLingerClose:              "",
 		OutboxKindIssueSuspend:             "",
 		OutboxKindWorkspaceRemove:          "",
-		OutboxKindIssueBranch:              "",
 		OutboxKindTaskBranch:               "",
+		OutboxKindTaskAttestationRead:      "",
 		OutboxKindIssueBundle:              "",
 		OutboxKindIssueRelease:             "",
 		OutboxKindGatedStepsPublish:        "",
@@ -639,12 +613,6 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindClaimRelease:             "",
 		OutboxKindDesignGatesPublish:       "",
 		OutboxKindMergeQueueRead:           "",
-		// The close of tasks' pull requests after the issue's merge, or after a version that removes
-		// a task, writes GitHub as the implement App and launches no role and hands none a task.
-		OutboxKindTaskPullRequestsClose: "",
-		// The removal of a removed task's working copy deletes a directory of the daemon's host and
-		// launches no role and hands none a task.
-		OutboxKindTaskCopyRemove: "",
 		// A conflict's second read reads the pull request from GitHub and starts no turn; the merge
 		// forward its fact queues is held.
 		OutboxKindConflictConfirm: "",
@@ -1057,13 +1025,7 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a gateway-class row with whitespace around its issue", payload: GatewayClass{Issue: " LEGION-208 "}, reason: "whitespace"},
 		{name: "a gateway-class row with whitespace around its Sandbox", payload: GatewayClass{Sandbox: " legion-legion-x"}, reason: "whitespace"},
 		{name: "a gateway-class row with whitespace around its uid", payload: GatewayClass{Issue: "LEGION-208", SandboxUID: " uid-1 "}, reason: "whitespace"},
-		{name: "a close of task pull requests that closes none", payload: TaskPullRequestsClose{Generation: 2, Comment: "Merged in #42."}, reason: taskPullRequestsCloseRefusal},
-		{name: "a close of task pull requests with no comment", payload: TaskPullRequestsClose{Generation: 2, Numbers: []int{41}}, reason: taskPullRequestsCloseRefusal},
-		{name: "a task copy's removal of no branch", payload: TaskCopyRemove{Task: "b"}, reason: taskCopyRemoveRefusal},
-		{name: "a task copy's removal of the issue's own branch", payload: TaskCopyRemove{Task: "a", Branch: "legion/LEGION-208"}, reason: taskCopyRemoveRefusal},
-		{name: "a task copy's removal of another issue's task", payload: TaskCopyRemove{Task: "b", Branch: "legion/LEGION-209.b"}, reason: taskCopyRemoveRefusal},
-		{name: "a task copy's removal of a branch of no task", payload: TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b/../x"}, reason: taskCopyRemoveRefusal},
-		{name: "a task copy's removal of no task", payload: TaskCopyRemove{Branch: "legion/LEGION-208.b"}, reason: "names the task the plan removed"},
+		{name: "a task attestation read of no task", payload: TaskAttestationRead{Generation: 2, Attempt: 3}, reason: "names the task whose inputs it reads"},
 		{name: "a wait's time of no declaration", payload: WaitDue{}, reason: "a wait's time names no declaration"},
 		{name: "unsupported payload", payload: unsupportedOutboxPayload{}, reason: "unknown outbox payload"},
 	} {
@@ -1289,10 +1251,12 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 		{name: "a stored gateway-class row with two targets", row: OutboxRow{ID: 75, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{"issue":"LEGION-208","controller":true}`)}, reason: "more than one target"},
 		{name: "a stored gateway-class row with an unknown field", row: OutboxRow{ID: 76, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{"issue":"LEGION-208","high":true}`)}, reason: "unknown field"},
 		{name: "a stored gateway-class row with whitespace in its uid", row: OutboxRow{ID: 77, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{"issue":"LEGION-208","sandboxUid":" uid-1"}`)}, reason: "whitespace"},
-		{name: "a stored task copy's removal of the issue's own branch", row: OutboxRow{ID: 69, Kind: OutboxKindTaskCopyRemove, Issue: "LEGION-208",
-			Payload: json.RawMessage(`{"task":"a","branch":"legion/LEGION-208"}`)}, reason: taskCopyRemoveRefusal},
-		{name: "a task copy's removal with an unknown field", row: OutboxRow{ID: 70, Kind: OutboxKindTaskCopyRemove, Issue: "LEGION-208",
-			Payload: json.RawMessage(`{"task":"b","branch":"legion/LEGION-208.b","dir":"/tmp"}`)}, reason: "unknown field"},
+		{name: "a branch preparation with an ancestry-read flag", row: OutboxRow{ID: 69, Kind: OutboxKindTaskBranch, Issue: "LEGION-208",
+			Payload: json.RawMessage(`{"generation":2,"task":"review","attempt":3,"readAttestations":true}`)}, reason: `unknown field "readAttestations"`},
+		{name: "a branch preparation with an attestation position", row: OutboxRow{ID: 70, Kind: OutboxKindTaskBranch, Issue: "LEGION-208",
+			Payload: json.RawMessage(`{"generation":2,"task":"review","attempt":3,"attestationPosition":4}`)}, reason: `unknown field "attestationPosition"`},
+		{name: "a branch preparation with an attestation entry", row: OutboxRow{ID: 71, Kind: OutboxKindTaskBranch, Issue: "LEGION-208",
+			Payload: json.RawMessage(`{"generation":2,"task":"review","attempt":3,"attestationEntry":5}`)}, reason: `unknown field "attestationEntry"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := DecodeOutboxPayload(tc.row)
@@ -1351,14 +1315,6 @@ func TestAQueuedDesignGatesPublishLeavesTheDecisionsStepOut(t *testing.T) {
 // checkLookRefusal is the validation's words for a supervise row whose check look is neither a
 // start nor a retire_look of the implementer or the tester with no phase.
 const checkLookRefusal = "a supervise check look names a start of the implementer or the tester with no phase"
-
-// taskCopyRemoveRefusal is the validation's words for a task copy's removal whose branch is not
-// the branch of a task of the row's issue other than the issue's own.
-const taskCopyRemoveRefusal = "a task copy's removal names the branch of a task of its issue other than the issue's own"
-
-// taskPullRequestsCloseRefusal is the validation's words for a close of a task's pull requests
-// that names no pull request or no comment.
-const taskPullRequestsCloseRefusal = "a close of a task's pull requests requires each pull request it closes and the comment it writes on them"
 
 // lookIDRefusal is the validation's words for a supervise row that names a look id and is no start
 // of a look.
@@ -1939,8 +1895,6 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: string(HoldEscalated)},
 		{Kind: "pr-merged", Role: claim.RoleArchitect, Reason: "pull request #42 merged at c0de"},
 		{Kind: PRMergedIntoBaseNotice, Role: claim.RoleArchitect, Reason: "pull request #42 merged into legion/LEGION-208"},
-		{Kind: BaseMergedNotice, Role: claim.RoleArchitect,
-			Reason: "pull request #12 of LEGION-300 merged at c0de, and pull request #34 of LEGION-410 is still based on its branch legion/LEGION-300"},
 		{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, Reason: "pull request #42 was closed without a merge"},
 		{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "the record holds no pull request for LEGION-208", Resends: 1},
 		{Kind: "message-refused", Role: claim.RoleArchitect, Reason: "Dispatch refused the message Legion was posting on LEGION-208"},
@@ -2005,8 +1959,6 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: "acme/gadgets#7 holds the close of LEGION-208: it is open, and LEGION-208 links it. Remove its link, or have it merged."},
 		{Kind: "pr-link-refused", Role: claim.RoleArchitect,
 			Reason: "LEGION-208 links acme/gadgets#7, whose head is in a fork, so it is no pull request of LEGION-208."},
-		{Kind: TaskJoinFailedNotice, Role: claim.RoleArchitect,
-			Reason: "task d of LEGION-208 waits for the join of its needs: GitHub has no branch legion/LEGION-208.c of its need c. Push that branch again, or stop the task with stop_task."},
 		{Kind: "next-change-workspace", Role: claim.RoleImplementer, Phase: phase.Implementing,
 			Reason: "The implementer's task of the next change of LEGION-208, written before the change's working copy was started at legion/LEGION-208, waits. Its shim did not start the working copy there. The shim answered: Bookmark legion/LEGION-208 is conflicted."},
 		{Kind: "close-waits", Role: claim.RoleArchitect, Reason: "ACME-1 merged and waits for its checks before it closes. Read close-wait.md for the wait."},
@@ -2025,11 +1977,6 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: "The daemon keeps the pod of LEGION-209 (pod pod-uid). No path of the pod can read its workspace, so the idle release cannot show that it holds no work. The daemon does not read this pod again on a timer."},
 		{Kind: HookPromptUndeliveredNotice, Role: claim.RoleArchitect,
 			Reason: "Legion hook back-to-implementing's prompt to the implementer of LEGION-208 was not delivered, because the implementer's claim is failed."},
-		{Kind: BranchRefusedNotice, Role: claim.RoleArchitect,
-			Reason: "Legion could not create branch legion/LEGION-208 on GitHub, and this create is not retried. The refusal is forbidden. " +
-				"The error of the write, in quotes, is: \"GitHub answered POST /git/refs with 403\". The issue's next branch row — its first " +
-				"phase's start or a re-admission — tries the create again, and until one passes a role's first push must create the branch. " +
-				"Ask a person to fix the refusal."},
 		{Kind: VolumeNearFullNotice, Role: claim.RoleArchitect,
 			Reason: "the volume LEGION-208's roles share on pod pod-uid was still above its low mark when the sweep ended",
 			Volume: &VolumeNearFull{PodUID: "pod-uid", Trimmer: "trim-1", Episode: 2, RaisedBy: "rise",

@@ -1,13 +1,10 @@
 package workflow
 
 import (
-	"encoding/json"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -16,25 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// pullRequestCloses is each row of the outbox that closes pull requests (record.TaskPullRequestsClose),
-// in the order it was queued.
-func pullRequestCloses(t *testing.T, pool *pgxpool.Pool) []record.TaskPullRequestsClose {
+// pullRequestCloses observes removed-kind rows directly. It must detect a retired write left
+// in the queue even though current code can no longer decode one.
+func pullRequestCloses(t *testing.T, pool *pgxpool.Pool) []outboxRow {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select payload from outbox where kind = $1 order by id`, string(record.OutboxKindTaskPullRequestsClose))
-	var payloads [][]byte
-	if err == nil {
-		payloads, err = pgx.CollectRows(rows, pgx.RowTo[[]byte])
-	}
-	if err != nil {
-		t.Fatalf("read the rows that close pull requests: %v", err)
-	}
-	closes := make([]record.TaskPullRequestsClose, len(payloads))
-	for i, payload := range payloads {
-		if err := json.Unmarshal(payload, &closes[i]); err != nil {
-			t.Fatalf("decode a row that closes pull requests: %v", err)
-		}
-	}
-	return closes
+	return issueOutboxOf(t, pool, "LEGION-208", "task_pull_requests_close")
 }
 
 // mergesAfterTwo is the root standing in merging on a plan of three tasks: a needs b and c, so a
@@ -71,7 +54,7 @@ func toldNoClose(t *testing.T, pool *pgxpool.Pool, key, after string) {
 	t.Helper()
 	for _, kind := range []record.NoticeKind{"pr-closed-others-open", "pr-closed-unmerged"} {
 		if told := noticesOf(t, pool, key, kind); len(told) != 0 {
-			t.Fatalf("after %s %s's architect holds %s %+v, want none: Legion closed the pull request itself after the work it holds merged", after, key, kind, told)
+			t.Fatalf("after %s %s's architect holds %s %+v, want none: the work it holds merged", after, key, kind, told)
 		}
 	}
 	if reads := branchReadsOf(t, pool, key); len(reads) != 0 {
@@ -79,34 +62,24 @@ func toldNoClose(t *testing.T, pool *pgxpool.Pool, key, after string) {
 	}
 }
 
-// The merge of the pull request of the task that merges queues the close of each other task's open
-// pull request, and Legion closes them itself (closeOtherTaskPullRequests). The close GitHub then
-// reports for each is no close without a merge: the work it holds merged in #42. So neither the
-// close of #45, while #46 is still open, nor the close of #46, the last one, tells the architect
-// anything, and neither queues the read of the task branches that decides a close without a merge.
-// A person's close of #45 before the merge is a close without a merge, and the architect is told as
-// before, in pr-closed-others-open, naming #45 closed and #42 and #46 still open.
-//
-// The fault it catches is the close of a pull request that the merge queued, told to the owner as
-// a close without a merge, and the last one decided as one (its control is the person's close,
-// which a closed handler that told nobody of any close would also leave untold).
-func TestLegionsCloseOfTheOtherTasksPullRequestsAfterTheMergeTellsNobody(t *testing.T) {
+// A sibling's close after the owning pull request merged is not reported as lost work.
+// Before the merge, the same close still tells the architect what remains open.
+func TestSiblingPullRequestCloseAfterTheMergeTellsNobody(t *testing.T) {
 	t.Parallel()
 
-	t.Run("Legion's own close after the merge", func(t *testing.T) {
+	t.Run("the merger closes obsolete work after the merge", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := mergesAfterTwo(t)
 		mustTake(t, "the merge of #42", apply("merged-42", ownMergedFact()))
-		want := []record.TaskPullRequestsClose{{Generation: 1, Numbers: []int{45, 46}, Comment: "Merged in #42."}}
-		if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, want) {
-			t.Fatalf("premise: the rows that close pull requests after the merge of #42 = %+v, want %+v", closes, want)
+		if closes := pullRequestCloses(t, pool); len(closes) != 0 {
+			t.Fatalf("the daemon queued sibling closes %+v; want none", closes)
 		}
-		mustTake(t, "Legion's close of #45", apply("closed-45", closeOf(45, 2)))
-		toldNoClose(t, pool, "LEGION-208", "Legion's close of #45")
-		mustTake(t, "Legion's close of #46", apply("closed-46", closeOf(46, 3)))
-		toldNoClose(t, pool, "LEGION-208", "Legion's close of #46")
+		mustTake(t, "the merger's close of #45", apply("closed-45", closeOf(45, 2)))
+		toldNoClose(t, pool, "LEGION-208", "the merger's close of #45")
+		mustTake(t, "the merger's close of #46", apply("closed-46", closeOf(46, 3)))
+		toldNoClose(t, pool, "LEGION-208", "the merger's close of #46")
 		if pr := storedPullRequest(t, pool, "sjawhar/legion", 46); pr == nil || pr.State != record.PullRequestClosed {
-			t.Fatalf("after Legion's close of #46 the record holds %+v, want it closed", pr)
+			t.Fatalf("after the merger closes #46 the record holds %+v, want it closed", pr)
 		}
 	})
 

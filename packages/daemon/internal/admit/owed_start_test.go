@@ -72,39 +72,6 @@ func startsOfForProject(t *testing.T, pool *pgxpool.Pool, project, issue string)
 	return rows
 }
 
-// runBranchRows finishes the issue_branch row of each of issues, as that row's lane does once
-// GitHub holds the branch: the starts queued behind it are held by it until it is gone.
-func runBranchRows(t *testing.T, pool *pgxpool.Pool, issues ...string) {
-	t.Helper()
-	inTx(t, pool, func(tx pgx.Tx) {
-		ctx := context.Background()
-		rows, err := tx.Query(ctx, `select id from outbox where kind = 'issue_branch' and issue = any($1) order by id`, issues)
-		if err != nil {
-			t.Fatalf("list the branch rows of %v: %v", issues, err)
-		}
-		var ids []int64
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				t.Fatalf("scan a branch row: %v", err)
-			}
-			ids = append(ids, id)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			t.Fatalf("read the branch rows of %v: %v", issues, err)
-		}
-		if len(ids) != len(issues) {
-			t.Fatalf("the branch rows of %v are %v, want one each: every member past admitted gets one", issues, ids)
-		}
-		for _, id := range ids {
-			if err := record.NewStore().FinishOutbox(ctx, tx, id, ""); err != nil {
-				t.Fatalf("finish the branch row %d: %v", id, err)
-			}
-		}
-	})
-}
-
 // midPhaseChild records key in root's tree standing mid-phase at stands, with the phases row and
 // the claim of the role that works it as the tree's close left it: suspended by the daemon's own
 // suspend of every claim, since a close retires nothing of the record and only a worker's own
@@ -135,11 +102,11 @@ func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands ph
 // A3's eighth return, which is admission's own start rather than a transition: a re-admitted
 // tree whose two children stand mid-phase. The child in testing waits for a slot of its own;
 // the tree's root slot does not cover it. The retro child has no live binding, so its start
-// needs no slot and is claimable as soon as the branch row ahead of it runs.
+// needs no slot and is claimable at once.
 //
 // The promotion writes everything but the tasks in the fact's own transaction: the root's new
-// generation and Dispatch status, each child's branch row, and a task-less start of each role of
-// a member that holds a claim row, the durable record that the role has run (startMidPhaseMembers),
+// generation and Dispatch status, and a task-less start of each role of a member that holds a
+// claim row, the durable record that a role has run (startMidPhaseMembers),
 // so the sessions a member has are brought back and answer while its work waits. Each child of
 // this fixture has run one role, the one whose phase it stands in, so no task-less start is
 // written for either of them. Each child then has exactly one start, the phase worker's, which
@@ -189,11 +156,6 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	if !holdsSlot(t, pool, root) || holdsSlot(t, pool, testing_) || holdsSlot(t, pool, retro) {
 		t.Fatalf("the slots are %#v, want the root's alone while the cap is one", slots(t, pool))
 	}
-	// Every start of an issue waits behind that issue's own branch row, which the promotion
-	// queued first so that no role starts before its branch exists on GitHub (store.go's
-	// outboxInOrder). Running those rows, as their lane does, leaves the slot as the one thing
-	// still holding a task back.
-	runBranchRows(t, pool, testing_, retro)
 	for child, want := range map[string]struct {
 		role  claim.Role
 		phase phase.Phase

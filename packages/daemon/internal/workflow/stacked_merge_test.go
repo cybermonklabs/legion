@@ -1005,7 +1005,7 @@ func mergedIntoTheRootsBranch(t *testing.T) (*pgxpool.Pool, func(id string, fact
 // (merged), and the clear its re-entry makes saved none of that merge (record's clearPullRequests):
 // it kept only the clock. So its merge history shows another row and no merge, and a next change
 // of it, were the request for new work to open one, starts at no branch (nextChangeStartAt) and
-// its branch row starts from no merge (record.IssueBranchOf), never from the other issue's branch.
+// its working copy is not told to start from the other issue's branch.
 //
 // That history is PARTIAL, no positive evidence of a merge, so a todo on the closed child waits for
 // its merge read unless a person confirmed that its work never merged (RouteRequest). The fixture
@@ -1074,9 +1074,6 @@ func TestAStackedChildRunAgainIsNotReadAsMerged(t *testing.T) {
 	// past, so its next change's starts carry no start at the branch and wait for no head.
 	if at := nextChangeStartAt(change); at != nil {
 		t.Errorf("the start of %s's next change = %+v, want no start at the branch: its run merged nothing in its own repository", child, at)
-	}
-	if from := record.IssueBranchOf(change).From; from != nil {
-		t.Errorf("the branch row of %s's next change starts from %+v, want no merge to start from", child, from)
 	}
 }
 

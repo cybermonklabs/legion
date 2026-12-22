@@ -44,18 +44,14 @@ type taskBranchRig struct {
 	nextRow int64
 }
 
-// plannedTask is a task of the stored plan: its id and the ids it needs. Each has one implementer
-// step.
+// plannedTask describes one task with one step, an implementation unless specified.
 type plannedTask struct {
 	id       string
 	needs    []string
 	stepType stepplan.Type
 }
 
-// plannedRows is the rows of version of the plan of taskBranchIssue that gives tasks, each waiting
-// at no act with one implementer step. Where more than one of tasks is needed by no other, the plan
-// ends with z, waiting, which needs each of those: its one task that no task needs, as intake
-// requires (record.HoldPlanSinks). The rig starts only tasks, never z.
+// Add a waiting sink when the plan has several leaves so the stored plan has one merging task.
 func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.PlanStep) {
 	issue := taskBranchIssue
 	var rows []record.PlanTask
@@ -69,10 +65,13 @@ func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.
 	}
 	for _, task := range tasks {
 		role, kind := "implementer", task.stepType
-		if kind == "" {
+		switch kind {
+		case "":
 			kind = stepplan.TypeImplementation
-		} else if kind == stepplan.TypeReview {
+		case stepplan.TypeReview:
 			role = "reviewer"
+		case stepplan.TypeTesting:
+			role = "tester"
 		}
 		rows = append(rows, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: task.id, PlanVersion: version, BlockText: "Task " + task.id + ".",
 			Needs: task.needs, State: record.TaskWaiting})
@@ -81,13 +80,8 @@ func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.
 	return rows, steps
 }
 
-// newTaskBranchRig stores taskBranchIssue and its plan of tasks, starts each task in the order of
-// their ids as the start of tasks does (its branch given, record.Store.AssignTaskBranch, then the
-// task moved to running at its first step, whose step waits for its join, record.Store.WaitForJoin,
-// attempt 1), and stands up the executor, which applies the end of each join through the real
-// workflow engine, and the fake GitHub. Any request the fake does not serve fails the test. Each
-// rig is the store as the start of tasks leaves it with a plan of several tasks that register_plan
-// took. Every step gets its own agent through record.NameAgents, so none waits for a shared agent.
+// newTaskBranchRig seeds started tasks and dispatches their outbox rows against real Git refs.
+// Only tasks without an implementation step wait for the daemon to prepare their pull request.
 func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 	t.Helper()
 	ctx := context.Background()
@@ -98,7 +92,8 @@ func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 		}
 	}})
 	rig.runner = &outbox{log: quietLogger(), pool: rig.pool, dispatchProject: "LEGION", records: rig.records, tokens: roleTokens{}, project: "legion", githubAPI: api, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	rig.runner.handlers = []intake.Handler{workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)}
+	engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	rig.runner.handlers = []intake.Handler{engine}
 	issue := taskBranchIssue
 	v := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
 	rows, steps := plannedRows(1, tasks)
@@ -108,21 +103,23 @@ func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 			return err
 		}
 		for _, task := range tasks {
-			if _, err := rig.records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, rig.records, issue.Key, issue.Generation, task.id)); err != nil {
+			id := storedTaskID(t, tx, rig.records, issue.Key, issue.Generation, task.id)
+			if _, err := rig.records.AssignTaskBranch(ctx, tx, id); err != nil {
 				return err
 			}
-			if err := rig.records.MoveTask(ctx, tx, storedTaskID(t, tx, rig.records, issue.Key, issue.Generation, task.id), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+			if err := rig.records.MoveTask(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 				return err
 			}
-			if _, err := rig.records.WaitForJoin(ctx, tx, issue.Key, issue.Generation, task.id, time.Now()); err != nil {
-				return err
+			if task.stepType != "" && task.stepType != stepplan.TypeImplementation {
+				if _, err := rig.records.WaitForJoin(ctx, tx, issue.Key, issue.Generation, task.id, time.Now()); err != nil {
+					return err
+				}
 			}
 		}
-		return nil
+		return engine.WriteIssue(ctx, tx, issue)
 	}); err != nil {
 		t.Fatalf("store the plan of %s: %v", issue.Key, err)
 	}
-	putOutboxIssue(t, rig.pool, rig.records, taskBranchIssue)
 	return rig
 }
 
@@ -329,7 +326,7 @@ func (rig *taskBranchRig) refs(t *testing.T) string {
 // branch or one of its own, and joins nothing.
 func TestATaskWithNoNeedsStartsAtTheDefaultBranch(t *testing.T) {
 	t.Parallel()
-	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
+	rig := newTaskBranchRig(t, plannedTask{id: "a", stepType: stepplan.TypeTesting}, plannedTask{id: "b", stepType: stepplan.TypeReview})
 	main := rig.github.Head(t, "main")
 	for _, id := range []string{"a", "b"} {
 		rig.run(t, id)
@@ -357,13 +354,14 @@ func TestATaskWithNoNeedsStartsAtTheDefaultBranch(t *testing.T) {
 // where a generation that gave the name no task before makes the branch at main's head).
 func TestANextChangesTaskStartsAtItsBasesHeadNow(t *testing.T) {
 	t.Parallel()
-	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
+	tasks := []plannedTask{{id: "a"}, {id: "b", stepType: stepplan.TypeTesting}}
+	rig := newTaskBranchRig(t, tasks...)
 	rig.runner.handlers = []intake.Handler{&outboxFactHandler{}}
 	old := rig.github.Commit(t, rig.branch(t, "b"), map[string]string{"b.txt": "b\n"}, "b at generation 1")
 	main := rig.github.Commit(t, "main", map[string]string{"b.txt": "b\n"}, "the merge of generation 1")
 	next := taskBranchIssue
 	next.Generation, next.NextChange = 2, 2
-	rows, steps := plannedRows(1, []plannedTask{{id: "a"}, {id: "b"}})
+	rows, steps := plannedRows(1, tasks)
 	for i := range rows {
 		rows[i].Generation = next.Generation
 	}
@@ -411,7 +409,7 @@ func TestANextChangesTaskStartsAtItsBasesHeadNow(t *testing.T) {
 // A task that needs one task starts at the head of that task's branch.
 func TestATaskWithOneNeedStartsAtItsHead(t *testing.T) {
 	t.Parallel()
-	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "d", needs: []string{"a"}})
+	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "d", needs: []string{"a"}, stepType: stepplan.TypeTesting})
 	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 
 	rig.run(t, "d")
@@ -422,7 +420,7 @@ func TestATaskWithOneNeedStartsAtItsHead(t *testing.T) {
 }
 
 // twoNeeds is a plan whose task d needs tasks a and c, in that order.
-var twoNeeds = []plannedTask{{id: "a"}, {id: "c"}, {id: "d", needs: []string{"a", "c"}}}
+var twoNeeds = []plannedTask{{id: "a"}, {id: "c"}, {id: "d", needs: []string{"a", "c"}, stepType: stepplan.TypeTesting}}
 
 // A task that needs two tasks starts from their join: its branch starts at the first need's head,
 // in the order of its needs, and the second need is merged into it, so the branch's head is a merge
@@ -796,7 +794,6 @@ func TestAStartAgainJoinsANeedItLacks(t *testing.T) {
 
 	rig.run(t, "d")
 
-	// A multi-need join now puts the needs' heads on .join, not directly on d.
 	join := rig.github.Head(t, rig.branch(t, "d")+".join")
 	if join == "" {
 		t.Fatal("GitHub has no join branch for task d")
@@ -822,7 +819,7 @@ func TestATaskBranchRowThatServesNoStartingTaskFinishesWithoutActing(t *testing.
 	t.Parallel()
 	for _, name := range []string{"removed task", "lingering tree", "stale generation", "current unfenced row"} {
 		t.Run(name, func(t *testing.T) {
-			rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
+			rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b", stepType: stepplan.TypeTesting})
 			row, err := rig.rowOf(taskBranchIssue.Generation, "b")
 			if err != nil {
 				t.Fatal(err)

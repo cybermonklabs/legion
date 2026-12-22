@@ -673,8 +673,8 @@ func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue reco
 	if err != nil || !own {
 		return err
 	}
-	read := record.TaskBranch{Generation: issue.Generation, Task: task.Task, Attempt: task.JoinAttempt,
-		ReadAttestations: true, AttestationPosition: task.Place.Position, AttestationEntry: run.Entry.Entry}
+	read := record.TaskAttestationRead{Generation: issue.Generation, Task: task.Task, Attempt: task.JoinAttempt,
+		AttestationPosition: task.Place.Position, AttestationEntry: run.Entry.Entry}
 	queued, err := e.store.TaskAttestationReadQueued(ctx, tx, issue.Key, read)
 	if err != nil || queued {
 		return err

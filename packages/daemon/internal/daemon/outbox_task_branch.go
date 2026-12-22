@@ -71,40 +71,39 @@ func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubre
 // (record.PlanTask.JoinAttempt), a row that a stop and a later start of the task left behind. A row
 // of a task its plan no longer holds, of a generation the issue has left, or of a tree that lingers
 // finishes without acting too, as issueBranch's does.
-func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload record.TaskBranch) error {
+func (r *outbox) readBranchTask(ctx context.Context, row record.OutboxRow, generation uint64, id string) (record.Issue, *record.StoredPlan, record.PlanTask, error) {
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
-		return err
+		return record.Issue{}, nil, record.PlanTask{}, err
 	}
-	if payload.Generation != issue.Generation {
-		r.log.Info("outbox task branch serves an earlier generation; finished without acting", "row", row.ID, "issue", issue.Key,
-			"task", payload.Task, "generation", payload.Generation, "current", issue.Generation)
-		return nil
+	if generation != issue.Generation {
+		return issue, nil, record.PlanTask{}, nil
 	}
 	root, err := r.root(ctx, issue)
-	if err != nil {
-		return err
-	}
-	if root != nil && root.Lingers() {
-		r.log.Info("outbox task branch of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key,
-			"task", payload.Task, "tree", issue.Tree)
-		return nil
+	if err != nil || root != nil && root.Lingers() {
+		return issue, nil, record.PlanTask{}, err
 	}
 	var stored *record.StoredPlan
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		stored, err = r.records.Plan(ctx, tx, issue.Key, payload.Generation)
+		stored, err = r.records.Plan(ctx, tx, issue.Key, generation)
 		return err
 	}); err != nil {
-		return fmt.Errorf("read the plan of %s for the branch of its task %s: %w", issue.Key, payload.Task, err)
+		return issue, nil, record.PlanTask{}, fmt.Errorf("read task %s of %s for outbox row %d: %w", id, issue.Key, row.ID, err)
 	}
-	task, ok := stored.TaskOf(payload.Task)
+	task, ok := stored.TaskOf(id)
 	if !ok {
-		r.log.Info("outbox task branch of a task the plan no longer holds; finished without acting", "row", row.ID, "issue", issue.Key,
-			"task", payload.Task, "generation", payload.Generation)
-		return nil
+		return issue, nil, record.PlanTask{}, nil
 	}
-	if payload.ReadAttestations {
-		return r.readTaskAttestations(ctx, payload, issue, stored, task)
+	return issue, stored, task, nil
+}
+
+func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload record.TaskBranch) error {
+	issue, stored, task, err := r.readBranchTask(ctx, row, payload.Generation, payload.Task)
+	if err != nil || stored == nil {
+		return err
+	}
+	if stored.Implements(task.Task) {
+		return nil
 	}
 	if task.State != record.TaskRunning || task.StepWait != record.StepWaitJoin || task.JoinAttempt != payload.Attempt {
 		r.log.Info("outbox task branch of a join the task's step does not wait for; finished without acting", "row", row.ID, "issue", issue.Key,
@@ -141,21 +140,11 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 	}
 	branch := task.BranchOf(issue.Key)
 	conflicts, unmerged, github, repo, err := r.joinBranchAt(ctx, row, payload.Heads, issue, task.Task, branch, needs, stored.TaskAttestations)
-	var missing *needBranchMissing
-	if errors.As(err, &missing) {
-		return r.joinCannotEnd(ctx, row, issue, task, missing)
-	}
 	if err != nil {
 		return fmt.Errorf("make the branch %s of task %s of %s: %w", branch, task.Task, issue.Key, err)
 	}
-	if !stored.Implements(task.Task) {
-		base, err := stored.BaseOf(issue, task.Task)
-		if err != nil {
-			return err
-		}
-		if err := r.openTaskPullRequest(ctx, github, repo, issue, task.Task, branch, base); err != nil {
-			return fmt.Errorf("open the pull request of task %s of %s, which no step of it implements: %w", task.Task, issue.Key, err)
-		}
+	if err := r.openTaskPullRequest(ctx, github, repo, issue, task.Task, branch, issue.DefaultBranch); err != nil {
+		return fmt.Errorf("open the pull request of task %s of %s, which no step of it implements: %w", task.Task, issue.Key, err)
 	}
 	var head string
 	if stored.TaskAttestations {
@@ -396,7 +385,7 @@ func (r *outbox) keepTaskBranchHeads(ctx context.Context, row record.OutboxRow, 
 }
 
 // needBranchMissing is a join that cannot end: GitHub has no branch, branch, of the need need, so
-// the row waits for that branch on its backoff (joinCannotEnd).
+// the row retries until the need's branch exists.
 type needBranchMissing struct {
 	need, branch string
 	err          error
@@ -413,27 +402,6 @@ func (e *needBranchMissing) Unwrap() error { return e.err }
 func mergeBaseMissing(err error) bool {
 	var answer *githubrest.Answer
 	return errors.As(err, &answer) && strings.Contains(answer.Body, "Base does not exist")
-}
-
-// taskJoinToldPrefix begins the last error of a task_branch row whose join cannot end once its
-// task's owner is told (joinCannotEnd), the one record that the notice was written, so the row's
-// next 404 tells nobody again; a try that fails for another cause between two such answers
-// replaces the last error, and the next 404 tells again.
-const taskJoinToldPrefix = "the owner is told: "
-
-// joinCannotEnd is the failure of the row of task of issue whose join waits for missing, a need's
-// branch GitHub does not have: the row tries again on its backoff, the task's step keeps its wait
-// for the join, and at the row's first such answer the issue's architect, the task's owner, is told
-// once, in a task-join-failed notice that names the task, the need and the branch.
-func (r *outbox) joinCannotEnd(ctx context.Context, row record.OutboxRow, issue record.Issue, task record.PlanTask, missing *needBranchMissing) error {
-	words := fmt.Sprintf("task %s of %s waits for the join of its needs: GitHub has no branch %s of its need %s", task.Task, issue.Key, missing.branch, missing.need)
-	if !strings.HasPrefix(row.LastError, taskJoinToldPrefix) {
-		notice := record.Notice{Kind: record.TaskJoinFailedNotice, Role: claim.RoleArchitect, Reason: words + ". Push that branch again, or stop the task with stop_task."}
-		if err := r.enqueueNotice(ctx, issue.Key, notice.Kind, notice); err != nil {
-			return err
-		}
-	}
-	return fmt.Errorf("%s%s: %w", taskJoinToldPrefix, words, missing.err)
 }
 
 // needHeads is the commit each need's branch is merged at, by branch: under task attestations

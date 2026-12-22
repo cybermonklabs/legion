@@ -1145,12 +1145,10 @@ type Issue struct {
 	// (record.StoredWait), read in this state's own snapshot. Absent from every issue of the body
 	// served a caller below the verifying entry (withoutCloseWait).
 	CloseWait *CloseWaitView `json:"closeWait,omitempty"`
-	// BranchRefused is the refusal for good of the issue's branch row at the generation it stands
-	// in now (BranchRefusedView): the create or the move of its branch was refused in a way a retry
-	// meets again, so the row ended rather than retried. Absent while no such refusal stands, and
-	// from every issue of the body served a caller below the branch-refused entry
-	// (withoutBranchRefused).
-	BranchRefused *BranchRefusedView `json:"branchRefused,omitempty"`
+	// BranchRefused is the optional field that older daemon builds served when a branch write
+	// failed. Only the contracts that carried it can encode it.
+	BranchRefused          *BranchRefusedView `json:"branchRefused,omitempty"`
+	branchRefusedForCaller bool
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (record.Issue.ClaimLeft): absent where the record holds none, since a release
 	// that takes the claim, or that finds none, clears it, and absent on an issue the workflow does
@@ -1297,15 +1295,13 @@ func (c TaskCountsView) MarshalJSON() ([]byte, error) {
 	}{wire: wire(c), Rounds: roundsStandIn})
 }
 
-// BranchRefusedView is a branch row refused for good, as the state shows it (record.BranchRefusal):
-// the outbox row, what it wrote (`create` or `move`), the refusal's kind, the row's error as the
-// row kept it, and when it was refused.
+// BranchRefusedView is the historical branch refusal wire shape.
 type BranchRefusedView struct {
-	Row    int64              `json:"row"`
-	Write  record.BranchWrite `json:"write"`
-	Kind   string             `json:"kind"`
-	Reason string             `json:"reason"`
-	At     time.Time          `json:"at"`
+	Row    int64     `json:"row"`
+	Write  string    `json:"write"`
+	Kind   string    `json:"kind"`
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
 }
 
 // PodHoldView is one pod's standing hold as the state shows it (store.PodHold): Reason, the idle
@@ -1522,6 +1518,9 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 	}
 	if i.startWaitsHidden {
 		out.StartWaitsForPod = nil
+	}
+	if !i.branchRefusedForCaller {
+		out.BranchRefused = nil
 	}
 	return json.Marshal(out)
 }
@@ -2447,8 +2446,7 @@ type PendingStatusWrite struct {
 // time, in the order they were queued, so a start, a suspend or a workspace removal waits while an
 // earlier one of its issue is under a live lease. WaitedSeconds counts from the moment the row
 // became due (its next_at), so a retried row's earlier backoffs are not counted as waiting on its
-// sibling; WaitsOn is the id of the running row — or, for a role's start fenced behind its issue's
-// branch row, that branch row while it runs.
+// sibling; WaitsOn is the id of the running row.
 type HeldOutboxRow struct {
 	ID            int64  `json:"id"`
 	Kind          string `json:"kind"`

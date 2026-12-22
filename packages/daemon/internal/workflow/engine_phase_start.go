@@ -409,11 +409,8 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 	return e.notice(ctx, tx, issue.Key, ChildStartedNotice(issue.Key, issue.Tree, first, waited))
 }
 
-// gateOpened moves an admitted member of a tree whose gate is open into the first step of its
-// plan, behind a row creating its branch (record.IssueBranch): its first worker's start waits for
-// that row, so no worker's push is the one that creates the branch. A member whose earlier row a
-// linger dropped, or one admitted before the daemon queued such rows, gets its row here. The plan
-// is settled first (planFirstStep). issue stands at admitted: it is a member the waiting line
+// gateOpened starts the first steps of an admitted member whose tree's gate is open. It settles
+// the plan first (planFirstStep). The issue stands at admitted: the waiting line
 // offers its first step (record.LineFirstPhase). Whatever the plan's count of tasks, each task
 // whose needs are done starts at its first step (startReady), which writes the plan node after the
 // first task's status and tells the architect the gate's opening once, after that task's start
@@ -426,18 +423,13 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 // generation (CarryPlan), starts no task: it holds the issue (HoldForSinks), and the version its
 // architect registers ends the hold.
 //
-// A child's own architect starts between the branch row and the first worker's start
-// (StartFirstPhase says why here): the start childArchitectStart writes, with no phase, entry or
-// slot mark and a task only while the open next change carries a request (requestedTask), so it
-// waits for the branch row as every start of the issue does and for no slot. It is queued before
-// the first worker's start because the outbox runs an issue's starts one at a time, oldest first,
+// A child's own architect starts before its first worker (StartFirstPhase says why here). Its
+// start has no phase, entry or slot mark and names a task only while the next change carries a
+// request (requestedTask). The outbox tries an issue's starts one at a time, oldest first,
 // so the architect's claim exists by that worker's launch. That is the order the outbox tries, not
 // one it holds to: a start that fails and backs off holds back none of the rows behind it.
 func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if err := e.planFirstStep(ctx, tx, issue); err != nil {
-		return err
-	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue)); err != nil {
 		return err
 	}
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {

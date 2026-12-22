@@ -266,6 +266,7 @@ func (v *issueVolume) awaitCodegraphBuild(t *testing.T, dir string, round int) {
 func TestWorkingCopyOfTheIssuesOwnBranchIsTheIssuesWorkspace(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
+	v.git(t, "--git-dir="+v.env["WINIT_REMOTE"], "update-ref", "refs/heads/legion/"+workingCopyIssue, "refs/heads/main")
 	ws := v.issueCopy(t)
 	operation := v.lastOperation(t, ws)
 
@@ -296,6 +297,185 @@ func mergedIssue(t *testing.T) (v *issueVolume, ws, head string) {
 	v.git(t, "--git-dir="+remote, "update-ref", "refs/heads/main", squash)
 	v.git(t, "--git-dir="+remote, "update-ref", "refs/heads/legion/"+workingCopyIssue, squash)
 	return v, ws, head
+}
+
+// useRefCreateEndpoint directs git to the fixture repository while making the command's
+// GitHub ref-create call use the fixture's GitHub CLI. Only a create of an absent ref can
+// succeed through this endpoint.
+func (v *issueVolume) useRefCreateEndpoint(t *testing.T) {
+	t.Helper()
+	const url = "https://github.com/acme/widgets.git"
+	remote := v.env["WINIT_REMOTE"]
+	gitDir := "--git-dir=" + filepath.Join(v.clone(), ".git")
+	v.git(t, gitDir, "config", "url."+remote+".insteadOf", url)
+	v.git(t, gitDir, "config", "remote.origin.url", url)
+	bin := t.TempDir()
+	gh := `#!/bin/sh
+set -eu
+test "$1" = api
+shift
+ref= sha= method= api=
+while test "$#" -gt 0; do
+	case "$1" in
+		-X|--method) method=$2; shift ;;
+		-f|-F|--raw-field|--field) case "$2" in
+			ref=*) ref=${2#ref=} ;;
+			sha=*) sha=${2#sha=} ;;
+			*) exit 4 ;;
+		esac; shift ;;
+		repos/acme/widgets/git/refs) api=$1 ;;
+		*) exit 4 ;;
+	esac
+	shift
+done
+test "$method" = POST
+test -n "$api" && test -n "$ref" && test -n "$sha"
+"$WINIT_REAL_GIT" --git-dir="$WINIT_REMOTE" update-ref "$ref" "$sha" ""
+printf '{"ref":"%s","object":{"sha":"%s"}}\n' "$ref" "$sha"
+`
+	if err := execfile.Write(filepath.Join(bin, "gh"), []byte(gh), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	v.env["PATH"] = bin + string(filepath.ListSeparator) + v.env["PATH"]
+}
+
+func TestWorkingCopyMovesOriginAndTheWorkspaceAfterASquash(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"deleted branch", "kept branch", "ancestor of the merged head"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			v, ws, before := mergedIssue(t)
+			v.useRefCreateEndpoint(t)
+			const branch = "legion/" + workingCopyIssue
+			const ref = "refs/heads/" + branch
+			gitDir := "--git-dir=" + v.env["WINIT_REMOTE"]
+			want := v.remoteCommit(t, "refs/heads/main")
+			switch name {
+			case "deleted branch":
+				v.git(t, gitDir, "update-ref", "-d", ref)
+			case "kept branch":
+				v.git(t, gitDir, "update-ref", ref, before)
+			case "ancestor of the merged head":
+				v.git(t, gitDir, "update-ref", ref, before+"^")
+			}
+			code, stdout, stderr := v.workingCopy("--branch", branch, "--base", "main", "--merged-head", before)
+			if code != 0 || stdout != ws+"\n" {
+				t.Fatalf("working-copy after squash: exit %d, stdout %q, stderr %q; want %s", code, stdout, stderr, ws)
+			}
+			if got := v.remoteCommit(t, ref); got != want {
+				t.Errorf("origin %s = %s; want squash commit %s", branch, got, want)
+			}
+			if got := v.commitAt(t, ws, "@-"); got != want {
+				t.Errorf("workspace parent = %s; want squash commit %s", got, want)
+			}
+		})
+	}
+}
+
+func TestWorkingCopyCreatesMissingBranchesAtTheRequestedStart(t *testing.T) {
+	t.Parallel()
+	for _, branch := range []string{"legion/" + workingCopyIssue, "legion/" + workingCopyIssue + ".a"} {
+		for _, from := range []bool{false, true} {
+			name := branch + "/default"
+			if from {
+				name = branch + "/from"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				v := newIssueVolume(t).withRemote(t, "main")
+				remote := v.env["WINIT_REMOTE"]
+				ws := v.issueCopy(t)
+				v.useRefCreateEndpoint(t)
+				v.commitAddingAFile(t, remote, "refs/heads/main", "refs/heads/release", "release.txt", "the new default\n")
+				v.commitAddingAFile(t, remote, "refs/heads/main", "refs/heads/input", "input.txt", "the task input\n")
+				v.git(t, "--git-dir="+remote, "symbolic-ref", "HEAD", "refs/heads/release")
+				want := v.remoteCommit(t, "refs/heads/release")
+				other := v.remoteCommit(t, "refs/heads/input")
+				args := []string{"--branch", branch}
+				if from {
+					want, other = other, want
+					args = append(args, "--from", want)
+				}
+				dir := ws
+				if strings.HasSuffix(branch, ".a") {
+					dir = filepath.Join(filepath.Dir(ws), strings.ToLower(workingCopyIssue)+".a")
+				}
+				assertStart := func(args ...string) {
+					t.Helper()
+					code, stdout, stderr := v.workingCopy(args...)
+					if code != 0 || stdout != dir+"\n" {
+						t.Fatalf("working-copy %q: exit %d, stdout %q, stderr %q; want %s", args, code, stdout, stderr, dir)
+					}
+					if got := v.remoteCommit(t, "refs/heads/"+branch); got != want {
+						t.Errorf("origin %s = %s; want %s", branch, got, want)
+					}
+					if got := v.commitAt(t, dir, "@-"); got != want {
+						t.Errorf("working-copy parent = %s; want %s", got, want)
+					}
+				}
+				assertStart(args...)
+				assertStart("--branch", branch, "--from", other)
+			})
+		}
+	}
+}
+
+func TestWorkingCopyKeepsLaterWorkAfterASquash(t *testing.T) {
+	t.Parallel()
+	v, ws, head := mergedIssue(t)
+	v.useRefCreateEndpoint(t)
+	const branch = "legion/" + workingCopyIssue
+	const ref = "refs/heads/" + branch
+	v.commitAddingAFile(t, v.env["WINIT_REMOTE"], head, ref, "later.txt", "work after the merged head\n")
+	later := v.remoteCommit(t, ref)
+
+	code, stdout, stderr := v.workingCopy("--branch", branch, "--base", "main", "--merged-head", head)
+	if code != 0 || stdout != ws+"\n" {
+		t.Fatalf("working-copy after later work: exit %d, stdout %q, stderr %q; want %s", code, stdout, stderr, ws)
+	}
+	if got := v.remoteCommit(t, ref); got != later {
+		t.Errorf("origin %s = %s; want later work %s", branch, got, later)
+	}
+	if got := v.commitAt(t, ws, "@-"); got != later {
+		t.Errorf("workspace parent = %s; want later work %s", got, later)
+	}
+}
+
+func TestWorkingCopyDoesNotOverwriteAPushAfterItReadsTheBranch(t *testing.T) {
+	t.Parallel()
+	v, ws, head := mergedIssue(t)
+	v.useRefCreateEndpoint(t)
+	const branch = "legion/" + workingCopyIssue
+	const ref = "refs/heads/" + branch
+	remote := v.env["WINIT_REMOTE"]
+	v.git(t, "--git-dir="+remote, "update-ref", ref, head)
+	v.commitAddingAFile(t, remote, head, "refs/heads/racing-push", "racing.txt", "work pushed meanwhile\n")
+	later := v.remoteCommit(t, "refs/heads/racing-push")
+	bin := t.TempDir()
+	script := `#!/bin/sh
+set -eu
+if [ "$2" = push ]; then
+	"$WINIT_REAL_GIT" --git-dir="$WINIT_REMOTE" update-ref "$WINIT_RACE_REF" "$WINIT_RACE_HEAD"
+fi
+GIT_ALLOW_PROTOCOL="${GIT_ALLOW_PROTOCOL-}:file" exec "$WINIT_REAL_GIT" "$@"
+`
+	if err := execfile.Write(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	v.env["PATH"] = bin + string(filepath.ListSeparator) + v.env["PATH"]
+	v.env["WINIT_RACE_REF"] = ref
+	v.env["WINIT_RACE_HEAD"] = later
+
+	code, stdout, stderr := v.workingCopy("--branch", branch, "--base", "main", "--merged-head", head)
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "stale info") {
+		t.Fatalf("working-copy raced a push: exit %d, stdout %q, stderr %q; want a stale lease refusal", code, stdout, stderr)
+	}
+	if got := v.remoteCommit(t, ref); got != later {
+		t.Errorf("origin %s = %s; want the push that raced the lease, %s", branch, got, later)
+	}
+	if got := v.commitAt(t, ws, "@-"); got != head {
+		t.Errorf("workspace parent = %s after the refused push; want %s", got, head)
+	}
 }
 
 // A next change's task names `legion working-copy --branch legion/<KEY> --base <base>
@@ -349,12 +529,15 @@ func TestWorkingCopyStartsTheIssuesWorkspaceAtItsBranchAfterAMerge(t *testing.T)
 func TestWorkingCopyRefusesToLeaveWorkBehind(t *testing.T) {
 	t.Parallel()
 	v, ws, head := mergedIssue(t)
+	const branch = "legion/" + workingCopyIssue
+	const ref = "refs/heads/" + branch
+	v.git(t, "--git-dir="+v.env["WINIT_REMOTE"], "update-ref", ref, head)
 	left := filepath.Join(ws, "left.txt")
 	if err := os.WriteFile(left, []byte("work no bookmark holds\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	code, stdout, stderr := v.workingCopy("--branch", "legion/"+workingCopyIssue, "--base", "main", "--merged-head", head)
+	code, stdout, stderr := v.workingCopy("--branch", branch, "--base", "main", "--merged-head", head)
 	work := v.commitAt(t, ws, "@")
 	if code != 1 || stdout != "" || !strings.HasPrefix(stderr, "legion working-copy: ") ||
 		!strings.Contains(stderr, work) || !strings.Contains(stderr, "bookmark create") {
@@ -362,6 +545,9 @@ func TestWorkingCopyRefusesToLeaveWorkBehind(t *testing.T) {
 	}
 	if parent := v.commitAt(t, ws, "@-"); parent != head {
 		t.Fatalf("the refused start moved the working copy onto %s, want it left on %s", parent, head)
+	}
+	if got := v.remoteCommit(t, ref); got != head {
+		t.Fatalf("the refused start moved origin %s to %s, want it left on %s", branch, got, head)
 	}
 	if body, err := os.ReadFile(left); err != nil || string(body) != "work no bookmark holds\n" {
 		t.Fatalf("the work left behind reads %q, %v after the refusal, want it as it was written", body, err)
@@ -451,6 +637,7 @@ func TestWorkingCopyRefusesWhatItCannotActOn(t *testing.T) {
 	}{
 		{name: "no --branch", args: []string{"--base", "main", "--merged-head", head}, code: 2, says: "--branch"},
 		{name: "--base without --merged-head", args: []string{"--branch", "legion/" + workingCopyIssue, "--base", "main"}, code: 2, says: "--merged-head"},
+		{name: "--from with --base", args: []string{"--branch", "legion/" + workingCopyIssue, "--from", head, "--base", "main", "--merged-head", head}, code: 2, says: "--from"},
 		{name: "--base with a task's branch", args: []string{"--branch", "legion/" + workingCopyIssue + ".a", "--base", "main", "--merged-head", head}, code: 1, says: "a task's branch"},
 		{name: "a branch of another issue", args: []string{"--branch", "legion/OTHER-2.a"}, code: 1, says: "legion/OTHER-2.a"},
 		{name: "no LEGION_WORKSPACE", args: []string{"--branch", "legion/" + workingCopyIssue + ".a"}, noWorkspace: true, code: 1, says: "LEGION_WORKSPACE"},

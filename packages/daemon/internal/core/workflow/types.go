@@ -480,6 +480,10 @@ const EffectReadMergeState EffectKind = "read_merge_state"
 // task's pull request as the issue's own: no merger starts, and the issue enters verifying.
 const EffectTakeMerge EffectKind = "take_merge"
 
+// EffectStartCarriedTask resumes the saved start of an implementation task after the core
+// clears its legacy join wait.
+const EffectStartCarriedTask EffectKind = "start_carried_task"
+
 // PullRequestKey names a pull request by its repository and number, as workflow.PullRequestKey does
 // for the engine's Config.ReadMergeState.
 type PullRequestKey struct {
@@ -507,6 +511,8 @@ type Effect struct {
 
 	Message Message
 	Forward ReadForward
+
+	CarriedTask string `json:",omitempty"`
 }
 
 // The results a move ends a run with, and the end of a run no move named.

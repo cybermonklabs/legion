@@ -264,10 +264,10 @@ func TestThePlansFactsAndTheWorkflowStatusAreTheRecords(t *testing.T) {
 	})
 	s := r.load(workflow.NewReport(0, workflow.Report{Key: "read", Role: "reviewer", Task: "default"}))
 	task := s.Tasks[0]
-	if !reflect.DeepEqual(task.Needs, []string{"b"}) || !task.JoinBlocked || task.OwnersRetro || task.PullState != workflow.PullRequestOpen || task.PullHead != "h4" ||
+	if !reflect.DeepEqual(task.Needs, []string{"b"}) || task.JoinBlocked || task.OwnersRetro || task.PullState != workflow.PullRequestOpen || task.PullHead != "h4" ||
 		!reflect.DeepEqual(task.PullMergeForward, workflow.MergeForward{Head: "h4", Base: "b2", Role: "implementer", Phase: workflow.Reviewing}) ||
 		!task.PullMergedIntoIssueBase {
-		t.Errorf("the task reads %+v, want need b, its join blocked, no owner's retro and its own pull request open at h4 asking b2 merged forward, "+
+		t.Errorf("the implementation task reads %+v, want need b, no preparation block, no owner's retro and its own pull request open at h4 asking b2 merged forward, "+
 			"merged into another issue's base", task)
 	}
 	if !s.PullRequest.MergedIntoIssueBase || !s.OutOfWorkflow || !reflect.DeepEqual(s.PlanRoles, []string{"prober"}) {

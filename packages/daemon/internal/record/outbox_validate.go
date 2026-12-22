@@ -59,7 +59,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("a message of undelivered hook prompts requires its role and at least one prompt, and carries no artifact")
 			}
 		}
-	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
+	case GateSeed, LingerClose, CheckBound, ClaimRelease, DesignNewsReconcile:
 	case CoreOutage:
 		return value.validate()
 	case CorePoint:
@@ -73,22 +73,15 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("a task's branch row keeps each need's branch, and the join branch, with the full commit id it stood at, not %q at %q", branch, head)
 			}
 		}
+	case TaskAttestationRead:
+		if value.Task == "" {
+			return fmt.Errorf("a task attestation read names the task whose inputs it reads")
+		}
 	case WaitDue:
 		// The id is the one key of the timer: the run is read by it (Store.RunOfWait), so a row
 		// with none would end no wait and wake nobody at every attempt.
 		if value.ID == "" {
 			return fmt.Errorf("a wait's time names no declaration: a wait_due row requires the id of the wait it ends")
-		}
-	case TaskPullRequestsClose:
-		if len(value.Numbers) == 0 || value.Comment == "" {
-			return fmt.Errorf("a close of a task's pull requests requires each pull request it closes and the comment it writes on them")
-		}
-	case TaskCopyRemove:
-		if value.Task == "" {
-			return fmt.Errorf("a task copy's removal names the task the plan removed")
-		}
-		if of, part, ok := claim.BranchTask(value.Branch); !ok || of != issue || part == "" {
-			return fmt.Errorf("a task copy's removal names the branch of a task of its issue other than the issue's own; %q is not one of %s", value.Branch, issue)
 		}
 	case PendingBasisSeed:
 		if !value.Step.Valid() || value.ArtifactID == "" || value.BasisArtifactID == "" || value.BasisVersion <= 0 || value.Ask == "" || value.Generation == 0 || value.RegisteredAt.IsZero() {

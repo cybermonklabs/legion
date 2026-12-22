@@ -63,8 +63,8 @@ func stoppedWaiters(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(st
 // stop, starts nothing. The end of d's join while d is held, its step still waiting for that join
 // (a hold keeps the wait, record's HoldTask), starts nothing and leaves d held and waiting; after
 // d's release, which keeps the wait too, the same end starts d's step. A later version that changes
-// y and d starts each again at its first step, where each waits for its join, since each starts on
-// a branch of its own: d again, and y, whose step waited for agent k.
+// y and d starts each again at its first step: the implementation waits for busy agent k,
+// while the test-only task waits for branch preparation.
 //
 // The faults it catches are a stop that keeps the wait, so the row of y still waits for agent k
 // (its control: StopTask without the clearing of the wait, record's endsStepWait), and an end of a
@@ -148,10 +148,10 @@ func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 			keyed(t, "d", " Again.", []string{"tester"}, "c"), keyed(t, "z", "", []string{"implementer", "tester:zt"}, "m", "y", "d"))))
 
 		tasks := tasksOf(t, pool, engine, root.Key)
-		assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitJoin)
+		assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitAgent)
 		assertWaits(t, tasks, "d", stepPlace(1), record.StepWaitJoin)
-		if rows := joinRowsOf(t, pool, root.Key); !slices.Contains(rows, "y at 1") || !slices.Contains(rows, "d at 1") {
-			t.Fatalf("the task_branch rows of %s after version 2 = %v, want one for y and one for d: each starts again and joins its needs", root.Key, rows)
+		if rows := joinRowsOf(t, pool, root.Key); slices.Contains(rows, "y at 1") || !slices.Contains(rows, "d at 1") {
+			t.Fatalf("the task_branch rows of %s after version 2 = %v, want preparation for d but not y", root.Key, rows)
 		}
 	})
 }

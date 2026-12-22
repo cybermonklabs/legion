@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/lockwaittest"
 
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -72,7 +73,7 @@ func asAFact(t *testing.T, rig *taskBranchRig, what string, write func(ctx conte
 func laterVersionDropsC(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) error {
 	issue := taskBranchIssue
 	v2 := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
-	rows, steps := plannedRows(2, []plannedTask{{id: "a"}, {id: "c"}, {id: "d", needs: []string{"a"}}})
+	rows, steps := plannedRows(2, []plannedTask{{id: "a"}, {id: "c"}, {id: "d", needs: []string{"a"}, stepType: stepplan.TypeTesting}})
 	task, err := recordtest.TaskOf(ctx, tx, rig.records, issue.Key, issue.Generation, "d")
 	if err != nil {
 		return err

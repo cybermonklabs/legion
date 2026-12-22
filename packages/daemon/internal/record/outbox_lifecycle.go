@@ -334,73 +334,8 @@ type WorkspaceRemove struct {
 
 func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemove }
 
-// IssueBranch creates the row's issue's branch, legion/<KEY>, on GitHub at the repository's default
-// branch, where GitHub does not have it yet, before any role of the issue starts: GitHub can refuse
-// the push that creates a branch of a large repository, where it takes a push that moves one. A
-// start of the issue waits while the row is unfinished (outboxInOrder).
-type IssueBranch struct {
-	// Generation is the issue generation the branch is created for. A row of an earlier generation,
-	// or of a tree that lingers, finishes without acting.
-	Generation uint64 `json:"generation"`
-	// From is where a next change's branch starts: the base the merge it starts from merged into
-	// and the head that was merged (Issue.NextChangeStart, the newest merge of the run it left in
-	// the issue's own repository). It is nil for every generation that is no next change, and for a
-	// next change whose run merged nothing in the issue's own repository, whose branch is made at
-	// the default branch as before. A next change whose start merge knows neither carries a From
-	// that names neither, which starts at the recorded default branch and moves no branch GitHub
-	// has (the daemon's startBranchAtBase).
-	// A release before the field refuses a row that carries it (DisallowUnknownFields), so the way
-	// back of the done-by-checks migration deletes such rows.
-	From *BranchFrom `json:"from,omitempty"`
-}
-
-// BranchFrom is where a next change's branch starts (IssueBranch.From): Base, the branch the merge
-// it starts from merged into, and MergedHead, the final head that was merged
-// (Issue.NextChangeStart). A field that merge does not know is empty, and stays so: no reader
-// invents it.
-type BranchFrom struct {
-	Base       string `json:"base,omitempty"`
-	MergedHead string `json:"mergedHead,omitempty"`
-}
-
-// IssueBranchOf builds an issue's branch row: the row of the issue's generation, with From set
-// from the merge its next change starts from (Issue.NextChangeStart) where that generation is a
-// next change (Issue.NextChange is the generation) and such a merge stands, and nil for any other
-// generation. It never reads the merge snapshot (Issue.Merge), which can be a linked merge of
-// another repository. The engine builds the row of every first phase here (workflow's
-// gateOpened), and admission builds its two rows here too: the row of the root a promotion opens a
-// tree for (admit's promoteHolds, LineQueuedRoot) and the row of each member past admitted that a
-// re-admitted tree's first run brings back (admit's startMidPhaseMembers). Either can stand on a
-// next change: a root on the next change a request started waits in the line as a queued root
-// until that promotion (QueuedRoot, ran), and a member keeps its own generation. Such a change
-// queues two rows with the same From, the promotion's before its first phase's for a root, the
-// first phase's before the return's for a member, and the later row finds the branch where the
-// earlier one left it (the daemon's startBranchAtBase): at the base, which it leaves as it stands,
-// or left as someone's work, which the earlier row already told the owning architect of.
-func IssueBranchOf(issue Issue) IssueBranch {
-	row := IssueBranch{Generation: issue.Generation}
-	if issue.NextChange != 0 && issue.NextChange == issue.Generation && issue.NextChangeStart.Merged() {
-		row.From = &BranchFrom{Base: issue.NextChangeStart.Base, MergedHead: issue.NextChangeStart.Head}
-	}
-	return row
-}
-
-func (IssueBranch) OutboxKind() OutboxKind { return OutboxKindIssueBranch }
-
-// TaskBranch makes on GitHub the branch of a task of the plan of the row's issue
-// (PlanTask.BranchOf, Postgres.AssignTaskBranch) from the work of the tasks it needs: at the
-// repository's default branch for a task with no needs, at the head of its one need, and, for a
-// task with several, on its join branch (claim.JoinBranchSuffix) at its first need with a merge of
-// each other need, the task's branch then standing at the join branch's head. It ends with the
-// fact intake.TaskJoined, which names the needs whose merge conflicted and whether the join branch
-// merged into the task's branch, and which the workflow writes on the task as it ends the wait of
-// the task's step for this join (StepWaitJoin). The workflow queues one for each start of a task
-// that does not take the issue's own branch, and of a task on the issue's own branch that has
-// needs, whose work IssueBranch's branch at the default branch lacks (workflow's Engine.start); a
-// task on the issue's own branch with no needs queues none, since IssueBranch makes that branch,
-// so the one task of a plan of one queues none. No start of the issue waits for a row of this
-// kind, as one waits for IssueBranch (outboxInOrder): the step of its task waits for the join
-// itself, so a branch GitHub keeps refusing holds back that task's step alone.
+// TaskBranch prepares the branch used by the automatic pull request of a task with no
+// implementation step. The task starts when the preparation returns its TaskJoined fact.
 type TaskBranch struct {
 	// Generation is the issue generation of the task's plan. A row that serves no task that starts,
 	// one of an earlier generation among them, finishes without acting.
@@ -413,11 +348,6 @@ type TaskBranch struct {
 	// join that a stop and a later start of the task replaced start nothing. 0 is a row a release
 	// before the attempts queued, which serves no attempt and finishes without acting.
 	Attempt int `json:"attempt"`
-	// ReadAttestations only compares the task's head with its attested inputs. It neither
-	// moves a ref nor starts a step, and retries outside the fact lock until coverage exists.
-	ReadAttestations    bool  `json:"readAttestations,omitempty"`
-	AttestationPosition int   `json:"attestationPosition,omitempty"`
-	AttestationEntry    int64 `json:"attestationEntry,omitempty"`
 	// Heads is the full commit id each need's branch stood at when the row first read it, by
 	// branch, kept on the row under its lease before its first merge (store.CheckpointTaskBranch):
 	// each merge of a need sends that commit as its head. Under task attestations a need's head is

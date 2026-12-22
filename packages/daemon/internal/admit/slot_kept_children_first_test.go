@@ -137,8 +137,7 @@ func keptAdmittedNow(t *testing.T, pool *pgxpool.Pool, key string) {
 // at their transaction boundaries. What is seeded: the parent's slot, gate, pull request and
 // reviewer completion (reviewedRoot), the two roots that never started (seedWaiting), the child's
 // record at admitted and its Dispatch mirror row (the release of a child, written as a project
-// listing writes the mirror), the read of the delivery rank that release asks for, and the finish
-// of the child's branch row, which its own lane makes once GitHub holds the branch (runBranchRows).
+// listing writes the mirror), and the read of the delivery rank that release asks for.
 //
 // The readings, in order:
 //   - After the approval the parent stands in accepting on the slot tuple it held in reviewing, and
@@ -148,8 +147,7 @@ func keptAdmittedNow(t *testing.T, pool *pgxpool.Pool, key string) {
 //   - One ordinary pass moves the parent into awaiting_children holding its acceptance and naming
 //     the child, gives the parent's slot up, and starts the child's planning on the only slot as a
 //     new grant. The cap counts one holder. No start of the parent is claimable. The child's
-//     planner start is marked for its slot, and the lane's listing and claim refuse it while its
-//     branch row stands, then list it and claim it.
+//     planner start is marked for its slot, listed, and claimable.
 //   - A root ranked above the parent's tree joins the line and holds no slot while the cap is full.
 //   - The child's done returns the parent to testing (record.ReturnStep of a held acceptance) on a
 //     new tester entry raised as a move back out of awaiting_children. The decision read before
@@ -218,15 +216,8 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 	if !marked {
 		t.Fatalf("the planner's start of %s is not marked for its slot, want it marked: planning keeps one", child)
 	}
-	if keptDue(t, pool, child, planner) {
-		t.Fatalf("the lane lists the planner's start %d of %s while its branch row stands, want it held behind that row", planner, child)
-	}
-	if _, claimed := keptClaim(t, pool, planner); claimed {
-		t.Fatalf("the lane claimed the planner's start %d of %s while its branch row stands, want no claim", planner, child)
-	}
-	runBranchRows(t, pool, child)
 	if !keptDue(t, pool, child, planner) {
-		t.Fatalf("the lane does not list the planner's start %d of %s once its branch row is finished, want it listed on the slot %s holds", planner, child, child)
+		t.Fatalf("the lane does not list the planner's start %d of %s, want it listed on the slot %s holds", planner, child, child)
 	}
 	keptClaimsStartOf(t, pool, planner, claim.RolePlanner, phase.Planning)
 

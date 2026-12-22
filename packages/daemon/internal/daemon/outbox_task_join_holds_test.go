@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -38,38 +39,13 @@ func (rig *taskBranchRig) attemptAt(t *testing.T, id int64, at time.Time) error 
 	return err
 }
 
-// joinFailedNotices is the reason of each task-join-failed notice the outbox holds, each with the
-// role it reaches before it.
-func (rig *taskBranchRig) joinFailedNotices(t *testing.T) []string {
-	t.Helper()
-	rows, err := rig.pool.Query(context.Background(), `select payload->>'role' || ': ' || (payload->>'reason') from outbox
-		where kind = 'notice' and payload->>'kind' = 'task-join-failed' order by id`)
-	var notices []string
-	if err == nil {
-		notices, err = pgx.CollectRows(rows, pgx.RowTo[string])
-	}
-	if err != nil {
-		t.Fatalf("read the task-join-failed notices: %v", err)
-	}
-	return notices
-}
-
-// A task's join holds the steps of that task alone, and a join that cannot end is told: task a
-// holds the issue's branch and is at work, and d, which needs c, waits for its join at its first
-// step. d's task_branch row is answered 500 and waits on its backoff, and the start of a's next
-// step, queued after it, is due at once, while d's step keeps its wait. Then GitHub has no branch of
-// c, so the row is answered 404 for it: its owner, the architect, is told once that d waits for the
-// join of its need c, whose branch GitHub lacks, and the row's next 404 tells
-// nobody again. Once c's branch is on GitHub, the row's next try joins it and applies the end of the
-// join.
-//
-// The faults it catches are one task's join that holds the starts of every task of the issue (its
-// control: the start's fence on each older task_branch row of its issue, so a's start waits), and
-// a join that cannot end, told to nobody (its control: the executor without its notice).
+// While a task's join retries, another task's start remains due. The join cannot end
+// until the missing input branch is available.
 func TestAJoinHoldsOnlyItsOwnTask(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "c"}, plannedTask{id: "d", needs: []string{"c"}})
+	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "c"},
+		plannedTask{id: "d", needs: []string{"c"}, stepType: stepplan.TypeTesting})
 	var failing atomic.Bool
 	rig.runner.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if failing.Load() {
@@ -89,7 +65,8 @@ func TestAJoinHoldsOnlyItsOwnTask(t *testing.T) {
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, payload := range []record.OutboxPayload{
 			record.TaskBranch{Generation: issue.Generation, Task: "d", Attempt: attempt},
-			record.SuperviseRequest{Op: "start", Tree: issue.Key, Role: claim.RoleReviewer, Generation: issue.Generation, Task: "Review task a."},
+			record.SuperviseRequest{Op: "start", Tree: issue.Key, Role: claim.RoleImplementer, Generation: issue.Generation,
+				PlanTask: "a", Task: "Implement task a."},
 		} {
 			row, err := record.NewOutboxRow(issue.Key, payload, queued)
 			if err != nil {
@@ -106,7 +83,7 @@ func TestAJoinHoldsOnlyItsOwnTask(t *testing.T) {
 
 	failing.Store(true)
 	if err := rig.attemptAt(t, id, queued); err == nil {
-		t.Fatal("d's task_branch row answered 500 ran, want a failure")
+		t.Fatal("d's task_branch row got HTTP 500, want a failure")
 	}
 	var due []record.OutboxRow
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -128,22 +105,15 @@ func TestAJoinHoldsOnlyItsOwnTask(t *testing.T) {
 	}
 
 	failing.Store(false)
-	told := "architect: task d of LEGION-208 waits for the join of its needs: GitHub has no branch legion/LEGION-208.c of its need c. " +
-		"Push that branch again, or stop the task with stop_task."
-	for attempt := 1; attempt <= 2; attempt++ {
-		if err := rig.attemptAt(t, id, queued.Add(time.Duration(attempt)*time.Hour)); err == nil || !strings.Contains(err.Error(), "legion/LEGION-208.c") {
-			t.Fatalf("try %d of d's row while GitHub lacks c's branch answered %v, want a failure naming c's branch", attempt, err)
-		}
-		if notices := rig.joinFailedNotices(t); !reflect.DeepEqual(notices, []string{told}) {
-			t.Fatalf("after try %d of d's row the task-join-failed notices = %q, want the one %q", attempt, notices, told)
-		}
+	if err := rig.attemptAt(t, id, queued.Add(time.Hour)); err == nil || !strings.Contains(err.Error(), "legion/LEGION-208.c") {
+		t.Fatalf("d's row while GitHub lacks c's branch answered %v, want a failure naming c's branch", err)
 	}
 	if facts := handler.facts(); len(facts) != 0 {
 		t.Fatalf("a join that did not end applied %#v, want nothing", facts)
 	}
 
 	rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
-	if err := rig.attemptAt(t, id, queued.Add(3*time.Hour)); err != nil {
+	if err := rig.attemptAt(t, id, queued.Add(2*time.Hour)); err != nil {
 		t.Fatalf("d's row once c's branch is on GitHub: %v", err)
 	}
 	want := intake.TaskJoined{Issue: issue.Key, Generation: issue.Generation, Task: "d", Branch: "legion/LEGION-208.d", Needs: []string{"c"}, Attempt: attempt}

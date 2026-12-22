@@ -171,8 +171,8 @@ func TestARetryMergesTheJoinHeadItsRowKept(t *testing.T) {
 }
 
 // A kept join head serves a retry only while the needs it was made from are the needs the retry
-// joins: under task attestations an input that goes back to its implementer and passes again at
-// another commit, within the same join attempt, is joined at that commit. Task d needs a and c,
+// joins: under task attestations an input that runs and passes again at another commit within
+// the same join attempt is joined at that commit. Task d needs a and c,
 // both passed. GitHub makes the join's merge into d and the answer is lost. Then a goes back to
 // running and passes again at a2. The row runs again, at most three times more, and d's branch
 // holds a2.
@@ -197,7 +197,7 @@ func TestAJoinHeadKeptBeforeAnInputPassesAgainIsReadAgain(t *testing.T) {
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return rig.records.MoveTask(ctx, tx, storedTaskID(t, tx, rig.records, taskBranchIssue.Key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
 	}); err != nil {
-		t.Fatalf("send task a back to its implementer: %v", err)
+		t.Fatalf("return task a to running: %v", err)
 	}
 	a2 := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a2\n"}, "a2")
 	rig.passAt(t, map[string]string{"a": a2}, "a")
@@ -313,7 +313,7 @@ func TestAJoinBranchGoneBeforeItsHeadIsReadIsMadeAgain(t *testing.T) {
 
 	err = rig.execute(row)
 
-	if err == nil || strings.Contains(err.Error(), taskJoinToldPrefix) {
+	if err == nil {
 		t.Fatalf("the run that read no join branch = %v, want a failure the row tries again, no wait for a need's branch", err)
 	}
 	if err := rig.execute(row); err != nil {

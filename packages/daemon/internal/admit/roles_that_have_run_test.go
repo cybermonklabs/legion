@@ -158,10 +158,6 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 
 		apply(t, pool, admission, "readmit", readmission, newEngine())
 
-		// Every start of an issue waits behind that issue's branch row until the branch exists on
-		// GitHub (store.go's outboxInOrder); running it, as its lane does, leaves the slot as the
-		// one thing still holding a start back.
-		runBranchRows(t, pool, member)
 		rows := startRows(t, pool, member)
 		assertBroughtBack(t, rows, claim.RolePlanner, claim.RoleImplementer)
 		assertNeverStarted(t, rows, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect)
@@ -182,7 +178,6 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 
 		apply(t, pool, admission, "readmit", readmission, newEngine())
 
-		runBranchRows(t, pool, member)
 		rows := startRows(t, pool, member)
 		assertBroughtBack(t, rows, claim.RoleTester, claim.RolePlanner, claim.RoleImplementer)
 		assertNeverStarted(t, rows, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect)
@@ -229,7 +224,6 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 
 		apply(t, pool, admission, "readmit", readmission, newEngine())
 
-		runBranchRows(t, pool, member)
 		rows := startRows(t, pool, member)
 		assertCarriesThePhase(t, rows, claim.RoleTester)
 		assertBroughtBack(t, rows, claim.RolePlanner)
@@ -244,8 +238,7 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 		// The member held its implementing start because a child of it is open, and every role
 		// of it has run, its own sub-architect among them. No role of a waiting parent is woken
 		// for its work (dispatch://INFRA-3320 R11): its next start is the one it holds, which the
-		// admission pass gives back once no open child is left. So the re-admission brings none
-		// of them back, and queues the member's branch alone, as for every member past admitted.
+		// admission pass gives back once no open child is left.
 		parent, waited := root, fixedNow.Add(-2*time.Hour)
 		held := record.ChildrenWait{Start: phase.Implementing, Task: "Continue member. Issue: LEGION-209. Phase: implementing.",
 			Reason: "a review asked for changes, while these Dispatch children of LEGION-209 were open: LEGION-210 (backlog)", Since: waited}
@@ -257,7 +250,6 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 
 		apply(t, pool, admission, "readmit", readmission, newEngine())
 
-		runBranchRows(t, pool, member)
 		if rows := startRows(t, pool, member); len(rows) != 0 {
 			t.Fatalf("the starts of %s = %+v, want none: no role of a waiting parent is brought back", member, rows)
 		}

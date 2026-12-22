@@ -80,14 +80,11 @@ func (g *baseGitHub) opens(branch string, pull openPull) {
 	g.open[branch] = pull
 }
 
-// seedTasksOfBases gives key, at generation 1, an owner's plan of five tasks, each of one
-// implementer's step: a and b need nothing, c needs b, d needs a and c, and z, the task that
-// merges, needs d. Their starts gave a the issue's own branch, b legion/<KEY>.b, c legion/<KEY>.c
-// and d legion/<KEY>.d (record.Store.AssignTaskBranch), and a, b, c and d stand at their
-// implementer's step while z waits. The completing task's stored run names the implementer's
-// own claim; each other run names its step's agent. So the base of c's pull request is b's branch,
-// d's is its join branch legion/<KEY>.d.join, and a's and b's are the default branch
-// (record.StoredPlan.BaseOf).
+// seedTasksOfBases gives key five implementation tasks: a and b need nothing, c needs b,
+// d needs a and c, and z needs d. The first four are running on distinct branches, with a on
+// the issue's own branch. Only the completing task's run names the implementer's claim.
+// The needs distinguish a stacked task from one that can start on the default branch.
+// z waits so that completing one of the other tasks is not the end of the plan.
 func seedTasksOfBases(t *testing.T, h *harness, key, completing string) {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()
@@ -146,26 +143,17 @@ func completeImplementing(t *testing.T, h *harness, key string) func() *httptest
 	}
 }
 
-// An implementer's completion of a task whose base is a need's branch or its join branch is held to
-// that base (record.StoredPlan.BaseOf): c needs b, so its base is b's branch, and d needs a and c,
-// so its base is its join branch. With GitHub's open pull request on the task's branch against the
-// default branch, the completion is refused 409 HANDOFF_PULL_REQUEST_BASE, naming the task's base
-// and the command that sets it, and nothing is applied. After correcting the base, an open pull
-// request at the wrong head is still refused without applying a fact. The same completion is
-// accepted as a completion of that task only once the pull request has the right base and head.
-//
-// The fault it catches is a task's work in a pull request against a base the plan does not give,
-// which its review reads with work that is not the task's (its control: the completion read with
-// no base check, `if position.base != "" && pull.Base.Ref != position.base {` made `if false {`,
-// under which the first completion is applied).
-func TestACompletionOnAPullRequestAgainstAnotherBaseIsRefused(t *testing.T) {
+// An implementation task with needs can complete on a pull request whose base is neither
+// the default branch nor one inferred from its needs. The pull request must still be at the
+// reported head.
+func TestACompletionOnAPullRequestAgainstAnotherBaseIsAccepted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, task, key, branch, base string
-		number                        int
+		name, task, key, branch string
+		number                  int
 	}{
-		{"a task with one need", "c", "LEGION-212", "legion/LEGION-212.c", "legion/LEGION-212.b", 7},
-		{"a task with several needs", "d", "LEGION-213", "legion/LEGION-213.d", "legion/LEGION-213.d.join", 8},
+		{"a task with one need", "c", "LEGION-212", "legion/LEGION-212.c", 7},
+		{"a task with several needs", "d", "LEGION-213", "legion/LEGION-213.d", 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -173,17 +161,10 @@ func TestACompletionOnAPullRequestAgainstAnotherBaseIsRefused(t *testing.T) {
 			h, facts := newHandoffHarness(t, served, nil, nil)
 			seedTasksOfBases(t, h, tc.key, tc.task)
 			seedIssueAt(t, h, tc.key, phase.Implementing)
-			github.opens(tc.branch, openPull{number: tc.number, base: "main"})
+			const base = "legion/LEGION-300"
 			complete := completeImplementing(t, h, tc.key)
 
-			refusedSaying(t, complete(), http.StatusConflict, "HANDOFF_PULL_REQUEST_BASE", fmt.Sprintf(
-				"pull request #%d on %s is against main, and the base of task %s is %s; nothing was recorded. Set it with gh pr edit %d --base %s, then complete again.",
-				tc.number, tc.branch, tc.task, tc.base, tc.number, tc.base))
-			if got := facts.recorded(); len(got) != 0 {
-				t.Fatalf("the refused completion applied %#v, want nothing", got)
-			}
-
-			github.opens(tc.branch, openPull{number: tc.number, base: tc.base, head: pushedSHA})
+			github.opens(tc.branch, openPull{number: tc.number, base: base, head: pushedSHA})
 			message := refused(t, complete(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
 			if !strings.Contains(message, "at head "+pushedSHA+", not at this completion's commit "+headSHA) {
 				t.Fatalf("wrong-head refusal = %q, want both heads", message)
@@ -192,32 +173,49 @@ func TestACompletionOnAPullRequestAgainstAnotherBaseIsRefused(t *testing.T) {
 				t.Fatalf("the wrong-head completion applied %#v, want nothing", got)
 			}
 
-			github.opens(tc.branch, openPull{number: tc.number, base: tc.base})
+			github.opens(tc.branch, openPull{number: tc.number, base: base})
 			completion(t, complete())
 			if fact := lastCompletion(t, facts); fact.Task != tc.task || fact.Role != claim.RoleImplementer || fact.GitHubUnread {
 				t.Fatalf("the completion applied %+v, want the implementer's completion of task %s with GitHub read", fact, tc.task)
 			}
-			if opened, ok := facts.recorded()[0].(intake.PullRequestOpened); !ok || opened.Number != tc.number ||
-				opened.Branch != tc.branch || opened.Base != tc.base || opened.HeadSHA != headSHA || !opened.ForCompletion {
-				t.Fatalf("the first fact applied = %#v, want #%d on %s at %s against %s, opened for completion", facts.recorded()[0], tc.number, tc.branch, headSHA, tc.base)
+			applied := facts.recorded()
+			if len(applied) != 2 {
+				t.Fatalf("the completion applied %#v, want the pull request opened and the completion", applied)
+			}
+			if opened, ok := applied[0].(intake.PullRequestOpened); !ok || opened.Number != tc.number ||
+				opened.Branch != tc.branch || opened.Base != base || opened.HeadSHA != headSHA || !opened.ForCompletion {
+				t.Fatalf("the first fact applied = %#v, want #%d on %s at %s against %s, opened for completion", applied[0], tc.number, tc.branch, headSHA, base)
 			}
 		})
 	}
 }
 
-// The one task of a plan, and a task that needs none, may open its pull request against the
-// branch of another issue, as a stacked change does: neither has a need's branch or a join branch
-// for its base, so its implementer's completion reads no base.
-// The one task a of a plan of one, with its open pull request on
-// its issue's branch against another issue's branch, completes, a completion of task a; task b of a plan
-// of several, which needs nothing, with its open pull request on its task's branch against
-// that same other issue's branch, completes too, a completion of task b.
-//
-// The fault it catches is a task that needs none held to the default branch as its base, so its
-// stacked pull request is refused HANDOFF_PULL_REQUEST_BASE (its control: the position's base read
-// for every task, `if base != issue.DefaultBranch {` made `if true {`, under which the one task of
-// a plan is refused, its base being the default branch).
-func TestATaskOnTheDefaultBaseMayOpenItsPullRequestOnAStackedBase(t *testing.T) {
+func TestACompletionPrefersAPullRequestAgainstTheDefaultBranch(t *testing.T) {
+	t.Parallel()
+	const key, branch = "LEGION-219", "legion/LEGION-219.c"
+	h, facts := newHandoffHarness(t, branchGitHub(t, branch,
+		branchOpenPull{number: 19, base: "main"},
+		branchOpenPull{number: 18, base: "legion/LEGION-219.b"}), nil, nil)
+	seedTasksOfBases(t, h, key, "c")
+	seedIssueAt(t, h, key, phase.Implementing)
+
+	completion(t, completeImplementing(t, h, key)())
+	if fact := lastCompletion(t, facts); fact.Task != "c" || fact.Role != claim.RoleImplementer || fact.GitHubUnread {
+		t.Fatalf("the completion applied %+v, want the implementer's completion of task c with GitHub read", fact)
+	}
+	applied := facts.recorded()
+	if len(applied) != 3 {
+		t.Fatalf("the completion applied %#v, want both open pull requests and the completion", applied)
+	}
+	if opened, ok := applied[0].(intake.PullRequestOpened); !ok || opened.Number != 19 || opened.Base != "main" || !opened.ForCompletion {
+		t.Fatalf("the first fact applied = %#v, want #19 against main opened for completion instead of the older #18", applied[0])
+	}
+	if opened, ok := applied[1].(intake.PullRequestOpened); !ok || opened.Number != 18 || opened.ForCompletion {
+		t.Fatalf("the second fact applied = %#v, want #18 opened without selecting it for completion", applied[1])
+	}
+}
+
+func TestATaskWithoutNeedsMayOpenItsPullRequestOnAStackedBase(t *testing.T) {
 	t.Parallel()
 	t.Run("the one task of a plan", func(t *testing.T) {
 		t.Parallel()

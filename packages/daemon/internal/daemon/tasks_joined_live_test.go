@@ -937,7 +937,7 @@ func (j *joinedRun) unsettled() []string {
 	var unsettled []string
 	rows, err := j.st.Pool().Query(ctx, `select format('%s attempt %s: %s', kind, attempts, last_error) from outbox
 		where issue = $1 and kind = any($2) and next_at <= now() + make_interval(secs => $3)`,
-		j.key, []string{string(record.OutboxKindTaskBranch), string(record.OutboxKindIssueBranch)}, liveSettle.Seconds())
+		j.key, []string{string(record.OutboxKindTaskBranch), string(record.OutboxKindTaskAttestationRead)}, liveSettle.Seconds())
 	if err != nil {
 		j.t.Fatalf("read the joins and attestation reads of %s on the outbox: %v", j.key, err)
 	}

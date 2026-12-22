@@ -37,12 +37,7 @@ import (
 // Task u, `implementer:x`, is what the pass starts. It holds the issue's own branch: every task
 // waits when the fixture gives the branches, so the first given, u's, is the issue's
 // (AssignTaskBranch), and n, a and h then start by hand (heldReleaseStart).
-//   - With no needs, its first step waits for no join (joinsNeeds): the trace's case. u stands at
-//     its first step running with no wait while the settle hands on x, then its start finds a an
-//     earlier waiter on x and waits behind it.
-//   - Needing n, its first step waits for the join of its needs (joinsNeeds), so u holds no agent
-//     while the settle hands on x. After the settle the join's end, which the outbox's task_branch
-//     row brings, starts u.
+// Its start, whether it has a need or not, must not take x ahead of the earlier waiter.
 //
 // In each, a must have started by the end: its step waits for nothing and a start of it is queued.
 // Task z, needing the four and never started, is the plan's one task that no task needs, as intake
@@ -51,17 +46,15 @@ func TestAHeldStartWhoseAgentAReadyTaskHeldIsStartedWhenTheAgentIsFree(t *testin
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// uNeeds is what u needs: none puts its first step past every join.
+		// uNeeds is what u needs before its first step can start.
 		uNeeds []string
 		// pointSpent has a's start work point fire while h still holds x, before the fact (a held
 		// longer ago than the start bound); otherwise the point is still due at the fact.
 		pointSpent bool
-		// joinEnds ends u's join after the settle, as the outbox's task_branch row would.
-		joinEnds bool
 	}{
-		{name: "u starts with no join in the settle, a's work point spent", pointSpent: true},
-		{name: "u waits for its join, a's work point spent", uNeeds: []string{"n"}, pointSpent: true, joinEnds: true},
-		{name: "control: u starts with no join in the settle, a's work point still due"},
+		{name: "u needs nothing, a's work point spent", pointSpent: true},
+		{name: "u needs n, a's work point spent", uNeeds: []string{"n"}, pointSpent: true},
+		{name: "control: u needs nothing, a's work point still due"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -154,20 +147,13 @@ func TestAHeldStartWhoseAgentAReadyTaskHeldIsStartedWhenTheAgentIsFree(t *testin
 				t.Fatalf("the scenario is not built: the fact's settle left n %s at %+v waiting for %q, want n passed: %s", n.State, n.Place, n.StepWait,
 					heldReleaseRows(t, f, tasks))
 			}
-			if u := tasks["u"]; u.State != record.TaskRunning || u.Place != stepPlace(1) || len(tc.uNeeds) == 0 && u.StepWait == record.StepWaitJoin {
-				t.Fatalf("the scenario is not built: the fact's settle left u %s at %+v waiting for %q, want it at its first step, past every join where it needs nothing: %s",
+			if u := tasks["u"]; u.State != record.TaskRunning || u.Place != stepPlace(1) || u.StepWait == record.StepWaitJoin {
+				t.Fatalf("the fact's settle left u %s at %+v waiting for %q, want its first step without branch preparation: %s",
 					u.State, u.Place, u.StepWait, heldReleaseRows(t, f, tasks))
 			}
 			t.Logf("after the fact's settle: %s", heldReleaseRows(t, f, tasks))
 			t.Logf("the fact's log:\n%s", logged.String())
 			logged.Reset()
-
-			if tc.joinEnds {
-				joinsEnd(t, f.pool, f.engine, key)
-				t.Logf("after u's join ended: %s", heldReleaseRows(t, f, tasksOf(t, f.pool, f.engine, key)))
-				t.Logf("the join's log:\n%s", logged.String())
-				logged.Reset()
-			}
 
 			// Every point the workflow core scheduled for this issue due within 4000 s after the
 			// fact: on #10082 a's work point when it is still due (900 s), its controller point

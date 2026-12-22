@@ -20,14 +20,10 @@
 // Sandbox by its name (issueSandboxName), and each create is logged (creates). Each issue's pod
 // has a separate directory under root: local maps that issue's pod paths onto its simulated disk.
 // The pod's creation makes the issue's clone of the GitHub repository and the issue's working copy
-// (sandbox.WorkspaceDir) on the issue's branch, as the pod's init container does; each agent whose
-// turn starts on a step whose task offers `legion working-copy --branch <task branch>` runs it
-// (startChange, runWorkingCopy), which makes that task's working copy beside the issue's
-// (workspace.TaskDir), from the branch as GitHub holds it, as that command does, and logs the
-// commit it started at (copies). Every git command in the pod
-// takes the clone's one lock, as the pod's CloneLock does. The pod's disk holds the session file of
-// each agent (keepSessionFile), and a Resume of a session whose file is not there is refused as the
-// pod's launcher refuses a session no store holds (Resume).
+// (sandbox.WorkspaceDir) on the issue's branch. In its turn the fixture agent takes the branch
+// and start revision from the working-copy command, then merges the input revisions the task
+// names before writing its own work. Every git command in the pod takes the clone's lock.
+// The fixture keeps session files on the pod's disk so a resume can reject a missing file.
 //
 // Each fact of GitHub reaches the daemon through its own reads and its own intake, never through a
 // write to its store. An implementer commits in the directory its task's working copy line names,
@@ -132,15 +128,12 @@ type tasksRig struct {
 	firstRunning map[string]map[string]record.TaskState
 	// together is the state of every task once the first steps of a and b were both taken.
 	together map[string]record.TaskState
-	// conflictsAtStart is each need of a task that GitHub refused to join, as the store held it
-	// when the task's first step was given.
-	conflictsAtStart map[string][]string
+	// preparedHeads records the head an implementer starts its own work from, after its inputs.
+	preparedHeads map[string]string
 	// lasts is the last commit each task's implementer pushed, by task.
-	lasts map[string]string
-	// repair is the text of the first step of d where it told its agent to repair the join, ""
-	// where it told none.
-	repair string
-	// joinRepaired is the head of d's join branch once d's implementer pushed its work.
+	lasts           map[string]string
+	conflictedInput string
+	// joinRepaired is the repaired merge commit on the implementing task's own branch.
 	joinRepaired string
 	// tested is each file of the working copy the tester of e read, by path.
 	tested map[string]string
@@ -247,7 +240,7 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 	r := &tasksRig{repo: githubtest.GitRepository(t, "acme", "widgets", "main"), root: root,
 		git: fixturegit.Isolated(t, filepath.Join(root, "home")), conflicting: conflicting,
 		merged: map[int]string{}, told: map[string]toldCopy{}, firstRunning: map[string]map[string]record.TaskState{},
-		conflictsAtStart: map[string][]string{}, lasts: map[string]string{}, tested: map[string]string{},
+		preparedHeads: map[string]string{}, lasts: map[string]string{}, tested: map[string]string{},
 		changesAsked: map[string]int{}, ended: map[claim.Token]bool{}}
 	r.repo.Commit(t, "main", map[string]string{"x.txt": tasksMainLine}, "x.txt holds one line")
 	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: r.serveGitHub})
@@ -844,10 +837,8 @@ var (
 	phaseLinePattern       = regexp.MustCompile(`Issue: \S+\. Phase: (\w+)\.`)
 	taskLinePattern        = regexp.MustCompile(` Task: ([a-z0-9-]+)\.`)
 	stepLinePattern        = regexp.MustCompile(` Step (\d+) of \d+: `)
-	pullBasePattern        = regexp.MustCompile(`Open the pull request of this task against (\S+?): gh pr create --base`)
-	joinRepairRef          = `'exactly\(remote_bookmarks\(exact:"([^"]+)", exact:"origin"\), 1\)'`
-	joinRepairPattern      = regexp.MustCompile(` new ` + joinRepairRef + ` ((?:` + joinRepairRef + ` )+)-m "([^"]+)"`)
-	joinRepairHeads        = regexp.MustCompile(joinRepairRef)
+	inputRevisionsLine     = regexp.MustCompile(" Input revisions:(?: (?:work:)?[a-z0-9-]+ at `[0-9a-f]{40}`\\.)+")
+	inputRevisionPattern   = regexp.MustCompile("((?:work:)?[a-z0-9-]+) at `([0-9a-f]{40})`")
 )
 
 // taskStepOf reads prompt as a step of a task; ok is false for a prompt that names no working copy,
@@ -1099,17 +1090,6 @@ func (r *tasksRig) taskRows() map[string]taskRow {
 	return tasks
 }
 
-// joinConflicts is each need of task that GitHub refused to join, as the store holds it now.
-func (r *tasksRig) joinConflicts(task string) []string {
-	r.t.Helper()
-	var conflicts []string
-	if err := r.st.Pool().QueryRow(context.Background(), `select join_conflicts from plan_tasks where issue = $1 and task = $2
-		and generation = (select max(generation) from plan_tasks where issue = $1)`, r.key, task).Scan(&conflicts); err != nil {
-		r.t.Fatalf("read the join conflicts of task %s of %s: %v", task, r.key, err)
-	}
-	return conflicts
-}
-
 // observe keeps, for each task the store holds running or done for the first time, the state
 // of every task at that moment (firstRunning).
 func (r *tasksRig) observe() {
@@ -1126,8 +1106,7 @@ func (r *tasksRig) observe() {
 // (stepClaimant.turnsAtArrival), once the daemon holds it (awaitTurn), or else one it starts now, as
 // take does. It keeps the step with the agent that took it and every task as the store holds it
 // then (walked), runs the `legion working-copy` its task offers (startChange), and keeps the
-// working copy a task's first step names (told) and the needs GitHub refused to join for it then
-// (conflictsAtStart).
+// working copy named by a task's first step.
 func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) {
 	r.t.Helper()
 	if before, begun := c.begunAt(prompt); begun {
@@ -1141,39 +1120,46 @@ func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) 
 	if step.place == 1 && step.phase != string(phase.Retro) && step.phase != string(phase.Merging) {
 		if _, ok := r.told[step.task]; !ok {
 			r.told[step.task] = step.copy()
-			r.conflictsAtStart[step.task] = r.joinConflicts(step.task)
 		}
 	}
 }
 
-// workingCopyBranch is the task branch a task's offered `legion working-copy --branch` names
-// (workflow's workingCopyOffer), and false where the task names none, or names the start of the
-// working copy at the issue's branch of a next change (`--base`), which no plan of this rig's issues
-// gives.
-func workingCopyBranch(task string) (string, bool) {
+func workingCopyStart(task string) (branch, from string, ok bool) {
 	_, rest, found := strings.Cut(task, "`legion working-copy --branch ")
 	if !found {
-		return "", false
+		return "", "", false
 	}
 	line, _, _ := strings.Cut(rest, "`")
-	branch, more, _ := strings.Cut(line, " ")
-	return branch, more == ""
+	args := strings.Fields(line)
+	switch {
+	case len(args) == 1:
+		return args[0], "", true
+	case len(args) == 3 && args[1] == "--from":
+		return args[0], args[2], true
+	default:
+		return "", "", false
+	}
 }
 
-// startChange is c's agent, at the start of its turn on step, running the `legion working-copy
-// --branch` its task offers on a task's own branch (runWorkingCopy), which makes that task's copy
-// beside the issue's where it is not there yet. The send of the task made no copy and asked the
-// runtime to change none: before the first run for a branch its copy is not on the pod's disk, and
-// the runtime holds no adoption of any working copy. A task on the issue's own branch, or one that
-// offers no such command, makes nothing: its step works where its working copy line names, and an
-// implementer told a copy nobody made fails the walk (implement).
+// startChange plays the agent's working-copy command. The remote ref is made in the agent's
+// turn, and the runtime must not make or adopt a task working copy on its behalf.
 func (r *tasksRig) startChange(c *stepClaimant, step taskStep) {
 	r.t.Helper()
 	if adopted := r.rt.CallsOf("AdoptWorkingCopy"); len(adopted) != 0 {
 		r.t.Fatalf("the daemon asked the runtime to adopt a working copy %d times (%+v): want each send to change no copy, and each role to make its own with `legion working-copy`", len(adopted), adopted)
 	}
-	branch, offered := workingCopyBranch(step.text)
-	if !offered || branch == claim.IssueBranch(r.key) {
+	branch, from, offered := workingCopyStart(step.text)
+	if !offered {
+		return
+	}
+	if from != "" && r.repo.Head(r.t, branch) == "" {
+		if from == "<revision>" {
+			from = r.repo.Head(r.t, "main")
+		}
+		r.hub(step.task, http.MethodPost, "/repos/"+liveRepo+"/git/refs",
+			map[string]string{"ref": "refs/heads/" + branch, "sha": from}, http.StatusCreated, nil)
+	}
+	if branch == claim.IssueBranch(r.key) {
 		return
 	}
 	if _, made := r.copyOf(branch); !made {
@@ -1335,10 +1321,8 @@ func (r *tasksRig) workOf(task string) map[string]string {
 	return files
 }
 
-// implement is the implementer of step's task: in the directory its task names, which must be the
-// working copy of its branch, it brings that branch up to origin, repairs the join its task names
-// (repairJoin), commits the task's work, pushes the branch, opens its pull request against the
-// base its task names, writes its handoff record and completes.
+// implement works in the directory named in the task. It joins the inputs named in the brief
+// before committing its own work, pushing and opening a pull request.
 func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 	t := r.t
 	t.Helper()
@@ -1352,8 +1336,9 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 	if _, err := r.git.Try(at, "git", "merge-base", "--is-ancestor", "HEAD", "origin/"+step.branch); err == nil {
 		r.inPod(step.dir, "merge", "--quiet", "--ff-only", "origin/"+step.branch)
 	}
-	if step.task == "d" && step.place == 1 {
-		r.repairJoin(step)
+	r.mergeTaskInputs(step)
+	if _, seen := r.preparedHeads[step.task]; !seen {
+		r.preparedHeads[step.task] = r.inPod(step.dir, "rev-parse", "HEAD")
 	}
 	for path, content := range r.workOf(step.task) {
 		if err := os.WriteFile(filepath.Join(at, path), []byte(content), 0o644); err != nil {
@@ -1368,16 +1353,9 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 		t.Fatalf("GitHub holds %s at %s after the implementer of task %s pushed %s from %s", step.branch, head, step.task, last, step.dir)
 	}
 	r.lasts[step.task] = last
-	if step.task == "d" && r.conflicting {
-		r.joinRepaired = r.repo.Head(t, step.branch+claim.JoinBranchSuffix)
-	}
 	if r.openPullOf(step.branch) == 0 {
-		base := "main"
-		if named := pullBasePattern.FindStringSubmatch(step.text); named != nil {
-			base = named[1]
-		}
 		r.hub(step.task, http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"title": r.key + ": " + step.task,
-			"head": step.branch, "base": base, "body": "Dispatch: " + r.key}, http.StatusCreated, nil)
+			"head": step.branch, "base": "main", "body": "Dispatch: " + r.key}, http.StatusCreated, nil)
 	}
 	req := api.HandoffCompleteRequest{Summary: "implemented task " + step.task, Commit: last}
 	req.Report = r.report(c.session, "implement")
@@ -1387,39 +1365,36 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 	c.endTurn()
 }
 
-// repairJoin is the repair of the join that the first step of d is told, where it is told one
-// (joinToRepair): in d's working copy, a merge of the join branch at its head on GitHub with the
-// head of each need GitHub could not join, x.txt holding the line of each, pushed to the join
-// branch; d's own work then starts from it on d's branch. It keeps the text that told it (repair).
-func (r *tasksRig) repairJoin(step taskStep) {
+func (r *tasksRig) mergeTaskInputs(step taskStep) {
 	t := r.t
 	t.Helper()
-	told := joinRepairPattern.FindStringSubmatch(step.text)
-	if told == nil {
-		return
+	at := r.local(r.key, step.dir)
+	for _, input := range inputRevisionPattern.FindAllStringSubmatch(inputRevisionsLine.FindString(step.text), -1) {
+		id, head := input[1], input[2]
+		r.pod.mu.Lock()
+		out, err := r.pod.gitLocked(at, "merge", "--quiet", "--no-edit", head)
+		r.pod.mu.Unlock()
+		if err == nil {
+			continue
+		}
+		if !r.conflicting || step.task != "d" || id != "c" {
+			t.Fatalf("still need to merge task %s at %s into %s: %v: %s", id, head, step.branch, err, out)
+		}
+		if merging := r.inPod(step.dir, "rev-parse", "MERGE_HEAD"); merging != head {
+			t.Fatalf("the merge conflict on %s names %s, want %s", step.branch, merging, head)
+		}
+		if r.inPod(step.dir, "ls-files", "--unmerged", "--", "x.txt") == "" {
+			t.Fatalf("merging %s into %s did not leave x.txt in conflict: %v: %s", head, step.branch, err, out)
+		}
+		r.conflictedInput = id
+		lines := "the line task a wrote\nthe line task c wrote\n"
+		if err := os.WriteFile(filepath.Join(at, "x.txt"), []byte(lines), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		r.inPod(step.dir, "add", "x.txt")
+		r.inPod(step.dir, "commit", "--quiet", "-m", r.key+": resolve task inputs")
+		r.joinRepaired = r.inPod(step.dir, "rev-parse", "HEAD")
 	}
-	r.repair = step.text
-	join, heads, message := told[1], joinRepairHeads.FindAllStringSubmatch(told[2], -1), told[4]
-	r.inPod(step.dir, "checkout", "--quiet", "--detach", "origin/"+join)
-	merge := []string{"merge", "--quiet", "--no-ff", "--no-commit"}
-	for _, head := range heads {
-		merge = append(merge, "origin/"+head[1])
-	}
-	// The merge stops at the conflict, which is what the repair is for.
-	r.pod.mu.Lock()
-	_, _ = r.pod.gitLocked(r.local(r.key, step.dir), merge...)
-	r.pod.mu.Unlock()
-	lines := ""
-	for _, task := range []string{"a", "c"} {
-		lines += "the line task " + task + " wrote\n"
-	}
-	if err := os.WriteFile(filepath.Join(r.local(r.key, step.dir), "x.txt"), []byte(lines), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	r.inPod(step.dir, "add", "--all")
-	r.inPod(step.dir, "commit", "--quiet", "-m", message)
-	r.inPod(step.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+join)
-	r.inPod(step.dir, "checkout", "--quiet", "-B", step.branch, "HEAD")
 }
 
 // review is the reviewer of step's task: a person approves the head of the task's pull request
@@ -1570,8 +1545,8 @@ func (r *tasksRig) diagnose() string {
 		}
 	}
 	fmt.Fprintf(&out, "the states when each task first ran: %v\nthe states once a and b were both taken: %v\n", r.firstRunning, r.together)
-	fmt.Fprintf(&out, "the working copies the first steps were told: %v\nthe join conflicts at each start: %v\n", r.told, r.conflictsAtStart)
-	fmt.Fprintf(&out, "the last commit of each task: %v\nthe head of d's join branch after d's work: %q\nthe files e's tester read: %v\n", r.lasts, r.joinRepaired, r.tested)
+	fmt.Fprintf(&out, "the working copies the first steps were told: %v\nthe heads implementers began work at: %v\n", r.told, r.preparedHeads)
+	fmt.Fprintf(&out, "the last commit of each task: %v\nthe repaired merge on d's branch: %q\nthe files e's tester read: %v\n", r.lasts, r.joinRepaired, r.tested)
 	if r.pod != nil {
 		r.pod.mu.Lock()
 		fmt.Fprintf(&out, "the working copies `legion working-copy` made: %v\nits runs: %s\nthe Resumes refused for a session file not on the pod's disk: %v\nthe pods created: %v\nthe launches:\n",

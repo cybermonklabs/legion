@@ -21,14 +21,18 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 // (resolvedFirst), neither from its origin phase nor from its text. Otherwise a known selection
 // decides the new run, while unknown legacy work keeps its old text and selection.
 func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart, marks startMarks) error {
-	if begun.StartFirst {
-		return e.startWith(ctx, tx, s, role, begun, marks, firstStartPull)
-	}
-	pull, err := e.savedPull(ctx, tx, s, begun.StartPull)
+	pull, err := e.waitedPull(ctx, tx, s, begun)
 	if err != nil {
 		return err
 	}
 	return e.startWith(ctx, tx, s, role, begun, marks, pull)
+}
+
+func (e *Engine) waitedPull(ctx context.Context, tx pgx.Tx, s TaskScope, begun record.WaitedStart) (taskPull, error) {
+	if begun.StartFirst {
+		return firstStartPull, nil
+	}
+	return e.savedPull(ctx, tx, s, begun.StartPull)
 }
 
 // startWith starts what a move of issue into the phase it now stands in starts, from being the
@@ -85,7 +89,7 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // at the step, and its row keeps begun whole with the wait's mark, keepStart), or answers nothing. A
 // start the core owed (its owe_task's obligation, startMarks.owedEffect) is not judged again: it
 // ends the wait its row records and any start of it this fact still holds for the core, and starts.
-// A start waiting for its join queues that join first.
+// Tasks without an implementation step can wait for preparation of their pull request.
 // The merge never waits for an agent, so its sign-off mark is never lost in this queue.
 //
 // The start names the person's re-admission that produced it (startMarks.readmission), which
@@ -116,6 +120,10 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		begun.Readmission = readmissionIn(ctx, s.issue.Key)
 	}
 	if role == "" && s.walk.Wait != record.StepWaitJoin {
+		return nil
+	}
+	if s.walk.Wait == record.StepWaitJoin && s.plan.Implements(s.walk.Task) {
+		// The settle resumes legacy implementation waits, with their saved starts.
 		return nil
 	}
 	var err error
@@ -200,11 +208,8 @@ func (e *Engine) startOne(ctx context.Context, tx pgx.Tx, s TaskScope, role clai
 	return e.started(ctx, tx, s, role, sent, entry, marks)
 }
 
-// waitForJoin queues the join of the needs of s's task, the task_branch row of the attempt its step
-// waits for (record.TaskBranch, Walk.JoinAttempt), and keeps begun, what the start that waits would
-// have raised and told, on the task's row (record.Store.KeepWaitedStart), so the start after the
-// join raises the entry and tells the task this start would have. Nothing of the step starts: no
-// entry is raised, no start is counted or queued and no record of the step is written.
+// waitForJoin keeps the start that follows a task's pull-request preparation so the
+// result can start precisely the same step.
 func (e *Engine) waitForJoin(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
 	issue, w := s.issue, s.walk
 	if err := e.enqueue(ctx, tx, issue.Key, record.TaskBranch{Generation: issue.Generation, Task: w.Task, Attempt: w.JoinAttempt}); err != nil {

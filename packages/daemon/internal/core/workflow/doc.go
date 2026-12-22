@@ -71,15 +71,14 @@
 //     attestation), "held" (held for another cause than its children, its worker's claim failed
 //     for one), "verifying" or "done"; Pass, the count of its
 //     returns; and, from plan_tasks, what attestation reads: Needs, the tasks it needs; PassedHead,
-//     the head of its last own pass; JoinedHead and JoinedInputs (joined_head and joined_inputs,
-//     each key of that map with its head), the join its work stands on and the heads a read proved
-//     it holds; JoinAttempt, the join it waits for; Wait, what its step waits for ("" nothing,
+//     the head of its last own pass; JoinedInputs, the input revisions saved at start and later
+//     covered by the task's ancestry read; JoinedHead, the head covered by that read or by
+//     branch preparation; JoinAttempt, the fence of that work; Wait, what its step waits for ("" nothing,
 //     "join", "agent" or "attestation"), or, for a passed task or a running one that waited for
 //     its attestation, "verifying": the verifying of another task holds its rejoin or its return;
-//     JoinBlocked, its join conflicts or is unmerged;
-//     JoinUnqueued, for a running task whose step waits for its join, that no task_branch row of
-//     the issue's generation makes the join of JoinAttempt (record.Store.TaskBranchQueued), as a
-//     re-admission leaves the join wait it carries from a generation the issue left;
+//     JoinBlocked, whether branch preparation left conflicts for a task without implementation;
+//     JoinUnqueued, whether such a task is waiting for branch preparation with no task_branch
+//     row for its generation and attempt;
 //     PullState, PullHead and PullMergeForward, the pull request of its own branch and the record's
 //     merge-forward ask on it (as PullRequest.MergeForward); PullMergedIntoIssueBase, that the
 //     pull request merged into another issue's branch or a join branch, which is no merge of the
@@ -849,9 +848,9 @@
 //     moved back, with no reason and no notice of the move, carrying the report of its last step:
 //     that step's row's Version, Role, Session, Commit as Head, Verdict, Summary, Report as Body and
 //     Record, under its phase's handoff word where the step's role writes that record.
-//   - Where Lingers is false, each running task whose Wait is join, JoinUnqueued and not
-//     AgentHeldByChildren is joined again (join, Carried) at its JoinAttempt, with the Role, Place
-//     and Phase of its step at At, and JoinUnqueued becomes false.
+//   - Where Lingers is false, a running task without implementation whose Wait is join,
+//     JoinUnqueued and not AgentHeldByChildren gets a replacement branch-preparation operation
+//     (join, Carried), retaining its attempt and saved start.
 //   - Where Attests and Lingers is false, each task of the state this pass begins with whose work is
 //     not on main (a merge into another issue's branch is no merge of its work), that passed or
 //     merges and waits for attestation at the merge's gate, that has an implementation step and

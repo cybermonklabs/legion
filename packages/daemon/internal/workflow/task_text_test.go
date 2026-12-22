@@ -222,13 +222,8 @@ func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uin
 // working copy at, beside the issue's, in the start of its step, in a resume of its worker and in
 // the retro of the task, which b reaches by its implementer's pass on b's own pull request on its
 // branch (the pull request of the task that merges, record.Store.MergePullRequest), and its review.
-// The line after it offers `legion working-copy --branch legion/LEGION-208.b`, since the daemon
-// makes no working copy at the task's send: the worker makes it in its own turn where it is not
-// there yet (workingCopyOffer), and, for a worker whose `legion` has no such command, the same copy
-// in plain jj, which finds the copy's directory from the worker's LEGION_WORKSPACE
-// (taskCopyFallback), so the task names one directory, in its first line. A send to a process of
-// another repository writes the first line again for the task's working copy on that repository,
-// never the issue's, and leaves the offer as it was composed (Engine.WorkingCopyAtSend).
+// A send to a process of another repository rewrites the first line for the new directory and
+// leaves the rest of the task intact.
 //
 // The fault it catches is a task on its own branch that names no way to make its working copy, as
 // main's text did while its delivery adopted that working copy: every hasPrefix below fails there.
@@ -240,19 +235,19 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSecondTask(t, pool, root.Key, root.Generation)
-	const working = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n" +
-		"`legion working-copy --branch legion/LEGION-208.b` makes this task's working copy where it is not there yet and prints its directory. " +
-		copyFallbackLabel + `(c=$(git -C "$LEGION_WORKSPACE" rev-parse --path-format=absolute --git-common-dir) && d="$(dirname "$LEGION_WORKSPACE")"/legion-208.b && ` +
-		`{ test -d "$d" || { cd "${c%/*}" && jj --ignore-working-copy git fetch --config=git.abandon-unreachable-commits=false --branch legion/LEGION-208.b && ` +
-		`jj --ignore-working-copy log --no-graph -r 'exactly(remote_bookmarks(exact:"legion/LEGION-208.b", exact:"origin"), 1)' -T commit_id >/dev/null && ` +
-		`jj --ignore-working-copy bookmark track 'legion/LEGION-208.b@origin' && ` +
-		`jj workspace add "$d" --name legion-208.b --revision legion/LEGION-208.b --sparse-patterns full; }; })` + "`.\n" +
-		"Continue root. Issue: LEGION-208. Phase: "
+	const working = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n"
+	assertPart := func(agent, text, part string) {
+		t.Helper()
+		hasPrefix(t, agent, text, working)
+		if !strings.Contains(text, part) {
+			t.Fatalf("%s got %q, want its work to include %q", agent, text, part)
+		}
+	}
 
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	joinsEnd(t, pool, engine, root.Key)
 	implementer := lastStart(t, pool, root.Key, claim.RoleImplementer)
-	hasPrefix(t, "implementer", implementer, working+"implementing. Task: b. Step 1 of 2: implementer.")
+	assertPart("implementer", implementer, "Continue root. Issue: LEGION-208. Phase: implementing. Task: b. Step 1 of 2: implementer.")
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := engine.store.Issue(ctx, tx, root.Key)
@@ -261,12 +256,12 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 		}
 		return engine.startPromotedOn(ctx, tx, *issue, claim.RoleImplementer)
 	})
-	hasPrefix(t, "resumed implementer", lastStart(t, pool, root.Key, claim.RoleImplementer), working+"implementing. Task: b. Step 1 of 2: implementer.")
+	assertPart("resumed implementer", lastStart(t, pool, root.Key, claim.RoleImplementer), "Phase: implementing. Task: b. Step 1 of 2: implementer.")
 
 	seedTaskPRs(t, pool, root.Key, "b")
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
-	hasPrefix(t, "retro", lastStart(t, pool, root.Key, claim.RoleImplementer), working+"retro. Task: b.")
+	assertPart("retro", lastStart(t, pool, root.Key, claim.RoleImplementer), "Phase: retro. Task: b.")
 
 	sender := stepEngine(nil)
 	sender.cfg.WorkspaceDir = func(key string, repo ghrepo.Repository) string {
@@ -282,9 +277,8 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	}
 }
 
-// copyFallbackLabel is what the offer of a task's working copy writes before the plain jj it gives
-// a worker whose `legion` has no working-copy command, up to the backtick that opens it.
-const copyFallbackLabel = "With a `legion` that has no working-copy command: `"
+// copyFallbackLabel begins the executable fallback for an agent-prepared branch.
+const copyFallbackLabel = "If your `legion` does not support `working-copy --from`, run `"
 
 // A worker of a task on its own branch whose image's `legion` has no working-copy command, in a pod
 // the release before made, runs the plain jj its task offers (taskCopyFallback), cut from the task

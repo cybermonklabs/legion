@@ -827,9 +827,9 @@ func (l *liveTasksRun) startWalk(key string, conflicting bool) {
 	l.on(key)
 	r := l.tasksRig
 	r.conflicting, r.queue, r.together, r.walked, r.afterStep = conflicting, nil, nil, nil, nil
-	r.told, r.firstRunning, r.conflictsAtStart = map[string]toldCopy{}, map[string]map[string]record.TaskState{}, map[string][]string{}
+	r.told, r.firstRunning, r.preparedHeads = map[string]toldCopy{}, map[string]map[string]record.TaskState{}, map[string]string{}
 	r.lasts, r.tested, r.changesAsked = map[string]string{}, map[string]string{}, map[string]int{}
-	r.repair, r.joinRepaired, r.retroBy, r.done = "", "", "", false
+	r.conflictedInput, r.joinRepaired, r.retroBy, r.done = "", "", "", false
 	if l.played[key] == nil {
 		l.played[key] = map[claim.Token]bool{}
 	}
@@ -1159,9 +1159,9 @@ func (l *liveTasksRun) walkUntil(what string, stop func(taskStep) bool) (*stepCl
 	return nil, taskStep{}
 }
 
-// drainKinds are the kinds of outbox row that start or join a step's work: a row of one of them
-// still queued for the walk's issue is work the daemon has yet to give (queuedWork).
-var drainKinds = []string{string(record.OutboxKindSupervise), string(record.OutboxKindTaskBranch), string(record.OutboxKindIssueBranch)}
+// The proof must wait for the split attestation read too: it can still let the
+// merge gate start another step.
+var drainKinds = []string{string(record.OutboxKindSupervise), string(record.OutboxKindTaskBranch), string(record.OutboxKindTaskAttestationRead)}
 
 // drainUntil works each step the daemon gives an agent of the walk's issue, in the order given, as
 // walkUntil works it, until it is given a step stop holds of, which it takes and answers unworked,

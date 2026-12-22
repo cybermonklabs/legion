@@ -424,20 +424,15 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 	})
 }
 
-func TestAVersionThatMovesTheBaseOfAStartedTaskIsRefused(t *testing.T) {
-	t.Parallel()
-	t.Run(string(record.TaskHeld), func(t *testing.T) { planBaseChange(t, record.TaskHeld) })
-}
-
-func TestAVersionMovesTheBaseOfAWaitingTaskAndNotOfAStartedOne(t *testing.T) {
+func TestAVersionCanChangeWhichTaskMergesAfterItsStart(t *testing.T) {
 	t.Parallel()
 	planBaseChange(t, record.TaskWaiting)
 	planBaseChange(t, record.TaskRunning)
+	planBaseChange(t, record.TaskHeld)
 }
 
-// Removing the only task that needs c makes c the merging task. Its base
-// moves from its join branch to main, even though its own block is unchanged. c's own tester
-// attests its work, so removing d, whose tester attested it too, leaves it attested.
+// Removing the only task that needs c makes c the merging task without changing c's work.
+// Neither a waiting nor a running c needs to be stopped to accept this plan.
 func planBaseChange(t *testing.T, state record.TaskState) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -463,20 +458,13 @@ func planBaseChange(t *testing.T, state record.TaskState) {
 		keyed(t, "b", "", []string{"tester:b"}),
 		keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "a", "b")))
 	_, kept := tasksOf(t, pool, engine, root.Key)["d"]
-	if state == record.TaskWaiting {
-		mustTake(t, "new base of the waiting task", result)
-		if kept {
-			t.Error("accepted plan kept removed task d")
-		}
-		stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
-		if base, err := stored.BaseOf(root, "c"); err != nil || base != "main" {
-			t.Errorf("base of task c = %q (error: %v), want main", base, err)
-		}
-		return
+	mustTake(t, "c becomes the merging task", result)
+	if kept {
+		t.Error("accepted plan kept removed task d")
 	}
-	want := "task c has started on the base legion/LEGION-208.c.join, and this version would base it on main"
-	if result.Refusal == nil || !strings.Contains(result.Refusal.Message, want) || !kept {
-		t.Fatalf("the version returned refusal %+v, kept d = %t; want %q and the original plan", result.Refusal, kept, want)
+	stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+	if id, ok := stored.MergingTask(); !ok || id != "c" {
+		t.Fatalf("the accepted plan selects %q as the merging task, found %t; want c", id, ok)
 	}
 }
 

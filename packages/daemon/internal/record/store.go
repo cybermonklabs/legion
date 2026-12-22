@@ -1261,11 +1261,10 @@ var owedStartsSQL = builtSQL(`select issue, created_at, id, write_mark, coalesce
 // The outbox's runnable predicates are one SQL text, so the lanes' list of due rows (DueRows), their
 // claim (ClaimRow), the state report's held rows (HeldRows, PauseHeldRows) and the resume's mark of
 // the rows its pause held (MarkPauseHeldRows) can never disagree about which row may run. Each
-// refers to the statement's first seven parameters, which outboxDueArgs supplies — $1 is now, $2
-// to $4 and $6 the kinds the ordering rules name, $5 the lifecycle lane's kinds, $7 the state
-// lane's kinds — so a statement embedding one numbers its own parameters from $8; the pause rule
-// (outboxPauseFree) refers to none. The outer table is `outbox`, unaliased, which the rules'
-// subqueries name.
+// refers to the first six parameters, which outboxDueArgs supplies — $1 is now, $2, $3 and $5
+// the kinds the ordering rules name, $4 the lifecycle lane's kinds and $6 the state lane's kinds.
+// A statement embedding these predicates starts its own parameters at $7; the pause rule
+// refers to none. The outer table is `outbox`, unaliased, which the rules' subqueries name.
 //
 // The state lane's list of due rows is the one reader built otherwise (stateHeadSQL): it reads the
 // lane's head alone, which is all these rules admit of a state row, and
@@ -1282,12 +1281,7 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // close_wait_publish row of the issue is unfinished: the close on the checks queues close-wait.md's
 // last version before the done (CloseWaitPublish), and Dispatch refuses an upload to a closed
 // issue, so a done run while the publish backs off for its retry would leave the document saying
-// the closed issue still waits. A start of an issue's role waits while an older
-// issue_branch row of the issue is unfinished, so no role starts before its issue's branch exists
-// on GitHub (IssueBranch), and a create GitHub keeps failing holds the issue's roles back while
-// the row retries, until it passes or a refusal for good ends it (internal/daemon's
-// permanentRefusal). A task_branch row holds no start: a task's branch serves the steps of that task
-// alone (TaskBranch). A start of an issue's role also waits while an older issue_release row of the
+// the closed issue still waits. A start of an issue's role also waits while an older issue_release row of the
 // issue is in the outbox, and, once that release is committed, while its teardown row is, whatever
 // the start's age, so no role starts in the pod the release's teardown is about to take
 // (IssueRelease). And a start marked as waiting for the issue's admission slot
@@ -1365,10 +1359,8 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 			where older.project = outbox.project and older.kind = $2 and older.issue = outbox.issue and older.id < outbox.id))
 		and not (outbox.kind = $2 and exists (select 1 from outbox publish
 			where publish.project = outbox.project and publish.kind = ` + sqlText(string(OutboxKindCloseWaitPublish)) + ` and publish.issue = outbox.issue and publish.id < outbox.id))
-		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start' and exists (select 1 from outbox branch
-			where branch.project = outbox.project and branch.kind = $4 and branch.issue = outbox.issue and branch.id < outbox.id))
 		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start' and exists (select 1 from outbox teardown
-			where teardown.project = outbox.project and teardown.kind = $6 and teardown.issue = outbox.issue and (teardown.id < outbox.id
+			where teardown.project = outbox.project and teardown.kind = $5 and teardown.issue = outbox.issue and (teardown.id < outbox.id
 				or exists (select 1 from issue_releases mark
 					where mark.issue = teardown.issue and mark.last_row = teardown.id and mark.committed))))
 		and not (outbox.kind = $3 and ` + startWaitsForSlot + `)
@@ -1379,8 +1371,8 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 				and coalesce((first_message.payload->>'firstMessage')::boolean, false)
 				and coalesce(first_message.payload->>'generation', '') = coalesce(outbox.payload->>'generation', '')
 				and ` + supervisedClaimSQL("first_message") + ` = ` + supervisedClaimSQL("outbox") + `))
-		and not (outbox.kind = any($7::text[]) and exists (select 1 from outbox earlier
-			where earlier.project = outbox.project and earlier.kind = any($7::text[]) and earlier.issue = outbox.issue and earlier.state_seq < outbox.state_seq))
+		and not (outbox.kind = any($6::text[]) and exists (select 1 from outbox earlier
+			where earlier.project = outbox.project and earlier.kind = any($6::text[]) and earlier.issue = outbox.issue and earlier.state_seq < outbox.state_seq))
 		and not (outbox.kind = ` + sqlText(string(OutboxKindAttestationRecord)) + ` and exists (select 1 from outbox attested
 			where attested.project = outbox.project and attested.kind = outbox.kind and attested.issue = outbox.issue
 			and attested.payload->'generation' = outbox.payload->'generation' and attested.payload->>'task' = outbox.payload->>'task'
@@ -1401,7 +1393,7 @@ func supervisedClaimSQL(alias string) string {
 		alias + `.issue) || '-' || coalesce(` + alias + `.payload->>'role', ''))`
 }
 
-// outboxLaneFree is the rule that a lifecycle row ($5 is the lifecycle lane's kinds) runs only while
+// outboxLaneFree is the rule that a lifecycle row ($4 is the lifecycle lane's kinds) runs only while
 // no other lifecycle row of its issue is under a live lease. Each lifecycle row reads the issue and
 // its claims and then acts on what it read — a start launches the role of the issue's phase, or of its running step at step, a
 // suspend stops the roles a start launched, a workspace removal takes the workspace they used — and
@@ -1413,8 +1405,8 @@ func supervisedClaimSQL(alias string) string {
 // claims nothing of the issue's while another's lease is live. The state's held-rows read
 // (HeldRows) is this rule negated, so what it shows held is exactly what the lanes hold back.
 // Board rows are not under it: their lane runs them as they come due.
-const outboxLaneFree = `not (outbox.kind = any($5::text[]) and exists (select 1 from outbox running
-			where running.project = outbox.project and running.issue = outbox.issue and running.id <> outbox.id and running.kind = any($5::text[]) and running.lease_until > $1))`
+const outboxLaneFree = `not (outbox.kind = any($4::text[]) and exists (select 1 from outbox running
+			where running.project = outbox.project and running.issue = outbox.issue and running.id <> outbox.id and running.kind = any($4::text[]) and running.lease_until > $1))`
 
 // outboxPauseFree is the rule that a row a project's pause holds (pauseHolds) waits while an open
 // pause names its project (decision 9 of dispatch://INFRA-3759). A row's project is the Dispatch
@@ -1455,7 +1447,7 @@ func sqlText(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + 
 // lifecycle row of its issue running, and not held by its project's pause.
 var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` and ` + outboxLaneFree + ` and ` + outboxPauseFree
 
-// lifecycleKindNames is the lifecycle lane's kinds as the outbox stores them, the $5 every
+// lifecycleKindNames is the lifecycle lane's kinds as the outbox stores them, the $4 every
 // statement embedding the predicates takes: the lane rule is the lifecycle lane's alone.
 var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 
@@ -1464,7 +1456,7 @@ var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 // TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds it equal to laneKinds[LaneLifecycle].
 var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
 	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
-	OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
+	OutboxKindTaskBranch, OutboxKindTaskAttestationRead,
 	OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue}
 
 // projectKindDueKinds is the kinds the partial predicate of outbox_project_kind_due names (store
@@ -1476,7 +1468,7 @@ var projectKindDueKinds = append(slices.Clone(lifecycleIndexKinds), laneKinds[La
 // lifecycleKindInList is the lifecycle lane's kinds as an SQL IN-list of literals, each one a kind
 // the partial index predicate of outbox_project_kind_due names, so the generic plan can prove the
 // predicate (an IN-list of literals implies one that holds them all) and use that index. HeldRows
-// embeds it in place of `kind = any($5::text[])`, prefixed with the table alias.
+// embeds it in place of `kind = any($4::text[])`, prefixed with the table alias.
 var lifecycleKindInList = builtSQL(func() string {
 	names := make([]string, len(lifecycleIndexKinds))
 	for i, kind := range lifecycleIndexKinds {
@@ -1485,13 +1477,13 @@ var lifecycleKindInList = builtSQL(func() string {
 	return `(` + strings.Join(names, ", ") + `)`
 }())
 
-// stateKindNames is the state lane's kinds as the outbox stores them, the $7 every statement
+// stateKindNames is the state lane's kinds as the outbox stores them, the $6 every statement
 // embedding the predicates takes: the sequence rule is the state lane's alone.
 var stateKindNames = kindNames(laneKinds[LaneState])
 
 // dueRowsWhere is the project, kind and claimability filter shared by both due-row reads.
-var dueRowsWhere builtSQL = ` where outbox.project = $8
-		and (cardinality($9::text[]) = 0 or outbox.kind = any($9::text[]))
+var dueRowsWhere builtSQL = ` where outbox.project = $7
+		and (cardinality($8::text[]) = 0 or outbox.kind = any($8::text[]))
 		and ` + outboxClaimable
 
 // dueRowsSQL lists due rows for every issue of the project.
@@ -1501,7 +1493,7 @@ var dueRowsSQL = `select ` + outboxColumns + ` from outbox` + dueRowsWhere + ` o
 // issue read separate from the due filter: otherwise a generic plan can intersect outbox_issue
 // with outbox_due, reading every due row of the project to answer one issue.
 var dueRowsOfIssueSQL = `select ` + outboxColumns + ` from
-		(select * from outbox where issue = $10::text offset 0) outbox` + dueRowsWhere + ` order by next_at, id`
+		(select * from outbox where issue = $9::text offset 0) outbox` + dueRowsWhere + ` order by next_at, id`
 
 // stateHeadSQL is DueRows' list of the state lane of issue $3: its head, the state row ($5 is the
 // state lane's kinds) with the lowest sequence, kept where its kind is one of the kinds asked for
@@ -1526,19 +1518,19 @@ var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from ou
 		where outbox.project = $2 and outbox.kind = any($4::text[]) and ` + outboxUnleasedDue
 
 // claimRowSQL is ClaimRow's update, built once from the outbox's rules (outboxClaimable).
-var claimRowSQL builtSQL = `update outbox set lease_token = $9, lease_until = $10
-		where outbox.id = $8 and ` + outboxClaimable + `
+var claimRowSQL builtSQL = `update outbox set lease_token = $8, lease_until = $9
+		where outbox.id = $7 and ` + outboxClaimable + `
 		returning ` + outboxColumns
 
 // heldRowsSQL is HeldRows' statement, built once from the outbox's rules (outboxClaimable,
 // outboxLaneFree). The lifecycle-kind filter is written as an IN-list of SQL literals
 // (lifecycleKindInList), each a kind the partial index predicate of outbox_project_kind_due names, so the
 // generic plan can prove the predicate and use the index instead of a bitmap merge with
-// outbox_due. The embedded predicates (outboxClaimable, outboxLaneFree) still reference $5 as a
-// parameter: the outboxDueArgs position is unchanged.
+// outbox_due. The embedded predicates (outboxClaimable, outboxLaneFree) still reference $4 as a
+// parameter, as supplied by outboxDueArgs.
 var heldRowsSQL builtSQL = `select ` + outboxColumns + `, (select min(running.id) from outbox running
 			where running.project = outbox.project and running.issue = outbox.issue and running.id <> outbox.id and running.kind in ` + lifecycleKindInList + ` and running.lease_until > $1) as waits_on
-		from outbox where outbox.project = $8 and ($9::text = '' or outbox.issue = $9::text)
+		from outbox where outbox.project = $7 and ($8::text = '' or outbox.issue = $8::text)
 		and outbox.kind in ` + lifecycleKindInList + `
 		and ` + outboxUnleasedDue + ` and not (` + outboxClaimable + `) and not ` + outboxLaneFree + `
 		order by next_at, id`

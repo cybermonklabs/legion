@@ -580,8 +580,7 @@ func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.Stored
 // another agent. It compares the version as givenRows would write it, without writing it, and keeps
 // the branch of each task the generation already knows.
 //
-// A changed task count cannot change a stored run's worker. Compare the stored logical step
-// names directly, beside the pull request base, without deriving a worker from the task count.
+// A changed task count cannot change a stored run's worker. Compare the stored logical step names.
 func (e *Engine) startedTasksMoved(issue record.Issue, fact intake.PlanGiven, given givenVersion, refused []plan.Refusal) ([]plan.Refusal, error) {
 	var started []record.PlanTask
 	for _, task := range given.stored.Tasks {
@@ -592,34 +591,15 @@ func (e *Engine) startedTasksMoved(issue record.Issue, fact intake.PlanGiven, gi
 	if len(started) == 0 {
 		return nil, nil
 	}
-	_, tasks, steps := givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
-	next := record.StoredPlan{Tasks: tasks, Steps: make(map[string][]record.PlanStep, len(tasks))}
-	for i, task := range next.Tasks {
-		if before, ok := given.stored.TaskOf(task.Task); ok {
-			next.Tasks[i].Branch = before.Branch
-		}
-	}
+	_, _, steps := givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
+	byTask := make(map[string][]record.PlanStep, len(started))
 	for _, step := range steps {
-		next.Steps[step.Task] = append(next.Steps[step.Task], step)
+		byTask[step.Task] = append(byTask[step.Task], step)
 	}
 	var reasons []plan.Refusal
 	for _, task := range started {
-		before, err := given.stored.BaseOf(issue, task.Task)
-		if err != nil {
-			return nil, err
-		}
-		after, err := next.BaseOf(issue, task.Task)
-		if err != nil {
-			return nil, err
-		}
-		if before != after {
-			reasons = append(reasons, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
-				"task %s has started on the base %s, and this version would base it on %s: stop it with stop_task before you change its base.",
-				task.Task, before, after)})
-			continue
-		}
 		from, _ := record.StepOfPlace(given.stored.Steps[task.Task], task.Place)
-		to, _ := record.StepOfPlace(next.Steps[task.Task], task.Place)
+		to, _ := record.StepOfPlace(byTask[task.Task], task.Place)
 		if from.Agent != to.Agent {
 			reasons = append(reasons, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
 				"task %s runs its %s as the agent %s, and this version would run it as the agent %s: stop it with stop_task before you change which agent runs it.",

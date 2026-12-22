@@ -31,19 +31,8 @@ func basePlan(tasks ...baseTask) StoredPlan {
 	return stored
 }
 
-// The base of each task's pull request. A and B need nothing, C needs B, D needs A and C, and E,
-// `tester` alone, needs D and r; r, `reviewer` alone, needs D. So E is the one task no task needs,
-// the task that merges, and r is a task with a need and no step of the type implementation that does
-// not merge. A, B and E are based on the default branch: two tasks that need none and the task that
-// merges. C is based on its one need's branch, B's. D, which needs two tasks, is based on its join
-// branch, its own branch and claim.JoinBranchSuffix, where the work of both is joined. r is based on
-// the default branch: its pull request shows the joined work of its needs, which its review reads.
-// The one task of a plan of one is based on the default branch.
-//
-// The fault it catches is D's pull request against A's branch, which shows C's work as D's (its
-// control: BaseOf answering the first need's branch).
-func TestTheBaseOfATask(t *testing.T) {
-	issue := Issue{Key: planIssue, DefaultBranch: "main"}
+func TestTheBaseOfEveryTaskIsTheIssuesDefaultBranch(t *testing.T) {
+	issue := Issue{Key: planIssue, DefaultBranch: "release/v7"}
 	stored := basePlan(
 		baseTask{"a", nil, "", []string{"implementer", "reviewer"}},
 		baseTask{"b", nil, "legion/LEGION-208.b", []string{"implementer", "reviewer"}},
@@ -51,46 +40,28 @@ func TestTheBaseOfATask(t *testing.T) {
 		baseTask{"d", []string{"a", "c"}, "legion/LEGION-208.d", []string{"implementer", "reviewer"}},
 		baseTask{"e", []string{"d", "r"}, "legion/LEGION-208.e", []string{"tester"}},
 		baseTask{"r", []string{"d"}, "legion/LEGION-208.r", []string{"reviewer"}})
-	for _, tc := range []struct{ task, base string }{
-		{"a", "main"},
-		{"b", "main"},
-		{"c", "legion/LEGION-208.b"},
-		{"d", "legion/LEGION-208.d.join"},
-		{"e", "main"},
-		{"r", "main"},
-	} {
-		if base, err := stored.BaseOf(issue, tc.task); err != nil || base != tc.base {
-			t.Errorf("BaseOf(%s) = %s, %v, want %s", tc.task, base, err, tc.base)
+	for _, task := range []string{"a", "b", "c", "d", "e", "r"} {
+		if base, err := stored.BaseOf(issue, task); err != nil || base != "release/v7" {
+			t.Errorf("BaseOf(%s) = %q, %v, want release/v7", task, base, err)
 		}
 	}
 
 	one := basePlan(baseTask{"a", nil, "", []string{"implementer", "reviewer"}})
-	if base, err := one.BaseOf(issue, "a"); err != nil || base != "main" {
-		t.Errorf("BaseOf(a) of a plan of one task = %s, %v, want main", base, err)
+	if base, err := one.BaseOf(issue, "a"); err != nil || base != "release/v7" {
+		t.Errorf("BaseOf(a) of a plan of one task = %q, %v, want release/v7", base, err)
 	}
 }
 
-// The base of a task the plan does not hold, and of a task with one need the plan does not hold, is
-// an error naming it, never the default branch: plan.Validate refuses such a plan, so a plan that
-// holds one is a defect, and the default branch would be a silent wrong base. Of A, which needs
-// nothing, C, which needs B, and z, which needs C, the base of x is an error naming x, and the base
-// of C, whose one need B the plan does not hold, an error naming B.
-//
-// The fault it catches is a wrong base answered with no error (its control: BaseOf answering the
-// default branch for both, as it did).
-func TestTheBaseOfATaskOrANeedThePlanDoesNotHoldIsAnError(t *testing.T) {
-	issue := Issue{Key: planIssue, DefaultBranch: "main"}
+func TestBaseOfNeedsTheTaskButNotItsDependencies(t *testing.T) {
+	issue := Issue{Key: planIssue, DefaultBranch: "release/v7"}
 	stored := basePlan(
 		baseTask{"a", nil, "", []string{"implementer"}},
 		baseTask{"c", []string{"b"}, "legion/LEGION-208.c", []string{"implementer"}},
 		baseTask{"z", []string{"c"}, "legion/LEGION-208.z", []string{"implementer"}})
-	for _, tc := range []struct{ task, names string }{
-		{"x", "task x"},
-		{"c", "needs b"},
-	} {
-		base, err := stored.BaseOf(issue, tc.task)
-		if err == nil || !strings.Contains(err.Error(), tc.names) {
-			t.Errorf("BaseOf(%s) = %q, %v, want an error naming %q", tc.task, base, err, tc.names)
-		}
+	if base, err := stored.BaseOf(issue, "x"); err == nil || !strings.Contains(err.Error(), "task x") {
+		t.Errorf("BaseOf(x) = %q, %v, want an error naming task x", base, err)
+	}
+	if base, err := stored.BaseOf(issue, "c"); err != nil || base != "release/v7" {
+		t.Errorf("BaseOf(c) without its dependency b = %q, %v, want release/v7", base, err)
 	}
 }

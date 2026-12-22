@@ -18,10 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// childStarts counts what LEGION-209's first phase queued: its planner's starts, its branch rows
-// and the child-status notices its architect was told, one of which is the notice a child's own
-// start sends (workflow.ChildStartedNotice).
-func childStarts(t *testing.T, pool *pgxpool.Pool) (starts, branches, notices int) {
+// childStarts counts the planner starts and child-status notices queued for LEGION-209.
+func childStarts(t *testing.T, pool *pgxpool.Pool) (starts, notices int) {
 	t.Helper()
 	for _, e := range effects(t, pool) {
 		if e.issue != "LEGION-209" {
@@ -32,15 +30,13 @@ func childStarts(t *testing.T, pool *pgxpool.Pool) (starts, branches, notices in
 			if payload.Op == "start" && payload.Role == claim.RolePlanner {
 				starts++
 			}
-		case record.IssueBranch:
-			branches++
 		case record.Notice:
 			if payload.Kind == "child-status" {
 				notices++
 			}
 		}
 	}
-	return starts, branches, notices
+	return starts, notices
 }
 
 // seedReleasedChild records LEGION-209, a child of LEGION-208 released under its closed gate and
@@ -83,8 +79,8 @@ func TestAResumeStartsEachReleasedChildOnce(t *testing.T) {
 	if got := issue(t, pool, "LEGION-209").Phase; got != phase.Planning {
 		t.Fatalf("child phase = %s, want planning after its root's resume", got)
 	}
-	if starts, branches, notices := childStarts(t, pool); starts != 1 || branches != 1 || notices != 1 {
-		t.Fatalf("planner starts = %d, branch rows = %d, child-status notices = %d; want 1, 1, and the one notice its start sends", starts, branches, notices)
+	if starts, notices := childStarts(t, pool); starts != 1 || notices != 1 {
+		t.Fatalf("planner starts = %d, child-status notices = %d; want 1 and the one notice its start sends", starts, notices)
 	}
 }
 

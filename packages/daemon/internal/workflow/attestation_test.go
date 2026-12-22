@@ -1188,7 +1188,7 @@ func TestATaskWhoseOwnPullRequestMergedStandsAndHoldsNoDependent(t *testing.T) {
 	if c.State != record.TaskPassed || c.Place != stepPlace(1) || c.Counts.Pass != 0 || len(taskStarts(t, f.pool, f.issue.Key, "c")) != 0 {
 		t.Fatalf("C, merged at a head that lacks A, = %+v, want it standing passed and not returned", c)
 	}
-	if _, err := f.pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = $2`, f.issue.Key, string(record.OutboxKindTaskBranch)); err != nil {
+	if _, err := f.pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = $2`, f.issue.Key, string(record.OutboxKindTaskAttestationRead)); err != nil {
 		t.Fatal(err)
 	}
 	settle()
@@ -1460,7 +1460,7 @@ func TestATaskIsReadAgainWhenTheInputsItNeedsChangeAfterItsRead(t *testing.T) {
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "a", "head-a2")
 	})
-	if _, err := f.pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = $2`, f.issue.Key, string(record.OutboxKindTaskBranch)); err != nil {
+	if _, err := f.pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = $2`, f.issue.Key, string(record.OutboxKindTaskAttestationRead)); err != nil {
 		t.Fatal(err)
 	}
 	settle()
@@ -1594,23 +1594,23 @@ func TestAPassedAttesterWithNoStoredRunJoinsAgain(t *testing.T) {
 }
 
 // queuedRead is the ancestry read the engine queued for task id, and whether it queued one.
-func (f *attestationFixture) queuedRead(id string) (record.TaskBranch, bool) {
+func (f *attestationFixture) queuedRead(id string) (record.TaskAttestationRead, bool) {
 	f.t.Helper()
-	for _, row := range issueOutboxOf(f.t, f.pool, f.issue.Key, string(record.OutboxKindTaskBranch)) {
-		payload, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Kind: record.OutboxKindTaskBranch, Issue: f.issue.Key, Payload: row.payload})
+	for _, row := range issueOutboxOf(f.t, f.pool, f.issue.Key, string(record.OutboxKindTaskAttestationRead)) {
+		payload, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Kind: record.OutboxKindTaskAttestationRead, Issue: f.issue.Key, Payload: row.payload})
 		if err != nil {
 			f.t.Fatal(err)
 		}
-		if read := payload.(record.TaskBranch); read.ReadAttestations && read.Task == id {
+		if read := payload.(record.TaskAttestationRead); read.Task == id {
 			return read, true
 		}
 	}
-	return record.TaskBranch{}, false
+	return record.TaskAttestationRead{}, false
 }
 
 // answerRead delivers the answer to read: its task's head holds found of the inputs it compared,
 // whose source heads are sources.
-func (f *attestationFixture) answerRead(read record.TaskBranch, head string, sources, found map[string]string) {
+func (f *attestationFixture) answerRead(read record.TaskAttestationRead, head string, sources, found map[string]string) {
 	f.t.Helper()
 	task := tasksOf(f.t, f.pool, f.engine, f.issue.Key)[read.Task]
 	fact := intake.TaskJoined{Issue: f.issue.Key, Generation: read.Generation, Task: read.Task, Branch: task.BranchOf(f.issue.Key), Needs: task.Needs,

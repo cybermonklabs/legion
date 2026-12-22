@@ -806,22 +806,24 @@ func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t 
 					engine := returnEngine()
 					root := stepRoot(t, pool, phase.Admitted)
 					seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+					role, release := claim.RoleImplementer, TriggerImplementationReady
+					if wait == record.StepWaitJoin {
+						role, release = claim.RoleTester, TriggerTesterPassed
+					}
+					step := string(role) + ":k"
 					seedKeyed(t, pool, root.Key, root.Generation,
-						keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-						keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+						keyedTask{id: "x", steps: []string{step}, state: record.TaskWaiting},
+						keyedTask{id: "y", steps: []string{step}, state: record.TaskWaiting},
 						keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 					firstStepRaw(t, pool, engine, root.Key)
 					tasks := tasksOf(t, pool, engine, root.Key)
-					assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitJoin)
+					assertWaits(t, tasks, "y", stepPlace(1), wait)
 					if !tasks["y"].StartFirst {
-						t.Fatal("the first start's persisted join wait lost its first-start marker")
+						t.Fatal("the persisted wait lost its first-start marker")
 					}
 					branch := tasks["y"].BranchOf(root.Key)
 					seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: x,
 						Branch: branch, Base: "release/a", HeadSHA: headX, Failing: []string{}})
-					if wait == record.StepWaitAgent {
-						joinEnds(t, pool, engine, root.Key, "y")
-					}
 					if !tc.first {
 						// This is the row an older release left: an admitted origin and saved work,
 						// with neither a selection snapshot nor explicit first-start provenance. It
@@ -846,9 +848,7 @@ func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t 
 					if own := ownTaskPullRequest(t, pool, "y"); own.Repo != repo || own.Number != y {
 						t.Fatalf("the fresh selection = %s#%d, want %s#%d, the premise", own.Repo, own.Number, repo, y)
 					}
-					// Free k without completing the join for the join case. The agent case already
-					// finished that join and now starts in the settle of x's move.
-					taskMovesRaw(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
+					taskMovesRaw(t, pool, engine, root.Key, "x", release, "")
 					if wait == record.StepWaitJoin {
 						assertNothingStarted(t, pool, root.Key, "y", stepPlace(1))
 						joinEnds(t, pool, engine, root.Key, "y")
@@ -870,7 +870,7 @@ func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t 
 					if run.Entry.GivenPull != wantPull {
 						t.Fatalf("the released run's saved selection = %+v, want %+v", run.Entry.GivenPull, wantPull)
 					}
-					start := newestStart(t, pool, root.Key, claim.RoleImplementer)
+					start := newestStart(t, pool, root.Key, role)
 					if start.PlanTask != "y" || start.Entry != run.Entry.Entry || start.Task != run.Entry.Task {
 						t.Fatalf("the released start = %+v, want the run's entry %d and task %q", start, run.Entry.Entry, run.Entry.Task)
 					}
@@ -889,13 +889,13 @@ func TestAWaitedFirstStartCopiesAndClearsItsProvenanceWithItsWork(t *testing.T) 
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedKeyed(t, pool, root.Key, root.Generation,
-		keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-		keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+		keyedTask{id: "x", steps: []string{"tester:k"}, state: record.TaskWaiting},
+		keyedTask{id: "y", steps: []string{"tester:k"}, state: record.TaskWaiting},
 		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 	firstStepRaw(t, pool, engine, root.Key)
 	original := tasksOf(t, pool, engine, root.Key)["y"]
 	if original.StepWait != record.StepWaitJoin || !original.StartFirst {
-		t.Fatalf("the waiting first start = %+v, want a marked join wait", original)
+		t.Fatalf("the waiting first start = %+v, want a marked preparation wait", original)
 	}
 	readTask := func(t *testing.T, generation uint64) record.PlanTask {
 		t.Helper()

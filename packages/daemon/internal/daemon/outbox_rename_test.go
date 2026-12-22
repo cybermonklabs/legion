@@ -197,15 +197,9 @@ func TestTheGitIdentityOfATreeRecordedBeforeAConfiguredRenameIsMintedForTheOwner
 	}
 }
 
-// The branch of a tree recorded before its repository's transfer is created on the repository
-// GitHub holds it under now: the record keeps sjawhar/legion, and both calls the create costs —
-// the read of the base branch's ref and the create of the issue's own — are addressed at
-// cybermonklabs/legion on the implement App's token minted for cybermonklabs. The token is the
-// half the old name cannot supply, and the address matters here as it does nowhere else: a
-// create is a write, and GitHub's redirect of a transferred repository carries no write, so a
-// branch created under the name the repository moved away from is created nowhere and every
-// role of the tree would push to a branch that does not exist.
-func TestTheBranchOfATreeRecordedBeforeItsTransferIsCreatedOnTheRepositoryGitHubServes(t *testing.T) {
+// The preparation of a task with no implementation step creates its branch on the repository
+// GitHub now serves. A redirect carries no write, so both the URL and token must use its owner.
+func TestPullRequestPreparationUsesTheRepositoryGitHubServesAfterTransfer(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}
@@ -217,12 +211,12 @@ func TestTheBranchOfATreeRecordedBeforeItsTransferIsCreatedOnTheRepositoryGitHub
 				}
 				return `{}`
 			})
-			// The create reads no record of its own: the issue it is given carries the
-			// repository, so this outbox needs no database.
+			// With no needs, preparation reads the base directly and needs no saved checkpoint.
 			runner := renameOutbox(t, nil, record.NewStore(), github.url, tc.served, tc.renames)
 
-			if err := runner.createBranch(context.Background(), issue); err != nil {
-				t.Fatalf("create the branch of %s: %v", issue.Key, err)
+			if _, _, _, _, err := runner.joinBranchAt(t.Context(), record.OutboxRow{Issue: issue.Key}, nil,
+				issue, "review", claim.TaskBranch(issue.Key, "review"), nil, false); err != nil {
+				t.Fatalf("prepare the task's branch for %s: %v", issue.Key, err)
 			}
 
 			github.assertAddressed(t, appauth.Implement, tc.want)

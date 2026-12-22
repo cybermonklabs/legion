@@ -291,12 +291,8 @@ func reportTask(s workflow.State, r workflow.Report) string {
 	return ""
 }
 
-// task is l's task as the core reads it: its line, place and standing, its counts of returns, the
-// owner's retro and the holds of its retro already told, its needs, heads and joins, what its step
-// waits for, whether a running task's join wait has no task_branch row of the issue's generation and
-// the task's attempt to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head
-// of its own pull request, and whether it merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge).
+// task reads l's workflow state. Only a task without implementation can still
+// have branch preparation queued or leave conflicts for its agent to repair.
 func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
@@ -313,13 +309,15 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
 	t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
-	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
-	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
-		queued, err := c.store.TaskBranchQueued(ctx, tx, issue.Key, issue.Generation, l.task.Task, l.task.JoinAttempt)
-		if err != nil {
-			return workflow.Task{}, err
+	if !slices.ContainsFunc(steps, func(step workflow.LineStep) bool { return step.Implements }) {
+		t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
+		if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
+			queued, err := c.store.TaskBranchQueued(ctx, tx, issue.Key, issue.Generation, l.task.Task, l.task.JoinAttempt)
+			if err != nil {
+				return workflow.Task{}, err
+			}
+			t.JoinUnqueued = !queued
 		}
-		t.JoinUnqueued = !queued
 	}
 	pr, err := c.store.PullRequestRowOfTask(ctx, tx, l.task.ID)
 	if err != nil {

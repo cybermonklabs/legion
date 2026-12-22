@@ -108,6 +108,13 @@ var carriers = map[workflow.EffectKind]carrier{
 	workflow.EffectJoin: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		return c.join(ctx, tx, subject, f.Join)
 	}},
+	workflow.EffectStartCarriedTask: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+		issue, err := c.issue(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		return c.flow.StartCarriedTask(ctx, tx, issue, f.CarriedTask)
+	}},
 	workflow.EffectTellCloseHolds: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, _ workflow.Effect) error {
 		issue, err := c.issue(ctx, tx, subject)
 		if err != nil {
@@ -860,7 +867,7 @@ func (c Core) readInputs(ctx context.Context, tx pgx.Tx, subject string, r workf
 	if err != nil {
 		return err
 	}
-	read := record.TaskBranch{Generation: issue.Generation, Task: r.Task, Attempt: int(r.Attempt), ReadAttestations: true,
+	read := record.TaskAttestationRead{Generation: issue.Generation, Task: r.Task, Attempt: int(r.Attempt),
 		AttestationPosition: int(r.Position), AttestationEntry: r.Entry}
 	queued, err := c.store.TaskAttestationReadQueued(ctx, tx, issue.Key, read)
 	if err != nil || queued {

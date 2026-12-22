@@ -1281,13 +1281,8 @@ func TestANoticeIsKeptWhileItsArchitectsSessionIsUnresponsive(t *testing.T) {
 	}
 }
 
-// A notice whose owning architect has no claim yet, but whose start is queued, is held until that
-// architect is here, not finished: the addressee is coming. The case is a root at its first
-// admission, whose architect's start waits behind the issue's branch row on the lifecycle lane
-// while the branch row's own branch-refused notice runs on the board lane. Finished there, as
-// record.ClaimEnded("") read the unsupervised claim, the notice was lost, and the branch-refused record
-// then silenced every later row of the generation, so the architect was never told. The control is
-// the same answer once no start is queued, which finishes the notice undelivered as before.
+// A notice whose owning architect has no claim yet waits if its start is queued. With neither a
+// claim nor a queued start, the same listener answer finishes the notice undelivered.
 func TestANoticeWaitsForAnArchitectWhoseStartIsQueued(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1302,7 +1297,7 @@ func TestANoticeWaitsForAnArchitectWhoseStartIsQueued(t *testing.T) {
 		t.Fatal(err)
 	}
 	tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: root, issues: map[string]record.Issue{root.Key: root}}}
-	notice := record.Notice{Kind: record.BranchRefusedNotice, Role: claim.RoleArchitect, Reason: "GitHub refused the branch's create"}
+	notice := noStartMergedHeadNotice(root, record.SuperviseRequest{Phase: phase.Implementing}, claim.IssueBranch(root.Key))
 	row := mustOutboxRow(t, root.Key, notice, time.Now())
 	row.ID = 72
 	noHolder := fmt.Errorf("publish notice: %w", notify.ErrNoHolder)
@@ -1329,12 +1324,8 @@ func TestANoticeWaitsForAnArchitectWhoseStartIsQueued(t *testing.T) {
 	}
 }
 
-// A notice for an owning architect whose claim failed is held too while a start that brings it
-// work is queued: a failed child architect starts again at its child's next phase start
-// (workflow's reviveArchitect), so the generation's one branch-refused notice waits for it rather
-// than finishing undelivered to nobody. The second claim read is not used for a failed claim,
-// which is never empty, so the hold rests on the queued start alone. The control is the same
-// failed claim with no start queued, which finishes the notice undelivered.
+// A failed claim exists, so the queued start alone is what makes the notice wait. With no
+// start queued, the same failed claim cannot take delivery.
 func TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1353,7 +1344,7 @@ func TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued(t *testing.T) {
 		t.Fatalf("make the architect's failed claim: %v", err)
 	}
 	tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: root, issues: map[string]record.Issue{root.Key: root}}}
-	notice := record.Notice{Kind: record.BranchRefusedNotice, Role: claim.RoleArchitect, Reason: "GitHub refused the branch's create"}
+	notice := noStartMergedHeadNotice(root, record.SuperviseRequest{Phase: phase.Implementing}, claim.IssueBranch(root.Key))
 	row := mustOutboxRow(t, root.Key, notice, time.Now())
 	row.ID = 74
 	noHolder := fmt.Errorf("publish notice: %w", notify.ErrNoHolder)
@@ -1397,13 +1388,8 @@ func (s *startBetweenReads) RoleRun(ctx context.Context, tx pgx.Tx, token claim.
 	return s.Store.RoleRun(ctx, tx, token, issue, role)
 }
 
-// A start of the owning architect that makes its claim and finishes its row after the notice read
-// the claim, and before it read the start rows, leaves neither read showing the architect: the
-// first saw no claim, the second no queued start. The notice is held for that architect all the
-// same, as the claim is read again after the rows, the order a role run is read in
-// (record.Postgres.RoleRuns). With the claim read before the rows alone, the notice finished
-// undelivered to an architect that had just come, and a branch-refused notice, which its record
-// tells once a generation, was then lost for good.
+// The notice reads the claim again after reading the start rows so it does not drop a notice
+// when the start creates the claim and finishes its row between those two reads.
 func TestANoticeWaitsForAnArchitectWhoseStartRunsBetweenItsReads(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1437,7 +1423,7 @@ func TestANoticeWaitsForAnArchitectWhoseStartRunsBetweenItsReads(t *testing.T) {
 	}}
 	runner := &outbox{supervisor: sup, records: landing, pool: pool, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: root, issues: map[string]record.Issue{root.Key: root}}}
-	notice := record.Notice{Kind: record.BranchRefusedNotice, Role: claim.RoleArchitect, Reason: "GitHub refused the branch's create"}
+	notice := noStartMergedHeadNotice(root, record.SuperviseRequest{Phase: phase.Implementing}, claim.IssueBranch(root.Key))
 	row := mustOutboxRow(t, root.Key, notice, time.Now())
 	row.ID = 73
 	noHolder := fmt.Errorf("publish notice: %w", notify.ErrNoHolder)

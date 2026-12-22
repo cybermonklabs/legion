@@ -1,12 +1,7 @@
 //go:build e2e
 
-// The live proof's driver of the working copies of the tasks of one issue: the owner of an issue
-// gives Legion a plan of several tasks, and the whole daemon gives each task a working copy of its
-// own. Two tasks run at one time, each agent in its turn in a directory of its own; a task that
-// needs others starts from the join of their work; the first step of a task whose needs conflict
-// is told to repair that join on its join branch; and every launch of an agent of an issue is in
-// that issue's one pod. scripts/e2e/task-copies.sh builds this driver with
-// `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
+// Live checks for distinct working copies, input ancestry, conflict repair and one pod per issue.
+// scripts/e2e/task-copies.sh builds this driver with the e2e tag.
 //
 // The run around the checks is tasks.sh's (liveTasksRun, tasks_live_test.go): the package's rig of
 // a plan of several tasks (tasksRig, tasks_rig_test.go) booted under the Kubernetes runtime's fake
@@ -14,14 +9,9 @@
 // it, so register_plan reads each plan.md from Dispatch with the daemon's own client. GitHub is
 // the rig's fake API over a real git repository, so each task's branch, the join of its needs and
 // each pull request are ones git can read. Each issue's agents start in its one pod, a directory
-// of the driver's own, where each agent whose task offers `legion working-copy --branch <task
-// branch>` runs it, which makes that task's working copy beside the issue's, from the branch as
-// GitHub holds it, as that command does in an issue's pod, and each agent works where its task
-// says: an implementer commits in the directory its task names
-// and pushes its task's branch, and the agent of a first step that is told to repair a join does
-// so in its working copy (tasksRig.repairJoin). A review is a person's on the run's broker. The
-// walk plays each step the daemon gives an agent of the issue it walks, in the order given
-// (walkUntil), and never asks the daemon for a step in an order of its own.
+// of the driver's own. The fixture follows the agent's working-copy command and merges the
+// input revisions in the task before the implementer commits and pushes. Pull request review
+// arrives through the broker. The walk takes the steps in the order the daemon gives them.
 //
 // TASK_COPIES_CONTROL names one control, a change of the driver's input that one check must fail
 // on (taskCopiesControls); a run with a control never passes.
@@ -31,7 +21,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -62,11 +51,9 @@ var taskCopiesControls = map[string]string{
 	// which lacks b's. c's needs taken out alone would leave b needed by no task, a second last
 	// task, which Legion refuses for the reason of one last task.
 	"no-needs": "d-starts-from-the-join",
-	// the commit d's working copy started at forgotten before the check reads it: the check reads
-	// no start and ends UNKNOWN, never ok.
+	// Forget the head d started its own work from. A missing head is UNKNOWN.
 	"starts-unrecorded": "d-starts-from-the-join",
-	// the agent of d's first step acts on its task with the repair taken out of it, and does its
-	// own work alone: the join branch never takes c's work.
+	// d ignores the input revisions in its task, so the repair never joins c's work.
 	"no-repair": "join-conflict-repaired",
 	// the last commits of the conflict issue's a and c forgotten before the check reads them: the
 	// check reads no need's commit and ends UNKNOWN, never ok.
@@ -87,8 +74,7 @@ type taskCopiesLive struct {
 // TestTaskCopiesLive drives the proof's checks against one booted daemon and one Dispatch, over two
 // issues of one project: the first walks the example plan until e's first step, a and b at one
 // time and each task in its own working copy, and the second is given the example plan with a and
-// c changing the one line of x.txt main holds, walked until the first step of d has repaired the
-// join GitHub refused.
+// c changing the one line of x.txt main holds, walked until d's first step has resolved the conflict.
 //
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newTaskCopiesLive).
 func TestTaskCopiesLive(t *testing.T) {
@@ -211,12 +197,8 @@ func (l *taskCopiesLive) inCopy(task string, told toldCopy) {
 	}
 }
 
-// dStartsFromTheJoin is the check d-starts-from-the-join, on the example plan given in
-// two-tasks-two-copies: the walk plays every step the daemon gives until e's first step, which it
-// takes. The last commits of a, of b and of c are each an ancestor of the commit d's working copy
-// started at, the join of a's work and c's, which started from b's; the last commit of each other
-// task is an ancestor of the commit e's started at; and c's and d's implementers each committed in
-// the directory its task names.
+// dStartsFromTheJoin compares the commit where d began its own work and e's checkout
+// against the commits pushed by their inputs.
 func (l *taskCopiesLive) dStartsFromTheJoin() {
 	l.t.Helper()
 	l.walkUntil("the first step of task e", func(step taskStep) bool { return step.task == "e" && step.place == 1 })
@@ -224,15 +206,13 @@ func (l *taskCopiesLive) dStartsFromTheJoin() {
 	for _, task := range []string{"c", "d"} {
 		l.committedInItsCopy(task)
 	}
-	starts := map[string]string{}
-	for _, task := range []string{"d", "e"} {
-		if made, ok := l.copyOf(claim.TaskBranch(l.key, task)); ok {
-			starts[task] = made.start
-		}
+	starts := map[string]string{"d": l.preparedHeads["d"]}
+	if made, ok := l.copyOf(claim.TaskBranch(l.key, "e")); ok {
+		starts["e"] = made.start
 	}
 	if l.control == "starts-unrecorded" {
 		delete(starts, "d")
-		l.note("control starts-unrecorded: forgot the commit d's working copy started at")
+		l.note("control starts-unrecorded: forgot the head d began its own work from")
 	}
 	for _, from := range []struct {
 		task  string
@@ -243,26 +223,22 @@ func (l *taskCopiesLive) dStartsFromTheJoin() {
 		for _, need := range from.holds {
 			last := l.lasts[need]
 			if start == "" || last == "" {
-				l.nothingRead("task %s's working copy started at %q and task %s's last commit is %q: the walk recorded no such commit", from.task, start, need, last)
+				l.nothingRead("task %s's start head is %q and task %s's last commit is %q: the walk recorded no such commit", from.task, start, need, last)
 			}
 			if !l.ancestor(last, start) {
-				l.t.Fatalf("task %s's working copy started at %s, which does not hold %s's last commit %s", from.task, start, need, last)
+				l.t.Fatalf("task %s began work at %s, which does not hold %s's last commit %s", from.task, start, need, last)
 			}
 			held = append(held, need+"'s "+last)
 		}
-		l.note("%s's working copy started at %s, which holds %s", from.task, start, strings.Join(held, ", "))
+		l.note("%s began work at %s, which holds %s", from.task, start, strings.Join(held, ", "))
 	}
 }
 
 // joinConflictRepaired is the check join-conflict-repaired, on the second issue, given the example
 // plan, whose a and c each change the one line of x.txt main holds (the rig's conflicting walk):
-// the walk plays every step the daemon gives until d's first step, which it takes. GitHub refused
-// to join c into d's join branch, as the store held when that step was given, and its task tells
-// its agent so and how to repair the join. The agent repairs it as its task says in d's working
-// copy and pushes its own work (tasksRig.implement, repairJoin). The join branch then holds a's
-// and c's last commits, and x.txt with both lines and no conflict marker, and d's own work starts
-// from it. Under the control implementer-gone, the agent's process ends before it does any of
-// that, and the agent works the step once the daemon has launched it again (implementerGone).
+// the walk plays each step until d's first step and then follows the input revisions in d's task.
+// The repaired merge holds both inputs and precedes d's own commit. The implementer-gone control
+// ends the process before it merges and completes the same task after the daemon relaunches it.
 func (l *taskCopiesLive) joinConflictRepaired() {
 	l.t.Helper()
 	l.giveTasksPlan(examplePlan)
@@ -270,23 +246,19 @@ func (l *taskCopiesLive) joinConflictRepaired() {
 	l.openGate(phase.Implementing)
 	c, d := l.walkUntil("the first step of task d", func(step taskStep) bool { return step.task == "d" && step.place == 1 })
 	l.tasksNow("once d's first step was taken")
-	join := claim.TaskBranch(l.key, "d") + claim.JoinBranchSuffix
-	if !slices.Equal(l.conflictsAtStart["d"], []string{"c"}) {
-		l.t.Fatalf("when d's first step was given, the store held %v as the needs GitHub refused to join, want c", l.conflictsAtStart["d"])
-	}
-	if told := "GitHub could not join the work of task c into the join branch " + join; !strings.Contains(d.text, told) {
-		l.t.Fatalf("d's first step is told %q, want it told %q and how to repair the join", d.text, told)
-	}
-	l.note("d's first step, given to %s in %s, is told that GitHub could not join c into %s, and how to repair it", c.token, d.dir, join)
+	branch := claim.TaskBranch(l.key, "d")
 	if l.control == "implementer-gone" {
 		c, d = l.implementerGone(c)
 	}
 	followed := d
 	if l.control == "no-repair" {
-		followed.text = joinRepairPattern.ReplaceAllString(d.text, "")
-		l.note("control no-repair: d's agent acts on its task with the repair taken out of it")
+		followed.text = inputRevisionsLine.ReplaceAllString(d.text, "")
+		l.note("control no-repair: d's agent ignores the input revisions")
 	}
 	l.implement(c, followed)
+	if l.conflictedInput != "c" {
+		l.t.Fatalf("d's agent hit a conflict merging %q, want c", l.conflictedInput)
+	}
 	lasts := maps.Clone(l.lasts)
 	if l.control == "lasts-unrecorded" {
 		delete(lasts, "a")
@@ -295,7 +267,7 @@ func (l *taskCopiesLive) joinConflictRepaired() {
 	}
 	joined := l.joinRepaired
 	if joined == "" {
-		l.t.Fatalf("GitHub holds no join branch %s of d once d's implementer pushed its work", join)
+		l.t.Fatalf("d's agent recorded no repaired merge on %s", branch)
 	}
 	for _, need := range []string{"a", "c"} {
 		last := lasts[need]
@@ -303,24 +275,24 @@ func (l *taskCopiesLive) joinConflictRepaired() {
 			l.nothingRead("the walk recorded no last commit of %s's task %s", l.key, need)
 		}
 		if !l.ancestor(last, joined) {
-			l.t.Fatalf("d's join branch %s stands at %s once d's implementer pushed its work, which lacks %s's last commit %s", join, joined, need, last)
+			l.t.Fatalf("the repair on %s at %s lacks task %s's last commit %s", branch, joined, need, last)
 		}
 	}
 	x := l.fileAt(joined, "x.txt")
 	for _, line := range []string{"the line task a wrote\n", "the line task c wrote\n"} {
 		if !strings.Contains(x, line) {
-			l.t.Fatalf("x.txt on d's join branch %s at %s holds %q, want the line of a and the line of c", join, joined, x)
+			l.t.Fatalf("x.txt in the repair on %s at %s holds %q, want the lines of a and c", branch, joined, x)
 		}
 	}
 	for _, marker := range []string{"<<<<<<<", "=======", ">>>>>>>"} {
 		if strings.Contains(x, marker) {
-			l.t.Fatalf("x.txt on d's join branch %s at %s holds the conflict marker %q: %q", join, joined, marker, x)
+			l.t.Fatalf("x.txt in the repair on %s at %s holds the conflict marker %q: %q", branch, joined, marker, x)
 		}
 	}
 	if !l.ancestor(joined, lasts["d"]) {
 		l.t.Fatalf("d's own work, %s, does not start from its repaired join %s", lasts["d"], joined)
 	}
-	l.note("%s stands at %s, which holds a's and c's last commits and x.txt %q with no conflict marker; d's own work %s starts from it", join, joined, x, lasts["d"])
+	l.note("the repair on %s at %s holds a's and c's last commits and x.txt %q with no conflict marker; d's own work %s starts from it", branch, joined, x, lasts["d"])
 }
 
 // onePod is the check one-pod, on each issue of the run: every launch of an agent of the issue went

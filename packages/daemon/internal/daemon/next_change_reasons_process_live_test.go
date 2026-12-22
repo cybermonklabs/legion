@@ -466,8 +466,8 @@ github_apps:
 		if err := json.Unmarshal(raw, &row); err != nil {
 			t.Fatal(err)
 		}
-		if row.Kind == record.OutboxKindIssueBranch || row.Kind == record.OutboxKindTaskBranch {
-			t.Fatalf("seed has pending branch work: %s", raw)
+		if row.Kind == record.OutboxKindTaskBranch || row.Kind == record.OutboxKindTaskAttestationRead {
+			t.Fatalf("seed has pending task preparation or attestation work: %s", raw)
 		}
 		if row.Kind == record.OutboxKindSupervise {
 			var request record.SuperviseRequest

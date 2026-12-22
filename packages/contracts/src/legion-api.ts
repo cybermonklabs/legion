@@ -1073,11 +1073,8 @@ const legionCloseWait = z.object({
   unread: z.object({ cause: z.string().optional(), since: timestamp.optional() }).optional(),
 });
 
-/** `api.BranchRefusedView` — the refusal for good of an issue's branch row (the branch-refused
- * entry): the outbox row, what it wrote (`create` or `move`), the refusal's kind, the row's error
- * and when it was refused. Each word is a string and not an enum, so a kind a later daemon adds is
- * read rather than refused, and the reader takes every member as optional, since no plugin code
- * reads them (LEGION_ANSWER_READS). */
+/** Historical `api.BranchRefusedView`, accepted from older daemon builds. None of the
+ * fields are used by the plugin. */
 const legionBranchRefused = z.object({
   row: z.number().int().nonnegative().optional(),
   write: z.string().optional(),
@@ -1555,9 +1552,8 @@ const legionIssue = z.object({
    * every issue of the body the route serves a caller below the entry, which is why a reader takes
    * it as optional. */
   closeWait: legionCloseWait.optional(),
-  /** The refusal for good of the issue's branch row at its generation (the branch-refused entry,
-   * `legionBranchRefused`): present only while one stands, and absent from every issue of the body
-   * the route serves a caller below the entry, which is why a reader takes it as optional. */
+  /** Older daemons can report a failed branch write. Builds at the agent-prepares-branch
+   * entry omit this field. */
   branchRefused: legionBranchRefused.optional(),
   /** Why the newest claim release that judged the issue's Dispatch holder left that holder's claim
    * (`legionClaimLeft`): absent where no release left one, or where the newest that judged the

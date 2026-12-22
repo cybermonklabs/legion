@@ -212,6 +212,9 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if task.At != before.At || task.State != before.State || starts {
 			var err error
 			switch {
+			case before.Wait == workflow.WaitJoin && task.At == 0 && task.State == workflow.TaskRunning:
+				err = c.store.ParkLegacyJoin(ctx, tx, l.task.ID)
+				waitEnded = true
 			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At &&
 				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
 				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):

@@ -21,22 +21,11 @@ import (
 // head of that merge's pull request.
 var nextChangeAt = StartAt{Bookmark: "legion/LEGION-209", Base: "main", MergedHead: strings.Repeat("0", 39) + "3"}
 
-// startLine is the line every phase task of the next change at nextChangeAt opens with
-// (workingCopyLine), blank line included: the command, and the plain jj a role whose `legion` has
-// no such command runs instead (startFallback).
+// startLine is the command every phase task of the next change opens with.
 const startLine = "Start your working copy at this change's branch before you change a file: " +
-	"`legion working-copy --branch legion/LEGION-209 --base main --merged-head 0000000000000000000000000000000000000003`. " +
-	fallbackLabel + `(cd "$LEGION_WORKSPACE" && jj git fetch --config=git.abandon-unreachable-commits=false --branch legion/LEGION-209 --branch main && ` +
-	`t=$(jj log --no-graph -r 'exactly(legion/LEGION-209, 1)' -T commit_id) && o=$(jj log --no-graph -r 'exactly(remote_bookmarks(exact:"legion/LEGION-209", exact:"origin"), 1)' -T commit_id) && ` +
-	`if [ "$t" != "$o" ]; then echo 'The copy did not move. Bookmark legion/LEGION-209 does not stand where origin'\''s does: push it, or set it to origin'\''s, then run this again.' >&2; false; ` +
-	`else p=$(jj log --no-graph -r @- -T 'commit_id ++ "\n"') && if [ "$p" != "$t" ]; then ` +
-	`w=$(jj log --no-graph -T 'commit_id ++ " "' -r '::@ ~ ::(remote_bookmarks() | present(commit_id(0000000000000000000000000000000000000003))) ~ (empty() & description(exact:""))') && ` +
-	`if [ -z "$w" ]; then jj new "commit_id($t)"; else echo "The copy did not move. Push these commits, then run this again: $w" >&2; false; fi; fi; fi)` +
-	"`.\n\n"
+	"`legion working-copy --branch legion/LEGION-209 --base main --merged-head 0000000000000000000000000000000000000003`. "
 
-// fallbackLabel is what the start line writes before the plain jj it gives a role whose `legion`
-// has no working-copy command, up to the backtick that opens it.
-const fallbackLabel = "With a `legion` that has no working-copy command: `"
+const fallbackLabel = "With an older `legion`, this fallback checks out the branch only if origin needs no move: `"
 
 // nextChangeTask is a phase task of a next change of the implementer's issue, generation 6, carrying
 // the start at the issue's branch.
@@ -113,7 +102,7 @@ func TestANextChangesTaskAsksTheRuntimeForNothing(t *testing.T) {
 	if asked := h.rt.Methods()[before:]; len(asked) != 0 {
 		t.Fatalf("the next change's task asked the runtime %v, want nothing: the role starts its copy in its own turn", asked)
 	}
-	if sent := h.wantPrompts(1)[0]; sent.Message != startLine+"implement the next change" {
+	if sent := h.wantPrompts(1)[0]; !strings.HasPrefix(sent.Message, startLine) || !strings.HasSuffix(sent.Message, "\n\nimplement the next change") {
 		t.Fatalf("sent %q, want the start line and then the task", sent.Message)
 	}
 }
@@ -178,7 +167,7 @@ func TestARestartNeverConfirmsANextChangesTaskNoPromptCarriedByATurnOfTheAgentsO
 				t.Fatal("the end of the agent's own turn sent nothing, want the task")
 			}
 			sent := prompts[len(prompts)-1]
-			if sent.DeliveryID != h.pending().ID || sent.Message != startLine+"implement the next change" {
+			if sent.DeliveryID != h.pending().ID || !strings.HasPrefix(sent.Message, startLine) || !strings.HasSuffix(sent.Message, "\n\nimplement the next change") {
 				t.Fatalf("the send at the end of the agent's own turn = %+v, want the task behind its start line under its pending id", sent)
 			}
 			h.must(StreamTurnStart{Claim: testToken})
@@ -275,6 +264,37 @@ func TestTheStartLinesPlainJJStartsTheCopyOnlyWhereItLeavesNoWork(t *testing.T) 
 	}
 }
 
+func TestTheStartLinesPlainJJDoesNotStartOnAnUnpreparedBranch(t *testing.T) {
+	t.Parallel()
+	const branch = "legion/LEGION-209"
+	for _, keep := range []bool{false, true} {
+		name := "deleted"
+		if keep {
+			name = "kept"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := fixturegit.NewIssueLayout(t, branch, "legion-209")
+			h := l.Push(l.Commit(branch, map[string]string{"change.txt": "before squash\n"}, "the change"), branch)
+			l.SquashMerge(branch, "main")
+			if keep {
+				l.Push(h, branch)
+			} else {
+				l.Do(l.Seed, "git", "push", "origin", ":"+branch)
+			}
+			parent := func() string {
+				t.Helper()
+				return l.Do(l.Issue, l.JJ, "log", "--no-graph", "-r", "@-", "-T", "commit_id", "--ignore-working-copy")
+			}
+			before := parent()
+			out, err := l.Shell(startFallbackOf(t, StartAt{Bookmark: branch, Base: "main", MergedHead: h}))
+			if err == nil || !strings.Contains(out, "Use a newer Legion binary") || parent() != before {
+				t.Fatalf("fallback with %s branch: %v (%s), parent %s; want upgrade instruction and parent left at %s", name, err, out, parent(), before)
+			}
+		})
+	}
+}
+
 // Every value of the start line's commands is one shell word (shellprefix.Word): a base is a
 // GitHub branch, and `release$channel` is one git takes (`git check-ref-format --branch`), which an
 // unquoted word would expand. sh reads the command the line gives as the very words the daemon put
@@ -344,6 +364,7 @@ func TestTheStartLinesPlainJJHoldsToTheStartsRule(t *testing.T) {
 		l, jj := layout(t)
 		onBranch := l.Push(l.Commit(branch, map[string]string{"one.txt": "one\n"}, "one"), branch)
 		second := l.Push(l.Commit("main", map[string]string{"two.txt": "two\n"}, "two"), "other")
+		l.Push(onBranch, "main")
 		jj("git", "fetch", "--branch", branch, "--branch", "other")
 		jj("bookmark", "track", "other@origin")
 		jj("new", onBranch, second)
@@ -401,6 +422,7 @@ func TestTheStartLinesPlainJJHoldsToTheStartsRule(t *testing.T) {
 		t.Parallel()
 		l, jj := layout(t)
 		target := l.Push(l.Commit(branch, map[string]string{"t.txt": "t\n"}, "t"), branch)
+		l.Push(target, "main")
 		elsewhere := l.Push(l.Commit("main", map[string]string{"x.txt": "x\n"}, "x"), "other")
 		jj("git", "fetch", "--branch", "other")
 		bin := t.TempDir()

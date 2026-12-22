@@ -172,9 +172,9 @@ func TestAnAttestationReadIsQueuedOnce(t *testing.T) {
 	read := workflow.Effect{Kind: workflow.EffectReadInputs, Inputs: workflow.ReadInputs{Task: "default", Attempt: 2, Position: 4, Entry: 1}}
 	r.carry("read-1", nil, read)
 	r.carry("read-2", nil, read)
-	want := []record.TaskBranch{{Generation: 7, Task: "default", Attempt: 2, ReadAttestations: true, AttestationPosition: 4, AttestationEntry: 1}}
-	if got := payloads[record.TaskBranch](r, record.TaskBranch{}.OutboxKind()); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the issue's branch rows = %+v, want the one read %+v", got, want)
+	want := []record.TaskAttestationRead{{Generation: 7, Task: "default", Attempt: 2, AttestationPosition: 4, AttestationEntry: 1}}
+	if got := payloads[record.TaskAttestationRead](r, record.OutboxKindTaskAttestationRead); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the issue's ancestry read rows = %+v, want the one read %+v", got, want)
 	}
 }
 

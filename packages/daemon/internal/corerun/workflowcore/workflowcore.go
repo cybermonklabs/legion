@@ -124,6 +124,8 @@ type Engine interface {
 	// on its open children, with the task that start would have given, telling no notice.
 	AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, start, from phase.Phase, handoff record.PhaseRow,
 		movedBack bool) error
+	// StartCarriedTask resumes a legacy join after Save recorded its inputs and cleared the wait.
+	StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	// StartWaitedStep starts role's step of task, which waited for its agent, with the start its
 	// wait kept on the task's row whole (record.PlanTask.WaitedStart), naming owed: the start of an
 	// owe_task the core made from its agent wait (workflow.Owe.FromAgentWait).

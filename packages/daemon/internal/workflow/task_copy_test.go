@@ -15,10 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// An owner's plan of one task starts with no branch of its own: at its first step the one task
-// holds the issue's own branch, legion/<KEY>, which the issue_branch row makes, its step is told
-// the working copy of the issue, and no task_branch row is queued for it. Each of the three is its
-// own assertion, so a start that gave the task a branch of its own fails all three.
+// One implementation task uses the issue's branch without requesting any daemon branch writes.
 func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -36,21 +33,15 @@ func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 	if implementer := lastStart(t, pool, root.Key, claim.RoleImplementer); !strings.HasPrefix(implementer, working) {
 		t.Errorf("the implementer's task at the first step = %q,\nwant it to open with the issue's working copy %q", implementer, working)
 	}
-	if rows := outboxOf(t, pool, string(record.OutboxKindIssueBranch)); len(rows) != 1 {
-		t.Errorf("the issue_branch rows = %+v, want one", rows)
+	if rows := outboxOf(t, pool, "issue_branch"); len(rows) != 0 {
+		t.Errorf("the issue_branch rows = %+v, want none", rows)
 	}
 	if rows := outboxOf(t, pool, string(record.OutboxKindTaskBranch)); len(rows) != 0 {
-		t.Errorf("the task_branch rows = %+v, want none: the issue_branch row makes the one task's branch", rows)
+		t.Errorf("the task_branch rows = %+v, want none for an implementation task", rows)
 	}
 }
 
-// Each task that starts takes its branch (startTaskCopy), and each that does not hold the issue's
-// own branch, or that needs other tasks, waits for its join (moveTask) and queues one task_branch
-// row that names it (start): the row makes its branch on GitHub, at the work of its needs.
-// Each case writes the plan's rows through the record and starts each task on its scope itself, as
-// startReady does, so each task starts where the case puts it; the third is a state no start writes
-// (see the case).
-func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
+func TestATaskWithoutImplementationQueuesBranchPreparationWhereNeeded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -106,7 +97,7 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 					BlockText: "Build part " + id + ".", Needs: tc.needs[id], State: record.TaskWaiting}
 				rows = append(rows, tasks[id])
 				steps = append(steps, record.PlanStep{Issue: root.Key, Generation: root.Generation, Task: id, Position: 1,
-					Role: "implementer", Type: "implementation"})
+					Role: "tester", Type: "testing"})
 			}
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				if err := engine.store.PutPlan(ctx, tx, version, rows, steps); err != nil {
@@ -120,10 +111,10 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 					if err := engine.startTaskCopy(ctx, tx, &s); err != nil {
 						return err
 					}
-					if err := engine.moveTask(ctx, tx, &s, phase.Implementing, stepPlace(1), record.TaskRunning); err != nil {
+					if err := engine.moveTask(ctx, tx, &s, phase.Testing, stepPlace(1), record.TaskRunning); err != nil {
 						return err
 					}
-					if err := engine.start(ctx, tx, s, claim.RoleImplementer, record.WaitedStart{StepWaitFrom: phase.Admitted}, readPull(nil)); err != nil {
+					if err := engine.start(ctx, tx, s, claim.RoleTester, record.WaitedStart{StepWaitFrom: phase.Admitted}, readPull(nil)); err != nil {
 						return err
 					}
 				}

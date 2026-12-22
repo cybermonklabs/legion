@@ -24,22 +24,22 @@ type OutboxKind string
 // file of their own, record/outbox_<kind>.go, rather than after the last type of this file. Its
 // constant, its lane's line in laneKinds and its decode case still join the lists in this file.
 const (
-	OutboxKindDispatchStatus   OutboxKind = "dispatch_status"
-	OutboxKindDispatchMessage  OutboxKind = "dispatch_message"
-	OutboxKindNotice           OutboxKind = "notice"
-	OutboxKindControllerNotice OutboxKind = "controller_notice"
-	OutboxKindSupervise        OutboxKind = "supervise"
-	OutboxKindGateSeed         OutboxKind = "gate_seed"
-	OutboxKindLingerClose      OutboxKind = "linger_close"
-	OutboxKindIssueSuspend     OutboxKind = "issue_suspend"
-	OutboxKindWorkspaceRemove  OutboxKind = "workspace_remove"
-	OutboxKindIssueBranch      OutboxKind = "issue_branch"
-	OutboxKindTaskBranch       OutboxKind = "task_branch"
-	OutboxKindCheckWake        OutboxKind = "check_wake"
-	OutboxKindCheckLook        OutboxKind = "check_look"
-	OutboxKindCheckBound       OutboxKind = "check_bound"
-	OutboxKindWaitDue          OutboxKind = "wait_due"
-	OutboxKindRoleMessage      OutboxKind = "role_message"
+	OutboxKindDispatchStatus      OutboxKind = "dispatch_status"
+	OutboxKindDispatchMessage     OutboxKind = "dispatch_message"
+	OutboxKindNotice              OutboxKind = "notice"
+	OutboxKindControllerNotice    OutboxKind = "controller_notice"
+	OutboxKindSupervise           OutboxKind = "supervise"
+	OutboxKindGateSeed            OutboxKind = "gate_seed"
+	OutboxKindLingerClose         OutboxKind = "linger_close"
+	OutboxKindIssueSuspend        OutboxKind = "issue_suspend"
+	OutboxKindWorkspaceRemove     OutboxKind = "workspace_remove"
+	OutboxKindTaskBranch          OutboxKind = "task_branch"
+	OutboxKindTaskAttestationRead OutboxKind = "task_attestation_read"
+	OutboxKindCheckWake           OutboxKind = "check_wake"
+	OutboxKindCheckLook           OutboxKind = "check_look"
+	OutboxKindCheckBound          OutboxKind = "check_bound"
+	OutboxKindWaitDue             OutboxKind = "wait_due"
+	OutboxKindRoleMessage         OutboxKind = "role_message"
 	// OutboxKindCoreOutage opens or closes the project's one outage issue on Dispatch for a
 	// composed-core outage obligation (CoreOutage, outbox_core_outage.go).
 	OutboxKindCoreOutage OutboxKind = "core_outage"
@@ -47,15 +47,6 @@ const (
 	// runner time, which the core's runner applies when it comes due (CorePoint,
 	// outbox_core_point.go).
 	OutboxKindCorePoint OutboxKind = "core_point"
-	// OutboxKindTaskPullRequestsClose closes open pull requests of tasks of an issue: those of the
-	// other tasks once the pull request of the task that merges has merged into a branch that is
-	// not another issue's, or a later merge has carried its merge into another issue's branch on
-	// to such a branch, and that of a task a later version of the plan removed
-	// (TaskPullRequestsClose).
-	OutboxKindTaskPullRequestsClose OutboxKind = "task_pull_requests_close"
-	// OutboxKindTaskCopyRemove removes the working copy of a task that a later version of the
-	// plan removed (TaskCopyRemove).
-	OutboxKindTaskCopyRemove OutboxKind = "task_copy_remove"
 	// OutboxKindPhaseEnded tells the worker of a parent the admission pass moved into
 	// awaiting_children that its phase ended (PhaseEnded).
 	OutboxKindPhaseEnded OutboxKind = "phase_ended"
@@ -259,7 +250,7 @@ const (
 // basis's and a re-parented root's — each read Dispatch and apply what they read as a fact, and
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
+	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindTaskBranch, OutboxKindTaskAttestationRead, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
 	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
 	LaneClaim:        {OutboxKindClaimRelease},
@@ -365,14 +356,10 @@ func OutboxLanes() []OutboxLane {
 // writes the claim's record alone while the release holds, since the machine hands no claim
 // anything then (supervise.Deps.ProjectReleaseHolds), an
 // issue's pod deleted after its close (issue_suspend), a linger's close and its workspace's
-// removal (linger_close, workspace_remove), the removal of the working copy of a task a later
-// version of the plan removed, on the daemon's host (task_copy_remove), the close of open pull
-// requests of tasks of an issue on GitHub (task_pull_requests_close), the bound of a retro after a
-// close (retro_bound), which ends a retro nobody reported and starts no turn, a gate's seed
-// (gate_seed), the two reads of Dispatch for a root's design-gate basis and for a re-parented root
-// (pending_basis_seed, reparent_seed), each of which applies what it read as a fact, and an
-// issue's branch and the branch of a task of its plan (issue_branch, task_branch). None of them
-// makes a pod or prompts a role, and a start or a notice one of them queues is a row this holds. A
+// removal (linger_close, workspace_remove), the bound of a retro after a close (retro_bound), a
+// gate's seed (gate_seed), two reads of Dispatch (pending_basis_seed, reparent_seed), the
+// preparation of a pull request for a task with no implementation step (task_branch) and the
+// independent ancestry read (task_attestation_read). A start or a notice one queues is held. A
 // `pause_stop` that runs while the release holds suspends a role the release has not stopped yet
 // with the idle release's source, which the release's own suspension then takes over
 // (supervise's suspensionRank), and leaves a role the release stopped as it stands, ending its
@@ -679,13 +666,9 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // message, and that session was not lost: nothing of it was deleted. No earlier release decodes
 // it, so the way back of migration 20261120042902 deletes its unsent rows.
 //
-// `next-change-workspace` is a next change's branch or working copy the owning architect must look
-// at before the change's work can go on: a branch tip that is neither the merged head nor a commit
-// the merged head holds, and does not hold the base, which the daemon left where it stands
-// (internal/daemon's startBranchAtBase, branchLeftNotice); a start of the change that knows no head
-// of the merge its branch starts from, which waits until that head is recorded or read
-// (internal/daemon's noStartMergedHead). No earlier release
-// decodes it, so block A of the done-by-checks migration deletes its unsent rows.
+// `next-change-workspace` tells the architect that a next change cannot start because the merged
+// pull request's head is missing. A worker starts once that head is recorded or read from GitHub
+// (internal/daemon's noStartMergedHead).
 //
 // `close-waits`, `check-failed`, `check-unknown`, `defect-reported`, `next-change`,
 // `close-wait-no-result`, `close-wait-standing` and `checks-unapproved` are the owning
@@ -735,22 +718,6 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // decodes it, so a rollback deletes its unsent rows first (docs/rollbacks/sections/rolling-back-the-release-that-names-undelivered-hook-prompts-on-the-issue.md, "Rolling back the
 // release that names undelivered hook prompts on the issue").
 //
-// `branch-refused` (BranchRefusedNotice) is an issue_branch row that GitHub, or the deployment's
-// private-name rules, refused in a way a retry meets again, so the row ended rather than retried
-// (internal/daemon's permanentRefusal, finishRefused, branchRefusedNotice): its Role is the
-// issue's architect, and its Reason names the branch, whether the row created or moved it, the
-// refusal's kind and the write's error, with GitHub's answer quoted as data. It is told once for
-// each generation of the issue, the generation the refused row served (Store.RefuseBranch): a
-// second refused row of the generation, and one run again after a restart, tell nobody. The
-// issue's roles start without the write (for a create, their first push must create the branch),
-// and a later create that ends with no error — the branch made or found standing — or a move
-// whose write GitHub takes clears the refusal (Store.ClearBranchRefusals). No architect inside
-// the tree acts on it; the owning architect reads it and asks a person to fix the refusal, which
-// the notice names by its kind. No earlier release decodes it: block A of migration
-// 20261201223437's way back deletes its unsent rows in a rollback to a release that holds
-// 20261202160500 (legion-v26.92.0 and later), and the way back of migration 20261202160500 deletes
-// them in a rollback to a release before it.
-//
 // `owner-step` is the owner's acceptance (`acceptance:owner`), told to the owner, the issue's own
 // architect (OwnerClaim), and to no architect above it: the step's role, the phase the issue
 // stands in, and the step's task, the text the agent of the step would be given (workflow's
@@ -773,13 +740,6 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // stacked pull request's base only when the merged branch is deleted. It moves no phase, slot or
 // hold. No earlier release decodes it, so a rollback deletes its unsent rows first
 // (docs/rollbacks/sections/rolling-back-the-release-that-tells-an-architect-its-base-merged.md, "Rolling back the release that tells an architect its base merged").
-//
-// `task-join-failed` (TaskJoinFailedNotice) is a task whose join of its needs cannot end, told to
-// its owner, the issue's architect, at its task_branch row's first try that GitHub answers 404 for
-// a need's branch (the daemon's taskBranch, joinCannotEnd): the task's step waits for its join, the
-// row tries again on its backoff, and the reason names the task, the need and the branch GitHub
-// lacks. No earlier release decodes it, so the way back of migration 20261204062900_join_wait
-// deletes its unsent rows.
 //
 // Three kinds are of an issue with several pull requests, its tasks' and the ones it links in
 // Dispatch: `pr-closed-others-open`, `pr-holds-close` and `pr-link-refused`,
@@ -814,9 +774,9 @@ var validNoticeKinds = []NoticeKind{
 	CloseWaitStandingNotice, "checks-unapproved",
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	WorkspaceNoReaderNotice,
-	HookPromptUndeliveredNotice, BranchRefusedNotice,
+	HookPromptUndeliveredNotice,
 	CoreObligationOwnerNotice,
-	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice,
+	OwnerStepNotice, BaseMergedNotice,
 }
 
 // basisNoticeKinds are the notices of a step on an ancestor's approval, which may carry the
@@ -1093,26 +1053,14 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
-	case OutboxKindIssueBranch:
-		value := IssueBranch{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
 	case OutboxKindTaskBranch:
 		value := TaskBranch{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
-	case OutboxKindTaskPullRequestsClose:
-		value := TaskPullRequestsClose{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindTaskCopyRemove:
-		value := TaskCopyRemove{}
+	case OutboxKindTaskAttestationRead:
+		value := TaskAttestationRead{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

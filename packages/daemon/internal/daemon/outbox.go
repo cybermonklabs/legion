@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -95,9 +94,8 @@ const (
 	// claimContendedWait), which the hour claimReleaseWait caps rather than an operator. A
 	// child's architect's first start waiting for its tree to run again
 	// (childArchitectFirstStart), which a person's move of the tree or of the child ends rather
-	// than an operator, and then for the branch row a re-admission queued for the child
-	// (startRoot), whose own failures that row logs. A delivery row waiting for a launch the wake
-	// pacing parked (parkedWait), which that launch's turn ends, or for a release of the claim's
+	// than an operator. A delivery row waiting for a launch the wake pacing parked (parkedWait),
+	// which that launch's turn ends, or for a release of the claim's
 	// pod still standing, or for a start of its role queued to run, a marked merger start among
 	// them, which holds the delivery even with an open resume (wakeForDelivery), which ends as that
 	// release or start does. An unconditional merger-start row waiting for the marked merger start
@@ -117,10 +115,8 @@ const (
 	// under this rule, and a row the release holds before it runs is put back with no attempt
 	// counted and logged at debug after its first line (outbox.holdForRelease).
 	waitWarnAttempts = 7
-	// branchRowTimeout bounds the GitHub calls of one issue_branch or task_branch row, its
-	// token's mint with them: the row runs on its issue's lifecycle lane, one row at a time, so a
-	// call GitHub never answers would hold the lane and every later lifecycle row of the issue
-	// behind it — the starts that wait for the branch first of all.
+	// branchRowTimeout bounds the ancestry reads and automatic pull-request preparation.
+	// These rows share the lifecycle lane with starts, so GitHub cannot hold the lane indefinitely.
 	branchRowTimeout = 30 * time.Second
 )
 
@@ -295,9 +291,8 @@ type outbox struct {
 	// git configuration and its bookmarks corrupt or refuse when two write at once. Lanes and
 	// launches run issues side by side, so several issues' provisions are in flight together.
 	provisions provisionLocks
-	// githubAPI is the GitHub REST root a row's GitHub call is made under — an issue_branch row's
-	// create: the workflow's (workflowRuntime.githubAPI), which empty, in production, is
-	// https://api.github.com.
+	// githubAPI is the GitHub REST root for the workflow and outbox (workflowRuntime.githubAPI).
+	// Empty in production means https://api.github.com.
 	githubAPI string
 	// repositories is the daemon's view of the project's repositories, which the outbox reads for
 	// the deployment's repository equivalence alone (`repository_renames`): which repository
@@ -305,12 +300,8 @@ type outbox struct {
 	// it makes (serving). Nil in a test that configures neither, where a recorded repository is
 	// served under its own name.
 	repositories *repositories
-	// privateNameRules is the deployment's private-name rule file as boot compiled it
-	// (plan.privateNameRules), which every branch write of the outbox runs before it writes: an
-	// issue branch's or a task branch's create over its ref name (ghbranch.Create), and each merge
-	// of a task branch's join over its commit message (ghbranch.Merge). Set by attach after
-	// newOutbox. Nil where the deployment names no rule file, and in a test that builds the outbox
-	// by hand: the write then runs no private-name rule.
+	// privateNameRules checks the writes that prepare a pull request for a task with no
+	// implementation step. Nil where the deployment has no rules file.
 	privateNameRules *leakguard.RuleSet
 	// limits is every GitHub rate limit a row met, by the budget it exhausted, held until its
 	// deadline: a row that spends one of those budgets waits for the latest deadline among them
@@ -1068,29 +1059,6 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			r.log.Warn("outbox hook prompt finished undelivered; the issue's message names it", "row", row.ID, "issue", row.Issue,
 				"hook", value.Hook, "role", value.Role, "message_posts_at", posts, "error", kept)
 		}
-	case record.IssueBranch:
-		kind, _ := ghbranch.PermanentRefusal(cause)
-		refusal := record.BranchRefusal{Issue: row.Issue, Generation: value.Generation, Row: row.ID, Write: record.BranchWriteCreate,
-			Kind: string(kind), Reason: kept, RefusedAt: r.now().UTC()}
-		if value.From != nil {
-			refusal.Write = record.BranchWriteMove
-		}
-		var first bool
-		follow = func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			if first, err = r.records.RefuseBranch(ctx, tx, refusal); err != nil || !first {
-				return err
-			}
-			notice, err := record.NewOutboxRow(row.Issue, branchRefusedNotice(refusal), r.now().UTC())
-			if err != nil {
-				return err
-			}
-			return r.records.Enqueue(ctx, tx, notice)
-		}
-		told = func() {
-			r.log.Error("outbox issue branch refused for good and dropped, and its architect is told once a generation",
-				"row", row.ID, "issue", row.Issue, "write", refusal.Write, "refusal", refusal.Kind, "told", first, "error", kept)
-		}
 	case record.ControllerNotice:
 		// Nobody is told: the one failure that ends this row is an alert whose route has no topic
 		// (permanentRefusal, alertline.ErrNoTopic), which reaches no
@@ -1387,16 +1355,14 @@ type rateLimit struct {
 // A kind not named here is never deferred for a limit another row met. MergeQueueRead and
 // ConflictConfirm deliberately stay out: a deferral would spend a mergeStateLadderReads attempt
 // without making a read. Their failed reads wait for the longer of the runtime's wait and
-// GitHub's Retry-After, including a readBaseRules rate limit. A next change's branch move is
-// GraphQL (ghbranch.Reset), and a limit fails its row, whose retry waits for Retry-After.
+// GitHub's Retry-After, including a readBaseRules rate limit.
 // MergeRead counts attempts in its own progress, so a deferral spends none and a later shared
 // rate-limit deadline holds it.
 // CloseRead uses its existing failed-read retry for merge snapshots and ancestry comparisons.
 var githubBudgets = map[record.OutboxKind][]githubrest.Budget{
-	record.OutboxKindIssueBranch:           {githubrest.BudgetCore, githubrest.BudgetSecondary},
-	record.OutboxKindTaskBranch:            {githubrest.BudgetCore, githubrest.BudgetSecondary},
-	record.OutboxKindTaskPullRequestsClose: {githubrest.BudgetCore, githubrest.BudgetSecondary},
-	record.OutboxKindMergeRead:             {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindTaskBranch:          {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindTaskAttestationRead: {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindMergeRead:           {githubrest.BudgetCore, githubrest.BudgetSecondary},
 }
 
 // standingLimit is the limit in limits, among the budgets a row of kind spends, that still stands
@@ -1429,11 +1395,8 @@ func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKin
 // reaches this for a kind that waits for its route (waitsForTheRoute: a record, the role holders'
 // or project controller's publication, an outage write). execute makes both NOT_FOUND for
 // /api/v1 and NO_ROUTE for /api/v2 (both dispatch.NoRoute) a wait;
-// the wait does not wrap the router error. For every other kind it is the coded 404 it says. An
-// issue's branch row ends on GitHub's refusal of its create or its move that
-// the same write meets again (ghbranch.PermanentRefusal), since it would otherwise retry for ever
-// and tell nobody, while every start of its issue's roles waits behind it. A controller notice
-// ends on an alert its route has no topic for (alertline.ErrNoTopic), which no retry delivers. A
+// the wait does not wrap the router error. For every other kind it is the coded 404 it says. A
+// controller notice ends on an alert the route cannot deliver (alertline.ErrNoTopic). A
 // row of a kind that publishes a message to one role (record.OutboxKind.WaitsForRole) ends on the
 // listener's refusal of that message itself (messageRefused), read before the kind's own rule,
 // which a hook prompt's end still answers beside it (keptRoleMessageUndelivered): retried, such a
@@ -1447,11 +1410,6 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 	switch row.Kind {
 	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease, record.OutboxKindCoreOutage:
 		_, permanent := dispatch.PermanentRefusal(err)
-		return permanent
-	case record.OutboxKindIssueBranch:
-		// Permanent where GitHub, or the deployment's rules, refused the write in a way a retry
-		// meets again (ghbranch.PermanentRefusal).
-		_, permanent := ghbranch.PermanentRefusal(err)
 		return permanent
 	case record.OutboxKindDesignGatesPublish:
 		// Permanent on the route's own 404 ISSUE_NOT_FOUND alone: an issue Dispatch does not know
@@ -1601,8 +1559,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.releaseIssue(ctx, row, value)
 	case record.WorkspaceRemove:
 		return r.removeWorkspace(ctx, row, value)
-	case record.TaskCopyRemove:
-		return r.removeTaskCopy(ctx, row, value)
 	case record.RoleMessage:
 		return r.roleMessage(ctx, row, value)
 	case record.GatedStepsPublish:
@@ -1657,12 +1613,10 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.publishPlanRecord(ctx, row, value)
 	case record.AttestationRecord:
 		return r.publishAttestationRecord(ctx, row, value)
-	case record.IssueBranch:
-		return r.issueBranch(ctx, row, value)
 	case record.TaskBranch:
 		return r.taskBranch(ctx, row, value)
-	case record.TaskPullRequestsClose:
-		return r.closeTaskPullRequests(ctx, row, value)
+	case record.TaskAttestationRead:
+		return r.readTaskAttestations(ctx, row, value)
 	case record.CheckWakeDue:
 		return r.checkWake(ctx, row, value)
 	case record.CheckLook:
@@ -6281,18 +6235,8 @@ func (r *outbox) root(ctx context.Context, issue record.Issue) (*record.Issue, e
 	return root, nil
 }
 
-// startRoot is root for a start and, when first asks, what the first start of a child's own
-// architect that found no claim (childArchitectFirstStart) still waits for, "" for nothing: the
-// tree of root to run again, while root lingers or waits in the line for its tree to be opened
-// (record.QueuedRoot, under the design-gate steps the project gates); then the branch of issue,
-// while a branch row of it is still in the outbox (record.Store.BranchQueued). The ordering rule
-// holds a start behind an older branch row of its issue alone (record's outboxInOrder), and a
-// re-admission queues the child's branch row again, newer than this start, which may have waited
-// out the whole linger: so the wait on the row keeps the order the child's first phase start
-// queued the two in (workflow's gateOpened), and no role of the issue starts before its branch
-// exists. It is all read in one read-only repeatable-read transaction, so the rule judges one state
-// of the root, its gate and the outbox, once per try and for that start alone: the gate is not read
-// of a root that lingers, nor the branch row of a tree that does not run.
+// startRoot reads the tree root, and for a child's first architect start says whether it still
+// waits for the tree to run again. One read-only snapshot keeps the root and gate reads together.
 func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) (*record.Issue, string, error) {
 	var root *record.Issue
 	waitsFor := ""
@@ -6311,14 +6255,6 @@ func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) 
 		}
 		if waits {
 			waitsFor = fmt.Sprintf("the tree of %s to run again", root.Key)
-			return nil
-		}
-		branch, err := r.records.BranchQueued(ctx, tx, issue.Key)
-		if err != nil {
-			return err
-		}
-		if branch {
-			waitsFor = fmt.Sprintf("the branch of %s, which a row of the outbox has still to create", issue.Key)
 		}
 		return nil
 	}); err != nil {
@@ -8607,173 +8543,6 @@ func (r *outbox) signOffCarriedOn(ctx context.Context, key string, generation ui
 	return carried, nil
 }
 
-// issueBranch creates the issue's branch, legion/<KEY>, on GitHub at the repository's default
-// branch, so no role's push is the one that creates it: GitHub can refuse such a push on a large
-// repository (its check for changed workflow files, which it runs for an App without the workflows
-// permission, times out on a new ref), where it takes one that moves the branch. A branch GitHub
-// already has is left where it is. A start of the issue waits for this row (the lifecycle lane's
-// ordering rule, record.Store.DueRows and ClaimRow), so a create GitHub fails holds back the
-// issue's roles, each attempt logged with GitHub's answer, until one passes. A refusal the same
-// write meets again ends the row instead, and tells its architect once (permanentRefusal,
-// finishRefused), so the roles start without the write. A create that ends with no error clears
-// the issue's refusals (record.Store.ClearBranchRefusals), the branch made or found standing
-// ("Reference already exists"): GitHub then holds the branch under the issue's name. A row of a
-// generation the issue has left, or of a tree that lingers, finishes without acting: the starts it
-// held back act on neither. So does a row of a generation that is no next change
-// (record.OnNextChange) while the record holds the issue's own merge: a merged pull request of the
-// issue's own branch (claim.IssueBranch) in the issue's own repository, the branch the row makes
-// (recordedOwnMerge, record.IssueMerged). The merged pull request's branch is no branch any role
-// pushes to, and GitHub may have deleted it at the merge. Made again at the default branch, it
-// would make the implementer's completion refuse the merged head, since the plugin takes the
-// merged head as the round's commit only while the branch is on origin at no commit
-// (`packages/pi-shared/src/handoff-record.ts`, findHandoffReport). That row calls GitHub for
-// nothing and writes nothing, so a refusal of the branch's write stands, as for any branch nobody
-// wrote. A pull request merged into another issue's branch is no merge of the issue, and a pull
-// request of another repository than the issue's, as a correction of the issue's repository
-// leaves one, is no merge of the branch the row makes: the row of either creates the branch as
-// any other does. The row of a next change carries where its branch starts
-// (record.IssueBranch.From), and moves the branch there instead (startBranchAtBase), where only a
-// move or create GitHub took clears the refusals. A next change is new work on the branch after
-// the merge, so its row makes or moves the branch whatever merge the record holds.
-func (r *outbox) issueBranch(ctx context.Context, row record.OutboxRow, payload record.IssueBranch) error {
-	issue, err := r.issue(ctx, row.Issue)
-	if err != nil {
-		return err
-	}
-	if payload.Generation != issue.Generation {
-		r.log.Info("outbox issue branch serves an earlier generation; finished without acting", "row", row.ID, "issue", issue.Key,
-			"generation", payload.Generation, "current", issue.Generation)
-		return nil
-	}
-	root, err := r.root(ctx, issue)
-	if err != nil {
-		return err
-	}
-	if root != nil && root.Lingers() {
-		r.log.Info("outbox issue branch of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key, "tree", issue.Tree)
-		return nil
-	}
-	if !record.OnNextChange(issue) {
-		merged, err := r.recordedOwnMerge(ctx, issue.Key)
-		if err != nil {
-			return err
-		}
-		if merged != nil {
-			r.log.Info("outbox issue branch of a run whose own pull request merged; finished without acting", "row", row.ID, "issue", issue.Key,
-				"generation", payload.Generation, "pullRequest", merged.Number, "head", merged.HeadSHA)
-			return nil
-		}
-	}
-	if payload.From != nil {
-		return r.startBranchAtBase(ctx, row, issue, *payload.From)
-	}
-	if err := r.createBranch(ctx, issue); err != nil {
-		return fmt.Errorf("create the branch of %s, which its roles' starts wait for: %w", issue.Key, err)
-	}
-	return r.branchWritten(ctx, issue.Key)
-}
-
-// recordedOwnMerge is the row of the issue key's own pull request on the issue's own branch
-// (claim.IssueBranch) in the issue's own repository, the branch the issue's branch row makes
-// (record.Store.PullRequestRowOnBranch), where it records the issue's own merge
-// (record.IssueMerged), nil where it does not, read in a transaction of its own just before the
-// branch row acts. A pull request of another repository is no merge of that branch, so the read
-// takes no row of another repository where the issue's own repository has none on the branch.
-func (r *outbox) recordedOwnMerge(ctx context.Context, key string) (*record.PullRequest, error) {
-	var pr *record.PullRequest
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		pr, err = r.records.PullRequestRowOnBranch(ctx, tx, key, claim.IssueBranch(key))
-		return err
-	}); err != nil {
-		return nil, fmt.Errorf("read the pull request of %s before its branch is made: %w", key, err)
-	}
-	if !record.IssueMerged(pr) {
-		return nil, nil
-	}
-	return pr, nil
-}
-
-// branchWritten clears every refusal of issue's branch the record holds, in a transaction of its
-// own, once a create of that branch ended with no error (GitHub holds the branch under the issue's
-// name) or a move's write GitHub took: the state names no refusal of it.
-func (r *outbox) branchWritten(ctx context.Context, issue string) error {
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.ClearBranchRefusals(ctx, tx, issue)
-	}); err != nil {
-		return fmt.Errorf("the branch of %s was written, and its refusals were not cleared: %w", issue, err)
-	}
-	return nil
-}
-
-// createBranch creates issue's branch on GitHub, at the default branch the record names, unless
-// GitHub already has it, as branchClient makes each write of a branch. The ref name passes the
-// deployment's private-name rules first, the ones boot compiled (privateNameRules), so the create
-// runs the same file every role runs.
-func (r *outbox) createBranch(ctx context.Context, issue record.Issue) error {
-	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
-	defer cancel()
-	github, repo, err := r.branchClient(ctx, issue)
-	if err != nil {
-		return err
-	}
-	return ghbranch.Create(ctx, github, repo, workspace.Bookmark(issue.Key), issue.DefaultBranch, r.privateNameRules)
-}
-
-// startBranchAtBase moves the branch of issue's next change to the head of the base the merge it
-// starts from merged into (record.BranchFrom, from the issue's start merge, Issue.NextChangeStart)
-// (ghbranch.Reset), as the implement App: from the merged head or a commit it holds, a missing
-// branch made there, a tip that already holds the base left. GitHub's GraphQL updateRefs moves
-// only the tip read by the row, so a concurrent push stays. A missing base falls back to the
-// recorded default branch. Any other tip is left as someone's work. The architect is told once
-// per generation (branchLeftSource), and the task is told to merge the base forward. Only a
-// write GitHub took (Moved, Made) clears refusals. An unknown outcome is an error.
-func (r *outbox) startBranchAtBase(ctx context.Context, row record.OutboxRow, issue record.Issue, from record.BranchFrom) error {
-	base := from.Base
-	if base == "" {
-		base = issue.DefaultBranch
-	}
-	moving, cancel := context.WithTimeout(ctx, branchRowTimeout)
-	defer cancel()
-	github, repo, err := r.branchClient(moving, issue)
-	if err != nil {
-		return err
-	}
-	graphql := githubrest.Client{Token: github.Token, API: githubrest.GraphQLEndpoint(r.githubAPI)}
-	result, err := ghbranch.Reset(moving, github, graphql, repo, workspace.Bookmark(issue.Key), base, issue.DefaultBranch, from.MergedHead, r.privateNameRules)
-	if err != nil {
-		return fmt.Errorf("move the branch of %s to %s for its next change, which its roles' starts wait for: %w", issue.Key, base, err)
-	}
-	r.log.Info("outbox issue branch of a next change", "row", row.ID, "issue", issue.Key, "outcome", string(result.Outcome),
-		"base", result.Base, "head", result.Head, "tip", result.Tip, "mergedHead", from.MergedHead)
-	switch result.Outcome {
-	case ghbranch.Moved, ghbranch.Made:
-		return r.branchWritten(ctx, issue.Key)
-	case ghbranch.Stands:
-		return nil
-	case ghbranch.Left:
-		notice, err := record.NewOutboxRow(issue.Key, branchLeftNotice(issue.Key, from, result), r.now().UTC())
-		if err != nil {
-			return err
-		}
-		return store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
-			fresh, err := r.records.MarkProcessed(ctx, tx, branchLeftSource, fmt.Sprintf("%s:%d", issue.Key, issue.Generation))
-			if err != nil || !fresh {
-				return err
-			}
-			return r.records.Enqueue(ctx, tx, notice)
-		})
-	}
-	return fmt.Errorf("move the branch of %s to %s for its next change: the move answered the outcome %q, which the row does not handle",
-		issue.Key, result.Base, result.Outcome)
-}
-
-// branchLeftSource is the processed-events source of an issue generation whose next change's
-// branch a branch row left where it stands and told the owning architect of (startBranchAtBase),
-// keyed by the issue and that generation: the admission's branch row and the gate opening's both
-// find the branch left, and the architect is told once.
-const branchLeftSource = "branch-left"
-
 // startMergedHead is the final head of the merge a next change's branch starts from, for that
 // change's start (supervise), from the first of three places that names one: the head the start
 // was written with (record.StartAt.MergedHead, rule 1); the head the issue's start merge names at
@@ -8870,8 +8639,7 @@ func (r *outbox) pullRequestOnGitHubIn(ctx context.Context, recorded ghrepo.Repo
 // branch (`legion working-copy --merged-head`) needs that head, so no task is sent, and each
 // role's start waits (mergedHeadWait) until a head is recorded on the issue's start merge or
 // read from GitHub. It tells once per issue generation (noStartMergedHeadSource), so the starts of
-// the change's several roles, and each attempt of each, tell it once. The branch row tells the
-// architect of the same want in its own words (branchLeftNotice); this names the start.
+// the change's several roles, and each attempt of each, tell it once.
 func (r *outbox) noStartMergedHead(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, branch string) error {
 	row, err := record.NewOutboxRow(issue.Key, noStartMergedHeadNotice(issue, payload, branch), r.now().UTC())
 	if err != nil {
@@ -8918,49 +8686,6 @@ func noStartMergedHeadKey(issue record.Issue, payload record.SuperviseRequest) s
 func noStartMergedHeadNotice(issue record.Issue, payload record.SuperviseRequest, branch string) record.Notice {
 	return record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect, Phase: payload.Phase,
 		Reason: fmt.Sprintf("Legion starts no role of the next change of %s at %s: it knows no head of the merge the change's branch starts from, from the record or from GitHub. Each role's start waits, and runs at %s once that head is recorded on the issue or read from GitHub.", issue.Key, branch, branch)}
-}
-
-// branchLeftNotice is the owning architect's notice of a next change's branch left where it
-// stands (startBranchAtBase): where its tip is, why Legion did not move it, and that the task of
-// the next change that starts the working copy at the branch is told to merge the base forward.
-// A start merge that names only its pull request gives no merged head (record.BranchFrom,
-// Issue.NextChangeStart), and then the notice says Legion does not know it rather than print an
-// empty commit.
-func branchLeftNotice(issue string, from record.BranchFrom, result ghbranch.Result) record.Notice {
-	branch := workspace.Bookmark(issue)
-	why := fmt.Sprintf("Its tip is neither the merged head %s nor a commit that head holds, and does not hold the head %s of %s, so Legion did not move it.",
-		from.MergedHead, result.Head, result.Base)
-	if from.MergedHead == "" {
-		why = fmt.Sprintf("Legion does not know the head of the merge the next change's branch starts from. The tip does not hold the head %s of %s, so Legion did not move it.",
-			result.Head, result.Base)
-	}
-	return record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("Legion left branch %s where it stands, at %s. %s The next change's task that starts the working copy at the branch is told to merge %s into %s.",
-			branch, result.Tip, why, result.Base, branch)}
-}
-
-// branchRefusedNotice is the owning architect's notice of a branch row GitHub refused for good
-// (finishRefused): the branch, whether the row created or moved it, the refusal's kind and the
-// row's error, that this write is not retried, and that the issue's roles start without the write
-// (for a create, the issue's next branch row — its first phase's start or a re-admission — tries
-// the create again, and until one passes a role's first push must create the branch). A person is
-// who grants the App what it lacks, so the notice asks the architect to ask one. The row's error
-// carries GitHub's answer, which GitHub wrote, bounded as the row kept it
-// (storetext.FarSideError), and the notice reaches the architect as text, so the error goes in as
-// data, as readError keeps a far side's text in a notice: one quoted string, labelled as the
-// write's error, which no line or word of it can leave.
-func branchRefusedNotice(refusal record.BranchRefusal) record.Notice {
-	branch := workspace.Bookmark(refusal.Issue)
-	wrote := fmt.Sprintf("Legion could not create branch %s on GitHub, and this create is not retried.", branch)
-	start := "The issue's next branch row — its first phase's start or a re-admission — tries the create again, and until one passes a role's first push must create the branch."
-	if refusal.Write == record.BranchWriteMove {
-		wrote = fmt.Sprintf("Legion could not move branch %s to the head of its base for the next change of %s, and this move is not retried.",
-			branch, refusal.Issue)
-		start = "The next change starts on the branch as it stands."
-	}
-	return record.Notice{Kind: record.BranchRefusedNotice, Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s The refusal is %s. The error of the write, in quotes, is: %s. %s Ask a person to fix the refusal.",
-			wrote, refusal.Kind, strconv.Quote(refusal.Reason), start)}
 }
 
 // removeWorkspace removes each task's working copy (workspace.TaskCopies), whichever generation

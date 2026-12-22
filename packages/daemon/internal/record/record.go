@@ -317,7 +317,7 @@ type Issue struct {
 	// branch and waits for no head, its branch made at the default branch only where GitHub holds
 	// none. The merge snapshot (Merge) can be a linked merge of another repository, whose
 	// base and head name another repository's branch and commit, so the branch start reads this
-	// and never the snapshot (IssueBranchOf, workflow's nextChangeStartAt).
+	// and never the snapshot (workflow's nextChangeStartAt).
 	// Its writers are workflow's StartNextChange, through Store.PutNextChangeStart, which replaces
 	// it whole, FillNextChangeStartHead, which fills a head it lacks, PutStanding's insert of a new
 	// record, and the backfill of the migration that added its columns (20261206031656). PutStanding's

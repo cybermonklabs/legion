@@ -28,9 +28,9 @@ type OpenRun struct {
 // settle is the settle pass over the issue's own state once a fact of the engine decided it
 // (EventSettle), in order: where no task verifies, the end of each wait for a verifying
 // (releaseVerifying), the attestation settle, the end of the issue's own runs that are over, the
-// release of its own retro held for its children, the join of its own tasks whose join wait a
-// re-admission carried, and the return of each task whose own head's read lacks an input
-// (returnLacking). The engine's settle of a fact (SettleFact) reads the other issues of the tree
+// release of its own retro held for its children, the requeue of its branch-preparation waits,
+// the return of each task whose own head's read lacks an input, and the recovery of legacy
+// implementation starts. The engine's settle of a fact (SettleFact) reads the other issues of the tree
 // too; what it decides of them stays the engine's.
 func settle(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
@@ -40,6 +40,7 @@ func settle(s State, at core.Time) (State, []Effect) {
 	st.releaseHeldRetro()
 	st.joinCarried()
 	st.returnLacking()
+	st.resumeImplementationWaits()
 	return st.s, st.effects
 }
 
@@ -321,15 +322,7 @@ func lastReport(s State, t Task) Handoff {
 		Summary: row.Summary, Body: row.Report, Record: row.Record}
 }
 
-// joinCarried makes the join of the issue's own running tasks whose join wait a re-admission carried
-// from a generation the issue has left (the engine's joinAgain, of the loaded issue alone): each
-// running task whose step waits for its join, whose join no row of the issue's generation makes
-// (JoinUnqueued), and whose start the issue's wait on its open children does not hold, is joined at
-// its own JoinAttempt (join, Carried, keeping the start the task's row keeps). A tree that lingers
-// joins nothing, as no move starts anything there.
-//
-// Obligations (C5): it opens, closes and withdraws none: a join owes no task to a claim, and the
-// start it holds is owed only once the join is made.
+// joinCarried requeues branch preparation for a task without an implementation step.
 func (st *stepping) joinCarried() {
 	if st.s.Lingers {
 		return
@@ -337,7 +330,7 @@ func (st *stepping) joinCarried() {
 	for ti := range st.s.Tasks {
 		t := st.s.Tasks[ti]
 		step, ok := stepAt(t, t.At)
-		if !ok || t.State != TaskRunning || t.Wait != WaitJoin || !t.JoinUnqueued || t.AgentHeldByChildren {
+		if !ok || t.State != TaskRunning || t.Wait != WaitJoin || !t.JoinUnqueued || t.AgentHeldByChildren || implements(t) {
 			continue
 		}
 		t.JoinUnqueued = false
@@ -345,4 +338,41 @@ func (st *stepping) joinCarried() {
 		st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: t.At, Phase: step.Phase,
 			Carried: true}})
 	}
+}
+
+// Resume legacy implementation waits after returns, since a return can make an input
+// unavailable for the start carried by the same settle.
+func (st *stepping) resumeImplementationWaits() {
+	if st.s.Lingers {
+		return
+	}
+	for ti, t := range st.s.Tasks {
+		if _, ok := stepAt(t, t.At); ok && t.State == TaskRunning && t.Wait == WaitJoin &&
+			!t.AgentHeldByChildren && implements(t) {
+			st.startCarriedTask(ti, t)
+		}
+	}
+}
+
+func (st *stepping) startCarriedTask(ti int, t Task) {
+	inputs, ready := joinInputs(st.s.Tasks, t)
+	if !st.s.Attests {
+		ready = true
+		for _, id := range t.Needs {
+			if need, ok := taskOf(st.s.Tasks, id); !ok || need.State != TaskDone && need.State != TaskVerifying {
+				ready = false
+				break
+			}
+		}
+	}
+	t.Wait, t.JoinUnqueued = "", false
+	if !ready {
+		t.At = 0
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		return
+	}
+	t.JoinedHead, t.JoinedInputs = "", inputs
+	t.ReadCompared, t.ReadComparedKnown = nil, false
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.emit(Effect{Kind: EffectStartCarriedTask, CarriedTask: t.ID})
 }

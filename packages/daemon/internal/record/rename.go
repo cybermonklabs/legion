@@ -70,16 +70,12 @@ const (
 	// RenameTableReviewAssignments is the pull request an architect assigned the issue's reviewer
 	// (ReviewAssignment), whose repository is the issue's.
 	RenameTableReviewAssignments RenameTable = "review_assignments"
-	// RenameTableCloseComments is the comment each close of the issue's task pull requests keyed
-	// (CloseComment), whose key names the repository.
-	RenameTableCloseComments RenameTable = "close_comments"
 )
 
 // RenameTables are the tables whose columns hold a repository name, in the order the rename pass
 // writes and logs them.
 var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, RenameTableClearedPullRequests, RenameTableProductionChecks,
-	RenameTableRepoNotes, RenameTableMergeSnapshot, RenameTablePullRequestLinks, RenameTableOutbox, RenameTableReviewAssignments,
-	RenameTableCloseComments}
+	RenameTableRepoNotes, RenameTableMergeSnapshot, RenameTablePullRequestLinks, RenameTableOutbox, RenameTableReviewAssignments}
 
 // renamedPayloadKinds is each outbox kind whose payload names the repository of its pull request
 // (its key repo, since migration 20261204192929), as the SQL list the rename's reads and writes
@@ -139,8 +135,6 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 			and ($3::text[] is null or o.issue = any($3))`},
 		{RenameTableReviewAssignments, `select a.issue, a.repo, ''::text from review_assignments a join issues i on i.key = a.issue
 			where i.project = $1 and lower(a.repo) = lower($2) and ($3::text[] is null or a.issue = any($3))`},
-		{RenameTableCloseComments, `select c.issue, c.repo, ''::text from close_comments c join issues i on i.key = c.issue
-			where i.project = $1 and lower(c.repo) = lower($2) and ($3::text[] is null or c.issue = any($3))`},
 	} {
 		rows, err := tx.Query(ctx, read.sql, project, from, keys)
 		if err != nil {
@@ -329,10 +323,5 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		}
 		written.Rows[write.table] = int(tag.RowsAffected())
 	}
-	moved, err := renameCloseComments(ctx, tx, issue, from, to)
-	if err != nil {
-		return RenameWrite{}, err
-	}
-	written.Rows[RenameTableCloseComments] = moved
 	return written, nil
 }

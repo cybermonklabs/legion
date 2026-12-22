@@ -533,7 +533,8 @@ func mergeForwardStands(w Walk, place record.TaskPlace) bool {
 // left stays left. The issue's write keeps verifying over the done its tasks derive
 // (derivedStanding).
 //
-// Starts from waiting or stopped join their inputs before an agent starts.
+// A first start records the implementation task's inputs; a task without implementation can
+// instead wait for the branch preparation that opens its pull request.
 // Every other move clears the old wait. A move of another task does not end an existing merge
 // verification. Closing or leaving the run ends it through the merging task or endTasks.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase.Phase, place record.TaskPlace, state record.TaskState) error {
@@ -560,7 +561,12 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		}
 		w.Place, w.State, w.HoldOriginUnknown, w.Wait, w.WaitSince = place, state, false, record.StepWaitNone, nil
 		s.run = record.StepRef{}
-		if starts && joinsNeeds(*w, issue.Key) {
+		switch {
+		case starts && s.plan.Implements(w.Task):
+			if err := e.snapshotTaskInputs(ctx, tx, s); err != nil {
+				return err
+			}
+		case starts && joinsNeeds(*w, issue.Key):
 			since := e.now()
 			attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, w.Task, since)
 			if err != nil {
