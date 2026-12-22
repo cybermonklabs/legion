@@ -197,7 +197,7 @@ theorem starts_enterMember_le (i : String) (st : Stepping) (t : Task) (p : Int64
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   simp only [starts] at hr hmo hwm ⊢
   simp only [count_ite, count_ite', count_emit, count_tellEnded, count_mk, hmo, hwm,
-    count_mootAgentMember _ (moot_not_start i)]
+    count_mootAgentMember _ (moot_not_start i), count_clearSignOff]
   kinds
   simp only [beq_of_one]
   repeat' split
@@ -215,7 +215,7 @@ theorem starts_enterMember_exact (i : String) (st : Stepping) (t : Task) (p : In
     unfold enterMember
     simp only [Id.run_bind, Id.run_pure, id_pure, id_run, ha', ↓reduceIte]
     simp only [starts, count_ite, count_ite', count_emit, count_tellEnded, count_mk,
-      count_mootOwed _ (moot_not_start i), count_mootAgentMember _ (moot_not_start i)]
+      count_mootOwed _ (moot_not_start i), count_mootAgentMember _ (moot_not_start i), count_clearSignOff]
     kinds
   · simp only [ha, ↓reduceIte]
     have hle := starts_enterMember_le i st t p mb c reason told fa fd
@@ -767,6 +767,7 @@ macro "opens" : tactic =>
     | with_reducible refine opensAfter_waitMember _ _ _ _ _ _ ?_
     | with_reducible refine opensAfter_remember _ _ _ _ ?_
     | with_reducible refine opensAfter_rememberHeld _ _ ?_
+    | with_reducible refine opensAfter_clearSignOff _ _ ?_
     | dsimp only))
 
 theorem opensAfter_takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice)

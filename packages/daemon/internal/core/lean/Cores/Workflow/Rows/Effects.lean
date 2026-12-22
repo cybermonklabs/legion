@@ -331,7 +331,7 @@ theorem starts_enterMember_ge (id : String) (st : Stepping) (t : Task) (p : Int6
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   simp only [starts] at hr hmo hwm ⊢
   simp only [count_ite, count_ite', count_emit, count_tellEnded, count_mk, hmo, hwm,
-    count_mootAgentMember _ (moot_not_start id)]
+    count_mootAgentMember _ (moot_not_start id), count_clearSignOff]
   kinds
   repeat' split
   all_goals first | omega | exact hr _ _ _ _ _ _ _ _ _ _
