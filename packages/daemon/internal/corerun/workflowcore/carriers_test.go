@@ -405,6 +405,68 @@ func TestSavingAMarkKeepsReviewProvenanceAndClearingTheDecisionDropsIt(t *testin
 	}
 }
 
+// The end of a step a review decision ended names the pull request the decision read (#11049),
+// though the core wrote that decision and ended the step in one apply, as the engine's review
+// handler wrote the decision with the pull request it decided on and ended the step from that row.
+// The reviewer's run names no pull request: #42, which the round took as the task's own, stands on
+// a branch the run is not on, so only the decision the apply saved names #42. The control, kept: a
+// decision the load already held names #42 on the end the same way.
+func TestAStepEndNamesThePullRequestOfTheDecisionItsApplyWrote(t *testing.T) {
+	t.Parallel()
+	own := workflow.PullRequest{State: workflow.PullRequestOpen, Repo: "sjawhar/legion", Number: 42, Head: "h4", Task: "default",
+		Branch: claim.IssueBranch(issueKey) + "-elsewhere"}
+	decide := func(s *workflow.State) {
+		s.PullRequest = own
+		decision := workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h4", Body: "Rename the widget.", Person: true,
+			Review: 11, Entry: 1}
+		for i := range s.Rows {
+			if s.Rows[i].Role == "reviewer" && s.Rows[i].Place == 4 {
+				s.Rows[i].Decision = decision
+				return
+			}
+		}
+		s.Rows = append(s.Rows, workflow.Row{Task: "default", Place: 4, Role: "reviewer", Claim: "legion-legion-legion-208-reviewer",
+			Decision: decision})
+	}
+	end := workflow.Effect{Kind: workflow.EffectEndStep, Step: workflow.StepRecord{Task: "default", Place: 4, Role: "reviewer", Entry: 1,
+		Result: workflow.ResultFailed, ReturnedTo: 2, Commit: "h4"}}
+	for _, tc := range []struct {
+		name     string
+		loadHeld bool
+	}{
+		{name: "a decision the apply wrote"},
+		{name: "control: a decision the load held", loadHeld: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, phase.Reviewing, nil)
+			r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h4", Branch: own.Branch})
+			r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
+			if n := r.count(`select count(*) from step_starts where issue = $1 and role = 'reviewer' and run = 'open' and pr_number is null
+				and not given_pull_known`, issueKey); n != 1 {
+				t.Fatalf("the reviewer's open runs naming no pull request = %d, want its one run: the case needs a run that names none", n)
+			}
+			if tc.loadHeld {
+				r.carry("decide", decide)
+				r.carry("return", func(s *workflow.State) { s.Tasks[0].At = 2 }, end)
+			} else {
+				r.carry("decide and return", func(s *workflow.State) { decide(s); s.Tasks[0].At = 2 }, end)
+			}
+			var ended []record.StepRecord
+			for _, write := range payloads[record.StepRecord](r, record.StepRecord{}.OutboxKind()) {
+				if write.Role == "reviewer" && write.Result != nil {
+					ended = append(ended, write)
+				}
+			}
+			if len(ended) != 1 || ended[0].EndCommit == nil || *ended[0].EndCommit != "h4" || ended[0].StepPullRequest == nil ||
+				*ended[0].StepPullRequest != (record.StepPullRequest{Repo: own.Repo, Number: int(own.Number)}) {
+				t.Fatalf("the reviewer's ended step records = %+v, want one at h4 naming %s#%d, the pull request its decision read",
+					ended, own.Repo, own.Number)
+			}
+		})
+	}
+}
+
 // The loader's contract of the core's readStands: where the task's joined inputs name, beside its
 // read's digest (read:<task>), the inputs that read compared with that digest
 // (read:<task>.compared), the task loads with ReadCompared those inputs and ReadComparedKnown,

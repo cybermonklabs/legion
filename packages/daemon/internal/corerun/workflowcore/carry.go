@@ -772,13 +772,23 @@ func (c Core) endStep(ctx context.Context, tx pgx.Tx, subject string, s workflow
 		position := on.line.taskPlace(s.ReturnedTo).Position
 		returnedTo = &position
 	}
-	// Save can clear a decision when the review returns to its own step.
+	// The end of a step a review decision ended names the pull request the decision read at the
+	// end's commit (#11049), first from the row as the load read it: Save can clear a decision when
+	// the review returns to its own step. A decision this apply wrote, which the core decides and
+	// ends in one apply, is only in the row Save left.
 	var pull *record.StepPullRequest
 	if q, ok := ctx.Value(startsKey{}).(*starts); ok && s.Commit != "" &&
 		s.Place >= 1 && s.Place <= int64(len(on.line.phases)) && on.line.phases[s.Place-1] == phase.Reviewing {
 		task, place := on.line.rowKey(s.Place)
 		row, _ := record.StepRowOf(q.phaseRows, claim.Role(s.Role), task, place)
-		pull = row.Decision.PullRequestAt(s.Commit)
+		if pull = row.Decision.PullRequestAt(s.Commit); pull == nil {
+			saved, err := c.store.Phases(ctx, tx, on.issue.Key)
+			if err != nil {
+				return err
+			}
+			row, _ = record.StepRowOf(saved, claim.Role(s.Role), task, place)
+			pull = row.Decision.PullRequestAt(s.Commit)
+		}
 	}
 	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit, pull); err != nil {
 		return err
