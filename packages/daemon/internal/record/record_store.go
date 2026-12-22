@@ -984,6 +984,8 @@ type Store interface {
 	// OpenDefects is every defect of issue that no withdrawal ended and no merged change carried,
 	// oldest first.
 	OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)
+	CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]UnmergedHead, error)
+	ProveCarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, heads []string, at time.Time) error
 	// OpenPersonRequests is, of keys, each issue that holds an open request of a person (a defect
 	// of kind DefectKindRequest whose role is RequesterPerson, as OpenDefects would answer it),
 	// true by its key, in one read.
@@ -1015,12 +1017,13 @@ type Store interface {
 	// plan task whose return carries the defects (workflow's carryReturn) and "" for every other
 	// carry, written over whatever an earlier carry left, so no carry keeps an earlier one's task.
 	CarryDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, ids []int64) error
-	// MergeDefects marks each open defect of issue that generation carries as merged at at: the
-	// change that carried it merged, so it holds the close no more.
+	CarryNextChangeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, ids []int64) ([]Defect, error)
+	// A merge receipt alone is not containment evidence for an unmerged-head reason.
 	MergeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error
-	// CloseDefectsByPerson ends, as closed by a person (DefectClosedByPerson) at at, each open
-	// defect of issue that a done whose person is person (empty for a session's done the workflow
-	// takes as a person's move) ends: a request of a person only where person is the one it names,
+	// CloseDefectsByPerson accepts an empty person on the ordinary open-defect path, but
+	// retirement of a carried head pending proof requires a Dispatch user.
+	// It closes open defects and, for a named person, carried heads still awaiting proof, at at.
+	// A person's request is ended only where person is the one it names,
 	// or any person where it names none, and every other defect whoever closed. A person's done
 	// closed the issue. It is the one statement of who ends what on a done. It answers the ids of
 	// the defects it ended, in order, and the rows it left open, oldest first: each open request of
