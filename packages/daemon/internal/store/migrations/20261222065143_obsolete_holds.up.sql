@@ -557,8 +557,11 @@ from obsolete_hold_tasks h where (t.issue,t.generation,t.task)=(h.issue,h.genera
 -- migration released and that runs stands the issue at its phase, and with none running the
 -- stopped task keeps the copy held for its stop. A held copy is held from the phase of its task's
 -- place, admitted at no act, or from no phase where the task's hold came from none the record knows
--- (plan_tasks.hold_origin_unknown), as record.TaskStanding gives it. An issue held for its plan's
--- unrecorded needs keeps its copy: the workflow core writes it again at the boot.
+-- (plan_tasks.hold_origin_unknown), as record.TaskStanding gives it. A copy at awaiting_children
+-- is recomputed too: with the wait's owner set aside, a task this migration released beside the
+-- wait and that runs stands the issue at its phase, where admission gives its start a slot, and with
+-- none running the copy stays at awaiting_children. An issue held for its plan's unrecorded needs
+-- keeps its copy: the workflow core writes it again at the boot.
 with standing as (
   select h.issue,h.generation,h.held_copy,h.old_place,
     best.state,best.phase,best.hold_reason,best.role,best.origin_unknown,i.children_wait_start is not null as child_wait,
@@ -591,7 +594,7 @@ update issues i set phase=r.new_phase,
   hold_reason=case when r.new_phase='held' then nullif(r.hold_reason,'') end,
   observed_step_role=case when r.new_phase='step' then coalesce(r.role,'') else '' end
 from released r where (i.key,i.generation)=(r.issue,r.generation)
-  and (r.held_copy or i.phase in ('held','planning','implementing','testing','reviewing','step','accepting','retro','merging'));
+  and (r.held_copy or i.phase in ('held','awaiting_children','planning','implementing','testing','reviewing','step','accepting','retro','merging'));
 
 -- Neither old notice can be decoded after its writer and kind are removed. Their queue rows are
 -- not the approval or workflow records that prompted them.
