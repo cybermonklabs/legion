@@ -251,12 +251,14 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 	o.workflowTokens = &firstMessagePodTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
 	o.environ = issueCreateDaemonIdentity(o.environment(), in.broker.URL, in.exchangeTokenFile)
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
-		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
+		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
+		held func() bool) (runtime.Runtime, error) {
 		external := "tcp://" + podTCPForward(t, in.host, strings.TrimPrefix(address, "tcp://"))
 		rt, _, err := burstableLiveRuntime(ctx, r.cfg, rc, listener, leakAPI, slog.New(r.daemon), burstableLiveRepository,
 			func(opts *sandbox.Options) {
 				opts.Agent = nil
 				opts.Store = st
+				opts.ProjectReleaseHolds = held
 				opts.StreamURL = external
 			})
 		if err == nil {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -102,7 +103,7 @@ func TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood(t *testing.T) {
 			logs := &syncBuffer{}
 			runner := &outbox{
 				project: "legion", dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)),
-				pool: pool, records: records, dispatch: dispatch.New(server.URL, dispatch.BearerTransport("dispatch-test-token", nil)),
+				pool: pool, records: records, dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", nil)),
 				now:           func() time.Time { return now },
 				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 			}

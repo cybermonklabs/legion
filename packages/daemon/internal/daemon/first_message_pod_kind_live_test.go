@@ -42,8 +42,9 @@ import (
 )
 
 // TestFirstMessageInIssuePod runs the daemon and its listener against a real Sandbox issue pod.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestFirstMessageInIssuePod(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	host, image, kubeconfig, kubecontext := os.Getenv("LEGION_E2E_STREAM_HOST"), os.Getenv("LEGION_E2E_IMAGE"), os.Getenv("LEGION_E2E_KUBECONFIG"), os.Getenv("LEGION_E2E_KUBE_CONTEXT")
 	for name, value := range map[string]string{"LEGION_E2E_STREAM_HOST": host, "LEGION_E2E_IMAGE": image, "LEGION_E2E_KUBECONFIG": kubeconfig, "LEGION_E2E_KUBE_CONTEXT": kubecontext} {
 		if value == "" {
@@ -100,7 +101,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	t.Cleanup(func() {
 		_ = client.CoreV1().Secrets(secret.Namespace).Delete(context.Background(), secret.Name, metav1.DeleteOptions{})
 	})
-	configureFirstMessagePodModel(t, r, client, host)
+	configureFirstMessagePodModel(t, r, client, host, r.standin.url)
 	leakAPI := serveLiveLeakCheck(t)
 
 	seedFirstMessagePod(t, r, issue)
@@ -118,12 +119,14 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	tokens := &firstMessagePodTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
 	o.workflowTokens = tokens
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
-		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
+		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
+		held func() bool) (runtime.Runtime, error) {
 		external := "tcp://" + podTCPForward(t, host, strings.TrimPrefix(address, "tcp://"))
 		rt, _, err := burstableLiveRuntime(ctx, r.cfg, rc, listener, leakAPI, slog.New(r.daemon), burstableLiveRepository,
 			func(opts *sandbox.Options) {
 				opts.Agent = nil
 				opts.Store = st
+				opts.ProjectReleaseHolds = held
 				opts.StreamURL = external
 			})
 		if err == nil {
@@ -327,9 +330,11 @@ type kindPodModelFile struct {
 	name, mountPath, contents string
 }
 
-func configureFirstMessagePodModel(t *testing.T, r *rig, client *kubernetes.Clientset, host string) {
+// configureFirstMessagePodModel points every pod's Oh My Pi at the model endpoint through a relay
+// on host. The shared setup replaces the rig's stand-in URL and mounts the model overlay.
+func configureFirstMessagePodModel(t *testing.T, r *rig, client *kubernetes.Clientset, host, model string) {
 	t.Helper()
-	configureKindPodModel(t, r, client, podURLForward(t, host, r.standin.url), "first-message")
+	configureKindPodModel(t, r, client, podURLForward(t, host, model), "first-message")
 }
 
 func configureKindPodModel(t *testing.T, r *rig, client *kubernetes.Clientset, external, prefix string, files ...kindPodModelFile) {

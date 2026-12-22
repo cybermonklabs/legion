@@ -62,6 +62,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -283,7 +284,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if r.st, err = store.Open(ctx, r.cfg.PostgresDSN); err != nil {
+	if r.st, err = testpg.OpenStore(ctx, r.cfg.PostgresDSN); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)
@@ -615,8 +616,8 @@ func (r *rig) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	build := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
-		rt, err := build(ctx, listener, address, apps, roleApps, repository, st, cached)
+		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository, held func() bool) (runtime.Runtime, error) {
+		rt, err := build(ctx, listener, address, apps, roleApps, repository, st, cached, held)
 		if err != nil {
 			return nil, err
 		}
