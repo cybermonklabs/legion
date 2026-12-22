@@ -28,7 +28,7 @@ After the first approval, change no goal, requirement or check. Ask the person i
 ### Plan the work
 
 - Use `skill://writing-plans` for your plan and each child's first plan. A planner still reviews its own plans.
-- Plan for the next useful delivery. Check each dependency. Run independent work in parallel unless coordination or merges cost more. Put risk and value first. Staff the blocker first. Keep little work in progress. Batch ready pull requests. No phase waits on an unrelated pull request.
+- Plan for the next useful delivery. Red-team each dependency: ask a fresh agent to find what can start without it. Give it the dependency and evidence, not your plan. Run independent work in parallel unless coordination or merges cost more. Put risk and value first. Staff the blocker first. Keep little work in progress. Batch ready pull requests. No phase waits on an unrelated pull request.
 - Give both sides of a contract to one owner. Choose each agent for what it must know. Each implementation needs an independent tester or reviewer. Review correctness before quality. Give each plan-defined role its goal, limits and missing context.
 - Use children rarely, for independent work. Together they carry all and only the parent's requirements. Put the work in the children. The parent's own steps follow. Each child writes its own spec. Move dependents before folding a child. Coordinate overlap and merge order with other architects.
 - Review each child spec and Verification until approval, then on changes to requirements, checks or scope. Check intent, parent requirements and which component owns each responsibility. Use `task(agent="spec-reviewer")`. Record the verdict and versions on the child.
