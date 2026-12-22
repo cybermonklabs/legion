@@ -98,8 +98,13 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 	receipt, err := contracts.GitHubCIReceiptFor(input, sequence)
 	if err == nil {
 		var receiptSequence uint64
-		receiptSequence, err = store.PublishStoredEachWithin(ctx, receipt, contracts.GitHubCIReceiptTTL, nil)
-		if err == nil && receiptSequence <= sequence {
+		duplicate := false
+		receiptSequence, err = store.PublishStoredEachWithin(ctx, receipt, contracts.GitHubCIReceiptTTL, func(_ string, alreadyStored, _ bool) {
+			duplicate = alreadyStored
+		})
+		// After a broker restart, an expired raw copy can be stored again while its receipt
+		// still exists. That duplicate receipt already records the delivery's original copy.
+		if err == nil && (receiptSequence == 0 || !duplicate && receiptSequence <= sequence) {
 			err = fmt.Errorf("CI receipt sequence %d does not follow raw copy sequence %d", receiptSequence, sequence)
 		}
 	}

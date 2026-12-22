@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -22,14 +23,19 @@ import (
 const copyRetryRawTopic = "notifications.github.scrubbed-login-2.Hello-World.ci.workflow_job.completed"
 const copyRetryReceiptTopic = "notifications.github.scrubbed-login-2.Hello-World.ci.receipt"
 
-type shortCICopyLifetime struct{ *bus.Client }
+type shortCICopyLifetime struct {
+	*bus.Client
+	receiptTTL time.Duration
+}
 
 func (p shortCICopyLifetime) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, ttl time.Duration, published func(string, bool, bool)) (uint64, error) {
 	switch ttl {
 	case 12 * time.Hour:
 		ttl = time.Second
 	case 24 * time.Hour:
-		ttl = 4 * time.Second
+		if p.receiptTTL > 0 {
+			ttl = p.receiptTTL
+		}
 	}
 	return p.Client.PublishStoredEachWithin(ctx, item, ttl, published)
 }
@@ -49,7 +55,7 @@ func TestCICopyReceiptRefusalCanResumeAfterRawExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
-	handler := GitHubHandler("s", "@legion", "", shortCICopyLifetime{client}, &mockRecorder{},
+	handler := GitHubHandler("s", "@legion", "", shortCICopyLifetime{Client: client}, &mockRecorder{},
 		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true))
 	body, delivery := recordedJob(t, "completed"), uuid.NewString()
 	post := func() *httptest.ResponseRecorder { return serveSigned(handler, "workflow_job", delivery, body, "", "") }
@@ -149,7 +155,7 @@ func TestCICopyAndReceiptExpireAtTheirOwnBrokerBoundaries(t *testing.T) {
 	t.Parallel()
 	rig := newCILaneRig(t, nil)
 	setCICopyTTL(t, rig.js)
-	handler := GitHubHandler("s", "@legion", "", shortCICopyLifetime{rig.client}, &mockRecorder{},
+	handler := GitHubHandler("s", "@legion", "", shortCICopyLifetime{Client: rig.client, receiptTTL: 4 * time.Second}, &mockRecorder{},
 		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true))
 	if result := serveSigned(handler, "workflow_job", uuid.NewString(), recordedJob(t, "completed"), "", ""); result.Code != http.StatusOK {
 		t.Fatalf("HTTP %d: %s", result.Code, result.Body.String())
@@ -180,4 +186,54 @@ func TestCICopyAndReceiptExpireAtTheirOwnBrokerBoundaries(t *testing.T) {
 		t.Fatalf("the original receipt must outlive the raw copy: %v", err)
 	}
 	expire(receipt, 4*time.Second)
+}
+
+func TestCICopyRetryAfterBrokerRestartKeepsOriginalReceipt(t *testing.T) {
+	t.Parallel()
+	server, url := testnats.Start(t)
+	rig := newCILaneRigOn(t, url, nil)
+	setCICopyTTL(t, rig.js)
+	observer := &recordingObserver{err: errors.New("downstream store not ready")}
+	delivery, body := uuid.NewString(), recordedJob(t, "completed")
+	post := func(client *bus.Client) *httptest.ResponseRecorder {
+		handler := GitHubHandler("s", "@legion", "", shortCICopyLifetime{Client: client}, &mockRecorder{},
+			bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true), WithMergeState(observer))
+		return serveSigned(handler, "workflow_job", delivery, body, "", "")
+	}
+	if result := post(rig.client); result.Code != http.StatusServiceUnavailable || len(observer.events) != 1 {
+		t.Fatalf("downstream failure answered %d after %d calls; want 503 after a publish", result.Code, len(observer.events))
+	}
+	original := rig.notificationMessages(t)
+	if len(original) != 2 || original[0].Subject != copyRetryRawTopic || original[1].Subject != copyRetryReceiptTopic {
+		t.Fatalf("want the original raw copy and receipt, got %q", rig.notificationSubjects(t))
+	}
+	raw, receipt := original[0], original[1]
+	testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "the raw copy to expire before restarting the broker", func() bool {
+		_, err := rig.js.GetMsg(bus.Stream, raw.Sequence, testnats.MaxWait(t))
+		return errors.Is(err, nats.ErrMsgNotFound)
+	})
+	server.Stop(t)
+	server.Start(t)
+	restarted := newCILaneRigOn(t, url, nil)
+	if got := restarted.notificationMessages(t); len(got) != 1 || got[0].Sequence != receipt.Sequence {
+		t.Fatalf("restart must recover only the original receipt, got %q", restarted.notificationSubjects(t))
+	}
+	observer.err = nil
+	result := post(restarted.client)
+	got := restarted.notificationMessages(t)
+	if len(got) != 2 || got[1].Subject != copyRetryRawTopic || got[1].Sequence <= receipt.Sequence {
+		t.Fatalf("the restarted broker must store a new raw copy and no new receipt, got %q", restarted.notificationSubjects(t))
+	}
+	kept := got[0]
+	identity, err := contracts.DecodeGitHubCIReceipt(kept.Subject, envelopeOf(t, kept))
+	if err != nil || identity.DeliveryGUID != delivery || identity.RawSequence != raw.Sequence ||
+		kept.Sequence != receipt.Sequence || !kept.Time.Equal(receipt.Time) || !bytes.Equal(kept.Data, receipt.Data) {
+		t.Fatalf("retry changed the original receipt: %+v, %v", identity, err)
+	}
+	if item := envelopeOf(t, got[1]); item.SourceEventID != identity.DeliveryGUID || item.Payload != string(body) {
+		t.Fatalf("new raw copy did not identify the same delivery %s", identity.DeliveryGUID)
+	}
+	if result.Code != http.StatusOK || len(observer.events) != 2 {
+		t.Fatalf("same delivery after restart answered %d after %d downstream writes, want 200 and 2", result.Code, len(observer.events))
+	}
 }
