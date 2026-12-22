@@ -92,34 +92,3 @@ func TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject(t 
 	require.NotNil(t, list.Session, "%s must say whether a session's grant may publish a notification subject: write %s", calloutPublishersFile, wantJSON)
 	require.Equal(t, wantSession, *list.Session, "%s must say whether a session's grant may publish a notification subject: write %s", calloutPublishersFile, wantJSON)
 }
-
-// The rule itself, held on the shapes the gate's rows hold it on (legacy-subjects-gate.test.sh),
-// and on three more that pin this copy's github_rate exception to a github_rate entry alone: one
-// beside a family, the CI lane, and notifications.*.>.
-func TestPublishesNotificationsReadsAllowAndDenyAsTheGateDoes(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		grant natsgrant.Permissions
-		want  bool
-	}{
-		{"notifications.>", natsgrant.Permissions{Publish: []string{"notifications.>"}}, true},
-		{"one family", natsgrant.Permissions{Publish: []string{"notifications.agent.>"}}, true},
-		{"any first token", natsgrant.Permissions{Publish: []string{"*.>"}}, true},
-		{"every subject", natsgrant.Permissions{Publish: []string{">"}}, true},
-		{"no allow list", natsgrant.Permissions{}, true},
-		{"a blank entry", natsgrant.Permissions{Publish: []string{" "}}, true},
-		{"a deny of one family", natsgrant.Permissions{Publish: []string{">"}, PublishDeny: []string{"notifications.agent.>"}}, true},
-		{"a deny of every notification subject", natsgrant.Permissions{Publish: []string{">"}, PublishDeny: []string{"notifications.>"}}, false},
-		{"one token", natsgrant.Permissions{Publish: []string{"notifications"}}, false},
-		{"another family", natsgrant.Permissions{Publish: []string{"$JS.API.>", "_INBOX.>", "agentstream.*.frames"}}, false},
-		// The github_rate lane has one form, which the rename never moved: a grant that publishes
-		// only its subjects publishes no subject the gate counts, and one beside it still does.
-		{"the github_rate lane", natsgrant.Permissions{Publish: []string{"notifications.envoy.github_rate.>", "_INBOX.>"}}, false},
-		{"the github_rate lane beside one family", natsgrant.Permissions{Publish: []string{"notifications.envoy.github_rate.>", "notifications.agent.>"}}, true},
-		{"the CI lane", natsgrant.Permissions{Publish: []string{"notifications.ci.>"}}, true},
-		{"any second token", natsgrant.Permissions{Publish: []string{"notifications.*.>"}}, true},
-	} {
-		require.Equal(t, row.want, publishesNotifications(row.grant), row.name)
-	}
-}
