@@ -255,14 +255,18 @@ func TestFirstStartAgreesWithChildrenFirstOnTheOwnersPlan(t *testing.T) {
 
 	readWait := func() (wait record.ChildWait, waits bool) {
 		t.Helper()
+		counts := &firstPlanReadCount{Store: engine.store}
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			facts, err := record.ReadLineFacts(t.Context(), tx, engine.store, root.Project, []record.Issue{root}, engine.GatedSteps())
+			facts, err := record.ReadLineFacts(t.Context(), tx, counts, root.Project, []record.Issue{root}, engine.GatedSteps())
 			if err != nil {
 				return err
 			}
 			wait, waits = record.ChildWaitsOf(facts)[root.Key]
 			return nil
 		})
+		if counts.plans != 0 {
+			t.Errorf("admission loaded %d full plans for a first start with no earlier owner's work to retain, want none", counts.plans)
+		}
 		return
 	}
 	if wait, waits := readWait(); !waits || len(wait.Open) != 1 || wait.Open[0].Key != child {
@@ -411,7 +415,12 @@ func TestFirstStartAgreesWithChildrenFirstOnAKeptEarlierPlan(t *testing.T) {
 
 type firstPlanReadCount struct {
 	record.Store
-	current, inForce, trees int
+	current, inForce, trees, plans int
+}
+
+func (s *firstPlanReadCount) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*record.StoredPlan, error) {
+	s.plans++
+	return s.Store.Plan(ctx, tx, issue, generation)
 }
 
 func (s *firstPlanReadCount) CurrentPlanVersions(ctx context.Context, tx pgx.Tx, issues []string) (map[string]record.PlanVersion, error) {

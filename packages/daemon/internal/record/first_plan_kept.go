@@ -17,10 +17,10 @@ type TaskWork struct {
 	Pieces []string
 }
 
-// FirstPlanKeep is what an issue's first step takes under KeepFirstPlan: the plan it walks (nil
-// for the project's default steps), the versions it passes over, and, where it keeps an earlier
-// plan for its work, the work the selected plan would have left out.
+// FirstPlanKeep holds the current plan, the plan the first step takes (nil for default steps),
+// the versions it passes over and, where it keeps an earlier plan, the work it would otherwise omit.
 type FirstPlanKeep struct {
+	Current *StoredPlan
 	Plan    *StoredPlan
 	Passed  []PlanVersion
 	Omitted []TaskWork
@@ -28,25 +28,37 @@ type FirstPlanKeep struct {
 
 // KeepFirstPlan is the one rule by which an issue's first step keeps a plan it would pass over,
 // so the workflow's first step (selectFirstPlan) and the admission pass's children-first read
-// (firstPlanVersions) choose one first plan. selected is the plan FirstPlanVersion selects, nil
-// for the project's default steps; current the stored plan of the issue's generation, nil where it
-// holds none or the plan waits at generation 0 (pending); passed the versions the step would pass
-// over: the earlier owners' and, for an issue whose group runs the default steps, its owners'
-// (FirstStepPlansOf). An issue on a next change, or one that passes nothing over above generation 0,
-// keeps nothing. Otherwise the newest passed plan with a task whose work the selected plan would
-// leave out is kept, or the current plan where its own generation's tasks already hold work. A
+// (firstPlanVersions) choose one first plan. It loads the selected version and the issue's current
+// plan once (the current plan is absent for a pending first step). passed contains the versions
+// the first step would otherwise replace. The first step keeps nothing on a next change or when it
+// passes over no version above generation 0. Otherwise it keeps the newest passed plan whose work
+// the selected plan would omit, or the current plan where its own generation's tasks already hold work. A
 // passed plan whose tasks hold no work is passed over. So is one whose work sits only on task ids
 // the selected plan keeps, where the step takes the selected plan: the work goes on under the same
 // ids. Where it keeps a plan, which may not keep those ids, it passes over no plan with work. work
 // is read on its first need (ReadIssueWork) and stays read for the caller.
 func KeepFirstPlan(ctx context.Context, store Store, tx pgx.Tx, issue *Issue, pending, defaultGroup bool,
-	current, selected *StoredPlan, passed []PlanVersion, work *IssueWork,
+	version PlanVersion, passed []PlanVersion, work *IssueWork,
 ) (FirstPlanKeep, error) {
-	keep := FirstPlanKeep{Plan: selected, Passed: passed}
-	if OnNextChange(*issue) || !slices.ContainsFunc(passed, func(v PlanVersion) bool { return v.Generation != 0 }) {
+	var current, selected *StoredPlan
+	var err error
+	if !pending {
+		current, err = store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return FirstPlanKeep{}, err
+		}
+	}
+	if version.Source != "" {
+		if current != nil && current.Version.Generation == version.Generation {
+			selected = current
+		} else if selected, err = store.Plan(ctx, tx, issue.Key, version.Generation); err != nil {
+			return FirstPlanKeep{}, err
+		}
+	}
+	keep := FirstPlanKeep{Current: current, Plan: selected, Passed: passed}
+	if !canKeepFirstPlan(*issue, passed) {
 		return keep, nil
 	}
-	var err error
 	if work.Generation == 0 {
 		generation := issue.Generation
 		if pending {
@@ -111,6 +123,10 @@ func KeepFirstPlan(ctx context.Context, store Store, tx pgx.Tx, issue *Issue, pe
 		})
 	}
 	return keep, nil
+}
+
+func canKeepFirstPlan(issue Issue, passed []PlanVersion) bool {
+	return !OnNextChange(issue) && slices.ContainsFunc(passed, func(v PlanVersion) bool { return v.Generation != 0 })
 }
 
 func (w IssueWork) HasCurrentWork(tasks []PlanTask) bool {

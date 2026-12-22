@@ -120,7 +120,7 @@ func TestAVersionIsItsOwnersWhileOneOfItsGiversOwnsTheIssue(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, NewStore(), member)) })
 
 	inTx(t, st, func(tx pgx.Tx) {
-		plans, err := FirstStepPlansOf(ctx, NewStore(), tx, issue, false)
+		plans, err := FirstStepPlansOf(ctx, NewStore(), tx, issue, false, false)
 		must(t, err)
 		if len(plans.EarlierOwners) != 0 {
 			t.Errorf("the plans of earlier owners = %+v, want none: the root's architect gave each", plans.EarlierOwners)

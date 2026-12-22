@@ -1719,16 +1719,28 @@ type FirstStepPlans struct {
 	EarlierOwners []PlanVersion
 }
 
-// FirstStepPlansOf classifies each in-force version once so selection, deletion
-// and notices use the same ownership facts.
-func FirstStepPlansOf(ctx context.Context, store Store, tx pgx.Tx, issue Issue, usesDefault bool) (FirstStepPlans, error) {
+// FirstStepPlansOf reads the versions that can stand at a first start and classifies each giver once.
+// A pending plan will run in a new generation, which does not yet hold a current version.
+func FirstStepPlansOf(ctx context.Context, store Store, tx pgx.Tx, issue Issue, usesDefault, pending bool) (FirstStepPlans, error) {
 	current, inForce, err := firstPlanInputs(ctx, store, tx, issue.Key)
 	if err != nil {
 		return FirstStepPlans{}, err
 	}
+	if pending {
+		current = PlanVersion{}
+	}
+	return firstStepPlans(issue, usesDefault, current, inForce, func(version PlanVersion) (bool, error) {
+		return GivenByOwner(ctx, store, tx, version, issue)
+	})
+}
+
+// firstStepPlans classifies versions read either by one first start or by the admission batch.
+func firstStepPlans(issue Issue, usesDefault bool, current PlanVersion, inForce []PlanVersion,
+	ownersGave func(PlanVersion) (bool, error),
+) (FirstStepPlans, error) {
 	plans := FirstStepPlans{Owners: inForce[:0]}
 	for _, version := range inForce {
-		owner, err := GivenByOwner(ctx, store, tx, version, issue)
+		owner, err := ownersGave(version)
 		if err != nil {
 			return FirstStepPlans{}, fmt.Errorf("judge the giver of %s's plan at generation %d: %w", issue.Key, version.Generation, err)
 		}
@@ -1742,9 +1754,18 @@ func FirstStepPlansOf(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 			current = PlanVersion{}
 		}
 	}
+	var err error
 	plans.Selected, err = FirstPlanVersion(issue, usesDefault, current, plans.Owners,
 		func(PlanVersion) (bool, error) { return true, nil })
 	return plans, err
+}
+
+// PassedOver gives the versions replaced by the first start, before it checks their work.
+func (p FirstStepPlans) PassedOver(usesDefault bool) []PlanVersion {
+	if usesDefault {
+		return append(p.EarlierOwners, p.Owners...)
+	}
+	return p.EarlierOwners
 }
 
 func firstPlanInputs(ctx context.Context, store Store, tx pgx.Tx, issue string) (PlanVersion, []PlanVersion, error) {

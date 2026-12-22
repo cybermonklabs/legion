@@ -133,8 +133,7 @@ func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 // their current generations' newest plan versions. Whatever the number of issues, it reads their
 // plan groups, their plans in force and the trees of those whose givers are judged over their tree
 // in one statement each, since it runs under the fact lock, and nothing where keys is empty. Only
-// an issue that can keep a plan (keepCandidate) reads more, issue by issue: its stored plans and
-// the work its record holds (ReadIssueWork).
+// an issue whose selected source can change loads its full plans and implementation work.
 func firstPlanVersions(ctx context.Context, tx pgx.Tx, store Store, own map[string]Issue, keys []string,
 	versions map[string]PlanVersion,
 ) (map[string]PlanVersion, error) {
@@ -172,76 +171,31 @@ func firstPlanVersions(ctx context.Context, tx pgx.Tx, store Store, own map[stri
 			return givenByOwner(version, issue, func() ([]Issue, error) { return members[issue.Tree], nil })
 		}
 		usesDefault := PlanGroupOf(groups[key]).UsesDefaultPlan()
-		if selected[key], err = FirstPlanVersion(issue, usesDefault, versions[key], inForce[key], ownersGave); err != nil {
-			return nil, err
-		}
-		passed, can, err := keepCandidate(issue, usesDefault, selected[key], inForce[key], ownersGave)
+		plans, err := firstStepPlans(issue, usesDefault, versions[key], inForce[key], ownersGave)
 		if err != nil {
 			return nil, err
 		}
-		if !can {
+		selected[key] = plans.Selected
+		// Retaining a plan for its work cannot change an owner source into a default source.
+		if plans.Selected.Source == PlanSourceOwner {
 			continue
 		}
-		kept, err := keptFirstPlan(ctx, tx, store, issue, usesDefault, selected[key], passed)
+		passed := plans.PassedOver(usesDefault)
+		if !canKeepFirstPlan(issue, passed) {
+			continue
+		}
+		var work IssueWork
+		kept, err := KeepFirstPlan(ctx, store, tx, &issue, false, usesDefault, plans.Selected, passed, &work)
 		if err != nil {
 			return nil, err
 		}
-		selected[key] = kept
+		if kept.Plan != nil {
+			selected[key] = kept.Plan.Version
+		} else {
+			selected[key] = PlanVersion{}
+		}
 	}
 	return selected, nil
-}
-
-// keepCandidate is the versions the first step of issue would pass over (FirstStepPlansOf's
-// earlier owners', then, where its group runs the default steps, its owners'), and whether its first
-// step can keep one in place of selected (KeepFirstPlan): an issue not on a next change, whose
-// selected plan is no owner's, with a version above generation 0 to pass over. A kept plan is
-// always an owner's, so where selected is an owner's the source children-first reads cannot change.
-func keepCandidate(issue Issue, usesDefault bool, selected PlanVersion, inForce []PlanVersion,
-	ownersGave func(PlanVersion) (bool, error),
-) ([]PlanVersion, bool, error) {
-	if selected.Source == PlanSourceOwner || OnNextChange(issue) {
-		return nil, false, nil
-	}
-	var earlier, owners []PlanVersion
-	for _, version := range inForce {
-		owner, err := ownersGave(version)
-		if err != nil {
-			return nil, false, err
-		}
-		if !owner {
-			earlier = append(earlier, version)
-		} else if usesDefault {
-			owners = append(owners, version)
-		}
-	}
-	passed := append(earlier, owners...)
-	return passed, slices.ContainsFunc(passed, func(v PlanVersion) bool { return v.Generation != 0 }), nil
-}
-
-// keptFirstPlan is the version of the plan issue's first step takes where it can keep one
-// (keepCandidate): KeepFirstPlan over the issue's current stored plan and selected's, read as the
-// first step reads them, and the zero version for the default steps.
-func keptFirstPlan(ctx context.Context, tx pgx.Tx, store Store, issue Issue, usesDefault bool, selected PlanVersion,
-	passed []PlanVersion,
-) (PlanVersion, error) {
-	current, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return PlanVersion{}, err
-	}
-	var chosen *StoredPlan
-	if selected.Source != "" {
-		if current != nil && current.Version.Generation == selected.Generation {
-			chosen = current
-		} else if chosen, err = store.Plan(ctx, tx, issue.Key, selected.Generation); err != nil {
-			return PlanVersion{}, err
-		}
-	}
-	var work IssueWork
-	keep, err := KeepFirstPlan(ctx, store, tx, &issue, false, usesDefault, current, chosen, passed, &work)
-	if err != nil || keep.Plan == nil {
-		return PlanVersion{}, err
-	}
-	return keep.Plan.Version, nil
 }
 
 // RetroHeldParents is every issue of issues in the workflow held before its retro or its merge, in
