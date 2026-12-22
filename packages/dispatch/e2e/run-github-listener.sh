@@ -42,8 +42,8 @@ if [ ! -x "$provisioner" ]; then
 fi
 nats_urls="$DISPATCH_E2E_NATS_URLS"
 # The stack's bus claims a loopback address of its own on Linux (e2e/harness-bus.ts), so the host
-# is any 127.0.0.0/8 address, never a name or another network's: the rule
-# acceptance/node-visibility-census-lib.sh holds the same bus to.
+# is any 127.0.0.0/8 address, never a name or another network's: the rule start_nats in
+# acceptance/lib-processes.sh holds the same bus to.
 if ! [[ "$nats_urls" =~ ^nats://127(\.[0-9]+){3}:[0-9]+$ ]]; then
   echo "run-github-listener.sh: DISPATCH_E2E_NATS_URLS must be the stack's loopback bus, nats://127.<n>.<n>.<n>:<port>" >&2
   exit 2
