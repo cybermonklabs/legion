@@ -88,11 +88,13 @@ Every definition is structural, so `decide` evaluates a concrete step.
 
 These rules were written and proved here before the Go, and the Go follows them. The modules import only the copy and one another.
 
-- [Rows/ReturnRule.lean](Rows/ReturnRule.lean): `return_rule : ReturnRule returnWork` covers row 5 and R7 for every failed step of a task that implements, whether a fix or not:
+- [Rows/ReturnRule.lean](Rows/ReturnRule.lean): `return_rule` covers row 5 and R7. When there is no external failure, the task returns on its own:
   - the place the work goes (`ReturnsTo`): the step the report names; else the first step of the type implementation before the failed one; else the failed step itself, which runs again; and Pass+1;
   - the destination's start, owed or held;
   - the phase-finished notice, or the owner's notice that the task awaits its children;
   - no other task changed, and the failed run's `end_step`, naming the destination.
+
+  If a listed input failed, `ListedReturnRule` describes the preceding input writes. The engine tells the failed heads, then returns the external inputs in order or holds them while a task verifies. With an own failure it returns the reporting task from that result. Otherwise the reporting task waits instead of returning.
 
   [Faults/ReviewReturnSol.lean](Faults/ReviewReturnSol.lean) keeps the re-check's mutants that meet `ReturnRule`: a start owed at another place, role, claim and entry (`wrongReturnStarts`), and every start owed twice (`duplicateReturnStarts`). [Faults/ReviewModelSol.lean](Faults/ReviewModelSol.lean) keeps the other-family review's mutants that `ReturnRule` refuses: one that owes no start (`endOnly`), one that does nothing (`noOp`), and one that returns a fix and nothing else (`ignoreNonFix`).
 - [Rows/ReturnWhole.lean](Rows/ReturnWhole.lean): row 5 whole. The effects a return adds are an exact list: the entry of the task at its destination by the cause that answers first (`EnteredAs`, built on [Rows/EnterExact.lean](Rows/EnterExact.lean)'s `enter_exact`), then the failed run's `end_step`. `ReturnExactR3` and `ReturnExactR2`, the statements the earlier re-checks read, follow from it (`returnExact_r3`, `returnExact_r2`). [Faults/ReviewReturnRefused.lean](Faults/ReviewReturnRefused.lean) refuses the two mutants of `ReviewReturnSol`; [Faults/ReviewReturnRefused2.lean](Faults/ReviewReturnRefused2.lean) refuses `poisonedReturn` of [Faults/ReviewReturnWholeSol.lean](Faults/ReviewReturnWholeSol.lean), every open rewritten, which meets `ReturnWholeR2`; [Faults/ReviewReturnExactRefused.lean](Faults/ReviewReturnExactRefused.lean) refuses two returns that meet `ReturnExactR3`, one that also withdraws another task's obligation and one that holds the start on children where none hold it.

@@ -1073,6 +1073,16 @@ theorem Inv.step {st0 x y : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n
     exact hn m l hl (hM j)
   · exact (hM j).done (hrest j hj) hv l
 
+theorem DoneOrSame.rejoinSource {a b : Task} (h : DoneOrSame a b)
+    (hb : b.wait = WaitAttestation ∨ implements b = false) :
+    a.wait = WaitAttestation ∨ implements a = false := by
+  rcases h with e | ⟨-, e⟩
+  · rwa [e] at hb
+  · rw [e] at hb
+    rcases hb with h | h
+    · exact absurd (show ("" : String) = WaitAttestation from h) (by decide)
+    · exact Or.inr h
+
 theorem rejoin_step {st0 x : Stepping} {S : List Task} {n : Nat} {c : Bool} (h : Inv st0 S n x)
     (hS : aTaskVerifies x.s.tasks = true → holdable (x.s.tasks.getD n default) = true →
       (x.s.tasks.getD n default).wait ≠ WaitVerifying →
