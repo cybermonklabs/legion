@@ -223,7 +223,7 @@ export const inboxQuery = (waitingOn: string = INBOX_WAITING_ON_ME) =>
     },
     // The event scheduler coalesces this list's visibility reads with event-driven reads.
     refetchOnWindowFocus: false,
-    meta: { refreshAfterSettle: true },
+    meta: { refreshAfterSettle: true, sharesInboxRead: true },
     structuralSharing: (previous, incoming) =>
       shareInboxRows(previous as InboxRow[] | undefined, incoming as InboxRow[]),
   });
@@ -493,6 +493,7 @@ export const inboxThreadsQuery = () =>
     queryKey: [...inboxThreadsKey, "inbox"],
     queryFn: async ({ client }) => inboxThreadsOf(await readMyInbox(client)),
     refetchOnWindowFocus: false,
+    meta: { sharesInboxRead: true },
   });
 
 /** What the reader has dismissed out of their Inbox, newest dismissal first, Done's first read:

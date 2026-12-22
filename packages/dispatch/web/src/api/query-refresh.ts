@@ -328,18 +328,51 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     holdUntilShown(state, queryClient);
     return;
   }
-  const lastRead = Math.max(started ?? -Infinity, state.settled.get(hash) ?? -Infinity);
-  // Clamped to the interval, so a wall clock stepped backwards never holds a refresh longer.
-  const wait = Math.min(
-    MIN_REFETCH_INTERVAL_MS,
-    Math.max(0, lastRead + MIN_REFETCH_INTERVAL_MS - Date.now())
-  );
+  const wait = refreshWait(state, hash, Date.now());
   if (wait > 0) {
     driveAfter(state, queryClient, hash, wait);
     return;
   }
   forgive(state, hash);
   void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
+}
+
+function refreshWait(state: SchedulerState, hash: string, now: number): number {
+  const lastRead = Math.max(
+    state.started.get(hash) ?? -Infinity,
+    state.settled.get(hash) ?? -Infinity
+  );
+  // Clamped to the interval, so a wall clock stepped backwards never holds a refresh longer.
+  return Math.min(MIN_REFETCH_INTERVAL_MS, Math.max(0, lastRead + MIN_REFETCH_INTERVAL_MS - now));
+}
+
+/** The Inbox's asks and threads share a transport only if their fetches start in one turn.
+ *  Wait until every selected half can read without breaking its own refresh interval. */
+function driveInboxTogether(
+  state: SchedulerState,
+  queryClient: QueryClient,
+  queries: readonly Query[],
+  minimumWait = 0
+): void {
+  const cache = queryClient.getQueryCache();
+  const now = Date.now();
+  let wait = minimumWait;
+  for (const { queryHash: hash } of queries) {
+    wait = Math.max(wait, refreshWait(state, hash, now));
+    window.clearTimeout(state.timers.get(hash));
+    state.timers.delete(hash);
+    state.focusPending.add(hash);
+  }
+  const fetch = () => {
+    for (const query of queries) {
+      const hash = query.queryHash;
+      if (cache.get(hash) !== query) continue;
+      state.focusPending.delete(hash);
+      drive(state, queryClient, hash);
+    }
+  };
+  if (wait === 0) fetch();
+  else window.setTimeout(fetch, wait);
 }
 
 /** Subscribes, once, to the page's visibility while the hidden page holds a fetch back; the page
@@ -412,15 +445,7 @@ export function refreshOnFocus(
     state.focusPending.add(hash);
     pending.push(query);
   }
-  if (pending.length === 0) return;
-  window.setTimeout(() => {
-    for (const query of pending) {
-      const hash = query.queryHash;
-      if (cache.get(hash) !== query) continue;
-      state.focusPending.delete(hash);
-      drive(state, queryClient, hash);
-    }
-  }, delay);
+  if (pending.length !== 0) driveInboxTogether(state, queryClient, pending, delay);
 }
 
 /**
@@ -492,11 +517,22 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
       Number(queryScreenState(queryClient, second.queryHash) === "on") -
       Number(queryScreenState(queryClient, first.queryHash) === "on")
   );
+  const inbox = focusManager.isFocused()
+    ? accepted.filter(
+        (query) =>
+          query.meta?.sharesInboxRead === true &&
+          query.isActive() &&
+          query.state.fetchStatus === "idle" &&
+          !state.focusPending.has(query.queryHash)
+      )
+    : [];
+  const together = inbox.length > 1 ? new Set(inbox) : undefined;
   for (const query of accepted) {
     owe(state, query, requestedAt);
-    drive(state, queryClient, query.queryHash);
+    if (!together?.has(query)) drive(state, queryClient, query.queryHash);
     for (const listener of [...(state.owners.get(query.queryHash) ?? [])]) {
       listener();
     }
   }
+  if (together !== undefined) driveInboxTogether(state, queryClient, inbox);
 }
