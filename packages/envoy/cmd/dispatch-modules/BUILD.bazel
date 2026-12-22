@@ -113,6 +113,5 @@ exports_files(
         "baseline.txt",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
     ],
 )

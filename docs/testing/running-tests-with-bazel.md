@@ -6,7 +6,7 @@ Every modelled Go test, Bun suite, and shell or Python harness has a Bazel targe
 bazel test //packages/daemon/internal/api:api_test                 # one Go test target
 bazel test --config=race //packages/envoy/internal/bus:bus_test    # under the race detector (also --config=e2e, memory, multiprocess, natslive, pulumilive, serverchange, smoke, twobuild)
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
-bazel test //.github/scripts:check_workflow_files_test             # one shell harness
+bazel test //bazel:change_base_test                                 # one shell harness
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target
 ```
@@ -15,11 +15,8 @@ For a pushed public commit, [run named Go tests on GitHub Actions](../../scripts
 Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) for private inputs, unpushed commits, or worker-image tests.
 
 CI chooses its tests from the Bazel graph alone; no other list of targets exists.
-The `targets` job of `.github/workflows/ci.yaml` runs `.github/scripts/ci-targets/targets.py`, which selects on a pull request the tests bazel-diff finds the change reaches (every test where the change edits a file a run of `ci.yaml` executes, an option line of `.bazelrc`, or the program every test runs under, below).
-It selects every test on a merge group, the merge train, the merge bot's staging push, a schedule or a dispatch of `main` that names no job, less those tagged `merge-group-excluded` on all but a schedule; the named job's class on a dispatch that names one; and the tests tagged `release-comparison` on a release dispatch.
-Every route leaves out the tests tagged `ci-shared-image` or `graph-audit`, and Bazel's test cache answers each cacheable test whose inputs did not change.
-A pull request also leaves out the reached tests whose timeout is long or eternal, those tagged `external` and those that read the listener image, which the merge group or the train runs ([the pull-request selection](../../.github/ci-notes/ci-job-targets.md#the-pull-request-selection)).
-A test's tags give its class: `browser`, then `x86_64`, and arm64 for a test with neither; the job `test-<class>` runs the class's tests, spread over its legs.
+`ci` runs the affected `small` tests on a pull request and every test on a train or `main` push.
+Bazel reuses results where every declared input matches.
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
 A test finds the host's programs on the caller's `PATH` and runs under a `HOME` of its own, as `.bazelrc` sets both.
 A mise shim (a link to mise under a tool's name) run under a test's `HOME`, from below Bazel's output base, which on Linux is by default inside the caller's real `HOME`, refuses the caller's own mise config as untrusted, and a test on a developer's machine that ran one would fail where CI's passes.
@@ -28,10 +25,10 @@ Each name is then answered by the real program elsewhere on `PATH`, such as an i
 
 `//packages/envoy:go_vet_linux` runs the full untagged `go vet ./...` with the declared Go SDK on Linux.
 It keeps the analysis that native `go test` ran before each package's tests; rules_go's `go_test` runs no vet.
-`//packages/envoy:code_rules_vet` runs the module's code-rule analyzers (`packages/envoy/internal/lint`, through `cmd/code-rules`) as `go vet -vettool` on Linux, once for each tag set `.github/scripts/go_build_tags.py . linux <arch>` prints, from an empty Go build cache ([the lint notes](../../.github/ci-notes/ci-job-lint.md#the-code-rule-vet)).
+`//packages/envoy:code_rules_vet` runs the module's code-rule analyzers under the tag sets from `bazel/go/go_build_tags.py`.
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
-the target `//:gazelle_test` fails on drift, and `.github/scripts/graph-checks.sh` runs `bazel/test-inventory.sh` once in each run that selects tests.
+The target `//:gazelle_test` fails on drift; `bazel/test-inventory.sh` checks test source coverage.
 Every package calls `all_files()` of `bazel/go/defs.bzl`, which declares its `all_files` and the tree aggregates over it (`tree`, `context_tree`, `go_tree`): Gazelle's Go rules call it, and a `BUILD.bazel` written by hand does so itself, with `load("//bazel/go:defs.bzl", "all_files")  # keep` and `all_files()` in place of an `all_files` filegroup.
 A package that does not fails the load of the aggregate above it with `no such target '//<package>:tree'`.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
@@ -93,7 +90,7 @@ This requires a sandbox implementation that isolates the network, such as CI's l
 Under gVisor, such as a build-cluster pod, a linux-sandbox action that gets a network namespace of its own fails (`"ioctl": Inappropriate ioctl for device`): gVisor refuses the loopback ioctl that namespace needs.
 `.bazelrc` gives every action without `requires-network` such a namespace, so there add `build --sandbox_default_allow_network` to `~/.bazelrc`, which Bazel reads after the workspace's `.bazelrc`.
 An action tagged `block-network` still gets the namespace with that line, so run those targets on a host whose kernel gives linux-sandbox its namespaces.
-Every CI job that builds or tests runs its sandboxed actions under linux-sandbox, a container job's included, and refuses to run without it: `setup-bazel` adds the option lines of `.github/actions/setup-bazel/sandbox.bazelrc` to `~/.bazelrc` once it has a user namespace (`.github/ci-notes/ci-caches.md#the-sandbox`).
+CI runs sandboxed actions under linux-sandbox and refuses to start without it.
 `--config=ci` pins no sandbox, so it runs on machines without that CI sandbox configuration.
 `bazel --bazelrc=.github/actions/setup-bazel/sandbox.bazelrc test --config=ci //tools/testservices/sandboxcanary:sandboxcanary_test` runs the canary under CI's sandbox options; it is tagged `manual` so that no wildcard runs it, those options stop Bazel at its start on a machine without unprivileged user namespaces (macOS, a host that restricts them), and without them, since they block the host's sockets inside the sandbox, the canary fails on a host that has those sockets.
 A sandboxed service owner carries `block-network` and reuses results like any other test unless it is tagged `external`, `requires-network` or `local`: a sandbox exit keeps it `external`, which `cacheable` lifts only for `local`.
@@ -126,7 +123,7 @@ A file the test gives a container goes in by `docker cp` (Testcontainers' copy t
 `requires-docker` takes none of `block-network`, `local` and `no-sandbox`; a service owner (`services`) takes no images, since its network namespace reaches no Docker; each of `images` is a loader of `bazel/images/tags.bzl`; and no `env` value may be the tag of a loader the test's `images` do not name, since the requires-docker tests of a job share one image store, where another target's image may already be.
 `docker_refusal` in `bazel/sh/defs.bzl` gives each refusal, and `bazel/go/testdata/wrapped/contract.bzl` holds the macros to them.
 
-In CI, `setup-bazel` starts a Docker for these tests in each test leg whose selection holds a requires-docker test (`.github/actions/setup-bazel/test-docker.sh`, `.github/ci-notes/ci-caches.md#the-sandbox`).
+`bazel/tools/test-docker.sh` describes the isolated Docker service these targets expect.
 That Docker cannot pull; its containers reach no address outside its own networks, the runner included, also when one runs on the runner's own network (`NetworkMode: host`), since every container is in a cgroup the rules close as they close the test's; and the test, which joins a cgroup of that script's, reaches that Docker's networks, where every container of the job's requires-docker tests is, and, on loopback, TCP ports of the local port range alone: the range Docker publishes from, and also where any other loopback listener of that range answers (another requires-docker test's containers, a container the job's own Docker published on a port it picked, the Bazel server's command port, the rules_itest services of tests running at the same time).
 A container may bind-mount a path of the runner, but to the test Docker the job Docker's socket is `/dev/null` and `/run/containerd` an empty directory, so such a mount gives no socket of the job's Docker or containerd; any other mounted file is in no key.
 The job's servers on fixed loopback ports (its Postgres on 5432, NATS on 4222, the remote cache on 9092 and 9093) and the resolver are closed to it: a requires-docker test that runs a server of its own on loopback binds port 0.
@@ -217,19 +214,15 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` as runfiles and puts the declared tools' directories ahead of the host's on `PATH` before it executes the test.
 `with_tools_test` drops from a target's `env_inherit` each variable its tools set, since Bazel gives an inherited variable the client's value over `env`: a part that names `omp` and inherits `LEGION_TEST_OMP` from its base still gets the declared runfile where CI's leg sets that variable.
 Tool declaration alone does not install or start a service.
-`.bazelrc`'s `ci` config forwards `LEGION_RUNNER_TOOLS`, `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` as test inputs, in the versioned canonical encoding described in `.github/ci-notes/ci-caches.md`.
-`setup-bazel` writes `LEGION_RUNNER_TOOLS` and empty service identities; the test leg's service step writes a container job's own container (test-browser's image and options), and no job service, into a frozen runtime rc file.
-Both ordinary and fresh test invocations read that file's `test:ci --test_env=NAME=value` lines with `--config=ci`.
-A target whose `env_inherit` names a service key takes the client's value over the file's, so targets must not inherit those keys.
-Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.
+Each test declares what it needs as a Bazel input or starts its own service.
 
 The Go macros, shell `harness_test` and `step_test`, and `with_tools_test` accept the per-target `cacheable` opt-out of the `external` that `no-sandbox` or `local` adds.
-The full-lane browser shards and the machine watch's harness (`//.github/scripts:disk_watch_test`) use it; it never lifts the `external` of a target tagged `requires-network`.
+That opt-out never lifts `external` from a target tagged `requires-network`.
 An opt-out requires declared inputs and target-owned services where the test uses services.
 The job's server URLs and the directory of its Postgres's test connection budget (`bazel/go/services.bzl#JOB_URLS`) reach an `external` target without its own services: `go_test`, `go_test_part`, `harness_test`, `step_test`, `bun_test` and `bun_script_test` add them to its `env_inherit`.
 A Go target tagged `no-test-services` takes none.
 Neither `.bazelrc` nor a configuration's flags pass them to a test.
-Neither a test's duration nor a comparison of its own results decides whether its result is reused (`.github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence`).
+Bazel's action keys, not a test's duration or comparison of results, decide reuse.
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.
 
 ## Benchmarks a gate reads

@@ -45,7 +45,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 /** The parser, pinned: shfmt, the release the shfmt row of .github/ci-tools.yaml names (or its
- *  shfmt-aarch64 row on arm64), which .github/scripts/fetch-ci-tool.sh fetches once per
+ *  shfmt-aarch64 row on arm64), which scripts/fetch-ci-tool.sh fetches once per
  *  directory and holds to the row's sha256. */
 const fetchCiTool = join(
   import.meta.dir,
@@ -302,7 +302,7 @@ export function fetchShfmtIn(directory: string | undefined): void {
   shfmtHome = directory;
 }
 
-/** The shfmt binary, fetched with .github/scripts/fetch-ci-tool.sh into the caller's directory
+/** The shfmt binary, fetched with scripts/fetch-ci-tool.sh into the caller's directory
  *  (fetchShfmtIn) or into a directory of the scan's own, which the process's exit removes. It is
  *  fetched again where that directory has changed or the binary is gone, as the next file of a bun
  *  process finds once the first file's afterAll has removed its directory.

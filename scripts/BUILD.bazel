@@ -228,12 +228,15 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# The live proofs under scripts/e2e, which the e2e proof selector's harness holds to
-# .github/e2e-scripts.json (//.github/scripts:select_e2e_proofs_test).
+# The pinned tool fetcher used by the end-to-end test harnesses.
 filegroup(
-    name = "e2e_proofs",
-    srcs = glob(["e2e/*.sh"]),
-    visibility = ["//.github/scripts:__pkg__"],
+    name = "fetch_ci_tool",
+    srcs = [
+        "fetch-ci-tool.sh",
+        "//:.github/ci-tools.yaml",
+        "//:.github/scripts/ci-tools.sh",
+    ],
+    visibility = ["//visibility:public"],
 )
 
 # The plugin pack's scripts: scripts/pi-plugin-prepack.sh (each plugin's prepack, which writes
@@ -455,27 +458,11 @@ control_inventory_test(
     ],
 )
 
-# Files of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
-# keep
-exports_files(
-    [
-        "e2e/automatic-upgrade-kind.sh",
-        "e2e/broker-boot-recovery.sh",
-        "e2e/issue-pod-start-kind.sh",
-        "e2e/role-profile-kind.sh",
-        "e2e/stage1-skeleton.sh",
-        "e2e/tar-pin.sh",
-    ],
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
 # The scripts the image targets' builds copy (//packages/daemon:worker_image,
-# //packages/envoy:merge_window_image, //packages/envoy:smoke_image), and the notices script the
-# notices check runs (//.github/scripts:go_release_notices).
+# //packages/envoy:merge_window_image and //packages/envoy:smoke_image).
 # keep
 exports_files(
     [
@@ -483,7 +470,6 @@ exports_files(
         "go-third-party-notices.sh",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
     ],

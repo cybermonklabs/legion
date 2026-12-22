@@ -1,10 +1,8 @@
 # Which bun tests a CI job ran
 
-Current `ci.yaml` runs Bun suites as Bazel targets, not native wrapper steps.
-Find the suite's label, such as `//packages/pi-shared:bun_test`, in `ordinary/bep.json` across the run's `bazel-bep-*` artifacts (`bazel-bep-<job>-<leg>`).
-The matching artifact holds the target's `ordinary/testlogs/<package>/<target>/test.xml`, `test.log` and `test.outputs/`, and the invocation's `ordinary/test-results.jsonl` execution records.
-Use the test result's `test.log` URI to locate the directory rather than assuming a leg or configuration path.
-[Which tests a CI job ran](which-tests-a-ci-job-ran.md) describes that evidence.
+Find the Bazel suite's label, such as `//packages/pi-shared:bun_test`, in the run's `bazel-bep` artifact.
+The results show verdicts for the target, including its shards and attempts.
+See [Which tests a CI job ran](which-tests-a-ci-job-ran.md) for where to find the logs.
 
 ## Native wrapper records from before the graph-only cut
 

@@ -16,7 +16,7 @@
 # It needs sha256sum, and one of two helms. Where the helm on PATH answers that version to
 # `helm version --template '{{.Version}}'`, it runs that helm: CI's .github/actions/install-helm
 # installs it, from the helm row of .github/ci-tools.yaml, which .github/scripts/check-ci-tools.sh
-# holds to HELM. Otherwise, once the chart passes its check, .github/scripts/fetch-ci-tool.sh
+# holds to HELM. Otherwise, once the chart passes its check, scripts/fetch-ci-tool.sh
 # fetches that same row (its helm-aarch64 row on arm64) into the render's scratch directory, from
 # get.helm.sh or the row's copy in ghcr.io and held to the row's sha256, and the render runs that
 # helm, refused where it answers another version.
@@ -118,8 +118,8 @@ for entry in "${IMAGES[@]}"; do
 done
 
 if [ ${#helm[@]} -eq 0 ]; then
-  "$REPO_DIR/.github/scripts/fetch-ci-tool.sh" helm "$tmp/helm" ||
-    die "no helm on PATH answers $helm_version, and .github/scripts/fetch-ci-tool.sh could not fetch the helm row of .github/ci-tools.yaml (above)"
+  "$REPO_DIR/scripts/fetch-ci-tool.sh" helm "$tmp/helm" ||
+    die "no helm on PATH answers $helm_version, and scripts/fetch-ci-tool.sh could not fetch the helm row of .github/ci-tools.yaml (above)"
   fetched=$("$tmp/helm" version --template '{{.Version}}' 2>/dev/null) || fetched=''
   [ "$fetched" = "$helm_version" ] ||
     die "the helm row of .github/ci-tools.yaml gave a helm that answers ${fetched:-nothing}, and HELM pins $helm_version"

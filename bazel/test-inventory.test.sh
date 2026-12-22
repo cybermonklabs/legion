@@ -71,8 +71,8 @@ set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-# shellcheck source=.github/scripts/test-lib.sh
-source "$repo_root/.github/scripts/test-lib.sh"
+# shellcheck source=bazel/sh/test-lib.sh
+source "$repo_root/bazel/sh/test-lib.sh"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

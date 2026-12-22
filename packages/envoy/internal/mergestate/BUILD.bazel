@@ -93,7 +93,7 @@ step_test(
     ],
     data = [
         ":all_files",
-        "//.github/actions/install-model-tools:all_files",
+        "//:model_installer_inputs",
         "//:go_work",
         "//packages/envoy/cmd/dispatch:all_files",
         "//packages/envoy/cmd/listener:all_files",
@@ -129,7 +129,7 @@ step_test(
     ],
     data = [
         ":mergestate_test",
-        "//.github/actions/install-model-tools:all_files",
+        "//:model_installer_inputs",
         "//:go_work",
         "//packages/envoy/cmd/dispatch:all_files",
         "//packages/envoy/cmd/listener:all_files",

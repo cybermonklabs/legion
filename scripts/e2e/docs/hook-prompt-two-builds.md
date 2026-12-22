@@ -27,7 +27,7 @@
 
   ```bash
   nats_store=$(mktemp -d "${TMPDIR:-/tmp}/hook-prompt-nats.XXXXXXXX")
-  .github/scripts/fetch-ci-tool.sh nats-server "$nats_store/nats-server"
+  scripts/fetch-ci-tool.sh nats-server "$nats_store/nats-server"
   "$nats_store/nats-server" -a 127.0.0.1 -js -p 4222 -m 8222 -sd "$nats_store"
   ```
 

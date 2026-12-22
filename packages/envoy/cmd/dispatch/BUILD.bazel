@@ -1076,7 +1076,6 @@ exports_files(
         "testdata/merge-bot-runtime/jobs.json",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
     ],
 )
 

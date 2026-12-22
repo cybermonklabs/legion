@@ -2,11 +2,9 @@
 // when the same change also adds a setting, a route, a mounted path, or a
 // migration.
 //
-// On a run that checks a merged range, which the test leg marks with
-// REGISTRY_MODE=merged-range (a merge group, a dispatch of main, the merge bot's
-// group route: .github/scripts/ci-leg.sh), HEAD holds one commit for each pull
-// request the range lands, each on the entry ahead of it. There each
-// first-parent entry of base..HEAD is a change of its own, judged against the
+// On a run with LEGION_BASE_KIND=merged-range, HEAD holds one commit for
+// each pull request the range lands, each on the entry ahead of it.
+// Each first-parent entry of base..HEAD is a change of its own, judged against the
 // entry below it: a README edit is refused only beside an identity that its own
 // entry adds, not one that an entry ahead of it adds, and an entry that changes
 // only the README is judged without a build, since it can add no identity. An
@@ -63,19 +61,41 @@ func run(args []string, stdout, stderr io.Writer, command commandRunner, open re
 	flags := flag.NewFlagSet("dispatch-readme-guard", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	base := flags.String("base", "", "the commit the change is merged onto")
+	manifestBase := flags.Bool("manifest-base", false, "read the change base and kind from the Bazel manifest")
 	head := flags.String("head", "", "envoy-dispatch built from the working tree")
 	builds := flags.String("builds", "", "the manifest of the declared builds below the working tree (revisions.bzl)")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if strings.TrimSpace(*base) == "" || *head == "" || *builds == "" || flags.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: dispatch-readme-guard --base <commit> --head <envoy-dispatch> --builds <manifest.json>")
+	if (strings.TrimSpace(*base) == "" && !*manifestBase) || (*base != "" && *manifestBase) || *head == "" || *builds == "" || flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "usage: dispatch-readme-guard (--base <commit> | --manifest-base) --head <envoy-dispatch> --builds <manifest.json>")
 		return 2
 	}
-	resolve, err := open(*head, *builds)
+	kind := os.Getenv("LEGION_BASE_KIND")
+	var resolve binaryResolver
+	var err error
+	if *manifestBase {
+		declared, err := readManifest(*builds)
+		if err != nil {
+			fmt.Fprintf(stderr, "dispatch-readme-guard: %v\n", err)
+			return 2
+		}
+		if declared.Base == "" {
+			if os.Getenv("LEGION_BASE_REQUIRED") == "1" {
+				fmt.Fprintln(stderr, "dispatch-readme-guard: LEGION_BASE_SHA is required in CI")
+				return 2
+			}
+			fmt.Fprintf(stdout, "dispatch-readme-guard: no comparison base (%s)\n", declared.State)
+			return 0
+		}
+		*base, kind = declared.Base, declared.Kind
+		resolve = resolveManifest(*head, *builds, declared)
+	} else {
+		resolve, err = open(*head, *builds)
+	}
 	if err == nil {
 		var refused []refusal
-		if refused, err = check(*base, stdout, command, resolve); err == nil {
+		if refused, err = check(*base, kind, stdout, command, resolve); err == nil {
 			return report(stdout, refused)
 		}
 	}
@@ -108,6 +128,7 @@ func report(stdout io.Writer, refused []refusal) int {
 type manifest struct {
 	State  string            `json:"state"`
 	Base   string            `json:"base"`
+	Kind   string            `json:"kind"`
 	Builds map[string]string `json:"builds"`
 }
 
@@ -115,15 +136,27 @@ type manifest struct {
 // manifest at path names. A revision it does not name fails, naming what the repository was
 // fetched for: revisions.sh picks the revisions as check does, so a missing one means the two
 // disagree or the repository was fetched for another base or checkout.
-func declaredBuilds(head, path string) (binaryResolver, error) {
+func readManifest(path string) (manifest, error) {
+	var declared manifest
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read the declared builds: %w", err)
+		return declared, fmt.Errorf("read the declared builds: %w", err)
 	}
-	var declared manifest
 	if err := json.Unmarshal(raw, &declared); err != nil {
-		return nil, fmt.Errorf("read the declared builds %s: %w", path, err)
+		return declared, fmt.Errorf("read the declared builds %s: %w", path, err)
 	}
+	return declared, nil
+}
+
+func declaredBuilds(head, path string) (binaryResolver, error) {
+	declared, err := readManifest(path)
+	if err != nil {
+		return nil, err
+	}
+	return resolveManifest(head, path, declared), nil
+}
+
+func resolveManifest(head, path string, declared manifest) binaryResolver {
 	dir := filepath.Dir(path)
 	return func(revision string) (string, error) {
 		if revision == "" {
@@ -132,9 +165,9 @@ func declaredBuilds(head, path string) (binaryResolver, error) {
 		if name, ok := declared.Builds[revision]; ok {
 			return filepath.Join(dir, name), nil
 		}
-		return "", fmt.Errorf("no declared build of %s: the repository of builds (revisions.bzl) was fetched in state %q for the change base %q and holds builds of %v; Bazel fetches it again when LEGION_BASE_SHA, CI_COMPARISON_KIND, REGISTRY_MODE or REGISTRY_HEAD_SHA in its client environment changes, so name the base there (LEGION_BASE_SHA=<commit> bazel test ...)",
+		return "", fmt.Errorf("no declared build of %s: the repository has state %q and base %q; available builds: %v; pass LEGION_BASE_SHA and LEGION_BASE_KIND to Bazel",
 			revision, declared.State, declared.Base, slices.Sorted(maps.Keys(declared.Builds)))
-	}, nil
+	}
 }
 
 // A refusal names the entry that edits the README, by its commit and subject,
@@ -153,7 +186,7 @@ type step struct {
 	onlyREADME           bool
 }
 
-func check(base string, stdout io.Writer, command commandRunner, binary binaryResolver) ([]refusal, error) {
+func check(base, kind string, stdout io.Writer, command commandRunner, binary binaryResolver) ([]refusal, error) {
 	out, detail, code := command("", "git", "rev-parse", "--show-toplevel")
 	if code != 0 {
 		return nil, commandError("find the repository root", detail, code)
@@ -164,7 +197,7 @@ func check(base string, stdout io.Writer, command commandRunner, binary binaryRe
 		return nil, commandError(fmt.Sprintf("read base commit %q", base), detail, code)
 	}
 	commit := strings.TrimSpace(string(out))
-	split := os.Getenv("REGISTRY_MODE") == "merged-range"
+	split := kind == "merged-range"
 	if !split {
 		edited, err := readmeDiffers(root, command, commit)
 		if err != nil || !edited {

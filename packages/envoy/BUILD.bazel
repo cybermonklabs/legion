@@ -55,7 +55,6 @@ exports_files(
         ".golangci-boundaries.yml",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
     ],
 )
 
@@ -68,7 +67,6 @@ exports_files(
         "docker/merge-window.Dockerfile",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
     ],
 )
 
@@ -80,7 +78,6 @@ exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
-        "//.github/scripts:__pkg__",
         "//packages/envoy/internal/bus:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
@@ -165,7 +162,7 @@ step_test(
 
 # Jobs test-arm64 and test-x86_64: the receiver's image, built on a runner of each architecture
 # from docker/intake-receiver.Dockerfile, the Dockerfile release-envoy-listener.yaml publishes the
-# receiver from, by its wrapper, .github/scripts/test-intake-receiver-image.sh, which runs
+# receiver from, by its wrapper, packages/envoy/scripts/test-intake-receiver-image.sh, which runs
 # `docker buildx build --load --provenance=false` under a tag of its own and then requires
 # check-intake-receiver-image.sh to pass the image and to refuse, with its inventory exit, a
 # disposable copy that adds the Bazel-built listener (.github/ci-notes/ci-job-test-x86_64.md, "The
@@ -181,7 +178,7 @@ step_test(
     timeout = "long",
     command = [
         "bash",
-        ".github/scripts/test-intake-receiver-image.sh",
+        "packages/envoy/scripts/test-intake-receiver-image.sh",
         "--file",
         "packages/envoy/docker/intake-receiver.Dockerfile",
         ".",
@@ -210,7 +207,7 @@ step_test(
     timeout = "long",
     command = [
         "bash",
-        ".github/scripts/test-intake-receiver-image.sh",
+        "packages/envoy/scripts/test-intake-receiver-image.sh",
         "--file",
         "packages/envoy/docker/intake-receiver.Dockerfile",
         ".",
@@ -239,8 +236,8 @@ step_test(
 sh_library(
     name = "intake_receiver_image_check",
     srcs = [
-        "//.github/scripts:check-intake-receiver-image.sh",
-        "//.github/scripts:test-intake-receiver-image.sh",
+        "//:.github/scripts/check-intake-receiver-image.sh",
+        "//packages/envoy/scripts:test-intake-receiver-image.sh",
     ],
     data = ["//packages/envoy/cmd/listener"],
 )
@@ -295,7 +292,26 @@ step_test(
         "packages/envoy/docker/Dockerfile",
         ".",
     ],
-    data = [
+    data = [":release_envoy_image_inputs"],
+    deadline = 1200,
+    env = {"BUILDX_METADATA_PROVENANCE": "disabled"},
+    env_inherit = ["ENVOY_SMOKE_IMAGE"],
+    tags = [
+        "ci-shared-image",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+    visibility = [
+        "//packages/envoy/infra/host/heldportwrapper:__pkg__",
+        "//packages/envoy/internal/smoke:__pkg__",
+    ],
+)
+
+# keep
+filegroup(
+    name = "release_envoy_image_inputs",
+    srcs = [
         "docker/Dockerfile",
         "docker/Dockerfile.dockerignore",
         # packages/envoy whole (COPY packages/envoy ./), less its Go test files and testdata, which
@@ -314,19 +330,7 @@ step_test(
         "//scripts:third-party-notices.ts",
         "//tools:pinned_go_licenses",
     ],
-    deadline = 1200,
-    env = {"BUILDX_METADATA_PROVENANCE": "disabled"},
-    env_inherit = ["ENVOY_SMOKE_IMAGE"],
-    tags = [
-        "ci-shared-image",
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
-    visibility = [
-        "//packages/envoy/infra/host/heldportwrapper:__pkg__",
-        "//packages/envoy/internal/smoke:__pkg__",
-    ],
+    visibility = ["//:__pkg__"],
 )
 
 # Job test-x86_64: "List the image's third-party notices", the step that ran after the listener
@@ -678,11 +682,11 @@ step_test(
     name = "operating_limits_linked",
     command = [
         "bash",
-        ".github/scripts/check-operating-limits-linked.sh",
+        "packages/envoy/scripts/check-operating-limits-linked.sh",
     ],
     data = [
         ":tree",
-        "//.github/scripts:check-operating-limits-linked.sh",
+        "//packages/envoy/scripts:check-operating-limits-linked.sh",
         "//:go_work",
     ],
     tags = [
@@ -693,7 +697,7 @@ step_test(
 )
 
 # Job test-x86_64: the Squawk lint of the migrations this change adds
-# (scripts/squawk-migrations-check.sh): .github/scripts/squawk-migrations.sh over the migrations
+# (scripts/squawk-migrations-check.sh) invokes packages/envoy/scripts/squawk-migrations.sh over migrations
 # added since the base, the commit the change lands onto (LEGION_BASE_SHA), with Squawk's image of
 # .github/ci-images.yaml run through Docker, within a 3-minute deadline. x86_64: the image is
 # published for linux/amd64 alone. It lists the added files with git over every migrations/
@@ -710,7 +714,7 @@ step_test(
     data = [
         "//:.github/ci-images.yaml",
         "//:.squawk.toml",
-        "//.github/scripts:squawk-migrations.sh",
+        "//packages/envoy/scripts:squawk-migrations.sh",
         "//packages/envoy/internal/cipher/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/scripts:squawk-migrations-check.sh",
@@ -862,7 +866,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # The compose files of the deploy, which the harnesses of deploy/scripts copy and resolve

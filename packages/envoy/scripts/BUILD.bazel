@@ -989,7 +989,6 @@ filegroup(
         "dispatch-build-prepare.sh",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
     ],
@@ -1160,8 +1159,11 @@ sh_binary(
 # //packages/envoy:pack_envoy_binaries and //packages/envoy:squawk_migrations.
 exports_files(
     [
+        "check-operating-limits-linked.sh",
         "pack-envoy-binaries.sh",
         "squawk-migrations-check.sh",
+        "squawk-migrations.sh",
+        "test-intake-receiver-image.sh",
     ],
     visibility = ["//packages/envoy:__pkg__"],
 )

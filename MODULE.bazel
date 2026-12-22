@@ -566,14 +566,6 @@ go_module_proxy_repository(
     ],
 )
 
-# Registry and archive inputs for the nested Bazel downloader configuration test.
-downloader_registry = use_repo_rule("//.github/actions/setup-bazel:downloader-registry.bzl", "downloader_registry")
-
-downloader_registry(
-    name = "downloader_config_registry",
-    bazel_version = "//:.bazelversion",
-)
-
 # The modules of the envoy module of each commit production Dispatch served that pi-legion's replay
 # tests build a parser of (bazel/tools/served-modules), which //packages/pi-legion:served_parsers
 # alone reads: a tree of their own, so the shared tree every go-tool test holds neither carries
@@ -767,10 +759,8 @@ bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
 bun_checkout(name = "bun_checkout")
 
-# The cold frozen install of the workspace behind the fault proxy, its Bun cache and the proxy's
-# log, which //.github/scripts:proof_sdk_offline reads and installs again from with no network: a
-# build action's output, in a repository of its own (.github/scripts/proof_sdk_offline.bzl).
-proof_sdk_fetch_repository = use_repo_rule("//.github/scripts:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
+# Run the offline proof SDK check against the fetched, pinned workspace inputs.
+proof_sdk_fetch_repository = use_repo_rule("//bazel/bun:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
 
 proof_sdk_fetch_repository(name = "proof_sdk_offline_fetch")
 
@@ -791,8 +781,7 @@ deb_package(
 # (bazel/change_base.bzl), so the test reads them in the sandbox and its key holds them: the
 # clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to, the
 # Dispatch store's migrations, with which //packages/envoy/internal/dispatch/store:store_test's
-# apply-order test pairs the head's, and the rows of .github/ci-images.yaml whose base digest
-# //.github/scripts:check_ci_images_package admits for a row only main builds.
+# apply-order test pairs the head's.
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
@@ -803,11 +792,6 @@ change_base(
 change_base(
     name = "dispatch_migrations_base",
     paths = ["packages/envoy/internal/dispatch/store/migrations/"],
-)
-
-change_base(
-    name = "ci_images_base",
-    paths = [".github/ci-images.yaml"],
 )
 
 # The servers //packages/envoy/cmd/dispatch-readme-guard:readme_guard compares below the working

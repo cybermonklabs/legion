@@ -13,13 +13,13 @@ set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd "$script_dir/../../../.." && pwd)
-# shellcheck source=.github/scripts/test-lib.sh
-source "$repo_root/.github/scripts/test-lib.sh"
+# shellcheck source=bazel/sh/test-lib.sh
+source "$repo_root/bazel/sh/test-lib.sh"
 tool=$script_dir/revisions.sh
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-unset "${!GIT_@}" LEGION_BASE_SHA CI_COMPARISON_KIND REGISTRY_MODE
+unset "${!GIT_@}" LEGION_BASE_SHA LEGION_BASE_KIND
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 readme=packages/envoy/cmd/dispatch/README.md
 
@@ -36,7 +36,7 @@ run() {
   local checkout=$1 out=$2
   shift 2
   status=0
-  env -u LEGION_BASE_SHA -u CI_COMPARISON_KIND -u REGISTRY_MODE "$@" bash "$tool" "$checkout" "$out" \
+  env -u LEGION_BASE_SHA -u LEGION_BASE_KIND "$@" bash "$tool" "$checkout" "$out" \
     > "$work/stdout" 2> "$work/stderr" || status=$?
   err=$(cat "$work/stderr")
   revisions=$(cut -d ' ' -f 1 "$out/revisions" 2> /dev/null | paste -sd ' ' || true)
@@ -75,20 +75,20 @@ check "no base: it exits 0" "$(is "$status" 0)"
 check "the state is unset" "$(is "$(cat "$out/state")" unset)"
 check "it writes no revision" "$(is "$revisions" "")"
 out=$work/none
-run "$repo" "$out" CI_COMPARISON_KIND=none
+run "$repo" "$out" LEGION_BASE_KIND=none
 check "the fact: it exits 0" "$(is "$status" 0)"
 check "the state is none" "$(is "$(cat "$out/state")" none)"
 check "it writes no revision" "$(is "$revisions" "")"
 out=$work/both
-run "$repo" "$out" CI_COMPARISON_KIND=none LEGION_BASE_SHA="$base"
+run "$repo" "$out" LEGION_BASE_KIND=none LEGION_BASE_SHA="$base"
 check "the fact beside a base: it exits 1" "$(is "$status" 1)"
-check "it names both" "$(contains "$err" "CI_COMPARISON_KIND is 'none' and LEGION_BASE_SHA is '$base'")"
+check "it names both" "$(contains "$err" "LEGION_BASE_KIND='none' and LEGION_BASE_SHA='$base'")"
 
 echo "case: a README unchanged since the base"
 printf 'package main // edited\n' > "$repo/packages/envoy/cmd/dispatch/main.go"
 commit "code alone" > /dev/null
 out=$work/unchanged
-run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=head
+run "$repo" "$out" LEGION_BASE_SHA="$base" LEGION_BASE_KIND=pull-request
 check "it exits 0" "$(is "$status" 0)"
 check "the state is base" "$(is "$(cat "$out/state")" base)"
 check "it writes no revision" "$(is "$revisions" "")"
@@ -98,7 +98,7 @@ echo "case: one change that edits the README beside code"
 printf '# Dispatch\n\nEdited.\n' > "$repo/$readme"
 readme_commit=$(commit "README and code")
 out=$work/one
-run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=head
+run "$repo" "$out" LEGION_BASE_SHA="$base" LEGION_BASE_KIND=pull-request
 check "it exits 0" "$(is "$status" 0)"
 check "it writes the base alone" "$(is "$revisions" "$base")"
 tar=$(tar_of "$out" "$base")
@@ -116,14 +116,14 @@ check "and its module files are under that key" \
 check "the checkout's index and work tree are as they were" "$(is "$(git -C "$repo" status --porcelain)" "")"
 check "no scratch tree is left" "$(is "$(find "$out" -maxdepth 1 -name '.tree.*' | wc -l)" 0)"
 again=$work/one-again
-run "$repo" "$again" LEGION_BASE_SHA="$base" REGISTRY_MODE=head
+run "$repo" "$again" LEGION_BASE_SHA="$base" LEGION_BASE_KIND=pull-request
 check "another run writes the same tree bytes under the same key" \
   "$(cmp -s "$tar" "$(tar_of "$again" "$base")" && echo true || echo false)"
 check "the tar holds regular files alone, with no directory entry and no set-id or sticky bit" \
   "$(is "$(tar -tvf "$tar" | awk '$1 !~ /^-/ || $1 ~ /[sStT]/' | wc -l)" 0)"
 out=$work/no-mode
 run "$repo" "$out" LEGION_BASE_SHA="$base"
-check "a run with no REGISTRY_MODE is one change too" "$(is "$revisions" "$base")"
+check "a local run with no kind is one change too" "$(is "$revisions" "$base")"
 
 echo "case: the same files at another commit"
 git -C "$repo" checkout -q "$base"
@@ -147,11 +147,11 @@ route=$(commit "entry 1: a route")
 printf '# Dispatch\n\nEdited.\n' > "$repo/$readme"
 commit "entry 2: the README alone" > /dev/null
 out=$work/readme-alone
-run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=merged-range
+run "$repo" "$out" LEGION_BASE_SHA="$base" LEGION_BASE_KIND=merged-range
 check "it exits 0" "$(is "$status" 0)"
 check "it writes no revision" "$(is "$revisions" "")"
 out=$work/readme-alone-head
-run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=head
+run "$repo" "$out" LEGION_BASE_SHA="$base" LEGION_BASE_KIND=pull-request
 check "the same commits as one change write the base" "$(is "$revisions" "$base")"
 
 echo "case: a merged range whose first entry edits the README beside code"
@@ -162,7 +162,7 @@ first=$(commit "entry 1: README and code")
 printf 'changed again\n' > "$repo/other/x.txt"
 commit "entry 2: outside" > /dev/null
 out=$work/first-entry
-run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=merged-range
+run "$repo" "$out" LEGION_BASE_SHA="$base" LEGION_BASE_KIND=merged-range
 check "it writes the base and the first entry" "$(is "$revisions" "$base $first")"
 check "each has its own key and tree" "$(is "$(find "$out/trees" -name '*.tar' | wc -l)" 2)"
 check "the entry's tree holds the entry's bytes" \
@@ -179,11 +179,11 @@ git -C "$repo" show "$base:$readme" > "$repo/$readme"
 commit "entry 2: the README put back" > /dev/null
 check "HEAD's README is the base's" "$(git -C "$repo" diff --quiet "$base" HEAD -- "$readme" && echo true || echo false)"
 out=$work/put-back
-run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=merged-range
+run "$repo" "$out" LEGION_BASE_SHA="$base" LEGION_BASE_KIND=merged-range
 check "it exits 0" "$(is "$status" 0)"
 check "it writes the base and the entry that edits the README" "$(is "$revisions" "$base $edited")"
 out=$work/put-back-head
-run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=head
+run "$repo" "$out" LEGION_BASE_SHA="$base" LEGION_BASE_KIND=pull-request
 check "the same commits as one change write none" "$(is "$revisions" "")"
 
 echo "case: a merged range whose last entry edits the README beside code"
@@ -192,7 +192,7 @@ printf 'package main // last\n' > "$repo/packages/envoy/cmd/dispatch/main.go"
 printf '# Dispatch\n\nLast.\n' > "$repo/$readme"
 commit "entry 2: README and code" > /dev/null
 out=$work/last-entry
-run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=merged-range
+run "$repo" "$out" LEGION_BASE_SHA="$base" LEGION_BASE_KIND=merged-range
 check "it writes the entry below it alone: the working tree's build is the workspace's" \
   "$(is "$revisions" "$route")"
 
@@ -200,7 +200,7 @@ echo "case: a merged range with no entry, whose README edit is the working tree'
 git -C "$repo" checkout -q "$base"
 printf '# Dispatch\n\nUncommitted.\n' > "$repo/$readme"
 out=$work/no-entry
-run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=merged-range
+run "$repo" "$out" LEGION_BASE_SHA="$base" LEGION_BASE_KIND=merged-range
 check "it writes the base" "$(is "$revisions" "$base")"
 git -C "$repo" checkout -q -- "$readme"
 
@@ -222,7 +222,7 @@ three=$(commit "entry 3: README, code and go.sum")
 printf 'outside, four\n' > "$repo/other/x.txt"
 commit "entry 4: outside packages/envoy" > /dev/null
 out=$work/shared
-run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=merged-range
+run "$repo" "$out" LEGION_BASE_SHA="$base" LEGION_BASE_KIND=merged-range
 check "it exits 0" "$(is "$status" 0)"
 check "it writes the four revisions in the guard's order" "$(is "$revisions" "$base $one $two $three")"
 check "the two commits of the same files share one key" \

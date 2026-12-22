@@ -7,10 +7,9 @@
   In a Dispatch `web/src` test, a Testing Library `waitFor` or `findBy*` query that sets no `timeout` of its own is this path too, because `packages/dispatch/web/src/__tests__/setup.ts` takes its budget from `timeLeft()`; a Testing Library wait under fake timers is not.
   Outside `bun test`, a Bun driver takes its deadline from `LEGION_PROOF_DEADLINE_MS`, epoch milliseconds its script sets, and with neither a wait refuses to start.
 
-- Outside `packages/dispatch/e2e` and `packages/dispatch/web/src`, a required CI check (`//.github/scripts:check_biome_sleeps`) reports each real-clock sleep in a `*.test.ts`, `*.test.tsx` or `*.e2e.ts` file, with its file and line:
+- The TypeScript sleep rule reports real-clock waits in `*.test.ts`, `*.test.tsx` and `*.e2e.ts` files:
   `Bun.sleep`, `Bun.sleepSync`, `realTime` of `@legion/test-fixtures/fake-clock`, `waitForTimeout`, and a promise that only waits for `setTimeout`.
   The rule reads the test file alone, so a sleep inside a helper of another module, such as `span` and `quiet` of `@legion/test-fixtures/wait`, is not reported where a test calls it.
-  `.github/ci-notes/ci-job-lint.md`, "The sleep rule of the TypeScript tests", gives each form, each check and each exit status.
 
   Move a timer of the code under test to Bun's fake clock.
   Wait for a fact with `until` or `settled`, or with `turnsUntil` under fake timers.

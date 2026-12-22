@@ -85,7 +85,27 @@ step_test(
         "PI_ENVOY_VERSION",
         ".",
     ],
-    data = [
+    data = [":release_worker_image_inputs"],
+    deadline = 3600,
+    env_inherit = [
+        "HOME",
+        "LEGION_WORKER_TAR_CACHE",
+        "PI_ENVOY_VERSION",
+        "PI_LEGION_VERSION",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "resources:memory:1200",
+        "x86_64",
+    ],
+    deps = [":worker_image_build"],
+)
+
+# keep
+filegroup(
+    name = "release_worker_image_inputs",
+    srcs = [
         "docker/worker.Dockerfile",
         # packages/daemon, its docker/ directory among it.
         ":context_tree",
@@ -129,20 +149,7 @@ step_test(
         "//tools/moves/internal/tsbridge:context_files",
         "//tools/moves/internal/vcs:context_files",
     ],
-    deadline = 3600,
-    env_inherit = [
-        "HOME",
-        "LEGION_WORKER_TAR_CACHE",
-        "PI_ENVOY_VERSION",
-        "PI_LEGION_VERSION",
-    ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "resources:memory:1200",
-        "x86_64",
-    ],
-    deps = [":worker_image_build"],
+    visibility = ["//:__pkg__"],
 )
 
 # The wrapper of //packages/daemon:worker_image, which sets the Dockerfile's four build arguments

@@ -104,10 +104,10 @@
 # find, equal to the committed file. That render runs the helm on PATH where it answers the
 # version render-nats.sh's HELM pins, as CI's .github/actions/install-helm installs it, and
 # otherwise the helm row of .github/ci-tools.yaml, which this part fetches first with
-# .github/scripts/fetch-ci-tool.sh, so it needs get.helm.sh, or the row's copy in ghcr.io, then;
+# scripts/fetch-ci-tool.sh, so it needs get.helm.sh, or the row's copy in ghcr.io, then;
 # it fails rather than skips where that fetch fails, so that a helm pin no source serves fails CI,
 # and it says it skipped the comparison on a machine the manifest holds no helm row for; and with
-# no helm on PATH, render-nats.sh fetches the helm row with .github/scripts/fetch-ci-tool.sh (a
+# no helm on PATH, render-nats.sh fetches the helm row with scripts/fetch-ci-tool.sh (a
 # stand-in of a copied tree here, so no network), renders with that helm, and refuses one that
 # answers another version; (i) the run's residual notes are replay-residual.md's lines, then the
 # seed check's anchors by placement rule (with the share on the nearest surviving block) and its
@@ -4086,7 +4086,7 @@ pass "two starts of one runner job name get directories of their own, a start ne
 
 # A copy of render-nats.sh's tree, at the repository paths cluster.sh reads, whose vendored chart
 # has its last byte changed. render-nats.sh refuses that archive before it fetches a helm, so this
-# half needs no network: the copy's .github/scripts/fetch-ci-tool.sh is a stand-in that records
+# half needs no network: the copy's scripts/fetch-ci-tool.sh is a stand-in that records
 # any call, and the helm first on its PATH answers another version than HELM pins, so a render
 # that went on would fetch one.
 # shellcheck disable=SC2031 # (e) to (g) source cluster.sh in subshells; its here and tmp stay there
@@ -4100,9 +4100,9 @@ pass "two starts of one runner job name get directories of their own, a start ne
   chart=$cluster_dir/nats-$version.tgz
   cp -- "$here/../common.sh" "$tree/packages/envoy/loadtest/"
   cp -- "$here/cluster.sh" "$here/render-nats.sh" "$here/nats-values.yaml" "$here/nats-$version.tgz" "$cluster_dir/"
-  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\nexit 1\n' "$tmp/render-fetch.log" >"$tree/.github/scripts/fetch-ci-tool.sh"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\nexit 1\n' "$tmp/render-fetch.log" >"$tree/scripts/fetch-ci-tool.sh"
   printf '#!/bin/sh\necho v0.0.0\n' >"$tmp/render-old-helm/helm"
-  chmod +x "$tree/.github/scripts/fetch-ci-tool.sh" "$tmp/render-old-helm/helm"
+  chmod +x "$tree/scripts/fetch-ci-tool.sh" "$tmp/render-old-helm/helm"
   vendored=$(sha256sum -- "$chart" | cut -d' ' -f1)
   [ "$vendored" = "$want" ] || fail "nats-$version.tgz has sha256 $vendored, not render-nats.sh's CHART_SHA256 '$want'"
   size=$(wc -c <"$chart")
@@ -4124,7 +4124,7 @@ pass "render-nats.sh refuses its vendored chart with one byte changed, naming it
 # registry, so it needs neither. It needs a helm that answers the version render-nats.sh's HELM
 # pins: the one on the real PATH where it answers that version, as CI's
 # .github/actions/install-helm installs it, and otherwise the helm row of .github/ci-tools.yaml,
-# which this part fetches first with .github/scripts/fetch-ci-tool.sh (curl, so before curl leaves
+# which this part fetches first with scripts/fetch-ci-tool.sh (curl, so before curl leaves
 # the PATH) and puts first on the render's PATH, so the render fetches nothing. A fetch that fails
 # fails this part, so a helm pin no source serves fails CI; on a machine the manifest holds no
 # helm row for, any but x86_64 and arm64, the part says it skipped the comparison.
@@ -4139,8 +4139,8 @@ if [ -n "$render_helm" ] && [ "$("$render_helm" version --template '{{.Version}}
   render_helm_dir=''
 elif [[ $(uname -m) =~ ^(x86_64|aarch64|arm64)$ ]]; then
   render_helm_dir=$tmp/render-helm
-  PATH=$real_path "$here/../../../../.github/scripts/fetch-ci-tool.sh" helm "$render_helm_dir/helm" 2>"$tmp/out" ||
-    fail "no helm on PATH answers $helm_version, and .github/scripts/fetch-ci-tool.sh could not fetch the helm row: $(cat "$tmp/out")"
+  PATH=$real_path "$here/../../../../scripts/fetch-ci-tool.sh" helm "$render_helm_dir/helm" 2>"$tmp/out" ||
+    fail "no helm on PATH answers $helm_version, and scripts/fetch-ci-tool.sh could not fetch the helm row: $(cat "$tmp/out")"
 else
   render_helm_dir=skip
 fi
@@ -4196,10 +4196,10 @@ else
 fi
 
 # Where no helm on PATH answers HELM's version, render-nats.sh fetches the helm row of
-# .github/ci-tools.yaml with .github/scripts/fetch-ci-tool.sh and renders with that helm, which it
+# .github/ci-tools.yaml with scripts/fetch-ci-tool.sh and renders with that helm, which it
 # refuses where it answers another version. This half runs that path with no network: a copy of
 # render-nats.sh's tree at the repository paths cluster.sh reads, whose
-# .github/scripts/fetch-ci-tool.sh is a stand-in that records its arguments and writes a helm
+# scripts/fetch-ci-tool.sh is a stand-in that records its arguments and writes a helm
 # stand-in, which answers `helm version` with the version FALLBACK_HELM_VERSION names, records its
 # other arguments and prints a render of one ConfigMap. The PATH is the real one with each
 # directory that holds helm replaced by links to its other entries, so the render finds no helm.
@@ -4212,7 +4212,7 @@ fi
   mkdir -p "$cluster_dir/manifests" "$repo/.github/scripts"
   cp -- "$here/../common.sh" "$repo/packages/envoy/loadtest/"
   cp -- "$here/cluster.sh" "$here/render-nats.sh" "$here/nats-values.yaml" "$here/nats-$version.tgz" "$cluster_dir/"
-  cat >"$repo/.github/scripts/fetch-ci-tool.sh" <<EOF
+  cat >"$repo/scripts/fetch-ci-tool.sh" <<EOF
 #!/bin/sh
 printf '%s\n' "\$*" >"$tmp/fallback-fetch.args"
 cat >"\$2" <<'HELM'
@@ -4223,7 +4223,7 @@ printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: nats-config\n'
 HELM
 chmod +x "\$2"
 EOF
-  chmod +x "$repo/.github/scripts/fetch-ci-tool.sh"
+  chmod +x "$repo/scripts/fetch-ci-tool.sh"
   path='' farms=0
   IFS=: read -ra dirs <<<"$real_path"
   for dir in "${dirs[@]}"; do
@@ -4244,8 +4244,8 @@ EOF
   PATH=$path FALLBACK_HELM_VERSION=$helm_version bash "$cluster_dir/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$tmp/fallback.yaml" 2>"$tmp/out" ||
     fail "render-nats.sh with no helm on PATH failed: $(cat "$tmp/out")"
   read -r fetch_tool fetch_out <"$tmp/fallback-fetch.args" ||
-    fail "render-nats.sh with no helm on PATH did not run .github/scripts/fetch-ci-tool.sh"
-  [ "$fetch_tool" = helm ] || fail "render-nats.sh fetched '$fetch_tool' with .github/scripts/fetch-ci-tool.sh, want helm"
+    fail "render-nats.sh with no helm on PATH did not run scripts/fetch-ci-tool.sh"
+  [ "$fetch_tool" = helm ] || fail "render-nats.sh fetched '$fetch_tool' with scripts/fetch-ci-tool.sh, want helm"
   [ "${fetch_out##*/}" = helm ] || fail "render-nats.sh fetched helm into $fetch_out"
   grep -q '^template nats nats.tgz --skip-tests -f ' "$tmp/fallback-helm.args" ||
     fail "render-nats.sh did not render with the helm it fetched: $(cat "$tmp/fallback-helm.args" 2>/dev/null)"
@@ -4256,7 +4256,7 @@ EOF
     fail "render-nats.sh's refusal of a fetched helm of another version does not name both versions: $(cat "$tmp/out")"
   [ ! -e "$tmp/fallback-other.yaml" ] || fail "render-nats.sh wrote a render with a fetched helm of another version"
 )
-pass "with no helm on PATH, render-nats.sh fetches the helm row with .github/scripts/fetch-ci-tool.sh, renders with that helm, and refuses one that answers another version than HELM pins"
+pass "with no helm on PATH, render-nats.sh fetches the helm row with scripts/fetch-ci-tool.sh, renders with that helm, and refuses one that answers another version than HELM pins"
 
 # ---- (i) the replay residual's seed-check lines -------------------------------------------------
 

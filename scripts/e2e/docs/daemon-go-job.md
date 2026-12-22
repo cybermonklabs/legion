@@ -54,7 +54,7 @@ The directory is relative to the repository root.
 The Job reads its staged inputs from the build bucket.
 A test that reads a file of another commit can still fetch it from GitHub.
 A module not in the cache can come from the module proxy.
-A node that is not x86_64 fetches nats-server with `.github/scripts/fetch-ci-tool.sh`.
+A node that is not x86_64 fetches nats-server with `scripts/fetch-ci-tool.sh`.
 Its checkout (`lib/daemon-go-job-checkout.sh`) is made from two packs the client puts in the bucket.
 The snapshot pack holds an anchor commit of main, its whole tree, and the commits and trees of its history without their files; the anchor is the newest first-parent ancestor of the checkout's merge base with `origin/main` committed before the start of the base's six-hour UTC window.
 The bucket keeps one snapshot per anchor under `out/builds/<project>/legion-snapshot/`, and the first client that needs it makes and uploads it.
@@ -71,7 +71,7 @@ If the Job cannot measure the cache misses, it warns and omits both fields.
 The client prints the count and list, or `Go module cache misses: not reported` if it cannot read them.
 Neither a cache miss nor missing cache data changes the verdict.
 The list shows downloads outside the staged cache, not a measurement of network traffic.
-The NATS server is the binary of the release tarball `.github/ci-tools.yaml` pins, which the client fetches with `.github/scripts/fetch-ci-tool.sh` and keeps under `out/builds/<project>/nats-server/<digest>/`.
+The NATS server is the binary of the release tarball `.github/ci-tools.yaml` pins, which the client fetches with `scripts/fetch-ci-tool.sh` and keeps under `out/builds/<project>/nats-server/<digest>/`.
 The client runs on x86_64 Linux, as the build nodes do, and needs `go`, and, unless `--no-nats` is set, PyYAML for `python3`, with which `.github/scripts/ci-tools.sh` reads the nats-server row.
 Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against it.
 Many Jobs read the snapshot, the module cache and nats-server, so `lib/daemon-go-job-shared.sh` reads each from the bucket of the Job's own cluster's region, `gs://$BUILD_IO_BUCKET`, which the cluster sets in each build pod, at the object's name followed by `.sha256-<digest>`, so two contents of one name never compete for one copy.

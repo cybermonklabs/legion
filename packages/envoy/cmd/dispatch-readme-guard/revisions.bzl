@@ -1,13 +1,9 @@
 """dispatch_readme_revisions and dispatch_revision_build: the servers dispatch-readme-guard compares,
 built by actions Bazel caches rather than by the host go at each run of the guard.
 
-dispatch_readme_revisions is a repository keyed on the change base. CI names it in
-LEGION_BASE_SHA, which .github/scripts/ci-leg.sh exports to every Bazel command of a test leg, beside
-REGISTRY_MODE (merged-range on a run that checks a merged range) and REGISTRY_HEAD_SHA, the commit the
-leg tests; a run with no base carries CI_COMPARISON_KIND=none (bazel/change_base.bzl says more). A
-repository rule sees Bazel's whole client environment, so a developer names a base the same way,
-`LEGION_BASE_SHA=<commit> bazel test <target>`, and Bazel fetches the repository again whenever one
-of those variables, the server README or revisions.sh changes. revisions.sh picks the revisions as
+The repository uses LEGION_BASE_SHA and LEGION_BASE_KIND from Bazel's client environment.
+It fetches again when either changes, or when the README or revisions.sh changes.
+revisions.sh picks the revisions as
 the guard does and writes each one's packages/envoy as a tar of the files alone, named by its key,
 the sha256 of that tar, and its go.mod and go.sum under its module key, a sha256 of the two. The
 repository holds:
@@ -27,7 +23,7 @@ dispatch_revision_build builds ./cmd/dispatch of one tree with the rules_go SDK,
 modules come from the revision's own module tree), without cgo and with -trimpath
 (revision-build.sh)."""
 
-_VARIABLES = ["LEGION_BASE_SHA", "CI_COMPARISON_KIND", "REGISTRY_MODE", "REGISTRY_HEAD_SHA"]
+_VARIABLES = ["LEGION_BASE_SHA", "LEGION_BASE_KIND"]
 
 def _dispatch_readme_revisions_impl(rctx):
     environment = {}
@@ -59,6 +55,7 @@ def _dispatch_readme_revisions_impl(rctx):
     rctx.file("manifest.json", json.encode_indent({
         "base": environment.get("LEGION_BASE_SHA", "") if state == "base" else "",
         "builds": {commit: key for commit, key, _ in revisions},
+        "kind": environment.get("LEGION_BASE_KIND", ""),
         "state": state,
     }) + "\n", executable = False)
     build = [

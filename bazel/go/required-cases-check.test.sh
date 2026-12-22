@@ -23,7 +23,7 @@ set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 checker=$script_dir/required-cases-check.sh
 
-# The reporter of .github/scripts/test-lib.sh, which only the harnesses of //bazel may hold.
+# The reporter of bazel/sh/test-lib.sh, which only the harnesses of //bazel may hold.
 PASS=0
 FAIL=0
 check() {

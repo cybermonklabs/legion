@@ -6,12 +6,11 @@ The cut deleted the jobs that ran shell harnesses through `.github/scripts/harne
 
 ## A run after the cut
 
-`ci.yaml`'s test legs run each shell harness as a Bazel `harness_test` target, and keep no time for each case.
-The target is named after the harness's file in its own directory's package (`bazel/sh/defs.bzl`): `.github/scripts/check-workflow-files.test.sh` is `//.github/scripts:check_workflow_files_test`.
-Find that label in `ordinary/bep.json` across the run's `bazel-bep-*` artifacts (`bazel-bep-<job>-<leg>`), not by a leg's name: packing moves targets between legs.
-Its test result there gives each attempt's start and duration, one for each shard of a harness that runs in parts.
-Beside that file, `ordinary/testlogs/<package>/<target>/test.log` holds the harness's output, its `PASS:` and `FAIL:` lines among it, with no time on any line, and `test.xml` holds the target's verdict and duration.
-[Which tests a CI job ran](which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran) says how a leg keeps that evidence.
+The `ci` job runs shell harnesses as Bazel test targets.
+Find a label such as `//bazel:change_base_test` in the run's `bazel-bep` artifact.
+Its test results give each attempt's start and duration, one for each shard.
+The harness's `PASS:` and `FAIL:` lines show case verdicts, not case durations.
+See [Which tests a CI job ran](which-tests-a-ci-job-ran.md) for where to find the logs.
 
 The `pr-title` job runs its quality report through a separate pool, in `$RUNNER_TEMP/harness-pool/quality`, and no step uploads that pool's record.
 

@@ -74,6 +74,5 @@ exports_files(
 exports_files(
     ["seaweedfs.go"],
     visibility = [
-        "//.github/scripts:__pkg__",
     ],
 )

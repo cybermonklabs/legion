@@ -2,7 +2,7 @@
 # packages/envoy/scripts/squawk-migrations-check.sh
 #
 # The Squawk lint of the migrations a change adds, which //packages/envoy:squawk_migrations runs:
-# BASE=<base> .github/scripts/squawk-migrations.sh, with SQUAWK the Squawk image run through Docker
+# BASE=<base> packages/envoy/scripts/squawk-migrations.sh, with SQUAWK the image run through Docker
 # with no network and the checkout mounted read-only at /data. The image is .github/ci-images.yaml's
 # squawk row by digest; the script reads it from that file, so the row is the one source of the
 # digest.
@@ -28,4 +28,4 @@ if [[ -z $digests || $digests == *$'\n'* ]]; then
   exit 2
 fi
 image="$(yq -r '.registry' .github/ci-images.yaml)@$digests"
-BASE=$base SQUAWK="docker run --rm --network none -v $root:/data:ro $image" exec .github/scripts/squawk-migrations.sh
+BASE=$base SQUAWK="docker run --rm --network none -v $root:/data:ro $image" exec packages/envoy/scripts/squawk-migrations.sh

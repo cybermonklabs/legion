@@ -112,7 +112,7 @@ function checkout(dir: string, machine: ClientMachine = "x86_64"): string {
   for (const file of [
     ".github/ci-tools.yaml",
     ".github/scripts/ci-tools.sh",
-    ".github/scripts/fetch-ci-tool.sh",
+    "scripts/fetch-ci-tool.sh",
   ]) {
     copyFileSync(join(root, file), join(repo, file));
   }
@@ -1053,7 +1053,7 @@ exit 1
     { mode: 0o755 }
   );
   writeFileSync(
-    join(repo, ".github/scripts/fetch-ci-tool.sh"),
+    join(repo, "scripts/fetch-ci-tool.sh"),
     '#!/bin/sh\nprintf "%s\\n" "unexpected fetch: $*" >> "$CALLS"\nexit 1\n',
     { mode: 0o755 }
   );
@@ -2530,7 +2530,7 @@ fi
   const staged = stagedRunner(dir);
   const fetchMarker = join(dir, "fetch-called");
   writeFileSync(
-    join(dirname(staged), ".github/scripts/fetch-ci-tool.sh"),
+    join(dirname(staged), "scripts/fetch-ci-tool.sh"),
     '#!/bin/sh\ntouch "$FETCH_MARKER"\nexit 1\n',
     { mode: 0o755 }
   );
@@ -2790,7 +2790,7 @@ esac`
 });
 
 // The Job checks out REF and runs the runner from tools.tar: a REF from before the fetch helper
-// holds no .github/scripts/fetch-ci-tool.sh, so the runner must take the fetch from beside itself.
+// holds no scripts/fetch-ci-tool.sh, so the runner must take the fetch from beside itself.
 test("the runner fetches nats-server with the files beside it, from a checkout that has none", () => {
   const dir = scratch();
   const bin = join(dir, "bin");

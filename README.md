@@ -155,7 +155,7 @@ From this checkout, it reads `.bazelversion` and downloads the pinned Bazel befo
 
 ```sh
 bun install                                                  # every workspace
-.github/scripts/check-biome-tree.sh                          # what CI's test target //.github/scripts:check_biome_tree runs: `bunx biome check .`, failing on a file too large for Biome to read
+bunx biome check .                                          # lint and format the workspaces
 bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # one package, every warning and error printed, as CI's Biome check prints them
 (cd packages/<package> && bun run typecheck && bun run test) # the root has no tsconfig.json and no test script
 (cd packages/<package> && bun test <file> -t '<test name>')  # one test
@@ -243,9 +243,8 @@ writes each file's duration into the copy.
 The `//packages/pi-legion:bun_test_plugin` and `//packages/pi-legion:bun_test` targets each add
 `--update-timings` to their `test:main` run over their own test files; each still uses four
 workers and the committed map as input, with no second suite invocation.
-Find those labels in `ordinary/bep.json` across the run's `bazel-bep-*` artifacts (`bazel-bep-<job>-<leg>`).
-Each matching artifact retains its target's map under `ordinary/testlogs/packages/pi-legion/<target>/test.outputs/test-timings.json`, which names that target's files.
-Use the test result's `test.log` URI to locate its testlogs directory if the configuration changes its path; packing can move the labels between legs.
+Find the test labels in the run's `bazel-bep` artifact.
+Run the matching target locally to read its timing map under `test.outputs/test-timings.json`.
 Treat that map as evidence: update only the committed entries that need a refresh, not unrelated
 measurement noise.
 
@@ -263,7 +262,7 @@ the pod's) that name it by the same URL take it one test at a time, under any `-
 that share `/tmp`. Give any other binary a server of its own.
 Where the host has `nats-server` 2.15.3 or later installed,
 start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
-and otherwise, on a Linux host, after `.github/scripts/fetch-ci-tool.sh nats-server "$TMPDIR/nats-server"`
+and otherwise, on a Linux host, after `scripts/fetch-ci-tool.sh nats-server "$TMPDIR/nats-server"`
 (the 2.15.4 release `.github/ci-tools.yaml` pins, a Linux build held to its sha256; it needs `curl` and `python3` with PyYAML),
 as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`.
 The fetch refuses any other system: a darwin host installs nats-server 2.15.3 or later itself and starts it as the first command does,
@@ -288,7 +287,7 @@ A change worth a changelog line adds a fragment to each package it changes that
 number, then run, in the package:
 
 ```sh
-"$(git rev-parse --show-toplevel)/.github/scripts/fetch-ci-tool.sh" changie "${TMPDIR:-/tmp}/changie"
+"$(git rev-parse --show-toplevel)/scripts/fetch-ci-tool.sh" changie "${TMPDIR:-/tmp}/changie"
 "${TMPDIR:-/tmp}/changie" new --kind <Added|Changed|Removed|Fixed> --body '<text>' --custom Issue=pr<number>
 ```
 

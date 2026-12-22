@@ -101,5 +101,5 @@ exports_files(
 # keep
 exports_files(
     ["staging.go"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )

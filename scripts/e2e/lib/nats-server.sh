@@ -1,9 +1,9 @@
 # shellcheck shell=bash
 # Sourced, never executed.
 
-# .github/scripts/fetch-ci-tool.sh of this checkout, named when this file is sourced: a caller may
+# scripts/fetch-ci-tool.sh of this checkout, named when this file is sourced: a caller may
 # build from the envoy module of an older tree, which has none.
-nats_server_fetch=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/.github/scripts/fetch-ci-tool.sh
+nats_server_fetch=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/scripts/fetch-ci-tool.sh
 
 # fetch_nats_release <version> <out>: puts at <out> the nats-server release the nats-server row of
 # .github/ci-tools.yaml pins for this machine (fetch-ci-tool.sh, which holds the tarball to the

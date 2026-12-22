@@ -49,7 +49,7 @@ import (
 // into its own temporary directory, and a tool it cannot put there fails the test. helm is the one
 // on PATH where it answers helmTool's version, which under Bazel is the declared helm
 // (gcp_natslive_test's tools, bazel/tools/defs.bzl); elsewhere it, like the exporter, is the
-// release .github/ci-tools.yaml pins, which the checkout's .github/scripts/fetch-ci-tool.sh fetches
+// release .github/ci-tools.yaml pins, which the checkout's scripts/fetch-ci-tool.sh fetches
 // and holds to their rows' sha256. nats-server is built from packages/envoy's module, whose go.mod
 // pins it, and the config reloader, of which nack publishes no release binary, from
 // tools/pinned/nats-server-config-reloader: each build reads its module's go.mod and go.sum and no
@@ -110,11 +110,11 @@ func installTool(ctx context.Context, dir string, tool liveTool) (string, error)
 		cmd := exec.CommandContext(ctx, "bash", filepath.Join(root, ".github", "scripts", "fetch-ci-tool.sh"), tool.fetch, path)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			return "", fmt.Errorf(".github/scripts/fetch-ci-tool.sh %s: %v\n%s", tool.fetch, err, out)
+			return "", fmt.Errorf("scripts/fetch-ci-tool.sh %s: %v\n%s", tool.fetch, err, out)
 		}
 		m := fetchedVersion.FindSubmatch(out)
 		if m == nil || "v"+string(m[1]) != tool.version {
-			return "", fmt.Errorf(".github/scripts/fetch-ci-tool.sh %s fetched another version than %s:\n%s", tool.fetch, tool.version, out)
+			return "", fmt.Errorf("scripts/fetch-ci-tool.sh %s fetched another version than %s:\n%s", tool.fetch, tool.version, out)
 		}
 		return path, nil
 	}

@@ -51,11 +51,10 @@ type guardFixture struct {
 	baseCommit string
 }
 
-// newGuardFixture starts a fixture for a run of no merged range: REGISTRY_MODE,
-// which marks one, is cleared, whatever the test process inherited.
+// newGuardFixture clears the inherited comparison kind.
 func newGuardFixture(t *testing.T) *guardFixture {
 	t.Helper()
-	t.Setenv("REGISTRY_MODE", "")
+	t.Setenv("LEGION_BASE_KIND", "")
 	f := &guardFixture{
 		t: t, base: map[string][]byte{}, head: map[string][]byte{},
 		revisions: map[string]map[string][]byte{}, diffCode: 1,
@@ -72,11 +71,10 @@ func newGuardFixture(t *testing.T) *guardFixture {
 	return f
 }
 
-// mergedRangeRun marks the run as one of a merged range (a merge group's), as
-// the test leg does (.github/scripts/ci-leg.sh).
+// mergedRangeRun marks the run as checking a merged range.
 func mergedRangeRun(t *testing.T) {
 	t.Helper()
-	t.Setenv("REGISTRY_MODE", "merged-range")
+	t.Setenv("LEGION_BASE_KIND", "merged-range")
 }
 
 // revisionLikeHead gives the build of revision the head's tables as they stand.

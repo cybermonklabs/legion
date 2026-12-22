@@ -249,7 +249,7 @@ def race_memory_attributes(limit_kb):
 # (bazel/sh/defs.bzl), which setup-bazel runs before the tests; a test that names images holds it,
 # so a change to the rules or to the daemon's settings reruns every such test, the canary of that
 # contract among them.
-_TEST_DOCKER = "//.github/actions/setup-bazel:test-docker.sh"
+_TEST_DOCKER = "//bazel/tools:test-docker.sh"
 
 def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], images = [], race_memory_limit_kb = None, **kwargs):
     """The public test name: with-tools.sh resolves the tools' runfiles and execs test, the label

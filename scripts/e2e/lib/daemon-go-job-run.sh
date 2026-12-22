@@ -34,7 +34,7 @@ daemon_go_results() {
 # Where <config> names a `nats_server` copy and this machine is x86_64, it is that copy: the binary
 # the client took out of the pinned release tarball and keeps in the build bucket, held to the
 # SHA-256 the client read, so the Job fetches nothing through the cluster's NAT.
-# Otherwise it runs the .github/scripts/fetch-ci-tool.sh beside this file: it reads the
+# Otherwise it runs the scripts/fetch-ci-tool.sh beside this file: it reads the
 # nats-server row of .github/ci-tools.yaml (nats-server-aarch64 on arm64; CI_TOOLS_MANIFEST where
 # set), fetches the release tarball from its primary under the row's max_time, falls back to its
 # second source, refuses a tarball of another digest, and takes the binary out of it.
@@ -56,7 +56,7 @@ daemon_go_nats_server() {
     echo "nats-server: the copy at $(jq -r '.object' <<<"$copy")"
     return 0
   fi
-  fetch=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.github/scripts/fetch-ci-tool.sh
+  fetch=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/fetch-ci-tool.sh
   if ! said=$("$fetch" nats-server "$dir/nats-server" 2>&1); then
     printf '%s\n' "$said" >&2
     echo "the nats-server .github/ci-tools.yaml pins could not be fetched (above)" >&2

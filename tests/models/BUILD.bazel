@@ -7,7 +7,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 # by their packages' all_files.
 _MANIFEST_READS = [
     ":tree",
-    "//.github/actions/install-model-tools:all_files",
+    "//:model_installer_inputs",
     "//:go_work",
     "//packages/envoy/cmd/dispatch:all_files",
     "//packages/envoy/cmd/listener:all_files",

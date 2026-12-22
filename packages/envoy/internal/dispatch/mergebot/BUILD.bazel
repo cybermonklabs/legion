@@ -230,5 +230,5 @@ exports_files(
         "ready.go",
         "staging_recovery.go",
     ],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
