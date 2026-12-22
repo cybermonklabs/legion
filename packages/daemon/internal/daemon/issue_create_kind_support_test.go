@@ -410,6 +410,32 @@ func namesIssueCreateScope(text string) bool {
 	return strings.Contains(text, `scope="issue-create"`) || strings.Contains(text, "issue-create scope")
 }
 
+type issueCreateIdentity struct {
+	Scopes  []string `json:"scopes"`
+	Project string   `json:"project"`
+	Session string   `json:"session"`
+}
+
+// issueCreateWhoami checks the identity printed by `dispatch api --path /api/v1/whoami` against
+// the launch the daemon recorded. A missing scopes array is not evidence of an unscoped session.
+func issueCreateWhoami(output, session string) (issueCreateIdentity, error) {
+	var caller issueCreateIdentity
+	start, end := strings.Index(output, "{"), strings.LastIndex(output, "}")
+	if start < 0 || end < start {
+		return caller, fmt.Errorf("the call printed no JSON object")
+	}
+	if err := json.Unmarshal([]byte(output[start:end+1]), &caller); err != nil {
+		return caller, err
+	}
+	if caller.Scopes == nil {
+		return caller, fmt.Errorf("the answer holds no scopes array")
+	}
+	if session == "" || caller.Session != session {
+		return caller, fmt.Errorf("whoami named session %q, want the daemon's recorded session %q", caller.Session, session)
+	}
+	return caller, nil
+}
+
 // issueCreateRequest is what the front recorded of one call: when it answered, the method and path,
 // the status, and for a refusal the code, the challenge and the body Dispatch sent. It records no
 // request header or body, so no credential.
