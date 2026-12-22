@@ -715,6 +715,7 @@ go_test(
         "role_renewal_set_test.go",
         "role_repeat_answer_test.go",
         "role_send_forward_loss_test.go",
+        "role_send_window_maybe_stored_test.go",
         "role_stale_episode_decisions_test.go",
         "role_takeover_constants_test.go",
         "role_takeover_copies_test.go",

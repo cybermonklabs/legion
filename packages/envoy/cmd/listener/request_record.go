@@ -68,7 +68,9 @@ const (
 	// no retry can get past.
 	outcomePublishDenied requestOutcome = "publish_denied"
 	// outcomeDeliveryFailed is the publish route's role send answered 504 (confirmed.go): its
-	// window ended with no forward the stream stored for the holder.
+	// window ended with no forward the stream stored or may yet store for the holder. A window
+	// that ends after a forward that went out unanswered is the 503 maybe_stored, recorded
+	// outcomeBusUnavailable (roleSend.windowEnded).
 	outcomeDeliveryFailed requestOutcome = "delivery_failed"
 	// outcomeStreamFull is a send or publish the stream refused because it holds its byte limit
 	// (bus.ErrStreamFull). It is not outcomeBusUnavailable: the bus answered, that the stream is

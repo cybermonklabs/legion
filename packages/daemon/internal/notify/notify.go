@@ -73,7 +73,9 @@ const (
 // says the last forward reached the NATS server and the holder's session sent no receipt for it,
 // which a holder that stopped running while its registration lives gives; ReasonDeliveryFailed
 // says the listener found no live holder to forward to, could not read the role or session in
-// time, or could not show that a forward reached the server, which a hub that is down gives.
+// time, or made no forward the stream stored or may yet store, which a hub that is down gives. A
+// send whose window ends after a forward that reached the server and went unanswered is the
+// listener's 503 with code maybe_stored instead, which Publish returns as a plain error.
 const (
 	ReasonReceiptTimeout = fault.EnvoyReceiptTimeout
 	ReasonDeliveryFailed = fault.EnvoyDeliveryFailed

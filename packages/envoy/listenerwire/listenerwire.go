@@ -953,11 +953,14 @@ type RoleRefusal struct {
 }
 
 // RoleSendFailure is the 504 of a role send through POST /v1/messages/publish whose delivery
-// window ended with no forward the stream stored for its holder. Reason is delivery_failed: no
-// live holder to forward to, a read that failed or ran out of time, or a forward the stream did
-// not acknowledge storing (a listener of an earlier release also answered receipt_timeout). Holder
-// is the holder the send last resolved, empty when none was; Attempts counts the forwards it made,
-// every one the same envelope under one event_id.
+// window ended with no forward the stream stored or may yet store for its holder. Reason is
+// delivery_failed: no live holder to forward to, a read that failed or ran out of time, or
+// forwards that stored nothing, each never sent or answered unstored. A window that ends after a
+// forward that went out unanswered, or one that ended while an earlier forward under its message
+// id was in process, is the 503 with CodeMaybeStored instead. A listener of an earlier release
+// also answered receipt_timeout, and gave this 504 after an unanswered forward too. Holder is the
+// holder the send last resolved, empty when none was; Attempts counts the forwards it made, every
+// one the same envelope under one event_id.
 type RoleSendFailure struct {
 	Error     string `json:"error"`
 	Reason    string `json:"reason"`

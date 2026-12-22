@@ -737,12 +737,11 @@ func (s *roleSend) deliveryFailed(message string) {
 	s.settle(sendDeliveryFailed)
 }
 
-// timedOut answers the 504 of a send whose window ended with no forward the stream stored for its
-// holder, recorded delivery_failed (deliveryFailed). A 504 costs its sender one whether or not a
-// forward went out, so also when the window ended before the first forward, or on resolutions that
-// failed or found the holder not live: the limit holds a 504 to be the answer after which the
-// listener cannot say whether it stored the message, and does not tell a 504 that forwarded
-// nothing from the rest.
+// timedOut answers the 504 of a send whose window ended with no forward the stream stored or may
+// yet store for its holder (windowEnded), recorded delivery_failed (deliveryFailed). A 504 costs its
+// sender one whether or not a forward went out, so also when the window ended before the first
+// forward, or on resolutions that failed or found the holder not live: the limit does not tell a
+// 504 that forwarded nothing from one whose forwards failed.
 func (s *roleSend) timedOut() {
 	s.record.charge.stored()
 	s.deliveryFailed(fmt.Sprintf("role %s: event %s was not stored for its holder %s within %s (%s)",
@@ -754,12 +753,14 @@ func (s *roleSend) timedOut() {
 // that may have been stored (writeBusUnavailable), never a 504 that would tell its sender nothing
 // was stored. Three ends give it, and none marks the charge here, since the forward that may have
 // stored the message marked it (sendToRole):
-//   - The window ended after the send's last forward ended while an earlier forward under the
-//     same Nats-Msg-Id was still in process (earlierAttemptInProcess, windowEnded), answered under
-//     earlierAttemptInProcessPrefix and recorded earlier_attempt_in_process, where a send whose
-//     window ends otherwise is the 504 (timedOut). err is the error as sendToRole kept it, already
-//     judged by the holder its forward went to (shownForwardError), so a holder the send resolved
-//     since judges nothing.
+//   - The window ended after a forward of the send that the stream may hold (windowEnded): one
+//     that went out unanswered (mayHaveStored), answered under busUnansweredPrefix and recorded
+//     bus_unavailable, or one that ended while an earlier forward under the same Nats-Msg-Id was
+//     still in process (earlierAttemptInProcess), answered under earlierAttemptInProcessPrefix
+//     and recorded earlier_attempt_in_process (requestRecord.refuseBusUnavailable). A send whose
+//     window ends with no such forward is the 504 (timedOut). err is the last such forward's
+//     error as sendToRole kept it, already judged by the holder that forward went to
+//     (shownForwardError), so a holder the send resolved since judges nothing.
 //   - A forward stored past its fence by the listener's clock that could not be read back
 //     (answeredLateForward).
 //   - A late forward the listener cannot confirm (errLateFrameUnsettled), recorded as
@@ -771,11 +772,11 @@ func (s *roleSend) maybeStored(err error) {
 }
 
 // windowEnded answers a send whose window ended with no forward the stream stored for its holder:
-// maybeStored when its last forward ended in process (inProcess, that forward's error), and the
-// 504 (timedOut) otherwise.
-func (s *roleSend) windowEnded(inProcess error) {
-	if inProcess != nil {
-		s.maybeStored(inProcess)
+// maybeStored when the stream may hold a forward of it (mayHold, the last such forward's error),
+// and the 504 (timedOut) when it may hold none.
+func (s *roleSend) windowEnded(mayHold error) {
+	if mayHold != nil {
+		s.maybeStored(mayHold)
 		return
 	}
 	s.timedOut()
@@ -878,8 +879,9 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // next attempt. An unclaimed role is answered as the first resolution answers it. A holder that
 // stopped answering keeps its claim; a connected-only request is then refused 409. Otherwise
 // that holder fails only that attempt, as a failed read does. A holder that comes back inside
-// the window can still get the message. If the window ends on such attempts, the listener
-// answers 504, naming the holder its first resolution found live, and keeps nothing.
+// the window can still get the message. If the window ends on such attempts with no forward the
+// stream may hold, the listener answers 504, naming the holder its first resolution found live,
+// and keeps nothing.
 // Each attempt forwards the same envelope, until the send meets a withdrawn frame (below), under
 // the role forward's dedupe key and under one Nats-Msg-Id, the key and the holder's subject
 // (bus.ForwardMsgID), and waits what is left of the send, at most roleForwardTimeout or the
@@ -888,8 +890,9 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // the stored copy from its session consumer (startRoleForward).
 // The stream, which captures agent subjects, therefore keeps one copy of the forward however many
 // attempts there are. Every read takes ctx, the send's window, so none outlasts it: a send whose
-// window ends is answered 504, unless its last forward ended while an earlier forward under its
-// Nats-Msg-Id was still in process, which is the 503 maybe_stored (windowEnded).
+// window ends is answered 504, unless a forward of it went out unanswered or ended while an
+// earlier forward under its Nats-Msg-Id was still in process: the stream may hold that forward,
+// so the answer is the 503 maybe_stored (windowEnded).
 // A duplicate acknowledgement names a forward the stream already held under that id: an earlier
 // attempt's, or an earlier send's of the same key. It is read back with the time the stream stored
 // it (heldCopy) and answered as that forward (deliveredCopy), at once for a frame no withdrawal
@@ -935,9 +938,11 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 	checked := send.holder
 	forwarded := send.forwarded()
 	resolved := first
-	// inProcess is the error of the send's last forward when that forward ended while an earlier
-	// forward under its Nats-Msg-Id was still in process, and nil otherwise (windowEnded).
-	var inProcess error
+	// mayHold is the error of the send's last forward the stream may hold: one that went out
+	// unanswered (mayHaveStored), or one that ended while an earlier forward under its Nats-Msg-Id
+	// was still in process. A later forward that stored nothing leaves it, since the stream may
+	// still hold the earlier one (windowEnded).
+	var mayHold error
 	past := pastWithdrawn{keep: retention}
 	for pass := 0; ; pass++ {
 		if pass > 0 || !sessionIsLive(first.HolderState) || roles.ResolutionTooOld(resolvedAt, d.delivery.now()) {
@@ -966,7 +971,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 			}
 			window := forwardWindow(ctx, d.client)
 			if window <= 0 {
-				send.windowEnded(inProcess)
+				send.windowEnded(mayHold)
 				return
 			}
 			send.attempts++
@@ -1021,9 +1026,8 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 			// The error is kept as the answer may give it, judged now by the holder this forward
 			// went to (shownForwardError): a later pass may hold another holder, one the edge
 			// shows, while the error names this one's agent subject.
-			inProcess = nil
-			if earlierAttemptInProcess(err) {
-				inProcess = send.shownForwardError("edge listener's role send ended while an earlier forward was in process; its answer names no holder", err)
+			if mayHaveStored(err) || earlierAttemptInProcess(err) {
+				mayHold = send.shownForwardError("edge listener's role forward went unanswered or ended in process; its answer names no holder", err)
 			}
 		}
 		// Any resolution not answered above (a holder past the live window, which keeps its
@@ -1032,7 +1036,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 			break
 		}
 	}
-	send.windowEnded(inProcess)
+	send.windowEnded(mayHold)
 }
 
 // forwarded is the envelope this send forwards to a holder: its own, under the role forward's

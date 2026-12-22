@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // senderLimitEnv is an environment holding values and nothing else, as os.Getenv reads one.
@@ -1404,10 +1405,12 @@ func TestSenderLimitCost(t *testing.T) {
 	// The holder answers no receipt: a forward is delivered once the stream acknowledges storing it
 	// (startRoleForward). The server stops answering as the first forward goes out, after the send
 	// resolved its holder live, so no acknowledgement arrives, and the next resolution waits on the
-	// frozen server until the send's window ends, which the request's end stands in for.
-	t.Run("role send whose receipt times out (504) costs one", func(t *testing.T) {
+	// frozen server until the send's window ends, which the request's end stands in for. The forward
+	// went out unanswered, so the stream may hold it: the send is the 503 maybe_stored
+	// (roleSend.windowEnded), and it costs one.
+	t.Run("role send whose forward went unanswered (503 maybe_stored) costs one", func(t *testing.T) {
 		// The listener client's own timers, its bound on an acknowledgement and the routes are held
-		// to the give-up (heldToTheGiveUp): the freeze cuts no connection, the 504 is the send's
+		// to the give-up (heldToTheGiveUp): the freeze cuts no connection, the 503 is the send's
 		// window's end, which the request's end stands in for, and the sender's next message after
 		// the thaw is answered when the stream answers it.
 		frozen, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
@@ -1434,7 +1437,7 @@ func TestSenderLimitCost(t *testing.T) {
 		})
 		before := len(frozen.harness.logs.String())
 		// The request's end stands in for the send's window (publishDeliveryWindow, on the routes'
-		// clock, here held to the give-up): the same 504 wherever it lands after the first forward.
+		// clock, here held to the give-up): the same 503 wherever it lands after the first forward.
 		ctx, end := endableRequest(t)
 		pending := frozen.start(frozen.publishRequestFrom(t, sender, contracts.RoleTopicPrefix+role, nil).WithContext(ctx))
 		const forwarded = "the role send's first forward, made into the frozen server"
@@ -1449,11 +1452,16 @@ func TestSenderLimitCost(t *testing.T) {
 		})
 		t.Cleanup(thaw)
 		end()
-		timedOut := pending.answer(t)
+		ended := pending.answer(t)
 		thaw()
-		timedOut.requireStatus(t, "the role send whose window ended", http.StatusGatewayTimeout)
-		timedOut.requireOutcome(t, "the role send whose window ended", outcomeDeliveryFailed)
-		timedOut.requireNamed(t, "the role send whose window ended", sender)
+		ended.requireStatus(t, "the role send whose window ended", http.StatusServiceUnavailable)
+		ended.requireOutcome(t, "the role send whose window ended", outcomeBusUnavailable)
+		var body listenerwire.APIError
+		if err := json.Unmarshal([]byte(ended.raw), &body); err != nil || ended.retryAfter != "1" || body.Code != listenerwire.CodeMaybeStored {
+			t.Fatalf("the role send whose window ended: Retry-After %q, %s (%v); want Retry-After 1 and code %s: its forward went out unanswered",
+				ended.retryAfter, ended.raw, err, listenerwire.CodeMaybeStored)
+		}
+		ended.requireNamed(t, "the role send whose window ended", sender)
 		requireRoleSendLinesNameNoSender(t, frozen.harness.logs.String()[before:])
 		frozen.requireCount(t, sender, false)
 	})

@@ -469,15 +469,17 @@ const inProcessBudget = time.Second
 // under earlierAttemptInProcessPrefix and the outcome earlier_attempt_in_process: the stream may
 // yet store that earlier attempt, and it does once the members hear each other again. It is never
 // the 503 "the message bus did not answer", nor a role send's 504 "was not stored". The earlier
-// attempt, whose own acknowledgement never came, is answered as main answers it: 503 maybe_stored
-// for the send and the topic publish, 504 for a role send, charged.
+// attempt, whose own acknowledgement never came, is answered 503 maybe_stored with Retry-After,
+// recorded bus_unavailable and charged, on every path: the stream may hold it, so a role send
+// whose window ends after that forward is answered so too (roleSend.windowEnded).
 //
 // What the resend costs turns on its own sends. A resend whose every send was answered, the last
 // one refused, before its budget ended stored nothing of its own and costs nothing: the rig ends
 // its request once its second send has returned its refusal. A resend whose last send went out
 // unanswered may have stored the copy itself, so it costs one: a separate relay sees and withholds
 // that send, then the test ends the request on its clock. A role send whose window ends while its
-// forward is still in process costs one, as main charges its 504 (sendToRole).
+// forward is still in process costs one, as every role forward that failed with no refusal does
+// (sendToRole).
 func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMaybeStored(t *testing.T) {
 	t.Parallel()
 	rig := newInProcessRig(t)
@@ -559,13 +561,10 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMa
 			expireEarlier()
 			earlier := testwait.Receive(t, "the earlier attempt to answer without an acknowledgement", first)
 			thaw()
-			earlierStatus, earlierOutcome := http.StatusServiceUnavailable, outcomeBusUnavailable
-			if row.path.role {
-				earlierStatus, earlierOutcome = http.StatusGatewayTimeout, outcomeDeliveryFailed
-			}
-			if earlier.Code != earlierStatus {
-				t.Errorf("the earlier attempt was answered %d %s, want %d", earlier.Code, strings.TrimSpace(earlier.Body.String()), earlierStatus)
-			} else if !row.path.role {
+			if earlier.Code != http.StatusServiceUnavailable || earlier.Header().Get("Retry-After") != "1" {
+				t.Errorf("the earlier attempt was answered %d, Retry-After %q, %s; want 503 with Retry-After 1",
+					earlier.Code, earlier.Header().Get("Retry-After"), strings.TrimSpace(earlier.Body.String()))
+			} else {
 				var refusal listenerwire.APIError
 				if err := json.Unmarshal(earlier.Body.Bytes(), &refusal); err != nil || refusal.Code != listenerwire.CodeMaybeStored {
 					t.Errorf("the earlier attempt answered %s, want code %q: it was sent but never acknowledged", earlier.Body.String(), listenerwire.CodeMaybeStored)
@@ -583,7 +582,7 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMa
 				t.Errorf("the resend's error is %q, want it to open with %q", body503.Error, earlierAttemptInProcessPrefix)
 			}
 			rig.requireOneCopy(t, ctx, row.path.subject, before)
-			rig.requireOutcomes(t, row.path, sender, string(earlierOutcome)+" charged", string(outcomeEarlierAttemptInProcess)+" "+row.cost)
+			rig.requireOutcomes(t, row.path, sender, string(outcomeBusUnavailable)+" charged", string(outcomeEarlierAttemptInProcess)+" "+row.cost)
 		})
 	}
 }

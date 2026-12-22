@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A role publish through `POST /v1/messages/publish` whose window ends after a forward that went out
+  and that the stream never answered (`bus.ErrUnacknowledged`) is now answered `503` with
+  `code: "maybe_stored"` and `Retry-After: 1`, under the prefix `envoy: the message bus did not
+  answer` and recorded `bus_unavailable`, since the stream may hold that forward. Before, the send
+  kept no such forward's error across its passes: when a later forward stored nothing, or the window
+  ended before the next forward, it answered the `504` `delivery_failed`, which tells its sender
+  nothing was stored. A forward that ended while an earlier forward under the same message id was
+  still in process is kept across the passes too, so its `503` under the prefix `envoy: an earlier
+  attempt of this message is still being stored` no longer turns into the `504` when a later
+  forward stores nothing. The `504` `delivery_failed` at the window's end now means that no forward
+  of the send was stored or may yet be stored.
+time: 2026-12-22T02:49:27Z
+custom:
+    Issue: INFRA-8447

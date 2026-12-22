@@ -493,7 +493,10 @@ costs the sender one, for the role's wake report. If the holder does not take
 the message's delivery mode, the refusal is
 `403`; and if the stream has not stored the forward to a live holder within four seconds, it is
 `504` naming the holder, with the reason `delivery_failed`, and that message is not kept: send it
-again, and the listener reads the holder again. A forward stored so long after the listener read
+again, and the listener reads the holder again. When a forward went out and the stream never
+answered it, or it ended while an earlier forward of the same message was still being stored, the
+stream may hold it, and the answer is instead the `503` with `code: "maybe_stored"` and
+`Retry-After: 1`. A forward stored so long after the listener read
 the role's holder that the holder may have lost the role meanwhile is answered by what the
 listener finds: `200` when the role's claim still names that holder, which reads the forward
 itself; `504` when the claim names another session or none and the listener withdrew the
@@ -1334,8 +1337,8 @@ limit is not a security boundary.
 A counted message costs one when the listener stores it, may have stored it or reports a wake for
 it, whatever the answer is, except where this section says it costs nothing. A role send answered
 `504` costs one whether or not a forward went out, also when the window ended before the first
-forward. The listener does not tell a `504` that forwarded nothing from one whose forward the
-stream may hold. A `503` after the listener sent the
+forward, and so does its `503` with `code: "maybe_stored"` after a forward the stream may hold. A
+`503` after the listener sent the
 message to the stream, such as a write whose acknowledgement did not arrive in time, costs one
 too, since the stream may hold it. So does a write whose acknowledgement the connection's loss
 took and no resend answered. When the connection's loss takes a publish's acknowledgement, the

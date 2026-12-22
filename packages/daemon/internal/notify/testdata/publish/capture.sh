@@ -12,8 +12,10 @@
 #   CAPTURE_RUN=<run> capture.sh <listener commit> [<answer id>...]
 #
 # With no answer id it makes every answer of a listener that confirms a role message before it
-# answers. 504-receipt-timeout is the answer of an older listener, which waits for its holder's
-# receipt, and is made only when it is named:
+# answers. Two answers are made only when they are named: 504-receipt-timeout, the answer of an
+# older listener, which waits for its holder's receipt, and 503-maybe-stored-unacknowledged, the
+# answer of a later listener to a send whose window ends after a forward the stream left
+# unanswered, which the first listener below answers with the 504:
 #
 #   capture.sh 1917c68c619e8ead89046ff83011df4e392d5810
 #   capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
@@ -102,15 +104,17 @@ mkdir -p "$bin" "$logs" "$work/setup" "$out"
 # the main listener's and those of the listeners started beside it, cluster_ids the frozen
 # cluster's and full_ids the full stream's, which together, confirming, are every answer of a
 # listener that confirms a role message before it answers and 400-forward-refused, which the run
-# tries (forward_refused); and receipt_ids the older listener's. Which answers the route gives,
-# and what each must hold, is the test's list (capturedAnswerRules), which judges each fixture and
-# refuses one of an id it does not hold.
+# tries (forward_refused); unacknowledged_ids the main listener's answer that a later listener
+# alone gives, and receipt_ids the older listener's, each made only when named. Which answers the
+# route gives, and what each must hold, is the test's list (capturedAnswerRules), which judges each
+# fixture and refuses one of an id it does not hold.
 main_ids=(503-starting 401-unauthorized 503-identity-unchecked 421-host 413-body 200-holder
 	200-duplicate 404-unclaimed 404-lapsed-unresponsive 404-lapsed-gone 403-capability
 	403-publish-denied 413-forward-too-large 400-forward-refused 500-claim-unreadable
 	503-bus-unanswered 503-stored-copy-unreadable)
 cluster_ids=(503-maybe-stored-in-process)
 full_ids=(504-delivery-failed 503-stored-copy-unreadable-maybe-stored)
+unacknowledged_ids=(503-maybe-stored-unacknowledged)
 receipt_ids=(504-receipt-timeout)
 confirming=("${main_ids[@]}" "${cluster_ids[@]}" "${full_ids[@]}")
 if [ $# -eq 0 ]; then
@@ -119,7 +123,7 @@ else
 	wanted=("$@")
 fi
 for id in "${wanted[@]}"; do
-	case " ${confirming[*]} ${receipt_ids[*]} " in
+	case " ${confirming[*]} ${unacknowledged_ids[*]} ${receipt_ids[*]} " in
 	*" $id "*) ;;
 	*) die "$id is no answer this script makes" ;;
 	esac
@@ -432,6 +436,18 @@ main_port=19020
 main_url=http://127.0.0.1:$main_port
 main_nats() { "$bin/nats" --server nats://127.0.0.1:4221 --user admin --password capture-admin "$@"; }
 
+# main_no_ack <true|false> sets whether the main stream acknowledges no publish (no_ack), through
+# the JetStream API with the stream's own configuration, as placed() changes a stream's copies; the
+# call and its answer go to logs/no-ack.log, and the run stops where the stream does not then read
+# so.
+main_no_ack() {
+	echo "== $(date -u +%H:%M:%S) no_ack $1" >>"$logs/no-ack.log"
+	main_nats req "\$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS" \
+		"$(main_nats stream info ENVOY_NOTIFICATIONS --json | jq -c --argjson on "$1" '.config | .no_ack = $on')" >>"$logs/no-ack.log" 2>&1
+	[ "$(main_nats stream info ENVOY_NOTIFICATIONS --json | jq '.config.no_ack // false')" = "$1" ] ||
+		die "the main stream's no_ack did not become $1 (logs/no-ack.log)"
+}
+
 # main_open starts the main NATS server and listener and puts every role the main answers read in
 # its state. The listener connects as a user the server denies one holder's agent subject
 # (403-publish-denied); the CLI connects as an admin, and so does fixturebuckets, where the commit
@@ -571,6 +587,15 @@ main_answers() {
 		main_nats stream rmm ENVOY_NOTIFICATIONS "$seq" -f >/dev/null
 		capture 503-stored-copy-unreadable "$main_url" -issue ACME-9001 -row 118
 		expect 503-stored-copy-unreadable
+	fi
+	if wants 503-maybe-stored-unacknowledged; then
+		# The stream set to acknowledge no publish: it stores each forward to the live holder and
+		# sends no answer, so each forward waits out its window unanswered (bus.ErrUnacknowledged)
+		# until the send's 4 s window ends. no_ack is set back before the next answer.
+		main_no_ack true
+		capture 503-maybe-stored-unacknowledged "$main_url" -issue ACME-9001 -row 122
+		main_no_ack false
+		expect 503-maybe-stored-unacknowledged
 	fi
 	if wants 400-forward-refused; then
 		forward_refused
@@ -879,7 +904,7 @@ jetstream { store_dir: \"$work/receipt-nats\" }"
 
 # The main listener's silent holder waits out the live window while the cluster and the full
 # stream make theirs.
-if wants_any "${main_ids[@]}"; then
+if wants_any "${main_ids[@]}" "${unacknowledged_ids[@]}"; then
 	main_open
 	main_answers
 fi
@@ -889,7 +914,7 @@ fi
 if wants_any "${full_ids[@]}"; then
 	full_answers
 fi
-if wants_any "${main_ids[@]}"; then
+if wants_any "${main_ids[@]}" "${unacknowledged_ids[@]}"; then
 	main_close
 fi
 if wants_any "${receipt_ids[@]}"; then

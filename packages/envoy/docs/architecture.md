@@ -426,9 +426,9 @@ made while the listener has no NATS connection for the whole of the keep's 2 s s
 costs one on both routes, since the role's wake has gone out. A role send's
 `504` costs one whether or not a forward went
 out, also when the window ended before the first forward (`roleSend.timedOut`), and so does its
-`503` for a window that ended with its forward in process (`roleSend.maybeStored`). A role send
-costs one for a forward the stream confirmed, also one it answered as a duplicate. The listener does
-not tell a `504` that forwarded nothing from one whose forward the stream may hold. A `503` after
+`503` for a window that ended after a forward the stream may hold, one that went out unanswered
+or ended in process (`roleSend.maybeStored`). A role send costs one for a forward the stream
+confirmed, also one it answered as a duplicate. A `503` after
 the listener sent the message to the stream and the write's acknowledgement did not arrive in time,
 or the connection's loss took it and the resend's too, costs one too (`bus.ErrUnacknowledged`,
 `senderCharge.published`), since the stream may hold it. The send and topic-publish routes answer
@@ -795,12 +795,15 @@ the holder, within 3.5 s of the request's arrival, fails (see "Send and publish 
 with `reason: "capability"` when the holder does not take the
 payload's delivery mode; and `504` with `reason`, `event_id`, `dedupe_key`, `holder` and
 `attempts` once the four seconds passed, which keeps nothing, since keeping is the 202 answer
-above. That reason is always `delivery_failed`, the one 504 reason the route gives: the message
-is not known to have been stored for its holder (no live holder to forward to, a holder lookup
-that failed or ran out of time, a publish or flush to the server that failed or timed out, or the
-stream did not acknowledge storing the forward,
-`bus.ErrForwardNotStored`). A forward a send stored itself - a new copy, or a duplicate of a send
-of its own that went out unanswered - later than `roles.ForwardFenceAge` and the route's 3.5 s
+above. That reason is always `delivery_failed`, the one 504 reason the route gives: no forward is
+stored or may yet be stored for its holder (no live holder to forward to, a holder lookup that
+failed or ran out of time, a forward the listener never sent, or one the stream or the server
+answered without storing it, `bus.ErrForwardNotStored`). A window that ends after a forward that
+went out and was never answered (`bus.ErrUnacknowledged`) is answered `503` with
+`code: "maybe_stored"` and `Retry-After: 1` instead, recorded `bus_unavailable`, since the stream
+may hold that forward (`roleSend.windowEnded`). A forward a send stored itself - a new copy, or a
+duplicate of a send of its own that went out unanswered - later than `roles.ForwardFenceAge` and
+the route's 3.5 s
 budget after the resolution that chose its holder (`roles.ForwardStoredTooLate`) may sit on a
 holder that lost the role. The route first judges that by the listener's clock when the stream
 acknowledges the forward, and then by the stream's own: it reads the forward back and treats it
@@ -867,7 +870,8 @@ forward past a withdrawn frame, which keeps that frame's `issued_at`, so a later
 judged late and its takeover copy stands too. Nothing is deleted: the forward stays on the
 holder's subject and the mark on
 the kept lane, where the walk ends it with an Info line and forwards it to no one. A send whose
-last attempt ended while the stream still refused its forward as in process is answered instead
+window ends after an attempt that ended while the stream still refused its forward as in process,
+with no later attempt that went out unanswered, is answered instead
 `503` with `code: "maybe_stored"`, `Retry-After: 1` and the error `envoy: an earlier attempt of
 this message is still being stored: <reason>`, recorded `earlier_attempt_in_process`: the stream
 may yet store the earlier forward for the holder (`roleSend.maybeStored`). The route publishes an

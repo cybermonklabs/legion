@@ -40,12 +40,15 @@ const capturedAnswersDirVariable = "LEGION_TEST_PUBLISH_FIXTURES"
 const capturedListenerRevisionVariable = "LEGION_TEST_PUBLISH_LISTENER_REVISION"
 
 // The listeners the answers were captured from: every answer of the listener at
-// capturedListener, which confirms a role message before it answers, and the receipt_timeout of
-// the older listener at capturedReceiptListener, which waited for its holder's receipt and which
-// Publish still reads (the 504 with ReasonReceiptTimeout).
+// capturedListener, which confirms a role message before it answers; the 503 maybe_stored of the
+// listener at capturedUnacknowledgedListener, which answers so a send whose window ends after a
+// forward the stream left unanswered, where the listener at capturedListener answers the 504; and
+// the receipt_timeout of the older listener at capturedReceiptListener, which waited for its
+// holder's receipt and which Publish still reads (the 504 with ReasonReceiptTimeout).
 const (
-	capturedListener        = "1917c68c619e8ead89046ff83011df4e392d5810"
-	capturedReceiptListener = "d05a4bb416e691aafc56df0016894fd367116e2a"
+	capturedListener               = "1917c68c619e8ead89046ff83011df4e392d5810"
+	capturedUnacknowledgedListener = ""
+	capturedReceiptListener        = "d05a4bb416e691aafc56df0016894fd367116e2a"
 )
 
 // capturedNamed is the value of a body member that holds some non-empty string, the session a
@@ -72,8 +75,10 @@ type capturedAnswerRule struct {
 // (packages/envoy/cmd/listener: apiauth.go's apiAuth and refuseIdentityToken, starting_gate.go's
 // refuse, body_limit.go's readAPIBody, api.go's publishHandler and writeBusUnavailable,
 // confirmed.go's roleSend, role_holder.go's writeRoleHolderError and writeRoleClaimUnreadable),
-// and the 504 receipt_timeout of the listener at capturedReceiptListener. A change of the route's
-// answers to this request is a change of this list and of its fixtures.
+// the 503 maybe_stored after an unanswered forward of the listener at
+// capturedUnacknowledgedListener, and the 504 receipt_timeout of the listener at
+// capturedReceiptListener. A change of the route's answers to this request is a change of this
+// list and of its fixtures.
 //
 // The list holds no 400-forward-refused, the 400 that roleSend answers to a forward whose holder's
 // agent subject NATS does not accept (bus.ErrInvalidSubject). No session can hold an id whose
@@ -114,6 +119,9 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 	"503-maybe-stored-in-process": {listener: capturedListener, reading: readRetried,
 		status: 503, retryAfter: "1", fields: map[string]any{"code": "maybe_stored"},
 		errorHas: "envoy: an earlier attempt of this message is still being stored"},
+	"503-maybe-stored-unacknowledged": {listener: capturedUnacknowledgedListener, reading: readRetried,
+		status: 503, retryAfter: "1", fields: map[string]any{"code": "maybe_stored"},
+		errorHas: "envoy: the message bus did not answer"},
 	"503-stored-copy-unreadable": {listener: capturedListener, reading: readRetried,
 		status: 503, retryAfter: "1", fields: map[string]any{"code": nil},
 		errorHas: "envoy: the stream already knows this message's id, and no stored copy of it was read"},
