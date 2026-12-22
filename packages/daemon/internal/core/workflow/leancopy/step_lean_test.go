@@ -6497,9 +6497,10 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 	t.Run("child wait names the step after the latest typed implementation", func(t *testing.T) {
 		s := ordered(5)
 		s.Tasks[0].State = workflow.TaskAwaitingChildren
+		s.Tasks[0].Line[1] = workflow.LineStep{Phase: workflow.Reviewing, Role: workflow.Reviewer}
 		s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "In progress"}}
-		event := workflow.NewBackward(200, workflow.Backward{Task: "a", Role: workflow.Architect,
-			To: workflow.Implementing, Generation: s.Generation, By: genOwner})
+		event := workflow.NewBackward(200, workflow.Backward{Task: "a", Role: auditor,
+			To: workflow.Implementing, Generation: s.Generation, By: genClaim(auditor)})
 		d, err := compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{event},
 			func(_ workflow.State, _ workflow.Event, next workflow.State, effects []workflow.Effect) {
 				wantKinds(t, "child wait", effects, workflow.EffectRefuse)
@@ -6515,7 +6516,6 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 			line := s.Tasks[0].Line
 			s.Tasks[0].Line = slices.Clone(line)
 			s.Tasks[0].Line[2].Implements = false
-			s.Tasks[0].Line[1] = workflow.LineStep{Phase: workflow.Reviewing, Role: workflow.Reviewer}
 			next, effects := workflow.Step(s, e)
 			next.Tasks[0].Line = line
 			return next, effects
@@ -6525,6 +6525,17 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 			t.Fatalf("comparison must catch the first-phase return: %v, %v", d, err)
 		}
 		t.Logf("comparison caught the plant: %v", d)
+		s.Tasks[0].Line[2].Implements = false
+		d, err = compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{event},
+			func(_ workflow.State, _ workflow.Event, _ workflow.State, effects []workflow.Effect) {
+				wantKinds(t, "single implementation child wait", effects, workflow.EffectRefuse)
+				if !strings.Contains(effects[0].Refuse.Words, "goes back to reviewing by itself") {
+					t.Fatalf("the single implementation did not return to the next step: %+v", effects)
+				}
+			})
+		if err != nil || d != nil {
+			t.Fatalf("Go and Lean differ on the single implementation: %v, %v", d, err)
+		}
 	})
 }
 
