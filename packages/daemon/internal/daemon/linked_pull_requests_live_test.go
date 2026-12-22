@@ -47,10 +47,12 @@ const (
 // has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips this
 // release's stepRunsMigration, legacyReviewerRunsMigration, generationBoundsMigration,
 // signOffTimeMigration, noRoundCountMigration, attestationPullsStamp, ownerPlanSelectionMigration,
-// and attestationBlockIdentityStamp. The step-run fill reads pull_requests.merged_as_own, which
-// the rekey adds. Generation bounds, sign-off time, owner-plan selection, and the block identity
-// backfill depend on the step-run migration. Main's writers still name the round counts.
-// Boot applies the skipped migrations in version order.
+// and attestationBlockIdentityStamp: main holds none of them. The step-run fill reads
+// pull_requests.merged_as_own, which the rekey adds. Generation bounds, sign-off time, owner-plan
+// selection, and the block identity backfill depend on the step-run migration. attestationPullsStamp
+// only adds columns to step_starts and task_attestations, tables that main's earlier migrations
+// create, so it applies on boot after the seed as a real upgrade does. Main's writers still name
+// the round counts. Boot applies the skipped migrations in version order.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
 // store of main's records and this release's writers need (20261205154717's claims.starting_since,
