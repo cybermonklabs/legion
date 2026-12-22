@@ -242,8 +242,8 @@ func TestMergeWindowReadsTheDesignGateForANonSelectedLegionPullRequest(t *testin
 	r.issue("ACME-1", "ACME", 1, "A")
 	head := r.h.Commit(r.base, "change on a Legion branch", map[string]string{"s.txt": "branch change\n"})
 	const branch = "legion/ACME-1"
-	r.h.Open(1, "ACME-1", head, branch, "release")
-	r.h.Open(2, "ACME-1", head, branch, "main")
+	r.h.OpenLinked(1, "ACME-1", head, branch, "release")
+	r.h.OpenLinked(2, "ACME-1", head, branch, "main")
 	for _, number := range []int{1, 2} {
 		r.h.Settle(number, head)
 		r.h.Approve(number, head)
