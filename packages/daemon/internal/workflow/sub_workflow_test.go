@@ -1,0 +1,325 @@
+package workflow
+
+import (
+	"context"
+	"slices"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+const subWorkflowReference = "parts"
+
+func seedContainingPlan(t *testing.T, rig *waitRig, bound bool) {
+	t.Helper()
+	ctx := t.Context()
+	rig.seedRoot(phase.Merging, "retro")
+	root := rig.issue(waitRoot)
+	seedAt(t, rig.pool, record.Issue{Key: waitChild, Project: root.Project, Tree: waitChild,
+		Title: "child", Repo: root.Repo, DefaultBranch: root.DefaultBranch, GitHubRepo: root.GitHubRepo,
+		Generation: waitGeneration, Status: "in_progress", Rank: "V"}, phase.Admitted)
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		owner, err := claim.NewToken("legion", waitRoot, claim.RoleArchitect)
+		if err != nil {
+			return err
+		}
+		const mergeTask = "join"
+		version := record.PlanVersion{Issue: waitRoot, Generation: waitGeneration, Version: 2,
+			Source: record.PlanSourceOwner, ArtifactID: "plan-parent", GivenBy: owner, GivenAt: rig.now}
+		tasks := []record.PlanTask{{Issue: waitRoot, Generation: waitGeneration, Task: mergeTask, PlanVersion: 2, BlockID: "join-block",
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceMerge}, Branch: claim.IssueBranch(waitRoot)}}
+		if bound {
+			tasks[0].Needs = []string{subWorkflowReference}
+			tasks = append(tasks, record.PlanTask{Issue: waitRoot, Generation: waitGeneration, Task: subWorkflowReference,
+				PlanVersion: 2, BlockID: "parts-block", Owner: "architect", State: record.TaskWaiting})
+		}
+		steps := []record.PlanStep{{Issue: waitRoot, Generation: waitGeneration, Task: mergeTask, Position: 1,
+			Role: string(claim.RoleImplementer), Type: plan.TypeImplementation, Agent: claim.Agent(claim.RoleImplementer)}}
+		if err := records.DeletePlan(ctx, tx, waitRoot, waitGeneration); err != nil {
+			return err
+		}
+		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		if !bound {
+			return nil
+		}
+		return records.PutSubWorkflows(ctx, tx, waitRoot, waitGeneration, []record.SubWorkflow{{Child: waitChild,
+			Issue: waitRoot, Generation: waitGeneration, Task: subWorkflowReference, Owner: "architect"}})
+	})
+}
+
+// Without recording the parent merge before the child reports, an otherwise valid later report
+// cannot prove inclusion. The same merge with no binding must not reserve an inclusion for the child.
+func TestContainingMergeIsRecordedBeforeTheBoundChildReports(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		bound bool
+		want  int
+	}{{"unbound control", false, 0}, {"bound without a report", true, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			seedContainingPlan(t, rig, tc.bound)
+			rig.mergeRoot()
+			if got := rig.issue(waitRoot).Merge.SHA; got != waitRootMerge {
+				t.Fatalf("parent merge = %s, want %s", got, waitRootMerge)
+			}
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				merges, err := record.NewStore().SubWorkflowMerges(t.Context(), tx, waitChild)
+				if err != nil {
+					return err
+				}
+				if len(merges) != tc.want {
+					t.Fatalf("containing merges = %+v, want %d", merges, tc.want)
+				}
+				if tc.bound {
+					m := merges[0]
+					if m.MergeCommit != waitRootMerge || m.Head != headOne || m.Number != waitRootNumber || m.Repo != waitRepo || len(m.RequiredHeads) != 0 {
+						t.Fatalf("pending inclusion = %+v, want the parent pull request's merge and final head without any accepted child heads", m)
+					}
+				}
+				return nil
+			})
+		})
+	}
+}
+
+// A separately running bound child keeps the parent's close open even when the Dispatch check
+// read lists no open hierarchical child. The unbound control closes on the same passed evidence.
+func TestParentCloseWaitNamesSeparatelyRunningBoundChild(t *testing.T) {
+	t.Parallel()
+	for _, bound := range []bool{false, true} {
+		name := "unbound control"
+		if bound {
+			name = "bound"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			seedContainingPlan(t, rig, bound)
+			rig.mergeRoot()
+			rig.read(waitRoot, answerOf(waitRoot, nil, passing("verified", waitRootMerge)))
+			root := rig.issue(waitRoot)
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				view, err := rig.engine.closeWaitFrom(t.Context(), tx, root, waitMergedAt)
+				if err != nil {
+					return err
+				}
+				if named := slices.Contains(view.wait.Beneath, waitChild); named != bound || view.wait.Done() == bound {
+					t.Fatalf("parent close wait = %+v, want a hold on %s only in bound case (%t)", view.wait, waitChild, bound)
+				}
+				return nil
+			})
+		})
+	}
+}
+
+// The same view reads passing checks while its declaring task is still running, then reads failing
+// checks once that task is done. Neither is sufficient to close it, and no view starts a checker.
+func TestInlineViewClosesOnlyOnceItsTaskAndChecksPass(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	rig.seedRoot(phase.Merging, "retro")
+	ctx := t.Context()
+	const task = "group"
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.DeletePlan(ctx, tx, waitRoot, waitGeneration); err != nil {
+			return err
+		}
+		owner, err := claim.NewToken("legion", waitRoot, claim.RoleArchitect)
+		if err != nil {
+			return err
+		}
+		version := record.PlanVersion{Issue: waitRoot, Generation: waitGeneration, Version: 2,
+			Source: record.PlanSourceOwner, ArtifactID: "plan-parent", GivenBy: owner, GivenAt: rig.now}
+		tasks := []record.PlanTask{{Issue: waitRoot, Generation: waitGeneration, Task: task, PlanVersion: 2,
+			BlockID: "group-block", Owner: "architect", State: record.TaskRunning, Place: stepPlace(1)}}
+		steps := []record.PlanStep{{Issue: waitRoot, Generation: waitGeneration, Task: task, Position: 1,
+			Role: string(claim.RoleSubOwner), Agent: claim.Agent(claim.RoleSubOwner)}}
+		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		return nil
+	})
+	receipt := intake.SubWorkflowBound{Issue: waitRoot, Generation: waitGeneration, Task: task, BlockID: "group-block", Child: waitChild, Revision: 1, View: true}
+	rig.fact(receipt)
+	rig.fact(receipt)
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		view, ok, err := record.NewStore().SubWorkflowOf(ctx, tx, waitChild)
+		if err == nil && (!ok || !view.View || view.Revision != 1 || view.Task != task) {
+			t.Fatalf("replayed view receipt = %+v, want the original binding at revision 1", view)
+		}
+		return err
+	})
+	read := func(answer record.CheckReadAnswer) {
+		rig.fact(intake.CloseChecksRead{Issue: waitChild, Generation: waitGeneration, ReadAt: rig.now.Add(1),
+			Answer: &answer, ViewStatus: "triage"})
+	}
+	read(answerOf(waitChild, nil))
+	if got := rig.statusWrites(waitChild, "done"); got != 0 {
+		t.Fatalf("done writes while the group's step runs = %d, want 0", got)
+	}
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, waitRoot, waitGeneration, task), stepPlace(1), record.TaskDone)
+	})
+	read(answerOf(waitChild, nil, dispatch.CheckBlock{BlockID: "pending",
+		When: dispatch.CheckBeforeMerge, PassStands: dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult}}))
+	if got := rig.statusWrites(waitChild, "done"); got != 0 {
+		t.Fatalf("done writes while a view check is pending = %d, want 0", got)
+	}
+	passed := answerOf(waitChild, nil, dispatch.CheckBlock{BlockID: "pending",
+		When: dispatch.CheckBeforeMerge, PassStands: dispatch.PassStands{Answer: dispatch.PassStandsYes}})
+	read(passed)
+	read(passed)
+	if got := rig.statusWrites(waitChild, "done"); got != 1 {
+		t.Fatalf("done writes after the view's work and checks pass = %d, want 1", got)
+	}
+	if err := rig.pool.QueryRow(ctx, `select key from issues where key = $1`, waitChild).Scan(new(string)); err != pgx.ErrNoRows {
+		t.Fatalf("view has its own workflow record or read failed: %v", err)
+	}
+}
+
+// A report pinned only to a head would survive a return at that same head. A containing merge
+// accepted from that old report would give the child's verification the wrong attempt.
+func TestContainingMergeUsesOnlyTheCurrentBoundChildReport(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	seedContainingPlan(t, rig, true)
+	rig.mergeRoot()
+	ctx := t.Context()
+	const part = "api"
+	owner, err := claim.NewToken("legion", waitChild, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := claim.NewToken("legion", waitChild, claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.DeletePlan(ctx, tx, waitChild, waitGeneration); err != nil {
+			return err
+		}
+		err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: waitChild, Generation: waitGeneration, Version: 2,
+			Source: record.PlanSourceOwner, ArtifactID: "plan-child", GivenBy: owner, GivenAt: rig.now, PartsOnly: true},
+			[]record.PlanTask{{Issue: waitChild, Generation: waitGeneration, Task: part, PlanVersion: 2, BlockID: "api-block",
+				State: record.TaskRunning, Place: stepPlace(1)}},
+			[]record.PlanStep{{Issue: waitChild, Generation: waitGeneration, Task: part, Position: 1,
+				Role: string(claim.RoleTester), Type: plan.TypeTesting, Agent: claim.Agent(claim.RoleTester)}})
+		if err != nil {
+			return err
+		}
+		return records.MarkSubWorkflowStarted(ctx, tx, waitChild)
+	})
+	started := func(ended bool) record.Run {
+		return seedRunAt(t, rig.pool, waitChild, waitGeneration, record.StepPlace{Task: part, Kind: record.PlaceStep, Place: 1},
+			worker, record.RunEntry{}, rig.now, !ended)
+	}
+	complete := func() record.Run {
+		t.Helper()
+		run := started(true)
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			if err := records.SetPassedHead(ctx, tx, waitChild, waitGeneration, part, headTwo); err != nil {
+				return err
+			}
+			return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, waitChild, waitGeneration, part), stepPlace(1), record.TaskDone)
+		})
+		return run
+	}
+	reportOf := func(run record.Run) intake.SubWorkflowReported {
+		return intake.SubWorkflowReported{Issue: waitChild, Generation: waitGeneration, Version: 2, By: owner,
+			Heads:  map[string]string{waitRepo: headTwo},
+			Tasks:  map[string]record.SubWorkflowTaskFence{part: {Place: run.Ref.Place(), Starts: run.Ref.Starts(), PassedHead: headTwo}},
+			Inputs: []record.SubWorkflowInput{{Task: part, Repo: waitRepo, Head: headTwo}}}
+	}
+	assertRefused := func(report intake.SubWorkflowReported, code string) {
+		t.Helper()
+		if result := rig.fact(report); result.Refusal == nil || result.Refusal.Code != code {
+			t.Fatalf("report answer = %+v, want %s", result, code)
+		}
+	}
+	binding := func() record.SubWorkflow {
+		t.Helper()
+		var b record.SubWorkflow
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			var err error
+			b, _, err = record.NewStore().SubWorkflowOf(ctx, tx, waitChild)
+			return err
+		})
+		return b
+	}
+	assertRefused(reportOf(started(false)), "PARTS_NOT_DONE")
+	first := reportOf(complete())
+	wrong := first
+	wrong.Inputs = nil
+	assertRefused(wrong, "PARTS_NOT_JOINED")
+	seedRunClaim(t, rig.pool, waitChild, claim.RoleArchitect, waitGeneration, "working", "", "current-manager")
+	for _, session := range []string{"replaced-manager", "current-manager"} {
+		actor := intake.WithArchitectSession(ctx, owner, session)
+		read, err := intake.ApplyFact(actor, countedFixturePool(rig.pool), "api", "report-"+session, first, rig.engine, admissionStub{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if session == "replaced-manager" {
+			if read.Refusal == nil || read.Refusal.Code != "GRANT_REVOKED" {
+				t.Fatalf("report from the replaced manager's session = %+v, want GRANT_REVOKED", read)
+			}
+		} else {
+			mustTake(t, "current manager's report of a finished part", read)
+		}
+	}
+	old := binding()
+	if !old.ReportCurrent || old.ReportRevision != 1 {
+		t.Fatalf("first accepted report = %+v, want current revision 1", old)
+	}
+	if got := rig.rows(waitRoot, string(record.OutboxKindSubWorkflowInclusion)); got != 2 {
+		t.Fatalf("inclusion reads queued at the merge and at the first report = %d, want 2", got)
+	}
+	rig.fact(first)
+	if got := binding().ReportRevision; got != old.ReportRevision {
+		t.Fatalf("identical report changed revision from %d to %d", old.ReportRevision, got)
+	}
+	applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, waitChild, waitGeneration, part), stepPlace(1), record.TaskRunning); err != nil {
+			return err
+		}
+		return rig.engine.subWorkflowChanged(ctx, tx, waitChild)
+	})
+	if got := binding(); got.ReportCurrent || got.ReportRevision <= old.ReportRevision {
+		t.Fatalf("report after a return = %+v, want an invalidated higher revision", got)
+	}
+	current := reportOf(complete())
+	assertRefused(first, "REPORT_STALE")
+	mustTake(t, "replacement report at the same head", rig.fact(current))
+	request := record.SubWorkflowInclusionRequest{Issue: waitRoot, Generation: waitGeneration,
+		Repo: waitRepo, Number: waitRootNumber, Head: headOne, MergeCommit: waitRootMerge, Children: []string{waitChild}}
+	rig.fact(intake.SubWorkflowIncluded{Request: request, Children: map[string]int64{waitChild: old.ReportRevision}})
+	if issue := rig.issue(waitChild); issue.Merge.Merged() || issue.Phase == phase.Verifying {
+		t.Fatalf("the old read started verification: %+v", issue)
+	}
+	taken := intake.SubWorkflowIncluded{Request: request, Children: map[string]int64{waitChild: binding().ReportRevision}}
+	rig.fact(taken)
+	rig.fact(taken)
+	rig.entryStands(waitChild, waitRootNumber, waitRootMerge, headOne)
+	rig.read(waitChild, answerOf(waitChild, nil, noResult("verified", waitRootMerge)))
+	rig.stands(waitChild, phase.Verifying, "testing")
+	rig.read(waitChild, answerOf(waitChild, nil, passing("verified", waitRootMerge)))
+	rig.stands(waitChild, phase.Done, "done")
+	if got := rig.statusWrites(waitChild, "done"); got != 1 {
+		t.Fatalf("the canonical child's done writes = %d, want 1", got)
+	}
+}
