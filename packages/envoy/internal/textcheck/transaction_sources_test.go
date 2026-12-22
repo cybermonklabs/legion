@@ -189,8 +189,9 @@ type inventoriedTransaction struct {
 // queue, the task progress beside it, the block index's scope read and window write, the steps
 // count, the Inbox's ask-thread reads, the read of stored display trees, the cache replay's ranges,
 // the read of a project's repositories, a room load's search for the rows that hold landed guarded
-// parts, the event store's boot snapshot and the ClickHouse runner's key, and two test hooks, keyed
-// by the function that opens each, as transactionSources keys a function.
+// parts, the event store's boot snapshot, the ClickHouse runner's key and the Legion phase work's
+// whole-log read of its session pairs, and two test hooks, keyed by the function that opens each,
+// as transactionSources keys a function.
 // Each function must be in the server program, its way in transactionWays, and its bound held where
 // it names one.
 var transactions = map[string]inventoriedTransaction{
@@ -206,6 +207,9 @@ var transactions = map[string]inventoriedTransaction{
 	"internal/dispatch/refs.ScopeSources": {way: "a read-only transaction that may run again (Pool.RunReadOnly)", bound: transactionBound{
 		function: "internal/dispatch/refs.ScopeSources", text: "scopeSourcesBegin",
 		why: "one read in a read-only transaction of its own whose BEGIN carries statement_timeout scopeSourcesBound (3.5 s), in force before the read is parsed (scopeSourcesBegin); the server ends it there before the client's scopeSourcesDeadline (5 s); each of its arms reads asks and comments through an index of the column that names the document, so its work follows the document's own sources, not the tables' size"}},
+	"internal/dispatch/legion.readSessionIssues": {way: "a read-only transaction that may run again (Pool.RunReadOnly)", bound: transactionBound{
+		function: "internal/dispatch/legion.readSessionIssues", text: "sessionPairsBegin",
+		why: "the whole-log read of the (issue, session) pairs of the Legion phase work (PhaseWorkKeys, which the Legion facts consumer's whole read of a project makes), one read in a read-only transaction of its own whose BEGIN carries statement_timeout sessionPairsBound (3.5 s), in force before the read is parsed (sessionPairsBegin); the server ends it there before the client's sessionPairsDeadline (5 s), and the facts pass it fails runs again legionfacts.PassRetry later. It reads issue_sessions whole, one row per pair, and no row of events, so its pages follow the log's pairs and not its events. Its narrow shape (PhaseWorkOf) is a query sent with no begin that reads issue_sessions through its primary key, its rows the answer's alone; no timer bounds it"}},
 	"internal/dispatch/api.readProjectRepositories": {way: "Pool.BeginTx", bound: transactionBound{
 		function: "internal/dispatch/api.readProjectRepositories", text: "ProjectRepositoriesBegin",
 		why: "GET /api/v2/access/projects/{key}/repositories, one read-only repeatable-read transaction of two reads, the project's row by its key and then refs.ProjectRepositories, whose BEGIN (refs.ProjectRepositoriesBegin) sets transaction_timeout to 0 and then 4.5 s, which ends the whole transaction whatever holds it, and statement_timeout ProjectRepositoriesBound (3.5 s) for each statement, all in force before the first statement is parsed; the server ends a read there before the client's projectRepositoriesDeadline (4.5 s from the read's start). It reads the project's keys from issues_project_keys and, once the fill of issue_resolved reads done, each other table only at those keys, one array, by an index-only scan of a covering index (migrations 20261217081055 to 20261217081057 and 20261217091456; the links by their primary key), so its pages follow the project's own rows, not the tables' sizes: on the priorities corpus with 10,000 head rows, 8,000 merged pull requests and 12,000 links, 254 pages for the largest project (0.17 s at 0.687 ms a page), its 7,621 issues and some 12,000 pull request and link rows, under custom and generic plans, about 2,500 (1.7 s) for a project ten times that, where the statement that walks each chain and joins each table to issues touched 24,006 for the largest (16.5 s). Until the fill is done it walks each issue's chain, which the bound ends where it runs past"}},
