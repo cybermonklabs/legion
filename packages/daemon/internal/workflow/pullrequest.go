@@ -952,10 +952,13 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // is a stacked merge, and the architect is told how the issue leaves the workflow, as for the same
 // merge with no link. A merge of another pull request of the issue's set is mergedNotOwn's. In
 // each case, a merge advances production checks waiting for its branch: they open when a later
-// merge reaches the default branch or a base that is not another issue's branch. No merge opens a
-// production check while its issue runs (dispatch://INFRA-5910 D6): the move into verifying writes
-// the newest merge of the set as the snapshot, at which the close reads the checks (takeCarried,
-// keepMergeOfRun), and each merge of the run opens its own check in verifying or at the leave. A
+// merge reaches the default branch or a base that is not another issue's branch. The take of a
+// task's own merge opens the production check of that merge, an early take's while the issue's
+// other tasks still run among them, where the project checks production and no issue beneath the
+// issue is open (takeCarried, openTakenMergeCheck). No other merge opens a production check while
+// its issue runs (dispatch://INFRA-5910 D6): the move into verifying writes the newest merge of the
+// set as the snapshot, at which the close reads the checks (takeCarried, keepMergeOfRun), and each
+// other merge of the run opens its own check in verifying or at the leave. A
 // merge that GitHub made before the issue's run began, of a pull request the
 // record holds open (a row a clear kept, whose merge event GitHub delivers late) or closed (one
 // whose reopen has not reached the daemon), records nothing of the pull request and is asked before
