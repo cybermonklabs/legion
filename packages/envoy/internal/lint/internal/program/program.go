@@ -523,7 +523,9 @@ type Value struct {
 	Method    int
 }
 
-// Call is one call of a function's body.
+// Call is one call of a function's body, a range statement's call of the func value it ranges
+// over among them (RangeCall): at the range keyword, with one argument, the loop body as its
+// yield, which Funcs reads as inert.
 type Call struct {
 	At Pos
 	// Names is the function or the interface method the call names, or the literal it calls in

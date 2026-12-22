@@ -725,7 +725,8 @@ func (r *reader) passes(h *node, c *call, index int, n *node) bool {
 // -1 its receiver, the elements of a slice c spreads at index: read from n's syntax in package
 // api, and from the call's func arguments (program.Call.Funcs) in any other package. A wrap call
 // of routeLayers' loop passes the next layer, which every walk enters from the route table
-// (readLayers), so it brings no function.
+// (readLayers), so it brings no function, and a range statement's call (rangeCall) the loop body,
+// whose calls are n's own, so it calls nothing besides.
 func (r *reader) funcArgument(n *node, c *call, index int) value {
 	unread := value{kind: program.ReadUnread, name: "argument the census reads nothing of"}
 	switch {
@@ -733,6 +734,11 @@ func (r *reader) funcArgument(n *node, c *call, index int) value {
 		return unread
 	case r.layerTable.calls[c].runs == "wrap":
 		return value{kind: program.ReadNil}
+	case n.api && c.expr != nil && r.rangeOf[c.expr] != nil:
+		if index != 0 {
+			return unread
+		}
+		return value{kind: program.ReadInert}
 	case n.api:
 		if c.expr == nil {
 			return unread
@@ -798,6 +804,9 @@ func (r *reader) callArity(n *node, c *call) int {
 	case c == nil:
 		return -1
 	case n.api && c.expr != nil:
+		if r.rangeOf[c.expr] != nil {
+			return 1
+		}
 		return len(c.expr.Args)
 	case !n.api && c.site != nil:
 		return c.site.Call.Arity

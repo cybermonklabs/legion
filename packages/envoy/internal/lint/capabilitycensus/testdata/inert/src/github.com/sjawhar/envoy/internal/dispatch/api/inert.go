@@ -39,6 +39,8 @@ func (s *server) handleInertLate(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	for range (lateStates{s: s, w: w, r: r}).States {
+	}
 	WriteJSON(w, http.StatusOK, nil)
 }
 
@@ -55,6 +57,23 @@ func refuseLateClosed(state string) error {
 		return errorf(apicode.IssueClosed, "the issue closed late")
 	}
 	return nil
+}
+
+// lateStates visits the late route's states. States refuses a state that closed while ranged and
+// writes that refusal itself, so the range in handleInertLate, which calls States, reaches a rule
+// the route's judge does not.
+type lateStates struct {
+	s *server
+	w http.ResponseWriter
+	r *http.Request
+}
+
+func (l lateStates) States(yield func(string) bool) {
+	if l.r.Header.Get("State") == "ranged" {
+		l.s.writeHandlerError(l.w, l.r, errorf(apicode.IssueClosed, "the issue closed while ranged"))
+		return
+	}
+	yield("open")
 }
 
 func (s *server) judgeInertForms(input string) (*ruleAtCall, error) {
@@ -157,6 +176,7 @@ func checkInertForms(ctx context.Context, path pathValues, state string) error {
 	board := new(plantinert.Board)
 	board.Pin(state, 1, noteState)
 	board.Show(state, state)
+	plantinert.Toll(plantinert.Tones{})
 	if plantinert.OnceBounded() != nil || plantinert.Shaped(ctx, state) != nil || plantinert.Pinged(ctx, state) != nil {
 		return nil
 	}

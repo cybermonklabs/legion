@@ -626,7 +626,8 @@ func placeOf(n *node, pos program.Pos) place {
 }
 
 // readSyntax reads an api function from its syntax: each call its own body makes, a go and a
-// deferred one among them, and each literal it declares.
+// deferred one among them, a range statement's call of the func value it ranges over (rangeCall),
+// and each literal it declares.
 func (w *writesWalk) readSyntax(n *node) {
 	sites := map[report.Site][]*program.CallSite{}
 	if n.fn != nil {
@@ -642,6 +643,10 @@ func (w *writesWalk) readSyntax(n *node) {
 			return false
 		case *ast.CallExpr:
 			w.readCall(n, x, w.siteAt(x, sites), forms)
+		case *ast.RangeStmt:
+			if made := w.c.rangeCall(x); made != nil {
+				w.readCall(n, made, w.siteAt(made, sites), forms)
+			}
 		}
 		return true
 	})
@@ -649,7 +654,7 @@ func (w *writesWalk) readSyntax(n *node) {
 
 // siteAt is the call the summary keeps at x's place, nil where it keeps none.
 func (w *writesWalk) siteAt(x *ast.CallExpr, sites map[report.Site][]*program.CallSite) *program.CallSite {
-	at, ok := report.SiteOf(w.c.pass, x.Pos())
+	at, arity, ok := w.c.callPlace(x)
 	if !ok {
 		return nil
 	}
@@ -658,7 +663,7 @@ func (w *writesWalk) siteAt(x *ast.CallExpr, sites map[report.Site][]*program.Ca
 		name = w.c.siteName(fn)
 	}
 	for _, held := range sites[at] {
-		if held.Name == name && held.Call.Arity == len(x.Args) {
+		if held.Name == name && held.Call.Arity == arity {
 			return held
 		}
 	}

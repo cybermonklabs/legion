@@ -710,3 +710,17 @@ func (b *Board) Show(board, frame string) {
 		pin(frame)
 	}
 }
+
+// Tones rings, in Each, a tone no non-test file stores. Toll ranges over Each as a method value,
+// which runs Each with the loop body as its yield, so Each's call of ring reports.
+type Tones struct{ ring func() }
+
+func (t Tones) Each(yield func(string) bool) {
+	t.ring()
+	yield("tone")
+}
+
+func Toll(t Tones) {
+	for range t.Each {
+	}
+}

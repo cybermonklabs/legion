@@ -241,9 +241,13 @@ type reader struct {
 	// api are package api's functions, by declaration, by literal and by site.
 	byObject map[*types.Func]*node
 	byLit    map[*ast.FuncLit]*node
-	all      []*node
-	named    map[string][]*node
-	codes    map[string]code
+	// ranged is the call each range statement of package api's syntax makes of the func value it
+	// ranges over (rangeCall), and rangeOf the statement of each such call.
+	ranged  map[*ast.RangeStmt]*ast.CallExpr
+	rangeOf map[*ast.CallExpr]*ast.RangeStmt
+	all     []*node
+	named   map[string][]*node
+	codes   map[string]code
 	// held are the literals each function of the program holds in its own body (Func.Within), and
 	// declares each declared function's literals at any depth (Func.Declaring).
 	held, declares map[*program.Func][]*program.Func
@@ -384,6 +388,7 @@ func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File, ta
 	r := &reader{
 		pass: pass, prog: prog, nodes: map[*program.Func]*node{}, byObject: map[*types.Func]*node{},
 		byLit: map[*ast.FuncLit]*node{}, named: map[string][]*node{}, codes: map[string]code{},
+		ranged: map[*ast.RangeStmt]*ast.CallExpr{}, rangeOf: map[*ast.CallExpr]*ast.RangeStmt{},
 		held: map[*program.Func][]*program.Func{}, declares: map[*program.Func][]*program.Func{},
 		mappedTypes: map[string][]code{}, mappedVars: map[string][]code{}, refusalVars: map[string][]code{}, tests: map[*node][]callerTest{},
 		sinkTable: sinkTable{answerers: table.StatusAnswerers, readers: table.StatusReaders, noStatus: table.NoStatus, serveHTTP: table.ServeHTTP},
@@ -896,8 +901,9 @@ func (r *reader) rowCallee(site *program.CallSite, callee *node) bool {
 	return r.rowTypes[receiver]
 }
 
-// readOwnCalls reads an api function's calls from its syntax, each matched to the call the
-// summary keeps at its place, and the literals its body declares that the walk enters with it.
+// readOwnCalls reads an api function's calls from its syntax, a range statement's call of the
+// func value it ranges over among them (rangeCall), each matched to the call the summary keeps at
+// its place, and the literals its body declares that the walk enters with it.
 func (r *reader) readOwnCalls(n *node) {
 	var sites map[report.Site][]*program.CallSite
 	if n.fn != nil {
@@ -920,6 +926,10 @@ func (r *reader) readOwnCalls(n *node) {
 			c := r.callOf(x, sites)
 			c.goes = goes[x]
 			n.calls = append(n.calls, c)
+		case *ast.RangeStmt:
+			if made := r.rangeCall(x); made != nil {
+				n.calls = append(n.calls, r.callOf(made, sites))
+			}
 		}
 		return true
 	})
@@ -932,13 +942,13 @@ func (r *reader) readOwnCalls(n *node) {
 func (r *reader) callOf(c *ast.CallExpr, sites map[report.Site][]*program.CallSite) *call {
 	fn := r.calledFunc(c)
 	each := &call{expr: c, called: fn}
-	if site, ok := report.SiteOf(r.pass, c.Pos()); ok {
+	if site, arity, ok := r.callPlace(c); ok {
 		name := ""
 		if fn != nil {
 			name = r.siteName(fn)
 		}
 		for _, held := range sites[site] {
-			if held.Name == name && held.Call.Arity == len(c.Args) {
+			if held.Name == name && held.Call.Arity == arity {
 				each.site = held
 				break
 			}
@@ -969,6 +979,32 @@ func (r *reader) callOf(c *ast.CallExpr, sites map[report.Site][]*program.CallSi
 	r.hookCallees(each)
 	r.readImplements(each)
 	return each
+}
+
+// rangeCall is the call x, a range statement of package api's syntax over a func value, makes of
+// that value (program.RangeCall), made once; nil for a range over any other value.
+func (r *reader) rangeCall(x *ast.RangeStmt) *ast.CallExpr {
+	if made, ok := r.ranged[x]; ok {
+		return made
+	}
+	made := program.RangeCall(r.pass.TypesInfo, x)
+	r.ranged[x] = made
+	if made != nil {
+		r.rangeOf[made] = x
+	}
+	return made
+}
+
+// callPlace is where the summary keeps c, a call of package api's syntax, and how many arguments
+// it passes there: a range statement's call (rangeCall) at its range keyword, with the loop body
+// as its one argument.
+func (r *reader) callPlace(c *ast.CallExpr) (report.Site, int, bool) {
+	at, arity := c.Pos(), len(c.Args)
+	if ranged := r.rangeOf[c]; ranged != nil {
+		at, arity = ranged.Range, 1
+	}
+	site, ok := report.SiteOf(r.pass, at)
+	return site, arity, ok
 }
 
 // collects reports whether c is a call of pgx, whose callees are the functions it runs, and none it

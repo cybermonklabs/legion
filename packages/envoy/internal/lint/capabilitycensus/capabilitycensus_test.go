@@ -928,7 +928,10 @@ func TestEachStoppedInsertNamesItsTableAndAnUpsertItsUpdates(t *testing.T) {
 // runs the loop body as its yield (Anchored); one handed to a function that stores the parameter
 // is unread (Hold). A field's map or slice element at any depth holds each write of an element
 // through the field or a local sharing the map (Hub, Viewers), and a map one hands to a function
-// that writes it is unread (Board).
+// that writes it is unread (Board). A range over a func value is a call of it with the loop body
+// as its yield: the late route's range runs lateStates.States, whose refusal is a rule the route's
+// judge does not reach, and Toll's range over the method value Tones.Each runs Each, whose call of
+// an unstored tone reports.
 func TestACallThatRunsNothingARuleReadsCallsNothing(t *testing.T) {
 	t.Parallel()
 	census := inertCensus(t)
@@ -945,13 +948,13 @@ func TestAnInterfaceTheTableNamesRunsTheTypesItLists(t *testing.T) {
 	census.Implementers = map[string][]string{"plantinert.Pinger": {"plantinert.ghost"}, "plantinert.Unmet": nil}
 	plant := "internal/dispatch/plantinert/inert.go"
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "inert"), newAnalyzer(census), linttest.Unmatched, apiTree),
-		inertReports[0], inertReports[1], inertReports[2],
+		inertReports[0], inertReports[1], inertReports[2], inertReports[3], inertReports[4],
 		reported(plant, 330, checkUnread, "plantinert.Pinged", "it calls plantinert.Pinger.Ping, whose implementers in Census.Implementers include "+
 			"plantinert.ghost, which package api's program does not hold"),
-		inertReports[3], inertReports[4],
+		inertReports[5], inertReports[6],
 		reported(plant, 3, checkUnread, "plantinert.Unmet", "Census.Implementers names it, and no call a walk enters runs a method of it"),
-		inertReports[5], inertReports[6], inertReports[7], inertReports[8], inertReports[9], inertReports[10],
-		inertReports[11], inertReports[12], inertReports[13], inertReports[14],
+		inertReports[7], inertReports[8], inertReports[9], inertReports[10], inertReports[11], inertReports[12],
+		inertReports[13], inertReports[14], inertReports[15], inertReports[16], inertReports[17],
 	)
 }
 
@@ -979,6 +982,10 @@ func inertCensus(t *testing.T) Census {
 
 // inertReports are the reports of the inert tree under its table (inertCensus).
 var inertReports = []string{
+	reported("internal/dispatch/api/inert.go", 71, checkMatrix, "api.lateStates.States", "POST /api/v2/inert/late: api.lateStates.States has no state "+
+		"in a capabilityMatrixStates literal"),
+	reported("internal/dispatch/api/inert.go", 71, checkRule, "api.lateStates.States", "POST /api/v2/inert/late: api.lateStates.States "+
+		"(internal/dispatch/api/inert.go:71) 409 ISSUE_CLOSED, from its handler, is not reached from its judge"),
 	reported("internal/dispatch/plantinert/inert.go", 218, checkCarry, "plantinert.NewHook", "its parameter 0, which the judge passes a function, is stored, "+
 		"returned or captured, so the census cannot tell that the judge carries what that function answers: call the parameter, or hand it on, and nothing else"),
 	reported("internal/dispatch/plantinert/inert.go", 230, checkUnread, "plantinert.Probe.Run", "it calls p.check, which plantinert.NewProbe stores from its "+
@@ -996,6 +1003,8 @@ var inertReports = []string{
 	reported("internal/dispatch/plantinert/inert.go", 603, checkUnread, "plantinert.holdSteps", "it calls its parameter 0, which a call of "+
 		"plantinert.holdSteps passes a value the census cannot follow"),
 	reported("internal/dispatch/plantinert/inert.go", 710, checkUnread, "plantinert.Board.Show", "it calls pin, a func value the census cannot follow"),
+	reported("internal/dispatch/plantinert/inert.go", 719, checkUnread, "plantinert.Tones.Each", "it calls t.ring, plantinert.Tones.ring, a func-typed "+
+		"variable or field that no non-test file of its package stores"),
 	reported("internal/dispatch/plantinert/outside.go", 20, checkUnread, "plantinert.releaseHeld", "it calls heldStep, plantinert.heldStep, a func-typed "+
 		"variable or field that no non-test file of its package stores"),
 	reported("internal/dispatch/plantinert/outside.go", 27, checkUnread, "plantinert.HeldOutside", "it calls release, a func value that is no function "+

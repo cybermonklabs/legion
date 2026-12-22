@@ -93,13 +93,15 @@ type builder struct {
 	nodes    []*node
 	declared map[*types.Func]*node
 	literals map[*ast.FuncLit]*node
-	files    map[string]int
-	places   map[*token.File]int // each file's place in Files, -1 outside the module directory
-	refs     map[Ref]int
-	strs     map[string]int
-	ifaces   map[string]int
-	keyer    *Keyer
-	writers  map[*types.TypeName]bool
+	// ranges is the range statement each range call of the package's bodies makes (RangeCall).
+	ranges  map[*ast.CallExpr]*ast.RangeStmt
+	files   map[string]int
+	places  map[*token.File]int // each file's place in Files, -1 outside the module directory
+	refs    map[Ref]int
+	strs    map[string]int
+	ifaces  map[string]int
+	keyer   *Keyer
+	writers map[*types.TypeName]bool
 	// unkept is what each function of the closure no summary keeps runs outside the module
 	// (Package.Unkept), and reached what each function of the package does (reaches).
 	unkept  map[Ref][]outsideRef
@@ -219,6 +221,7 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 		carriers: map[Ref][]int{},
 		declared: map[*types.Func]*node{},
 		literals: map[*ast.FuncLit]*node{},
+		ranges:   map[*ast.CallExpr]*ast.RangeStmt{},
 		files:    map[string]int{},
 		places:   map[*token.File]int{},
 		refs:     map[Ref]int{},
@@ -469,11 +472,30 @@ func (b *builder) collectCalls(n *node) {
 					}
 					return false
 				}
+			case *ast.RangeStmt:
+				if made := RangeCall(b.pass.TypesInfo, x); made != nil {
+					b.ranges[made] = x
+					c := &call{expr: made, flags: flags, first: -1}
+					_, c.runsResult = ast.Unparen(made.Fun).(*ast.CallExpr)
+					b.resolveCall(n, c)
+					n.calls = append(n.calls, c)
+				}
 			}
 			return true
 		})
 	}
 	visit(n.body, 0)
+}
+
+// RangeCall is the call a range statement over a func value makes of that value, as a call
+// through it with the loop body as its yield, which runs only what the body's own function runs:
+// one argument, which its syntax holds none of, and its place the range keyword (Call.At); nil
+// where the statement ranges over any other value.
+func RangeCall(info *types.Info, x *ast.RangeStmt) *ast.CallExpr {
+	if !isFuncType(info.TypeOf(x.X)) {
+		return nil
+	}
+	return &ast.CallExpr{Fun: x.X, Lparen: x.X.End(), Rparen: x.X.End()}
 }
 
 // callsExit reports whether c calls os.Exit.
@@ -1136,6 +1158,10 @@ func (b *builder) recordCalls(n *node, kept []*call) []Call {
 	calls := make([]Call, len(kept))
 	for index, c := range kept {
 		record := Call{At: b.pos(c.expr.Pos()), Flags: c.flags, Arity: len(c.expr.Args), Kept: b.kept(n.keeping.Calls[c.expr])}
+		if ranged := b.ranges[c.expr]; ranged != nil {
+			record.At, record.Arity = b.pos(ranged.Range), 1
+			record.Funcs = append(record.Funcs, ArgFrom{Index: 0, From: []Read{{Kind: ReadInert, Name: b.str("")}}})
+		}
 		if c.first < 0 {
 			record.Flags |= Unordered
 		}
