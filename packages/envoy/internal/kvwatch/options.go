@@ -146,9 +146,9 @@ func WithRereadDelay(delay time.Duration) Option {
 }
 
 // ReadWaits reports the watcher's scan idle timeout (ScanIdleTimeout, 10 s, unless
-// WithScanIdleTimeout or WithRereadBackoff set another) and its wait before it reads the bucket
-// again after a timed-out scan (RereadDelay, 5 s, unless WithRereadDelay set another), so a caller's
-// test reads the waits its options gave the watcher. Both are fixed when New returns.
+// WithScanIdleTimeout or WithRereadBackoff set another) and its re-read wait (RereadDelay, 5 s,
+// unless WithRereadDelay set another; rereadDelay says which re-reads wait it), so a caller's test
+// reads the waits its options gave the watcher. Both are fixed when New returns.
 func (w *Watcher) ReadWaits() (scanIdle, reread time.Duration) {
 	return w.scanIdle, w.rereadWait
 }

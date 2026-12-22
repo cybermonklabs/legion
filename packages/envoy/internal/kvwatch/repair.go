@@ -187,8 +187,8 @@ func (w *Watcher) retire() {
 // generation began a read of its own, and through watch's expect, so a Rewatch that installs first
 // wins. A re-read whose setup fails (the stream read or the watcher's create; a recreated bucket
 // deleted again, say) logs a WARN naming cause and is armed again for the same generation after
-// RereadDelay, or its re-read backoff's next wait (armReread); the watcher it would have replaced
-// goes on, and so does whether its copy follows.
+// the wait rereadDelay chooses (armReread); the watcher it would have replaced goes on, and so does
+// whether its copy follows.
 //
 // A re-read that finds the handle's connection closed, which nats.go never opens again, is the
 // watcher's end instead: it records the terminal error and reports it, as closed does for a

@@ -29,7 +29,11 @@ func TestAReadsWaitForItsNewestRecordIsBoundedAndReported(t *testing.T) {
 	if !kvwatch.Waiting(r.w) {
 		t.Fatal("the read does not wait for its newest record as the test begins")
 	}
-	clock.advance(2*time.Minute + time.Second)
+	clock.advance(2*time.Minute - time.Second)
+	if err := r.w.ReadErr(); err != nil {
+		t.Fatalf("ReadErr a second before the 2m stale bound, with the read still waiting = %v, want nil", err)
+	}
+	clock.advance(2 * time.Second)
 	if err := r.w.ReadErr(); !errors.Is(err, kvwatch.ErrReadIncomplete) || !strings.Contains(err.Error(), "still waiting") {
 		t.Fatalf("ReadErr once a wait still under way has outlasted the 2m stale bound = %v, want %v naming the wait", err, kvwatch.ErrReadIncomplete)
 	}
