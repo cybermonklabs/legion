@@ -28,7 +28,11 @@ const repositoryCIVersion = 20261222064550
 // its last removal; 9 merged on its removal of reason MERGE; 8 was dropped by hand; 11 merged into
 // release, and 14 closed unmerged. A queue delivery's updated_at is hours before its receipt.
 // In acme/edits, head 5555 of pull request 21 has a CI run its push started and, 20 minutes later,
-// a PR title run its edit started: each run is made just after the delivery that started it.
+// a PR title run its edit started: each run is made just after the delivery that started it, and an
+// edit was received 100 ms after the push. In acme/later, head 6666 of pull request 31 has a CI run
+// its push started on 2026-12-10 and another a label started on 2026-12-12, on a self-hosted pool
+// whose label names no cores and a GitHub-hosted runner; on 2026-12-12 CI also ran by hand, and a
+// push's Lint run completed while its job's last delivery says it is still running.
 const repositoryCIFixture = `INSERT INTO events.ci_runs (repository, run_id, run_attempt, action, action_rank, status, conclusion, name, path, event, head_branch, head_sha, pull_requests, created_at, run_started_at, updated_at, delivery_id, received_at, written_at) VALUES
 ('acme/widgets', 100, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', [7], '2026-12-10 10:00:00', '2026-12-10 10:00:05', '2026-12-10 10:26:05', 'r100', '2026-12-10 10:26:05', now64(3)),
 ('acme/widgets', 101, 1, 'completed', 3, 'completed', 'success', 'PR title', '.github/workflows/pr-title.yml', 'pull_request_target', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', [7], '2026-12-10 10:00:02', '2026-12-10 10:00:03', '2026-12-10 10:00:45', 'r101', '2026-12-10 10:00:45', now64(3)),
@@ -87,7 +91,20 @@ INSERT INTO events.ci_jobs (repository, run_id, run_attempt, job_id, action, act
 ('acme/edits', 2101, 1, 21011, 'completed', 4, 'completed', 'success', 'pr-title', 'PR title', 'edit', '5555555555555555555555555555555555555555', ['ubuntu-24.04'], 'GitHub Actions 22', '2026-12-10 09:20:02', '2026-12-10 09:20:05', '2026-12-10 09:20:35', 'j21011', '2026-12-10 09:20:35', now64(3), 'GitHub Actions', 'main', [], 1);
 INSERT INTO events.github_deliveries (fact_key, delivery_id, event_id, repository, kind, action, number, received_at, payload, subject, written_at) VALUES
 ('github.e1', 'e1', 'ee1', 'acme/edits', 'pr', 'synchronize', 21, '2026-12-10 09:00:00.200', '{"action":"synchronize","number":21,"head_sha":"5555555555555555555555555555555555555555"}', 'notifications.github.acme.edits.pull_request', now64(3)),
-('github.e2', 'e2', 'ee2', 'acme/edits', 'pr', 'edited', 21, '2026-12-10 09:20:00.100', '{"action":"edited","number":21,"head_sha":"5555555555555555555555555555555555555555"}', 'notifications.github.acme.edits.pull_request', now64(3));`
+('github.e2', 'e2', 'ee2', 'acme/edits', 'pr', 'edited', 21, '2026-12-10 09:20:00.100', '{"action":"edited","number":21,"head_sha":"5555555555555555555555555555555555555555"}', 'notifications.github.acme.edits.pull_request', now64(3)),
+('github.e3', 'e3', 'ee3', 'acme/edits', 'pr', 'edited', 21, '2026-12-10 09:00:00.300', '{"action":"edited","number":21,"head_sha":"5555555555555555555555555555555555555555"}', 'notifications.github.acme.edits.pull_request', now64(3)),
+('github.l1', 'l1', 'el1', 'acme/later', 'pr', 'synchronize', 31, '2026-12-10 09:00:00.200', '{"action":"synchronize","number":31,"head_sha":"6666666666666666666666666666666666666666"}', 'notifications.github.acme.later.pull_request', now64(3)),
+('github.l2', 'l2', 'el2', 'acme/later', 'pr', 'labeled', 31, '2026-12-12 09:00:00.500', '{"action":"labeled","number":31,"head_sha":"6666666666666666666666666666666666666666"}', 'notifications.github.acme.later.pull_request', now64(3));
+INSERT INTO events.ci_runs (repository, run_id, run_attempt, action, action_rank, status, conclusion, name, path, event, head_branch, head_sha, pull_requests, created_at, run_started_at, updated_at, delivery_id, received_at, written_at) VALUES
+('acme/later', 2200, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'later', '6666666666666666666666666666666666666666', [31], '2026-12-10 09:00:01', '2026-12-10 09:00:02', '2026-12-10 09:10:05', 'r2200', '2026-12-10 09:10:05', now64(3)),
+('acme/later', 2201, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'later', '6666666666666666666666666666666666666666', [31], '2026-12-12 09:00:01', '2026-12-12 09:00:02', '2026-12-12 09:10:05', 'r2201', '2026-12-12 09:10:05', now64(3)),
+('acme/later', 2202, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'workflow_dispatch', 'main', '7777777777777777777777777777777777777777', [], '2026-12-12 10:00:00', '2026-12-12 10:00:01', '2026-12-12 10:05:05', 'r2202', '2026-12-12 10:05:05', now64(3)),
+('acme/later', 2203, 1, 'completed', 3, 'completed', 'success', 'Lint', '.github/workflows/lint.yml', 'push', 'main', '7777777777777777777777777777777777777777', [], '2026-12-12 10:00:00', '2026-12-12 10:00:01', '2026-12-12 10:02:00', 'r2203', '2026-12-12 10:02:00', now64(3));
+INSERT INTO events.ci_jobs (repository, run_id, run_attempt, job_id, action, action_rank, status, conclusion, name, workflow_name, head_branch, head_sha, labels, runner_name, created_at, started_at, completed_at, delivery_id, received_at, written_at, runner_group_name, default_branch, steps, steps_read) VALUES
+('acme/later', 2200, 1, 22001, 'completed', 4, 'completed', 'success', 'ci-ok', 'CI', 'later', '6666666666666666666666666666666666666666', ['linux-ci-lane'], 'linux-ci-lane-runner-a', '2026-12-10 09:00:05', '2026-12-10 09:00:10', '2026-12-10 09:10:00', 'j22001', '2026-12-10 09:10:00', now64(3), 'Default', 'main', [], 1),
+('acme/later', 2201, 1, 22011, 'completed', 4, 'completed', 'success', 'ci-ok', 'CI', 'later', '6666666666666666666666666666666666666666', ['ubuntu-24.04'], 'GitHub Actions 31', '2026-12-12 09:00:05', '2026-12-12 09:00:10', '2026-12-12 09:10:00', 'j22011', '2026-12-12 09:10:00', now64(3), 'GitHub Actions', 'main', [], 1),
+('acme/later', 2202, 1, 22021, 'completed', 4, 'completed', 'success', 'ci-ok', 'CI', 'main', '7777777777777777777777777777777777777777', ['ubuntu-24.04'], 'GitHub Actions 32', '2026-12-12 10:00:05', '2026-12-12 10:00:10', '2026-12-12 10:05:00', 'j22021', '2026-12-12 10:05:00', now64(3), 'GitHub Actions', 'main', [], 1),
+('acme/later', 2203, 1, 22031, 'in_progress', 3, 'in_progress', '', 'lint', 'Lint', 'main', '7777777777777777777777777777777777777777', ['ubuntu-24.04'], 'GitHub Actions 33', '2026-12-12 10:00:05', '2026-12-12 10:00:10', NULL, 'j22031', '2026-12-12 10:00:10', now64(3), 'GitHub Actions', 'main', [], 1);`
 
 // repositoryCIDay is the window of the fixture's day, the arguments of a read of a view.
 const repositoryCIDay = "repository = 'Acme/Widgets', since = '2026-12-10 00:00:00', until = '2026-12-11 00:00:00'"
@@ -305,11 +322,102 @@ func TestRepositoryCIWaitsSplitIntoTheirCriticalPaths(t *testing.T) {
 	} else {
 		t.Log("control: with every earlier job of the run on the path, lint joins aaaa's parts")
 	}
-	replaceRepositoryCIView(t, store, "repository_ci_runs", "[1].1 = 'edited'", "[1].1 = 'no action'")
+	replaceRepositoryCIView(t, store, "repository_ci_runs", "toUInt8(trigger = 'edited') AS edit_triggered", "toUInt8(0) AS edit_triggered")
 	if got, want := query(edits), "5555555555555555555555555555555555555555\t1234\t2\t0\t0"; got != want {
 		t.Errorf("control: with no run typed edit-triggered, the head with an edit run reads %q, want %q", got, want)
 	} else {
 		t.Logf("control: with no run typed edit-triggered, head 5555 waits 1234 s, to its edit run's end, not 599 s")
+	}
+}
+
+// A head's runs and their triggers whatever the window. In acme/edits, an edit received 100 ms
+// after the push of head 5555 leaves the push's CI run push-triggered, so the head keeps its 599 s
+// wait. In acme/later, head 6666's first run is on 2026-12-10 and a label starts another on
+// 2026-12-12: the head starts on 2026-12-10 in a query of that day and of the week, with both runs
+// and a wait of 173,399 s, and a query of 2026-12-12 holds no head. Controls: with the delivery
+// received last deciding a run's trigger, the push's CI run reads edit-triggered and head 5555
+// drops out; and with a head's history read from its latest run in place of its first, the query of
+// 2026-12-12 takes head 6666 with its start that day.
+func TestRepositoryCIHeadsKeepTheirPushRunsAndStartWhateverTheWindow(t *testing.T) {
+	store := migratedStore(t)
+	store.StopReader(t)
+	loadRepositoryCIFixture(t, store)
+	query := func(sql string) string { return store.Query(t, telemetrytest.DispatchReader, sql) }
+	const edits = "SELECT head_sha, wait_seconds, runs, edit_runs, edit_run_seconds FROM events.repository_ci_waits(repository = 'acme/edits', since = '2026-12-10 00:00:00', until = '2026-12-11 00:00:00', required = ['ci-ok', 'pr-title'])"
+	const pushOnly = "5555555555555555555555555555555555555555\t599\t1\t1\t40"
+	if got := query(edits); got != pushOnly {
+		t.Errorf("head 5555, edited 100 ms after its push: %q, want %q", got, pushOnly)
+	}
+	const triggers = "SELECT run_id, trigger, edit_triggered FROM events.repository_ci_runs(repository = 'acme/edits', since = '2026-12-10 00:00:00', until = '2026-12-11 00:00:00') ORDER BY run_id"
+	if got, want := query(triggers), "2100\tsynchronize\t0\n2101\tedited\t1"; got != want {
+		t.Errorf("acme/edits' triggers:\n%s\nwant:\n%s", got, want)
+	}
+	later := "SELECT first_run_at, wait_seconds, runs FROM events.repository_ci_waits(repository = 'acme/later', since = '%s', until = '%s', required = ['ci-ok'])"
+	for _, window := range []struct{ since, until, want string }{
+		{"2026-12-10 00:00:00", "2026-12-11 00:00:00", "2026-12-10 09:00:01.000\t173399\t2"},
+		{"2026-12-06 00:00:00", "2026-12-13 00:00:00", "2026-12-10 09:00:01.000\t173399\t2"},
+		{"2026-12-12 00:00:00", "2026-12-13 00:00:00", ""},
+	} {
+		if got := query(fmt.Sprintf(later, window.since, window.until)); got != window.want {
+			t.Errorf("head 6666 read over [%s, %s): %q, want %q", window.since, window.until, got, window.want)
+		}
+	}
+	replaceRepositoryCIView(t, store, "repository_ci_runs",
+		"arrayExists(x -> x.1 IN ('opened', 'synchronize', 'reopened') AND x.3 = r.head_sha AND x.2 >= last.2 - INTERVAL 5 SECOND, near),", "false,")
+	if got := query(edits); got != "" {
+		t.Errorf("control: with the delivery received last deciding the trigger, head 5555 reads %q, want no head", got)
+	} else {
+		t.Log("control: with the delivery received last deciding the trigger, head 5555's push run reads edit-triggered and the head drops out")
+	}
+	replaceRepositoryCIView(t, store, "repository_ci_heads", "SELECT min(created_at) FROM events.ci_runs", "SELECT max(created_at) FROM events.ci_runs")
+	if got, want := query(fmt.Sprintf(later, "2026-12-12 00:00:00", "2026-12-13 00:00:00")), "2026-12-12 09:00:01.000\t599\t1"; got != want {
+		t.Errorf("control: with a head's history read from its latest run, the query of 2026-12-12 reads %q, want %q", got, want)
+	} else {
+		t.Log("control: with a head's history read from its latest run, the query of 2026-12-12 takes head 6666 with a start that day and a wait of 599 s")
+	}
+}
+
+// INFRA-4858's cost, R5 counts and R7 ceilings, and completeness, from the store's records. The
+// runner-minutes of acme/widgets' day priced by class: 85 standard 2-core minutes at $0.006, 60
+// minutes of the 16-core runner at $0.042, 377 self-hosted minutes on a 4-cpu pool at the 4-core
+// runner's $0.012, and acme/later's 10 minutes on a pool whose label names no cores unpriced. R5:
+// the day's 2 double runs over 10 minutes and the 3 jobs of its push to main; acme/later's run by
+// hand of CI and its run a label started on 2026-12-12. R7: the longest ended run of each job, Slow's
+// 3,598 s allowing 60 minutes, and the merge queue's longest wait, 1,260 s, allowing 45. Completeness:
+// acme/later's 10:00 hour holds two completed runs, one of whose jobs never completed, so half of
+// them hold every job ended. Control: with cancelled jobs among the ended runs, the cancelled apply
+// job's 21,600 s sets a ceiling of 360 minutes.
+func TestRepositoryCIPricesListCountsCeilingsAndCompleteness(t *testing.T) {
+	store := migratedStore(t)
+	store.StopReader(t)
+	loadRepositoryCIFixture(t, store)
+	query := func(sql string) string { return store.Query(t, telemetrytest.DispatchReader, sql) }
+	const later12 = "repository = 'acme/later', since = '2026-12-12 00:00:00', until = '2026-12-13 00:00:00'"
+	for _, check := range []struct{ name, sql, want string }{
+		{"prices", "SELECT runner_kind, price_class, jobs, runner_minutes, dollars_per_minute, dollars FROM events.repository_ci_runner_minutes(" + repositoryCIDay + ") ORDER BY runner_kind, price_class",
+			"GitHub-hosted larger\tlinux-16core\t1\t60\t0.042\t2.52\nGitHub-hosted standard\tlinux-2core\t10\t85\t0.006\t0.51\nnot collected\tlinux-2core\t1\t5\t0.006\t0.03\nself-hosted\tlinux-4core\t3\t377\t0.012\t4.524"},
+		{"unpriced", "SELECT runner_kind, price_class, runner_minutes, ifNull(toString(dollars), 'null') FROM events.repository_ci_runner_minutes(repository = 'acme/later', since = '2026-12-06 00:00:00', until = '2026-12-13 00:00:00') ORDER BY price_class",
+			"GitHub-hosted standard\tlinux-2core\t15\t0.09\nself-hosted\tunpriced:linux-ci-lane\t10\tnull"},
+		{"R5", "SELECT figure, items, runner_minutes FROM events.repository_ci_r5_counts(" + repositoryCIDay + ") ORDER BY figure",
+			"double run over 10 minutes\t2\t6\njob on a push to the default branch\t3\t361\nrun a label started\t0\t0\nrun by hand of a pull-request workflow\t0\t0"},
+		{"R5 of acme/later", "SELECT figure, items, runner_minutes FROM events.repository_ci_r5_counts(" + later12 + ") ORDER BY figure",
+			"double run over 10 minutes\t0\t0\njob on a push to the default branch\t1\t0\nrun a label started\t1\t10\nrun by hand of a pull-request workflow\t1\t5"},
+		{"R7", "SELECT path, name, longest_seconds, job_id, r7_ceiling_minutes FROM events.repository_ci_ceilings(" + repositoryCIDay + ") WHERE name IN ('build', 'slow', 'apply') ORDER BY path, name",
+			".github/workflows/ci.yml\tbuild\t1200\t2001\t45\n.github/workflows/slow.yml\tslow\t3598\t1201\t60"},
+		{"R7 of the queue", "SELECT max_seconds, r7_ceiling_minutes FROM events.repository_ci_wait_summary(" + repositoryCIRequired + ") WHERE kind = 'merge_group'", "1260\t45"},
+		{"completeness", "SELECT hour, runs, completed_runs, jobless_runs, runs_all_jobs_ended, share_all_jobs_ended FROM events.repository_ci_completeness(" + later12 + ") ORDER BY hour",
+			"2026-12-12 09:00:00\t1\t1\t0\t1\t1\n2026-12-12 10:00:00\t2\t2\t0\t1\t0.5"},
+	} {
+		if got := query(check.sql); got != check.want {
+			t.Errorf("%s:\n%s\nwant:\n%s", check.name, got, check.want)
+		}
+	}
+	replaceRepositoryCIView(t, store, "repository_ci_ceilings", "WHERE ran = 1 AND conclusion != 'cancelled'", "WHERE ran = 1")
+	apply := "SELECT longest_seconds, r7_ceiling_minutes FROM events.repository_ci_ceilings(" + repositoryCIDay + ") WHERE name = 'apply'"
+	if got := query(apply); got != "21600\t360" {
+		t.Errorf("control: with cancelled jobs among the ended runs, the apply job reads %q, want 21600 s and 360 minutes", got)
+	} else {
+		t.Log("control: with cancelled jobs among the ended runs, the cancelled apply job sets a ceiling of 360 minutes")
 	}
 }
 

@@ -78,6 +78,10 @@ CONTAINER_PARTS = {
         "TestRepositoryCIWaitsSplitIntoTheirCriticalPaths",
         "TestTheCIJobsTableTypesEachJobsStepsRunnerGroupAndDefaultBranch",
     ],
+    "telemetry_containers_50_test": [
+        "TestRepositoryCIHeadsKeepTheirPushRunsAndStartWhateverTheWindow",
+        "TestRepositoryCIPricesListCountsCeilingsAndCompleteness",
+    ],
 }
 
 CONTAINERS = [test for tests in CONTAINER_PARTS.values() for test in tests]

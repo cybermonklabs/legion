@@ -279,7 +279,8 @@ var repositoryCIViews = map[string]string{
 	"repository_ci_queue_times": repositoryCIWindow, "repository_ci_queue_removals": repositoryCIWindow, "repository_ci_rework": repositoryCIWindow,
 	"repository_ci_rework_summary": repositoryCIWindow, "repository_ci_runner_minutes": repositoryCIWindow, "repository_ci_merges": repositoryCIWindow,
 	"repository_ci_waits": repositoryCIWaits, "repository_ci_wait_summary": repositoryCIWaits, "repository_ci_wait_parts": repositoryCIWaits,
-	"repository_ci_wait_part_ranks": repositoryCIWaits,
+	"repository_ci_wait_part_ranks": repositoryCIWaits, "repository_ci_r5_counts": repositoryCIWindow, "repository_ci_ceilings": repositoryCIWindow,
+	"repository_ci_completeness": repositoryCIWindow,
 }
 
 const (

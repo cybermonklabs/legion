@@ -872,7 +872,15 @@ Each view `X` has `X_public`, which takes the same parameters and gives `X`'s ro
 
 A job is read from its newest action in `events.ci_jobs`, a run attempt from `events.ci_runs`, and the merge queue's moves from `events.github_deliveries`. A run's `kind` is `pull_request` for event `pull_request` or `pull_request_target`, `merge_group` for a merge-queue run, and its event otherwise. A run's `pull_request` is the first its payload lists, 0 where it lists none (a fork's run), and a merge group's is the one its branch names, `gh-readonly-queue/<base>/pr-<N>-<sha>`.
 
-R17's figures that no source in the store gives yet, so no view gives them: the prices of runner-minutes (`spend/github-actions/load.sh`'s price list and the pools' cores, of the daily repository read); a build-cluster Job's parts (ci-route's records); each job's ceiling, `timeout-minutes`, and so INFRA-4858's R7 and a timeout judged on a ceiling other than GitHub's default of 360 minutes (the daily repository read); R3's exception for new proofs and R5's counts of jobs off the deploy list, runs started by hand of a pull-request workflow and runs a label selects (`cilists.py`'s lists, the workflows' triggers and the changed files, of the daily repository read); and completeness, the deliveries GitHub's delivery log lists against the rows the store holds (the redelivery sweep's listing). The merge queue's other time, a push to a trusted verdict, has no record.
+Each of R17's figures reads from the store, in the views below, but for these parts of them, each named with the record the store would need and does not hold:
+
+- A build-cluster Job's parts on a critical path (create-to-pod, image pull, the command and the rest): ci-route's timing record of each Job, keyed by repository, run, attempt and job, which R17 puts on the CI lane and no producer publishes yet. A step that submits such a Job is one `step` part of `events.repository_ci_wait_parts`.
+- The ceiling each job runs under, its `timeout-minutes`, and the merge queue's status check timeout: the workflow files and ruleset of the daily repository read. So R7's comparison of a ceiling with the one R7 allows, and with the day before's, is not given, though the ceiling R7 allows is (`events.repository_ci_ceilings`, `r7_ceiling_minutes` of `events.repository_ci_wait_summary`), and a cancelled job is judged timed out at GitHub's default of 360 minutes.
+- R3's exception for new proofs: `cilists.py`'s `PROOF_LIST` and each run's changed files, of the daily repository read.
+- Which repositories R5's label count applies to (`cilists.py`'s `LABEL_REPOS`) and which push jobs it leaves out (`DEPLOY_LIST`): `events.repository_ci_r5_counts` gives the count of every repository and every push job.
+- Completeness against GitHub: the deliveries GitHub's delivery log lists, which the redelivery sweep does not publish. `events.repository_ci_completeness` gives what the store's records alone show.
+- The dollars theorem-labs paid for its GitHub-hosted minutes: GitHub's bill. `events.repository_ci_runner_minutes` prices every minute by the price list.
+- The merge queue's other time, a push to a trusted verdict: no check marks a verdict as trusted, so no record exists.
 
 ### events.repository_ci_runs
 
@@ -887,13 +895,14 @@ Each run attempt whose time is in the window: a first attempt's `created_at`, a 
 | `status`, `conclusion` | As GitHub gave them last. |
 | `created_at`, `attempt_at` | The run's creation, and the attempt's time that places it in the window. |
 | `completed_at` | The attempt's `updated_at` once it completed; null before. |
-| `edit_triggered` | 1 for a pull-request run that an edit of the pull request's title or body started. GitHub's run names its event and not the event's action, so the store reads the trigger from the pull request's deliveries in `events.github_deliveries`: the one received last before the run's creation, at most 120 s before it and 0.5 s after it, is an `edited` delivery. On cybermonklabs/legion's runs of 2026-12-20 and 2026-12-21 the rule typed 4,599 of the 4,692 runs of `pr-title.yaml`, which runs on `edited` alone, as edit-triggered, and 70 of the 6,264 runs of `ci.yaml`, which never runs on it: an edit and a push or label received within the same second cannot be told apart. |
+| `trigger` | For a pull-request run, the action of the pull request's delivery that started it. GitHub's run names its event and not the event's action, so the store reads it from the pull request's deliveries in `events.github_deliveries` received at most 120 s before the run's creation and 0.5 s after it: the one received last, unless a delivery that moved the head to the run's commit (`opened`, `synchronize` or `reopened`) was received within 5 s before it, which then wins, since a push and an edit sent together start runs that cannot be told apart by time. Empty where no delivery is held, and for every other run. |
+| `edit_triggered` | 1 where `trigger` is `edited`: an edit of the pull request's title or body, which leaves the head's code as it was. On cybermonklabs/legion's runs of 2026-12-20 and 2026-12-21 the rule typed 4,467 of the 4,692 runs of `pr-title.yaml`, which runs on `edited` alone, as edit-triggered, and 13 of the 6,264 runs of `ci.yaml`, which never runs on it. |
 
 A run with no job is a run of this view that no row of `events.repository_ci_jobs` names; `events.repository_ci_rework` counts its jobs.
 
 ### events.repository_ci_jobs
 
-Each job of the attempts of `events.repository_ci_runs`, with its run's `workflow`, `path`, `event`, `kind`, `pull_request`, creation (`run_created_at`), status (`run_status`), end (`run_completed_at`) and `edit_triggered`, and INFRA-4858's R3 time.
+Each job of the attempts of `events.repository_ci_runs`, with its `labels`, its run's `workflow`, `path`, `event`, `kind`, `pull_request`, creation (`run_created_at`), status (`run_status`), end (`run_completed_at`) and `edit_triggered`, and INFRA-4858's R3 time.
 
 | Column | Meaning |
 | --- | --- |
@@ -915,7 +924,7 @@ INFRA-4858's R3 job times: for each workflow file (`path`), `name` and `kind`, t
 
 ### events.repository_ci_heads
 
-Each pull-request head and merge group whose first run of a required workflow was made in the window. A required workflow's run is a first attempt on the head with a job named one of `required`. A run an edit of the pull request started (`edit_triggered`) leaves the head's code as it was, so it is no part of the wait: `edit_runs` counts such runs of a required workflow on the head, and `edit_run_seconds` adds their times, each from its creation to its end. The head's runs and jobs are read from a day before `since` to a day after `until`, so a head at the window's edge keeps them all. A head is open while one of its other runs or their jobs has not completed. `jobs` holds each completed job of those runs as (`run_id`, `job_id`, `path`, `name`, `queued_at`, `started_at`, `completed_at`, `ran`, `steps_read`, `steps`), and `run_times` each run's (`run_id`, `created_at`).
+Each pull-request head and merge group whose first run of a required workflow was made in the window. A required workflow's run is a first attempt on the head with a job named one of `required`. A run an edit of the pull request started (`edit_triggered`) leaves the head's code as it was, so it is no part of the wait: `edit_runs` counts such runs of a required workflow on the head, and `edit_run_seconds` adds their times, each from its creation to its end. The heads are those with a first attempt made in the window, and each head's runs and jobs are read from its first run to its last, whenever they were made, so a head's start, its wait and whether it is in the window are the same in a query of a day and of a week. A head is open while one of its other runs or their jobs has not completed. `jobs` holds each completed job of those runs as (`run_id`, `job_id`, `path`, `name`, `queued_at`, `started_at`, `completed_at`, `ran`, `steps_read`, `steps`), and `run_times` each run's (`run_id`, `created_at`).
 
 ### events.repository_ci_waits
 
@@ -932,7 +941,7 @@ The wait of each pull-request head and merge group, as INFRA-4858's R3 holds it:
 
 ### events.repository_ci_wait_summary
 
-For `pull_request` and for `merge_group`: `waits` (the ended waits), `open`, `median_seconds`, `p90_seconds`, `max_seconds`, and `reaches_bar`, 1 where the 90th percentile is 45 minutes or more. `state` is `measured`, or `no required check` where `required` is empty, and then every figure is null.
+For `pull_request` and for `merge_group`: `waits` (the ended waits), `open`, `median_seconds`, `p90_seconds`, `max_seconds`, and `reaches_bar`, 1 where the 90th percentile is 45 minutes or more. For merge groups, `r7_ceiling_minutes` is the highest status check timeout INFRA-4858's R7 allows the merge queue: the larger of 45 minutes and the longest ended wait, rounded up to the next 5 minutes. `state` is `measured`, or `no required check` where `required` is empty, and then every figure is null.
 
 ### events.repository_ci_wait_parts
 
@@ -946,11 +955,11 @@ The critical path of each ended wait, split into parts that add up to it (`wait_
 - `job`: the job's whole time, where its steps were not collected;
 - `between jobs`: one job's end to the next job's queued time, named for the next job.
 
-A step that submits a build-cluster Job is one part: no source in the store gives ci-route's parts of that Job.
+A part is the difference of GitHub's own times as they stand, so the parts add up to the wait. Where GitHub's times put a part's end before its start, as for a skipped job completed a second before it was queued, the part is negative and `inconsistent` is 1; the parts are not clamped at 0, and `events.repository_ci_wait_part_ranks` counts them. On a copy of cybermonklabs/legion's rows of 2026-12-21, 2,607 of 36,064 parts were negative, the lowest -10 s. A step that submits a build-cluster Job is one part: the store holds no ci-route record of that Job's parts.
 
 ### events.repository_ci_wait_part_ranks
 
-The parts ranked (`rank`), for `pull_request` and `merge_group` apart, by `mean_minutes`: the part's minutes, by `part`, `path`, `job` and `step`, summed over the heads whose wait is at or above the 90th percentile and divided by how many such heads there are (`heads`), a head without the part counting 0; `heads_with_part` is how many of them hold it.
+The parts ranked (`rank`), for `pull_request` and `merge_group` apart, by `mean_minutes`: the part's minutes, by `part`, `path`, `job` and `step`, summed over the heads whose wait is at or above the 90th percentile and divided by how many such heads there are (`heads`), a head without the part counting 0; `heads_with_part` is how many of them hold it, and `inconsistent_parts` how many of its parts are negative.
 
 ### events.repository_ci_queue_moves
 
@@ -979,7 +988,19 @@ By `item`: `items`, `runner_minutes`, `jobless` (the re-runs and cancelled runs 
 
 ### events.repository_ci_runner_minutes
 
-By `runner_kind`: the `jobs` that ran and their `runner_minutes`, each job's time rounded up to a whole minute. No source in the store gives a price, so the store gives minutes, not dollars.
+By `runner_kind` and `price_class`: the `jobs` that ran, their `runner_minutes`, each job's time rounded up to a whole minute, `dollars_per_minute` and `dollars`. The class is read from the job's first label as theorem-labs/agent-infra's `spend/github-actions/load.sh` (`price_jq`, at `9c136260ae77`) reads it: a label that names its cores (`ubuntu-24.04-4core`) is that larger runner, `ubuntu-slim` the 1-core runner and another `ubuntu` label the standard 2-core runner, with arm, Windows, GPU and macOS apart. A self-hosted pool's minute costs as a GitHub-hosted Linux runner with as many cores as the pool declares, or the next larger size (INFRA-4858's R3); the pool's cores are read from its label's `<N>cpu` (`linux-16cpu-ephemeral`), and a label that names none is the class `unpriced:<label>`, with null dollars: its pool's cores are in agent-infra's `cluster-grants`, which the store does not hold. The prices are `spend/github-actions/runner_prices.json` at the same commit, which GitHub's runner pricing page gave on 2026-10-28.
+
+### events.repository_ci_r5_counts
+
+INFRA-4858's R5 counts, by `figure`, each with its `items` and their `runner_minutes`: `double run over 10 minutes`, the double runs of `events.repository_ci_rework` with `over_ten`; `run by hand of a pull-request workflow`, each `workflow_dispatch` run of a workflow file that ran on a pull request in the window (a file that only a pull-request workflow calls counts only when it ran on a pull request itself); `run a label started`, each pull-request run whose `trigger` is `labeled` or `unlabeled`; and `job on a push to the default branch`, each job of a run on a push to the default branch of `events.repository_ci_merges`. R5 holds the label count only in the repositories of `LABEL_REPOS` and the push count only off `DEPLOY_LIST`, lists the store does not hold.
+
+### events.repository_ci_ceilings
+
+INFRA-4858's R7 ceilings that the store's records give: for each workflow file (`path`) and job `name` of the jobs R3 holds (runs on a pull request, a merge group or a push), the `jobs` that ran, the longest time among its runs that reached their end (ran and did not end `cancelled`, `longest_seconds`), the `run_id`, `run_attempt` and `job_id` that set it, and `r7_ceiling_minutes`, the highest `timeout-minutes` R7 allows the job: the larger of 45 minutes and that time rounded up to the next 5 minutes.
+
+### events.repository_ci_completeness
+
+For each `hour` of run attempts: the `runs` held, the `completed_runs` GitHub's delivery says completed, those with no job held (`jobless_runs`), those whose every held job completed (`runs_all_jobs_ended`) and their `share_all_jobs_ended` of the completed runs that hold a job, the `orphan_jobs` held, by their queued hour, that no held run attempt names, and the CI lane's `markers` received in the hour, deliveries too large to store whole. A completed run whose held job never completed lost that job's last delivery.
 
 ### events.repository_ci_merges
 
