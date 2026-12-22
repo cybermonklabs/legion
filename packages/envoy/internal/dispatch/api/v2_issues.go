@@ -49,6 +49,22 @@ const stepRecordText = "attempt its place among the issue's runs of the same tas
 	"pull_request the pull request the run worked on, its repository as owner/name and its number, each null " +
 	"where the run holds none"
 
+// stepEventText is what every route that writes a step record says of the event that write
+// appends, written once because the four rows that write one append the same event.
+const stepEventText = "A closed issue takes a write too, and a write that sets a field appends one step.recorded, " +
+	"carrying the record as this route answers it and changed, the fields that write set; a write that sets no " +
+	"field appends none. The event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded, " +
+	"with issue_key and project in the event: no issue owns it, so no issue event list holds it and the write never " +
+	"moves the issue's sequence. It is quiet and notifies nobody."
+
+// planEventText is stepEventText for the two rows that write a plan, which append plan.recorded.
+const planEventText = "A closed issue takes a write too, and a write that sets a field appends one plan.recorded, " +
+	"carrying the plan as this route answers it and changed, the fields that write set; a write that sets no " +
+	"field, or one sent again, appends none. The event is published on " +
+	"notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded, with issue_key and project in the event: no issue " +
+	"owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and " +
+	"notifies nobody."
+
 // The refusals of a parent or blocked_by write that would make a loop, which /api/v2 answers with
 // one code, 409 ISSUE_CYCLE, where /api/v1 answers PARENT_INPUT and DEPENDENCY_CYCLE (R7).
 var (
@@ -257,7 +273,7 @@ type projectIssuesV2Query struct {
 
 // issueReadV2Query is GET /api/v2/issues/{key}'s query.
 type issueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion"`
+	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence"`
 	// Exclude leaves out a member the read answers unasked: artifacts, whose statements the read
 	// then does not run, so exclude=artifacts with no include reads the issue's row alone, but for
 	// the one read every query of this route makes: a request that asks for display trees
@@ -306,7 +322,8 @@ type issueReadV2 struct {
 	// It depends on this issue read's status, not only on the daemon state in the Legion live view.
 	StartWait string `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
 	// StartHoldReason is the daemon's reason word for a held Todo child, if the daemon reported one.
-	StartHoldReason string `json:"start_hold_reason,omitempty"`
+	StartHoldReason string                `json:"start_hold_reason,omitempty"`
+	BlockerEvidence *issueBlockerEvidence `json:"blocker_evidence,omitempty"`
 	// ComponentsReasonTree is the tree of the reason the issue's attachment gives for touching no
 	// component (Components.Reason, of mode `none`), for a caller that sent Dispatch-Trees: 1, as
 	// GET /api/v1/issues/{key} answers it (issueDetail).
@@ -336,13 +353,13 @@ type patchIssueV2Input struct {
 	IncludeChildren *bool `json:"include_children,omitempty"`
 	UnlinkChildren  *bool `json:"unlink_children,omitempty"`
 	DryRun          *bool `json:"dry_run,omitempty"`
-	// IncludeParent is taken and ignored, as statusChangeInput.IncludeParent is: it selects no
-	// status-change form.
+	// Keep the resuming route for a key an earlier server may already hold. This field
+	// selects that route but does not enter its status-change plan.
 	IncludeParent *bool `json:"include_parent,omitempty"`
 }
 
 func (body patchIssueV2Input) isStatusChange() bool {
-	for _, option := range []*bool{body.IncludeChildren, body.UnlinkChildren, body.DryRun} {
+	for _, option := range []*bool{body.IncludeChildren, body.UnlinkChildren, body.IncludeParent, body.DryRun} {
 		if option != nil && *option {
 			return true
 		}
@@ -569,7 +586,7 @@ type issueChecksV2Query struct {
 // (R3).
 type checkV2 struct {
 	displaymodel.CheckBlock
-	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches,not_yet_due"`
+	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches"`
 }
 
 // issueChecksV2 is GET /api/v2/issues/{key}/checks's answer: the envelope of checks, the issue and
@@ -744,10 +761,13 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		return
 	}
 	if inSQL {
+		s.shapeComponentsReasons(r, issues)
 		WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(issues, filters.pageQuery))
+	answer := pageOf(issues, filters.pageQuery)
+	s.shapeComponentsReasons(r, answer.Items)
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 // createIssueV2 answers POST /api/v2/issues: the create POST /api/v1/issues makes
@@ -852,6 +872,13 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.Legion = &state
 		answer.StartWait = state.startWait
 		answer.StartHoldReason = state.startHoldReason
+	}
+	if wants("blocker_evidence") {
+		answer.BlockerEvidence, err = s.readIssueBlockerEvidence(r.Context(), key, parts.issue.LastSeq, parts.issue.CreatedAt)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if parts.issue.Components.Mode == "none" {
 		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))

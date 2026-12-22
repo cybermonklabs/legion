@@ -416,10 +416,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 				view.Workers[claim.RoleImplementer] = worker
 			}
 		}
-		// Every experiment answer the issue runs under, a done issue's included: it is what its
-		// roles ran with, and nothing redraws it. The three memory fields are the answer of the
-		// experiment named `memory` spelled out for the readers that knew it before any
-		// experiment was declared (contract 49).
+		// Show the recorded draws, including the selected-plan exception on a default draw.
+		// The memory fields still spell out that experiment's draw for older readers.
 		view.Assignments = assignmentViews(assignments, issue.Key, issue.Tree, place)
 		view.MemoryGroup, view.MemoryDrawMode, view.MemoryDrawnAt = memoryOf(view.Assignments)
 		// An escalation waits on the controller only while its tree runs. A held issue of a tree
@@ -1091,8 +1089,8 @@ func (l *listedIssue) showWorker(role claim.Role, worker shownWorker) {
 }
 
 // putListed puts onto view, an issue of either view of the state (Project, Observe), what
-// listIssues decided of it: the phase, the tree, the wait and the running step's role its own
-// record decides, the slot it holds, and the claims its `architect` and its `workers` show
+// listIssues decided of it: the fields its own record decides, the slot it holds,
+// and the claims its `architect` and its `workers` show
 // (putClaims). It is the one place those members are built from the records, so each member the
 // observed view reads (api's observedOf) is the full view's. The step role is named where the issue
 // stands at step or its hold took it out of step, beside the phase that hold left
@@ -1100,6 +1098,7 @@ func (l *listedIssue) showWorker(role claim.Role, worker shownWorker) {
 // view names none.
 func (l listedIssue) putListed(view *api.Issue, views map[claim.Token]api.ClaimView) {
 	view.Phase, view.WaitingOn, view.StepRole = l.observed.Phase, l.observed.WaitingOn, l.observed.StepRole
+	view.Generation = l.observed.Generation
 	if l.observed.Tree != nil {
 		view.Tree = *l.observed.Tree
 	}
@@ -1220,7 +1219,8 @@ func assignmentViews(assignments map[string][]record.Assignment, key, tree strin
 	}
 	views := make([]api.AssignmentView, len(rows))
 	for i, row := range rows {
-		views[i] = api.AssignmentView{Experiment: row.Experiment, Variant: row.Variant, Mode: row.Mode, DrawnAt: row.DrawnAt, Plan: row.Plan}
+		views[i] = api.AssignmentView{Experiment: row.Experiment, Variant: row.Variant, Mode: row.Mode,
+			DrawnAt: row.DrawnAt, Plan: row.Plan, OwnerPlanSelected: row.OwnerPlanSelected}
 	}
 	slices.SortStableFunc(views, func(a, b api.AssignmentView) int {
 		return cmp.Or(cmp.Compare(place(a.Experiment), place(b.Experiment)), cmp.Compare(a.Experiment, b.Experiment))

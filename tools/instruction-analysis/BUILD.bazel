@@ -8,11 +8,15 @@ deadline_test(
         "tools/instruction-analysis",
         "claims_test",
         "instruction_analysis_test",
+        "before_window_test",
+        "sources_test",
+        "models_test",
         "pull_test",
         "episodes_test",
         "kinds_test",
         "classify_test",
         "report_test",
+        "live_test",
     ],
     data = glob(
         ["**"],
@@ -20,5 +24,13 @@ deadline_test(
     ) + ["//:bazel_pins"],
 )
 
-# Register this non-Go package in the generated repository aggregates.
+filegroup(
+    name = "all_files",
+    srcs = glob(
+        ["**"],
+        exclude = ["**/__pycache__/**"],
+    ),
+    visibility = ["//visibility:public"],
+)
+
 all_files()

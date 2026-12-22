@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -134,7 +135,7 @@ func (s *server) readReferences(
 		s.writeHandlerError(w, r, missingReferencedDocument(query, ref))
 		return graphReferencesRead{}, false
 	}
-	who := caller.Recorded()
+	who := caller
 	if query.Direction == "in" {
 		resolved, ok := s.wholeReference(w, r, ref, who, human)
 		if !ok {
@@ -1477,7 +1478,12 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, model.ArtifactReferences{Outgoing: outgoing, ReferencedBy: referencedBy})
+	answer := artifactReferencesRead{
+		Outgoing:     seenOutgoing(r.Context(), outgoing),
+		ReferencedBy: displaymodel.ReferencedByWithTrees(seenReferencedBy(r.Context(), referencedBy)),
+	}
+	registerBacklinkExcerpts(answer.ReferencedBy, wantsDisplayTrees(r))
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 // referencesETag is an issue references answer's validator: a hash of the answer's own bytes.

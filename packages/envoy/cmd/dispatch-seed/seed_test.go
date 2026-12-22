@@ -848,7 +848,7 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 // migration made from a database migrated to the head, since a test process has no checkout of
 // that release to migrate from: the one table, which no trigger, view or function names.
 //
-// Negative control: with writeDocument recording through docs.RecordTaskProgressMarkdown whatever
+// Negative control: with writeDocument recording through docs.RecordTaskProgress whatever
 // the schema holds, the seed fails on the issue_task_progress_rules the database does not hold.
 func TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable(t *testing.T) {
 	t.Parallel()
@@ -1532,7 +1532,7 @@ func assertAnswersReadFindsTheDeliveries(t *testing.T, database *store.Store, ru
 			t.Errorf("the seed holds no %s session for the answers read", subject.name)
 			continue
 		}
-		items, err := sessionanswers.List(ctx, database.Pool, subject.subject.Session, subjects.Since, false)
+		items, err := sessionanswers.List(ctx, database.Pool, *model.ServerViewer, subject.subject.Session, subjects.Since, false)
 		if err != nil {
 			t.Fatalf("list the answers of the %s session %s: %v", subject.name, subject.subject.Session, err)
 		}

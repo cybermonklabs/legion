@@ -25,6 +25,9 @@ A change the reader makes to the list's own filters, section, agent or view remo
 These rules do not depend on whether another row shares the group.
 While a reading view hides the list, a pointer left over the old list row does not keep that row or view open.
 
+Expanded earlier replies in the Inbox show their text before they need to read reference previews.
+As replies come into view, their reference reads share requests; resolving a link does not replace unchanged tables.
+
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
 conversation and the Activity tab holds the issue's whole event history. The Spec document
@@ -324,6 +327,11 @@ runs the Vite development server for interface work. `bun run test:web <file>` r
 test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads
 `test:web` names (`web/src/__tests__/register-dom.ts`).
 
+From the repository root, `bazel test //packages/dispatch:bun_test` runs the web unit tests
+in two targets. Run `//packages/dispatch:bun_test_web_inbox` for `Inbox.test.tsx` alone or
+`//packages/dispatch:bun_test_web_main` for the rest. Run the sign-out test separately with
+`//packages/dispatch:bun_test_web_sign_out`.
+
 `bun run typecheck` cleans the outputs of the package's four TypeScript programs with
 `tsc -b --clean`, then builds them with `tsc -b` over `tsconfig.json`: the app
 (`web/tsconfig.app.json`), its unit tests (`web/tsconfig.test.json`), the scripts and build
@@ -413,9 +421,9 @@ Its inputs are the harness's own. `DATABASE_URL`, when set, is used as given: it
 `postgres://` URL whose host (its `host` query parameter when it has one, as for libpq) is
 `127.0.0.1`, `localhost`, `[::1]` or a Unix socket directory, and it is emptied and reseeded on
 every start. Unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, which creates,
-starts or reuses the `dispatch-pg` container, or refuses one whose image or server settings are
-not its own (`docs/site/src/content/docs/dispatch/server/local-postgres.md`); the command then creates
-database `dispatch_local` in it once.
+starts or reuses the `dispatch-pg` container, or refuses one whose image, shared memory size or
+server settings are incompatible ([Local Postgres](../../docs/site/src/content/docs/dispatch/server/local-postgres.md)).
+The command then creates database `dispatch_local` in it once.
 That script runs the container from its pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
 PostgreSQL 18 is the version Dispatch's tests and dev databases run.
 Dispatch's migrations need `vector`, `btree_gin` (a contrib extension that PostgreSQL includes) and `pg_textsearch`.

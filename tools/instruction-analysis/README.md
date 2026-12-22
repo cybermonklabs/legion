@@ -68,6 +68,14 @@ Stage its protected output for the Jev worker, run `--phase jev` there with the 
 Run `--phase finish` there with the same window.
 The key does not move between workers.
 Repeat `jev` or `finish` with the same inputs to reuse completed judgments and retry unknown ones.
+The Jev worker checkpoints successful requests as they finish, even if the process stops before writing `jev-results.jsonl`.
+Resume in the same private output directory to reuse those checkpoints.
+If the citation reader fails after a valid classifier reply, `labels.jsonl` keeps the raw probabilities and marks the label unknown.
+If `prepare` stopped after writing its complete episode checkpoint, repeat it with
+`--resume-prepare`, the same output directory, window, source revision, and adjudicator.
+This reuses the saved episodes, held-out sample, and completed model reads and merges.
+The merger uses bounded label batches and streamed output. If a stream ends early, it
+retries that batch once at half width. The discovery rounds still have 50 episodes.
 
 If the Jev worker cannot be used, run `diagnose --phase finish --classifier gateway-opus`
 with the same window and prepared output directory. This uses Claude Opus 5.5 through the
@@ -75,8 +83,28 @@ gateway and still uses the configured independent audit reader. It needs neither
 credential nor Jev result files. The report identifies the substitute; its probabilities
 are model estimates, not Jev probabilities.
 
+For a separately processed Claude Opus 5.5 run, put its keyed probability vectors in
+`opus-results.jsonl` and finish with `--classifier staged-opus`. Each row uses the same
+request key as `jev-requests.jsonl` and names the model that answered.
+In a staged finish, `--comparison-results` reads the other classifier's probability vectors.
+The citation reader decides differences between the classifiers' no, undecided, and yes
+answers. The label still records the selected classifier's original probability.
+
+Reports assembled from frozen decisions can keep a named prediction when its separate
+citation fails. Such a prediction contributes to the count but is not proposed to the
+labeler without a cited reason. An unresolved kind contributes no positive prediction.
+
 The output records the authorship exclusions, episodes with recognized credential values redacted,
 versioned codebook, classifier probabilities, reader reasons, held-out judgments, and `diagnosis-v0.md`.
+Messages, tool inputs, and tool outputs pass through the credential filter as separate fields.
+The filter reads long fields in overlapping windows at line boundaries. If a field cannot be
+split safely, the output preserves its line count but withholds its text. An episode that needs
+withheld evidence is counted separately and not classified.
+The episode keeps raw evidence from at most the last 200,000 characters before the owner's
+message and the full first agent turn after it. Each episode records its original before-context
+length, retained length, and cut position when applicable. The report counts shortened episodes.
+Up to eight independent normalized session batches prepare at a time; raw reads still have a
+separate four-reader limit.
 Dispatch direct deliveries stay Dispatch messages even when the session represents them as user turns.
 Typed message identifiers include the transcript file as well as the session and line.
 The report refuses duplicate episode identifiers instead of silently combining cases.
@@ -84,8 +112,10 @@ The sender check searches the first line of each typed message that has at least
 If there is no such line, the pull counts its authorship as unchecked and does not use it.
 The pull receipt also records typed rows that were their session's only prompt; that is not evidence that an agent wrote them.
 A transcript host whose last import predates the window end leaves coverage unknown.
-When the raw Legion journal is unavailable, the diagnosis uses normalized evidence where present
-and records the missing raw coverage separately.
+Legion episodes use normalized messages, tool calls and results when those records cover the case.
+The command reads up to four raw journals at a time for episodes with gaps.
+It counts episodes with unread raw-only fields separately, and does not classify an episode
+that lacks necessary evidence from both sources.
 The report lists corrections that do not match a frozen kind apart from named kinds.
 Within a kind, one broadcast counts as one correction even when several sessions received it.
 Use `report-check.json` to see how many report rows and example links were checked against the saved labels and episodes.

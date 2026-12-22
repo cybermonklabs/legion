@@ -23,12 +23,16 @@ import (
 // Published is, of the heads of the pull requests whose queue move waits for a read, those at
 // which a merge-window run is published (merge_window_verdicts), which a keep needs
 // (keptAsRecorded); the evaluator fills it. Rules is what the last complete read of the default
-// branch's rules found beside the names they require. Bot is the merge bot's facts of a repository
-// whose bot mode is not off (BotView.Facts), nil for any other; the evaluator fills it too.
+// branch's rules found beside the names they require. Private is whether that read found the
+// repository private: false where it found it public or no read recorded it, so the check run
+// writes rank text for every reader of a public repository (rankText). Bot is the merge bot's
+// facts of a repository whose bot mode is not off (BotView.Facts), nil for any other; the
+// evaluator fills it too.
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
 	Rules                        BranchRules `json:",omitzero"`
+	Private                      bool        `json:",omitempty"`
 	BotHeadChecks                bool        `json:",omitempty"`
 	ApprovalCheck                ApprovalCheck
 	PullRequests                 []PullRequest
@@ -244,19 +248,19 @@ func newWindow(s Snapshot) *window {
 	if s.BotHeadChecks {
 		required = RequiredHeadChecks(required)
 	}
-	approvalCheck := "" // the approval check's name in check mode, which requiredChecksRefusal skips
+	var approvalCheck ApprovalCheck
 	if w.checkMode {
-		approvalCheck = s.ApprovalCheck.Name
+		approvalCheck = s.ApprovalCheck
 	}
 	for i, p := range prs {
-		w.readiness[i] = ReadyWithChecks(p, s.RequiredChecks, required, s.ApprovalCheck)
+		w.readiness[i] = ReadyWithChecks(p, s.RequiredChecks, required, s.Rules.CheckApps, s.ApprovalCheck)
 		if s.BotHeadChecks && !queuedAndRead(p) && w.readiness[i].Ready {
-			if name, failed := FirstUnsuccessfulCheck(p, required); failed {
+			if name, failed := FirstUnsuccessfulCheck(p, required, s.Rules.CheckApps); failed {
 				w.readiness[i] = Readiness{Failed: name, Reason: "the required check " + name + " has no successful run at " + p.Head[:min(7, len(p.Head))]}
 			}
 		}
 		w.priority[i] = w.approvalRank(p, w.readiness[i])
-		if settledNotReady(p, w.readiness[i], required, approvalCheck, s.BotHeadChecks) {
+		if settledNotReady(p, w.readiness[i], required, s.Rules.CheckApps, approvalCheck, s.BotHeadChecks) {
 			w.priority[i] = rankExcluded
 		}
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)

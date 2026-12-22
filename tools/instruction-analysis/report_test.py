@@ -45,7 +45,8 @@ class ReportTest(unittest.TestCase):
         def episodes(_, output, **kwargs):
             write_rows(output / 'episodes.jsonl', cases)
             write_json(output / 'episode-loads.json', {'legion-example': START})
-            return {'postgres_sessions_read': 0, 'postgres_sessions_missing': 3, 'stale_transcript_hosts': 1}
+            return {'postgres_sessions_read': 0, 'postgres_sessions_missing': 3, 'stale_transcript_hosts': 1,
+                    'raw_journal_unread_episodes': 101}
 
         with (TemporaryDirectory() as d, patch.dict(os.environ, {'ANALYSIS_SOURCE_COMMIT': 'fixture'}),
               patch.object(report, 'pull_words', pull), patch.object(report, 'build_episodes', episodes),
@@ -61,7 +62,51 @@ class ReportTest(unittest.TestCase):
             text = report.render_report(path, book, {**inputs, 'wall_seconds': 1, 'models': ['fixture']},
                                         inputs['exclusions'], [])
             self.assertIn('Legion PostgreSQL raw journal: UNKNOWN', text)
+            self.assertIn('Raw-only fields are UNKNOWN in 101 episodes.', text)
             self.assertIn('`legion-example`', text)
+
+    def test_preparation_resumes_without_pulling_or_rebuilding_the_saved_episodes(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import report
+        from pull import PullReceipt
+        from sources import SourceError
+
+        cases = [dict(episode(i), source='transcript-store') for i in range(105)]
+        book = Codebook('fixture-book', (Kind('failed_check', 'Check failed', 'Error', 'Success', ()),))
+        args = SimpleNamespace(start=START, end=END, workers=1, resume_prepare=False)
+        gateway = SimpleNamespace(reader=lambda *_: None)
+
+        def pull(_, __, output):
+            write_rows(output / 'words.jsonl', [])
+            write_json(output / 'prior-dispatch.json', [])
+            write_json(output / 'direct-deliveries.json', {})
+            return PullReceipt({'dispatch': 'read', 'transcripts': 'read'}, {}, len(cases), {}, {})
+
+        def episodes(_, output, **kwargs):
+            write_rows(output / 'episodes.jsonl', cases)
+            write_json(output / 'episode-loads.json', {})
+            return {'postgres_sessions_read': 0, 'postgres_sessions_missing': 0, 'raw_journal_unread_episodes': 0}
+
+        with (TemporaryDirectory() as d, patch.dict(os.environ, {'ANALYSIS_SOURCE_COMMIT': 'fixture'}),
+              patch.object(report, 'pull_words', side_effect=pull) as pull_once,
+              patch.object(report, 'build_episodes', side_effect=episodes) as episodes_once,
+              patch.object(report, 'freeze_codebook', side_effect=[SourceError('truncated'), book]) as freeze):
+            path = Path(d)
+            with self.assertRaisesRegex(SourceError, 'truncated'):
+                report._prepare(args, path, gateway, None)
+            holdout = (path / 'held-out.json').read_bytes()
+            args.resume_prepare = True
+            report._prepare(args, path, gateway, None)
+            self.assertEqual(pull_once.call_count, 1)
+            self.assertEqual(episodes_once.call_count, 1)
+            self.assertEqual(freeze.call_args_list[0].args[0], freeze.call_args_list[1].args[0])
+            self.assertEqual((path / 'held-out.json').read_bytes(), holdout)
+            with (path / 'episodes.jsonl').open('ab') as stream:
+                stream.write(b'\n')
+            with self.assertRaisesRegex(SourceError, 'episode bytes changed'):
+                report._prepare(args, path, gateway, None)
+            self.assertEqual(freeze.call_count, 2)
 
     def test_recount_refuses_duplicate_episode_identity(self):
         from report import verify_report
@@ -144,6 +189,82 @@ class ReportTest(unittest.TestCase):
             self.assertNotIn('| `outside_codebook` |', text)
             self.assertEqual(verify_report(text, path, START, END), {'kinds': 0, 'links': 0})
 
+    def test_frozen_predictions_remain_counts_without_proposing_uncited_labels(self):
+        from report import render_report, verify_report
+        a, b = episode(1), episode(2)
+        with TemporaryDirectory() as d:
+            path = Path(d)
+            write_rows(path / 'episodes.jsonl', [a, b])
+            frozen = {**label(a, 'failed_check'), 'labels': [], 'named_predictions': ['failed_check'],
+                      'unresolved_kinds': [], 'missing_citations': ['failed_check']}
+            open_case = {**label(b, 'failed_check'), 'labels': [], 'named_predictions': [],
+                         'unresolved_kinds': ['failed_check'], 'missing_citations': []}
+            write_rows(path / 'labels.jsonl', [frozen, open_case])
+            book = Codebook('fixture-book', (Kind('failed_check', 'Check failed', 'Error', 'Success', ()),))
+            meta = {'start': START, 'end': END, 'commit': 'fixture', 'started_at': START,
+                    'wall_seconds': 1.25, 'models': ['model-test'], 'classifier': 'frozen-opus'}
+            text = render_report(path, book, meta, {}, [])
+            self.assertIn('| `failed_check` | 1 | 1 |', text)
+            self.assertEqual(verify_report(text, path, START, END), {'kinds': 1, 'links': 0})
+            write_rows(path / 'labels.jsonl', [{**frozen, 'missing_citations': []}, open_case], replace=True)
+            with self.assertRaisesRegex(ValueError, 'frozen decisions'):
+                verify_report(text, path, START, END)
+            for omitted in ('named_predictions', 'unresolved_kinds', 'missing_citations'):
+                with self.subTest(omitted=omitted):
+                    partial = {key: value for key, value in frozen.items() if key != omitted}
+                    write_rows(path / 'labels.jsonl', [partial, open_case], replace=True)
+                    with self.assertRaisesRegex(ValueError, 'incomplete frozen'):
+                        verify_report(text, path, START, END)
+
+    def test_staged_comparison_cannot_also_audit_the_result(self):
+        from argparse import ArgumentParser
+        from unittest.mock import patch
+        from models import JEV
+        from report import _run, configure
+        parser = ArgumentParser()
+        configure(parser)
+        with TemporaryDirectory() as d:
+            result = Path(d) / 'jev-results.jsonl'
+            args = parser.parse_args(['--phase', 'finish', '--classifier', 'staged-opus',
+                                      '--start', START, '--end', END, '--output', d,
+                                      '--comparison-results', str(result)])
+            with patch.dict(os.environ, {'ANALYSIS_GATEWAY_URL': 'https://gateway.example.com',
+                                         'ANALYSIS_GATEWAY_TOKEN': 'fixture',
+                                         'ANALYSIS_GATEWAY_TOKEN_FILE': '', 'ANALYSIS_GATEWAY_IDENTITY_URL': '',
+                                         'ANALYSIS_ADJUDICATOR_MODEL': 'openai/fixture-reader',
+                                         'ANALYSIS_AUDIT_MODEL': f'openai/{JEV}', 'ANALYSIS_PAGE_LABELS': ''}):
+                with self.assertRaisesRegex(ValueError, 'audit reader must not have built'):
+                    _run(args)
+
+    def test_comparison_provenance_uses_keyed_outcomes_not_file_order(self):
+        from report import _staged_comparison
+        from classify import jev_key
+        questions = {'fixture': {}}
+        a, b = ({'key': jev_key(state, questions), 'model': 'fixture', 'probabilities': {'fixture': p}}
+                for state, p in ((1, .7), (2, .2)))
+        with TemporaryDirectory() as d:
+            path = Path(d) / 'comparison.jsonl'
+            write_rows(path, [a, b])
+            replay, digest = _staged_comparison(path, 'fixture')
+            self.assertEqual(replay(1, questions), ('fixture', {'fixture': .7}))
+            write_rows(path, [b, {**a, 'latency_s': 42}], replace=True)
+            _, same = _staged_comparison(path, 'fixture')
+            self.assertEqual(same, digest)
+            write_rows(path, [b, {**a, 'probabilities': {'fixture': .4}}], replace=True)
+            _, changed = _staged_comparison(path, 'fixture')
+            self.assertNotEqual(changed, digest)
+
+    def test_refused_classifier_has_its_own_exclusion_count(self):
+        from report import _classifier_unread_counts
+        result = _classifier_unread_counts([
+            {'status': 'classifier_unread', 'error': 'malformed_response'},
+            {'status': 'classifier_unread', 'error': 'model refusal'},
+            {'status': 'classifier_unread', 'error': 'model refusal'},
+            {'status': 'classification_unknown', 'error': 'model refusal'},
+        ])
+        self.assertEqual(result, {'classifier_unread_malformed_response': 1,
+                                  'classifier_unread_model_refusal': 2})
+
     def test_episode_outputs_leave_no_recognized_credentials(self):
         from kinds import episode_state
         from report import write_cases
@@ -166,6 +287,87 @@ class ReportTest(unittest.TestCase):
                     self.assertNotIn(token, text)
                     self.assertNotIn(bare, text)
                     self.assertNotIn(password, text)
+
+    def test_record_field_names_cannot_leak_credentials_or_merge_values(self):
+        from sources import redact_credentials
+
+        first, second = ('ghp_' + mark * 36 for mark in 'ab')
+        result = redact_credentials({first: 'first', '[redacted credential]': 'literal key', second: 'second'})
+        self.assertEqual(list(result.values()), ['first', 'literal key', 'second'])
+        self.assertNotIn(first, result)
+        self.assertNotIn(second, result)
+        self.assertEqual(result['[redacted credential]'], 'literal key')
+
+    def test_report_recounts_shortened_before_windows(self):
+        from report import render_report, verify_report
+
+        def example_window(number, cut):
+            case = episode(number)
+            case['before_window'] = {'original_chars': 240000 if cut else 23, 'retained_chars': 23,
+                                     'cut': {'raw_line': 1} if cut else None}
+            return case
+
+        book = Codebook('fixture-book', (Kind('failed_check', 'Check failed', 'Error', 'Success', ()),))
+        meta = {'start': START, 'end': END, 'commit': 'fixture', 'started_at': START,
+                'wall_seconds': 1.25, 'models': ['fixture']}
+        cases = [example_window(1, True), example_window(2, False)]
+        with TemporaryDirectory() as d:
+            path = Path(d)
+            write_rows(path / 'episodes.jsonl', cases)
+            write_rows(path / 'labels.jsonl', [label(case, 'no_failure') for case in cases])
+            text = render_report(path, book, meta, {'before_context_cut': 1}, [])
+            expected = 'Before-context shortened to the last 200,000 characters in 1 episodes.'
+            self.assertIn(expected, text)
+            self.assertEqual(verify_report(text, path, START, END), {'kinds': 0, 'links': 0})
+            with self.assertRaisesRegex(ValueError, 'before-context count'):
+                verify_report(text.replace(expected, expected.replace('in 1', 'in 2')), path, START, END)
+
+    def test_field_redaction_masks_credentials_on_adjacent_lines(self):
+        from sources import redact_credentials
+
+        body = ('tool output remains available\n' * 40000
+                + 'authorization: Bearer\n' + 'q' * 48 + '\n'
+                + 'ordinary output after the credential\n' * 12000)
+        safe = redact_credentials(body)
+        self.assertNotIn('q' * 48, safe)
+        self.assertIn('tool output remains available', safe)
+        self.assertIn('ordinary output after the credential', safe)
+        self.assertEqual(safe.count('\n'), body.count('\n'))
+
+    def test_redaction_owns_complete_lines_and_reads_across_the_cut(self):
+        from sources import redact_credentials, redact_field
+
+        width, overlap = 512, 64
+        # Core width is 256. The second half of the credential belongs
+        # to the next chunk. The input has a preserved line on each side.
+        before, after = 'innocent log line\n' * 13, 'other useful context\n' * 30
+        separator = 'authorization: Bearer\n'
+        secret = 'q' * 48
+        body = before + separator + secret + '\n' + after
+        self.assertLessEqual(len(before + separator), width - 4 * overlap)
+        self.assertGreater(len(before + separator + secret), width - 4 * overlap)
+        scans = []
+
+        def scan(value):
+            scans.append(value)
+            return redact_credentials(value)
+
+        safe = redact_field(body, scan, limit=width, overlap=overlap)
+        self.assertGreater(len(scans), 1)
+        self.assertTrue(all(len(value) <= width for value in scans))
+        self.assertIn(separator + secret, scans[1])
+        self.assertNotIn(secret, safe)
+        self.assertTrue(safe.startswith(before))
+        self.assertTrue(safe.endswith(after))
+        self.assertEqual(safe.count('\n'), body.count('\n'))
+
+    def test_oversized_uncuttable_field_is_withheld(self):
+        from sources import redact_field
+
+        body = 'a' * 600 + '\n'
+        self.assertEqual(
+            redact_field(body, lambda _: self.fail('oversized regex scan'), limit=512, overlap=64),
+            '[redacted oversized field]\n')
 
     def test_finish_cli_reads_replayed_jev_and_runs_an_independent_audit(self):
         from classify import jev_key, questions_for

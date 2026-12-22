@@ -23,6 +23,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -108,13 +109,15 @@ func ciRecordSHA(number int) string {
 	return fmt.Sprintf("%040d", number)
 }
 
+const ciRecordAppID = 98765
+
 // webhook records a run of pull request number of owner/repo at sha as the listener's webhook
 // route does.
 func (r *ciRecordRig) webhook(owner, repo string, number int, sha, name string, id uint64, status, conclusion, observedAt string) {
 	r.t.Helper()
 	if err := r.store.Record(testnats.Context(r.t), contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number),
 		SHA: sha, CheckName: contracts.CheckNameKey(name), CheckRunID: id, URL: fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
-		Status: status, Conclusion: conclusion, ObservedAt: observedAt}); err != nil {
+		AppID: strconv.Itoa(ciRecordAppID), Status: status, Conclusion: conclusion, ObservedAt: observedAt}); err != nil {
 		r.t.Fatalf("record %s/%s#%d's run %d: %v", owner, repo, number, id, err)
 	}
 }
@@ -460,13 +463,13 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 		row{name: "a ci_check naming the merge bot's run or the window's", prs: current(53),
 			checks: []displaymodel.CheckBlock{
 				stateCheckBlock("k3", "acme-unit"),
-				stateCheckBlock("k-bot", contracts.MergeBotCheck),
-				stateCheckBlock("k-window", contracts.MergeWindowCheck),
+				stateCheckBlock("k-bot", checknames.MergeBotCheck),
+				stateCheckBlock("k-window", checknames.MergeWindowCheck),
 			},
 			write: func(sha string) {
 				r.webhook(owner, repo, 53, sha, "acme-unit", 530, "completed", "success", at)
-				r.webhook(owner, repo, 53, sha, contracts.MergeBotCheck, 531, "completed", "success", at)
-				r.webhook(owner, repo, 53, sha, contracts.MergeWindowCheck, 532, "completed", "failure", at)
+				r.webhook(owner, repo, 53, sha, checknames.MergeBotCheck, 531, "completed", "success", at)
+				r.webhook(owner, repo, 53, sha, checknames.MergeWindowCheck, 532, "completed", "failure", at)
 			},
 			want: map[string]ciStateWant{"k3": yes, "k-bot": {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult},
 				"k-window": {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult}}, settles: true},
@@ -1314,7 +1317,7 @@ func checkRunAnswer(sha, name string, id int64, status, conclusion string) map[s
 		"id": id, "name": name, "status": status, "conclusion": conclusion, "head_sha": sha,
 		"started_at": ciRunCompletedAt, "completed_at": completed,
 		"html_url": fmt.Sprintf("https://github.com/%s/runs/%d", ciJobRepository, id),
-		"app":      map[string]any{"id": 98765}, "check_suite": map[string]any{"id": 900, "head_branch": "legion/work"},
+		"app":      map[string]any{"id": ciRecordAppID}, "check_suite": map[string]any{"id": 900, "head_branch": "legion/work"},
 	}
 }
 
@@ -2197,8 +2200,9 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 // where the record watch alone marks, a record written while the watch's NATS connection is cut and
 // replaced still marks the issue, and the settle publishes k3 at H6 yes; the watch keeps the shared
 // hold it took once, across both connections, with no new take-over.
+//
+//nolint:paralleltest // it counts the watch's take-overs in the process's default logger (logtest.SetDefault).
 func TestAWriteWhileTheCIRecordWatchsConnectionIsReplacedSettles(t *testing.T) {
-	// Not parallel: it counts the watch's take-overs in the process's default logger (logtest.SetDefault).
 	var logs logtest.Recorder
 	logtest.SetDefault(t, &logs)
 	rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{noSummaryLoop: true})
@@ -2884,6 +2888,25 @@ func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *test
 		wantEvents(t, "the verified rerun", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH1),
 			stateWant{"k3", eachHeadH1, "no", "fail"})
 	})
+}
+
+func TestAReadWithoutAnAppKeepsTheWebhookRunApp(t *testing.T) {
+	t.Parallel()
+	rig, standIn, reconciler := verifiedYes(t)
+	failed := checkRunAnswer(eachHeadH1, checkStatesJob, 902, "completed", "failure")
+	failed["app"] = nil // GitHub's list check runs endpoint permits a null App.
+	standIn.set(eachHeadH1, checkRunAnswer(eachHeadH1, checkStatesJob, 901, "completed", "success"), failed)
+	reads := standIn.runsRead(eachHeadH1)
+	rig.record(70, eachHeadH1, checkStatesJob, 902, "completed", "failure")
+	verifyRead(t, reconciler, standIn, eachHeadH1, reads)
+	st := rig.ci.state(ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
+	if got := st.Checks[checkStatesJob]; got.CheckRunID != 902 || got.AppID != strconv.Itoa(ciRecordAppID) {
+		t.Fatalf("the verify read left check %+v, want run 902 from App %d", got, ciRecordAppID)
+	}
+	rig.awaitSettlement(t, 70, 2)
+	rig.awaitSettled(t, 70, eachHeadH1)
+	wantEvents(t, "the verified rerun", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH1),
+		stateWant{"k3", eachHeadH1, "no", "fail"})
 }
 
 // verifiedYes is the start of TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState:

@@ -60,8 +60,9 @@ The entry identifies the constraint, trigger or unsupported column type it handl
 
 `TestEveryMigrationFileIsEmbedded` checks the files on disk against the `all:` embedding, and `TestTheEmbeddedMigrationsPassEveryCheckLoadMakes` runs `pgmigrate.Load` on the embedded set.
 The [package documentation of `internal/pgmigrate`](../../pgmigrate/doc.go) describes the loaders, version identities and verbatim refusals, retry and lock rules, and migration execution modes.
-`laneDatabase` in `cmd/dispatch/twobuild_harness_test.go` and the browser harness in `packages/dispatch/e2e/harness-listeners.ts` put the previous release first on an empty database before migrating it forward.
-Between those migrations the two-build tests' previous release writes rows through its own API (a project, two issues, the second's spec citing the first issue and that issue's spec, comments by a person and a session, an ask with a follower, a project document with a comment and a status change: `seedThroughTheEarlierBuild`, `cmd/dispatch/twobuild_seed_test.go`, which logs each table's added rows as `seeded rows: <table> <count>` and fails when a table those writes fill gained none), so this tree migrates forward over those rows.
+The two-build rollout harness (`cmd/dispatch/twobuild_harness_test.go`) and the browser harness (`packages/dispatch/e2e/harness-listeners.ts`) use a starting schema the earlier executable migrated from empty.
+Before the later executable migrates forward, the two-build harness seeds through the earlier executable's own API (`seedThroughTheEarlierBuild`).
+The seed logs growth in logical tables as `seeded rows: <table> <count>` and requires growth in each of the twelve tables its writes must fill.
 `TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration` checks that order for an intentional edit with a replaces line, and its control checks that the earlier build refuses the applied edit on a database the newer build migrated from empty.
 A migration that cannot run over the rows production holds, such as a `not null` column with no default on a table the seed fills, fails the lane.
 
@@ -129,6 +130,20 @@ Past the bound, a baseline schema replaces a prefix of the set only when each de
 See [Lock waits and retries](../../pgmigrate/doc.go) for the shared runner mechanism: transactional per-statement bounds, a migration's `SET LOCAL statement_timeout` override, and a non-transactional session's `statement_timeout`, which `PinSession` and a concurrent drop leave as they find it, and which a concurrent build sets to 0 with `transaction_timeout` and gives back on return.
 That section also owns the shared retry budget and selective lock-watch semantics, including why the budget is not a whole-boot deadline.
 The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
+
+The Dispatch server starts serving before building the optional unread and dismissed thread indexes and the Legion facts tree-walk index.
+Thread reads can use the narrower indexes, and the tree walk can scan the project's rows, until the new indexes are valid.
+The background runner serializes these builds on their own advisory key, not the key other starting servers need to migrate.
+It logs the session, redacted query and transaction age of a lock holder while waiting.
+It keeps one `CREATE INDEX CONCURRENTLY` running until PostgreSQL finishes or the process stops: restarting the statement would take a new snapshot cutoff and could wait on a newer set of transactions.
+The migration version is recorded only after the index build succeeds.
+A failed build is reported, but the runner still tries the other deferred indexes.
+
+`Store.applyMigrationOnce` assigns the migration transaction's xid with `select pg_current_xact_id()` after the applied recheck and its early return, and before `Locking.Exec` takes any first-table lock or runs a migration statement.
+An already-applied migration takes no xid at that recheck.
+Recording the version already needs an xid, so this assigns it earlier rather than consuming another.
+The xid remains visible through the first-table locks and statements of each attempt, including lock-timeout retries, so the event horizon (`events.Horizon`) cannot use its fast path while that attempt runs.
+Older observers remain correct: the migration takes its xid before an event default can draw an id.
 
 A release repairs existing rows with an idempotent pass at boot and again on a later path that reaches them, so an earlier build still serving during a roll cannot undo the repair.
 [`docs.Service.RestoreDecidedWordings`](../docs/decided_wording.go) is one such repair: it runs at boot, and each document's settlement, a write, runs it again on that document's asks (`restoreDocumentDecidedWordings`).

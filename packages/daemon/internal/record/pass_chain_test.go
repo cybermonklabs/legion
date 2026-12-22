@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -32,10 +33,10 @@ func TestOnePassWalksOneChain(t *testing.T) {
 			slices.Sorted(maps.Keys(chain)), slices.Sorted(maps.Keys(want)))
 	}
 	descendant := DispatchIssueRow{Key: "LEGION-904", Blockers: []string{merging.Key}}
-	if blocker := cycleAncestor(descendant, child, chain); blocker != merging.Key {
+	if blocker := cycleAncestor(descendant, child, chain, nil); blocker != merging.Key {
 		t.Fatalf("the cycle through %s names %s, want %s past the done parent %s", child.Key, blocker, merging.Key, doneParent.Key)
 	}
-	if blocker := cycleAncestor(descendant, child, byKey(issues)); blocker != "" {
+	if blocker := cycleAncestor(descendant, child, byKey(issues), nil); blocker != "" {
 		t.Fatalf("the cycle with no record of %s names %s, want none", doneParent.Key, blocker)
 	}
 }
@@ -114,7 +115,7 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 		}
 		approved := 1
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: acceptedRoot, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))
-		if _, err := treelifecycle.Open(ctx, tx, "legion", acceptedRoot, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", acceptedRoot, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the tree of %s: %v", acceptedRoot, err)
 		}
 		var facts LineFacts

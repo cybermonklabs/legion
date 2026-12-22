@@ -58,8 +58,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
   with or without `Dispatch verification`, or zero approving reviews with
   `Dispatch verification`. With zero approving reviews, both the ruleset and the
   rules GitHub applies to `main` must require the check from App 5341305.
-  A ruleset with no `pull_request` rule fails. A record that lacks the policy,
-  the merge methods or the review count gives UNKNOWN. The
+  The `pull_request` rule must set `require_code_owner_review` to true even
+  when it requires zero approving reviews. A missing `pull_request` rule or
+  an explicit false fails. A record that lacks the policy, the merge methods,
+  the review count or the code-owner review setting gives UNKNOWN. The
   ruleset's `bypass_actors` must be empty, or hold only entries of `actor_type`
   `RepositoryRole`, `actor_id` 5 (the repository Admin role) and `bypass_mode`
   `pull_request`. Any other actor type (`Integration`, `Team`, `DeployKey`,
@@ -583,14 +585,3 @@ The job-minutes tests run `job-minutes.sh`, so the tests need `jq` and GNU `date
 
 The fixture tests cover the failing controls. Transport tests collect and replay
 inputs through local HTTP servers. They do not write to GitHub.
-
-## The one carrier of each required check
-
-`required_check_carriers_test.go`, the Bazel test `required_check_carriers_test`, reads
-every workflow file that runs on more than `workflow_call`. It holds each name of the
-required-check list in force (the ruleset's, `cutoverChecks`, with `ci-ok` and
-`private-names`) to the jobs it pins by file, job id, `name:` and `if:`. It fails a second
-job that can carry one of those names, by its id or a literal of its `name:`; any job of a
-name an App posts (`merge-bot`, `Dispatch verification`); a carrier whose `name:` or `if:`
-differs from its pin; a carrier that is gone; and a workflow it cannot read. A change to a
-carrier changes its pin in the same pull request.

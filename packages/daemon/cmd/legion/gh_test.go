@@ -91,13 +91,17 @@ func ghWrapperDir(t *testing.T) string {
 // legionCommand is the one environment a `legion` command of these tests is given: this test
 // binary as `legion args…` in the working directory dir, with env and nothing of this process's
 // own but PATH, whose head is a pane's `gh` wrapper (ghWrapperDir) unless env names a PATH of its
-// own, and what a copy takes from this binary (legionCopyEnviron): its deadline, which bounds what
-// the run waits for, and an exit with no sleep of the race detector's. A test that drives the run
-// itself — one that signals it, or starts it under a shell of its own — takes the command and runs
-// it, so that base environment is built in one place.
+// own, and what a copy takes from this binary (legionCopyEnviron): its deadline and span, which
+// bound what the run waits for, and an exit with no sleep of the race detector's. The command is
+// killed at the end of testwait.Context's span from this call, and Wait then gives a child that
+// still holds its standard output or error commandWaitDelay before it closes them, so a run that
+// never ends fails its test within the span. A test that drives the run itself — one that signals
+// it, or starts it under a shell of its own — takes the command and runs it, so that base
+// environment is built in one place.
 func legionCommand(t *testing.T, dir string, env map[string]string, args ...string) *exec.Cmd {
 	t.Helper()
-	cmd := exec.Command(legionCopy(t), args...)
+	cmd := exec.CommandContext(testwait.Context(t), legionCopy(t), args...)
+	cmd.WaitDelay = commandWaitDelay
 	cmd.Dir = dir
 	cmd.Env = append([]string{testMainEnv + "=1", testRoleStateEnv + "=" + t.TempDir(), "PATH=" + ghWrapperDir(t) + ":" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}, legionCopyEnviron()...)
 	for name, value := range env {
@@ -105,6 +109,12 @@ func legionCommand(t *testing.T, dir string, env map[string]string, args ...stri
 	}
 	return cmd
 }
+
+// commandWaitDelay is how long Wait on a command of these tests, once the command has exited or
+// its context has ended, still waits for a child it started (a stand-in gh, a git) to let go of a
+// pipe of its standard output or error, before it closes the pipe (exec.Cmd.WaitDelay): such a
+// child left running would otherwise hold Wait past the end of the test's span.
+const commandWaitDelay = 10 * time.Second
 
 // testGhChildEnviron is what this package's test binary, run as `legion`, hands gh beside the
 // allowlist (ghChildTestEnviron): testMainEnv, so the `gh` wrapper gh's git runs as its credential
@@ -2073,10 +2083,13 @@ func TestAppendGhCallLogKeepsConcurrentLinesThatFit(t *testing.T) {
 		t.Fatal(err)
 	}
 	errs := make(chan error, calls)
+	// The copies are killed at the end of the span, so a copy that never ends still leaves none
+	// running into the next test.
+	copies := testwait.Context(t)
 	for i := range calls {
 		repository := fmt.Sprintf("repo-%03d", i)
 		go func() {
-			command := exec.Command(os.Args[0], "-test.run=^TestAppendGhCallLogKeepsConcurrentLinesThatFit$")
+			command := exec.CommandContext(copies, os.Args[0], "-test.run=^TestAppendGhCallLogKeepsConcurrentLinesThatFit$")
 			command.Env = append(os.Environ(),
 				"GOMAXPROCS=1",
 				"LEGION_TEST_GH_CALL_LOG_REPOSITORY="+repository,
@@ -2086,7 +2099,7 @@ func TestAppendGhCallLogKeepsConcurrentLinesThatFit(t *testing.T) {
 		}()
 	}
 	for range calls {
-		if err := <-errs; err != nil {
+		if err := testwait.Receive(t, "a call-log append to end", errs); err != nil {
 			t.Error(err)
 		}
 	}
@@ -2664,10 +2677,11 @@ func TestLegionGhEndsTheParentLookupOnASignal(t *testing.T) {
 // stand-ins end on the stop's SIGTERM and procgroup's grace is not spent; neither gh nor the
 // process it started is running afterwards. answerParentLookup runs in this process so that each
 // row can shorten visibilityAnswerBound: a run of the built binary keeps either the product's 15 s
-// (legionWithTheProductsBounds) or the test binary's deadline (boundByTheEnvironment), and a row
-// can shorten neither.
+// (legionWithTheProductsBounds) or the test binary's span and deadline (boundByTheEnvironment), and
+// a row can shorten neither.
+//
+//nolint:paralleltest // it sets the package variable visibilityAnswerBound.
 func TestTheParentLookupIsStoppedAtItsBound(t *testing.T) {
-	// Not parallel: it sets the package variable visibilityAnswerBound.
 	if visibilityAnswerBound != 15*time.Second {
 		t.Fatalf("visibilityAnswerBound is %v, want 15s: the lookup's gh must stop well inside the 20 s the check gives each try", visibilityAnswerBound)
 	}

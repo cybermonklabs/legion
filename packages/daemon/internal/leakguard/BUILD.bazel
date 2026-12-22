@@ -34,6 +34,7 @@ go_library(
         "objects.go",
         "parent.go",
         "prefetch.go",
+        "progress.go",
         "push.go",
         "repository.go",
         "rules.go",
@@ -75,6 +76,7 @@ go_library(
 
 go_test(
     name = "leakguard_test",
+    size = "large",  # keep
     srcs = [
         "bytecode_install_test.go",
         "bytecode_test.go",
@@ -108,6 +110,9 @@ go_test(
         "prepush_rig_test.go",
         "prepush_step_test.go",
         "privatecopy_test.go",
+        "progress_foreign_test.go",
+        "progress_test.go",
+        "progress_watch_test.go",
         "promisor_test.go",
         "push_moved_ref_test.go",
         "push_test.go",
@@ -145,6 +150,9 @@ go_test(
     deadline = 900,  # keep
     embed = [":leakguard"],
     tags = ["x86_64"],
+    # git: the blobless-clone and promisor reads run the pinned git; a runner's older host git
+    # lacks the fetch options they read with.
+    tools = ["git"],  # keep
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
@@ -201,10 +209,11 @@ go_test_part(
     ],
     deadline = 900,
     env = {"LEGION_PREPUSH_FIXTURE": "$(rlocationpath //packages/daemon/cmd/legion:legion_prepush_fixture)"},
-    env_inherit = ["LEGION_PREPUSH_STRACE"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    tags = ["x86_64"],
+    # prepush_strace: the recorder the push step's harness runs (LEGION_PREPUSH_STRACE), declared
+    # in place of a value the runner's environment had to supply.
+    tools = [
+        "git",
+        "prepush_strace",
     ],
 )

@@ -67,6 +67,11 @@ type Config struct {
 	// in an engine built without it, judges every owner whose report explains no wait silent at
 	// the fire.
 	WorkerSilence time.Duration
+	// LaunchFailureLimit is the deployment's `launch_failure_limit` (config.Config.LaunchFailureLimit):
+	// the number of times the sessions of one run of a step may end, whenever each ended, before the
+	// workflow core owes that step's entry no more (the core's worker_lost). Zero takes the
+	// shipped 3 (launchFailureLimit).
+	LaunchFailureLimit int
 	// ProductionCheckBound is how long a production check runs from its opening before its last
 	// look (config.Config.ProductionCheckBound, `production_check_hours`): the check's bound_at is
 	// its open plus this. Zero takes the shipped 14 days.
@@ -362,7 +367,10 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	// An architect's request is judged again on the record as the fact reads it before anything
 	// else (requestRefusal); its refusal writes nothing and is left unspent. It comes first so that
 	// a request whose architect no longer owns the issue, or whose generation the issue has left, is
-	// answered that, and is never answered the hold below, whose words name the plan's tasks.
+	// answered that, and is never answered the hold below, whose words name the plan's tasks. The
+	// architect's move back names no generation here: the workflow core fences its generation and
+	// run (BACKWARD_STALE_GENERATION, BACKWARD_STALE_ENTRY), and the core steps nothing of a held
+	// issue, so a stale move back of a held issue is answered the hold.
 	if refusal, err := e.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
@@ -448,6 +456,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.closed(ctx, tx, fact)
 	case intake.PullRequestBranchReadDone:
 		return e.pullRequestBranchRead(ctx, tx, fact)
+	case intake.StackedCarryReadDone:
+		return e.stackedCarryRead(ctx, tx, fact)
 	case intake.PullRequestDequeued:
 		return e.dequeued(ctx, tx, fact)
 	case intake.PullRequestReviewRequests:
