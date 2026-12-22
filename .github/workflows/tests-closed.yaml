@@ -11,9 +11,10 @@ name: CI (closed pull request)
 # its conclusion. GitHub may also create terminal records for jobs after the cancel, and such a
 # record is not an execution. A job an `if:` holds back on a run that is not cancelled is
 # `skipped`, and a skipped check run is a pass.
-# No `paths:` trigger, because ci.yaml has none. A run of the held label's event has a group of its
-# own (ci-<number>-<head>-held) and runs on after the close; it tests only where the label came off.
-# A run of an older head is cancelled by the run of the newer head (ci.yaml's targets) already.
+# No `paths:` trigger, because ci.yaml has none. Every ready run of the head, a label's too, is in
+# that group, so the close cancels whichever of them is still running. A draft's run has a group of
+# its own (ci-<number>-<head>-draft) and runs on after the close; it tests nothing and posts no plain
+# ci-ok. A run of an older head is cancelled by the run of the newer head (ci.yaml's gate) already.
 #
 # The group is set at workflow level, and this workflow's one job is always skipped. A run whose
 # jobs all skip still enters its workflow's group when GitHub creates it, and cancels the older
@@ -28,8 +29,8 @@ name: CI (closed pull request)
 # can create this closed run after the reopened pull request's CI run. This run then cancels it,
 # and that run's verdict, if it had not finished, ends `cancelled`, so the reopened head is left
 # with no passing ci-ok from that run rather than a pass nothing tested. To refresh a pull
-# request's runs, push, or wait a minute between close and reopen. If the CI run shows cancelled
-# after a quick reopen, push or reopen again.
+# request's run at its head, add a label and remove it (such as `ci-refresh`): each starts a run.
+# If the CI run shows cancelled after a quick reopen, refresh it that way.
 on:
   pull_request:
     types: [closed]

@@ -208,14 +208,8 @@ type Options struct {
 	Decisions *RouteDecisions
 	// Log receives what the routes decide; nil is slog.Default().
 	Log *slog.Logger
-	// Tokens mints the GitHub App leases credential routes return after redeeming a grant, and
-	// answers the owners each App is installed on, which the controller's gh bundle holds one
-	// directory per owner of a project repository of (appauth.Source, appauth.ControllerCredential).
+	// Tokens mints GitHub App leases and answers which owners each App is installed on.
 	Tokens appauth.Source
-	// ProjectRepositories is the repositories of the project's live issue records (daemon's
-	// repositories.liveRepositories), the repositories the controller's gh bundle names
-	// (appauth.ControllerCredential). Nil names none, which leaves the controller no GitHub owner.
-	ProjectRepositories func() []ghrepo.Repository
 	// Served is whether both role Apps answered installed on a repository (daemon's
 	// repositories.servesRepository), the one question the rename rule asks of a repository: the
 	// controller's gh bundle holds a directory for each owner a configured rename moved a served
@@ -488,8 +482,6 @@ type server struct {
 	// grant the replaced registration authorised is never recorded after the mint revoked them.
 	controllerMu sync.Mutex
 	tokens       appauth.Source
-	// projectRepositories is Options.ProjectRepositories.
-	projectRepositories func() []ghrepo.Repository
 	// served is Options.Served, never nil here: NewServer serves no repository where the caller
 	// hands none.
 	served func(ghrepo.Repository) bool
@@ -629,7 +621,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		noPluginInstall:          opts.NoPluginInstall,
 		backend:                  opts.Backend,
 		tokens:                   opts.Tokens,
-		projectRepositories:      opts.ProjectRepositories,
 		served:                   served,
 		renames:                  opts.RepositoryRenames,
 		serving:                  serving,

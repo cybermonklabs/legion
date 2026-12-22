@@ -380,6 +380,11 @@ theorem Rf.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Rf 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' rf_step
 
+theorem Rf.readForward {st : Stepping} {t : Task} {head : String} (h : Rf X G st) :
+    Rf X G (readForward st t head) := by
+  ok_unfold [Workflow.readForward]
+  repeat' rf_step
+
 theorem Rf.keepAttestations {st : Stepping} {ti : Nat} {r : Report} {kept : List Attestation} (h : Rf X G st) :
     Rf X G (keepAttestations st ti r kept) := by
   ok_unfold [Workflow.keepAttestations]
@@ -483,7 +488,11 @@ theorem Rf.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step :
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
   rw [hr]; exact h
 
-theorem Rf.rejoinAttester {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (rejoinAttester st ti) := by
+theorem Rf.waitVerifying {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (waitVerifying st ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' rf_step
+
+theorem Rf.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Rf X G st) : Rf X G (rejoinAttester st ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' rf_step
 
@@ -518,6 +527,14 @@ theorem Rf.returnInputs {st : Stepping} {ids : List String} {base : FailedInput}
   ok_unfold [Workflow.returnInputs]
   repeat' rf_step
 
+/-- The hold of the inputs while a task verifies holds one task at a time (`waitVerifying`). -/
+theorem Rf.holdInputs {st : Stepping} {ids : List String} (h : Rf X G st) : Rf X G (Workflow.holdInputs st ids) := by
+  induction ids generalizing st with
+  | nil => exact h
+  | cons id ids ih =>
+    unfold Workflow.holdInputs
+    exact ih (by split <;> first | exact h | exact Rf.waitVerifying h)
+
 theorem Rf.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Rf X G st) :
     Rf X G (returnAttested st ti c).2 := by
   show RfP X G _
@@ -544,9 +561,13 @@ theorem Rf.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {
   ok_unfold [Workflow.settleRound]
   repeat' rf_step
 
-theorem Rf.settleAttestations {st : Stepping} (h : Rf X G st) : Rf X G (settleAttestations st) := by
-  ok_unfold [Workflow.settleAttestations]
+theorem Rf.settlePass {st : Stepping} (h : Rf X G st) : Rf X G (settlePass st) := by
+  ok_unfold [Workflow.settlePass]
   repeat' rf_step
+
+/-- The settle of the attestations, its pass repeated until a pass changes nothing, opens no run, as each pass. -/
+theorem Rf.settleAttestations {st : Stepping} (h : Rf X G st) : Rf X G (settleAttestations st) :=
+  SettleRepeat.settle_inv (Rf X G) (fun _ hx => Rf.settlePass hx) st h
 
 /-- The run end keeps only runs of its input: the runs it finds over leave `OpenRuns` (`RunsEnded`). -/
 theorem Rf.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Rf X G st) : Rf X G (endOverRuns st p) := by
@@ -563,6 +584,10 @@ theorem Rf.joinCarried {st : Stepping} (h : Rf X G st) : Rf X G (joinCarried st)
   ok_unfold [Workflow.joinCarried, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' rf_step
 
+theorem Rf.releaseVerifying {st : Stepping} (h : Rf X G st) : Rf X G (releaseVerifying st) := by
+  ok_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
+  repeat' rf_step
+
 /-- The settle's last pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`, and writes
 no open run. -/
 theorem Rf.returnLacking {st : Stepping} (h : Rf X G st) : Rf X G (returnLacking st) := by
@@ -572,11 +597,15 @@ theorem Rf.returnLacking {st : Stepping} (h : Rf X G st) : Rf X G (returnLacking
   · refine rf_run (rf_forIn h fun t _ y hy => rfStep_yield ?_)
     unfold lackingStep
     split
-    · rw [← returnInput_moved]
-      exact Rf.returnInput hy
+    · split
+      · exact Rf.waitVerifying hy
+      · rw [← returnInput_moved]
+        exact Rf.returnInput hy
     · split
       · exact Rf.rejoinAttester hy
-      · exact hy
+      · split
+        · exact Rf.readForward hy
+        · exact hy
 
 /-! ## Every event -/
 
@@ -615,7 +644,7 @@ theorem Reach.rf {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
 entry owes again, and a taken report moves and settles its attestations. -/
 theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (report s t r) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact runsKept_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun
@@ -638,6 +667,8 @@ theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (r
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
     rw [hw]
     exact runsKept_refuse (rf_ite (rf_ite (rf_emit h0) (Rf.owe h0)) h0)
+  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
+    rw [hw]; exact runsKept_refuse h0
   · rcases report_later hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact runsKept_refuse (Rf.spend h0)
     · rw [hw]; exact runsKept_refuse h0
@@ -709,7 +740,7 @@ theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept
 
 theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=
   runsKept_of (Rf.returnLacking (Rf.joinCarried (Rf.releaseHeldRetro (Rf.endOverRuns
-    (Rf.settleAttestations (rf_init s t))))))
+    (Rf.settleAttestations (Rf.releaseVerifying (rf_init s t)))))))
 
 theorem settleStart_runsKept (s : State) (t : Core.Time) (p : StartPlace) : RunsKept s (settleStart s t p) :=
   runsKept_of (Rf.endOverRuns (rf_init s t))

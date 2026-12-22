@@ -123,29 +123,6 @@ type deadlineRecorder struct {
 
 func (d deadlineRecorder) Deadline() (time.Time, bool) { return d.deadline, true }
 
-// errorRecorder is t with each Errorf recorded rather than failing t. Its deadline is t's:
-// testing.TB declares no Deadline, so without the forward the waits it is given, such as
-// HoldReplicatingWrite's (testDeadline), would have no end.
-type errorRecorder struct {
-	testing.TB
-
-	mu     sync.Mutex
-	errors []string
-}
-
-func (r *errorRecorder) Errorf(format string, args ...any) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.errors = append(r.errors, fmt.Sprintf(format, args...))
-}
-
-func (r *errorRecorder) Deadline() (time.Time, bool) {
-	if timed, ok := r.TB.(interface{ Deadline() (time.Time, bool) }); ok {
-		return timed.Deadline()
-	}
-	return time.Time{}, false
-}
-
 // namedTB is a test under another name, so one test can ask a server for accounts as many tests.
 type namedTB struct {
 	testing.TB

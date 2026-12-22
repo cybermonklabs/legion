@@ -18,6 +18,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// The callout fixture sends the authorization of a client it has no static user for to the auth
+// service, encrypted to the service's key, and admits a listed static user without asking.
+func TestTheCalloutFixtureSendsUnknownClientsToTheService(t *testing.T) {
+	t.Parallel()
+	keys := testnats.NewCalloutKeys(t)
+	staticSeed, staticKey := testnats.User(t)
+	url := testnats.StartWithCallout(t, keys, testnats.StaticUser{
+		NKey: staticKey, Publish: []string{"example.>"}, Subscribe: []string{"example.>"},
+	})
+	requireCalloutRequests(t, url, keys, staticSeed)
+}
+
 // requireCalloutRequests connects to url as the auth service (keys.ServiceSeed) and reads the
 // authorization requests the server sends it, refusing each: a client with no credential is one
 // request for each of its tries that reached the server, and the static user whose seed is

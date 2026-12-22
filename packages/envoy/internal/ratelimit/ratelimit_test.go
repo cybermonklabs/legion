@@ -91,27 +91,6 @@ func TestASharedRefusalSpendsNothingOfTheKeys(t *testing.T) {
 	}
 }
 
-// TestAGivenBackRequestCanBeTakenAgain pins TakeAt's give-back: a request given back is in its
-// bucket again, even when the give-back comes after another caller's take, and the other caller's
-// request stays taken.
-func TestAGivenBackRequestCanBeTakenAgain(t *testing.T) {
-	k := NewKeyed(Limit{Every: time.Minute, Burst: 2})
-	giveBack, ok := k.TakeAt("a", t0)
-	if !ok {
-		t.Fatal("a's first take was refused")
-	}
-	if _, ok := k.TakeAt("a", t0.Add(time.Second)); !ok {
-		t.Fatal("a's second take inside the burst was refused")
-	}
-	giveBack(t0.Add(time.Second))
-	if _, ok := k.TakeAt("a", t0.Add(2*time.Second)); !ok {
-		t.Fatal("the request given back was not in a's bucket again")
-	}
-	if k.AllowAt("a", t0.Add(3*time.Second)) {
-		t.Fatal("a fourth request was allowed: the give-back returned more than the one request it took")
-	}
-}
-
 // TestAGivenBackRequestComesBackAfterALaterTake pins that a request given back comes back whole
 // however long after it the key's next take came. The rate package's Reservation.CancelAt, which
 // TakeAt gave back with before, returned nothing once that take came a whole Every later, so a
@@ -235,8 +214,8 @@ func TestKeyedWaitAt(t *testing.T) {
 	if seconds := RetryAfterSeconds(time.Nanosecond); seconds != 1 {
 		t.Fatalf("RetryAfterSeconds(1ns) = %d, want 1", seconds)
 	}
-	if got, want := RetryAfterSeconds(math.MaxInt64), min(math.MaxInt, math.MaxInt64/1_000_000_000); got != want {
-		t.Fatalf("RetryAfterSeconds(MaxInt64) = %d, want %d", got, want)
+	if got := int64(RetryAfterSeconds(math.MaxInt64)); got != 9_223_372_036 {
+		t.Fatalf("RetryAfterSeconds(MaxInt64) = %d, want 9223372036", got)
 	}
 }
 

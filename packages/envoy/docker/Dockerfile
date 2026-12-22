@@ -76,8 +76,10 @@ COPY packages/contracts packages/contracts
 COPY packages/dispatch packages/dispatch
 COPY packages/proof-editor packages/proof-editor
 # The SPA's stylesheet imports the design language's theme (packages/dispatch/web/src/styles.css,
-# `@import "@legion/design/theme.css"`).
-COPY packages/design packages/design
+# `@import "@legion/design/theme.css"`), the one file of packages/design the build reads; the
+# manifest that resolves the name is copied above. The rest of the package, its checks and its
+# consumer page, is no input of this image.
+COPY packages/design/src/theme.css packages/design/src/theme.css
 # The SPA compiles in the document schema manifest the server embeds (web/src/features/doc/schema.ts).
 COPY packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
 # The SPA build writes dist/THIRD_PARTY_NOTICES.txt with this (packages/dispatch/web/vite.config.ts).
@@ -87,7 +89,12 @@ COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 WORKDIR /repo/packages/contracts
 RUN bun run gen:go
 WORKDIR /repo/packages/dispatch
-RUN bun run build:web
+# The test build's switch (packages/dispatch/web/vite.config.ts#__DISPATCH_TEST_HOOKS__): only the
+# acceptance image (deploy/compose/dispatch.acceptance.compose.yml) is built with
+# DISPATCH_TEST_HOOKS=1, so it carries the browser suite's test hooks; every other image is built
+# without it and drops them.
+ARG DISPATCH_TEST_HOOKS=
+RUN DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run build:web
 
 # Go version must match go.mod.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
@@ -174,6 +181,22 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
     go build -ldflags "$build" -o /out/agent-secrets ./cmd/cipher \
     && cd infra && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/envoy-infra ./cmd/envoy-infra
+
+# The Dispatch server of the acceptance run (deploy/compose/dispatch.acceptance.compose.yml, whose
+# build.target names this stage, and which starts it with DISPATCH_TEST_* settings): ./cmd/dispatch
+# built as the step above builds envoy-dispatch, with -tags testhooks, the build that holds the test
+# hooks. It serves the web app the release image serves, from the same path. The release stage
+# below copies nothing from this stage, and a build with no --target builds only the last stage and
+# the stages it copies from, so no release image holds this server.
+FROM build AS dispatchd-test
+ARG LEGION_COMMIT=
+RUN build="-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
+    go build -tags testhooks -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/dispatchd-test ./cmd/dispatch \
+    && mkdir -p /home/envoy/.local/share/dispatch
+COPY --from=web /repo/packages/dispatch/web/dist /srv/dispatch-web
+ENV DISPATCH_WEB_DIST=/srv/dispatch-web
+ENTRYPOINT ["/out/dispatchd-test"]
 
 # Minimal runtime — static binary, no shell needed.
 # curl is included for HEALTHCHECK and operational debugging.

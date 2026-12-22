@@ -33,11 +33,7 @@ func sessionSigningKey(boot bootConfig, dataDir string) (auth.SigningKeys, error
 		if boot.DevSignInSharedKey != "" {
 			return auth.SingleSigningKey(devSignInSharedSigningKey(boot.DevSignInSharedKey)), nil
 		}
-		key, err := auth.NewSigningKey()
-		if err != nil {
-			return auth.SigningKeys{}, err
-		}
-		return auth.SingleSigningKey(key), nil
+		return auth.SingleSigningKey(auth.NewSigningKey()), nil
 	}
 	if !boot.SigningKey.Empty() {
 		return boot.SigningKey, nil
@@ -80,13 +76,14 @@ func logServiceTokens(boot bootConfig) {
 // serviceTokenVerifier is the verifier of the projected service-account tokens each issuer of
 // boot's DISPATCH_OIDC_ISSUER issues to DISPATCH_OIDC_AUDIENCE, nil when boot configures none. It
 // reads nothing: each issuer is discovered in the background (oidc.VerifierSet.Run, which main
-// starts at boot) or by its first token, and until then such a token is answered 503.
-func serviceTokenVerifier(boot bootConfig) *oidc.VerifierSet {
+// starts at boot) or by its first token, and until then such a token is answered 503. A test of
+// its own issuer's answers passes its wait arm (oidc.WithWaitArm) in options; main passes none.
+func serviceTokenVerifier(boot bootConfig, options ...oidc.LazyOption) *oidc.VerifierSet {
 	if len(boot.OIDCIssuers) == 0 {
 		return nil
 	}
 	// A zero OIDCDiscoveryRetry, every deployment's, leaves discovery's waits as they are.
-	return oidc.NewVerifierSet(boot.OIDCIssuers, boot.OIDCAudience, oidcDiscoveryRetry(boot)...)
+	return oidc.NewVerifierSet(boot.OIDCIssuers, boot.OIDCAudience, append(oidcDiscoveryRetry(boot), options...)...)
 }
 
 // oidcDiscoveryRetry is the discovery options both of boot's issuers take: the one wait
