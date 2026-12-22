@@ -1,6 +1,11 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import vectors from "../fixtures/envoy-native/dead-letter.json";
-import { deadLetterIdentity, decodeDeadLetter, encodeDeadLetter } from "./envoy-native-dead-letter";
+import {
+  type DeadLetter,
+  deadLetterIdentity,
+  decodeDeadLetter,
+  encodeDeadLetter,
+} from "./envoy-native-dead-letter";
 import { textBytes } from "./envoy-native-text";
 import { refusalOf, type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 
@@ -34,4 +39,86 @@ test("inherited identities distinguish predecessor mailboxes and retain repeat i
   }
   expect(deadLetterIdentity(first)).not.toBe(deadLetterIdentity(other));
   expect(deadLetterIdentity(first)).toBe(deadLetterIdentity(repeat));
+});
+
+const HOLDER_KEYS = ["holder", "holder_generation", "holder_epoch"];
+
+/** The vector named `name`: its record as plain JSON values, and the identity its body decodes to. */
+function vectorNamed(name: string): { record: Record<string, unknown>; identity: string } {
+  const row = vectors.records.find((candidate) => candidate.name === name);
+  if (row === undefined) throw new Error(`no dead-letter vector is named ${name}`);
+  return { record: row.record, identity: deadLetterIdentity(decodeDeadLetter(row.json)) };
+}
+
+/** `record` without the fields `keys` names. */
+function without(record: Record<string, unknown> | undefined, keys: readonly string[]) {
+  return Object.fromEntries(Object.entries(record ?? {}).filter(([key]) => !keys.includes(key)));
+}
+
+// The role form carries the holder pair of the refusal and keys its copy by the mailbox stream
+// identity, the mailbox subject and the sequence alone: a replica's record after a holder change
+// names the first writer's copy, and a subject and sequence reused under another stream identity
+// name another copy. Its recipient is held to roleDeadLetterSubject by the encoder and the decoder,
+// and each recipient vector's identity names a mailbox subject within SUBJECT_MAX_BYTES, so the
+// recipient check alone refuses it, with its own reason.
+describe("TestRoleDeadLetterVectors", () => {
+  const role = vectors.role as {
+    one_copy: [string, string];
+    two_copies: [string, string];
+    invalid: { name: string; json: string; reason: string }[];
+    recipients: { name: string; json: string; reason: string }[];
+  };
+
+  test("each role-form record carries its holder pair, which its identity leaves out", () => {
+    const roles = vectors.records.filter((row) => row.record.form === "role");
+    expect(roles.length).toBeGreaterThanOrEqual(3);
+    for (const row of roles) {
+      const got = decodeDeadLetter(row.json);
+      if (got.form !== "role") throw new Error(`${row.name} decodes as the ${got.form} form`);
+      const record: Record<string, unknown> = row.record;
+      expect<unknown>({
+        name: row.name,
+        holder: [got.holder, got.holder_generation, got.holder_epoch],
+      }).toEqual({ name: row.name, holder: HOLDER_KEYS.map((key) => record[key]) });
+      expect(HOLDER_KEYS.every((key) => record[key] !== undefined)).toBe(true);
+      expect(Object.keys(JSON.parse(deadLetterIdentity(got)))).toEqual([
+        "mailbox_stream_id",
+        "mailbox_subject",
+        "mailbox_seq",
+      ]);
+    }
+  });
+
+  test("two records of one copy that differ only in the holder pair have one identity", () => {
+    const [first, second] = role.one_copy.map(vectorNamed);
+    expect(without(first?.record, HOLDER_KEYS)).toEqual(without(second?.record, HOLDER_KEYS));
+    expect(HOLDER_KEYS.map((key) => first?.record[key])).not.toEqual(
+      HOLDER_KEYS.map((key) => second?.record[key])
+    );
+    expect(first?.identity).toBe(second?.identity ?? "");
+  });
+
+  test("two records at one mailbox subject and sequence under two stream identities have two identities", () => {
+    const [first, second] = role.two_copies.map(vectorNamed);
+    expect(without(first?.record, ["mailbox_stream_id"])).toEqual(
+      without(second?.record, ["mailbox_stream_id"])
+    );
+    expect(first?.record.mailbox_stream_id).not.toBe(second?.record.mailbox_stream_id);
+    expect(first?.identity).not.toBe(second?.identity ?? "");
+  });
+
+  for (const row of role.invalid) {
+    test(`refuses ${row.name}`, () => {
+      expect(refusalOf(() => decodeDeadLetter(row.json))).toEndWith(row.reason);
+    });
+  }
+
+  for (const row of role.recipients) {
+    test(`the decoder and the encoder refuse ${row.name}`, () => {
+      expect(refusalOf(() => decodeDeadLetter(row.json))).toEndWith(row.reason);
+      expect(refusalOf(() => encodeDeadLetter(JSON.parse(row.json) as DeadLetter))).toEndWith(
+        row.reason
+      );
+    });
+  }
 });
