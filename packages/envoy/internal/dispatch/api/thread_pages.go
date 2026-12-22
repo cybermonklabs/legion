@@ -225,8 +225,10 @@ type commentThreadPage struct {
 //
 // Creation times decide activity, including deleted entries but not edits. The author filter
 // can match any entry, but artifact matches the root's anchor so replies stay in the thread.
-// The person filter admits a user entry, an anchored root or a stored reply quote. The stored
-// quote keeps the thread on text even when the reply's read hides the deleted parent's words.
+// person=in admits a user entry, an anchored root or a stored reply quote. The stored quote keeps
+// the thread on text even when the reply's read hides the deleted parent's words. person=none
+// admits each thread person=in leaves out, the agents' threads, but one whose root the issue
+// project's daemon wrote ($8), which the issue page shows among the issue's history.
 var commentThreadPageQuery = `
  with threads as (
   select coalesce(reply_to, id) as id, max(created_at) as last_activity_at
@@ -236,8 +238,9 @@ var commentThreadPageQuery = `
   having bool_or(reply_to is null)
    and ($2 = '' or bool_or(` + threadAuthorMatches("author") + `))
    and ($6 = '' or bool_or(reply_to is null and anchor->>'artifact_id' = $6))
-   and ($7 = '' or bool_or(author->>'kind' = 'user' or
+   and ($7 = '' or ($7 = 'in') = bool_or(author->>'kind' = 'user' or
     (reply_to is null and anchor is not null) or replies_to_quote is not null))
+   and ($7 <> 'none' or not bool_or(reply_to is null and author->>'kind' = 'session' and author->>'id' = $8))
  )` + selectThreadPage
 
 // readCommentThreadPage builds only the threads selected by commentThreadPageQuery. Like the
@@ -245,7 +248,7 @@ var commentThreadPageQuery = `
 // a reply block reserved for one caller.
 func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string, page threadPage, trees bool) (commentThreadPage, error) {
 	pool := s.deps.Store.Pool
-	selected, err := selectThreads(ctx, pool, commentThreadPageQuery, append(page.args(key), artifact, page.person)...)
+	selected, err := selectThreads(ctx, pool, commentThreadPageQuery, append(page.args(key), artifact, page.person, legionDaemonSessionOf(key))...)
 	if err != nil {
 		return commentThreadPage{}, err
 	}

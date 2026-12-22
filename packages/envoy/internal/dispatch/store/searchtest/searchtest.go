@@ -26,14 +26,15 @@ func DistinctWords(n int, paragraph string) string {
 	return text.String()
 }
 
-// ExpectedItemsQuery is the row of every item today's five keyword arms search, as the table's
-// design gives search_items' columns, read from the live tables, in the columns kind, id,
-// project_key, issue_key, author (as text), written_at, node_kind, node_id, first and second (the
-// two parts the name is made of, which the test makes the name of), text and search (as text).
-// Each search is the vector today's arm of the kind matches: the item's own search column, and
-// for a document the search column of its latest version with markdown, which document_search
-// holds a copy of; a document's name and slug are in its text and not in its vector. A comment on
-// neither an issue nor a document, a direct post, is in no arm, as a direct message is not.
+// ExpectedItemsQuery is the row of every item the four keyword arms search, as the table's design
+// gives search_items' columns, read from the live tables, in the columns kind, id, project_key,
+// issue_key, author (as text), written_at, node_kind, node_id, first and second (the two parts the
+// name is made of, which the test makes the name of), text and search (as text). Each search is the
+// vector the arm of the kind matches: the item's own search column, and for a document the search
+// column of its latest version with markdown, which document_search holds a copy of; a document's
+// name and slug are in its text and not in its vector. A message is a comment with the same id, so
+// it is the comment arm's item. A comment on neither an issue nor a document, a direct post, is in
+// no arm.
 // It is written apart from the store's own read (store.searchItemSources) so that the two do not
 // share a mistake: an issue's spec by its own join of the primary document's latest version, a
 // document's latest version with markdown by a lateral over artifact_versions rather than through
@@ -74,10 +75,4 @@ const ExpectedItemsQuery = `
 	       k.issue_key, k.author::text, coalesce(k.edited_at, k.created_at), 'ask', k.id::text, '', '',
 	       search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)),
 	       coalesce(k.search, ''::tsvector)::text
-	  from asks k
-	union all
-	select 'message', m.id::text, (select i.project_key from issues i where i.key = m.issue_key), m.issue_key,
-	       m.author::text, coalesce(m.edited_at, m.created_at), 'message', m.id::text, '', '',
-	       search_text(m.body), coalesce(m.search, ''::tsvector)::text
-	  from messages m
-	 where m.issue_key is not null`
+	  from asks k`

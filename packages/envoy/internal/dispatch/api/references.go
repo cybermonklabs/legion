@@ -1252,24 +1252,18 @@ func itemBlockNotFound(ctx context.Context, q store.Queryer, kind refs.ItemKind,
 	return errorf(apicode.NotFound, "%s", missing)
 }
 
-// postIsDeleted reports whether comment or message itemID carries a delete mark (deleted_at).
-// A comment and a message are the only posts a delete marks - the columns are theirs alone
-// (20261110224508_post_corrections.up.sql) - so an ask, the third item kind, answers false and
-// reads nothing. The table of a kind is refs', which owns the map of an item kind to its
-// storage (refs.ItemKind.ItemTable), as postHistoryOwner reads it. A row deleted outright
-// between the caller's read and this one answers false, and the caller's own refusal then
-// stands as it wrote it.
+// postIsDeleted reports whether comment itemID, or the message whose comment it is, carries a
+// delete mark (deleted_at). A comment is the only post a delete marks - a message is a moved post,
+// the comment with its id, whose mark the mirror keeps equal to its message's - so an ask, the
+// third item kind, answers false and reads nothing. A row deleted outright between the caller's
+// read and this one answers false, and the caller's own refusal then stands as it wrote it.
 func postIsDeleted(ctx context.Context, q store.Queryer, kind refs.ItemKind, itemID string) (bool, error) {
 	if kind != refs.ItemComment && kind != refs.ItemMessage {
 		return false, nil
 	}
-	items, _, err := kind.ItemTable()
-	if err != nil {
-		return false, err
-	}
 	var deleted bool
 	if err := q.QueryRow(ctx, `
-		select deleted_at is not null from `+items+` where id = $1
+		select deleted_at is not null from comments where id = $1
 	`, itemID).Scan(&deleted); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil

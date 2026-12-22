@@ -421,6 +421,60 @@ func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 	}
 }
 
+// A message to a role with no issue that no attempt has brought to a session yet is carried as a
+// post to the role that no session owns (comments.carried_role, no issue, no document and no
+// owner session), which has no owner to lock or to append a receipt on. A notice of the copy the
+// listener kept of its delivery settles its attempt failed, with its envelope cleared, and
+// appends no receipt, as release 1's relay settles such an attempt (settledAttempt.unowned in
+// internal/dispatch/api); the post still has no owner. The cursor moves past that notice, so the
+// next notice on the lane, of an issue message's copy, is read in the same pass and settled with
+// its receipt. With the owner locked and the receipt appended for such a post too, the record of
+// its notice fails ("ownerless event requires session target"), the pass reports a failure, and
+// the cursor stays before it, holding back every later notice.
+func TestAKeptDeliverysExpiryOfACarriedPostNoSessionOwnsSettlesItWithNoReceipt(t *testing.T) {
+	rig := newRoleRig(t)
+	role := "kept-delivery-unowned"
+	seedIssue(t, rig.database, "T-1", nil)
+	unowned := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage}
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'For the role, on no issue.', $1)
+		returning id::text
+	`, "role:"+role).Scan(&unowned.ID); err != nil {
+		t.Fatalf("create the message to role %s on no issue: %v", role, err)
+	}
+	owned := seedRolePost(t, rig.database, listenerwire.DispatchPostMessage, role)
+	queuedUnder := func(kept bus.StoredMessage) roleAttempt {
+		return roleAttempt{attempt: 1, delivery: "aside", session: "", envelope: envelopeOf(t, kept).EventID, state: model.DeliveryStateQueued, failure: sqlNull}
+	}
+	keptUnowned, keptOwned := keepDelivery(t, rig, role, unowned), keepDelivery(t, rig, role, owned)
+	seedRoleAttempts(t, rig.database, unowned, role, queuedUnder(keptUnowned))
+	seedRoleAttempts(t, rig.database, owned, role, queuedUnder(keptOwned))
+	outbox := holding(t, rig.deps())
+	subscription, unsubscribe := rig.broker.Subscribe()
+	defer unsubscribe()
+	expire(t, rig.client, role, keptUnowned)
+	expire(t, rig.client, role, keptOwned)
+	notice := lastNotice(t, rig, bus.KeptExpiredSubject(role))
+
+	passExpiries(t, outbox)
+
+	if got, want := roleAttempts(t, rig.database, unowned), []roleAttempt{expiredAttempt(queuedUnder(keptUnowned))}; !slices.Equal(got, want) {
+		t.Fatalf("the carried post's attempts are %+v, want %+v", got, want)
+	}
+	if receipts := deliveryReceipts(t, rig.database, unowned); len(receipts) != 0 {
+		t.Fatalf("the carried post no session owns has receipts %+v, want none", receipts)
+	}
+	var owner *string
+	if err := rig.database.Pool.QueryRow(context.Background(), `select direct_session_id from comments where id = $1`, unowned.ID).Scan(&owner); err != nil || owner != nil {
+		t.Fatalf("the carried post's owner session is %v (%v), want none still", owner, err)
+	}
+	checkKeptDeliverySettled(t, rig, subscription, owned, role,
+		[]roleAttempt{expiredAttempt(queuedUnder(keptOwned))}, []roleAttempt{queuedUnder(keptOwned)})
+	if cursor := expiryCursor(t, rig.database); cursor != int64(notice) {
+		t.Fatalf("the expiry cursor is %d, want it past both notices, at %d", cursor, notice)
+	}
+}
+
 // A kept delivery's notice settles only the attempts its copy carried that nobody answered. Beside
 // the attempt it settles, four attempts of the same post are left as they are, with no receipt,
 // each the settled one's in every column but the one that tells it apart: one already sent; one

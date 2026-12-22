@@ -32,9 +32,7 @@ var shadows = [...]shadow{
 	{Table: "asks", Definition: asksShadow},
 	{Table: "ask_followers", Definition: askFollowersShadow},
 	{Table: "comments", Definition: commentsShadow},
-	{Table: "messages", Definition: messagesShadow},
 	{Table: "comment_deliveries", Definition: commentDeliveriesShadow},
-	{Table: "message_deliveries", Definition: messageDeliveriesShadow},
 	{Table: "artifacts", Definition: artifactsShadow},
 	{Table: "artifact_retirements", Definition: artifactRetirementsShadow},
 	{Table: "artifact_deletions", Definition: artifactDeletionsShadow},
@@ -154,7 +152,7 @@ func ownedBy(event, row string) string {
 // commentEvents is the read of the id and the payload of each event that where (a condition on
 // the alias e) selects and that the comment whose row the alias row names owns: an event of its
 // issue or its document (ownedBy), or, for a post of a direct conversation, which has neither, an
-// event of no owner, as a direct message's receipt is (messageDeliveriesShadow). The two are
+// event of no owner. The two are
 // branches of their own, so the first reads through the owner's index, and the second, whose test
 // of the row PostgreSQL makes once before it reads, runs for a comment with no owner alone.
 func commentEvents(row, where string) string {
@@ -225,7 +223,7 @@ func historyEventsCount(events, rewrites, cut string) string {
 // its payload anyway, so the tests outside the subquery read the rows a test inside it would. An
 // order and a limit outside it do not stop that scan early: PostgreSQL pushes neither into a
 // subquery it cannot flatten. So a read of the newest event at the cut or the first after it
-// (commentsShadow, messagesShadow, asksShadow, anchorsAroundTheCut, AsksWordingUnknownStatement,
+// (commentsShadow, asksShadow, anchorsAroundTheCut, AsksWordingUnknownStatement,
 // CommentBodiesNotGivenStatement) fetches each of the item's state events, a few for each item,
 // and sorts them, where with the tests inside, a scan of the index in id order could stop at the
 // first event that passes the test of the cut.
@@ -398,11 +396,6 @@ var CutReadTables = map[string]string{
 		"the block index rewrites a comment's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
 	"comment_mentions": "Only the mentions of a comment that the comments shadow gives at the cut, " +
 		"where added_at is null (written with the comment) or at or before the cut (added by an edit at or before it).",
-	"message_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
-		"and the blocks of a message deleted at any time, whose blocks read removed with no text as the message reads deleted at the cut: " +
-		"the block index rewrites a message's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
-	"message_send_request_keys": "Only the key of a message that the messages shadow gives at the cut, joined to it by the message's id: " +
-		"the transaction that stores a direct Send writes its key, and no write changes or deletes it after it.",
 	"comment_send_request_keys": "Only the key of a comment that the comments shadow gives at the cut, joined to it by the comment's id: " +
 		"the transaction that stores a direct post writes its key, and no write changes or deletes it after it.",
 	"document_blocks": "Only the nodes of a document whose newest version at the cut is its present newest version: " +
@@ -423,7 +416,7 @@ var CutReadTables = map[string]string{
 		"the row of the post, in edited_at and id order, after as many rows as the post has such events at the cut at or after that time. " +
 		"In the history read of one post, only the rows that the post's edit and delete events at the cut wrote: " +
 		"the first rows in edited_at and id order, as many as the post has such events at or after that time " +
-		"(CommentHistoryRowsAtCut, MessageHistoryRowsAtCut).",
+		"(CommentHistoryRowsAtCut).",
 	"search_text_versions": "Only the version of each item that held at the cut, which store.TextVersionsAt gives only for a cut " +
 		"the keyword table's fill has reached: through store.TextVersions.SQL(), or, in a meaning arm at a cut, " +
 		"as the version of the highest event_seq of those that started at or before the cut, the same version " +

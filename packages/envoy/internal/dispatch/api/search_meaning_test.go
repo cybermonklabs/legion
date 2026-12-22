@@ -187,15 +187,16 @@ func windowTexts(t *testing.T, database *store.Store, kind, ownerKey string) map
 	return texts
 }
 
-// windowOwedItems writes the windows of every comment, message and ask the block-index tick's
-// window arm is owed, as that arm writes them (docs.windowItem, refs.WriteItemWindows), each
-// in a transaction of its own. A write of an item records its blocks alone and leaves the
-// windows that stand for them to the tick (INFRA-988); a test that reads those windows is
-// standing after a tick, and this is that tick's window arm over the items.
+// windowOwedItems writes the windows of every comment and ask the block-index tick's window arm
+// is owed, as that arm writes them (docs.windowItem, refs.WriteItemWindows), each in a
+// transaction of its own; a message is a moved post, whose comment's windows these are. A write of
+// an item records its blocks alone and leaves the windows that stand for them to the tick
+// (INFRA-988); a test that reads those windows is standing after a tick, and this is that tick's
+// window arm over the items.
 func windowOwedItems(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+	for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemAsk} {
 		owed, err := refs.ItemsOwedWindows(ctx, database.Pool, kind, "", 500)
 		if err != nil {
 			t.Fatalf("list the %ss owed their windows: %v", kind, err)

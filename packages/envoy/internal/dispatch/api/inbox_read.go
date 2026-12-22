@@ -38,10 +38,12 @@ import (
 // the column that state is ordered by, named by mark - is at or before $4, of the priorities ($5,
 // null for every one, with $6 for a thread whose issue resolves none), the projects ($7, null
 // for every one), the thread types ($8, null for every one), and the credential ($9) whose
-// visibility is resolved in this statement after the marks lock. Only the routes
-// by type name any (parseInboxTypedScope). A thread's type is its row's kind for a comment or a
-// message thread and its ask's type for an ask's (askThreadTypeOf, api/replies.go), the type the
-// list draws the row as. It answers each thread's id, the owner this transaction locks before it
+// visibility is resolved in this statement after the marks lock. Only the routes by type name any
+// (parseInboxTypedScope). A thread's type is comment for a comment thread, and for a row the
+// release before this one keyed as a message thread too, which the list draws as the comment
+// thread it is (myRepliesPageRows, api/replies.go), and its ask's type for an ask's
+// (askThreadTypeOf, api/replies.go): the type the list draws the row as. So a request's type
+// message names no row. It answers each thread's id, the owner this transaction locks before it
 // writes - its issue or its document - and the row's own version (user_threads.version,
 // migration 20261105093500), which is what a filtered dismissal holds the row to, the server
 // standing in for the page there (inboxDismissMarkThreads, api/inbox_dismiss.go); the mark-all
@@ -91,6 +93,7 @@ func inboxReplyMatchQuery(source, mark string) string {
 		  and ($7::text[] is null or owner.project_key = any($7::text[]))
 		  and ($8::text[] is null or case owner.kind
 			when 'ask' then (select ` + askThreadTypeOf("a") + ` from asks a where a.id = m.thread_id)
+			when 'message' then 'comment'
 			else owner.kind end = any($8::text[]))
 	), subjects as (
 		select distinct o.issue_key as key
@@ -192,9 +195,9 @@ const inboxReadMarkAgentReplies = `
 	select $1, wanted.session_id, wanted.reply_id
 	from unnest($2::text[], $3::uuid[]) with ordinality as wanted(session_id, reply_id, position)
 	where not exists (
-		select 1 from messages
+		select 1 from comments
 		join user_agent_read on user_agent_read.login = $1 and user_agent_read.session_id = wanted.session_id
-		where messages.id = wanted.reply_id and messages.created_at <= user_agent_read.read_through
+		where comments.id = wanted.reply_id and comments.created_at <= user_agent_read.read_through
 	)
 	order by wanted.position
 	on conflict do nothing
@@ -383,14 +386,14 @@ func (s *server) markInboxReadUnder(
 //     before the first append.
 //
 // Step 2 comes before the caller's rows because that is the order a session's reply takes those
-// two in. Postgres fires a table's row triggers in name order, so on messages
-// user_agent_thread_dismissed_clear (migration 20261105093507) runs before user_threads_message
-// (0095, attached by 0097) on an issue message, and on an Agent thread's reply it is the only
-// one of the two that runs at all: that other trigger returns at once for a message with no
-// issue key, and an Agent thread's messages carry none. So a session's reply takes the thread's
-// root - the row the clear trigger locks before its delete - before any row of this caller's it
-// reaches. A dismiss that took the caller's rows first and the root second would be the opposite
-// order, and the two would meet each holding what the other waits for.
+// two in. Postgres fires a table's row triggers in name order, so on comments
+// user_agent_comment_thread_dismissed_clear (migration 20261221163012) runs before
+// user_threads_comment (0095) on a comment, and on an Agent thread's reply it is the only one of
+// the two that does anything at all: that other trigger records no row for a comment with no
+// issue and no document, and an Agent thread's posts carry neither. So a session's reply takes the
+// thread's root - the row the clear trigger locks before its delete - before any row of this
+// caller's it reaches. A dismiss that took the caller's rows first and the root second would be
+// the opposite order, and the two would meet each holding what the other waits for.
 //
 // PUT /api/v1/me/threads/{id}/read is ordered against this transaction by the owner alone, as an
 // ordinary writer is (below), and not by this list: it takes its one thread's owner lock

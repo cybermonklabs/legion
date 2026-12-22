@@ -730,7 +730,7 @@ func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 	comment := w.comment(t, "A note on the zebrafinch survey.")
 	message := w.message(t, "The kingfisher count is due.")
 	w.embedPost(t, "comment", comment, angledVector(0.9, 2))
-	w.embedPost(t, "message", message, angledVector(0.85, 3))
+	w.embedPost(t, "comment", message, angledVector(0.85, 3))
 	processAllPending(t, w.database, w.embedder)
 	cut := w.cut(t)
 	w.fill(t, cut)
@@ -738,7 +738,7 @@ func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 	for _, q := range []url.Values{keywords("zebrafinch"), keywords("kingfisher"), meaning(searchAtCutQuery)} {
 		then[q.Encode()] = w.searchAt(t, q, cut)
 	}
-	if then[keywords("zebrafinch").Encode()].hit("comment", comment) == nil || then[keywords("kingfisher").Encode()].hit("message", message) == nil ||
+	if then[keywords("zebrafinch").Encode()].hit("comment", comment) == nil || then[keywords("kingfisher").Encode()].hit("comment", message) == nil ||
 		then[meaning(searchAtCutQuery).Encode()].hit("message", message) == nil {
 		t.Fatalf("the search at the cut, read before the deletes, misses a post it must find: %+v", then)
 	}
@@ -758,7 +758,7 @@ func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 
 	for _, q := range []url.Values{keywords("zebrafinch"), keywords("kingfisher"), meaning(searchAtCutQuery), meaning("zebrafinch kingfisher")} {
 		at := w.searchAt(t, q, cut)
-		if at.hit("comment", comment) != nil || at.hit("message", message) != nil {
+		if at.hit("comment", comment) != nil || at.hit("comment", message) != nil || at.hit("message", message) != nil {
 			t.Errorf("the search at the cut for %q finds a post deleted after the cut: %+v", q.Get("q"), at.Results)
 		}
 		requireNoWord(t, at, "zebrafinch", "the search at the cut for "+q.Get("q"))
@@ -767,9 +767,9 @@ func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 }
 
 // TestAPastTimeSearchFindsAnEditedMessageByItsTextThen: an issue message edited before the cut and
-// again after it is found at the cut by the text it had then, and never by the text before or
-// after. The edit before the cut is longer than an event carries whole, with a word past what its
-// event holds, so the fill reads that body whole from the message's body history.
+// again after it is found at the cut, as its comment, by the text it had then, and never by the
+// text before or after. The edit before the cut is longer than an event carries whole, with a word
+// past what its event holds, so the fill reads that body whole from the post's body history.
 func TestAPastTimeSearchFindsAnEditedMessageByItsTextThen(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASEM", "Count the waders", "The count's notes.")
@@ -784,14 +784,14 @@ func TestAPastTimeSearchFindsAnEditedMessageByItsTextThen(t *testing.T) {
 	awaitDatabasePast(t, w.database, cut.Time())
 	w.edit(t, "/api/v1/messages/"+message, "The curlew count is due.")
 	w.settle(t)
-	if now := (searchAnswer{SearchResponse: w.searchNow(t, keywords("curlew"))}); now.hit("message", message) == nil {
+	if now := (searchAnswer{SearchResponse: w.searchNow(t, keywords("curlew"))}); now.hit("comment", message) == nil {
 		t.Fatalf("the present search for \"curlew\" misses the message edited after the cut")
 	}
 	w.fill(t, cut)
 
 	for _, word := range []string{"plover", "avocet"} {
 		at := w.searchAt(t, keywords(word), cut)
-		hit := at.hit("message", message)
+		hit := at.hit("comment", message)
 		if hit == nil {
 			t.Errorf("the search at the cut for %q misses the message, whose text at the cut holds it: %+v", word, at.Results)
 			continue
@@ -800,7 +800,7 @@ func TestAPastTimeSearchFindsAnEditedMessageByItsTextThen(t *testing.T) {
 		requireNoWord(t, at, "tern", "the search at the cut for "+word)
 	}
 	for _, word := range []string{"tern", "curlew"} {
-		if at := w.searchAt(t, keywords(word), cut); at.hit("message", message) != nil {
+		if at := w.searchAt(t, keywords(word), cut); at.hit("comment", message) != nil {
 			t.Errorf("the search at the cut for %q finds the message, whose text at the cut does not hold it", word)
 		}
 	}

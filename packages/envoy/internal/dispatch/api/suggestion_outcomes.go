@@ -108,11 +108,13 @@ select * from write_suggestions
 
 // suggestionActedOnByCitation marks 'acted_on' every pending suggestion whose suggested item was
 // cited — a `dispatch://` mention landing a new reference-graph edge (packages/envoy/internal/
-// dispatch/refs) — from a document, ask, comment or message owned by the suggestion's own source
-// issue, after the suggestion was recorded. This is "closed its own as duplicate of it" and
-// "cite decisions where they were made" (skills/dispatch-first): the agent's own closing note or
-// reply names the suggested item, and refs already turns that into an edge for every write that
-// indexes a body, so no separate instrumentation of those write paths is needed here.
+// dispatch/refs) — from a document, ask or comment owned by the suggestion's own source issue,
+// after the suggestion was recorded. A moved message's citation is read through the comment row
+// of its refs pair, which the mirror and the copy write beside the message's, so it is found once,
+// as its comment's. This is "closed its own as duplicate of it" and "cite decisions where they
+// were made" (skills/dispatch-first): the agent's own closing note or reply names the suggested
+// item, and refs already turns that into an edge for every write that indexes a body, so no
+// separate instrumentation of those write paths is needed here.
 const suggestionActedOnByCitation = `
 with candidates as (%s),
 pending as (
@@ -135,7 +137,6 @@ update write_suggestions ws
             and (k.issue_key = p.source_issue_key or k.artifact_id = p.source_artifact_id)))
          or (r.from_kind = 'comment' and exists(select 1 from comments c2 where c2.id::text = r.from_id
             and (c2.issue_key = p.source_issue_key or c2.artifact_id = p.source_artifact_id)))
-         or (r.from_kind = 'message' and exists(select 1 from messages m where m.id::text = r.from_id and m.issue_key = p.source_issue_key))
        )
      limit 1
   ) c on true

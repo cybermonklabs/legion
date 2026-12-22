@@ -363,8 +363,12 @@ func TestEveryWindowOfAMovedPostCarriesTheMark(t *testing.T) {
 
 	stored, embedded := post(), post()
 	p.baseMessage(stored, "MIRROR-1", "The stored post.")
-	p.index(refs.ItemMessage, stored)
-	p.windows(refs.ItemMessage, stored)
+	p.write("the base's index and windows of "+stored, func(tx pgx.Tx) error {
+		if err := storetest.IndexBaseMessage(p.ctx, tx, stored, time.Now(), mirrorOrigins); err != nil {
+			return err
+		}
+		return storetest.WindowBaseMessage(p.ctx, tx, stored)
+	})
 	p.baseMessage(embedded, "MIRROR-1", "The embedded post.")
 	p.baseWindow("message", embedded, "b1", "The embedded post.")
 	p.embedWindow("message_block", windowOf("message", embedded, "b1"), "base-model", 0.5)

@@ -19,11 +19,11 @@ import (
 
 // A direct Send's request key, of a root or of a reply, is stored in message_send_request_keys,
 // given back to its author alone on the agent conversation reads, v1 and v2, and read in the as-of
-// history through the shadowed messages joined to that table. That holds on a new database, and on
-// one that a release that ran the first text of 20261204090404 left
-// (storetest.OpenAtSendRequestKeyColumn), where the key that release stored in the column of
-// messages is kept: the next release's migrations carry it into the table (20261206082611), and
-// leave the row it was stored on as it was.
+// history, as a moved post's, through the shadowed comments joined to comment_send_request_keys.
+// That holds on a new database, and on one that a release that ran the first text of
+// 20261204090404 left (storetest.OpenAtSendRequestKeyColumn), where the key that release stored
+// in the column of messages is kept: the next release's migrations carry it into the table
+// (20261206082611), and leave the row it was stored on as it was.
 func TestTheSendRequestKeyIsKeptOnANewDatabaseAndOnOneThatRanTheColumn(t *testing.T) {
 	t.Parallel()
 	t.Run("on a new database", func(t *testing.T) {
@@ -87,8 +87,8 @@ func messageRowAsStored(t *testing.T, database *store.Store, id string) string {
 // the key press-1 and her reply to it under the key press-reply, and fails t unless those two
 // messages and each message of stored, a message id to the key a send stored before, give back
 // their key: each is in message_send_request_keys, alice's v1 and v2 agent conversation reads give
-// it as send_request_key, on a root or on a reply, and bob's give none, and the read of the message
-// at a cut of now, the messages shadow joined to the key table, gives it.
+// it as send_request_key, on a root or on a reply, and bob's give none, and the read of the post
+// at a cut of now, the comments shadow joined to comment_send_request_keys, gives it.
 func requireSendRequestKeysKept(t *testing.T, database *store.Store, stored map[string]string) {
 	t.Helper()
 	ctx := context.Background()
@@ -173,7 +173,7 @@ func requireSendRequestKeysKept(t *testing.T, database *store.Store, stored map[
 	for id, key := range want {
 		var atCut string
 		if err := database.Pool.QueryRow(atNow, `
-			select k.send_request_key from messages m join message_send_request_keys k on k.message_id = m.id where m.id = $1
+			select k.send_request_key from comments c join comment_send_request_keys k on k.comment_id = c.id where c.id = $1
 		`, id).Scan(&atCut); err != nil {
 			t.Fatalf("read the key of message %s at a cut of now: %v", id, err)
 		}

@@ -57,14 +57,14 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// itemBlocks is comment or message id's blocks as the blocks routes answer them, read through q:
-// the pool, or the transaction a comment's read reads the comment in (readCommentThreadWithBlocks),
-// so that its body and its blocks are of one snapshot. A read never indexes: an item owed an
-// index, or whose index was made from another body than the one it stores, answers Indexed false
-// and no blocks, and the dashboard's editor then edits without carrying block ids. Each block's
-// text, From and To are its place in the stored body (indexedBlocks).
+// itemBlocks is comment id's blocks as the blocks routes answer them, read through q: the pool, or
+// the transaction a comment's read reads the comment in (readCommentThreadWithBlocks), so that its
+// body and its blocks are of one snapshot. A read never indexes: an item owed an index, or whose
+// index was made from another body than the one it stores, answers Indexed false and no blocks,
+// and the dashboard's editor then edits without carrying block ids. Each block's text, From and To
+// are its place in the stored body (indexedBlocks).
 func (s *server) itemBlocks(ctx context.Context, q queryer, who model.Actor, kind refs.ItemKind, id string) (model.ItemBlocks, error) {
-	stored, err := readItemBlockRows(ctx, q, kind, id)
+	stored, err := readItemBlockRows(ctx, q, id)
 	if err != nil {
 		return model.ItemBlocks{}, err
 	}
@@ -175,8 +175,8 @@ func blockEmbedding(states map[string]string, blockID string) string {
 	return model.BlockNotEmbedded
 }
 
-// storedItemBlocks is an item's stored body, its block state (revision a comment's, nil for a
-// message or with no state row), and its current block rows in body order.
+// storedItemBlocks is a comment's stored body, its block state (revision nil with no state row),
+// and its current block rows in body order.
 type storedItemBlocks struct {
 	body       string
 	revision   *int
@@ -194,10 +194,7 @@ func (stored storedItemBlocks) commentRevision() int {
 	return *stored.revision
 }
 
-// itemBlockRow is one current block row of an item; a message's query reads neither changed
-// fact, since a message records no revisions and its blocks route answers neither
-// (model.ItemBlock), though message_blocks.changed_at stands at the edit that last rewrote the
-// block and the block's graph node carries it (refs/item_block_nodes.go).
+// itemBlockRow is one current block row of a comment.
 type itemBlockRow struct {
 	blockID, nodeType, textSHA256 string
 	position                      int
@@ -205,12 +202,11 @@ type itemBlockRow struct {
 	changedAt                     *time.Time
 }
 
-// itemBlockRowsQueries reads an item, its state and its current blocks in one statement, so one
+// itemBlockRowsQuery reads a comment, its state and its current blocks in one statement, so one
 // snapshot holds the body, the hash it was indexed from and the rows that index wrote. It answers
-// one row: the blocks' columns are arrays in body order, null when the item holds no current
-// block.
-var itemBlockRowsQueries = map[refs.ItemKind]string{
-	refs.ItemComment: `
+// one row: the blocks' columns are arrays in body order, null when the comment holds no current
+// block. A moved message's blocks are its comment's.
+const itemBlockRowsQuery = `
 		select c.body, st.revision, st.owed_at is not null, st.body_sha256,
 		       b.ids, b.types, b.sums, b.positions, b.revisions, b.ats
 		from comments c
@@ -221,42 +217,29 @@ var itemBlockRowsQueries = map[refs.ItemKind]string{
 			       array_agg(changed_revision order by position) as revisions, array_agg(changed_at order by position) as ats
 			from comment_blocks where comment_id = c.id and position is not null
 		) b
-		where c.id = $1`,
-	refs.ItemMessage: `
-		select m.body, null::integer, st.owed_at is not null, st.body_sha256,
-		       b.ids, b.types, b.sums, b.positions, null::integer[], null::timestamptz[]
-		from messages m
-		left join message_block_state st on st.message_id = m.id
-		cross join lateral (
-			select array_agg(block_id order by position) as ids, array_agg(type order by position) as types,
-			       array_agg(text_sha256 order by position) as sums, array_agg(position order by position) as positions
-			from message_blocks where message_id = m.id and position is not null
-		) b
-		where m.id = $1`,
-}
+		where c.id = $1`
 
-// readItemBlockRows reads comment or message id's body, block state and current block rows;
-// pgx.ErrNoRows when there is no such item.
-func readItemBlockRows(ctx context.Context, q queryer, kind refs.ItemKind, id string) (storedItemBlocks, error) {
+// readItemBlockRows reads comment id's body, block state and current block rows; pgx.ErrNoRows
+// when there is no such comment.
+func readItemBlockRows(ctx context.Context, q queryer, id string) (storedItemBlocks, error) {
 	var stored storedItemBlocks
 	var ids, types, sums []string
 	var positions []int
 	var revisions []*int
 	var ats []*time.Time
-	err := q.QueryRow(ctx, itemBlockRowsQueries[kind], id).Scan(&stored.body, &stored.revision, &stored.owed, &stored.bodySHA256,
+	err := q.QueryRow(ctx, itemBlockRowsQuery, id).Scan(&stored.body, &stored.revision, &stored.owed, &stored.bodySHA256,
 		&ids, &types, &sums, &positions, &revisions, &ats)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storedItemBlocks{}, err
 	}
 	if err != nil {
-		return storedItemBlocks{}, fmt.Errorf("read the blocks of %s %s: %w", kind, id, err)
+		return storedItemBlocks{}, fmt.Errorf("read the blocks of comment %s: %w", id, err)
 	}
 	for index := range ids {
-		row := itemBlockRow{blockID: ids[index], nodeType: types[index], textSHA256: sums[index], position: positions[index]}
-		if revisions != nil {
-			row.changedRevision, row.changedAt = revisions[index], ats[index]
-		}
-		stored.rows = append(stored.rows, row)
+		stored.rows = append(stored.rows, itemBlockRow{
+			blockID: ids[index], nodeType: types[index], textSHA256: sums[index], position: positions[index],
+			changedRevision: revisions[index], changedAt: ats[index],
+		})
 	}
 	return stored, nil
 }

@@ -56,7 +56,10 @@ const (
 	kindAsk     = "ask"
 )
 
-// ItemKinds are the items for which the keyword version writer stores body versions.
+// ItemKinds are the kinds a row of the keyword table holds. This build writes no row of kind
+// message: a message's events start versions of its comment, which has the message's id, and a
+// row of kind message is a version a build before this one wrote of that comment
+// (store.TextVersionKinds).
 var ItemKinds = []string{kindIssue, kindComment, kindMessage, kindAsk}
 
 // versionRules holds the rule of each event type that can start a version (rules version 2).
@@ -73,14 +76,14 @@ var ItemKinds = []string{kindIssue, kindComment, kindMessage, kindAsk}
 // artifact.created.
 //
 // A comment's version starts at comment.created and comment.answered (a reply is a new comment)
-// and at a comment.edited whose body differs; an issue message's at message.created and
-// message.answered (a reply is a new message) and at a message.edited whose body differs; a
-// message of no issue and a direct post, a comment of no issue, no document and no project, start
-// none, since the keyword table leaves direct conversations out. A
-// comment.deleted or message.deleted starts the post's version of the empty body
-// (deletedPostVersion): the delete clears the post's body (api's clearDeletedPostBody), and the
-// post's search trigger makes its search column the vector of the empty body (comments_search and
-// messages_search, migrations 0059 and 0061, as 0087 wrote them), which that version's equals.
+// and at a comment.edited whose body differs. Every stored message is a comment with the same id,
+// so a message's events start its comment's versions, as the comment's own do: message.created
+// and message.answered as a create, message.edited as an edit. A post of no issue, no document and
+// no project, a direct post or a message of no issue, starts none (decodePost), since the keyword
+// table leaves direct conversations out. A comment.deleted or message.deleted starts the post's
+// version of the empty body (deletedPostVersion): the delete clears the post's body (api's
+// clearDeletedPostBody), and the comment's search trigger makes its search column the vector of
+// the empty body (comments_search, migration 0059, as 0087 wrote it), which that version's equals.
 // An ask's starts at ask.opened (a reopen is one too), ask.edited and ask.answered (a restored
 // answer included) when its body, its question, a space and ask_search_suffix of its options and
 // answer as readEventsQuery reads it (askBodySQL), differs from its latest version's.
@@ -89,14 +92,14 @@ var versionRules = map[string]rule{
 	"issue.updated":    issueRetitled,
 	"issue.closed":     issueRetitled,
 	"artifact.version": primaryDocumentVersion,
-	"comment.created":  postVersion(kindComment, false),
-	"comment.answered": postVersion(kindComment, false),
-	"comment.edited":   postVersion(kindComment, true),
-	"comment.deleted":  deletedPostVersion(kindComment),
-	"message.created":  postVersion(kindMessage, false),
-	"message.answered": postVersion(kindMessage, false),
-	"message.edited":   postVersion(kindMessage, true),
-	"message.deleted":  deletedPostVersion(kindMessage),
+	"comment.created":  postVersion(false),
+	"comment.answered": postVersion(false),
+	"comment.edited":   postVersion(true),
+	"comment.deleted":  deletedPostVersion,
+	"message.created":  postVersion(false),
+	"message.answered": postVersion(false),
+	"message.edited":   postVersion(true),
+	"message.deleted":  deletedPostVersion,
 	"ask.opened":       askVersion,
 	"ask.edited":       askVersion,
 	"ask.answered":     askVersion,
@@ -385,17 +388,17 @@ func primaryDocumentVersion(e event, latest latestVersion) (version, bool, error
 	return v, true, nil
 }
 
-// postVersion is the rule of an event of a comment or a message of kind: the version holds the
-// body the event carries, which decide reads whole from another source where the event cut it.
-// onlyWhenChanged is an edit's rule, which starts a version only when the body differs from the
-// item's latest version's; where the event cut the body, decide compares the whole one. A
-// message of no issue starts none. The id of a post whose event cut its body must be a uuid
-// (isUUID): reading the whole body casts it to one (presentBody, firstRevisionBody). No statement
-// casts the id of a post whose event carries its body whole, which the version's row holds as
-// text, so that id need not be one.
-func postVersion(kind string, onlyWhenChanged bool) rule {
+// postVersion is the rule of an event of a post, a comment's or a message's: the version is its
+// comment's and holds the body the event carries, which decide reads whole from another source
+// where the event cut it. onlyWhenChanged is an edit's rule, which starts a version only when the
+// body differs from the comment's latest version's; where the event cut the body, decide compares
+// the whole one. A post of no issue and no document starts none (decodePost). The id of a post
+// whose event cut its body must be a uuid (isUUID): reading the whole body casts it to one
+// (presentBody, firstRevisionBody). No statement casts the id of a post whose event carries its
+// body whole, which the version's row holds as text, so that id need not be one.
+func postVersion(onlyWhenChanged bool) rule {
 	return func(e event, latest latestVersion) (version, bool, error) {
-		p, issueKey, ok, err := decodePost(e, kind)
+		p, issueKey, ok, err := decodePost(e)
 		if err != nil || !ok {
 			return version{}, false, err
 		}
@@ -406,11 +409,11 @@ func postVersion(kind string, onlyWhenChanged bool) rule {
 			return version{}, false, notUUID("id")
 		}
 		if onlyWhenChanged && !p.BodyTruncated {
-			if prior := latest(kind, *p.ID); prior != nil && prior.Body == *p.Body {
+			if prior := latest(kindComment, *p.ID); prior != nil && prior.Body == *p.Body {
 				return version{}, false, nil
 			}
 		}
-		v, err := newVersion(e, kind, *p.ID, issueKey)
+		v, err := newVersion(e, kindComment, *p.ID, issueKey)
 		if err != nil {
 			return version{}, false, err
 		}
@@ -419,37 +422,36 @@ func postVersion(kind string, onlyWhenChanged bool) rule {
 	}
 }
 
-// deletedPostVersion is the rule of a delete of a comment or a message of kind (comment.deleted,
-// message.deleted): the delete clears the post's body, so the version holds the empty body. The
-// rule reads no body from the payload: what the event says is that the body is gone, which its
-// type says whole, so the version's body_from is bodyFromEvent, as for a body an event carries
-// whole; no other source could say more, the post's row holding the empty body and its history
-// the body the delete replaced. It starts no version where the post's latest version is already
-// empty, as an edit that keeps the body starts none; a post that stands never has an empty body
-// (the create and the edit refuse one), so only an earlier delete's version is. A message of no
-// issue starts none. No statement casts the post's id, which need not be a uuid.
-func deletedPostVersion(kind string) rule {
-	return func(e event, latest latestVersion) (version, bool, error) {
-		p, issueKey, ok, err := decodePost(e, kind)
-		if err != nil || !ok {
-			return version{}, false, err
-		}
-		if prior := latest(kind, *p.ID); prior != nil && prior.Body == "" {
-			return version{}, false, nil
-		}
-		v, err := newVersion(e, kind, *p.ID, issueKey)
-		if err != nil {
-			return version{}, false, err
-		}
-		return v, true, nil
+// deletedPostVersion is the rule of a delete of a post (comment.deleted, message.deleted): the
+// delete clears the post's body, so its comment's version holds the empty body. The rule reads no
+// body from the payload: what the event says is that the body is gone, which its type says whole,
+// so the version's body_from is bodyFromEvent, as for a body an event carries whole; no other
+// source could say more, the post's row holding the empty body and its history the body the
+// delete replaced. It starts no version where the comment's latest version is already empty, as an
+// edit that keeps the body starts none; a post that stands never has an empty body (the create and
+// the edit refuse one), so only an earlier delete's version is. A post of no issue and no document
+// starts none. No statement casts the post's id, which need not be a uuid.
+func deletedPostVersion(e event, latest latestVersion) (version, bool, error) {
+	p, issueKey, ok, err := decodePost(e)
+	if err != nil || !ok {
+		return version{}, false, err
 	}
+	if prior := latest(kindComment, *p.ID); prior != nil && prior.Body == "" {
+		return version{}, false, nil
+	}
+	v, err := newVersion(e, kindComment, *p.ID, issueKey)
+	if err != nil {
+		return version{}, false, err
+	}
+	return v, true, nil
 }
 
-// decodePost reads e's payload as an event of a post of kind: the payload, with its id, which
-// must be there, and the post's issue, the payload's, else the event's. ok is false for a message
-// of no issue and for a comment of no issue, no document and no project, a direct post: their
-// events start no version, since the keyword table leaves direct conversations out.
-func decodePost(e event, kind string) (postPayload, *string, bool, error) {
+// decodePost reads e's payload as an event of a post, a comment's or a message's: the payload,
+// with its id, which must be there, and the post's issue, the payload's, else the event's. ok is
+// false for a post of no issue, no document and no project, a direct post or a message of no
+// issue, owned by a session or by nobody yet: its events start no version, since the keyword
+// table leaves direct conversations out.
+func decodePost(e event) (postPayload, *string, bool, error) {
 	var p postPayload
 	if err := decodePayload(e, &p); err != nil {
 		return postPayload{}, nil, false, err
@@ -461,8 +463,7 @@ func decodePost(e event, kind string) (postPayload, *string, bool, error) {
 	if issueKey == nil {
 		issueKey = e.IssueKey
 	}
-	direct := issueKey == nil && (kind == kindMessage || e.ArtifactID == nil && e.Project == "")
-	return p, issueKey, !direct, nil
+	return p, issueKey, issueKey != nil || e.ArtifactID != nil || e.Project != "", nil
 }
 
 func askVersion(e event, latest latestVersion) (version, bool, error) {
@@ -514,10 +515,10 @@ type decided struct {
 // What an event does not hold is read from the item's rows, in the same transaction:
 //
 //   - A post whose event cut its body (body_truncated) takes it whole, in this order: from its
-//     present row where, in the one snapshot that reads the row, no committed event of the post
-//     after the event changes its text (postBodyReads: a comment's comment.edited and
-//     comment.deleted, an issue message's message.edited and message.deleted), so the row still
-//     holds the text the event wrote (presentBody, bodyFromRow); else from the post's body
+//     comment's present row where, in the one snapshot that reads the row, no committed event of
+//     the post after the event changes its text (postBody: its comment.edited, comment.deleted,
+//     message.edited and message.deleted), so the row still holds the text the event wrote
+//     (presentBody, bodyFromRow); else from the post's body
 //     history, the body the first of those later events kept, where each of the post's events
 //     of those types kept one (historyBody, bodyFromHistory); for a comment.created, from
 //     revision 1 of its blocks when every block of that revision was inserted by the comment's
@@ -724,7 +725,7 @@ func (d *decider) complete(ctx context.Context, e event, v *version) (bool, erro
 			}
 			return found && rows.primary != nil && *rows.primary == *v.SpecArtifactID, nil
 		}
-	case kindComment, kindMessage:
+	case kindComment:
 		if !v.BodyTruncated {
 			return true, nil
 		}
@@ -934,15 +935,27 @@ func readSpecVersions(ctx context.Context, tx pgx.Tx, specs []specVersion) (map[
 	return texts, nil
 }
 
+// latestVersionsQuery reads the latest row of each item ($1 kinds, $2 ids), answered under the
+// item's kind: of a comment, the latest of its rows of kind comment and of kind message
+// (store.TextVersionKinds). Each kind is its own probe of the primary key (kind, id, event_seq)
+// from its newest row, so it reads one row whatever the item's count of versions.
 const latestVersionsQuery = `
-	select l.kind, l.id, l.body, l.body_from, l.spec_artifact_id::text, l.spec_version
+	select k.kind, l.id, l.body, l.body_from, l.spec_artifact_id::text, l.spec_version
 	  from unnest($1::text[], $2::text[]) as k (kind, id)
 	  cross join lateral (
-	        select v.kind, v.id, v.body, v.body_from, v.spec_artifact_id, v.spec_version
-	          from public.search_text_versions v
-	         where v.kind = k.kind and v.id = k.id
-	         order by v.event_seq desc
-	         limit 1) l`
+	        (select v.id, v.event_seq, v.body, v.body_from, v.spec_artifact_id, v.spec_version
+	           from public.search_text_versions v
+	          where v.kind = k.kind and v.id = k.id
+	          order by v.event_seq desc
+	          limit 1)
+	        union all
+	        (select v.id, v.event_seq, v.body, v.body_from, v.spec_artifact_id, v.spec_version
+	           from public.search_text_versions v
+	          where k.kind = 'comment' and v.kind = 'message' and v.id = k.id
+	          order by v.event_seq desc
+	          limit 1)
+	        order by event_seq desc
+	        limit 1) l`
 
 func latestVersions(ctx context.Context, tx pgx.Tx, items []item) (map[item]*version, error) {
 	latest := make(map[item]*version, len(items))

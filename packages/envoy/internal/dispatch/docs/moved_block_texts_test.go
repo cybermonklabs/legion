@@ -83,14 +83,11 @@ func recordedTexts(t *testing.T, q store.Queryer, post string, revision int) int
 
 // editBaseMessage edits message id to body as the base's message route does: the body it
 // replaces kept in post_body_history, the new body written, and the message's blocks indexed in
-// the route (refs' message arm, the base's own index).
+// the route (indexBaseMessage, the base's own index).
 func editBaseMessage(t *testing.T, database *store.Store, id, body string) {
 	t.Helper()
 	writeBaseEdit(t, database, id, body)
-	if indexed, err := refs.IndexOwedItemBlocks(context.Background(), database.Pool,
-		refs.OwedItemBlock{Kind: refs.ItemMessage, ID: id}, testOrigins); err != nil || !indexed {
-		t.Fatalf("index the edited message %s as the base's route does: %t (%v)", id, indexed, err)
-	}
+	indexBaseMessage(t, database, id, false)
 }
 
 // writeBaseEdit writes the edit of message id to body by SQL as the base writes it, the body it

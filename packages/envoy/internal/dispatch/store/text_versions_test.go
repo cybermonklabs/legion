@@ -288,7 +288,9 @@ func TestTheKeywordRelationGivesOneVersionPerItemAtEachTime(t *testing.T) {
 // and null on every version of a post that stands, of an issue and of an ask. A comment and a
 // message are deleted, another of each stands, and each of the four, an issue and an ask has its
 // versions written straight into the table; one more comment version names an id that is no
-// uuid, which names no post and answers null.
+// uuid, which names no post and answers null. A message is the comment with its id, which the
+// mirror writes beside it, so the relation answers its versions of kind message as that
+// comment's.
 func TestTheKeywordRelationAnswersEachDeletedPostsDeletedAt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -369,8 +371,8 @@ func TestTheKeywordRelationAnswersEachDeletedPostsDeletedAt(t *testing.T) {
 			"issue/CORE-1":               nil,
 			"comment/" + deletedComment:  &deletedAt,
 			"comment/" + standingComment: nil,
-			"message/" + deletedMessage:  &deletedAt,
-			"message/" + standingMessage: nil,
+			"comment/" + deletedMessage:  &deletedAt,
+			"comment/" + standingMessage: nil,
 			"ask/" + ask:                 nil,
 			"comment/c-no-uuid":          nil,
 		} {

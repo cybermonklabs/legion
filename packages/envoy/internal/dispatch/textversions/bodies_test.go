@@ -291,16 +291,16 @@ func TestAReversedPairOfCutEditsKeepsEachEditsText(t *testing.T) {
 }
 
 // TestEachKindsWholeBodyStatementsReadNoPayloadTheyNeedNotRead holds what Postgres does with the
-// statements that read each kind of post's whole body (postBodyReads), its present row and its
-// body history, under the plan the fill's connection may keep once it caches a statement, a
-// generic one, which orders a statement's conditions by their cost alone. Neither statement
-// unpacks the payload of an event of another type than those that change the post's text: with
-// the owner of a post, written and then edited as the routes write them, holding 3,000 later
-// events of another type, each with a payload of about 3 KB, which Postgres stores out of line,
-// each statement, read for the edit, reads fewer buffers than one for each 2 of those events. The
-// present row's statement answers the post's row, which no later event changes; the history's,
-// which counts the owner's events of the types that change it from the post's create, answers
-// none, since none does.
+// statements that read a post's whole body (postBody), its comment's present row and its body
+// history, under the plan the fill's connection may keep once it caches a statement, a generic
+// one, which orders a statement's conditions by their cost alone. Neither statement unpacks the
+// payload of an event of another type than those that change the post's text: for a comment and
+// for a message the base writes, which is a comment with the same id, each with its owner,
+// written and then edited as the routes write them, holding 3,000 later events of another type,
+// each with a payload of about 3 KB, which Postgres stores out of line, each statement, read for
+// the edit, reads fewer buffers than one for each 2 of those events. The present row's statement
+// answers the post's row, which no later event changes; the history's, which counts the owner's
+// events of the types that change it from the post's create, answers none, since none does.
 //
 // That bound is stable, with a wide margin both ways. A buffer count does not depend on time or
 // on what the cache holds (the test sums buffers hit and read), only on how the rows lie on their
@@ -329,14 +329,11 @@ func TestEachKindsWholeBodyStatementsReadNoPayloadTheyNeedNotRead(t *testing.T) 
 			return writeIssueMessage(t, database, broker, "Rotate the staging key first.")
 		}, "message.accepted"},
 	}
-	for _, kind := range slices.Sorted(maps.Keys(postBodyReads)) {
-		read := postBodyReads[kind]
-		post, ok := posts[kind]
+	for _, kind := range slices.Sorted(maps.Keys(posts)) {
+		read := postBody
+		post := posts[kind]
 		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()
-			if !ok {
-				t.Fatalf("the test writes no %s, whose whole body postBodyReads reads: write one", kind)
-			}
 			const later = 3000
 			if slices.Contains(read.laterTypes, post.otherType) {
 				t.Fatalf("%s changes a %s's text, so its payload is read: pick another type", post.otherType, kind)
@@ -382,8 +379,8 @@ func TestEachKindsWholeBodyStatementsReadNoPayloadTheyNeedNotRead(t *testing.T) 
 			var literals []string
 			if err := database.Pool.QueryRow(ctx,
 				`select array[format('%L', $1::text), format('%L', $2::text), format('%L', $3::text), format('%s', $4::integer), format('%L', $5::text[]),
-				              format('%L', $6::text), format('%s', $7::integer)]`,
-				read.historyArguments(e, kind, written.id, created.Seq)...).Scan(&literals); err != nil {
+				              format('%s', $6::integer)]`,
+				read.historyArguments(e, written.id, created.Seq)...).Scan(&literals); err != nil {
 				t.Fatalf("write the statements' arguments: %v", err)
 			}
 			for _, statement := range []struct {
@@ -392,7 +389,7 @@ func TestEachKindsWholeBodyStatementsReadNoPayloadTheyNeedNotRead(t *testing.T) 
 				rows       float64
 			}{
 				{"present_body", read.present, []string{"text", "text", "uuid", "integer", "text[]"}, 1},
-				{"history_body", read.history, []string{"text", "text", "uuid", "integer", "text[]", "text", "integer"}, 0},
+				{"history_body", read.history, []string{"text", "text", "uuid", "integer", "text[]", "integer"}, 0},
 			} {
 				plan := explaintest.AnalyzedGenericPlan(t, ctx, connection, statement.name, statement.sql,
 					statement.parameters, literals[:len(statement.parameters)])

@@ -202,7 +202,7 @@ func TestWindowingAnItemThatIsGoneWritesNothing(t *testing.T) {
 	if _, err := tx.Exec(ctx, `delete from comments where id = $1::uuid`, comment); err != nil {
 		t.Fatalf("delete the comment: %v", err)
 	}
-	// A uuid no row of any of the three tables holds, which is the same case for a kind this
+	// A uuid no row of either table holds, which is the same case for a kind this
 	// test writes no row of.
 	never := "00000000-0000-0000-0000-0000000000ff"
 	for _, item := range []struct {
@@ -212,7 +212,6 @@ func TestWindowingAnItemThatIsGoneWritesNothing(t *testing.T) {
 	}{
 		{ItemComment, comment, "a comment deleted after it was indexed"},
 		{ItemComment, never, "a comment that never existed"},
-		{ItemMessage, never, "a message that never existed"},
 		{ItemAsk, never, "an ask that never existed"},
 	} {
 		written, err := WriteItemWindows(ctx, tx, item.kind, item.id)

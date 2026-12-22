@@ -123,10 +123,10 @@ const (
 	searchWindowCandidates = 10 * contracts.SearchKindDepth
 )
 
-// searchKeywordLegs is the five-kind keyword-ranked union - issue, document, comment, ask,
-// message, each matched against q.tsq and ranked by rank of its own search column - shared
-// verbatim by searchQueryBody's "kinds" CTE and searchQueryMeaningBody's "kinds" CTE, where it is
-// unioned with the five meaning_* CTEs below it - this, searchFusedSQL and searchPageAndTailSQL
+// searchKeywordLegs is the four-kind keyword-ranked union - issue, document, comment, ask, each
+// matched against q.tsq and ranked by rank of its own search column - shared verbatim by
+// searchQueryBody's "kinds" CTE and searchQueryMeaningBody's "kinds" CTE, where it is unioned with
+// the meaning_* CTEs below it - this, searchFusedSQL and searchPageAndTailSQL
 // are the whole of the duplication between the two queries. rank is search's ts_rank_cd
 // (searchKeywordRank) or the related-item check's coordination rank
 // (relatedCoordinationRank). Every arm carries 'keyword' as its own list column, which the shared
@@ -145,7 +145,7 @@ const (
 // pays for the whole row, which an issue's own spec in issues.search made expensive (migration
 // 20261105145242_issues_search_spec): 8.5 kB a row against 190 bytes, 36 MB of out-of-line
 // values the planner prices at nothing (INFRA-1042). Split, the vector match is
-// `i.search @@ q.tsq` alone, the shape the comment, ask, message and document arms already take,
+// `i.search @@ q.tsq` alone, the shape the comment, ask and document arms already take,
 // and the planner reads issues_search for it. Measured on a fixture of production's size with
 // the parameters bound as the route binds them (explain (analyze, buffers) of a generic plan):
 // the OR takes a BitmapOr of issues_search and issues_pkey whose recheck is the OR itself, 2.4
@@ -214,9 +214,8 @@ func (scope searchProjectScope) parameter() string {
 }
 
 // ofReadable is of beside searchReadable over the same column: the rows of a project the scope
-// names that the caller may read now. The issue, document and message keyword arms narrow their
-// rows by it, and the comment and ask arms, whose rows can belong to no project, by
-// ofOwnedReadable.
+// names that the caller may read now. The issue and document keyword arms narrow their rows by
+// it, and the comment and ask arms, whose rows can belong to no project, by ofOwnedReadable.
 func (scope searchProjectScope) ofReadable(column string) string {
 	return scope.ofReadableBy(column, searchViewer)
 }
@@ -278,7 +277,7 @@ func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScop
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
-   where c.search @@ q.tsq and ` + projects.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
+   where c.search @@ q.tsq and ` + searchCommentOwned("c") + ` and ` + projects.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
 		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window)
 	ask := `
   select 'ask' as kind, 'keyword', k.issue_key, case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) else null::uuid end,
@@ -292,15 +291,15 @@ func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScop
     left join projects p on p.key = a.project_key, q
    where k.search @@ q.tsq and ` + projects.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
 		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window)
-	message := `
-  select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
-         null::text, null::text[],
-         i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         false, ` + rank("m.search") + `
-    from messages m join issues i on i.key = m.issue_key, q
-   where m.search @@ q.tsq and ` + projects.ofReadable("i.project_key") +
-		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", window)
-	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message})
+	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask})
+}
+
+// searchCommentOwned keeps the comments of alias that are on an issue or a document. A comment
+// of neither, a direct post owned by a session or a message to a role carried to the comment
+// side before an attempt reached a session, is in no search, whoever asks: every comment arm,
+// keyword and meaning, at the present and at a cut, carries it.
+func searchCommentOwned(alias string) string {
+	return "(" + alias + ".issue_key is not null or " + alias + ".artifact_id is not null)"
 }
 
 // Only the first issue select names every column. Supply the same names for a subset that
@@ -330,8 +329,8 @@ func joinKeywordSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]stri
 // the rows of the issues in that status and such a row belongs to none. author is the jsonb
 // actor that wrote the item the row names, matched on its id, which is a person's login or a
 // session's id; every kind has one, an issue and a document their creator. written is when the
-// item's text was last written: a comment, an ask and a message each record an edit of their own
-// (comments.edited_at, asks.edited_at, messages.edited_at), and an edit rewrites the row's search
+// item's text was last written: a comment and an ask each record an edit of their own
+// (comments.edited_at, asks.edited_at), and an edit rewrites the row's search
 // vector, so each of those arms passes coalesce(edited_at, created_at) and a search that finds an
 // edit's text does not drop the row for the date the text it replaced was written. The arms whose
 // table records no edit pass the one time they have: an issue's updated_at, and a document
@@ -508,7 +507,7 @@ func windowItemUUIDOf(alias string) string {
 // document's, so a visible document's window can cover a block its author keeps to themselves,
 // and naming that block would answer its id and its link to a reader who may not see it. The
 // block's node kind is its owner's block kind - `block` for a document's, `<kind>_block` for a
-// comment's, an ask's or a message's (refs.ItemKind.BlockKind) - and its id is the address the
+// comment's or an ask's (refs.ItemKind.BlockKind) - and its id is the address the
 // store keys it by: `<ref_key>#<block>` for a document's block, `<kind>/<uuid>#<block>` for an
 // item's (refs.ParseItemBlockNode). None of those is a finding of a lens, or any other standing
 // kind, so the predicate binds no staleness test (refs.NodeKinds).
@@ -519,7 +518,7 @@ func searchPageAndTailSQL(legsSource string, seen int) string {
 // searchPresentTexts is the page's lateral join that gives each hit the text its snippet is cut
 // from (txt.text): the item's present text. It is a var, not a const, because askSearchTextOf
 // builds its read of the ask's node from graphstore.CurrentTupleRead.
-var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
+var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask -> table and text
   -- column); the two must stay in sync. issue reuses r.issue_title, already carried from the
   -- same issues row by kinds, rather than re-reading it. ask reads the text its search vector is
   -- built from (asks_search: the question, then ask_search_suffix's option labels and
@@ -532,7 +531,6 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
       when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
       when 'comment' then (select c.body from comments c where c.id = r.id::uuid)
       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
-      when 'message' then (select m.body from messages m where m.id = r.id::uuid)
     end as text
   ) txt on true
 `
@@ -627,7 +625,7 @@ func searchPageAndTailReading(legsSource, texts, shown string, seen int) string 
 select p.total, p.reachable, p.kind, p.owner_kind,
        p.issue_key, p.issue_title, p.issue_status,
        p.owner_project, p.owner_slug, p.owner_artifact_id, p.owner_name,
-       p.artifact_slug, p.artifact_name, p.artifact_is_primary, p.id, p.block_id, p.hit_block_id, p.score::float8,
+       p.artifact_slug, p.artifact_name, p.artifact_is_primary, p.id, p.block_id, p.hit_block_id, p.hit_covers, p.hit_query, p.score::float8,
        p.headline, p.text, p.start_sel, p.stop_sel, p.is_free,
        p.window_start, p.origin_text, p.origin_pieces,
        %[10]s, p.capped
@@ -636,7 +634,8 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text as owner_artifact_id, r.owner_name,
        ar.slug as artifact_slug, ar.name as artifact_name, coalesce(ar.is_primary, false) as artifact_is_primary,
-       r.id, r.block_id, hit.block_id as hit_block_id, r.score,
+       r.id, r.block_id, hit.block_id as hit_block_id, pending.block_ids as hit_covers,
+       case when pending.block_ids is not null then q.tsq::text end as hit_query, r.score,
        %[6]s, t.capped,
        r.own_lead, r.updated_at
   from totals t cross join q
@@ -656,11 +655,12 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
   ) src on true
 %[8]s
 %[7]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
-  -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
-  -- block texts are kept per version or revision, the latest being the current text. A message
-  -- records no revisions, so it keeps no text table (refs/item_blocks.go's table map) and its
-  -- block is ranked on the excerpt its row holds, the block's head as refs.BlockExcerpt cuts it,
-  -- which an edit of the message rewrites with the block it changed.
+  -- text comes from the table its indexer writes it to: a document's per version and an ask's per
+  -- revision, the latest being the current text. A comment block's is the text
+  -- comment_block_texts records at the block's own changed_revision, which the comment route
+  -- records with its write: the block of a moved post that a carried write changed has none there
+  -- until the mirror's texts arm records it, a tick later, and its latest recorded text is then
+  -- the one before that write.
   left join lateral (
     select covered.block_id
       from unnest(r.covers) with ordinality as covered(block_id, ord)
@@ -669,20 +669,32 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
           when 'document' then (select x.text from document_block_texts x
                                  where x.artifact_id = r.artifact_id and x.block_id = covered.block_id
                                  order by x.version desc limit 1)
-          when 'comment' then (select x.text from comment_block_texts x
-                                 where x.comment_id = r.id::uuid and x.block_id = covered.block_id
-                                 order by x.revision desc limit 1)
+          when 'comment' then (select x.text from comment_blocks b
+                                 join comment_block_texts x
+                                   on x.comment_id = b.comment_id and x.block_id = b.block_id and x.revision = b.changed_revision
+                                 where b.comment_id = r.id::uuid and b.block_id = covered.block_id and b.position is not null)
           when 'ask' then (select x.text from ask_block_texts x
                                  where x.ask_id = r.id::uuid and x.block_id = covered.block_id
                                  order by x.revision desc limit 1)
-          when 'message' then (select x.excerpt from message_blocks x
-                                 where x.message_id = r.id::uuid and x.block_id = covered.block_id)
         end as text
       ) block
      where %[3]s
      order by ts_rank_cd(to_tsvector('english', search_text(coalesce(block.text, ''))), q.tsq) desc, covered.ord
      limit 1
   ) hit on true
+  -- A comment row that covers such a block the reader may see answers the blocks it may see, in
+  -- the window's order, and the query, and the block is picked again from each block's current
+  -- text, which only Go splits from the body (searchCoveredPick).
+  left join lateral (
+    select array_agg(covered.block_id order by covered.ord) as block_ids
+      from unnest(r.covers) with ordinality as covered(block_id, ord)
+     where r.kind = 'comment' and %[3]s
+    having bool_or(exists (select from comment_blocks b
+                            where b.comment_id = r.id::uuid and b.block_id = covered.block_id and b.position is not null
+                              and not exists (select from comment_block_texts x
+                                               where x.comment_id = b.comment_id and x.block_id = b.block_id
+                                                 and x.revision = b.changed_revision)))
+  ) pending on true
  order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
   ) p
  -- The page's own order, carried here: the outer select joins nothing, but SQL promises the order
@@ -885,20 +897,23 @@ const (
 	searchDocumentKind
 	searchCommentKind
 	searchAskKind
-	searchMessageKind
 )
 
-// searchIndexedKinds are the five kinds the search index holds, spelled as every keyword arm and
-// every meaning_* CTE spells its own kind column: the whole vocabulary of the route's kind
-// parameter. A party, a component or any other node of the reference graph is read from its own
-// route and is in no index here, so naming one is a refusal and not an empty page.
+// searchIndexedKinds are the four kinds the search index holds, spelled as every keyword arm and
+// every meaning_* CTE spells its own kind column: the vocabulary of the route's kind parameter,
+// with searchMessageKindName. A party, a component or any other node of the reference graph is
+// read from its own route and is in no index here, so naming one is a refusal and not an empty
+// page.
 var searchIndexedKinds = [...]string{
 	searchIssueKind:    "issue",
 	searchDocumentKind: "document",
 	searchCommentKind:  "comment",
 	searchAskKind:      "ask",
-	searchMessageKind:  "message",
 }
+
+// searchMessageKindName is the kind parameter's name of a message, which every stored post is a
+// comment of, with the same id: a search that names it searches comments.
+const searchMessageKindName = "message"
 
 // searchKinds is which kinds one search leaves out: a bit per kind of searchIndexedKinds, set
 // when that kind is not ranked, counted or paged. It names the kinds left out rather than the
@@ -922,6 +937,9 @@ func parseSearchKinds(values []string) (searchKinds, bool) {
 	}
 	var asked searchKinds
 	for _, value := range values {
+		if value == searchMessageKindName {
+			value = searchIndexedKinds[searchCommentKind]
+		}
 		index := slices.Index(searchIndexedKinds[:], value)
 		if index < 0 {
 			return 0, false
@@ -970,7 +988,7 @@ func (k searchKinds) candidateKinds() searchKinds {
 }
 
 // searchMeaningUnindexedKinds are the kinds whose windows have no vector index of their own: a
-// document's (document_block) and a comment's (comment_block). The issue, ask and message arms
+// document's (document_block) and a comment's (comment_block). The issue and ask arms
 // each have an HNSW index of their own kind's vectors alone to walk (migrations 20261206023335 to
 // 20261206023337). A document or comment arm either reads every vector of its kind, each an
 // out-of-line vector(1536), or walks embeddings_cosine, which holds every kind's vectors, under
@@ -1165,11 +1183,11 @@ func searchParam(number int) string {
 }
 
 // searchRowKinds is the node kind of every row a search arm answers, as the graph addresses it:
-// an issue, a document, an ask, a comment and a message. searchBlockKinds is the node kind of every
-// block a meaning hit can name: a document's block and each item kind's (refs.ItemKind.BlockKind).
+// an issue, a document, an ask and a comment. searchBlockKinds is the node kind of every block a
+// meaning hit can name: a document's block and each item kind's (refs.ItemKind.BlockKind).
 var (
-	searchRowKinds   = refs.KindsOf("issue", "artifact", string(refs.ItemAsk), string(refs.ItemComment), string(refs.ItemMessage))
-	searchBlockKinds = refs.KindsOf(refs.BlockNodeKind, refs.ItemAsk.BlockKind(), refs.ItemComment.BlockKind(), refs.ItemMessage.BlockKind())
+	searchRowKinds   = refs.KindsOf("issue", "artifact", string(refs.ItemAsk), string(refs.ItemComment))
+	searchBlockKinds = refs.KindsOf(refs.BlockNodeKind, refs.ItemAsk.BlockKind(), refs.ItemComment.BlockKind())
 )
 
 // searchQueryBody is the weighted keyword statement after its q, over keywordLegs
@@ -1552,7 +1570,7 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // one shared window spanning every kind, which would force a sequential scan of embeddings once
 // per leg. The document and comment arms are written for embeddings_cosine, which held every kind's
 // vectors; no statement of this build runs them (searchMeaningUnindexedKinds), and this release
-// drops that graph (store.RetiredIndexes). The issue, ask and message arms each have the HNSW index of its own
+// drops that graph (store.RetiredIndexes). The issue and ask arms each have the HNSW index of its own
 // kind's vectors alone (migrations 20261206023335 to 20261206023337) to walk, because in the
 // shared graph such a kind is a small share - 0.6%, 0.75% and 2.2% of production's 3,471,625
 // vectors on 2026-12-06 - and the planner sorted every vector of it exactly instead: about 1.14
@@ -1579,11 +1597,11 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // complete, or replaced by an exact sort otherwise, with `distance + 0` preventing another
 // HNSW walk. This also applies to both issue branches and every joined scope.
 //
-// Four of the five arms read windows of neighbouring blocks (INFRA-370: kinds document_block,
-// comment_block, message_block and ask_part), where an issue's arm still reads the issue's one
+// Three of the four arms read windows of neighbouring blocks (INFRA-370: kinds document_block,
+// comment_block and ask_part), where an issue's arm still reads the issue's one
 // whole-text row. A window's id is "<owner key>#<suffix>", so the item it belongs to is
-// split_part(id, '#', 1) - the artifact id for a document, "<kind>/<uuid>" for a comment, a
-// message or an ask - and each arm projects the item's own kind and id, so fusion still ranks
+// split_part(id, '#', 1) - the artifact id for a document, "<kind>/<uuid>" for a comment or an
+// ask - and each arm projects the item's own kind and id, so fusion still ranks
 // one row per item however many of its windows the index hands back. A window arm takes
 // searchWindowCandidates of them, ten times the items any arm keeps, because one long
 // document's windows would otherwise fill an arm of contracts.SearchKindDepth and leave every
@@ -1666,7 +1684,7 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // column is the owner column the joined shape reads, one per arm, each of them a predicate on
 // a table the arm joins: the issue arm an "$2 is empty, or it matches" over issues.project_key,
 // the document arm the same over `p.key`, the ask arm over `coalesce(i.project_key, p.key)`,
-// the message arm over its issue's `i.project_key`, and the comment arm the same coalesce,
+// and the comment arm the same coalesce,
 // inside its candidate limit as the others carry theirs - which for that arm means its joins go
 // below the limit too, since the column is theirs (searchMeaningCommentArmJoined). What
 // meaningOneProject replaces is the plan that costs, not the rows it finds.
@@ -1798,18 +1816,7 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
      and `+refs.VisibleKind("ask", "k.id::text", searchParam(seen))+
 		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window),
 		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningAskProjectionWhere(searchMeaningAskOwnerRule)
-	message := searchMeaningCandidates("meaning_message", `
-  select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
-         e.embedding <=> $9::vector as distance
-    from embeddings e
-    join lateral (select * from messages m where m.id = `+windowItemUUID+` limit 1) m on true
-    join issues i on i.key = m.issue_key, q
-   where e.kind = 'message_block' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
-     and `+searchJoinedReadable("i.project_key")+label+`
-     and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+
-		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", window),
-		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningMessageProjection
-	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask, message})
+	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask})
 }
 
 // searchMeaningCandidates keeps an HNSW walk's fast path and exact-sort candidate reach.
@@ -1860,11 +1867,11 @@ func joinMeaningSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]stri
 // the distance the scan already sorted, without reading or scoring the vector again.
 const searchMeaningSimilarity = `1 - distance`
 
-// searchMeaningIssueProjection, searchMeaningDocumentProjection, searchMeaningAskProjection and
-// searchMeaningMessageProjection are the meaning arms over their candidate CTEs, each kind's
-// candidates at or above the floor ($10) in the row shape of searchKeywordLegs, a window arm's
-// item at its nearest window. searchQueryMeaningBody and searchAsOfMeaningBody share the issue, ask
-// and message projections, each over candidates of its own; a search at a cut has no document arm.
+// searchMeaningIssueProjection, searchMeaningDocumentProjection and searchMeaningAskProjection are
+// the meaning arms over their candidate CTEs, each kind's candidates at or above the floor ($10) in
+// the row shape of searchKeywordLegs, a window arm's item at its nearest window.
+// searchQueryMeaningBody and searchAsOfMeaningBody share the issue and ask projections, each over
+// candidates of its own; a search at a cut has no document arm.
 var (
 	searchMeaningIssueProjection = `meaning_issue as (
   select 'issue' as kind, 'meaning' as list, issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, id, null::text as block_id,
@@ -1883,16 +1890,7 @@ var (
    order by meaning_document_candidates.id, r desc, window_id
 ),
 `
-	searchMeaningAskProjection     = searchMeaningAskProjectionWhere("")
-	searchMeaningMessageProjection = `meaning_message as (
-  select distinct on (meaning_message_candidates.id) 'message' as kind, 'meaning' as list, issue_key, null::uuid, null::uuid, id::text, null::text,
-         window_id, covers,
-         issue_title, issue_status, null::text, null::text, null::text, updated_at,
-         false, ` + searchMeaningSimilarity + ` as r
-    from meaning_message_candidates where ` + searchMeaningSimilarity + ` >= $10
-   order by meaning_message_candidates.id, r desc, window_id
-),
-`
+	searchMeaningAskProjection = searchMeaningAskProjectionWhere("")
 )
 
 // searchMeaningAskProjectionWhere is searchMeaningAskProjection with extra, a condition beside the
@@ -2410,7 +2408,7 @@ meaning_comment as (
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
-   where ` + searchMeaningSimilarity + ` >= $10 and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") +
+   where ` + searchMeaningSimilarity + ` >= $10 and ` + searchCommentOwned("c") + ` and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") +
 		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
    order by c.id, r desc, meaning_comment_candidates.window_id
 )`
@@ -2440,7 +2438,7 @@ func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindo
     left join projects p on p.key = a.project_key, q
    where e.kind = 'comment_block' and e.embedding is not null and e.model = $11` +
 		scope.candidateProject(searchMeaningCommentProject) + `
-     and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") + `
+     and ` + searchCommentOwned("c") + ` and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") + `
      and ` + refs.VisibleKind("comment", "c.id::text", searchParam(seen)) +
 		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
    order by distance
@@ -2626,7 +2624,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	}
 	kinds, known := parseSearchKinds(query["kind"])
 	if !known {
-		writeError(w, r, apicode.InvalidQuery, "kind must be one of "+strings.Join(searchIndexedKinds[:], ", "))
+		writeError(w, r, apicode.InvalidQuery, "kind must be one of "+strings.Join(searchIndexedKinds[:], ", ")+", "+searchMessageKindName)
 		return
 	}
 
@@ -2766,7 +2764,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 }
 
 // readSearchDisplay is what a route search reads for its reader once runSearch has answered
-// results: where each ask hit stands, and who wrote each comment, message and ask hit
+// results: where each ask hit stands, and who wrote each comment and ask hit
 // (attachAskStates, attachItemAuthors), with the display trees of the texts they carry for a
 // caller that reads them (trees). It is read for the search routes alone: the write-time
 // suggestions (relatedSearch) rank the same bodies but never show either.
@@ -2825,7 +2823,7 @@ func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.S
 // keyword legs match what the query's websearch_to_tsquery matches, whose meaning legs test none of
 // the query's words, and which rank every kind on one fused score (searchFusedSQL). The page
 // answered is then stamped with the
-// edit times and the delete marks of its comments and messages (stampSearchPostMarks), one read by
+// edit times and the delete marks of its comments (stampSearchPostMarks), one read by
 // id of the page's own posts.
 //
 // origin is where the search came from (searchorigin.FromRoute, searchorigin.ForAnswerRun), a
@@ -3202,13 +3200,13 @@ type hedgedKeywordRead struct {
 	outcome  string
 }
 
-// stampSearchPostMarks sets the marks of each comment and message hit of results whose author
-// edited or deleted it since it was written: EditedAt, and DeletedAt with DeletedBy as
+// stampSearchPostMarks sets the marks of each comment hit of results whose author edited or
+// deleted it since it was written: EditedAt, and DeletedAt with DeletedBy as
 // model.DeletedPostMark reads them, so every reader of a hit can say the post was edited or is
 // deleted. It is one read by id of the page's own posts, made after the search statement rather
 // than inside it: the search and meaning statements end in one column shape that the oracles of
 // their arms compare row for row with earlier releases' (document_search_oracle_test.go), and the
-// page is at most searchMaxLimit rows. A page with no comment or message reads nothing.
+// page is at most searchMaxLimit rows. A page with no comment reads nothing.
 //
 // A delete clears the post's body and marks it, so the keyword arm drops the post with it: a
 // search at a cut leaves out a post its present row marks deleted, and a search of the present
@@ -3219,24 +3217,18 @@ type hedgedKeywordRead struct {
 // post all the same, which no path of this build produces: it carries the empty snippet the
 // cleared body gives, and the mark is what tells its reader the post is deleted.
 func (s *server) stampSearchPostMarks(ctx context.Context, results []displaymodel.SearchResult) error {
-	var comments, messages []string
+	var comments []string
 	for _, result := range results {
-		switch result.Kind {
-		case "comment":
+		if result.Kind == "comment" {
 			comments = append(comments, result.ID)
-		case "message":
-			messages = append(messages, result.ID)
 		}
 	}
-	if len(comments) == 0 && len(messages) == 0 {
+	if len(comments) == 0 {
 		return nil
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select 'comment', c.id::text, c.edited_at, c.deleted_at, c.deleted_by from comments c
-		where c.id = any($1::uuid[]) and (c.edited_at is not null or c.deleted_at is not null)
-		union all
-		select 'message', m.id::text, m.edited_at, m.deleted_at, m.deleted_by from messages m
-		where m.id = any($2::uuid[]) and (m.edited_at is not null or m.deleted_at is not null)`, comments, messages)
+		where c.id = any($1::uuid[]) and (c.edited_at is not null or c.deleted_at is not null)`, comments)
 	if err != nil {
 		return fmt.Errorf("read the marks of the search's posts: %w", err)
 	}
@@ -3350,8 +3342,11 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	}
 	defer rows.Close()
 
-	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	response, picks, err := scanSearchPage(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
 	if err != nil {
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	}
+	if err := pickCoveredCommentBlocks(ctx, tx, &response, picks); err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	response.Query.Broadened = broadened
@@ -3504,8 +3499,11 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	defer rows.Close()
 
-	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	response, picks, err := scanSearchPage(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
 	if err != nil {
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	}
+	if err := pickCoveredCommentBlocks(ctx, tx, &response, picks); err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	response.Query.Broadened = read.broadened
@@ -3769,12 +3767,15 @@ const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key
 // its walk came back short (searchMeaningIssueArm).
 const searchLabelFillDone = `(select done from embeddings_project_key_backfill)`
 
-// scanSearchRows reads the shared keyword/meaning/related/as-of column shape into a response:
+// scanSearchPage reads the shared keyword/meaning/related/as-of column shape into a response:
 // identity and score, headline/window/sentinels, PostgreSQL's window start and optional
-// statement-owned full source and authored pieces, then whether the total was capped.
-// q is the original query text for searchHref.
-func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
+// statement-owned full source and authored pieces, then whether the total was capped. q is the
+// original query text for searchHref. It answers too the comment hits whose matched block the
+// statement could not pick (searchCoveredPick), which the caller picks once the rows are read
+// (pickCoveredCommentBlocks).
+func scanSearchPage(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, []searchCoveredPick, error) {
 	response := displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}
+	var picks []searchCoveredPick
 	for rows.Next() {
 		var result displaymodel.SearchResult
 		var kind, ownerKind, id, headline, source *string
@@ -3788,6 +3789,8 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		var primary bool
 		var blockID *string
 		var matchBlockID *string
+		var pendingCovers []string
+		var pendingQuery *string
 		var rank *float64
 		if err := rows.Scan(
 			&response.Total,
@@ -3807,6 +3810,8 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 			&id,
 			&blockID,
 			&matchBlockID,
+			&pendingCovers,
+			&pendingQuery,
 			&rank,
 			&headline,
 			&source,
@@ -3820,7 +3825,7 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 			&textParts,
 			&response.TotalCapped,
 		); err != nil {
-			return displaymodel.SearchResponse{}, err
+			return displaymodel.SearchResponse{}, nil, err
 		}
 		// A page past the last reachable row is one row of totals and no hit.
 		if kind == nil {
@@ -3905,12 +3910,83 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 			result.SnippetTreeTaskComments = eligible
 		}
 		result.Href = searchHref(result.Kind, result.Owner, result.Artifact, primary, result.ID, blockID, matchBlockID, q)
+		if pendingCovers != nil && pendingQuery != nil {
+			picks = append(picks, searchCoveredPick{result: len(response.Results), comment: result.ID, covers: pendingCovers, query: *pendingQuery})
+		}
 		response.Results = append(response.Results, result)
 	}
 	if err := rows.Err(); err != nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, nil, err
 	}
-	return response, nil
+	return response, picks, nil
+}
+
+// searchCoveredPick is a comment hit of a page whose window covers a block the reader may see
+// that comment_block_texts records no text of at the block's own changed_revision: a block of a
+// moved post that a carried write changed, before the mirror's texts arm records its texts. The
+// page's statement ranks such a block on no text, so the hit's block is picked again from each
+// covered block's current text (pickCoveredCommentBlocks). result is the hit's place in the page,
+// comment its id, covers the covered blocks the reader may see in the window's order, and query
+// the statement's tsquery as text. A comment hit's link names no block (searchHref), so only the
+// block it names changes.
+type searchCoveredPick struct {
+	result         int
+	comment, query string
+	covers         []string
+}
+
+// searchCoveredPickQuery picks, for each hit ($1), its covered block ($2) whose text ($3) ranks
+// highest for the hit's statement's query ($5) by ts_rank_cd over the configuration the keyword
+// legs are built with, ties broken by the block's place in the window ($4), as the page's
+// statement picks a hit's block (searchPageAndTailReading).
+const searchCoveredPickQuery = `
+	select distinct on (c.hit) c.hit, c.block_id
+	  from unnest($1::integer[], $2::text[], $3::text[], $4::integer[], $5::text[]) as c (hit, block_id, text, ord, query)
+	 order by c.hit, ts_rank_cd(to_tsvector('english', search_text(c.text)), c.query::tsquery) desc, c.ord`
+
+// pickCoveredCommentBlocks names the block each of picks' hits matched in response from each
+// covered block's current text: the text comment_block_texts records at the block's own
+// changed_revision, else the block of the comment's current body as its index splits it
+// (refs.BlockTexts). A block no current revision holds has no text, and ranks last.
+func pickCoveredCommentBlocks(ctx context.Context, db store.Queryer, response *displaymodel.SearchResponse, picks []searchCoveredPick) error {
+	if len(picks) == 0 {
+		return nil
+	}
+	node := func(comment, block string) refs.Target {
+		return refs.Target{Kind: refs.ItemComment.BlockKind(), ID: refs.ItemComment.WindowOwnerKey(comment) + "#" + block}
+	}
+	var targets []refs.Target
+	for _, pick := range picks {
+		for _, block := range pick.covers {
+			targets = append(targets, node(pick.comment, block))
+		}
+	}
+	texts, _, err := refs.BlockTexts(ctx, db, model.Actor{}, targets)
+	if err != nil {
+		return fmt.Errorf("read the covered blocks' texts of %d comment hits: %w", len(picks), err)
+	}
+	var hits, places []int32
+	var blocks, held, queries []string
+	for at, pick := range picks {
+		for place, block := range pick.covers {
+			hits, places = append(hits, int32(at)), append(places, int32(place))
+			blocks, held, queries = append(blocks, block), append(held, texts[node(pick.comment, block)]), append(queries, pick.query)
+		}
+	}
+	rows, err := db.Query(ctx, searchCoveredPickQuery, hits, blocks, held, places, queries)
+	if err != nil {
+		return fmt.Errorf("pick the covered blocks of %d comment hits: %w", len(picks), err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var at int32
+		var block string
+		if err := rows.Scan(&at, &block); err != nil {
+			return fmt.Errorf("pick the covered blocks of %d comment hits: %w", len(picks), err)
+		}
+		response.Results[picks[at].result].BlockID = &block
+	}
+	return rows.Err()
 }
 
 // searchEmbeddingUnavailableLine is the WARN line of a search whose query could not be embedded,
@@ -4133,8 +4209,8 @@ func projectDocumentHref(project, slug string) string {
 // document is a Conversation turn, named by its own route so the turn is focused.
 //
 // matchBlock is the block a meaning hit matched (INFRA-370), which a document hit names in its
-// fragment so the reader lands on the passage rather than at the top of the document. A comment,
-// a message and an ask keep the href they had: no item page reads a fragment, and the ask's own
+// fragment so the reader lands on the passage rather than at the top of the document. A comment
+// and an ask keep the href they had: no item page reads a fragment, and the ask's own
 // fragment names the document block it is typed on, which is another block than the part of the
 // ask that matched.
 func searchHref(kind string, owner model.SearchOwner, artifact *model.SearchArtifact, primary bool, id string, blockID, matchBlock *string, query string) string {
@@ -4172,8 +4248,6 @@ func searchHref(kind string, owner model.SearchOwner, artifact *model.SearchArti
 			return documentHref + "#b-" + text.EncodeBlockID(*blockID)
 		}
 		return documentHref + "?ask=" + url.QueryEscape(id)
-	case "message":
-		return issueHref + "/messages/" + id
 	default:
 		return ""
 	}

@@ -482,8 +482,9 @@ func TestSearchNarrowsEveryLegByStatusAuthorAndDate(t *testing.T) {
 // edit rewrites the row's search vector, so the search finds the new text, and dropping the row
 // for the date the text it replaced was written would hide every corrected post from a narrowed
 // search. Both posts an author corrects - a comment (PATCH /api/v1/comments/{id}) and an issue
-// message (PATCH /api/v1/messages/{id}) - are written before the watermark and edited after it,
-// beside one of each written before it and never edited, which the filter must still drop.
+// message (PATCH /api/v1/messages/{id}), found as the comment with its id - are written before the
+// watermark and edited after it, beside one of each written before it and never edited, which the
+// filter must still drop.
 func TestSearchKeepsAPostEditedAfterTheDateItNarrowsBy(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -509,7 +510,7 @@ func TestSearchKeepsAPostEditedAfterTheDateItNarrowsBy(t *testing.T) {
 	unfiltered := searchResponse(t, handler, "q=astrolabe")
 	for _, want := range []struct{ kind, id string }{
 		{"comment", editedComment}, {"comment", keptComment},
-		{"message", editedMessage}, {"message", keptMessage},
+		{"comment", editedMessage}, {"comment", keptMessage},
 	} {
 		if searchResultOf(unfiltered, want.kind, want.id) == nil {
 			t.Fatalf("unfiltered results = %#v, want the %s %s, or the filter below decides nothing",
@@ -521,7 +522,7 @@ func TestSearchKeepsAPostEditedAfterTheDateItNarrowsBy(t *testing.T) {
 		"q": {"astrolabe"}, "updated_since": {cut.Format(time.RFC3339Nano)},
 	}.Encode())
 	for _, want := range []struct{ kind, id string }{
-		{"comment", editedComment}, {"message", editedMessage},
+		{"comment", editedComment}, {"comment", editedMessage},
 	} {
 		if searchResultOf(body, want.kind, want.id) == nil {
 			t.Fatalf("results = %#v, want the %s %s, whose text was written by an edit after the watermark",
@@ -529,7 +530,7 @@ func TestSearchKeepsAPostEditedAfterTheDateItNarrowsBy(t *testing.T) {
 		}
 	}
 	for _, gone := range []struct{ kind, id string }{
-		{"comment", keptComment}, {"message", keptMessage},
+		{"comment", keptComment}, {"comment", keptMessage},
 	} {
 		if searchResultOf(body, gone.kind, gone.id) != nil {
 			t.Fatalf("results = %#v, want nothing of the %s %s, written before the watermark and never edited",
@@ -541,7 +542,8 @@ func TestSearchKeepsAPostEditedAfterTheDateItNarrowsBy(t *testing.T) {
 // A hit of a comment or a message its author edited carries the time of the edit, so the page
 // printing its snippet can say the post was corrected, and a hit of one never edited carries
 // none: on a request for keywords only and on one that asks for no such thing, each of which
-// runSearch answers through the one stamp of the page (stampSearchPostMarks).
+// runSearch answers through the one stamp of the page (stampSearchPostMarks). A message is found
+// as the comment with its id.
 func TestSearchCarriesTheEditTimeOfAnEditedPost(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -567,8 +569,8 @@ func TestSearchCarriesTheEditTimeOfAnEditedPost(t *testing.T) {
 	want := map[[2]string]*time.Time{
 		{"comment", editedComment}: new(editedAt("comments", editedComment)),
 		{"comment", keptComment}:   nil,
-		{"message", editedMessage}: new(editedAt("messages", editedMessage)),
-		{"message", keptMessage}:   nil,
+		{"comment", editedMessage}: new(editedAt("comments", editedMessage)),
+		{"comment", keptMessage}:   nil,
 	}
 	for _, query := range []string{"q=astrolabe&keywords_only=true", "q=astrolabe"} {
 		page := searchResponse(t, handler, query)

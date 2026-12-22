@@ -56,18 +56,19 @@ type postHistoryRead struct {
 // postHistoryOwner is where a post of this kind is kept: the table the post itself is in and
 // the post_body_history column naming it, in the order refs gives them, which owns the map of
 // an item kind to its storage (refs.ItemKind.ItemTable): post_body_history keys a post by the
-// same column every table of that post's blocks keys it by. Only a comment and a message keep a
-// history, so an ask, which is an item kind of its own, is refused here rather than there. kind
-// is the handler's own constant and never caller input, so a kind with no history is this
-// server's own fault rather than a refusal a caller can provoke.
+// same column every table of that post's blocks keys it by. A comment keeps a history, and so
+// does a message, a moved post whose history is its comment's; an ask, which is an item kind of
+// its own, is refused here rather than there. kind is the handler's own constant and never caller
+// input, so a kind with no history is this server's own fault rather than a refusal a caller can
+// provoke.
 func postHistoryOwner(kind refs.ItemKind) (items, column string, err error) {
 	if kind != refs.ItemComment && kind != refs.ItemMessage {
 		return "", "", fmt.Errorf("read the body history of a %q: only a comment and a message keep one", string(kind))
 	}
-	return kind.ItemTable()
+	return refs.ItemComment.ItemTable()
 }
 
-// postBodyHistoryStep is the write that keeps the body a write of comment or message itemID is
+// postBodyHistoryStep is the write that keeps the body a write of comment itemID is
 // about to replace, under the owner lock the caller already holds: one post_body_history row
 // with the actor making the write, as a step of the caller's write phase. An edit makes it with
 // the body it replaces and a delete with the body it clears; a create makes it never, so the
@@ -423,10 +424,6 @@ func (s *server) postHistory(ctx context.Context, kind refs.ItemKind, id string,
 	tallyRows := `post_body_history
 			where ` + column + ` = p.id`
 	if cut, atCut := asof.CutFrom(ctx); atCut {
-		rowsAtCut := asof.CommentHistoryRowsAtCut
-		if kind == refs.ItemMessage {
-			rowsAtCut = asof.MessageHistoryRowsAtCut
-		}
 		kept := `(
 				select id, body, edited_by, edited_at
 				from (
@@ -434,7 +431,7 @@ func (s *server) postHistory(ctx context.Context, kind refs.ItemKind, id string,
 					from post_body_history
 					where ` + column + ` = p.id
 				) numbered
-				where numbered.place <= ` + rowsAtCut(cut.Literal()) + `
+				where numbered.place <= ` + asof.CommentHistoryRowsAtCut(cut.Literal()) + `
 			) kept`
 		page = `
 			select id, body, edited_by, edited_at

@@ -78,23 +78,19 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, results []displ
 	return nil
 }
 
-// attachItemAuthors sets Author, in place, on every comment hit and message hit of a search page:
-// who wrote the item, read from its row, so a reader of the hit alone can say who said it. One
-// query reads every such hit's row, and a page with neither kind reads nothing. An item removed
-// after the search ran has no row left and keeps Author nil. An ask hit's author is read with its
-// state (attachAskStates).
+// attachItemAuthors sets Author, in place, on every comment hit of a search page: who wrote the
+// comment, read from its row, so a reader of the hit alone can say who said it. One query reads
+// every such hit's row, and a page with none reads nothing. A comment removed after the search
+// ran has no row left and keeps Author nil. An ask hit's author is read with its state
+// (attachAskStates).
 func attachItemAuthors(ctx context.Context, q queryer, results []displaymodel.SearchResult) error {
 	indexByItem := map[[2]string]int{}
-	var commentIDs, messageIDs []string
+	var commentIDs []string
 	for index, result := range results {
-		switch result.Kind {
-		case "comment":
-			commentIDs = append(commentIDs, result.ID)
-		case "message":
-			messageIDs = append(messageIDs, result.ID)
-		default:
+		if result.Kind != "comment" {
 			continue
 		}
+		commentIDs = append(commentIDs, result.ID)
 		indexByItem[[2]string{result.Kind, result.ID}] = index
 	}
 	if len(indexByItem) == 0 {
@@ -102,9 +98,7 @@ func attachItemAuthors(ctx context.Context, q queryer, results []displaymodel.Se
 	}
 	rows, err := q.Query(ctx, `
 		select 'comment', id::text, author from comments where id = any($1::uuid[])
-		union all
-		select 'message', id::text, author from messages where id = any($2::uuid[])
-	`, commentIDs, messageIDs)
+	`, commentIDs)
 	if err != nil {
 		return fmt.Errorf("load search hit authors: %w", err)
 	}

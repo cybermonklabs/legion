@@ -63,15 +63,11 @@ type itemBlockNode struct {
 // row rather than two (visibleStoredKind), as the block loader reads a document's blocks: the
 // graph read hands it every block of the kind at the ends of the edges it answers at once.
 //
-// Only a kind that records its revisions is read here: a message's blocks are its comment's
-// (loadMovedPostBlockNodes).
+// A message's blocks are its comment's (loadMovedPostBlockNodes).
 func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, ids []string, includeRemoved bool) ([]itemBlockNode, error) {
 	tables, err := kind.tables()
 	if err != nil {
 		return nil, err
-	}
-	if !tables.revisions() {
-		return nil, fmt.Errorf("read the block nodes of a %q: its revisions are not recorded", string(kind))
 	}
 	maker := "t.author"
 	if tables.makers {

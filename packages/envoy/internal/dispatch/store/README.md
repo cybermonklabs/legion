@@ -237,8 +237,9 @@ Under such a context `Pool` binds each statement before it sends it (`asof.Bind`
 PostgreSQL resolves the table's name to that member before the table, so the statement reads the table as it stood at the cut.
 So a read at a cut runs the filters, the joins, the order and the pages of the read at the present.
 A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`).
-It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
+It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `asks`, `comments`, `comment_deliveries` and `artifacts`.
 It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them.
+No shadow reads a message table: a moved post at a cut is its comment, whose shadow reads that post's `message.*` events beside its `comment.*` events (`commentStates`, `asof/shadows_posts.go`), since a build before release 1 appends them under the same id.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
 `Bind` refuses a statement that is not a read, and a string that holds more than one statement, so the pool sends nothing and returns the refusal (`*asof.RefusedError`).
@@ -288,7 +289,7 @@ Reads at a cut stay correct until then, and slower.
 
 - `20261120140003_events_comment_state`, `((payload->>'id'), id desc) include (created_at)` over `asof.CommentStateTypes`: the events of a comment at or before the cut and its first edit or delete after it (the `comments` shadow), and the creating event of an ask's reply (the `asks` and `ask_followers` shadows).
 
-- `20261120140004_events_message_state`, the same key over the message types: the `edited_at` and the body of a message at the cut (the `messages` shadow).
+- `20261120140004_events_message_state`, the same key over the message types: the `message.*` events of a moved post at the cut, which the `comments` shadow reads beside the post's own (`asof.MessageStateTypes`).
 
 - `20261120140005_events_repo_project`, `(created_at)` over `settings.repo_project.updated`, serves no read in this release.
   The index stays with the table `repo_projects`, which this release still holds.
@@ -356,7 +357,8 @@ A later redeploy of the revert runs the three down files in that order without t
 
 **The keyword table holds each past version of the searchable text.**
 Migration `20261120021308_search_text_versions` creates two tables, with no foreign key.
-`search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask, with the vector of that text.
+`search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment or an ask, with the vector of that text.
+Every stored message is the comment of the same id, so the fill starts a version of that comment at each of a message's events and writes no row of kind `message` (`textversions.ItemKinds`); a row of kind `message` is one a build before this one wrote, which the relation answers as the comment's, the rows of both kinds under one id being the versions of one item (`store.TextVersionKinds`).
 A new version is a new row, and a row is updated in three cases alone: the fill's re-read, after a fill of a lower rules version wrote (`textversions`' `rereadBatch`), writes again a post's row whose cut body that version read from another source than this build reads first, with its body, its `body_from` and its vector; the fill's spec vector pass narrows an issue version once a later version of the same issue has replaced it (below); and `envoy-dispatch keyword-versions-restore` writes a narrowed row whole again.
 `search_text_versions_fill` holds the one cursor row of the keyword fill (`internal/dispatch/textversions`): every event at or below its `event_id` has its rows.
 Its `rules` is the lowest rules version that wrote the rows up to the cursor; a batch of a higher version that finds a lower one stored reads again what that version passed over before it writes past the cursor, and only that re-read raises the column.
@@ -385,7 +387,7 @@ Its columns, in this order, are a contract (`TestTheKeywordRelationAnswersTheCon
 `search` is each version's whole vector, which a reader ranks and rechecks a match on.
 For an issue row marked `'version'` by a mark that counts it is `ts_filter(search, '{a}') || setweight(av.search, 'C')`, the value the pass proved equal to the vector it replaced, or the stored vector where no `av.search` is found; for every other row it is the stored vector.
 The relation reads the cursor row's token once in each statement.
-`deleted_at` is the post's own delete mark as the post stands now, `comments.deleted_at` or `messages.deleted_at`, on every version of a deleted comment or message at every cut, and null on every other version, so a reader leaves out or marks every version of a deleted post.
+`deleted_at` is the post's own delete mark as the post stands now, `comments.deleted_at`, on every version of a deleted post at every cut, a row of kind `message` among them, and null on every other version, so a reader leaves out or marks every version of a deleted post.
 So a search at a cut hides a post deleted after the cut as soon as its delete commits, before the fill reads the delete.
 `match_search` is the vector the row stores, which the GIN index `search_text_versions_search` holds, so a reader that matches through the index names `match_search`.
 A stored vector holds the same lexemes as its whole vector, so it answers a query's words alone, the query's querytree with each phrase operator made `&` (lexemes, `&` and `|`), as the whole vector does.
@@ -395,11 +397,11 @@ A change of a stored `artifact_versions.search` changes the `search` of each `'v
 
 A past-time keyword search with no status, author or updated_since filter, and whose query has a word to rank by, ranks posts by their keyword rank before reading their issues at the cut (`searchAsOfBoundedPosts`).
 To keep deleted posts out of that ranking without fetching the matched posts' rows, it anti-joins on `id` with `deleted_at is not null`.
-Two concurrent partial indexes serve those anti-joins:
+One concurrent partial index serves that anti-join:
 
 - `20261124162630_comments_deleted`, `(id)` on `comments` where `deleted_at is not null`.
 
-- `20261124162631_messages_deleted`, `(id)` on `messages` where `deleted_at is not null`.
+`20261124162631_messages_deleted`, `(id)` on `messages` where `deleted_at is not null`, serves the same anti-join for a build before this one, which reads messages; no statement of this build reads it.
 
 `Store.TextVersionsAt(ctx, cut)` answers the relation only for a cut at or before the reach.
 For a later cut it answers `*TextVersionsNotReachedError`, whose `Error()` names the reach and the cut.
@@ -436,15 +438,16 @@ So a database whose fill is caught up and quiet is not refused a cut that the fi
 
 **The search table holds one row for every item that today's keyword arms search.**
 Migration `20261201082431_search_items` creates `search_items` and `search_items_fill`, and `20261201082432_search_items_queue` creates `search_items_queue` and its triggers, with no foreign key.
-`search_items` holds one row for each issue, each document of kind `doc` in a project whose latest version holds markdown, each comment of an issue or a document, each ask and each message on an issue, keyed by its kind and the id that today's arm answers for it (`buildSearchKeywordLegs` in `../api/search.go`).
+`search_items` holds one row for each issue, each document of kind `doc` in a project whose latest version holds markdown, each comment of an issue or a document, a message on an issue among them, since every stored message is the comment of the same id, and each ask, keyed by its kind and the id that today's arm answers for it (`buildSearchKeywordLegs` in `../api/search.go`).
 A row holds the item's project, issue, author, written time and the node that `refs.VisibleEnd` reads (a document's by its `ref_key`), its text as the functions of its kind's `search` column make it, its vector, and a name field: an issue's key and title as `SearchNameOfIssue` joins them, or a document's name and slug as `SearchNameOfDocument` joins them, which leaves the name's extension out of the name and off the end of the slug and drops the slug's words where they are the name's.
 Both put their words through `SearchNameWords`, which writes them in lower case and reads each `-`, `_` and `.` as a space, so `infra-controller.md` and `Infra_Controller` are the one name `infra controller`.
 A row holds no issue status, no issue `updated_at` and no visibility, so a status change, and a change of who may see an item, write nothing to it.
-A row's vector is the vector today's arm of its kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is the item's own `search` column, and a document's is its `document_search` vector, so a document's name and slug are in its text and its name and not in its vector.
-A trigger on `issues`, `artifacts`, `document_search`, `comments`, `asks` and `messages` writes at most one queue row inside the person's transaction, and nothing else; a message with no issue, which no arm searches, writes none.
+A row's vector is the vector today's arm of its kind matches, copied as it stands: an issue's, a comment's and an ask's is the item's own `search` column, and a document's is its `document_search` vector, so a document's name and slug are in its text and its name and not in its vector.
+A trigger on `issues`, `artifacts`, `document_search`, `comments`, `asks` and `messages` writes at most one queue row inside the person's transaction, and nothing else.
+No source of this build reads the kind `message`: the comment source reads every stored message as its comment, and a queue row of that kind, which a write of a build before this one makes, deletes the item's row of that kind (`DrainSearchItemsQueue`).
 A comment with no issue and no document, a post of a direct conversation or a message to a role carried to the comment side, is in no search source: the `comments_search` trigger's condition leaves its `search` null, and the comment arm of `search_items_queue_by_id` queues nothing for it (`20261221163019_comments_search_owned`).
 The worker's batch (`Store.DrainSearchItemsQueue`, which `api.RunSearchItemsWorker` runs every second) takes the oldest queue rows, reads each item's current row from the live tables, and writes the row, or deletes it where no arm searches the item any more, so an item's row follows its write within a second or two.
-The fill (`Store.FillSearchItems`) writes the rows of the items stored before those triggers, once: it walks the five kinds in key order in committed batches, resumes from the cursor in `search_items_fill`, and records the fill done with `completed_at` after the message kind.
+The fill (`Store.FillSearchItems`) writes the rows of the items stored before those triggers, once: it walks the four kinds in key order in committed batches, resumes from the cursor in `search_items_fill`, and records the fill done with `completed_at` after the ask kind; a cursor that a fill of a build before this one left at the message kind reads nothing and records the fill done.
 The migration records the fill done itself on a database that holds no searchable item.
 `search_items_comment_owner`, a trigger before each insert and update of a comment's row of `search_items`, drops the write of a comment with no issue and no document, so neither build's drain nor its fill, whose comment source reads every comment, writes such a row, and its migration deleted each such row that stood (`20261221163020_search_items_comment_owner`).
 Both writers take one transaction-scoped advisory lock before they read, so a row written from an older read never lands over one written from a newer read.
@@ -531,7 +534,7 @@ A writer whose trigger reads the row unarmed takes the arm's key, the advisory l
 The arm takes the key alone under a 500 ms `lock_timeout` before it sets the row, so it commits only after every transaction that wrote while unarmed, and the copy's snapshot holds every write the mirror skipped.
 The copy migrations then carry each message, its attempts and every side record to the comment side, one table to a migration, reading their source rows `for share` and writing a row only where a mapped column differs, so a row a trigger carried first is kept.
 The two builds can lock one moved post's two rows in either order, since the base locks the message row first on its message routes and the comment row first on its comment routes; Postgres aborts one transaction of such a cycle with no change, and its writer's retry applies it once.
-This build's Go code reads and writes no message table and no column that names a message (`internal/lint/messagetables`); only the triggers touch them.
+This build's Go code reads and writes no message table and no column that names a message, but the vector copy below (`docs.CopyMovedEmbeddings`); otherwise only the triggers touch them (`internal/lint/messagetables`).
 Each build records that in its fleet announcement (`server_build_announcements.reads_no_message_table`), which the release that drops the message tables reads.
 [The post mirror model](postmirror/README.md) holds the mirror's rules against a model of its two directions and replays its traces on Postgres.
 
@@ -595,7 +598,7 @@ Migration `0072` still builds `embeddings_cosine` on a new database, and is not 
 
 **`embeddings_cosine` is retired.**
 It is the HNSW graph of the vectors of every kind in `embeddings`, which migration `0072` builds.
-No statement of this release reads it: the issue, ask and message meaning arms walk their kind's own graph (`embeddings_cosine_issue`, `embeddings_cosine_ask_part`, `embeddings_cosine_message_block`), and no meaning statement holds a comment or document arm, since a search at a past time finds those kinds by their words alone ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md)).
+No statement of this release reads it: the issue and ask meaning arms walk their kind's own graph (`embeddings_cosine_issue`, `embeddings_cosine_ask_part`), a build before this one's message arm walks `embeddings_cosine_message_block`, and no meaning statement holds a comment or document arm, since a search at a past time finds those kinds by their words alone ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md)).
 Once it is dropped, those three per-kind graphs are the only HNSW indexes of `embeddings`.
 
 The release that drops it deploys in this order:

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -134,6 +135,8 @@ func settleSearchAsk(id, text string) searchItemsStatement {
 		id, fmt.Sprintf(`{"user":"alice","selected":[],"text":%q,"at":"2026-12-01T00:00:00Z"}`, text))
 }
 
+// insertSearchMessage writes a message as a base process writes it, which the mirror carries to
+// the comment with its id: the item search_items holds of it is that comment.
 func insertSearchMessage(id, body string) searchItemsStatement {
 	return searchItemsSQL(`insert into messages (id, issue_key, author, body) values ($1, 'SRCH-1', $2, $3)`,
 		id, searchItemsAuthorJSON, body)
@@ -337,19 +340,20 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 	document := searchItemKey{"document", uuid.NewString()}
 	comment := searchItemKey{"comment", uuid.NewString()}
 	ask := searchItemKey{"ask", uuid.NewString()}
-	message := searchItemKey{"message", uuid.NewString()}
+	message := searchItemKey{"comment", uuid.NewString()}
 	statements := func(statements ...searchItemsStatement) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error { return searchItemsRun(ctx, tx, statements) }
 	}
 
 	// Each item's writes in the order they are made, a kind's rows one after another. A row with
 	// no write is the change of who may see the item; holds is a word its text holds after the
-	// write, and name its name where the write changed it.
+	// write, and name its name where the write changed it. The message's writes are a base
+	// process's, and its row is its comment's.
 	rows := []struct {
-		key          searchItemKey
-		write, holds string
-		name         string
-		apply        func(context.Context, pgx.Tx) error
+		item, write, holds string
+		key                searchItemKey
+		name               string
+		apply              func(context.Context, pgx.Tx) error
 	}{
 		{key: issue, write: "insert", holds: "zephyr",
 			apply: statements(append([]searchItemsStatement{insertSearchIssue(issue.id, 2, "Issue zephyr")},
@@ -385,19 +389,20 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 		{key: ask, write: "visibility"},
 		{key: ask, write: "delete", apply: statements(searchItemsSQL(`delete from asks where id = $1`, ask.id))},
 
-		{key: message, write: "insert", holds: "wombat",
+		{item: "message", key: message, write: "insert", holds: "wombat",
 			apply: statements(insertSearchMessage(message.id, "A message about the wombat."))},
-		{key: message, write: "body", holds: "gecko",
+		{item: "message", key: message, write: "body", holds: "gecko",
 			apply: statements(searchItemsSQL(`update messages set body = 'The gecko, edited.', edited_at = now() where id = $1`, message.id))},
-		{key: message, write: "visibility"},
-		{key: message, write: "delete", apply: statements(searchItemsSQL(`delete from messages where id = $1`, message.id))},
+		{item: "message", key: message, write: "visibility"},
+		{item: "message", key: message, write: "delete", apply: statements(searchItemsSQL(`delete from messages where id = $1`, message.id))},
 	}
 	failed := map[string]bool{}
 	for _, row := range rows {
-		if failed[row.key.kind] {
+		item := cmp.Or(row.item, row.key.kind)
+		if failed[item] {
 			continue
 		}
-		passed := t.Run(row.key.kind+" "+row.write, func(t *testing.T) {
+		passed := t.Run(item+" "+row.write, func(t *testing.T) {
 			if row.apply == nil {
 				followVisibilityOffTheTable(t, database, row.key)
 				return
@@ -420,15 +425,16 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 			}
 		})
 		if !passed {
-			failed[row.key.kind] = true
+			failed[item] = true
 		}
 	}
 }
 
 // The latency the search items worker is held to: with the real worker loop running, 210 writes
-// one after another, cycling through the five kinds and through an insert, a change of text and a
-// deletion of each item, each timed from its commit to the moment a read of the table every 10 ms
-// shows it (followWritesWithinTheLatency). The 95th percentile, nearest rank, is at most 2 s.
+// one after another, cycling through the four kinds and a message a base process writes, which
+// lands as its comment, and through an insert, a change of text and a deletion of each item, each
+// timed from its commit to the moment a read of the table every 10 ms shows it
+// (followWritesWithinTheLatency). The 95th percentile, nearest rank, is at most 2 s.
 //
 // Negative control: a worker that drains every 5 s (searchItemsWorkerInterval) fails the latency,
 // its p95 near 5 s.
@@ -485,7 +491,8 @@ type searchItemsLatencyItem struct {
 	insert, change, deletion []searchItemsStatement
 }
 
-// searchItemsLatencyItems is n items, the five kinds in turn.
+// searchItemsLatencyItems is n items, the four kinds and a message in turn, the message written
+// as a base process writes it and held as its comment.
 func searchItemsLatencyItems(n int) []searchItemsLatencyItem {
 	items := make([]searchItemsLatencyItem, 0, n)
 	for i := range n {
@@ -514,7 +521,7 @@ func searchItemsLatencyItems(n int) []searchItemsLatencyItem {
 			item.change = []searchItemsStatement{settleSearchAsk(item.key.id, "An answer, "+item.changed+".")}
 			item.deletion = []searchItemsStatement{searchItemsSQL(`delete from asks where id = $1`, item.key.id)}
 		case 4:
-			item.key = searchItemKey{"message", uuid.NewString()}
+			item.key = searchItemKey{"comment", uuid.NewString()}
 			item.insert = []searchItemsStatement{insertSearchMessage(item.key.id, "A message, "+item.inserted+".")}
 			item.change = []searchItemsStatement{searchItemsSQL(`update messages set body = $2, edited_at = now() where id = $1`, item.key.id, "A message, "+item.changed+".")}
 			item.deletion = []searchItemsStatement{searchItemsSQL(`delete from messages where id = $1`, item.key.id)}
@@ -640,8 +647,9 @@ func TestSearchTableFillHoldsItsLease(t *testing.T) {
 	for key := range want {
 		kinds[key.kind] = true
 	}
-	if held := slices.Sorted(maps.Keys(kinds)); !slices.Equal(held, []string{"ask", "comment", "document", "issue", "message"}) {
-		t.Fatalf("the fixture holds items of the kinds %v, want all five", held)
+	// The message is the comment with its id, so it is an item of the comment kind.
+	if held := slices.Sorted(maps.Keys(kinds)); !slices.Equal(held, []string{"ask", "comment", "document", "issue"}) {
+		t.Fatalf("the fixture holds items of the kinds %v, want all four", held)
 	}
 	fake := clocktest.New(fillClockStart)
 

@@ -260,10 +260,7 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 	// each of that part's type, b1 first.
 	item := func(kind ItemKind, issueKey, words string, parts ...string) uuid.UUID {
 		id := seededUUID(random)
-		tables, err := kind.tables()
-		if err != nil {
-			t.Fatal(err)
-		}
+		tables := testTables(t, kind)
 		add(tables.items, id.String(), issueKey, edgesFixtureActor, words)
 		for position, part := range parts {
 			add(tables.blocks, fixtureItemBlockRow(kind, id.String(), "b"+strconv.Itoa(position+1), position, part, words, at)...)
@@ -279,10 +276,7 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 			ref(string(kind), id.String(), toKind, toID)
 		}
 		if block != "" {
-			tables, err := kind.tables()
-			if err != nil {
-				t.Fatal(err)
-			}
+			tables := testTables(t, kind)
 			add(tables.refs, id.String(), block, itemBlockNodeID(kind, id.String(), block), toKind, toID, "mentions")
 		}
 	}

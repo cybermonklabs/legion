@@ -57,7 +57,7 @@ type ItemRepair struct {
 	refs     Replacement
 }
 
-// PlanItemIfOwed plans the index comment, message or ask itemID is owed, read and planned from
+// PlanItemIfOwed plans the index comment or ask itemID is owed, read and planned from
 // its stored text as IndexItemIfOwed indexes it, its short ids resolved for the author its row
 // records (NewReader); an item that owes none plans nothing.
 func PlanItemIfOwed(ctx context.Context, q store.Queryer, kind ItemKind, itemID string, origins text.Origins) (ItemRepair, error) {
@@ -72,12 +72,6 @@ func PlanItemIfOwed(ctx context.Context, q store.Queryer, kind ItemKind, itemID 
 			       s.comment_id is not null, s.owed_at is not null, s.body_sha256, c.author
 			from comments c left join comment_block_state s on s.comment_id = c.id
 			where c.id = $1::uuid`
-	case ItemMessage:
-		query = `
-			select m.body, coalesce(m.edited_at, m.created_at), m.issue_key is not null,
-			       s.message_id is not null, s.owed_at is not null, s.body_sha256, m.author
-			from messages m left join message_block_state s on s.message_id = m.id
-			where m.id = $1::uuid`
 	default:
 		return ItemRepair{}, fmt.Errorf("index the blocks of %s %s: not an item kind", kind, itemID)
 	}

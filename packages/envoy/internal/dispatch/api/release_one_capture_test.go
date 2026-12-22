@@ -115,15 +115,17 @@ const (
 // project document; its listener stand-in reached through a front that keeps every send whole
 // (sends); Rewrite and Define on a stand-in model; the agent stream a Stop asks (stream); the
 // recorder of the queue's direct publishes (queued); what the outbox beside it publishes once it
-// runs (published); one moved post of each shape (moved); and the moved direct conversations the
-// Inbox dismissal writers each take one of (dismissable). kept is the post whose frame stands for
-// each kind in the frames fixture.
+// runs (published); the kept lanes and expiry notices that outbox reads (keptLanes); one moved
+// post of each shape (moved); and the moved direct conversations the Inbox dismissal writers each
+// take one of (dismissable). kept is the post whose frame stands for each kind in the frames
+// fixture.
 type releaseOneRig struct {
 	*inventoryRig
 	sends       *sendLog
 	stream      *agentstream.Memory
 	queued      *AgentPublishRecorder
 	published   *recordingOutboxPublisher
+	keptLanes   *keptLaneStandIn
 	moved       storetest.MessageShapes
 	dismissable []string
 	dismissed   int
@@ -159,7 +161,8 @@ func newReleaseOneRig(t *testing.T) *releaseOneRig {
 	}
 	rig := &releaseOneRig{
 		inventoryRig: &inventoryRig{intentRig: intent},
-		sends:        sends, stream: stream, queued: queued, published: &recordingOutboxPublisher{}, kept: map[string]string{},
+		sends:        sends, stream: stream, queued: queued, published: &recordingOutboxPublisher{}, keptLanes: &keptLaneStandIn{},
+		kept: map[string]string{},
 	}
 	rig.document = createProjectDocument(t, rig.handler, "REL", "Release one notes", "# Release one notes\n").ID
 	rig.moved = storetest.SeedMessageShapes(t, rig.database, storetest.MessageShapesOn{
@@ -212,8 +215,8 @@ func (rig *releaseOneRig) parkMessageWindow(t *testing.T) {
 }
 
 // startRelay starts the outbox beside the server, as relayBesideOnce starts it, publishing to
-// published: from then on it relays every delivery intent, the moved posts' pending attempts
-// among them, and publishes every event.
+// published and reading the expiry notices off keptLanes: from then on it relays every delivery
+// intent, the moved posts' pending attempts among them, and publishes every event.
 func (rig *releaseOneRig) startRelay(t *testing.T) {
 	t.Helper()
 	name := rig.database.Pool.Config().ConnConfig.Database
@@ -224,7 +227,9 @@ func (rig *releaseOneRig) startRelay(t *testing.T) {
 	quiet := quietServersOn(name)[at]
 	quiet.relaying.Store(true)
 	testcleanup.Add(t, func() { quiet.relaying.Store(false) })
-	runRelayBesideThrough(t, rig.served, rig.published)
+	deps := relayBesideDeps(rig.served, rig.published)
+	deps.KeptLanes = rig.keptLanes
+	runOutboxUntil(deps, func(stop func()) { testcleanup.Add(t, stop) })
 }
 
 // keep records post as the post whose frame stands for kind in the frames fixture.

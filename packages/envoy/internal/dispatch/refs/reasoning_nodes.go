@@ -425,8 +425,7 @@ type placedNode struct {
 //   - A block of a comment or a part of an ask that no current revision of its item holds (its
 //     row's position is null) is named at the revision before the one that last removed it (the
 //     newest revision whose texts row records it null), the last revision that held it and the
-//     one its own node belongs to (RemovedItemBlockNode). A message records no revisions and
-//     removes no block, so no block of one is pinned.
+//     one its own node belongs to (RemovedItemBlockNode). A message's block is its comment's.
 //
 // A current block of a document that is not retired, a document that is not retired, a current
 // block of an item and a node of any other kind answer no row, and stand where their own loader
@@ -435,7 +434,7 @@ func pinnedParentSQL(kindExpr, idExpr string) string {
 	block := `substr(` + idExpr + `, length(pinned_document.ref_key) + 2)`
 	last := `(select max(last_version.number) from artifact_versions last_version where last_version.artifact_id = pinned_document.id)`
 	var items strings.Builder
-	for _, item := range revisedItemKinds() {
+	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		items.WriteString(`
 		union all
@@ -472,26 +471,13 @@ func pinnedParentSQL(kindExpr, idExpr string) string {
 			and pinned_at.version is not null` + items.String()
 }
 
-// revisedItemKinds is each item kind whose revisions are recorded (itemTables.revisions), in
-// itemKinds' order: a comment and an ask, whose revisions remove blocks, which pinnedParentSQL
-// names at the revision that last held them. A message records no revisions.
-func revisedItemKinds() []ItemKind {
-	var revised []ItemKind
-	for _, item := range itemKinds {
-		if tables, _ := item.tables(); tables.revisions() {
-			revised = append(revised, item)
-		}
-	}
-	return revised
-}
-
 // PinnedKinds is every kind of node, as a part_of tuple names it, that pinnedParentSQL reads, and
 // so PinnedParent can name at a version or a revision: a document and its block, and the block of
-// each item kind whose revisions are recorded (revisedItemKinds). For a node of any other kind
+// each item kind (itemKinds). For a node of any other kind
 // PinnedParent answers nil.
 func PinnedKinds() []string {
 	kinds := []string{graphstore.KindArtifact, BlockNodeKind}
-	for _, item := range revisedItemKinds() {
+	for _, item := range itemKinds {
 		kinds = append(kinds, item.BlockKind())
 	}
 	return kinds

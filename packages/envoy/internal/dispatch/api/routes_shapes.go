@@ -737,8 +737,9 @@ type issueCommentsQuery struct {
 	Before string `query:"before"`
 	// Author keeps threads the login or session ID wrote in.
 	Author string `query:"author"`
-	// Person, `in`, keeps threads involving a person or on text.
-	Person string `query:"person" enum:"in"`
+	// Person, `in`, keeps threads involving a person or on text. `none` keeps the others, the
+	// agents' threads, but those whose root the issue project's Legion daemon wrote.
+	Person string `query:"person" enum:"in,none"`
 	// AsOf is the cut the route answers as of (asOfQuery). With Order it is 400
 	// AS_OF_NOT_SERVED: a page of threads is answered at the present only (refuseThreadPageAtCut).
 	AsOf string `query:"as_of"`

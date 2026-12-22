@@ -23,7 +23,7 @@ import (
 // The blocks stay for a comment whose later change kept no history, as a build before the body
 // history wrote its edits.
 func (d *decider) wholeBody(ctx context.Context, e event, v *version) error {
-	read := d.rules.posts[v.Kind]
+	read := d.rules.post
 	body, found, err := presentBody(ctx, d.tx, read, e, v.Kind, v.ID)
 	if err != nil {
 		return err
@@ -55,36 +55,38 @@ func (d *decider) wholeBody(ctx context.Context, e event, v *version) error {
 	return nil
 }
 
-// presentBodyQuery reads the body of post $1 from its present row in the table its kind names
-// (%s), where no event after the one read, of the event's owner (issue $2, or document $3 for a
-// comment on a document of no issue) at a seq above that event's ($4), is of a type that changes
-// the post's text ($5, the kind's later types in postBodyReads) and names the post: the row and
-// the later events are read in the statement's one snapshot, so a row that answers holds the
-// text the event wrote, and no row answers where a later event changes it or the post has no row.
-// The later events are read through the owner's unique (issue_key, seq) or (artifact_id, seq)
-// index, from the event's seq up, not through the log: an owner's events take their ids and their
-// seqs in the same order, since each append takes the owner's lock before either and holds it
-// until its transaction ends (events.Broker), so they are the owner's events whose id is above
-// the event's.
+// presentBodyQuery reads the body of post $1 from its comment's present row, where no event after
+// the one read, of the event's owner (issue $2, or document $3 for a comment on a document of no
+// issue) at a seq above that event's ($4), is of a type that changes the post's text ($5, the
+// read's later types, postBody) and names the post: the row and the later events are read in the
+// statement's one snapshot, so a row that answers holds the text the event wrote, and no row
+// answers where a later event changes it or the post has no row. A message is a comment with the
+// same id, so a message's event is read from its comment's row, and a later message.edited or
+// message.deleted of it, which the base writes, changes that row too. The later events are read
+// through the owner's unique (issue_key, seq) or (artifact_id, seq) index, from the event's seq
+// up, not through the log: an owner's events take their ids and their seqs in the same order,
+// since each append takes the owner's lock before either and holds it until its transaction ends
+// (events.Broker), so they are the owner's events whose id is above the event's.
 //
 // The payload of a later event is read only where its type is one of $5, which the CASE holds
 // whatever plan Postgres runs: the fill's connection caches the statement, and the plan Postgres
 // may then keep for any arguments (a generic plan) can test a condition on the payload before one
 // on the type, and so unpack the stored payload of each later event of the owner.
 const presentBodyQuery = `
-	select p.body from public.%s p
+	select p.body from public.comments p
 	 where p.id = $1::text::uuid
 	   and not exists (
 	         select from public.events l
 	          where (l.issue_key = $2 and l.seq > $4 or l.artifact_id = $3::uuid and l.seq > $4)
 	            and case when l.type = any($5::text[]) then l.payload->>'id' = $1 end)`
 
-// historyBodyQuery reads, from the body history of post $1 (post_body_history, its column %s),
-// the body the first event of the post after the one read that changes its text kept: the body
-// that held from the event read until that change, since no other change comes between them. The
-// arguments are presentBodyQuery's: the event's owner ($2 or $3), its seq ($4) and the types that
-// change the post's text ($5), whose payload alone is read, under the same CASE; and the post's
-// kind ($6) and the seq of its first event where the keyword table holds no row of it ($7).
+// historyBodyQuery reads, from the body history of post $1 (post_body_history, its comment_id
+// rows, which the base's message_id rows of a message are each carried to), the body the first
+// event of the post after the one read that changes its text kept: the body that held from the
+// event read until that change, since no other change comes between them. The arguments are
+// presentBodyQuery's: the event's owner ($2 or $3), its seq ($4) and the types that change the
+// post's text ($5), whose payload alone is read, under the same CASE; and the seq of the post's
+// first event where the keyword table holds no row of it ($6).
 //
 // No column ties a history row to the event that kept it: the edit or the delete writes both in
 // one transaction (api's postBodyHistoryStep and the event it appends), the row's edited_at is
@@ -102,15 +104,15 @@ const presentBodyQuery = `
 //
 // The count reads the owner's events of the types through the same index from the post's first
 // event up, since no event changes a post before the one that creates it: its seq is that of the
-// post's first row in the keyword table, read through the table's primary key (kind, id,
-// event_seq), as the create of a comment or of an issue's message always starts a version; and
-// where the table holds no row of the post yet, its create is in the batch being decided, which
-// gives that seq ($7, decider.firstSeq).
+// post's first row in the keyword table, of either kind a comment's rows are
+// (store.TextVersionKinds), read through the table's primary key (kind, id, event_seq), as the
+// create of a post always starts a version; and where the table holds no row of the post yet,
+// its create is in the batch being decided, which gives that seq ($6, decider.firstSeq).
 const historyBodyQuery = `
 	with post as (
-	       select coalesce(min(t.event_seq), $7::integer) as created
+	       select coalesce(min(t.event_seq), $6::integer) as created
 	         from public.search_text_versions t
-	        where t.kind = $6 and t.id = $1),
+	        where t.kind in ('comment', 'message') and t.id = $1),
 	     changes as (
 	       select count(*) filter (where l.seq <= $4) as before,
 	              count(*) filter (where l.seq > $4) as after,
@@ -123,33 +125,31 @@ const historyBodyQuery = `
 	  from changes c,
 	       lateral (select k.body, row_number() over (order by k.id) as n, count(*) over () as kept
 	                  from public.post_body_history k
-	                 where k.%s = $1::text::uuid) h
+	                 where k.comment_id = $1::text::uuid) h
 	 where c.after > 0 and h.kept = c.changes and h.n = c.before + 1`
 
+// postBodyRead is how a rules version reads a post's whole body: its present row and its body
+// history (presentBodyQuery, historyBodyQuery), past laterTypes, the types that change its text
+// after the event that wrote it.
 type postBodyRead struct {
 	present, history string
 	laterTypes       []string
 }
 
-var postBodyReads = map[string]postBodyRead{
-	kindComment: postBodyReadOf("comments", "comment_id", "comment.edited", "comment.deleted"),
-	kindMessage: postBodyReadOf("messages", "message_id", "message.edited", "message.deleted"),
-}
+// postBody is this build's read: past each edit and delete of the post, its comment's or its
+// message's.
+var postBody = postBodyReadOf("comment.deleted", "comment.edited", "message.deleted", "message.edited")
 
-func postBodyReadOf(table, column string, laterTypes ...string) postBodyRead {
-	return postBodyRead{
-		present:    fmt.Sprintf(presentBodyQuery, table),
-		history:    fmt.Sprintf(historyBodyQuery, column),
-		laterTypes: laterTypes,
-	}
+func postBodyReadOf(laterTypes ...string) postBodyRead {
+	return postBodyRead{present: presentBodyQuery, history: historyBodyQuery, laterTypes: laterTypes}
 }
 
 func (r postBodyRead) arguments(e event, id string) []any {
 	return []any{id, e.IssueKey, e.ArtifactID, e.Seq, r.laterTypes}
 }
 
-func (r postBodyRead) historyArguments(e event, kind, id string, first int32) []any {
-	return append(r.arguments(e, id), kind, first)
+func (r postBodyRead) historyArguments(e event, id string, first int32) []any {
+	return append(r.arguments(e, id), first)
 }
 
 func presentBody(ctx context.Context, tx pgx.Tx, read postBodyRead, e event, kind, id string) (string, bool, error) {
@@ -161,7 +161,7 @@ func presentBody(ctx context.Context, tx pgx.Tx, read postBodyRead, e event, kin
 }
 
 func historyBody(ctx context.Context, tx pgx.Tx, read postBodyRead, e event, kind, id string, first int32) (string, bool, error) {
-	body, found, err := readBody(ctx, tx, read.history, read.historyArguments(e, kind, id, first))
+	body, found, err := readBody(ctx, tx, read.history, read.historyArguments(e, id, first))
 	if err != nil {
 		return "", false, fmt.Errorf("read the body history of %s %s: %w", kind, id, err)
 	}

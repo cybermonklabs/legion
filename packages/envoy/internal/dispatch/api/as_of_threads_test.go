@@ -923,13 +923,13 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 	world.settle(t)
 	// What an older build that cut its excerpts another way leaves of each post: the block's
 	// excerpt, and a sum of the post's body that this build does not write, so the block index
-	// re-indexes the post (refs.PlanItemIfOwed).
+	// re-indexes the post (refs.PlanItemIfOwed). The message route's post is a comment.
 	posts := []struct {
 		kind                          refs.ItemKind
 		id, blocks, state, key, older string
 	}{
 		{refs.ItemComment, target, "comment_blocks", "comment_block_state", "comment_id", "Beta, as an older build cut it."},
-		{refs.ItemMessage, message, "message_blocks", "message_block_state", "message_id", "Two, as an older build cut it."},
+		{refs.ItemComment, message, "comment_blocks", "comment_block_state", "comment_id", "Two, as an older build cut it."},
 	}
 	for _, post := range posts {
 		if tag, err := database.Pool.Exec(ctx, `update `+post.blocks+` set excerpt = $2 where `+post.key+` = $1::uuid and block_id = 'b2'`,

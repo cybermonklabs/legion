@@ -311,41 +311,6 @@ func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, 
 	return nil
 }
 
-// hydrateMessageReplyBlocks sets each message's ReplyBlock, the block of the message it answers
-// (null when it names none, or names one who may not see), in one query over every message that
-// names one (RepliesToBlock), however many there are, and none when no message does.
-func hydrateMessageReplyBlocks(ctx context.Context, q queryer, who model.Actor, messages ...*model.Message) error {
-	ids := make([]string, 0, len(messages))
-	for _, message := range messages {
-		if message.RepliesToBlock != nil {
-			ids = append(ids, message.ID)
-		}
-	}
-	blocks, err := refs.ReplyBlocks(ctx, q, who, refs.ItemMessage, ids)
-	if err != nil {
-		return err
-	}
-	for _, message := range messages {
-		message.ReplyBlock = blocks[message.ID]
-	}
-	return nil
-}
-
-// hydrateThreadReplyBlocks sets ReplyBlock on every message of the threads roots head: each root
-// (a message read by id may be a reply itself) and each reply chains holds under it, in one
-// query, for who.
-func hydrateThreadReplyBlocks(ctx context.Context, q queryer, who model.Actor, roots []model.Message, chains map[string][]model.Message) error {
-	messages := make([]*model.Message, 0, len(roots))
-	for index := range roots {
-		messages = append(messages, &roots[index])
-		chain := chains[roots[index].ID]
-		for reply := range chain {
-			messages = append(messages, &chain[reply])
-		}
-	}
-	return hydrateMessageReplyBlocks(ctx, q, who, messages...)
-}
-
 // deleteEventReplyBlock is block, the block of its parent a reply names, as the reply's delete
 // event carries it: every field that routes the event and says which block it is - its node id,
 // which names the kind and the id of the item holding it, its reference, its id, whether it is

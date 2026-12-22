@@ -264,7 +264,8 @@ func TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt(t *testing.T) {
 			}
 		}},
 		{"the message deleted", func(t *testing.T) {
-			if _, err := database.Pool.Exec(context.Background(), `delete from messages where id = $1`, message); err != nil {
+			// The message route writes the comment with the message's id, and no message row.
+			if _, err := database.Pool.Exec(context.Background(), `delete from comments where id = $1`, message); err != nil {
 				t.Fatalf("delete the message: %v", err)
 			}
 		}},
@@ -758,9 +759,13 @@ from search_term_totals where project_key = $1`
 	}
 }
 
-// searchTermItemsSQL answers exactly what the released text answers over the same rows. That
-// text is the oracle held in the test (related_terms_oracle_test.go), not a statement built from
-// this package's own constants, so an edit to the document arm moves one side and not the other.
+// searchTermItemsSQL answers what the released text answers over the same rows, but for a moved
+// message. That text is the oracle held in the test (related_terms_oracle_test.go), not a
+// statement built from this package's own constants, so an edit to the document arm moves one
+// side and not the other. A message is a comment with the same id, which the mirror writes beside
+// it, so main's text reads a moved message twice, through its comment arm and its message arm,
+// and this build once, as its comment: the rows to meet are main's less the message arm's row of
+// each message whose comment stands.
 func TestSearchTermItemsAnswerWhatMainsStatementDoes(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "ITEMS")
@@ -785,12 +790,25 @@ func TestSearchTermItemsAnswerWhatMainsStatementDoes(t *testing.T) {
 	}
 
 	got := termItemVectors(t, fixture.database, searchTermItemsSQL, fixture.project)
-	want := termItemVectors(t, fixture.database, searchTermItemsBeforeSnapshotsSQL, fixture.project)
-	if !slices.Equal(got, want) {
-		t.Fatalf("the items statement answered\n%v\nwant main's rows\n%v", got, want)
+	released := termItemVectors(t, fixture.database, searchTermItemsBeforeSnapshotsSQL, fixture.project)
+	moved := termItemVectors(t, fixture.database, `select m.search from messages m join issues i on i.key = m.issue_key
+		where i.project_key = {project} and exists (select from comments c where c.id = m.id)`, fixture.project)
+	if len(moved) != 1 {
+		t.Fatalf("the project holds %d messages with a comment of the same id, want the fixture's one", len(moved))
 	}
-	if len(want) != 5 {
-		t.Fatalf("main's statement answered %d rows, want the issue, the document, the comment, the ask and the message", len(want))
+	want := slices.Clone(released)
+	for _, vector := range moved {
+		at := slices.Index(want, vector)
+		if at < 0 {
+			t.Fatalf("main's rows %v hold no message arm row %s", released, vector)
+		}
+		want = slices.Delete(want, at, at+1)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the items statement answered\n%v\nwant main's rows less the moved message's second\n%v", got, want)
+	}
+	if len(released) != 6 || len(want) != 5 {
+		t.Fatalf("main's statement answered %d rows and this build's %d, want 6 and 5: the issue, the document, the comment, the ask and the message, which main reads again as its comment", len(released), len(want))
 	}
 }
 

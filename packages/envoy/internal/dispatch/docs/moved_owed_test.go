@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -128,10 +127,7 @@ func TestEachMovedPostIsIndexedOnce(t *testing.T) {
 	migrateMovedPosts(t, database)
 	auditIndexes(t, database)
 
-	if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool,
-		refs.OwedItemBlock{Kind: refs.ItemMessage, ID: baseIndexed}, testOrigins); err != nil || !indexed {
-		t.Fatalf("index the moved post's message as the base's drain does: %t (%v)", indexed, err)
-	}
+	indexBaseMessage(t, database, baseIndexed, false)
 	writeBaseEdit(t, database, baseEdited, twoSections+"\n\n# Three\n\nThe third section.")
 	var reply string
 	if err := database.Pool.QueryRow(ctx, `

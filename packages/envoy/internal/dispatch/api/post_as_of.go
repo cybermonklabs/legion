@@ -20,12 +20,12 @@ import (
 // undatedCommentAttempt and undatedMessageAttempt are the members of a delivery attempt that no
 // receipt or reply event at the cut dates, which a past-time answer leaves out (reason E,
 // asof.UndatedCommentAttempt): the state, the members that a send writes with the state, and the
-// delivery mode and the session that a send resolves with no event. The shadows give such an
-// attempt the empty state and the defaults of those members (commentDeliveriesShadow,
-// messageDeliveriesShadow in asof). Each settle of an attempt writes its receipt in its
-// transaction (settleDeliveryAttempt, the delivery sweep, the outbox's abandoned mentions, a
-// delete's settle), so an attempt that no receipt dates at the cut was not settled then: it held
-// no error and was no duplicate, and the answer gives those two.
+// delivery mode and the session that a send resolves with no event. The shadow gives such an
+// attempt the empty state and the defaults of those members (commentDeliveriesShadow in asof),
+// through which a message route's attempts are read as a comment's are. Each settle of an attempt
+// writes its receipt in its transaction (settleDeliveryAttempt, the delivery sweep, the outbox's
+// abandoned mentions, a delete's settle), so an attempt that no receipt dates at the cut was not
+// settled then: it held no error and was no duplicate, and the answer gives those two.
 var (
 	undatedCommentAttempt = asof.UndatedCommentAttempt()
 	undatedMessageAttempt = asof.UndatedMessageAttempt()

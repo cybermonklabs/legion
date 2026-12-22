@@ -891,16 +891,16 @@ func (s *shapeSeed) insertMessage(id string, made time.Time) {
 		values ($1, $2, $3, 'The present body', $4, $5)`, id, s.issue, presentActor, target, made)
 }
 
-// readMessageState: the payload of each event of a message's state is the whole message. The
-// shadow reads only an issue message's events, since only an issue message is edited or deleted,
-// so of a direct message it takes nothing from a payload.
+// readMessageState: the payload of each event of a message's state is the whole message. A message
+// a base process writes is a moved post, whose comment the comments shadow reads from its message's
+// events too (commentStates); only an issue message is edited or deleted.
 func readMessageState(s *shapeSeed) {
 	id := s.payloadString("id")
 	s.insertMessage(id, s.event.CreatedAt)
 	s.appendCaptured()
-	s.checkFields("messages", []payloadField{field("edited_at", timeValue, "edited_at")}, "id = $1", id)
+	s.checkFields("comments", []payloadField{field("edited_at", timeValue, "edited_at")}, "id = $1", id)
 	if s.issue != nil {
-		s.checkLegacyBody("messages", "message.edited", id, messageBodyRoutes)
+		s.checkLegacyBody("comments", "message.edited", id, messageBodyRoutes)
 	}
 }
 
@@ -936,9 +936,9 @@ func readCommentDelivery(s *shapeSeed) {
 	}, "comment_id = $1 and target = $2 and attempt = $3", commentID, target, int(attempt))
 }
 
-// readMessageDelivery: a message.delivery receipt dates an attempt's state
-// (model.MessageDeliveryEventPayload), as readCommentDelivery says. A direct message's receipt is
-// an event of no owner.
+// readMessageDelivery: a message.delivery receipt dates the state of an attempt of a moved post, as
+// readCommentDelivery says, on the attempt's comment side, which the mirror keeps equal to the
+// message's. A direct message's receipt is an event of no owner.
 func readMessageDelivery(s *shapeSeed) {
 	messageID := s.payloadString("message_id")
 	attempt, _ := s.payload["attempt"].(float64)
@@ -949,13 +949,13 @@ func readMessageDelivery(s *shapeSeed) {
 		messageID, int(attempt), otherThan(deliveryModes, s.optionalString("delivery")),
 		otherThan(deliveryStates, s.optionalString("state")), !duplicate, s.event.CreatedAt.Add(-time.Second))
 	s.appendCaptured()
-	s.checkFields("message_deliveries", []payloadField{
+	s.checkFields("comment_deliveries", []payloadField{
 		field("delivery", textValue, "delivery"),
 		field("session_id", textValue, "session_id"),
 		field("state", textValue, "state"),
 		field("error", nonEmptyTextValue, "error"),
 		field("duplicate", scalarValue, "duplicate"),
-	}, "message_id = $1 and attempt = $2", messageID, int(attempt))
+	}, "comment_id = $1 and attempt = $2", messageID, int(attempt))
 }
 
 // readProjectSteps: a project.created or project.updated payload is the project

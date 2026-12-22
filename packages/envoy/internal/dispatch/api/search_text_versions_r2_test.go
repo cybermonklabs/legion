@@ -85,9 +85,9 @@ func requireVersions(t *testing.T, got []postKeywordVersion, kind, id string, wa
 	}
 }
 
-// TestAnEditedIssueMessageStartsAKeywordVersion: an edit of an issue message starts a version of
-// the message's text, and the relation gives the text before the edit at a time before it and the
-// edited text from the edit on.
+// TestAnEditedIssueMessageStartsAKeywordVersion: an edit of an issue message, the comment with its
+// id, starts a version of the comment's text, and the relation gives the text before the edit at
+// a time before it and the edited text from the edit on.
 func TestAnEditedIssueMessageStartsAKeywordVersion(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "KVME", "Count the waders", "The count's notes.")
@@ -96,24 +96,24 @@ func TestAnEditedIssueMessageStartsAKeywordVersion(t *testing.T) {
 	w.settle(t)
 	fillTextVersions(t, w.database)
 
-	versions := keywordVersions(t, w.database, "message", message)
-	requireVersions(t, versions, "message", message,
-		[2]string{"message.created", "The tern count is due."}, [2]string{"message.edited", "The plover count is due."})
+	versions := keywordVersions(t, w.database, "comment", message)
+	requireVersions(t, versions, "comment", message,
+		[2]string{"comment.created", "The tern count is due."}, [2]string{"comment.edited", "The plover count is due."})
 	if versions[1].bodyFrom != "event" {
 		t.Errorf("the edit's version holds its body from %s, want the event", versions[1].bodyFrom)
 	}
-	if body, _, _ := versionAt(t, w.database, "message", message, versions[1].startedAt.Add(-time.Microsecond)); body != "The tern count is due." {
+	if body, _, _ := versionAt(t, w.database, "comment", message, versions[1].startedAt.Add(-time.Microsecond)); body != "The tern count is due." {
 		t.Errorf("the relation gives the message %q just before the edit, want the text before it", body)
 	}
-	if body, _, _ := versionAt(t, w.database, "message", message, versions[1].startedAt); body != "The plover count is due." {
+	if body, _, _ := versionAt(t, w.database, "comment", message, versions[1].startedAt); body != "The plover count is due." {
 		t.Errorf("the relation gives the message %q at the edit, want the edited text", body)
 	}
 }
 
-// TestALongEditedIssueMessageKeepsItsWholeEarlierBody: an edit of an issue message to a body
-// longer than its event carries, edited again later, keeps its whole body in its version: the
-// row shows the later edit, so the body comes from the message's body history, the body the
-// later edit replaced (body_from history).
+// TestALongEditedIssueMessageKeepsItsWholeEarlierBody: an edit of an issue message, the comment
+// with its id, to a body longer than its event carries, edited again later, keeps its whole body
+// in its version: the row shows the later edit, so the body comes from the post's body history,
+// the body the later edit replaced (body_from history).
 func TestALongEditedIssueMessageKeepsItsWholeEarlierBody(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "KVLM", "Count the waders", "The count's notes.")
@@ -128,18 +128,18 @@ func TestALongEditedIssueMessageKeepsItsWholeEarlierBody(t *testing.T) {
 	w.settle(t)
 	fillTextVersions(t, w.database)
 
-	versions := keywordVersions(t, w.database, "message", message)
-	requireVersions(t, versions, "message", message, [2]string{"message.created", "The tern count is due."},
-		[2]string{"message.edited", long}, [2]string{"message.edited", "The curlew count is due."})
+	versions := keywordVersions(t, w.database, "comment", message)
+	requireVersions(t, versions, "comment", message, [2]string{"comment.created", "The tern count is due."},
+		[2]string{"comment.edited", long}, [2]string{"comment.edited", "The curlew count is due."})
 	if versions[1].bodyFrom != "history" {
-		t.Errorf("the long edit's version holds its body from %s, want the message's body history", versions[1].bodyFrom)
+		t.Errorf("the long edit's version holds its body from %s, want the post's body history", versions[1].bodyFrom)
 	}
 }
 
-// TestADeletedPostHasNoKeywordTextFromItsDelete: the delete of a comment and of an issue message
-// starts a version with empty text and the vector of empty text, from the event; the versions
-// before it keep their text. At and after the delete the relation gives the post no text, and at
-// every time it gives the post's deleted_at.
+// TestADeletedPostHasNoKeywordTextFromItsDelete: the delete of a comment and of an issue message,
+// each a comment, starts a version with empty text and the vector of empty text, from the event;
+// the versions before it keep their text. At and after the delete the relation gives the post no
+// text, and at every time it gives the post's deleted_at.
 func TestADeletedPostHasNoKeywordTextFromItsDelete(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "KVDL", "Count the shorebirds", "The count's notes.")
@@ -153,22 +153,22 @@ func TestADeletedPostHasNoKeywordTextFromItsDelete(t *testing.T) {
 	w.settle(t)
 	fillTextVersions(t, w.database)
 
-	for kind, id := range posts {
-		versions := keywordVersions(t, w.database, kind, id)
-		requireVersions(t, versions, kind, id, [2]string{kind + ".created", bodies[kind]}, [2]string{kind + ".deleted", ""})
+	for what, id := range posts {
+		versions := keywordVersions(t, w.database, "comment", id)
+		requireVersions(t, versions, "comment", id, [2]string{"comment.created", bodies[what]}, [2]string{"comment.deleted", ""})
 		if versions[1].bodyFrom != "event" {
-			t.Errorf("the %s's delete holds its body from %s, want the event", kind, versions[1].bodyFrom)
+			t.Errorf("the %s's delete holds its body from %s, want the event", what, versions[1].bodyFrom)
 		}
-		deletedAt := presentDeletedAt(t, w.database, kind, id)
+		deletedAt := presentDeletedAt(t, w.database, "comment", id)
 		for _, at := range []time.Time{versions[0].startedAt, versions[1].startedAt, versions[1].startedAt.Add(time.Hour)} {
-			body, given, found := versionAt(t, w.database, kind, id, at)
-			wantBody := bodies[kind]
+			body, given, found := versionAt(t, w.database, "comment", id, at)
+			wantBody := bodies[what]
 			if !at.Before(versions[1].startedAt) {
 				wantBody = ""
 			}
 			if !found || body != wantBody || given == nil || !given.Equal(deletedAt) {
 				t.Errorf("at %s the relation gives the %s %q deleted at %v (found %t), want %q deleted at %s",
-					at.Format(time.RFC3339Nano), kind, body, given, found, wantBody, deletedAt.Format(time.RFC3339Nano))
+					at.Format(time.RFC3339Nano), what, body, given, found, wantBody, deletedAt.Format(time.RFC3339Nano))
 			}
 		}
 	}
@@ -176,7 +176,7 @@ func TestADeletedPostHasNoKeywordTextFromItsDelete(t *testing.T) {
 
 // TestADeletedPostCarriesItsDeletedAtBeforeTheFillReachesTheDelete: read through the relation
 // right after a comment's and an issue message's deletes commit, before the fill reads them, each
-// version of each post carries the post's deleted_at.
+// version of each post, a comment both, carries the post's deleted_at.
 func TestADeletedPostCarriesItsDeletedAtBeforeTheFillReachesTheDelete(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "KVDB", "Count the shorebirds", "The count's notes.")
@@ -191,17 +191,17 @@ func TestADeletedPostCarriesItsDeletedAtBeforeTheFillReachesTheDelete(t *testing
 	asOfWrite(t, w.handler, http.MethodDelete, "/api/v1/comments/"+posts["comment"], nil, "alice")
 	asOfWrite(t, w.handler, http.MethodDelete, "/api/v1/messages/"+posts["message"], nil, "alice")
 
-	for kind, id := range posts {
-		versions := keywordVersions(t, w.database, kind, id)
+	for what, id := range posts {
+		versions := keywordVersions(t, w.database, "comment", id)
 		if len(versions) != 2 {
-			t.Fatalf("the %s has %d keyword versions before the fill reads its delete, want its create and its edit", kind, len(versions))
+			t.Fatalf("the %s has %d keyword versions before the fill reads its delete, want its create and its edit", what, len(versions))
 		}
-		deletedAt := presentDeletedAt(t, w.database, kind, id)
+		deletedAt := presentDeletedAt(t, w.database, "comment", id)
 		for _, v := range versions {
-			body, given, found := versionAt(t, w.database, kind, id, v.startedAt)
+			body, given, found := versionAt(t, w.database, "comment", id, v.startedAt)
 			if !found || body != v.body || given == nil || !given.Equal(deletedAt) {
 				t.Errorf("at its %s the relation gives the %s %q deleted at %v (found %t), want its version %q deleted at %s",
-					v.eventType, kind, body, given, found, v.body, deletedAt.Format(time.RFC3339Nano))
+					v.eventType, what, body, given, found, v.body, deletedAt.Format(time.RFC3339Nano))
 			}
 		}
 	}

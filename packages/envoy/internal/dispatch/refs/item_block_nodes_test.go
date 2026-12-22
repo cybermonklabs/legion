@@ -18,18 +18,20 @@ import (
 )
 
 // insertIndexedItem inserts a comment or an issue message of issueKey with body and indexes it
-// as a write of this build does (indexItemAsAWriteDoes), returning its id.
+// as a write of its build does - a comment as this build's (indexItemAsAWriteDoes), a message as
+// the base's (indexBaseMessageAsAWriteDid) - returning its id.
 func insertIndexedItem(t *testing.T, tx pgx.Tx, kind ItemKind, issueKey, body string) string {
 	t.Helper()
 	ctx := context.Background()
-	table := "comments"
-	if kind == ItemMessage {
-		table = "messages"
-	}
+	table := testTables(t, kind).items
 	var id string
 	var createdAt time.Time
 	if err := tx.QueryRow(ctx, `insert into `+table+` (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', $2) returning id::text, created_at`, issueKey, body).Scan(&id, &createdAt); err != nil {
 		t.Fatalf("insert %s: %v", kind, err)
+	}
+	if kind == ItemMessage {
+		indexBaseMessageAsAWriteDid(t, tx, id, body, testOrigins, createdAt)
+		return id
 	}
 	indexItemAsAWriteDoes(t, tx, kind, id, body, testOrigins, createdAt)
 	return id

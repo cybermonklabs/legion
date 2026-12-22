@@ -13,9 +13,9 @@ import (
 )
 
 // markedItem is one kind of item as the marker's behaviour is read over it: the insert that
-// writes one, a write of the text its blocks are split from (empty for a message, which is
-// never edited), and a write of a column those blocks are not read from, which must owe
-// nothing.
+// writes one, a write of the text its blocks are split from, and a write of a column those blocks
+// are not read from, which must owe nothing. A message is a moved post, whose window arm is its
+// comment's.
 type markedItem struct {
 	kind      ItemKind
 	insert    string
@@ -31,12 +31,6 @@ var markedItems = []markedItem{{
 	writeText: `update comments set body = 'One paragraph only, rewritten.', edited_at = now() where id = $1::uuid`,
 	writeElse: `update comments set resolved = true where id = $1::uuid`,
 }, {
-	kind: ItemMessage,
-	insert: `insert into messages (issue_key, author, body)
-	         values ('CORE-1', '{"kind":"user","id":"alice"}', 'A message of one paragraph.')
-	         returning id::text`,
-	writeElse: `update messages set target = 'inbox' where id = $1::uuid`,
-}, {
 	kind: ItemAsk,
 	insert: `insert into asks (issue_key, author, question, options)
 	         values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which transport?', '[{"label":"REST"}]')
@@ -45,7 +39,7 @@ var markedItems = []markedItem{{
 	writeElse: `update asks set urgency = 'high' where id = $1::uuid`,
 }}
 
-// The marker on the three state tables (windows_owed_at, migration 20261107194001) is set by
+// The marker on the state tables (windows_owed_at, migration 20261107194001) is set by
 // the trigger on every write of the text an item's blocks are split from, and cleared by the
 // one statement that writes that item's windows and by nothing else. Both halves are read as
 // behaviour - an item written, indexed, windowed, written again, indexed and windowed again,
@@ -105,19 +99,17 @@ func TestTheTriggerOwesAnItemItsWindowsAndWritingThemClearsIt(t *testing.T) {
 			// A write of the text moves the blocks, so the windows written before it no longer
 			// stand for them: the arm lists the item until it writes them again, and the index
 			// of the new blocks does not take it off that list.
-			if item.writeText != "" {
-				if _, err := database.Pool.Exec(ctx, item.writeText, id); err != nil {
-					t.Fatalf("write the %s's text again: %v", item.kind, err)
-				}
-				requireWindowsOwed(t, database, item.kind, id, true, "a write of the "+string(item.kind)+"'s text")
-				requireListed(t, database, item.kind, id, true, "the rewritten "+string(item.kind))
-				indexOwedItem(t, database, item.kind, id, "the rewritten text")
-				requireWindowsOwed(t, database, item.kind, id, true, "the index of the rewritten "+string(item.kind))
-				requireListed(t, database, item.kind, id, true, "the reindexed "+string(item.kind))
-				windowItem(t, database, item.kind, id, "the index of the rewritten text")
-				requireWindowsOwed(t, database, item.kind, id, false, "the window arm's write over the rewritten "+string(item.kind))
-				requireListed(t, database, item.kind, id, false, "the rewindowed "+string(item.kind))
+			if _, err := database.Pool.Exec(ctx, item.writeText, id); err != nil {
+				t.Fatalf("write the %s's text again: %v", item.kind, err)
 			}
+			requireWindowsOwed(t, database, item.kind, id, true, "a write of the "+string(item.kind)+"'s text")
+			requireListed(t, database, item.kind, id, true, "the rewritten "+string(item.kind))
+			indexOwedItem(t, database, item.kind, id, "the rewritten text")
+			requireWindowsOwed(t, database, item.kind, id, true, "the index of the rewritten "+string(item.kind))
+			requireListed(t, database, item.kind, id, true, "the reindexed "+string(item.kind))
+			windowItem(t, database, item.kind, id, "the index of the rewritten text")
+			requireWindowsOwed(t, database, item.kind, id, false, "the window arm's write over the rewritten "+string(item.kind))
+			requireListed(t, database, item.kind, id, false, "the rewindowed "+string(item.kind))
 
 			// The window rows are removed and the owner marked, as a route that removes one
 			// must mark it, and the arm writes them again and clears the marker in the one

@@ -90,12 +90,6 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			index:     "events_comment_state",
 		},
 		{
-			name:      "the messages of an issue",
-			statement: `select m.id, m.body, m.edited_at from messages m where m.issue_key = $1 order by m.created_at`,
-			arguments: []any{"IDX-7"},
-			index:     "events_message_state",
-		},
-		{
 			name:      "the followers of an ask",
 			statement: `select f.session_id, f.since from ask_followers f where f.ask_id = md5('ask-7')::uuid`,
 			index:     "events_ask_follower",
@@ -387,12 +381,6 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					indexes:   []string{"events_comment_state", "events_message_state"},
 				},
 				{
-					name:      "a message's body",
-					statement: `select m.body from messages m where m.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"events_message_state"},
-				},
-				{
 					// Which comments' bodies no record holds at the cut (api's commentsAtTheCut).
 					name:      "the comment bodies no record holds",
 					statement: asof.CommentBodiesNotGivenStatement,
@@ -418,12 +406,6 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					statement: `select ` + asof.CommentHistoryRowsAtCut(cut.Literal()) + ` from comments p where p.id = $1`,
 					arguments: []any{post},
 					indexes:   []string{"events_comment_state", "events_message_state"},
-				},
-				{
-					name:      "a message's history rows",
-					statement: `select ` + asof.MessageHistoryRowsAtCut(cut.Literal()) + ` from messages p where p.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"events_message_state"},
 				},
 				{
 					// An ask as it stood at the cut, which reads no hand-back.

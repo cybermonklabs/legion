@@ -283,6 +283,10 @@ var ItemRowWriters = map[string]map[string]string{
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
 	},
+	"internal/dispatch/store/storetest/base_message_index.go": {
+		"IndexBaseMessage": baseIndexFixtureException,
+		"writeBaseWindows": baseIndexFixtureException,
+	},
 	"internal/dispatch/store/storetest/message_shapes.go": {
 		"SeedMessageShapes": shapeFixtureException,
 		"citedBlock":        shapeFixtureException,
@@ -319,6 +323,17 @@ const shapeFixtureException = "none, and none to take: storetest.SeedMessageShap
 	"fixture that writes the moved posts' shapes into a test's own database before the test " +
 	"starts any writer there, so while it writes there is no other writer for a lock to " +
 	"serialise it against"
+
+// baseIndexFixtureException is why the moved posts' fixture of a base build's message index
+// (storetest.IndexBaseMessage and the window write WindowBaseMessage and TombstoneBaseMessage
+// share) is on the census with no lock. It writes by SQL the block index and windows a base
+// build wrote of a message, which this build has no writer of, into a test's own database and
+// inside the caller's transaction, while the test runs no other writer of that message, so there
+// is no other writer for a lock to serialise it against.
+const baseIndexFixtureException = "none, and none to take: storetest's base message index is a " +
+	"test fixture that writes a base build's index of a message by SQL into a test's own " +
+	"database, inside the caller's transaction, while no other writer of that message runs, so " +
+	"there is no other writer for a lock to serialise it against"
 
 // cursorFillException is why a boot fill's batch (store's CursorFill.batch) is on the census with
 // no lock. It advances the fill's cursor and done flag in the fill's progress row, whose table

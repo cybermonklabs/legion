@@ -757,8 +757,8 @@ func requireOwnDismissalClears(t *testing.T) {
 				select login, thread_id as id, dismissed_at, xmin::text as written_by from user_threads
 				where dismissed_at is not null and thread_id <> $1
 				union all
-				select login, message_id, dismissed_at, xmin::text from user_agent_thread_dismissed
-				where message_id <> $2
+				select login, comment_id, dismissed_at, xmin::text from user_agent_comment_thread_dismissed
+				where comment_id <> $2
 			) marks order by login, id
 		`, ask.ID, root.ID)
 	}

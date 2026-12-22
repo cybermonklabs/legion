@@ -101,8 +101,8 @@ const ownAgentReplyLockRoot = `select 1 from comments where id = $1 for update`
 // a session reply and supply its unread replies, so no session-wide read mark needs to move.
 var ownAgentReplyMarksRead = myAgentMarks + `
 	roots as (
-		select m.id as root_id from messages m
-		where m.id = $4 and ` + myAgentRootFilter("m") + `
+		select c.id as root_id from comments c
+		where c.id = $4 and ` + myAgentRootFilter("c") + `
 	), eligible as materialized (
 		select r.root_id, agent.session_id, agent.unread_reply_ids` + myAgentRootsWithFacts + `
 	)

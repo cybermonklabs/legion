@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -562,20 +563,40 @@ func TestTheKeyTriggersWaitForAHeldBatch(t *testing.T) {
 }
 
 // writeIndexedBaseMessage writes message id with body as the base writes a post and indexes and
-// windows it as the base's tick does (refs' message arm, which the base runs), giving each window
-// a vector as the base's scan commits one.
+// windows it as the base's tick does (indexBaseMessage), giving each window a vector as the
+// base's scan commits one.
 func writeIndexedBaseMessage(t *testing.T, database *store.Store, id, body string) {
 	t.Helper()
-	ctx := context.Background()
 	writeBaseMessage(t, database, id, body)
-	if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: refs.ItemMessage, ID: id}, testOrigins); err != nil || !indexed {
-		t.Fatalf("index message %s as the base does: %t (%v)", id, indexed, err)
-	}
-	windowItem(t, database, refs.ItemMessage, id)
+	indexBaseMessage(t, database, id, true)
 	movedExec(t, database.Pool, `
 		update embeddings set embedding = array_fill(0.5::real, array[1536])::vector, model = 'base-model',
 		       embedded_hash = content_hash, embedded_at = clock_timestamp()
 		where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, id)
+}
+
+// indexBaseMessage indexes message id from the body its row holds, in a transaction of its own,
+// as the base's route or block-index drain indexes it (storetest.IndexBaseMessage), and with
+// windows writes its windows as the base's window arm does (storetest.WindowBaseMessage).
+func indexBaseMessage(t *testing.T, database *store.Store, id string, windows bool) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the base's index of message %s: %v", id, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := storetest.IndexBaseMessage(ctx, tx, id, time.Now(), testOrigins); err != nil {
+		t.Fatal(err)
+	}
+	if windows {
+		if err := storetest.WindowBaseMessage(ctx, tx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the base's index of message %s: %v", id, err)
+	}
 }
 
 // windowItem writes the windows of item id of kind as the window arm does, in a transaction of its

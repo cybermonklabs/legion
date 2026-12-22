@@ -283,7 +283,12 @@ func runRelayBesideThrough(t *testing.T, served *server, publisher outbox.Publis
 // stoppable server's stop (newStoppableTestServer) stops the relay beside it, as a process's end
 // stops its own outbox.
 func runRelayBesideUntil(served *server, publisher outbox.Publisher, atEnd func(func())) {
-	deps := outbox.Deps{
+	runOutboxUntil(relayBesideDeps(served, publisher), atEnd)
+}
+
+// relayBesideDeps is the outbox runRelayBeside runs beside served, publishing through publisher.
+func relayBesideDeps(served *server, publisher outbox.Publisher) outbox.Deps {
+	return outbox.Deps{
 		Store: served.deps.Store, Publisher: publisher,
 		// The server's own broker, as cmd/dispatch gives the outbox the broker its API writes
 		// through: every event the server commits wakes this outbox in the process, so what it
@@ -293,6 +298,10 @@ func runRelayBesideUntil(served *server, publisher outbox.Publisher, atEnd func(
 		RoleClaims: claimedRole{}, Sessions: claimedRole{},
 		Intents: served.background().RelayIntent,
 	}
+}
+
+// runOutboxUntil runs the outbox of deps until the step it hands atEnd.
+func runOutboxUntil(deps outbox.Deps, atEnd func(func())) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

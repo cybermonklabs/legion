@@ -28,15 +28,16 @@ import (
 )
 
 // GET /api/v1/me/replies and GET /api/v2/me/threads are the Inbox's thread read (readMyReplies),
-// of two kinds of row. A Reply row is a thread the person wrote in - an ask's thread, a comment
-// thread by its root, an issue message thread by its root - that somebody else has written in;
-// user_threads (migration 0095) keeps one row per person per thread, maintained by the triggers
-// 0095-0097 install, so the Reply reads touch only the person's own rows, each state through its
-// own partial index: user_threads_unread_covering for Unread, user_threads_inbox for Inbox,
-// and user_threads_dismissed_covering for Dismissed. An Agent row is a person's direct message
-// to an agent session holding a reply from that session, excluding commands taken as turns.
-// Its dismissal is a row of user_agent_thread_dismissed (20261105093505), since an Agent row has
-// no user_threads row.
+// of two kinds of row. A Reply row is a thread the person wrote in - an ask's thread, or a comment
+// thread by its root - that somebody else has written in; user_threads (migration 0095) keeps one
+// row per person per thread, maintained by the triggers 0095-0097 install, so the Reply reads
+// touch only the person's own rows, each state through its own partial index:
+// user_threads_unread_covering for Unread, user_threads_inbox for Inbox, and
+// user_threads_dismissed_covering for Dismissed. A row the release before this one keyed as a
+// message thread (kind message) is the thread of the comment with its root's id, and reads as a
+// comment thread (myRepliesPageRows). An Agent row is a person's direct post to an agent session
+// holding a reply from that session, excluding commands taken as turns. Its dismissal is a row of
+// user_agent_comment_thread_dismissed (20261221163011), since an Agent row has no user_threads row.
 //
 // Marking a thread read changes its unread state, not its Inbox membership, and so does the
 // person's own reply in it. Dismissing it removes it from the Inbox, whether the person presses
@@ -115,9 +116,9 @@ var (
 )
 
 // myRepliesPage reads the caller's Reply rows in one state, newest reply first, and what a row
-// shows: who wrote the newest write someone else made and its text (last_reply_id: a comment for
-// an ask or a comment thread, a message for a message thread, or the ask itself when that write is
-// its answer, which the statement only marks and answerReplyRows reads off the ask's node), what
+// shows: who wrote the newest write someone else made and its text (last_reply_id: a comment, or
+// the ask itself when that write is its answer, which the statement only marks and
+// answerReplyRows reads off the ask's node), what
 // the thread is about (the ask's question, or its root's text) and who wrote it (the ask's asker,
 // or its root's author, as stored), where it lives (the row's own owner columns, its issue's own
 // priority and the one it resolves to, and its project), how far the caller has read it, whether
@@ -130,11 +131,10 @@ var (
 // resumes from $6 and $7 (myRepliesDismissedCursor).
 //
 // The unread count is one lateral over the thread's own writes, so the read stays one statement:
-// an ask's replies and its answer, a comment thread's root and replies (every reply is stored
-// against its thread's head, so one level reaches them all), or a message thread's root and the
-// walk of its replies, which message_replies makes once for every message row on the page rather
-// than once per row. "Somebody else" is user_threads_login, the function the triggers key a row
-// on, so the count and the row's own unread flag can never disagree about who wrote a write.
+// an ask's replies and its answer, or a comment thread's root and replies (every reply is stored
+// against its thread's head, so one level reaches them all). "Somebody else" is
+// user_threads_login, the function the triggers key a row on, so the count and the row's own
+// unread flag can never disagree about who wrote a write.
 //
 // The first step filters visible thread IDs in the order of the state's partial index and applies
 // the limit. The second fetches the full rows by primary key and reads their replies. Keeping the
@@ -151,11 +151,14 @@ const myRepliesPage = `
 // join, and the cheapest join over a table one login owns is a scan of it - 101,540 rows read to
 // answer 1,540 at a14's seed, which is the scan the first step was restructured to avoid. Fenced,
 // the fetch is one index read per row the page answers and costs the same time (228 ms against
-// 222 ms on that seed), for a plan that reads nothing it does not answer.
+// 222 ms on that seed), for a plan that reads nothing it does not answer. A row of kind message,
+// which the release before this one keyed on an issue message's root, is the thread of the comment
+// with that id, so it is read as kind comment from here on.
 const myRepliesPageRows = `
 	),
 	page as (
-		select p.thread_id, kept.kind, kept.replied_at, kept.dismissed_at, kept.last_reply_id,
+		select p.thread_id, case kept.kind when 'message' then 'comment' else kept.kind end as kind,
+		       kept.replied_at, kept.dismissed_at, kept.last_reply_id,
 		       kept.issue_key, kept.artifact_id, kept.read_through, kept.project_key, kept.unread,
 		       kept.version
 		from picked p
@@ -204,15 +207,7 @@ func askThreadTypeOf(alias string) string {
 var myRepliesPageRest = `
 	subjects as (
 		select p.issue_key as key from page p where p.issue_key is not null
-	), ` + refs.IssuePriorityTerms + `,
-	message_replies as (
-		select p.thread_id as root_id, m.id, m.created_at, m.author
-		from page p join messages m on m.in_reply_to = p.thread_id
-		where p.kind = 'message'
-		union all
-		select r.root_id, m.id, m.created_at, m.author
-		from message_replies r join messages m on m.in_reply_to = r.id
-	)
+	), ` + refs.IssuePriorityTerms + `
 	select p.thread_id::text, p.kind,
 	       case p.kind
 	         when 'ask' then ` + askItemRefExpression + `
@@ -220,26 +215,21 @@ var myRepliesPageRest = `
 	           when i.key is not null then '/issues/' || i.key || '/comments/' || p.thread_id::text
 	           else '/projects/' || ar.project_key || '/documents/' || ar.slug || '?comment=' || p.thread_id::text
 	         end
-	         else '/issues/' || i.key || '/messages/' || p.thread_id::text
 	       end,
 	       i.key, i.title, ar.project_key, ar.slug, ar.name,
-	       coalesce(a.question, root.body, mroot.body, ''),
-	       coalesce(root.edited_at, mroot.edited_at),
-	       coalesce(root.deleted_at, mroot.deleted_at), coalesce(root.deleted_by, mroot.deleted_by),
+	       coalesce(a.question, root.body, ''),
+	       root.edited_at, root.deleted_at, root.deleted_by,
 	       p.last_reply_id::text, coalesce(p.last_reply_id = a.id, false),
-	       coalesce(rc.author, rm.author),
-	       coalesce(rc.body, rm.body, ''),
-	       coalesce(rc.deleted_at, rm.deleted_at), coalesce(rc.deleted_by, rm.deleted_by),
-	       coalesce(rc.created_at, rm.created_at, p.replied_at, a.created_at, root.created_at, mroot.created_at),
+	       rc.author, coalesce(rc.body, ''), rc.deleted_at, rc.deleted_by,
+	       coalesce(rc.created_at, p.replied_at, a.created_at, root.created_at),
 	       i.priority, ` + refs.IssuePriorityColumns + `, p.project_key, p.read_through, p.unread,
 	       coalesce(counted.unread_count, 0), coalesce(root.anchor, a.anchor), p.dismissed_at,
-	       p.version, coalesce(a.author, root.author, mroot.author), a.ask_type
+	       p.version, coalesce(a.author, root.author), a.ask_type
 	from page p
 	-- The thread's own root and the reply the row shows, each read by its id. They are laterals
 	-- with an offset-0 fence rather than joins because a join leaves the planner free to hash the
-	-- whole of comments and messages against the page: at a14's seed that is two scans of 203,080
-	-- comments and two of 20,120 messages, 100 ms of the Inbox read's 154, to answer 1,540 rows
-	-- whose ids it already holds.
+	-- whole of comments against the page: at a14's seed that is two scans of 203,080 comments, to
+	-- answer 1,540 rows whose ids it already holds.
 	--
 	-- The root's created_at is the reply's time on a row of a thread nobody else has written in,
 	-- which has no reply and no replied_at: only the Dismissed view holds such a row, since a
@@ -256,20 +246,10 @@ var myRepliesPageRest = `
 		offset 0
 	) root on true
 	left join lateral (
-		select mroot.body, mroot.created_at, mroot.edited_at, mroot.deleted_at, mroot.deleted_by, mroot.author
-		from messages mroot where p.kind = 'message' and mroot.id = p.thread_id
-		offset 0
-	) mroot on true
-	left join lateral (
 		select rc.author, rc.body, rc.created_at, rc.deleted_at, rc.deleted_by
-		from comments rc where p.kind <> 'message' and rc.id = p.last_reply_id
+		from comments rc where rc.id = p.last_reply_id
 		offset 0
 	) rc on true
-	left join lateral (
-		select rm.author, rm.body, rm.created_at, rm.deleted_at, rm.deleted_by
-		from messages rm where p.kind = 'message' and rm.id = p.last_reply_id
-		offset 0
-	) rm on true
 	left join lateral (
 		select count(*)::int as unread_count
 		from (
@@ -283,11 +263,6 @@ var myRepliesPageRest = `
 			union all
 			select c.created_at, c.author from comments c
 			where p.kind = 'comment' and (c.id = p.thread_id or c.reply_to = p.thread_id)
-			union all
-			select m.created_at, m.author from messages m
-			where p.kind = 'message' and m.id = p.thread_id
-			union all
-			select r.created_at, r.author from message_replies r where r.root_id = p.thread_id
 		) w(created_at, author)
 		where w.created_at > p.read_through
 		  and not (w.author->>'kind' = 'user' and user_threads_login(w.author->>'id') = $1)
@@ -320,7 +295,7 @@ const (
 		order by u.dismissed_at, u.thread_id
 		limit $5`
 	myAgentDismissedForwardCut = `
-		order by d.dismissed_at, d.message_id
+		order by d.dismissed_at, d.comment_id
 		limit $4
 	)`
 )
@@ -351,7 +326,7 @@ func myAgentDismissedForwardQuery(before *myRepliesCursor) string {
 	if before != nil {
 		query, next = query+myAgentDismissedCursor, 7
 	}
-	return query + dismissedAbove("d.dismissed_at", "d.message_id", next) + myAgentDismissedForwardCut + myAgentRowsSelect
+	return query + dismissedAbove("d.dismissed_at", "d.comment_id", next) + myAgentDismissedForwardCut + myAgentRowsSelect
 }
 
 // myDismissedReachesQuery answers whether the caller has dismissed a thread at or above one
@@ -364,8 +339,8 @@ const myDismissedReachesQuery = `
 		where u.login = $1 and u.dismissed_at is not null
 		  and (u.dismissed_at, u.thread_id) >= ($2::text::timestamptz, $3::uuid)
 	) or exists (
-		select 1 from user_agent_thread_dismissed d
-		where d.login = $1 and (d.dismissed_at, d.message_id) >= ($2::text::timestamptz, $3::uuid)
+		select 1 from user_agent_comment_thread_dismissed d
+		where d.login = $1 and (d.dismissed_at, d.comment_id) >= ($2::text::timestamptz, $3::uuid)
 	)`
 
 // parseThreadOwner reads the owner that narrows an Inbox read to one thread owner: an issue key

@@ -14,8 +14,8 @@ import (
 // which the mirror writes in the message's own transaction. So a read at a cut reads it as a
 // comment: from its message's time, with the body that the message's edit after the cut replaced
 // and the edit time each message.* event gave it, and with its attempt dated by its
-// message.delivery receipt, which names no target. That is how the messages and
-// message_deliveries shadows read the message. A read at a cut before the message holds no comment.
+// message.delivery receipt, which names no target. A read at a cut before the message holds no
+// comment.
 func TestTheShadowsReadAMovedPostAtACut(t *testing.T) {
 	w := newWorld(t)
 	at := func(clock string) time.Time { return when(t, "2026-11-10T"+clock+":00Z") }

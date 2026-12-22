@@ -14,10 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// seedKindSearchCorpus seeds one issue of its own project whose five indexed kinds all match the
+// seedKindSearchCorpus seeds one issue of its own project whose four indexed kinds all match the
 // one word "astrolabe": the issue by its title, its primary document by its spec, and a comment,
-// an ask and a message by their text. A query for that word therefore matches one row of every
-// kind, so a kind named in the request is told apart from the four rows it leaves out.
+// an ask and a message by their text, the message being a comment with the same id. A query for
+// that word therefore matches one row of each kind and two comments, so a kind named in the
+// request is told apart from the rows it leaves out.
 func seedKindSearchCorpus(t *testing.T, handler http.Handler, project, title string) searchCorpus {
 	t.Helper()
 	issue := createInteractionIssue(t, handler, project, title, "The astrolabe measures altitude.\n")
@@ -45,14 +46,16 @@ func seedKindSearchCorpus(t *testing.T, handler http.Handler, project, title str
 	}
 }
 
-// kindOf is each kind's one row of seedKindSearchCorpus, by kind.
-func kindOf(corpus searchCorpus) map[string]string {
-	return map[string]string{
-		"issue":    corpus.issueKey,
-		"document": corpus.primaryArtifactID,
-		"comment":  corpus.commentID,
-		"ask":      corpus.askID,
-		"message":  corpus.messageID,
+// kindOf is the rows of seedKindSearchCorpus of each kind a request can name, by kind: the
+// message kind names comments, the comment and the message alike.
+func kindOf(corpus searchCorpus) map[string][]string {
+	comments := []string{corpus.commentID, corpus.messageID}
+	return map[string][]string{
+		"issue":    {corpus.issueKey},
+		"document": {corpus.primaryArtifactID},
+		"comment":  comments,
+		"ask":      {corpus.askID},
+		"message":  comments,
 	}
 }
 
@@ -74,10 +77,11 @@ func kindsPresent(results []displaymodel.SearchResult) []string {
 }
 
 // A kind names the rows the search ranks, counts and pages: results, total, reachable, limit and
-// offset are that kind's rows alone, and the four rows of other kinds the same query matches are
-// absent. With no kind the route answers what it always has, every kind and the same counts,
-// which is this test's negative control. This is the degraded keyword path (no embedder is
-// configured); TestSearchKindHoldsInTheMeaningPath is the meaning one.
+// offset are that kind's rows alone, and the rows of other kinds the same query matches are
+// absent; the message kind names the comments, a message among them. With no kind the route
+// answers what it always has, every kind and the same counts, which is this test's negative
+// control. This is the degraded keyword path (no embedder is configured);
+// TestSearchKindHoldsInTheMeaningPath is the meaning one.
 func TestSearchByKindRanksAndCountsThatKindAlone(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -87,42 +91,54 @@ func TestSearchByKindRanksAndCountsThatKindAlone(t *testing.T) {
 	if every.Degraded != contracts.SearchDegradedEmbedderUnavailable {
 		t.Fatalf("Degraded = %q, want %q: no embedder is configured", every.Degraded, contracts.SearchDegradedEmbedderUnavailable)
 	}
-	wantEvery := []string{"ask", "comment", "document", "issue", "message"}
+	wantEvery := []string{"ask", "comment", "comment", "document", "issue"}
 	if !slices.Equal(kindsPresent(every.Results), wantEvery) || every.Total != 5 || every.Reachable != 5 {
 		t.Fatalf("no kind: kinds=%v total=%d reachable=%d, want %v, 5 and 5",
 			kindsPresent(every.Results), every.Total, every.Reachable, wantEvery)
 	}
 
-	for kind, id := range kindOf(corpus) {
+	for kind, ids := range kindOf(corpus) {
 		t.Run(kind, func(t *testing.T) {
 			body := searchResponse(t, handler, "q=astrolabe&kind="+kind)
-			if len(body.Results) != 1 || body.Results[0].Kind != kind || body.Results[0].ID != id {
-				t.Fatalf("results = %v, want the one %s %s", resultKinds(body.Results), kind, id)
+			hitKind := kind
+			if kind == "message" {
+				hitKind = "comment"
 			}
-			if body.Total != 1 || body.Reachable != 1 || body.Limit != searchDefaultLimit || body.Offset != 0 {
-				t.Fatalf("total=%d reachable=%d limit=%d offset=%d, want 1, 1, %d and 0",
-					body.Total, body.Reachable, body.Limit, body.Offset, searchDefaultLimit)
+			var found []string
+			for _, result := range body.Results {
+				if result.Kind != hitKind {
+					t.Fatalf("kind=%s answers a %s hit %s", kind, result.Kind, result.ID)
+				}
+				found = append(found, result.ID)
+			}
+			if !slices.Equal(slices.Sorted(slices.Values(found)), slices.Sorted(slices.Values(ids))) {
+				t.Fatalf("results = %v, want %v", found, ids)
+			}
+			if body.Total != len(ids) || body.Reachable != len(ids) || body.Limit != searchDefaultLimit || body.Offset != 0 {
+				t.Fatalf("total=%d reachable=%d limit=%d offset=%d, want %d, %d, %d and 0",
+					body.Total, body.Reachable, body.Limit, body.Offset, len(ids), len(ids), searchDefaultLimit)
 			}
 		})
 	}
 }
 
 // A repeated kind names a set: both kinds' rows are ranked, counted and paged, and no other
-// kind's are.
+// kind's are; the message kind names the comments.
 func TestSearchByTwoKindsRanksBothAndNoOther(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	corpus := seedKindSearchCorpus(t, handler, "KIND", "Astrolabe survey")
 
 	body := searchResponse(t, handler, "q=astrolabe&kind=issue&kind=message")
-	want := []string{"issue", "message"}
-	if !slices.Equal(resultKinds(body.Results), want) || body.Total != 2 || body.Reachable != 2 {
-		t.Fatalf("kinds=%v total=%d reachable=%d, want %v, 2 and 2",
-			resultKinds(body.Results), body.Total, body.Reachable, want)
+	want := []string{"comment", "comment", "issue"}
+	if !slices.Equal(kindsPresent(body.Results), want) || body.Total != 3 || body.Reachable != 3 {
+		t.Fatalf("kinds=%v total=%d reachable=%d, want %v, 3 and 3",
+			kindsPresent(body.Results), body.Total, body.Reachable, want)
 	}
-	if body.Results[0].ID != corpus.issueKey || body.Results[1].ID != corpus.messageID {
-		t.Fatalf("results = %s then %s, want the issue %s then the message %s",
-			body.Results[0].ID, body.Results[1].ID, corpus.issueKey, corpus.messageID)
+	for _, id := range []string{corpus.issueKey, corpus.commentID, corpus.messageID} {
+		if !slices.ContainsFunc(body.Results, func(result displaymodel.SearchResult) bool { return result.ID == id }) {
+			t.Fatalf("results = %v, want %s among them", resultKinds(body.Results), id)
+		}
 	}
 }
 
@@ -255,7 +271,8 @@ func TestSearchRefusesAKindItDoesNotIndex(t *testing.T) {
 // positively, which searchKindsCTE negates - and it binds nothing: the related-item check's
 // derived statements number their own parameters on from search's, and a bound parameter here
 // would renumber them. A set that leaves nothing out is the zero value, which is what a search
-// naming no kind and every other caller of the run functions searches.
+// naming no kind and every other caller of the run functions searches. The message kind names
+// the comment kind, as every stored post is a comment.
 func TestSearchKindFilterIsLiteralSQLThatBindsNothing(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -265,9 +282,10 @@ func TestSearchKindFilterIsLiteralSQLThatBindsNothing(t *testing.T) {
 	}{
 		{values: nil, kinds: 0, want: ""},
 		{values: []string{"issue", "document", "comment", "ask", "message"}, kinds: 0, want: ""},
-		{values: []string{"issue"}, want: "kind in ('document', 'comment', 'ask', 'message')"},
-		{values: []string{"issue", "issue"}, want: "kind in ('document', 'comment', 'ask', 'message')"},
-		{values: []string{"ask", "message"}, want: "kind in ('issue', 'document', 'comment')"},
+		{values: []string{"issue"}, want: "kind in ('document', 'comment', 'ask')"},
+		{values: []string{"issue", "issue"}, want: "kind in ('document', 'comment', 'ask')"},
+		{values: []string{"ask", "message"}, want: "kind in ('issue', 'document')"},
+		{values: []string{"message"}, want: "kind in ('issue', 'document', 'ask')"},
 	}
 	for _, test := range cases {
 		t.Run(strings.Join(test.values, ","), func(t *testing.T) {
@@ -283,7 +301,7 @@ func TestSearchKindFilterIsLiteralSQLThatBindsNothing(t *testing.T) {
 			}
 		})
 	}
-	if got := searchNoKind.exclusion(); got != "kind in ('issue', 'document', 'comment', 'ask', 'message')" {
+	if got := searchNoKind.exclusion(); got != "kind in ('issue', 'document', 'comment', 'ask')" {
 		t.Fatalf("searchNoKind's exclusion = %q, want every kind left out", got)
 	}
 
@@ -311,11 +329,11 @@ func TestSearchKindFilterIsLiteralSQLThatBindsNothing(t *testing.T) {
 		if got, want := highestParameter(pair[0]), highestParameter(pair[1]); got != want {
 			t.Fatalf("a meaning statement over one kind binds up to $%d, its own scope up to $%d", got, want)
 		}
-		if !strings.Contains(pair[0], "kind in ('issue', 'document', 'comment', 'message')") {
+		if !strings.Contains(pair[0], "kind in ('issue', 'document', 'comment')") {
 			t.Fatal("a meaning statement does not carry the kinds it leaves out as literal SQL")
 		}
 	}
-	if !strings.Contains(statements.keyword, "kind in ('issue', 'document', 'comment', 'message')") {
+	if !strings.Contains(statements.keyword, "kind in ('issue', 'document', 'comment')") {
 		t.Fatal("the keyword statement does not carry the kinds it leaves out as literal SQL")
 	}
 	// The bm25 read keeps the kinds the search asks for, so its depth is theirs alone.

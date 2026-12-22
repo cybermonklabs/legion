@@ -1170,10 +1170,7 @@ func edgesTargetCounts(t *testing.T, q store.Queryer, query Query) map[string]in
 	blockKind, blocks := "block", `select d.node_id from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $4`
 	if query.Kind != "artifact" {
 		item := ItemKind(query.Kind)
-		tables, err := item.tables()
-		if err != nil {
-			t.Fatalf("the count case reads no blocks of kind %q: %v", query.Kind, err)
-		}
+		tables := testTables(t, item)
 		blockKind = item.BlockKind()
 		blocks = `select b.node_id from ` + tables.blocks + ` b where b.` + tables.item + ` = $4::uuid and b.position is not null`
 	}
@@ -1588,7 +1585,7 @@ func (w *edgesFixtureWriter) itemBlock(kind ItemKind, itemID, blockID string, po
 	if position == nil {
 		removedAt = at
 	}
-	tables, _ := kind.tables()
+	tables := fixtureTables(kind)
 	if kind == ItemMessage {
 		w.add(tables.blocks, itemID, blockID, node, position, "paragraph", "sha", "excerpt", at, at, removedAt, at)
 	} else {
@@ -1661,7 +1658,7 @@ func (w *edgesFixtureWriter) shapedTie(document edgesDocument, blockID string, t
 // itemBlockRef writes a mention from block blockID of an item, and answers its source node id
 // and its time.
 func (w *edgesFixtureWriter) itemBlockRef(kind ItemKind, itemID, blockID string, to Target) (string, time.Time) {
-	tables, _ := kind.tables()
+	tables := fixtureTables(kind)
 	node, at := string(kind)+"/"+itemID+"#"+blockID, w.at()
 	w.add(tables.refs, itemID, blockID, node, to.Kind, to.ID, "mentions", at)
 	return node, at

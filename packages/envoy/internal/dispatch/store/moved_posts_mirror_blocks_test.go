@@ -64,15 +64,15 @@ func (p *mirrorPosts) write(what string, write func(tx pgx.Tx) error) {
 	}
 }
 
-// basePost writes a message on the issue and the base's index of it, as its message route does.
+// basePost writes a message on the issue and the base's index of it, as its message route does
+// (storetest.IndexBaseMessage).
 func (p *mirrorPosts) basePost(id, body string) {
 	p.t.Helper()
 	p.write("the base's post "+id, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(p.ctx, `insert into messages (id, issue_key, author, body) values ($1, 'MIRROR-1', $2, $3)`, id, mirrorAlice, body); err != nil {
 			return err
 		}
-		_, err := refs.IndexItem(p.ctx, tx, refs.ItemMessage, id, body, mirrorOrigins, time.Now(), nil, nil)
-		return err
+		return storetest.IndexBaseMessage(p.ctx, tx, id, time.Now(), mirrorOrigins)
 	})
 }
 
@@ -88,8 +88,7 @@ func (p *mirrorPosts) baseEdit(id, body string) {
 		if _, err := tx.Exec(p.ctx, `update messages set body = $2, edited_at = now() where id = $1`, id, body); err != nil {
 			return err
 		}
-		_, err := refs.IndexItem(p.ctx, tx, refs.ItemMessage, id, body, mirrorOrigins, time.Now(), nil, nil)
-		return err
+		return storetest.IndexBaseMessage(p.ctx, tx, id, time.Now(), mirrorOrigins)
 	})
 }
 
@@ -110,13 +109,14 @@ func (p *mirrorPosts) releaseOneEdit(id, body string) {
 }
 
 // deleteOn is a delete of post id through the routes of kind, as api's clearDeletedPostBody
-// writes it: the body kept, the row cleared and stamped, the index of the empty body, and the
-// copies of the body that do not follow the row taken out of them (refs.TombstoneItem).
+// writes it for a comment and the base's message route for a message: the body kept, the row
+// cleared and stamped, the index of the empty body, and the copies of the body that do not follow
+// the row taken out of them (refs.TombstoneItem, storetest.TombstoneBaseMessage).
 func (p *mirrorPosts) deleteOn(kind refs.ItemKind, id string) {
 	p.t.Helper()
-	items, column, err := kind.ItemTable()
-	if err != nil {
-		p.t.Fatal(err)
+	items, column := "comments", "comment_id"
+	if kind == refs.ItemMessage {
+		items, column = "messages", "message_id"
 	}
 	p.write(fmt.Sprintf("the delete of %s %s", kind, id), func(tx pgx.Tx) error {
 		if _, err := tx.Exec(p.ctx, `insert into post_body_history (`+column+`, body, edited_by) select id, body, $2 from `+items+` where id = $1`,
@@ -125,6 +125,12 @@ func (p *mirrorPosts) deleteOn(kind refs.ItemKind, id string) {
 		}
 		if _, err := tx.Exec(p.ctx, `update `+items+` set body = '', deleted_at = now(), deleted_by = $2 where id = $1`, id, mirrorAlice); err != nil {
 			return err
+		}
+		if kind == refs.ItemMessage {
+			if err := storetest.IndexBaseMessage(p.ctx, tx, id, time.Now(), mirrorOrigins); err != nil {
+				return err
+			}
+			return storetest.TombstoneBaseMessage(p.ctx, tx, id)
 		}
 		if _, err := refs.IndexItem(p.ctx, tx, kind, id, "", mirrorOrigins, time.Now(), nil, nil); err != nil {
 			return err
@@ -320,7 +326,7 @@ func TestADeleteOnEitherSideLeavesNoCopyOfTheDeletedText(t *testing.T) {
 		if _, err := tx.Exec(ctx, `insert into messages (id, issue_key, author, body) values ($1, 'MIRROR-1', $2, $3)`, unreached, mirrorAlice, body); err != nil {
 			return err
 		}
-		if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, unreached, body, mirrorOrigins, time.Now(), nil, nil); err != nil {
+		if err := storetest.IndexBaseMessage(ctx, tx, unreached, time.Now(), mirrorOrigins); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash, covers, embedded_hash, model, embedding, embedded_at)

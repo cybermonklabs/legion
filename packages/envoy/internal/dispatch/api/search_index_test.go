@@ -233,7 +233,7 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	}
 	t.Logf("analyzed planner fixture: %s", fixture)
 	parameters := searchParameters{text: "unmatchedlexeme", project: "CACHE", limit: 5,
-		kinds: searchNoKind &^ (1 << searchMessageKind), viewer: everyProjectViewer}
+		kinds: searchNoKind &^ (1 << searchAskKind), viewer: everyProjectViewer}
 	statement := parameters.kinds.statements().meaningScoped
 	settings := []string{
 		"set local hnsw.ef_search = 400",
