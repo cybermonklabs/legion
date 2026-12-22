@@ -52,6 +52,8 @@ async function mint(keyFile: string, session: string, person: string, project: s
     active: true,
     client_id: exchangeClientID,
     exp: Math.floor(Date.now() / 1000) + 3600,
+    // The broker's whole eight seconds, which each introspection of the token answers.
+    valid_for: 8,
     // RFC 7638's thumbprint, which is what a token's `jkt` binds it to.
     jkt: await sha256(JSON.stringify(publicHalf(key))),
     person,

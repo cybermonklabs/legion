@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/ciphertoken/brokertoken.go
++++ b/packages/envoy/internal/ciphertoken/brokertoken.go
+@@ -468,7 +468,7 @@
+ // was built: every token admitted within its answer's validity counts, whether or not the cache
+ // had room to retain its answer (CacheCapacity), so the peak is never capped at the cache's
+ // occupancy. Tokens are counted by digest, and nothing of a token is kept for it.
+-func (v *Verifier) LivePeak() int { return v.cache.livePeak() }
++func (v *Verifier) LivePeak() int { return v.cache.livePeak() / 2 } // revocation-check's undercounted-peak control: the gauge counts half the tokens live at once
+ 
+ // Presented reports the access token r carries under the DPoP scheme, and whether it carries one
+ // at all. A bearer token is not one: RFC 9449 Section 7.2 refuses a DPoP-bound token presented

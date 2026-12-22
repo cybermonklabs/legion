@@ -171,7 +171,12 @@ export function natsBrokerStandIns(prefix: string) {
   /**
    * A secrets broker: its token exchange mints a random token good for `seconds`, kept in
    * `minted` with the session and key it was traded for, and its introspection route answers each
-   * token it minted live until it lapses, as a session's (`ProjectScopePerson`). `trades` counts
+   * token it minted live until it lapses, as a session's (`ProjectScopePerson`), saying how long
+   * the answer holds (`valid_for`): the whole seconds left until the token lapses, at most eight.
+   * The auth service admits no answer past that count from its own ask (natscallout's
+   * decideSession). The stand-in keeps no margin under the token's end, since the token lapses on
+   * its own clock at `expiresAt`, so an answer holds as long as its token is live to the second,
+   * and a row's short-lived token adds no timing of its own to the row's. `trades` counts
    * every trade it was sent, answered or not. While `down` is set the exchange answers 503, as a
    * broker that is away; while `unregistered` is set it refuses each trade as the broker refuses a
    * pod session no registration names yet (`registeredPodSession`,
@@ -200,7 +205,8 @@ export function natsBrokerStandIns(prefix: string) {
         const form = new URLSearchParams(await request.text());
         if (new URL(request.url).pathname === "/v1/oauth/introspect") {
           const held = minted.find((one) => one.value === form.get("token"));
-          if (held === undefined || held.expiresAt <= Date.now() || state.revoked.has(held.value))
+          const now = Date.now();
+          if (held === undefined || held.expiresAt <= now || state.revoked.has(held.value))
             return Response.json({ active: false });
           return Response.json({
             active: true,
@@ -210,6 +216,7 @@ export function natsBrokerStandIns(prefix: string) {
             project_scope: "person",
             jkt: held.jkt,
             exp: Math.floor(held.expiresAt / 1000),
+            valid_for: Math.min(8, Math.floor((held.expiresAt - now) / 1000)),
           });
         }
         state.trades += 1;

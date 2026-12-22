@@ -451,7 +451,9 @@ func TestRegisterPinsCallerEnrollsAndSigns(t *testing.T) {
 	}
 	sess := r.srv.Registry.Get(os.Getpid())
 	v := &proof.Verifier{Skew: time.Minute,
-		Lookup: func(context.Context, string) (string, bool, error) { return sess.identity().Thumbprint, true, nil },
+		Lookup: func(context.Context, string) (proof.Enrollment, bool, error) {
+			return proof.Enrollment{Thumbprint: sess.identity().Thumbprint}, true, nil
+		},
 		Replay: func(context.Context, string, time.Time) (bool, error) { return true, nil }}
 	if sub, err := v.Verify(context.Background(), signed.Proof, "POST", url, time.Now()); err != nil || sub.EnrollmentID != resp.EnrollmentID {
 		t.Fatalf("the proof must verify with the session key for its enrollment: %q %v", sub.EnrollmentID, err)

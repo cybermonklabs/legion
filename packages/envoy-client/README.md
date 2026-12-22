@@ -362,16 +362,19 @@ pass deadline less those 10 s where that is shorter, or by half a pass shorter t
 is longer than the loop's longest first wait, 15 s, so a first trade that fails at once is traded
 again inside it. `ready({ life })`, a Claude Code channel server's start, waits for ready until a
 token lands, a refusal no trade cures ends the loop, or `life` ends. `authenticator(nonce)` signs
-one snapshot of it per CONNECT and presents nothing, starting a trade, where it holds no live
-token, and `renew()` takes the token again, the next session's after a switch, failing fast
-unless asked to wait for ready, as a switch's follow (`followNatsCredential`) does. A server that
+one snapshot of it per CONNECT; where the token in hand has lapsed it first takes the session's
+token client's live token, a renewal another caller landed, and it presents nothing, starting a
+trade, where neither holds a live token. `renew()` takes the token again, the next session's
+after a switch, failing fast unless asked to wait for ready, as a switch's follow
+(`followNatsCredential`) does. A server that
 sends no nonce runs no auth service, so nothing there checks a broker token:
 the CONNECT fails, naming that and the setting to undo for that hub (`unset NATS_AUTH`, or take
 `natsAuth` out of the file that set it; `noAuthService`), rather than going out with no credential.
 `keepNatsCredential(connection, credential, warn)` renews ahead of each token's expiry and
 reconnects the connection with each new token, so no CONNECT presents a lapsed token; a renewal
-that fails is retried at 2 s doubling to a minute and warned about once, then every 30 minutes,
-never naming the token. The auth service answers a session's user with ten minutes at most,
+that fails is retried at 2 s doubling to a minute, while the token in hand is live no more than
+half of what is left of it apart, and warned about once, then every 30 minutes, never naming the
+token. The auth service answers a session's user with ten minutes at most,
 whatever the token's life, so the server also closes the connection then
 (`AUTHENTICATION_EXPIRED`), and nats.js reconnects, decided again; that close is no refusal of
 the token. The keeper reads the connection's status too: a server that refuses the live token in
@@ -1485,7 +1488,7 @@ traded again. Under the lock a process reads the file again, refreshes when the 
 there has less than a minute left, or when the broker refuses it as a token it no longer honours
 ("Token is not valid or has expired", or the login ended: a revoke ends a login before its token
 lapses), keeps the rotated login, and trades. A read trade refreshes first while the access token
-has less than the client's renewal window and a second left, capped at half the life the last
+has less than five minutes and a second left (`READ_LEAST_LIFE_MS`), capped at half the life the last
 refresh gave it (`access_life_seconds`) and never under the minute: a token fresh from a refresh
 meets it wherever that life is over a minute, and the next refresh comes no sooner than half a life
 later wherever that half is over the minute. A file with no `access_life_seconds`, as an older
@@ -1689,12 +1692,21 @@ audit row at the broker. The broker writes that row for every person's ordinary 
 no such trade decline the launcher credential (`personDeclinesNothing`). A person's read trade
 declines it and writes no such row. The client also reads the issuer's discovery document once.
 A broker access token lasts `BROKER_ACCESS_TOKEN_SECONDS` (900 seconds by default), and the client
-trades again five minutes before the token lapses (`DEFAULT_RENEW_BEFORE_MS`), and never before
-half the life the token had when it landed (`renewalAt`, the Go client's rule too), so a token of
-less than ten minutes is traded again at its half life. So with the broker's default, a long-lived
-session that keeps calling trades about every ten minutes. `dispatch proxy` is such a session: it
-runs for the life of the command it starts (below). Every other `dispatch` call that calls
-Dispatch, Claude Code hook and `envoy-send` is a process of its own, so each one trades once, and a
+trades again once half the life the token had when it landed has passed (`renewalAt`), as the Go
+client does: that leaves its retry loop the other half to renew it through a machine that cannot
+get a trade out for minutes, such as one whose name lookups stall. While the token in hand is live,
+the loop's waits are at most half of what is left of it, and at least a second, unless a 503's
+`Retry-After` asks for longer, which wins: read from the moment a failed trade ends, the next trade
+lands in time where the wait the loop takes, such a `Retry-After` included, and a trade the broker
+answers both fit in what the token has left. The client opens each trade's
+connections, the broker's and a person's sign-in issuer's, 20 s ahead of it (`WARM_LEAD_MS`), at
+once for a renewal nearer than that, so the trade finds the names looked up. A trade not answered
+within its 30 s is named by how far it got: still reading the identity, its request's body not yet
+read by this machine's runtime, that body read with no response headers back, or answered and still
+being read. So with the broker's default, a long-lived
+session that keeps calling trades about every seven and a half minutes. `dispatch proxy` is such
+a session: it runs for the life of the command it starts (below). Every other `dispatch` call that
+calls Dispatch, Claude Code hook and `envoy-send` is a process of its own, so each one trades once, and a
 `dispatch` call once more where Dispatch answers `401 BROKER_TOKEN_NOT_ACTIVE` and `DispatchClient`
 sends the request again. `dispatch login` trades none: it makes the login that a machine's trades
 use.

@@ -143,7 +143,7 @@ func TestAQuestionAHiddenRowAskedIsAskedOnceForTheList(t *testing.T) {
 type listUnderTest struct {
 	name   string
 	signed func(t *testing.T, m *Machine, runtime, reason string) (pod, object string)
-	create func(ctx context.Context, m *Machine, pod, object string) (string, error)
+	create func(ctx context.Context, m *Machine, principal SessionPrincipal, object string) (string, error)
 	read   func(ctx context.Context, m *Machine) ([]string, error)
 	key    string
 }
@@ -152,7 +152,7 @@ type listUnderTest struct {
 func (l listUnderTest) row(t *testing.T, m *Machine, runtime, reason string) string {
 	t.Helper()
 	pod, object := l.signed(t, m, runtime, reason)
-	id, err := l.create(t.Context(), m, pod, object)
+	id, err := l.create(t.Context(), m, fixturePrincipal(t, m, pod), object)
 	if err != nil {
 		t.Fatalf("the row whose reason is %q: %v", reason, err)
 	}
@@ -179,8 +179,8 @@ var pendingList = listUnderTest{
 		pod, key := everyonesPod(t, m, runtime, "")
 		return pod, signRequest(t, m, key, reason, "SHARED_KEY")
 	},
-	create: func(ctx context.Context, m *Machine, pod, object string) (string, error) {
-		req, err := m.Create(ctx, pod, object, "")
+	create: func(ctx context.Context, m *Machine, principal SessionPrincipal, object string) (string, error) {
+		req, err := m.Create(ctx, principal, object, "")
 		if err != nil || req.RecordID == nil {
 			return "", fmt.Errorf("Create(SHARED_KEY) = %+v, %v; want it pending", req, err)
 		}
@@ -210,8 +210,8 @@ var grantList = listUnderTest{
 		pod, key := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, runtime)
 		return pod, signRequest(t, m, key, reason, "LIST_KEY")
 	},
-	create: func(ctx context.Context, m *Machine, pod, object string) (string, error) {
-		req, err := m.Create(ctx, pod, object, "")
+	create: func(ctx context.Context, m *Machine, principal SessionPrincipal, object string) (string, error) {
+		req, err := m.Create(ctx, principal, object, "")
 		if err != nil || req.RecordID == nil {
 			return "", fmt.Errorf("Create(LIST_KEY) = %+v, %v; want a pending group request", req, err)
 		}
@@ -239,9 +239,10 @@ var listsUnderTest = []listUnderTest{pendingList, grantList}
 func stalledRowsFirst(t *testing.T, m *Machine, list listUnderTest, stalled int) (*stallFor, string, []string) {
 	t.Helper()
 	team := list.row(t, m, "rows-team", teamProject+"-1: rotate the deploy key")
-	pods, objects := make([]string, stalled), make([]string, stalled)
+	principals, objects := make([]SessionPrincipal, stalled), make([]string, stalled)
 	for i := range stalled {
-		pods[i], objects[i] = list.signed(t, m, fmt.Sprintf("rows-slow-%d", i), stalledProject+"-1: rotate the slow key")
+		pod, object := list.signed(t, m, fmt.Sprintf("rows-slow-%d", i), stalledProject+"-1: rotate the slow key")
+		principals[i], objects[i] = fixturePrincipal(t, m, pod), object
 	}
 	ctx := t.Context()
 	slow := make([]string, stalled)
@@ -249,7 +250,7 @@ func stalledRowsFirst(t *testing.T, m *Machine, list listUnderTest, stalled int)
 	creating.SetLimit(8)
 	for i := range stalled {
 		creating.Go(func() (err error) {
-			slow[i], err = list.create(ctx, m, pods[i], objects[i])
+			slow[i], err = list.create(ctx, m, principals[i], objects[i])
 			return err
 		})
 	}
@@ -729,11 +730,11 @@ func TestAReadThatPanicsFailsItsRowClosedAndTheListGoesOn(t *testing.T) {
 	t.Run("a row's own read on the pending list", func(t *testing.T) {
 		m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 		pod, key := privatePod(t, m)
-		plain, err := m.Create(t.Context(), pod, signRequest(t, m, key, "rotate the vendor key", "SHARED_KEY"), "")
+		plain, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, key, "rotate the vendor key", "SHARED_KEY"), "")
 		if err != nil || plain.RecordID == nil {
 			t.Fatalf("PRIV's pod: Create(SHARED_KEY) = %+v, %v; want pending", plain, err)
 		}
-		tagged, err := m.Create(t.Context(), pod, signRequest(t, m, key, "deploy", "PRIV_HUMAN"), "")
+		tagged, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, key, "deploy", "PRIV_HUMAN"), "")
 		if err != nil || tagged.RecordID == nil {
 			t.Fatalf("PRIV's pod: Create(PRIV_HUMAN) = %+v, %v; want pending", tagged, err)
 		}

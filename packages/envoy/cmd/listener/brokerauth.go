@@ -34,7 +34,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -339,12 +341,16 @@ func (b *brokerTokens) verify(r *http.Request) (ciphertoken.Caller, error) {
 	return verifier.Verify(r.Context(), r)
 }
 
-// lapsed reports whether caller, one verify answered, is a not-held answer whose deadline has
-// passed by the verifier's own clock (ciphertoken.Verifier.Lapsed), which apiAuth refuses as
-// unavailable.
-func (b *brokerTokens) lapsed(caller ciphertoken.Caller) bool {
-	verifier := b.verifier.Load()
-	return verifier != nil && verifier.Lapsed(caller)
+// registerGauges registers the broker-token verifier's two gauges on met
+// (ciphertoken.RegisterGauges): envoy_listener_broker_token_live_peak and
+// envoy_listener_broker_token_cache_capacity. Each writes no sample before the spent-proof bucket
+// opens and the verifier is built (open), and a listener that takes no broker token (b nil)
+// registers neither.
+func (b *brokerTokens) registerGauges(met *metrics.Registry) {
+	if b == nil {
+		return
+	}
+	ciphertoken.RegisterGauges(met, "envoy_listener", "this listener", b.verifier.Load)
 }
 
 // retryAfter is the wait a rate-limited caller is given, in seconds.
@@ -536,14 +542,16 @@ func (s *proofSpend) release(ctx context.Context) error {
 	return err
 }
 
-// proofReleasingWriter is the writer a body-less request admitted on a broker token is served
-// through, by an edge listener or from a peer in ENVOY_TRUSTED_PROXY_RANGES. The first status it
-// writes, when that status is 503, releases the request's proof (proofSpend.release) before the
-// status is written, so the load balancer in front of the listener cannot send its retry before
-// the record is gone. Every other status keeps the proof spent: the request was served, or
-// refused, and a proof reused after that is a replay. A peer that reaches the listener directly
-// has no such balancer in front of it, so its proof is not released: there a release would gain
-// nothing and would leave the proof good for one more request.
+// proofReleasingWriter is the writer a body-less request that presents a broker token is answered
+// through, by an edge listener or from a peer in ENVOY_TRUSTED_PROXY_RANGES, from its broker-token
+// check on: the check's refusals and, once admitted, its route. The first status it writes, when
+// that status is 503, releases the request's proof (proofSpend.release) before the status is
+// written, so the load balancer in front of the listener cannot send its retry before the record
+// is gone; a proof not yet spent has no record, and its release is no call. Every other status
+// keeps the proof spent: the request was served, or refused, and a proof reused after that is a
+// replay. A peer that reaches the listener directly has no such balancer in front of it, so its
+// proof is not released: there a release would gain nothing and would leave the proof good for
+// one more request.
 //
 // A 503 says the listener cannot tell whether it acted, and a client may ask again: a route
 // answers it for a fault it met before it served the request (a list copy refilling, a bus that
@@ -675,8 +683,9 @@ func brokerCaller(r *http.Request) (ciphertoken.Caller, bool) {
 // no more: make the clean stop of another session's registration (deleteSessionHandler), and send
 // its notices uncounted by the sender limit (senderLimit.take), since they have no sender. It also
 // takes something away: a daemon's publish gets no recipient count, and costs none
-// (publishHandler), since the daemon reads only the holder of its answer. Each route that reads it
-// says which of the three it is.
+// (publishHandler), since the daemon reads only the holder of its answer. And a daemon's publish
+// under its own session asks for receipts (daemonSendsAsItself). Each route that reads it says
+// which it is.
 func daemonCaller(r *http.Request) bool {
 	caller, proved := brokerCaller(r)
 	if !proved || !caller.LegionStatus || caller.ProjectScope != ciphertoken.ProjectScopeNamed || len(caller.Projects) != 1 {
@@ -684,6 +693,17 @@ func daemonCaller(r *http.Request) bool {
 	}
 	project := caller.Projects[0]
 	return project != "" && caller.Session == ciphertoken.LegionDaemonSessionPrefix+project
+}
+
+// daemonSendsAsItself reports whether r presented a Legion daemon's own broker token
+// (daemonCaller) and item names that daemon's session as its sender. Only such a publish to a
+// role asks for receipts (bus.Keep.Receipts): the daemon's notice core reads them to end a notice
+// its recipient took, and no other sender reads them, so no other sender's conversation is given
+// one. A sender that names a legion-daemon: session on another credential is not a daemon's, as
+// the broker gives no other credential such a session (daemonCaller).
+func daemonSendsAsItself(r *http.Request, item contracts.Envelope) bool {
+	caller, _ := brokerCaller(r)
+	return daemonCaller(r) && item.SourceSession == caller.Session
 }
 
 // sessionNotBound is the refusal a write that acts as session gets from the credential the

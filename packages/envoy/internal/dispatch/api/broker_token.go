@@ -7,8 +7,9 @@ package api
 //
 // A DPoP proof is single use by its 'jti' and 'htu' (dpopreplay.DPoPProofs), which is what the two
 // pieces below are for: decideBrokerToken decides a request's presentation once however many
-// times its handler resolves the caller, and callerStillResolves asks a connection's broker only
-// whether the token is still live, never checking the proof the upgrade already spent.
+// times its handler resolves the caller, and brokerTokenStillLive, the one check the heartbeats
+// of GET /ws/live and GET /ws/doc/{room} both ask, asks the broker only whether the token is
+// still live, never checking the proof the upgrade already spent.
 
 import (
 	"context"
@@ -56,22 +57,36 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 // callerStillResolves answers whether the caller a live socket was admitted as still resolves,
 // which is what whileCallerResolves asks on that socket's every heartbeat. For every credential
 // but one that is the request's own resolution, unchanged. The document socket asks something
-// narrower, the sign-in cookie alone, which is all it is admitted by (signInStillReadsRoom).
+// narrower, the credential that admitted it and nothing beside it (documentSocketStillResolves).
 //
 // The exception is a broker-issued token. The heartbeat's copy of the request still carries the
 // proof that opened the connection, and that proof is spent: checking it again would be the
 // replay it looks like and would close a sound socket on its first heartbeat. It authenticated
 // the upgrade, so what is left to ask is whether the broker still holds the token live, which is
-// ciphertoken.Verifier.Live. Nothing is admitted through this, only kept.
+// the one check both sockets ask of a token (server.brokerTokenHeartbeat, brokerTokenStillLive),
+// so a check added to it holds on the document socket too. Nothing is admitted through this,
+// only kept.
 func (s *server) callerStillResolves(r *http.Request) error {
 	if _, presented := ciphertoken.Presented(r); presented {
-		if s.deps.BrokerTokens == nil {
-			return errNoBrokerConfigured()
-		}
-		_, err := s.deps.BrokerTokens.Live(r.Context(), r)
-		return err
+		return s.brokerTokenHeartbeat(r)
 	}
 	_, _, err := s.optionalActor(r)
+	return err
+}
+
+// brokerTokenStillLive is the check an open socket's heartbeat asks of the broker-issued token
+// its upgrade presented, the live socket's and the document socket's alike: whether the broker
+// still holds the token live, read from the broker's answer alone and never from the proof the
+// upgrade spent (ciphertoken.Verifier.LiveUntil). It spends nothing of the source address's
+// introspection bucket, so a stranger who empties the bucket of an address that every client
+// behind one load balancer shares closes no socket opened from it. A token the broker revoked or
+// that expired is refused once the answer the verifier remembers runs out
+// (ciphertoken.AffirmativeCacheTTL). register sets server.brokerTokenHeartbeat to it.
+func (s *server) brokerTokenStillLive(r *http.Request) error {
+	if s.deps.BrokerTokens == nil {
+		return errNoBrokerConfigured()
+	}
+	_, _, err := s.deps.BrokerTokens.LiveUntil(r.Context(), r)
 	return err
 }
 
@@ -158,13 +173,13 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 // Its credential is marked read-only (model.Credential.ReadOnly), with the token's cut
 // (model.Credential.Cut), and refuseLimitedToken answers it 403 READ_ONLY_TOKEN on every route
 // outside the read class (routeDecl.Read, routeRow.Read) but the caller-introspection routes,
-// and on GET /ws/live, ahead of the scope gate, the sign-in check, an account entry's write as its
-// account and everything else the route does. A token that carries a cut is answered as of its
-// cut on every read of kind answers (asOfGate); GET /api/v1/whoami and GET /api/v2/me name the cut
-// (asOfCaller), caller-introspection routes answer with no cut, and the reads of several records
-// (asOfMemberReads) leave each single read's own layers to answer it. Every other read and GET
-// /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. On a read it serves, it is the session it names,
-// reading as that session does.
+// on GET /ws/live and on GET /ws/doc/{room}, ahead of the scope gate, the sign-in check, an
+// account entry's write as its account and everything else the route does. A token that carries
+// a cut is answered as of its cut on every read of kind answers (asOfGate); GET /api/v1/whoami and
+// GET /api/v2/me name the cut (asOfCaller), caller-introspection routes answer with no cut, and
+// the reads of several records (asOfMemberReads) leave each single read's own layers to answer
+// it. Every other read and both sockets answer it 403 AS_OF_TOKEN_NOT_SERVED. On a read it
+// serves, it is the session it names, reading as that session does.
 //
 // A results token is held to its list the same way: the scope results alone, the project scope
 // results, a person, one project and the CI run it was minted for (ciphertoken.Caller.ResultsOnly,
@@ -172,13 +187,16 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 // is marked results-only with the run (model.Credential.ResultsOnly, model.Credential.CI) and
 // holds no OAuth scope, its project rides on model.Actor.Project as a named token's does, and
 // refuseLimitedToken answers it 403 RESULTS_ONLY_TOKEN on every route that states neither
-// ResultsScope (routeDecl.ResultsScope) nor CallerIntrospection, ahead of everything else the
-// route does.
+// ResultsScope (routeDecl.ResultsScope) nor CallerIntrospection, both sockets among them, ahead
+// of everything else the route does. An approve-only token is held to the routes the approve list
+// names (apiRoute.ApproveOnly) and the caller-introspection routes the same way, and answered 403
+// APPROVE_ONLY_TOKEN on every other route, both sockets among them (below).
 //
 // Each refusal is its own code, and none of them repeats the token the caller presented:
 //
 //   - 401 BROKER_TOKEN_NOT_ACTIVE — the broker answered that the token is not live (unknown,
-//     revoked or expired).
+//     revoked or expired), or answered it live with a valid_for of 0 because the token names no
+//     expiry or expires within the broker's margin (ciphertoken.Exhausted).
 //   - 401 BROKER_TOKEN_PROOF_INVALID — the proof did not meet RFC 9449 Section 4.3: a bad
 //     signature, a method or target URI that is not this request's, an 'iat' outside the window,
 //     a missing or wrong 'ath', or a proof presented twice (a proof is single use by its 'jti'
@@ -204,12 +222,18 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 //     https://cybermonklabs.github.io/legion/dispatch/reference/configuration/). It carries the
 //     wait in Retry-After as well as in its prose, as the broker's own 429s do.
 //   - 503 BROKER_UNAVAILABLE — no usable broker answer was obtained, or local proof-verification
-//     infrastructure failed. Replay-store errors can occur after the broker judged the token live.
-//     Like OIDC_ISSUER_UNAVAILABLE, a 503 asks callers to retry instead of discarding a possibly
-//     live token as refused. A broker-provided wait (ciphertoken.RetryAfter) is carried in
-//     Retry-After, rounded up to whole seconds. For example, the broker answers 503 with a wait
-//     when it cannot read the key set of Dispatch's own account token's issuer. Without a
-//     broker-provided wait, no Retry-After is supplied.
+//     infrastructure failed. No usable answer is no answer at all; a live answer that names no
+//     valid_for (a broker built before it) or a count outside 0 to 8 (ciphertoken.ValidFor); one
+//     that ran out before the request was admitted, which Dispatch counts from its own
+//     introspection's send, the second answer it asks for when the first runs out while the
+//     proof's replay record is written included (ciphertoken.Exhausted); or a live answer with a
+//     valid_for of 0 because its person's not-held deadline has passed
+//     (ciphertoken.ErrStandingLapsed). The token was then never judged. Replay-store errors can
+//     occur after the broker judged the token live. Like OIDC_ISSUER_UNAVAILABLE, a 503 asks
+//     callers to retry instead of discarding a possibly live token as refused. A broker-provided
+//     wait (ciphertoken.RetryAfter) is carried in Retry-After, rounded up to whole seconds. For
+//     example, the broker answers 503 with a wait when it cannot read the key set of Dispatch's
+//     own account token's issuer. Without a broker-provided wait, no Retry-After is supplied.
 func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if s.deps.BrokerTokens == nil {
 		return model.Actor{}, false, errNoBrokerConfigured()

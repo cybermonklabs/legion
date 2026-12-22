@@ -97,6 +97,9 @@ type testServer struct {
 	// handler is what the server serves, behind the answer recorder: a row that must end a
 	// request's context at a moment of its own serves the request through it directly.
 	handler http.Handler
+	// deps is what the server registered its routes with, which a second broker on the same
+	// database (replica, revocation_bound_test.go) registers its own with.
+	deps api.Deps
 }
 
 // podAudience is the audience the test server's pod verifier checks and podToken mints for.
@@ -251,7 +254,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 	adjust(&deps)
 	api.Register(mux, deps)
 
-	ts := &testServer{URL: srv.URL, Store: st, Secrets: local, podIssuer: issuer, podKey: podKey, machine: reqMachine, ServiceLogins: serviceLogins, registry: registry, sessions: sessions, handler: handler}
+	ts := &testServer{URL: srv.URL, Store: st, Secrets: local, podIssuer: issuer, podKey: podKey, machine: reqMachine, ServiceLogins: serviceLogins, registry: registry, sessions: sessions, handler: handler, deps: deps}
 	ts.uiToken = ts.accountToken(t, dispatchAccount, "", time.Hour)
 	return ts
 }
@@ -1191,6 +1194,55 @@ func TestCreateRequestForASecretWaitingForItsValueIs400PendingValue(t *testing.T
 	}
 }
 
+func TestAnAutomaticGrantReturnedNearExpiryStillReleases(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	enrollmentID, key := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
+	ask := func(lifetime int) string {
+		t.Helper()
+		compact := signAgentSecretRequestFor(t, key, ts.URL, "read the worker token", lifetime, "WORKER_TOKEN")
+		status, body := ts.session(t, key, enrollmentID, http.MethodPost, "/v1/requests", map[string]any{"request": compact})
+		answer := decode[wireCreateRequestResponse](t, body)
+		if (status != http.StatusOK && status != http.StatusCreated) || answer.State != "granted" || answer.GrantID == nil {
+			t.Fatalf("POST /v1/requests = %d %s; want a granted request", status, body)
+		}
+		return *answer.GrantID
+	}
+	read := func(id string) (int, []byte) {
+		return ts.session(t, key, enrollmentID, http.MethodPost, "/v1/grants/"+id+"/values", nil)
+	}
+	setExpiry := func(id, remaining string) {
+		t.Helper()
+		if _, err := ts.Store.Pool.Exec(t.Context(), `update grants set expires_at=clock_timestamp()+$2::interval where id=$1`, id, remaining); err != nil {
+			t.Fatalf("move grant's expiry: %v", err)
+		}
+	}
+	first := ask(60)
+	if got := ask(60); got != first {
+		t.Fatalf("new request with a fresh grant = %s; want reuse of %s", got, first)
+	}
+	setExpiry(first, "5 seconds")
+	if status, body := read(first); status != http.StatusOK {
+		t.Fatalf("read the old grant before expiry = %d %s; want 200", status, body)
+	}
+
+	got := ask(60)
+	setExpiry(first, "-1 second") // The first grant crosses its expiry between the two requests.
+	if status, body := read(got); status != http.StatusOK {
+		t.Fatalf("read the returned grant = %d %s; want 200 after the original grant expires", status, body)
+	} else if values := decode[struct{ Values map[string]string }](t, body).Values; values["WORKER_TOKEN"] != "worker-v1" {
+		t.Fatal("the returned grant did not release WORKER_TOKEN")
+	}
+	if status, body := read(first); status != http.StatusForbidden || decode[wireError](t, body).Code != "GRANT_NOT_LIVE" {
+		t.Fatalf("read the expired original grant = %d %s; want 403 GRANT_NOT_LIVE", status, body)
+	}
+
+	short := ask(10)
+	if got := ask(10); got != short {
+		t.Fatalf("new request with a fresh 10-second grant = %s; want reuse of %s", got, short)
+	}
+}
+
 func TestCreateRequestWithMaxGrantNeedsLifetime(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -1222,10 +1274,10 @@ func TestAFailedMintIs502MintFailed(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	logged := policytest.CaptureLog(t)
 	ts := newTestServerWith(t, func(d *api.Deps) {
-		d.Machine.Minters = map[string]requests.Minter{
-			policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+		d.Machine.Minters = map[string]requests.TypeMinter{
+			policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 				return secrets.Minted{}, fmt.Errorf("%w: Google login needs a new sign-in: invalid_grant (invalid_rapt)", secrets.ErrMintRefused)
-			},
+			}},
 		}
 	})
 	const canary = "refresh-not-a-secret-canary-4e1d"

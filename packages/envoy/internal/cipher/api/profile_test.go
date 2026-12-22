@@ -66,14 +66,14 @@ func newProfileServerAdjusted(t *testing.T, file string, mint func(secrets.MintR
 	s := &profileServer{mint: mint}
 	s.testServer = newProfiledTestServer(t, file, func(d *api.Deps) {
 		adjust(d)
-		d.Machine.Minters = map[string]requests.Minter{
-			policy.TypeGitHubApp: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+		d.Machine.Minters = map[string]requests.TypeMinter{
+			policy.TypeGitHubApp: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 				s.mu.Lock()
 				s.minted = append(s.minted, req)
 				mint := s.mint
 				s.mu.Unlock()
 				return mint(req)
-			},
+			}},
 		}
 	})
 	for _, source := range sources {

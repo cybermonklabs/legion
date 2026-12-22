@@ -24,6 +24,7 @@ func delegationShapeAnswer(jkt string) map[string]any {
 		"exp":           time.Now().Add(10 * time.Minute).Unix(),
 		"client_id":     ciphertoken.ExchangeClientID,
 		"jkt":           jkt,
+		"valid_for":     8,
 	}
 }
 
@@ -103,8 +104,8 @@ func TestDelegationTokenShape(t *testing.T) {
 					rig.broker.SaysRaw(token, delegationShapeJSON(t, answerFor(profile.name)))
 					got, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
 					requireDelegationShapeRefusal(t, "Verify", got, err, ciphertoken.ErrNotASession)
-					got, err = rig.verifier.Live(t.Context(), caller.at(resourcePath, token))
-					requireDelegationShapeRefusal(t, "Live", got, err, ciphertoken.ErrNotASession)
+					got, _, err = rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
+					requireDelegationShapeRefusal(t, "LiveUntil", got, err, ciphertoken.ErrNotASession)
 				})
 			}
 		})
@@ -131,7 +132,7 @@ func TestDelegationTokenShape(t *testing.T) {
 				rig.broker.SaysRaw(token, delegationShapeJSON(t, answerFor(profile.name)))
 				got, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
 				requireDelegationShapeCaller(t, got, profile.want, err)
-				got, err = rig.verifier.Live(t.Context(), caller.at(resourcePath, token))
+				got, _, err = rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
 				requireDelegationShapeCaller(t, got, profile.want, err)
 			})
 		}
@@ -234,8 +235,8 @@ func TestDelegationTokenShape(t *testing.T) {
 				}
 				got, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
 				check("Verify", got, err)
-				got, err = rig.verifier.Live(t.Context(), caller.at(resourcePath, token))
-				check("Live", got, err)
+				got, _, err = rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
+				check("LiveUntil", got, err)
 			})
 		}
 
@@ -291,6 +292,9 @@ func TestDelegationTokenShape(t *testing.T) {
 			const token = "delegation-cache-expiry"
 			answer := delegationShapeAnswer(caller.jkt)
 			answer["exp"] = rig.clock.now().Add(2 * time.Second).Unix()
+			// The broker counts an answer's validity no later than a second before the token
+			// expires, and the verifier holds a kept answer to that validity alone.
+			answer["valid_for"] = 1
 			rig.broker.SaysRaw(token, delegationShapeJSON(t, answer))
 			if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
 				t.Fatalf("the unexpired control was refused: %v", err)
@@ -298,8 +302,8 @@ func TestDelegationTokenShape(t *testing.T) {
 			answer["active"] = false
 			rig.broker.SaysRaw(token, delegationShapeJSON(t, answer))
 			rig.clock.advance(3 * time.Second)
-			got, err := rig.verifier.Live(t.Context(), caller.at(resourcePath, token))
-			requireDelegationShapeRefusal(t, "Live after expiry", got, err, ciphertoken.ErrNotActive)
+			got, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
+			requireDelegationShapeRefusal(t, "LiveUntil after expiry", got, err, ciphertoken.ErrNotActive)
 		})
 	})
 }

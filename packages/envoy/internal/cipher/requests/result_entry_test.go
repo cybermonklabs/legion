@@ -38,7 +38,7 @@ func resultGrant(t *testing.T, m *Machine, checkRunID string, expires time.Time)
 		ID: uuid.NewString(), PlaceholderSHA256: placeholder.Hash(held),
 		Subject: "ci-results@example-org/example-repo", Session: "ci-results:example-org/example-repo/.github/workflows/ci-results.yaml",
 		Principal: "ci-results@example-org/example-repo", Scopes: []string{oauthwire.ScopeResults},
-		Extra:     map[string]any{"ci": oauthwire.CIRun{Repository: "example-org/example-repo", CheckRunID: checkRunID}},
+		Claims:    oauthwire.Claims{CI: &oauthwire.CIRun{Repository: "example-org/example-repo", CheckRunID: checkRunID}},
 		ExpiresAt: expires.UTC().Truncate(time.Microsecond), EntryDigest: resultEntryDigest,
 	}
 	if err := oauthstore.New(m.Store.Pool).CreateResultGrant(t.Context(), grant); err != nil {
@@ -88,6 +88,33 @@ func TestAResultPlaceholderIsAnsweredFromItsGrant(t *testing.T) {
 	got := values[oauthwire.AirlockResultsName]
 	if len(values) != 1 || got.Slots[SlotValue] != want || !got.Expires.IsZero() || tokens.count() != 1 {
 		t.Fatalf("the result values = %+v after %d mints; want the token minted for the grant and the pod key, %q, with no end, minted once", values, tokens.count(), want)
+	}
+}
+
+func TestCompactResultPasswordOpensOnlyItsExactGrant(t *testing.T) {
+	t.Parallel()
+	m, _, _, _ := newPlaceholderFixture(t, proxyrules.Rules{})
+	withResultGrants(m, &mintedTokens{})
+	held, grant := resultGrant(t, m, "97", time.Now().Add(15*time.Minute))
+	tail := strings.TrimPrefix(held, "agent-secrets-placeholder-result-")
+	password := "airlock-" + tail + "-r-"
+
+	// Model a grant issued by a newer replica. Only the compact password is
+	// stored as its authentication key.
+	tag, err := m.Store.Pool.Exec(t.Context(), `update result_grants set placeholder_sha256=$1 where id=$2`,
+		placeholder.Hash(password), grant.ID)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("store the compact password hash: %v, %v", tag, err)
+	}
+	conn, err := m.AirlockConnection(t.Context(), password)
+	if err != nil || conn.GrantID != "result:"+grant.ID || conn.SessionID != grant.Session || conn.CheckRunID != "97" ||
+		!conn.Minted || conn.Names[oauthwire.AirlockResultsName].Slots[SlotValue] != held {
+		t.Fatal("compact password did not open its exact grant with the original application placeholder")
+	}
+	for _, wrong := range []string{held, strings.TrimSuffix(password, "-r-") + "-a-", password + "A"} {
+		if _, err := m.AirlockConnection(t.Context(), wrong); !errors.Is(err, ErrGrantNotLive) {
+			t.Fatalf("an unissued OAuth proxy credential was not refused: %v", err)
+		}
 	}
 }
 
@@ -169,7 +196,7 @@ func TestARequestForTheResultsCapabilityIsRefusedBeforeAnyGrant(t *testing.T) {
 			if entry := m.AirlockRules().Lookup(oauthwire.AirlockResultsName); entry == nil || entry.Inline == nil || entry.Way != proxyrules.WayDPoP {
 				t.Fatalf("the airlock's entry %s = %+v; want the profile's block, of kind %s", oauthwire.AirlockResultsName, entry, policy.ProxyBlockKindDPoP)
 			}
-			request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "write the results", oauthwire.AirlockResultsName), "")
+			request, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "write the results", oauthwire.AirlockResultsName), "")
 			if !errors.Is(err, policy.ErrUnknownSecret) || request.GrantID != nil {
 				t.Fatalf("Create(%s) = %+v, %v; want policy.ErrUnknownSecret and no grant", oauthwire.AirlockResultsName, request, err)
 			}

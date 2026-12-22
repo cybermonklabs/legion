@@ -180,6 +180,7 @@ image among its last 30 commits, creates a `pg_dump`, then pulls and starts
 only the `dispatch` service. It retains the ten newest pre-deploy dumps. Its
 defaults target the devbox; set `REPO`, `COMPOSE_PROJECT`, or `BACKUPS` to run
 against another checkout, Compose project, or dump directory.
+It skips a deployment when fetching fails or origin's `main` bookmark is missing or conflicted.
 
 It needs, on the host it runs on, a running Docker daemon, Docker with the Compose plugin (`docker
 compose version` must succeed), and `python3`, as does `scripts/up-dispatch.sh`. The tests need the
@@ -448,6 +449,30 @@ An admitted direct send keeps the ordinary source validation, target visibility,
 Ordinary tokens may still omit `source_session` and use their existing role operations.
 Read-only and results tokens remain refused by the listener's verifier.
 An older verifying listener refuses the delegated token rather than treating it as ordinary, and the new verifier refuses delegated introspection that omits its subject or acting daemon.
+
+## Broker-token validity
+
+Deploy the broker's `valid_for` producer before strict Dispatch and listener readers.
+For each introspection flight, a reader uses one deadline: its own monotonic send time plus
+`valid_for`, at most eight seconds. The opener, every waiter and every cached use share it.
+Proof validation and replay-storage waits consume that duration too.
+An answer exhausted during proof work admits nobody: the reader asks the broker once more and
+decides the request on that answer, held to its own deadline and to the key the proof verified
+against, without checking the proof again. A token revoked meanwhile is refused.
+A missing or invalid duration, or an answer exhausted in flight, the one asked for again included,
+admits nobody.
+The listener answers it `503` whose JSON body names no code and the error `the secrets broker cannot be reached; try again in a minute`, with `Retry-After` the wait the broker's own `503` named, rounded up to whole seconds, or `1` where it named none.
+Zero is expired, without a one-request grace.
+A passed not-held deadline produces `503 BROKER_UNAVAILABLE` with `Retry-After: 60`.
+A live held token still produces `401 MEMBERSHIP_HELD`.
+Wire `exp` and `not_held_until` remain descriptive fields, not the listener's local admission clocks.
+This does not change the relay socket's separate recheck interval.
+
+The answer cache retains 44,000 answers. The listener's `/metrics` exports
+`envoy_listener_broker_token_live_peak` and `envoy_listener_broker_token_cache_capacity`.
+The peak counts distinct live-token digests even when the cache has no room for their answers.
+Neither gauge has a sample before the spent-proof bucket opens.
+Keep capacity at least twice the measured peak. Neither gauge exposes token labels.
 
 ## Capturing the absence census
 

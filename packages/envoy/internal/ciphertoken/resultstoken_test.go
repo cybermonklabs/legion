@@ -29,6 +29,7 @@ func resultsToken(jkt string, life time.Duration) ciphertoken.Introspection {
 		Scope:        ciphertoken.ScopeResults,
 		CI:           resultsRun(),
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -48,14 +49,14 @@ func resultsRun() *ciphertoken.CIRun {
 	}
 }
 
-// decides is what Verify and Live answer for token on rig, failing the test when either answers
-// otherwise than the other.
+// decides is what Verify and LiveUntil answer for token on rig, failing the test when either
+// answers otherwise than the other.
 func decides(t *testing.T, rig *rig, caller *signer, token string) (ciphertoken.Caller, error) {
 	t.Helper()
 	decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
-	live, liveErr := rig.verifier.Live(t.Context(), caller.at(resourcePath, token))
+	live, _, liveErr := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
 	if !errors.Is(liveErr, err) && !errors.Is(err, liveErr) || !sameCaller(live, decided) {
-		t.Fatalf("Live = %+v, %v beside Verify's %+v, %v; an open connection is held to the rule the request was", live, liveErr, decided, err)
+		t.Fatalf("LiveUntil = %+v, %v beside Verify's %+v, %v; an open connection is held to the rule the request was", live, liveErr, decided, err)
 	}
 	return decided, err
 }

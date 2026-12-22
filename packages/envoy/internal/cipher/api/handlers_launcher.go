@@ -87,7 +87,8 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	recorder.NoteCaller(answer.CallerService, serviceIdentity(account))
+	// The login's token is proved: the record names its normalized principal from here on.
+	recorder.NoteCaller(caller{service: account}.principal(authService).record())
 	giveBackAccount, refused := s.launcherLimiter.refuseAccount(w, account.Subject)
 	if refused {
 		return
@@ -174,14 +175,18 @@ func writePodPersonRefusal(w http.ResponseWriter, err error) (answered, unavaila
 }
 
 // rosterUnavailable answers err 503 ROSTER_UNAVAILABLE with a Retry-After, and reports that it
-// did, where err is podperson.ErrRosterUnavailable: a person's pod whose namespace's roster group
-// has no read two hours old or newer, wherever that surfaces (its login and enrolment through
-// writePodPersonRefusal, a proof of its login in launcherCaller and of its enrollment in
-// sessionCaller, its renewal among them). Such a group admits nobody, and its answer says nothing
-// about the person, so the pod sends the call again rather than stopping. The answer names the
-// operation alone, as every unavailable answer does (answerUnavailable); the log line holds the
-// reason, which names the group, the namespace and the person. Any other err it leaves to the
-// caller. op names the operation.
+// did, where err is podperson.ErrRosterUnavailable. Mostly that is a person's pod whose namespace's
+// roster group has no read two hours old or newer, wherever that surfaces (its login and enrolment
+// through writePodPersonRefusal, a proof of its login in launcherCaller and of its enrollment in
+// sessionCaller, its renewal among them, and its requests and grants): such a group admits nobody,
+// and its answer says nothing about the person, so the pod sends the call again rather than
+// stopping; at a login, an enrolment or a proof the log line's reason names the group, the
+// namespace and the person. It is also a request whose decision read a roster that names another
+// person than the reading its authentication took (requests.Machine.Create): the pod sends it
+// again, its authentication reads the roster afresh, and the request is decided on that one
+// reading; the log line says the roster moved. Either way the answer names the operation alone, as
+// every unavailable answer does (answerUnavailable). Any other err it leaves to the caller. op
+// names the operation.
 func rosterUnavailable(w http.ResponseWriter, op string, err error) bool {
 	if !errors.Is(err, podperson.ErrRosterUnavailable) {
 		return false
