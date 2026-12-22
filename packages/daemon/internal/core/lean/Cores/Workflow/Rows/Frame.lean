@@ -399,15 +399,39 @@ theorem rerunAgain_tasks (st : Stepping) (ti : Nat) (why : String) (stale : List
   simp only [ite_s_tasks, oweRerun_tasks, ite_self]
   exact congrArg (putTask · ti _) (supersedeReruns_tasks _ _)
 
+private theorem markApprovalRerunUnavailable_tasks (st : Stepping) :
+    (markApprovalRerunUnavailable st).s.tasks = st.s.tasks := by
+  unfold markApprovalRerunUnavailable
+  split <;> rfl
+
+private theorem carryLegacyApproval_tasks_noSite (st : Stepping) (ti : Nat) (head : String) (discarded : Bool)
+    (h : (legacyReviewPlace (st.s.tasks.getD ti default) (mergePlace (st.s.tasks.getD ti default))).1 = 0) :
+    (carryLegacyApproval st ti head discarded).s.tasks = st.s.tasks := by
+  unfold carryLegacyApproval
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, h, beq_self_eq_true, Bool.true_or, ↓reduceIte]
+  split <;> rfl
+
 /-- Approval recovery either keeps the task table or queues the selected reviewer in line order. -/
 theorem carryLegacyApproval_tasks (st : Stepping) (ti : Nat) (head : String) (discarded : Bool) :
     let task := st.s.tasks.getD ti default
     let out := (carryLegacyApproval st ti head discarded).s.tasks
     out = st.s.tasks ∨ out = putTask st.s.tasks ti { task with reruns := joinReruns task [rolePlace task Reviewer] } := by
-  unfold carryLegacyApproval
-  dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals first | exact Or.inl rfl | exact Or.inr rfl | (rw [rerunAgain_tasks]; exact Or.inr rfl)
+  dsimp only
+  let t := st.s.tasks.getD ti default
+  cases h : !isStepPlace t (rolePlace t Reviewer) || rolePlace t Reviewer >= t.«at»
+  · have hp : (legacyReviewPlace t (mergePlace t)).1 = rolePlace t Reviewer := by
+      simp only [legacyReviewPlace, h, Bool.false_eq_true, ↓reduceIte]
+    unfold carryLegacyApproval
+    simp only [Id.run_bind, Id.run_pure, id_pure, id_run, hp]
+    repeat' first
+      | exact Or.inl rfl
+      | exact Or.inl (markApprovalRerunUnavailable_tasks _)
+      | (rw [rerunAgain_tasks]; exact Or.inr rfl)
+      | split
+  · apply Or.inl
+    apply carryLegacyApproval_tasks_noSite
+    change (legacyReviewPlace t (mergePlace t)).1 = 0
+    simp only [legacyReviewPlace, h, ↓reduceIte]
 
 theorem discardUnbackedApproval_tasks (st : Stepping) (task : Task) :
     (discardUnbackedApproval st task).2.s.tasks = st.s.tasks := by
@@ -452,19 +476,15 @@ theorem carryLegacyApproval_changed_site (st : Stepping) (ti : Nat) (head : Stri
     let t := st.s.tasks.getD ti default
     isStepPlace t (rolePlace t Reviewer) = true ∧ rolePlace t Reviewer < t.«at» := by
   dsimp only
-  constructor
-  · cases hs : isStepPlace (st.s.tasks.getD ti default) (rolePlace (st.s.tasks.getD ti default) Reviewer)
-    · exfalso
-      exact changed (by simp only [carryLegacyApproval, hs, Bool.not_false, Bool.true_or, ↓reduceIte, Id.run, pure, ite_self])
-    · rfl
-  · apply Classical.byContradiction
-    intro h
-    have hg : (st.s.tasks.getD ti default).«at» ≤ rolePlace (st.s.tasks.getD ti default) Reviewer :=
-      by omega
-    have hb : decide ((st.s.tasks.getD ti default).«at» ≤ rolePlace (st.s.tasks.getD ti default) Reviewer) = true :=
-      decide_eq_true hg
-    exact changed (by simp only [carryLegacyApproval, ge_iff_le, hb, Bool.or_true, Bool.true_or,
-      ↓reduceIte, Id.run, pure, ite_self])
+  let t := st.s.tasks.getD ti default
+  cases h : !isStepPlace t (rolePlace t Reviewer) || rolePlace t Reviewer >= t.«at»
+  · obtain ⟨hstep, hbefore⟩ := Bool.or_eq_false_iff.mp h
+    refine ⟨by simpa using hstep, ?_⟩
+    have hn : ¬ t.«at» ≤ rolePlace t Reviewer := by simpa using hbefore
+    omega
+  · apply (changed (carryLegacyApproval_tasks_noSite st ti head discarded ?_)).elim
+    change (legacyReviewPlace t (mergePlace t)).1 = 0
+    simp only [legacyReviewPlace, h, ↓reduceIte]
 
 theorem checkMergerApproval_changed_site (st : Stepping) (ti : Nat)
     (changed : (checkMergerApproval st ti).2.s.tasks ≠ st.s.tasks) :
