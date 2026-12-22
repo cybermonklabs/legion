@@ -142,26 +142,29 @@ _INTAKE_NATS = "//bazel/images:ci_nats_2_15_4_alpine"
     ]
 ]
 
-# Verify the release notices as shipped in the image, without starting a container.
+# Validate the OCI artifact before the listener smoke test runs.
 # keep
-harness_test(
+genrule(
     name = "smoke_image_notices",
-    src = "smoke-image-notices.sh",
-    args = [
-        "$(rootpath :shipped_combined_notice)",
-        "$(rootpath :smoke_combined_notice)",
-        "$(rootpath :shipped_web_notice)",
-        "$(rootpath :smoke_web_notice)",
-        "$(rootpath //packages/envoy/internal/dispatch/writingcheck/plainwords:skill/LICENSE)",
-    ],
-    data = [
+    srcs = [
         ":shipped_combined_notice",
         ":shipped_web_notice",
         ":smoke_combined_notice",
         ":smoke_web_notice",
         "//packages/envoy/internal/dispatch/writingcheck/plainwords:skill/LICENSE",
     ],
-    tags = ["x86_64"],
+    outs = ["smoke_image_notices.ok"],
+    cmd = " ".join([
+        "$(location smoke-image-notices.sh)",
+        "$(location :shipped_combined_notice)",
+        "$(location :smoke_combined_notice)",
+        "$(location :shipped_web_notice)",
+        "$(location :smoke_web_notice)",
+        "$(location //packages/envoy/internal/dispatch/writingcheck/plainwords:skill/LICENSE)",
+        "&& printf '%s\\n' 'OCI image notices verified' > $@",
+    ]),
+    tools = ["smoke-image-notices.sh"],
+    visibility = ["//packages/envoy/internal/smoke:__pkg__"],
 )
 
 # Job test-arm64: the modellive vet of agentloop's live proof (no model call) and the moto vet of

@@ -210,6 +210,10 @@ Build tags hold the slow and live suites, which `go test ./...` does not build: 
 (`cmd/dispatch/README.md`, "Tests"). The Bazel targets in each package's `BUILD.bazel` show
 how CI runs each, in the test legs of `.github/workflows/ci.yaml` at the repository root.
 
+`bazel build //packages/envoy:smoke_image //packages/envoy:smoke_image_notices` builds the
+listener image and checks its notices without Docker. On a host with Docker, run
+`bazel test //packages/envoy/internal/smoke:smoke_test` to load that image and exercise it.
+
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in
 `pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they
 skip, except where `CI` is set, where they fail.

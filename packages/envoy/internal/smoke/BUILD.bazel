@@ -17,6 +17,7 @@ go_test(
     args = ["-test.v"],  # keep
     data = [
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
+        "//packages/envoy:smoke_image_notices",  # keep
         _SYSTEMROOTS,  # keep
     ],
     deadline = 300,  # keep
