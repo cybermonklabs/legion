@@ -78,6 +78,7 @@
         // scripts/e2e/docs/lib/dispatch-thread-pages.md gives its command.
         "e2e/lib/dispatch-thread-pages.ts",
         // h2-settings.test.ts runs this as a process.
+        // scripts/e2e/docs/lib/h2-settings.md gives its command.
         "e2e/lib/h2-settings.ts",
         // docs/site/src/content/docs/legion/running-legion.md gives its command.
         "github-apps/create.ts",

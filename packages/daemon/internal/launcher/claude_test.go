@@ -121,7 +121,7 @@ func (c *claudeRig) awaitRow(path, want string) {
 	c.t.Helper()
 	var got string
 	var ok bool
-	if !testwait.Holds(beforeDeadline(c.t), 20*time.Millisecond, func() bool {
+	if !testwait.Holds(waitBound(c.t), 20*time.Millisecond, func() bool {
 		got, ok = c.row(path)
 		return ok && got == want
 	}) {
@@ -236,7 +236,7 @@ func TestAClaudeSaveStopsWhenAnotherWriterMovedTheRow(t *testing.T) {
 	}
 	appendTo(t, c.transcript, "{\"n\":2}\n")
 	// The keeper says so at its next save; when that comes is not the claim.
-	if !testwait.Holds(beforeDeadline(t), 20*time.Millisecond, func() bool {
+	if !testwait.Holds(waitBound(t), 20*time.Millisecond, func() bool {
 		return strings.Contains(c.stderr.String(), "stops saving "+c.transcript)
 	}) {
 		t.Fatalf("the launcher logged %q, want it to say it stops saving %s", c.stderr.String(), c.transcript)
@@ -847,10 +847,10 @@ func TestAClaudeRestoreAndSaveRefuseAFifoAndReadNoFurtherThanTheRow(t *testing.T
 
 // refusesFifo makes a fifo at path and fails the test unless call, the keeper's step that opens
 // path (what names it in the failures), refuses it in words naming it and leaves it a fifo. The
-// verdict is that refusal, and its wait has no span of its own (testwait.Receive): a call that
-// waits on the fifo, as a plain open of one waits for a writer (a write-only one for a reader),
-// fails the test by name before the test binary's deadline, left blocked in that open, where it
-// touches nothing a later row uses.
+// verdict is that refusal, which it waits for with testwait.Receive: a call that waits on the fifo,
+// as a plain open of one waits for a writer (a write-only one for a reader), fails the test by name
+// before the test binary's deadline, left blocked in that open, where it touches nothing a later
+// row uses.
 func refusesFifo(t *testing.T, path, what string, call func() error) {
 	t.Helper()
 	if err := syscall.Mkfifo(path, 0o600); err != nil {

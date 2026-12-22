@@ -945,7 +945,7 @@ func (p *peer) readLine(t *testing.T) ([]byte, bool) {
 			return nil, false
 		}
 	}
-	// The read's deadline is the one every wait has: the moment the shared wait gives up.
+	// The read's deadline is the one a wait begun now has: the moment the shared wait gives up.
 	deadline, _ := testwait.Context(t).Deadline()
 	if err := p.conn.SetReadDeadline(deadline); err != nil {
 		t.Fatalf("set a read deadline: %v", err)

@@ -145,28 +145,28 @@ func sendHeld(t *testing.T, d *daemon, path string, body any) <-chan routeAnswer
 
 // heldAfterReads waits until the registration sendHeld sent is held after its Dispatch reads
 // (reached), and fails t if it answered first. Its one bound is the request's own
-// (testwait.Context, 30 s before the test binary's deadline): a registration never held answers
-// that context's end, so the wait never races a second bound that ends at the same moment.
+// (testwait.Context): a registration never held answers that context's end, so the wait never races
+// a second bound that ends at the same moment.
 func heldAfterReads(t *testing.T, reached <-chan struct{}, answered <-chan routeAnswer) {
 	t.Helper()
 	select {
 	case <-reached:
 	case answer := <-answered:
 		if errors.Is(answer.err, context.DeadlineExceeded) {
-			t.Fatalf("the registration was never held after its Dispatch reads before its request's bound (testwait.Context, 30 s before the test binary's deadline) ended: %v", answer.err)
+			t.Fatalf("the registration was never held after its Dispatch reads before its request's bound (testwait.Context) ended: %v", answer.err)
 		}
 		t.Fatalf("the registration answered %d %s before it was held: %v", answer.status, answer.body, answer.err)
 	}
 }
 
 // releasedAnswer waits for the answer of the registration sendHeld sent once the test released
-// it, and returns it. Its one bound is the request's own (testwait.Context, 30 s before the test
-// binary's deadline), so the wait never races a second bound that ends at the same moment.
+// it, and returns it. Its one bound is the request's own (testwait.Context), so the wait never
+// races a second bound that ends at the same moment.
 func releasedAnswer(t *testing.T, answered <-chan routeAnswer) routeAnswer {
 	t.Helper()
 	answer := <-answered
 	if errors.Is(answer.err, context.DeadlineExceeded) {
-		t.Fatalf("the released registration never answered before its request's bound (testwait.Context, 30 s before the test binary's deadline) ended: %v", answer.err)
+		t.Fatalf("the released registration never answered before its request's bound (testwait.Context) ended: %v", answer.err)
 	}
 	return answer
 }

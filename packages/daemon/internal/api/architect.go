@@ -110,7 +110,9 @@ func (wr WaveReleaseResponse) MarshalJSON() ([]byte, error) {
 // observed as an issue of its own. It is record.BlockedIssue, the row the state's `blocked` and
 // a tick controller notice carry: one issue and what it waits on, declared once below all three
 // and validated by the one schema the plugin reads them all through. Its own MarshalJSON is what
-// keeps `blockedBy` an array here too, empty rather than `null`.
+// keeps `blockedBy` an array here too, empty rather than `null`. A held child never carries the
+// row's `cycle` (record.BlockedIssue.Cycle): releaseOutcome builds it from the child's blocked_by
+// links alone, and the children-first judgement that names a cycle is the state's and the tick's.
 type HeldChild = record.BlockedIssue
 
 // PhaseBackwardRequest asks a phase worker to return its own issue to an earlier phase, or an

@@ -696,7 +696,8 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// The confirmation commits outside any fact, so no fact owes the admission pass a workflow
-		// root waiting for this tree needs (record.PassedTreeCleanup): the handlers are told, and
+		// root waiting for this tree needs (record.PassedOperatorTree while the operator held it,
+		// record.PassedTreeCleanup once its close reserved the cleanup): the handlers are told, and
 		// admission owes it.
 		intake.TellCleanupConfirmed(s.handlers...)
 	}
