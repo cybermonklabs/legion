@@ -37,6 +37,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_one_record_test": [
         "TestOneRecord",
     ],
+    "telemetry_containers_design_gate_test": [
+        "TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan",
+    ],
     "telemetry_containers_timeline_refresh_test": [
         "TestTheStoredTimelineFollowsEachChange",
     ],
@@ -54,6 +57,12 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_timeline_volume_test": [
         "TestTheTimelineReadsOneIssueInUnderASecond",
+    ],
+    "telemetry_containers_timeline_unknown_test": [
+        "TestAStageVisitAcrossAnIntervalReadsUnknownForTheTimeItCoversAlone",
+        "TestAnUnknownIntervalChangesOnlyTheTimeItCovers",
+        "TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt",
+        "TestTheTimelineReadsTheHistoryLoadsUnknownIntervals",
     ],
     "telemetry_containers_1_test": [
         "TestGithubUseViewsAnchorWindowOnVisibleHours",
@@ -135,9 +144,11 @@ go_test(
         "store_test.go",
         "telemetry_test.go",
         "timeline_checks_test.go",
+        "timeline_design_gate_test.go",
         "timeline_fixture_test.go",
         "timeline_stored_test.go",
         "timeline_test.go",
+        "timeline_unknown_test.go",
         "timeline_visit_records_test.go",
         "timeline_volume_test.go",
         "timeline_waits_test.go",

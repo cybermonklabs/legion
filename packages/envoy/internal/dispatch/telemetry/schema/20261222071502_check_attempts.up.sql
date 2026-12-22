@@ -536,8 +536,9 @@ ARRAY JOIN visits AS v, arrayEnumerate(visits) AS i, visit_returns AS r, next_st
     next_ranks AS next_rank, next_checks AS nc, public_next_checks AS pnc
 );
 
--- Each issue's open time cut into the segments of its work, as 20261222030000_issue_timeline's
--- view of this name gives it, with one change: it reads no check run (a visit events.stage_visits
+-- Each issue's open time cut into the segments of its work, as 20261222065026_state_unknown_intervals'
+-- view of this name gives it (with 20261222061856_design_gate_stepless' design-gate rule and the
+-- history load's unknown intervals), with one change: it reads no check run (a visit events.stage_visits
 -- makes of results that joined no visit, vid check/...). A check run has no start, so it holds no
 -- time; and a result recorded on a public issue against a private issue's check is a private
 -- project's row, which events.stage_visits_public leaves out, so a check run of such results must
@@ -611,11 +612,18 @@ FROM (
                             arrayFilter(j -> status_to[j] IN ('triage', 'icebox', 'backlog', 'done'), arrayEnumerate(status_at))),
                         arrayMap(j -> CAST((blocked_at[j], if(j < length(blocked_at), blocked_at[j + 1], no_end),
                                 6, 'wait', 'blocked by another issue', '', 'blocked_by', arrayStringConcat(blocked_by[j], ' ')), claim_row),
-                            arrayFilter(j -> notEmpty(blocked_by[j]), arrayEnumerate(blocked_at)))) AS part_claims,
+                            arrayFilter(j -> notEmpty(blocked_by[j]), arrayEnumerate(blocked_at))),
+                        arrayMap(h -> CAST((h.1, h.2, 0, 'unknown', 'unknown', '', concat('unknown/', h.3), h.3), claim_row), holes)) AS part_claims,
                     CAST([], concat('Array(', span_row, ')')) AS part_spans,
                     CAST([] AS Array(DateTime64(3, 'UTC'))) AS part_merges,
                     CAST([], concat('Array(', state_row, ')')) AS part_states
                 FROM events.issue_lives
+                LEFT JOIN (
+                    SELECT project, groupArray((from_at, until_at, cause)) AS holes
+                    FROM events.state_unknown_intervals FINAL
+                    WHERE until_at > from_at
+                    GROUP BY project
+                ) AS u USING (project)
                 UNION ALL
                 -- The issue's stage visits that have a start, but its check runs.
                 SELECT project, issue_key, 'visits', '', toDateTime64(0, 3, 'UTC'), CAST(NULL AS Nullable(DateTime64(3, 'UTC'))),
@@ -635,7 +643,7 @@ FROM (
                         arrayMap(p -> CAST((p.started_at, ifNull(p.ended_at, no_end), 3, 'wait',
                                 if(p.value = 'awaiting_person', 'on a person', p.value), '', concat('phase/', p.value), ''), claim_row),
                             arrayFilter(p -> p.value IN ('awaiting_person', 'awaiting_children', 'held', 'verifying'), phases)),
-                        arrayMap(g -> CAST((g.started_at, ifNull(g.ended_at, no_end), 4, 'wait', 'design gate', '', concat('gate/', g.step), g.step), claim_row),
+                        arrayMap(g -> CAST((g.started_at, ifNull(g.ended_at, no_end), 4, 'wait', 'design gate', '', if(g.step = '', 'gate', concat('gate/', g.step)), g.step), claim_row),
                             gates),
                         arrayFlatten(arrayMap(p -> arrayMap(s -> CAST((greatest(p.started_at, s.started_at), least(ifNull(p.ended_at, no_end), ifNull(s.ended_at, no_end)),
                                     7, 'wait', 'new session', '', concat('phase/', p.value), p.role), claim_row),
