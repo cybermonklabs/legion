@@ -2,7 +2,7 @@ load("//bazel:controls.bzl", "control_inventory_test", "ts_control_test")
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "tool_harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 
 # Keep this on Linux: the proof checks which processes own the listening socket via /proc.
 # keep
@@ -25,6 +25,27 @@ tool_harness_test(
         "postgresql",
         "tmux",
     ],
+)
+
+# keep
+with_tools_test(
+    name = "nats_callout_sessions_test",
+    size = "large",
+    test = "//bazel/sh:checkout.sh",
+    args = ["scripts/e2e/nats-callout-sessions.sh"],
+    data = [
+        "e2e/nats-callout-sessions.sh",
+        "//:bazel_pins",
+        "//packages/claude-envoy:channel_server",
+        "//packages/envoy:callout_binaries",
+        "//packages/envoy/scripts:callout_stack",
+        "//packages/pi-envoy:callout_clients",
+        "//scripts/e2e/lib:callout_helpers",
+    ],
+    deadline = 840,
+    env = {"LEGION_CALLOUT_BIN": "$(rlocationpath //packages/envoy:callout_binaries)"},
+    services = ["postgres"],
+    tools = ["bun", "bun_checkout", "jq", "postgresql", "source_tree"],
 )
 
 # Job test-arm64: the daemon contract order script's test. Its cases read scratch git repositories

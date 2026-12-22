@@ -281,6 +281,24 @@ filegroup(
 )
 
 filegroup(
+    name = "callout_clients",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "extensions/envoy.ts",
+        "package.json",
+        "scripts/role-takeover/claude-client.ts",
+        "scripts/role-takeover/clients.sh",
+        "scripts/role-takeover/host-stub.ts",
+        "scripts/role-takeover/omp-client.ts",
+        "test/stand-in-host.ts",
+        "//packages/pi-shared:test_support",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
     name = "wss_test_support",
     srcs = _PACKAGE + [
         "//packages/pi-shared:srcs",

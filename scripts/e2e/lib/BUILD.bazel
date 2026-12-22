@@ -226,6 +226,16 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
+filegroup(
+    name = "callout_helpers",
+    srcs = [
+        "codex-host.sh",
+        "held-port.py",
+        "host-tools.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
 # These helpers must be in the Envoy script harnesses' runfiles: dev-stack.sh and
 # card-questions.sh use held-port.py, dev-stack.sh and project-secrets-check.sh source host-tools.sh,
 # and card-questions.sh sources port-file.sh.

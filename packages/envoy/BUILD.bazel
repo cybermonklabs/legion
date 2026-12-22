@@ -891,6 +891,24 @@ static_binaries(
     ],
 )
 
+# dev-stack.sh --callout --binaries expects these nine programs by name.
+# keep
+static_binaries(
+    name = "callout_binaries",
+    binaries = {
+        "//packages/envoy/cmd/cipher": "agent-secrets",
+        "//packages/envoy/cmd/cipher-helper": "agent-secrets-helper",
+        "//packages/envoy/cmd/cipherd": "broker",
+        "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
+        "//packages/envoy/cmd/dispatch": "dispatch",
+        "//packages/envoy/cmd/listener": "listener",
+        "//packages/envoy/cmd/natsprobe": "natsprobe",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
+        "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
+    },
+    visibility = ["//scripts:__pkg__"],
+)
+
 # The programs the verified GitHub rows run beside :dispatch_e2e_binaries' commands, built the same
 # way, in one directory: the webhook listener, the fixturebuckets beside it that
 # e2e/run-github-listener.sh provisions the listener's bus with, and cmd/dispatch's test binary,

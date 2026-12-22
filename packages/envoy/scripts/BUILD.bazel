@@ -575,6 +575,20 @@ filegroup(
 )
 
 filegroup(
+    name = "callout_stack",
+    srcs = [
+        "dev-stack.sh",
+        "lib/approve-stack.sh",
+        "lib/callout-stack.sh",
+        "lib/exec-env.sh",
+        "lib/pg-url.sh",
+        "lib/project-access-stack.sh",
+        "lib/rig-banner.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
     name = "reads_scripts_search_measure",
     srcs = [
         # copy_run_job.py reads the tables corpus-copy.sh restores when it is imported, so every
