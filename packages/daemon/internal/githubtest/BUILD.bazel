@@ -38,5 +38,6 @@ go_test(
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testwait",
     ],
 )

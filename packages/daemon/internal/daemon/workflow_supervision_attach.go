@@ -41,13 +41,28 @@ func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
 // nothing and answers false, and each caller says what it did instead; the store's refusal of
 // such a key (projectRecords.ownsKey) is never reached from here.
 func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
-	return w.enqueueOutboxRows(ctx, issue, "", payloads)
-}
-
-// enqueueOutboxOnce records the event and queues the notice in the same transaction.
-// Another daemon using the same event ID cannot queue a second notice.
-func (w *workflowRuntime) enqueueOutboxOnce(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error) {
-	return w.enqueueOutboxRows(ctx, issue, eventID, []record.OutboxPayload{notice})
+	if !claim.KeyOfProject(w.dispatchProject, issue) {
+		return false, nil
+	}
+	rows := make([]record.OutboxRow, 0, len(payloads))
+	for _, payload := range payloads {
+		row, err := record.NewOutboxRow(issue, payload, time.Now().UTC())
+		if err != nil {
+			return false, fmt.Errorf("enqueue a %s row of %s: %w", payload.OutboxKind(), issue, err)
+		}
+		rows = append(rows, row)
+	}
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		for _, row := range rows {
+			if err := w.records.Enqueue(ctx, tx, row); err != nil {
+				return fmt.Errorf("enqueue a %s row of %s: %w", row.Kind, issue, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // enqueueOutboxDecided runs decide in one transaction of its own, handing it the workflow's
@@ -75,39 +90,6 @@ func (w *workflowRuntime) enqueueOutboxDecided(ctx context.Context, issue string
 		}
 		if err := w.records.Enqueue(ctx, tx, row); err != nil {
 			return fmt.Errorf("enqueue a %s row of %s: %w", row.Kind, issue, err)
-		}
-		written = true
-		return nil
-	}); err != nil {
-		return false, err
-	}
-	return written, nil
-}
-
-func (w *workflowRuntime) enqueueOutboxRows(ctx context.Context, issue, eventID string, payloads []record.OutboxPayload) (bool, error) {
-	if !claim.KeyOfProject(w.dispatchProject, issue) {
-		return false, nil
-	}
-	rows := make([]record.OutboxRow, 0, len(payloads))
-	for _, payload := range payloads {
-		row, err := record.NewOutboxRow(issue, payload, time.Now().UTC())
-		if err != nil {
-			return false, fmt.Errorf("enqueue a %s row of %s: %w", payload.OutboxKind(), issue, err)
-		}
-		rows = append(rows, row)
-	}
-	written := false
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if eventID != "" {
-			fresh, err := w.records.MarkProcessed(ctx, tx, terminalSource, eventID)
-			if err != nil || !fresh {
-				return err
-			}
-		}
-		for _, row := range rows {
-			if err := w.records.Enqueue(ctx, tx, row); err != nil {
-				return fmt.Errorf("enqueue a %s row of %s: %w", row.Kind, issue, err)
-			}
 		}
 		written = true
 		return nil
