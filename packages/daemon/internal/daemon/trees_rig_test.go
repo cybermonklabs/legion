@@ -691,11 +691,11 @@ func (r *treesRig) heldPID(root string) int32 {
 	return pid
 }
 
-// seedTreesCoreProjects keeps the one-time exclusive bootstrap out of a test of a fact's scope.
+// seedTreesCoreProjects puts the outage rows in place before a test measures a fact's scope.
 func seedTreesCoreProjects(t *testing.T, pool *store.Pool, projects ...string) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `insert into core_obligation_tables (core, project, state)
-		select $1, p, '{"Table":{}}' from unnest($2::text[]) p on conflict do nothing`, workflowcore.Name, projects); err != nil {
+		select $1, p, '{}' from unnest($2::text[]) p on conflict do nothing`, workflowcore.Name, projects); err != nil {
 		t.Fatalf("seed the workflow core for %v: %v", projects, err)
 	}
 }
