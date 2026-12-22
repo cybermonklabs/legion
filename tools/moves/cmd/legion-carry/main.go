@@ -43,7 +43,7 @@ func (exited) Error() string { return "exited" }
 func execute(args []string, stdout, stderr io.Writer) int {
 	// Go's own action on SIGINT and SIGTERM ends the process without running a deferred call, which
 	// would leave the bridge's temporary directory and a first install's staging directory behind.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGINT)
 	defer stop()
 	root := newRoot(stdout, stderr)
 	root.SetArgs(args)
