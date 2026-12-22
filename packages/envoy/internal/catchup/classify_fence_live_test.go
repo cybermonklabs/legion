@@ -5,7 +5,6 @@ package catchup_test
 import (
 	"context"
 	"maps"
-	"slices"
 	"sync"
 	"testing"
 
@@ -135,23 +134,19 @@ func (s *staleHead) guarding(_ context.Context, kind, subject string) {
 	}
 }
 
-// tookFence fails t now unless the row that took the fence is row with the run's head, the head
-// the seam serves: the fence came once the reader had read that head, and the last class decided
-// before it is row's of that head, by the resolver's row resolver where resolver is not 0. Row 0 is
-// a site that decides from its own head read with no class, so no class of the run's head comes
-// before its fence. A fence over a head read as no message goes through the guard.
+// tookFence fails t now unless the reader reached row with the run's head, the head the seam serves,
+// before its fence, and only then reads the fence: the last class decided before the fence, or in
+// the whole run where no fence came, is row's of that head, by the resolver's row resolver where
+// resolver is not 0, and the fence came once the reader had read that head. A reader sent back to
+// read the head again decides no class, so one that loops on the head fails at the row, as one that
+// reaches another row does. Row 0 is a site that decides from its own head read with no class, so
+// no class of the run's head comes before its fence. A fence over a head read as no message goes
+// through the guard.
 func (s *staleHead) tookFence(t *testing.T, row int, resolver uint64) {
 	t.Helper()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	msg, err := s.answer()
-	revision := msg.Sequence
-	if err != nil {
-		revision = 0
-	}
-	if !s.fenced || s.fencedAt < s.from {
-		t.Fatalf("the reader fenced %v after %d head reads, want a fence once it had read the run's head at %d, its read %d", s.fenced, s.fencedAt, revision, s.from)
-	}
+	revision := s.runRevision()
 	var before []decidedClass
 	for _, d := range s.classes {
 		if !d.fenced {
@@ -166,7 +161,7 @@ func (s *staleHead) tookFence(t *testing.T, row int, resolver uint64) {
 			}
 		}
 	case len(before) == 0:
-		t.Fatalf("no reader classified the context before the fence, want row %d of the run's head at %d", row, revision)
+		t.Fatalf("no reader classified the context before the fence (fenced %v, %d head reads), want row %d, the resolver's row %d, of the run's head at %d", s.fenced, s.reads, row, resolver, revision)
 	default:
 		last := before[len(before)-1]
 		if last.revision != revision || last.class.Row != row || resolver != 0 && last.class.Resolution.Row != resolver {
@@ -174,24 +169,64 @@ func (s *staleHead) tookFence(t *testing.T, row int, resolver uint64) {
 				last.class.Row, last.class.Resolution.Row, last.revision, row, resolver, revision)
 		}
 	}
+	if !s.fenced || s.fencedAt < s.from {
+		t.Fatalf("the reader fenced %v after %d head reads, want a fence once it had read the run's head at %d, its read %d", s.fenced, s.fencedAt, revision, s.from)
+	}
 	if revision == 0 && !s.guarded {
 		t.Fatalf("the fence over the head read as no message made no read-fence write through the guard on %s", s.headKey)
 	}
 }
 
-// classAfterFence is the last class a reader decided of the context after the fence, failing t now
-// where none was.
-func (s *staleHead) classAfterFence(t *testing.T) decidedClass {
+// firstClassIs fails t now unless the first class a reader decided of the context in the run is row
+// of the run's head, by the resolver's row resolver where resolver is not 0, and came before the
+// fence. tookFence reads only the last class before the fence, which a reader can reach after first
+// deciding another row, writing over the head and reading it again.
+func (s *staleHead) firstClassIs(t *testing.T, row int, resolver uint64) {
 	t.Helper()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, d := range slices.Backward(s.classes) {
-		if d.fenced {
-			return d
-		}
+	revision := s.runRevision()
+	if len(s.classes) == 0 {
+		t.Fatalf("no reader classified the context in the run (fenced %v, %d head reads), want row %d, the resolver's row %d, of the run's head at %d first", s.fenced, s.reads, row, resolver, revision)
 	}
-	t.Fatal("no reader classified the context after the fence")
-	return decidedClass{}
+	first := s.classes[0]
+	if first.fenced || first.revision != revision || first.class.Row != row || resolver != 0 && first.class.Resolution.Row != resolver {
+		t.Fatalf("the first class in the run is row %d, the resolver's row %d, of the head at %d (after the fence %v), want row %d, the resolver's row %d, of the run's head at %d before the fence",
+			first.class.Row, first.class.Resolution.Row, first.revision, first.fenced, row, resolver, revision)
+	}
+}
+
+// runRevision is the revision of the run's head, the head the seam serves, 0 for a head read as no
+// message. The caller holds s.mu.
+func (s *staleHead) runRevision() uint64 {
+	msg, err := s.answer()
+	if err != nil {
+		return 0
+	}
+	return msg.Sequence
+}
+
+// currentAfterFence fails t now unless a reader classified the context after the fence and each
+// class it decided there is of a head at or past current, so no read after the fence saw the stale
+// head, and answers the last of them.
+func (s *staleHead) currentAfterFence(t *testing.T, current uint64) decidedClass {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var last *decidedClass
+	for _, d := range s.classes {
+		if !d.fenced {
+			continue
+		}
+		if d.revision < current {
+			t.Fatalf("a reader classified the head at %d by row %d after the fence, want each class after it of a head at or past %d", d.revision, d.class.Row, current)
+		}
+		last = &d
+	}
+	if last == nil {
+		t.Fatal("no reader classified the context after the fence")
+	}
+	return *last
 }
 
 // staleRecord answers the newest record of c's head subject in ENVOY_NOTIFICATIONS whose revision is
