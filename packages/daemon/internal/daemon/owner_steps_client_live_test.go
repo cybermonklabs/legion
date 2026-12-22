@@ -65,6 +65,7 @@ var clientPlan = []string{"implementer", "tester"}
 
 const ownerStepsClientTask = "a"
 
+// ownerStepsClientLive runs the current and previous release clients against the same rig.
 type ownerStepsClientLive struct {
 	*ownerStepsRig
 	reads       *stepRecordsLive

@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -536,15 +537,16 @@ func TestReaddedTaskWithTwoNeedsKeepsItsJoin(t *testing.T) {
 func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name       string
-		join       bool
-		mergedPull bool
-		exactHead  bool
-		wantMove   bool
-		readded    bool
-		raceOpen   bool
-		retryList  bool
-		otherBase  bool
+		name        string
+		join        bool
+		mergedPull  bool
+		exactHead   bool
+		wantMove    bool
+		readded     bool
+		raceOpen    bool
+		retryList   bool
+		lostComment bool
+		otherBase   bool
 	}{
 		{name: "squash records the exact old head", mergedPull: true, exactHead: true, wantMove: true},
 		{name: "re-add keeps the squash proof after main advances", mergedPull: true, exactHead: true, readded: true, wantMove: true},
@@ -553,6 +555,7 @@ func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
 		{name: "a join ref keeps independent work", join: true},
 		{name: "an open races the conditional move", raceOpen: true, wantMove: true},
 		{name: "a failed post-move list resumes closing the interposed pull request", raceOpen: true, retryList: true, wantMove: true},
+		{name: "a lost comment answer resumes closing the interposed pull request", raceOpen: true, lostComment: true, wantMove: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -581,6 +584,13 @@ func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
 			}
 			start := rig.github.Commit(t, source, map[string]string{"work.txt": "new start\n"}, "new start")
 			var moved, closed, listFailed atomic.Bool
+			now := time.Now().UTC().Truncate(time.Second)
+			clock := clocktest.New(now)
+			rig.runner.now = clock.Now
+			closing := &closingGitHub{now: clock.Now}
+			if tc.lostComment {
+				closing.commentFault = &closingFault{taken: true}
+			}
 			rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
 				switch r.Method + " " + r.URL.Path {
 				case "GET /repos/acme/widgets/pulls":
@@ -627,13 +637,11 @@ func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
 					_, _ = io.WriteString(w, `{"data":{"updateRefs":{"clientMutationId":null}}}`)
 				case "GET /repos/acme/widgets/pulls/43":
 					_, _ = io.WriteString(w, `{"number":43,"state":"open"}`)
-				case "POST /repos/acme/widgets/issues/43/comments":
-					w.WriteHeader(http.StatusCreated)
 				case "PATCH /repos/acme/widgets/pulls/43":
 					closed.Store(true)
 					_, _ = io.WriteString(w, `{"number":43,"state":"closed"}`)
 				default:
-					return false
+					return closing.handle(w, r)
 				}
 				return true
 			})
@@ -642,12 +650,24 @@ func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = rig.runner.startTaskRef(t.Context(), github, repo, &issue, 1, branch, refSource)
+			row := record.OutboxRow{Issue: issue.Key}
+			err = rig.runner.startTaskRef(t.Context(), row, github, repo, &issue, 1, branch, refSource)
 			if tc.retryList {
 				if err == nil || !listFailed.Load() || !moved.Load() {
 					t.Fatalf("first preparation answered %v, want the post-move list failure", err)
 				}
-				err = rig.runner.startTaskRef(t.Context(), github, repo, &issue, 1, branch, refSource)
+				err = rig.runner.startTaskRef(t.Context(), row, github, repo, &issue, 1, branch, refSource)
+			}
+			if tc.lostComment {
+				if err == nil || closed.Load() || len(closing.bodies(43)) != 1 {
+					t.Fatalf("start after the lost comment answer = %v, closed = %t, comments = %q; want one comment and no close yet",
+						err, closed.Load(), closing.bodies(43))
+				}
+				clock.Set(now.Add(closeCommentSettle + time.Second))
+				err = rig.runner.startTaskRef(t.Context(), row, github, repo, &issue, 1, branch, refSource)
+				if listed := closing.listed(); listed != 1 {
+					t.Errorf("comment list reads = %d, want one to recover the lost answer", listed)
+				}
 			}
 			if err != nil {
 				t.Errorf("start of %s answered %v; want no hold", branch, err)
@@ -677,6 +697,9 @@ func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
 				}
 				if !closed.Load() {
 					t.Error("the old pull request opened during the ref move stayed open")
+				}
+				if bodies := closing.bodies(43); len(bodies) != 1 || !strings.Contains(bodies[0], "\n\n<!-- legion-key: ") {
+					t.Errorf("comments on the old pull request = %q, want one keyed comment", bodies)
 				}
 			}
 		})

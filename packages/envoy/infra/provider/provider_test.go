@@ -397,6 +397,12 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, dispatch.InputProperties["issueCreateScope"].Plain)
 	require.False(t, dispatch.InputProperties["issueCreateScope"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "issueCreateScope")
+	// The native removal step is an optional plain boolean, so a stack that sets nothing sends no
+	// property, and the component renders off.
+	require.Equal(t, "boolean", dispatch.InputProperties["nativeRemovalStep"].Type)
+	require.True(t, dispatch.InputProperties["nativeRemovalStep"].Plain)
+	require.False(t, dispatch.InputProperties["nativeRemovalStep"].Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "nativeRemovalStep")
 	// existingCluster, the GKE cluster the component runs Dispatch in rather than one of its own,
 	// is an optional object, not secret: the component looks the cluster up before it registers
 	// anything, so it is a plain Go field, which Construct refuses as another resource's output
