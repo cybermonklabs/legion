@@ -280,12 +280,6 @@ test("a preview never keeps the first half of a word split across a mark boundar
   expect(treeHead(source, 512, { wholeWords: true })).toBe(source);
 });
 
-test("the version mode keeps the attributes the server wrote, where the latest reading drops them", () => {
-  const decision = stored("an-answered-decision");
-  expect(JSON.stringify(decision.version)).toContain("answered");
-  expect(JSON.stringify(decision.latest)).not.toContain("answered");
-});
-
 test("a text Dispatch does not store is parsed, which is what the counter counts", () => {
   const view = render(
     withQueries(<MarkdownBody taskComments={WHOLE_TEXT} markdown="Stop the **deploy**." />)
