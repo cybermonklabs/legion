@@ -1115,6 +1115,12 @@ def writesAcceptance (s : State) (t : Task) (row : Row) : Bool :=
   let (step, ok) := stepAt u row.place
   ok && step.phase == Accepting
 
+/-- The exact report run and its extra-attestation read, when both exist. -/
+def auxiliaryReportRun (s : State) (r : Report) : Option (Run × AuxiliaryRead) := do
+  let run ← exactReportRun s.runs r
+  let read ← run.auxiliaryRead
+  return (run, read)
+
 /-- Go's `report` (`step.go`). It tests no key Applied holds and no write of the route: the runner's contracts make
 both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited at 0d2156a2.
 
@@ -1141,11 +1147,10 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     return refuseSpent st r "HANDOFF_STALE_GENERATION" (staleGenerationWords s.issue s.generation reported)
   if r.role == Architect then
     return refuseSpent st r "ACCEPTANCE_IS_SIGN_OFF" (signOffWords s.issue)
-  if let some run := exactReportRun s.runs r then
-    if let some read := run.auxiliaryRead then
-      if run.task != r.task then
-        return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" "the extra attestation belongs to another task"
-      return completeAuxiliary st run read r
+  if let some (run, read) := auxiliaryReportRun s r then
+    if run.task != r.task then
+      return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" "the extra attestation belongs to another task"
+    return completeAuxiliary st run read r
   let (ti, found) := taskIndex s.tasks (scopeTask s r)
   if !found then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (noStepOfPlanWords r.role s.issue)
