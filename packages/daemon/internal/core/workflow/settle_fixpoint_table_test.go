@@ -67,7 +67,7 @@ func sfRead(t Task) Task {
 
 // sfAfterEvent is the state the issue's own pull request's event at hw, for w, leaves of s.
 func sfAfterEvent(s State) State {
-	out, _ := Step(s, NewPullRequest(4, PullRequestEvent{Task: "w", Own: true,
+	out, _ := Step(s, NewPullRequest(4, PullRequestEvent{Task: "w",
 		PullRequest: PullRequest{State: PullRequestOpen, Head: "hw"}}))
 	return out
 }

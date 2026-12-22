@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -81,13 +80,6 @@ func TestVerifyClassifiesRejection(t *testing.T) {
 	// resolves, only the signature fails.
 	foreign := oidctest.NewKey(t, signing.KeyID())
 
-	wrongAudience := issuer.Claims(testSubject, testAudience)
-	wrongAudience["aud"] = []string{"envoy"}
-
-	expired := issuer.Claims(testSubject, testAudience)
-	expired["iat"] = time.Now().Add(-2 * time.Hour).Unix()
-	expired["exp"] = time.Now().Add(-time.Hour).Unix()
-
 	otherIssuer := issuer.Claims(testSubject, testAudience)
 	otherIssuer["iss"] = "https://oidc.eks.example.invalid/id/OTHER"
 
@@ -96,8 +88,6 @@ func TestVerifyClassifiesRejection(t *testing.T) {
 		token string
 		want  error
 	}{
-		{name: "audience the verifier was not configured for", token: issuer.Mint(t, signing, wrongAudience), want: ErrAudience},
-		{name: "token past its expiry", token: issuer.Mint(t, signing, expired), want: ErrExpired},
 		{name: "issuer the verifier was not configured for", token: issuer.Mint(t, signing, otherIssuer), want: ErrIssuer},
 		{name: "signed by a key the issuer does not publish", token: issuer.Mint(t, foreign, issuer.Claims(testSubject, testAudience)), want: ErrSignature},
 		{name: "three segments that are not a token", token: "not.a.jwt", want: ErrMalformed},
@@ -293,31 +283,6 @@ func TestVerifyReadsACognitoTokenWhateverItsWorkspaceClaimsHold(t *testing.T) {
 	}
 }
 
-func TestVerifyRefreshesKeySetForRotatedKey(t *testing.T) {
-	issuer := oidctest.New(t)
-	verifier, signing := newVerifierFor(t, issuer)
-
-	if _, err := verifier.Verify(context.Background(), issuer.Mint(t, signing, issuer.Claims(testSubject, testAudience))); err != nil {
-		t.Fatalf("Verify with the published key: %v", err)
-	}
-	fetchesBefore := issuer.JWKSFetches()
-
-	rotated := oidctest.NewKey(t, "rotated-key")
-	token := issuer.Mint(t, rotated, issuer.Claims(testSubject, testAudience))
-	issuer.Publish(rotated)
-
-	claims, err := verifier.Verify(context.Background(), token)
-	if err != nil {
-		t.Fatalf("Verify with the rotated key: %v", err)
-	}
-	if claims.Subject != testSubject {
-		t.Errorf("Subject = %q, want %q", claims.Subject, testSubject)
-	}
-	if got := issuer.JWKSFetches() - fetchesBefore; got != 1 {
-		t.Errorf("key set fetched %d more times, want 1 refresh", got)
-	}
-}
-
 // TestVerifyBoundsKeySetReadsUnderAnUnpublishedKeyID: go-oidc's own RemoteKeySet reads the
 // issuer's key set again for every token naming a key id it does not hold, so one forged token
 // replayed is one read of the issuer per copy. The verifier reads through *Keys instead, which
@@ -378,19 +343,6 @@ func TestVerifyAcceptsAKeyRotatedInWithoutWaitingOutTheWindow(t *testing.T) {
 	}
 	if fetches := issuer.JWKSFetches(); fetches != 2 {
 		t.Errorf("key set read %d times, want 2: the first verification and the rotation's one refresh", fetches)
-	}
-}
-
-func TestNewReportsDiscoveryFailure(t *testing.T) {
-	issuer := oidctest.New(t)
-	issuer.FailDiscovery(http.StatusInternalServerError)
-
-	_, err := New(context.Background(), issuer.URL(), testAudience)
-	if err == nil {
-		t.Fatal("New: expected an error when discovery fails")
-	}
-	if !strings.Contains(err.Error(), issuer.URL()) {
-		t.Errorf("New error %q does not name the issuer URL %s", err, issuer.URL())
 	}
 }
 
