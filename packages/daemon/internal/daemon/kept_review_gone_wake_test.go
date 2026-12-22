@@ -58,7 +58,7 @@ func TestAGoneKeptReviewsGiveUpWakesTheNoticeLaneOnceItCommits(t *testing.T) {
 	var id int64
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := recordtest.SeedAt(ctx, tx, record.NewStore(), record.Issue{Key: issue, Tree: issue, Project: "CAPTURE",
-			Repo: "acme/widgets", GitHubRepo: "acme/widgets", Generation: 1, Title: "Owns the review", Status: "in_progress", Rank: "M"}, phase.Implementing); err != nil {
+			Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Generation: 1, Title: "Owns the review", Status: "in_progress", Rank: "M"}, phase.Implementing); err != nil {
 			return err
 		}
 		if err := record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: "acme/widgets", Number: 86,
