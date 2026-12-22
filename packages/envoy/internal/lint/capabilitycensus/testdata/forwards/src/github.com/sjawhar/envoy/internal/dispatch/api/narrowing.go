@@ -153,3 +153,47 @@ func (s *server) handleDeployRead(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) judgeDeployRead(input string) (*ruleAtCall, error) { return nil, nil }
+
+// hookList is the steps the server keeps for all its requests: a step one route adds, every route
+// that runs the list runs.
+type hookList struct{ steps []func(context.Context) error }
+
+func (h *hookList) add(step func(context.Context) error) { h.steps = append(h.steps, step) }
+
+func (h *hookList) run(ctx context.Context) error {
+	for _, step := range h.steps {
+		if err := step(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *server) handleHooksAdd(w http.ResponseWriter, r *http.Request) {
+	s.hooks.add(indexer.HookB)
+	s.writeHandlerError(w, r, nil)
+}
+
+func (s *server) judgeHooksAdd(input string) (*ruleAtCall, error) { return nil, nil }
+
+func (s *server) handleHooksRun(w http.ResponseWriter, r *http.Request) {
+	s.writeHandlerError(w, r, s.hooks.run(r.Context()))
+}
+
+func (s *server) judgeHooksRun(input string) (*ruleAtCall, error) { return nil, nil }
+
+func (s *server) handleLaterBoth(w http.ResponseWriter, r *http.Request) {
+	var steps indexer.Steps
+	indexer.AddBoth(&steps)
+	s.writeHandlerError(w, r, steps.Run(r.Context()))
+}
+
+func (s *server) judgeLaterBoth(input string) (*ruleAtCall, error) { return nil, nil }
+
+func (s *server) handleStepsOther(w http.ResponseWriter, r *http.Request) {
+	var steps indexer.Steps
+	steps.Add(indexer.StepsOther)
+	s.writeHandlerError(w, r, steps.Run(r.Context()))
+}
+
+func (s *server) judgeStepsOther(input string) (*ruleAtCall, error) { return nil, nil }

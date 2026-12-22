@@ -363,3 +363,144 @@ func mayDo(what string, allowed []string) string {
 	}
 	return "only " + strings.Join(allowed, " and ") + " may " + what
 }
+
+// scopedEscapes reports, in the pass of every package of the module but a package of test
+// helpers, each place of its non-test files where a value of a type Census.RequestScoped names
+// can outlive the run that makes it, which would let a store a run makes into it run in another:
+// the type of a package-level variable, a field of a struct type the table does not name, the
+// element of a channel, and a value a go statement's call is given or its function literal
+// captures (scopedIn). It reports too an entry for this package that names no type of it. A value
+// converted to an interface, a context's among them, is not read.
+func scopedEscapes(pass *analysis.Pass, scoped map[string]string) {
+	if len(scoped) == 0 || strings.HasSuffix(pass.Pkg.Name(), "test") {
+		return
+	}
+	var files []*ast.File
+	for _, file := range pass.Files {
+		if !strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") {
+			files = append(files, file)
+		}
+	}
+	if len(files) == 0 {
+		return
+	}
+	for _, name := range slices.Sorted(maps.Keys(scoped)) {
+		pkg, typeName, _ := strings.Cut(name, ".")
+		if _, ok := pass.Pkg.Scope().Lookup(typeName).(*types.TypeName); pkg == pass.Pkg.Name() && !ok {
+			report.Reportf(pass, files[0].Package, "%s: %s: Census.RequestScoped names it, and package %s declares no type of that name: take the entry off, "+
+				"or point it at the type", checkStop, name, pkg)
+		}
+	}
+	info := pass.TypesInfo
+	fault := func(at token.Pos, t types.Type, how string) {
+		if held := scopedIn(t, scoped, map[types.Type]bool{}); held != "" {
+			report.Reportf(pass, at, "%s: %s: a value of it can outlive the run that makes it here, %s, and Census.RequestScoped names it a type only that "+
+				"run holds: keep the value in its run, or take the entry off", checkStop, held, how)
+		}
+	}
+	for _, file := range files {
+		for _, declared := range file.Decls {
+			general, ok := declared.(*ast.GenDecl)
+			if !ok {
+				continue
+			}
+			for _, spec := range general.Specs {
+				switch spec := spec.(type) {
+				case *ast.ValueSpec:
+					for _, ident := range spec.Names {
+						if object := info.Defs[ident]; object != nil && general.Tok == token.VAR {
+							fault(ident.Pos(), object.Type(), "in the package-level variable "+pass.Pkg.Name()+"."+ident.Name)
+						}
+					}
+				case *ast.TypeSpec:
+					if _, named := scoped[pass.Pkg.Name()+"."+spec.Name.Name]; named {
+						continue
+					}
+					declaredType := info.TypeOf(spec.Name)
+					if declaredType == nil {
+						continue
+					}
+					structure, ok := declaredType.Underlying().(*types.Struct)
+					if !ok {
+						continue
+					}
+					for index := range structure.NumFields() {
+						field := structure.Field(index)
+						fault(field.Pos(), field.Type(), "in the field "+spec.Name.Name+"."+field.Name()+" of a type Census.RequestScoped does not name")
+					}
+				}
+			}
+		}
+		ast.Inspect(file, func(visited ast.Node) bool {
+			switch x := visited.(type) {
+			case *ast.ChanType:
+				if channel, ok := info.TypeOf(x).(*types.Chan); ok {
+					fault(x.Pos(), channel.Elem(), "as the element of a channel")
+				}
+			case *ast.GoStmt:
+				if selector, ok := ast.Unparen(x.Call.Fun).(*ast.SelectorExpr); ok {
+					fault(selector.X.Pos(), info.TypeOf(selector.X), "as the receiver of a go statement's call")
+				}
+				for _, argument := range x.Call.Args {
+					fault(argument.Pos(), info.TypeOf(argument), "given to a go statement's call")
+				}
+				if literal, ok := ast.Unparen(x.Call.Fun).(*ast.FuncLit); ok {
+					ast.Inspect(literal.Body, func(inner ast.Node) bool {
+						if ident, ok := inner.(*ast.Ident); ok {
+							if variable, ok := info.Uses[ident].(*types.Var); ok && (variable.Pos() < literal.Pos() || variable.Pos() >= literal.End()) {
+								fault(ident.Pos(), variable.Type(), "captured by a go statement's function literal")
+							}
+						}
+						return true
+					})
+				}
+			}
+			return true
+		})
+	}
+}
+
+// scopedIn is the census's name of the type Census.RequestScoped names that a value of t holds:
+// itself, or behind a pointer, as an element of a slice, an array, a map or a channel, as a type
+// argument, or as a field of a struct type t spells out; "" where it holds none. A field of a
+// named struct type is read at that type's declaration (scopedEscapes).
+func scopedIn(t types.Type, scoped map[string]string, seen map[types.Type]bool) string {
+	if t == nil || seen[t] {
+		return ""
+	}
+	seen[t] = true
+	switch x := types.Unalias(t).(type) {
+	case *types.Named:
+		if object := x.Obj(); object.Pkg() != nil {
+			name := object.Pkg().Name() + "." + object.Name()
+			if _, ok := scoped[name]; ok {
+				return name
+			}
+		}
+		for index := range x.TypeArgs().Len() {
+			if held := scopedIn(x.TypeArgs().At(index), scoped, seen); held != "" {
+				return held
+			}
+		}
+	case *types.Pointer:
+		return scopedIn(x.Elem(), scoped, seen)
+	case *types.Slice:
+		return scopedIn(x.Elem(), scoped, seen)
+	case *types.Array:
+		return scopedIn(x.Elem(), scoped, seen)
+	case *types.Chan:
+		return scopedIn(x.Elem(), scoped, seen)
+	case *types.Map:
+		if held := scopedIn(x.Key(), scoped, seen); held != "" {
+			return held
+		}
+		return scopedIn(x.Elem(), scoped, seen)
+	case *types.Struct:
+		for index := range x.NumFields() {
+			if held := scopedIn(x.Field(index).Type(), scoped, seen); held != "" {
+				return held
+			}
+		}
+	}
+	return ""
+}

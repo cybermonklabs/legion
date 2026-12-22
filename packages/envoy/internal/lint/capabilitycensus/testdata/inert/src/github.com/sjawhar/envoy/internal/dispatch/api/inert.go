@@ -288,3 +288,7 @@ func sendQueued(queue func() func() error) error {
 }
 
 func queueNothing() func() error { return func() error { return nil } }
+
+// parkedQueue keeps a Queue past the run that made it, which Census.RequestScoped's claim for
+// plantinert.Queue forbids, so the census reports it.
+var parkedQueue *plantinert.Queue

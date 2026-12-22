@@ -217,3 +217,52 @@ func TypedCloser() io.Closer {
 	touch()
 	return closerOf[closeTyped]{closer: closeTyped{}}.held()
 }
+
+// Steps runs, in Run, the steps it was given. Each value is one run's own, a route's or the
+// package's wiring's, which no package-level variable or other type's field holds, so Census
+// names it a request-scoped type.
+type Steps struct{ steps []func(context.Context) error }
+
+// Add keeps step for Run.
+func (s *Steps) Add(step func(context.Context) error) { s.steps = append(s.steps, step) }
+
+// Run runs each step it was given.
+func (s *Steps) Run(ctx context.Context) error {
+	for _, step := range s.steps {
+		if err := step(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// LaterBoth is the step AddBoth gives a Steps. The package's wiring calls AddBoth too, into a
+// Steps of its own, so only the route that calls AddBoth runs LaterBoth.
+func LaterBoth(ctx context.Context) error {
+	var held string
+	return narrowPool.QueryRow(ctx, "select a from later_both").Scan(&held)
+}
+
+// AddBoth gives steps its step, for a route and for the package's wiring alike.
+func AddBoth(steps *Steps) { steps.Add(LaterBoth) }
+
+var _ = bootBoth()
+
+// bootBoth runs a Steps of its own, as a server's wiring does before any route runs.
+func bootBoth() bool {
+	var steps Steps
+	AddBoth(&steps)
+	return steps.Run(context.Background()) == nil
+}
+
+// StepsOther is the step another route gives a Steps of its own.
+func StepsOther(ctx context.Context) error {
+	var held string
+	return narrowPool.QueryRow(ctx, "select a from steps_other").Scan(&held)
+}
+
+// HookB is the step one route adds to the hooks the server keeps, which another route runs.
+func HookB(ctx context.Context) error {
+	var held string
+	return narrowPool.QueryRow(ctx, "select a from hook_b").Scan(&held)
+}

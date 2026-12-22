@@ -138,6 +138,7 @@ const (
 
 func judgePass(pass *analysis.Pass, table Census) error {
 	factFaults(pass, table)
+	scopedEscapes(pass, table.RequestScoped)
 	switch pass.Pkg.Path() {
 	case serverPath:
 		if !servedHere(pass) {

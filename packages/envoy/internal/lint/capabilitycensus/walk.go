@@ -215,15 +215,18 @@ func (r *run) readStartup(rows []row, layers *node) {
 }
 
 // callees is what a walk enters at c: its walk callees (call.walk), and what each call c.startup
-// names passes where no route walks that call's function, or while that is read.
+// names passes, but where the setter stores it into a value of a type Census.RequestScoped names
+// (passedAt.scoped): such a value is its own run's, so only a walk that runs the call that stores
+// it enters it, at that call and through walk.storedFor.
 func (r *run) callees(c *call) []*node {
 	callees := c.walk
 	for _, each := range c.startup {
-		if r.startup == nil || r.startup[each.caller] {
-			for _, fn := range each.fns {
-				if !slices.Contains(callees, fn) {
-					callees = append(slices.Clip(callees), fn)
-				}
+		if each.scoped {
+			continue
+		}
+		for _, fn := range each.fns {
+			if !slices.Contains(callees, fn) {
+				callees = append(slices.Clip(callees), fn)
 			}
 		}
 	}

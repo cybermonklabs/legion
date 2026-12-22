@@ -303,6 +303,10 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_forwards_deploy_read":      {{Method: http.MethodPost, Pattern: "/api/v2/forwards/deploy-read"}},
 	"dispatch_forwards_child_parent":     {{Method: http.MethodPost, Pattern: "/api/v2/forwards/child-parent"}},
 	"dispatch_forwards_cancel":           {{Method: http.MethodPost, Pattern: "/api/v2/forwards/cancel"}},
+	"dispatch_forwards_hooks_add":        {{Method: http.MethodPost, Pattern: "/api/v2/forwards/hooks-add"}},
+	"dispatch_forwards_hooks_run":        {{Method: http.MethodPost, Pattern: "/api/v2/forwards/hooks-run"}},
+	"dispatch_forwards_later_both":       {{Method: http.MethodPost, Pattern: "/api/v2/forwards/later-both"}},
+	"dispatch_forwards_steps_other":      {{Method: http.MethodPost, Pattern: "/api/v2/forwards/steps-other"}},
 }
 
 var _ = declareRow(func(s *server) routeRow {
@@ -375,4 +379,20 @@ var _ = declareRow(func(s *server) routeRow {
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/forwards/cancel", Handler: s.handleCancel, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/forwards/hooks-add", Handler: s.handleHooksAdd, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/forwards/hooks-run", Handler: s.handleHooksRun, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/forwards/later-both", Handler: s.handleLaterBoth, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/forwards/steps-other", Handler: s.handleStepsOther, Versions: onlyV2}
 })
