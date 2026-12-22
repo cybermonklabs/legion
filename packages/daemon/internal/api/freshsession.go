@@ -559,7 +559,7 @@ func (s *server) owesTask(ctx context.Context, c supervise.Claim) (bool, error) 
 	var holds bool
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		holds, err = record.ReadLookHolds(ctx, s.records, tx, c.Issue, pending.CheckLook, pending.LookID)
+		holds, err = record.ReadLookHolds(ctx, s.records, tx, c.Issue, c.Role, pending.CheckLook, pending.LookID)
 		return err
 	})
 	return holds, err
