@@ -123,11 +123,14 @@ func lrRemovedTester(t *testing.T, h *harness, key string, mTesterRuns bool, tSt
 				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
 			{Issue: key, Generation: 1, Task: "m", PlanVersion: 1, BlockText: "Task m.", State: record.TaskRunning,
 				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+			// z needs t and m: the plan's one task no task needs, which merges (main's PLAN_SINKS_HELD rule).
+			{Issue: key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Task z.", Needs: []string{"t", "m"}, State: record.TaskWaiting},
 		}, []record.PlanStep{
 			{Issue: key, Generation: 1, Task: "t", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
 			{Issue: key, Generation: 1, Task: "t", Position: 2, Role: "tester", Type: "testing", Agent: "tester-2"},
 			{Issue: key, Generation: 1, Task: "m", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
 			{Issue: key, Generation: 1, Task: "m", Position: 2, Role: "tester", Type: "testing", Agent: "tester"},
+			{Issue: key, Generation: 1, Task: "z", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-3"},
 		})
 	})
 	seedIssueAt(t, h, key, phase.Testing)
@@ -359,6 +362,8 @@ func TestANumberedAgentsLateReportBesideAJoinedStep(t *testing.T) {
 						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
 					{Issue: key, Generation: 1, Task: "m", PlanVersion: 1, BlockText: "Task m.", State: record.TaskRunning,
 						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+					// z needs t and m: the plan's one task no task needs, which merges (main's PLAN_SINKS_HELD rule).
+					{Issue: key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Task z.", Needs: []string{"t", "m"}, State: record.TaskWaiting},
 				}, []record.PlanStep{
 					{Issue: key, Generation: 1, Task: "t", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
 					{Issue: key, Generation: 1, Task: "t", Position: 2, Role: "tester", Type: "testing", Agent: "tester"},
@@ -366,6 +371,7 @@ func TestANumberedAgentsLateReportBesideAJoinedStep(t *testing.T) {
 					{Issue: key, Generation: 1, Task: "m", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
 					{Issue: key, Generation: 1, Task: "m", Position: 2, Role: "tester", Type: "testing", Agent: "tester-2"},
 					{Issue: key, Generation: 1, Task: "m", Position: 3, Role: "reviewer", Type: "review", Agent: "reviewer", Together: true},
+					{Issue: key, Generation: 1, Task: "z", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-3"},
 				})
 			})
 			seedIssueAt(t, h, key, phase.Testing)
