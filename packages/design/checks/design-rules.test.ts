@@ -76,6 +76,12 @@ const PLACED: readonly [string, string, readonly string[]][] = [
     'import { createElement } from "react";\ncreateElement("button", null);',
     ["nativeControl"],
   ],
+  [
+    "free-element.tsx",
+    `import type { ReactNode } from "react";
+export const Card = ({ badge }: { badge: ReactNode }) => <div>{badge}</div>;`,
+    ["freeElement"],
+  ],
   ["render-element.tsx", '<Trigger render={<button type="button" />} />;', []],
   ["render-function.tsx", "<Trigger render={(props) => <input {...props} />} />;", []],
   ["render-inner.tsx", "<Trigger render={<span><button /></span>} />;", ["nativeControl"]],
