@@ -89,7 +89,7 @@ pass "replay-mix counts each loop's owed work at the window's start and end (loa
 part_prewindow() {
 # ---- --background-multiple: the pre-window phase's steps 0 to 7, then the window -----------------
 
-local fake_image rates utc_rates bgbase hook got want at prev steps bad flags mark
+local fake_image rates utc_rates bgbase hook got want at prev steps bad flags mark deadline_err unbound_err ci_read pod first second
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
 rates=$tmp/prewindow-webhook-rates.json utc_rates=$tmp/prewindow-webhook-rates-utc.json bgbase=$tmp/prewindow-background-base.json
 jq -n '{from: "2026-11-30T04:00:00Z", to: "2026-12-01T04:00:00Z", source: "the relay'"'"'s access lines of POST /webhook/github", lines: 24,
@@ -199,7 +199,23 @@ grep -qF 'background-end.json phase.json background-before.json background-drain
   fail "replay-mix does not ship the phase's files and the window sender's record with the step's files"
 
 # A count that fails stops the run at its step, naming it: the worker is not stopped and no window
-# runs.
+# runs. Before it stops, it prints the check states settler's failures in each live Dispatch pod's
+# log since the phase began, each log read in the run's namespace: the failed reads of a head's CI
+# record counted by the first 120 characters of their error, then those reads in kubectl's time
+# order across the pods, then the settler's other failures, and no other line of the logs. The run
+# that passed read no Dispatch pod's log.
+! grep -qF -- ' -c envoy-dispatch --timestamps ' "$fake/kubectl.log" || fail "a pre-window phase that passed read the Dispatch pods' logs"
+deadline_err="cistore: the watch of the keys of #41 at $(printf 'b%.0s' {1..40}) ended before it delivered them all: context deadline exceeded"
+unbound_err='NATS is not connected, so the CI record reader cannot be bound yet'
+ci_read='level=WARN msg="dispatch: read the CI record of a head whose check states are owed; the issue is settled again later"'
+printf '%s\n' \
+  '2026-12-20T10:00:01.000000000Z time=2026-12-20T10:00:01.000Z level=INFO msg="dispatch: check states settled" issue=BGW-1 marks=1 events=0' \
+  "2026-12-20T10:00:02.000000000Z time=2026-12-20T10:00:02.000Z $ci_read issue=BGW-4 repo=acme/app head=bbbb error=\"$deadline_err\"" \
+  '2026-12-20T10:00:04.000000000Z time=2026-12-20T10:00:04.000Z level=WARN msg="dispatch: settle the check states of an issue" issue=BGW-2 error="read whether BGW-2 exists: conn closed"' \
+  '2026-12-20T10:00:05.000000000Z time=2026-12-20T10:00:05.000Z level=WARN msg="dispatch: refresh the term statistics" error=x' >"$fake/podlog.dispatch-a1"
+printf '%s\n' \
+  "2026-12-20T10:00:01.500000000Z time=2026-12-20T10:00:01.500Z $ci_read issue=BGW-5 repo=acme/app head=cccc error=\"$deadline_err\"" \
+  "2026-12-20T10:00:06.000000000Z time=2026-12-20T10:00:06.000Z $ci_read issue=BGW-6 repo=acme/app head=eeee error=\"$unbound_err\"" >"$fake/podlog.dispatch-worker-w1"
 mark=$(wc -l <"$fake/kubectl.log")
 FAKE_RC_FAIL_JOB=background-drain-pf run_cluster replay-mix --namespace "$ns" pf --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
   --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-no-record "the test's day holds no delivery"
@@ -207,6 +223,24 @@ FAKE_RC_FAIL_JOB=background-drain-pf run_cluster replay-mix --namespace "$ns" pf
   fail "a step 1 that failed did not stop the run naming it: exit $RC: $(tail -n 3 "$tmp/out")"
 ! grep -qE '^(background-held-pf|phase-pf|replay-mix-pf) ' "$fake/runner-starts" || fail "the run went on past a failed step 1: $(grep -- '-pf ' "$fake/runner-starts")"
 ! awk -v b="$mark" 'NR > b' "$fake/kubectl.log" | grep -q 'scale deployment dispatch-worker --replicas 0' || fail "the run stopped the worker after a failed step 1"
+got=$(awk -v b="$mark" 'NR > b' "$fake/kubectl.log")
+for pod in dispatch-a1 dispatch-a2 dispatch-worker-w1; do
+  grep -qE -- "^-n $ns logs $pod -c envoy-dispatch --timestamps --since-time=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\$" <<<"$got" ||
+    fail "the failed count did not read $pod's log since the phase began in namespace $ns: $(grep -F " logs $pod " "$fake/kubectl.log")"
+done
+grep -qE "^cluster.sh: replay-mix pf: the check states settler's failures in the Dispatch pods' logs since the pre-window phase began at [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z: 3 failed reads of a head's CI record and 1 other lines\$" "$tmp/out" ||
+  fail "the failed count did not say it found 3 failed CI reads and 1 other line of the check states settler since the phase began: $(cat "$tmp/out")"
+for want in "cluster.sh: replay-mix pf:   2: ${deadline_err:0:120}" "cluster.sh: replay-mix pf:   1: $unbound_err" \
+  "2026-12-20T10:00:01.500000000Z dispatch-worker-w1 time=2026-12-20T10:00:01.500Z $ci_read issue=BGW-5 repo=acme/app head=cccc error=\"$deadline_err\"" \
+  "2026-12-20T10:00:02.000000000Z dispatch-a1 time=2026-12-20T10:00:02.000Z $ci_read issue=BGW-4 repo=acme/app head=bbbb error=\"$deadline_err\"" \
+  "2026-12-20T10:00:06.000000000Z dispatch-worker-w1 time=2026-12-20T10:00:06.000Z $ci_read issue=BGW-6 repo=acme/app head=eeee error=\"$unbound_err\"" \
+  '2026-12-20T10:00:04.000000000Z dispatch-a1 time=2026-12-20T10:00:04.000Z level=WARN msg="dispatch: settle the check states of an issue" issue=BGW-2 error="read whether BGW-2 exists: conn closed"'; do
+  grep -qxF -- "$want" "$tmp/out" || fail "the failed count did not print the line '$want': $(cat "$tmp/out")"
+done
+first=$(awk '/dispatch-worker-w1 time=2026-12-20T10:00:01.500Z/ { print NR; exit }' "$tmp/out")
+second=$(awk '/dispatch-a1 time=2026-12-20T10:00:02.000Z/ { print NR; exit }' "$tmp/out")
+{ [ -n "$first" ] && [ -n "$second" ] && ((first < second)); } || fail "the failed CI reads are not in kubectl's time order across the pods: $(cat "$tmp/out")"
+! grep -qE 'check states settled|refresh the term statistics' "$tmp/out" || fail "the failed count printed a log line that is no failure of the check states settler: $(cat "$tmp/out")"
 # A step 3 sender that fails stops the run there, before step 4 and its phase.json.
 FAKE_RC_FAIL_JOB=webhooks-phase-ps run_cluster replay-mix --namespace "$ns" ps --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
   --mix-hour peak --duration 2m --webhook-rates "$rates" --background-multiple 10 --phase-duration 5m --embed-pending 1500

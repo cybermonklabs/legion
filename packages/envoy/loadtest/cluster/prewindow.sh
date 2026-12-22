@@ -18,6 +18,14 @@ PREWINDOW_FILE=phase.json
 # reads, and how many 3 s polls the start waits for it: the job registers every session first.
 PR_SUBSCRIBERS_FILE=pr-subscribers.json
 PR_SUBSCRIBERS_TRIES=100
+# The check states settler's failures in Dispatch's log, which a failed count of the pre-window
+# phase prints (replay_settler_log): each line Dispatch's text handler writes at WARN or ERROR whose
+# message names check states (internal/dispatch/api/check_states.go's), and among them the failed
+# reads of a head's CI record, which leave the issue owed with one more failure; and when the
+# phase began (replay_prewindow), the start of the logs it reads.
+SETTLER_LOG_RE='level=(WARN|ERROR) msg="[^"]*check states'
+SETTLER_CI_READ='msg="dispatch: read the CI record of a head whose check states are owed'
+PREWINDOW_SINCE=""
 
 # prewindow_check_opts CMD: the flags of the background work and the webhook sender of replay-mix
 # or tenfold (CMD), each refused by name before anything is made.
@@ -127,7 +135,8 @@ replay_background() {
 # copy's), drain (step 1, through the copy's Dispatch), held (step 2) or start (steps 5 and 6, the
 # raise from the before and held files, with phase.json, the phase's T, last write and pods'
 # stops). Any exit but 0 stops the run, naming the phase and its log's last lines, which name each
-# loop at fault.
+# loop at fault (a refused raise logs what the loop's count counted first), after the check states
+# settler's failures in the Dispatch pods' logs (replay_settler_log).
 replay_phase_count() {
   local name=$1 phase=$2 job=background-$2-$1 step=/work/steps/$1 rc args=() wait=$BACKGROUND_SECONDS pods=0 d n replicas
   endpoints "$job"
@@ -146,8 +155,51 @@ replay_phase_count() {
   runner_start -C "$JOB_SECRETS" "$job" /work/loadgen background -phase "$phase" -multiple "${OPT[background-multiple]}" ${args[@]+"${args[@]}"} \
     -out "$step/background-$phase.json" -pg-file "$JOB_SECRETS/pg-url" -nats "nats://nats.$NS.svc:4222"
   rc=$(runner_wait "$job" "$wait" "$RUN_DIR/steps/$name")
-  [ "$rc" = 0 ] ||
+  [ "$rc" = 0 ] || {
+    replay_settler_log "$name"
     die "replay-mix $name: the pre-window phase stopped at its count at $phase: loadgen background -phase $phase ended with $rc: $(tail -n 5 "$RUN_DIR/steps/$name/$job.log" 2>/dev/null | tr '\n' ' ')(see $RUN_DIR/steps/$name/$job.log)"
+  }
+}
+
+# replay_settler_log NAME: on standard error, the check states settler's failures (SETTLER_LOG_RE)
+# in the logs of replay-mix NAME's live Dispatch pods since its pre-window phase began
+# (PREWINDOW_SINCE), each line after kubectl's timestamp and its pod: every Dispatch process runs
+# the settler (api.Background.RunCheckStates), the api and rooms pods as the worker's. It prints
+# how many of them are failed reads of a head's CI record (SETTLER_CI_READ) and how many are
+# others, those reads counted by the first 120 characters of their error (the 10 most common), the
+# last 20 of those reads and the last 6 of the others, 40 lines at most; and names each pod whose
+# log kubectl could not read.
+replay_settler_log() {
+  local name=$1 pods pod got lines="" reads others n_reads n_others n err
+  pods=$(kube_read get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json "$LIVE_PODS" |
+    jq -r '.items[] | select(.metadata.deletionTimestamp == null) | .metadata.name') || {
+    note "replay-mix $name: kubectl could not list the Dispatch pods, so their check states settler's failures are not printed"
+    return 0
+  }
+  for pod in $pods; do
+    if got=$(kube_read logs "$pod" -c envoy-dispatch --timestamps --since-time="$PREWINDOW_SINCE" | { grep -E -- "$SETTLER_LOG_RE" || true; }); then
+      [ -z "$got" ] || lines+=$(sed "s/^\([^ ]*\) /\1 $pod /" <<<"$got")$'\n'
+    else
+      note "replay-mix $name: kubectl could not read $pod's log, so its check states settler's failures are not printed"
+    fi
+  done
+  reads=$(grep -F -- "$SETTLER_CI_READ" <<<"$lines" | sort -s -k1,1) || true
+  others=$(grep -vF -- "$SETTLER_CI_READ" <<<"$lines" | grep . | sort -s -k1,1) || true
+  n_reads=$(grep -c . <<<"$reads") || true
+  n_others=$(grep -c . <<<"$others") || true
+  note "replay-mix $name: the check states settler's failures in the Dispatch pods' logs since the pre-window phase began at $PREWINDOW_SINCE: $n_reads failed reads of a head's CI record and $n_others other lines"
+  if ((n_reads > 0)); then
+    note "replay-mix $name: those failed reads by the first 120 characters of their error, the 10 most common:"
+    while read -r n err; do
+      note "replay-mix $name:   $n: $err"
+    done < <(awk '{ i = index($0, " error="); if (i) print substr($0, i + 7) }' <<<"$reads" | sed 's/^"//; s/"$//' | cut -c1-120 | sort | uniq -c | sort -rn | awk 'NR <= 10')
+    note "replay-mix $name: the last 20 of those failed reads:"
+    tail -n 20 <<<"$reads" >&2
+  fi
+  if ((n_others > 0)); then
+    note "replay-mix $name: the last 6 of the other lines:"
+    tail -n 6 <<<"$others" >&2
+  fi
 }
 
 # replay_webhooks_start NAME JOB OUT HOUR DURATION FLAG...: loadgen webhooks as runner job JOB, its
@@ -258,6 +310,7 @@ replay_phase_stop_pods() {
 replay_prewindow() {
   local name=$1 base=$2 hour=$3 m=${OPT[background-multiple]} t=${OPT[phase-duration]}
   local dir=$RUN_DIR/steps/$name step=/work/steps/$name rc seconds worker pods merges=()
+  PREWINDOW_SINCE=$(utc_now)
   worker=$(dispatch_replicas | awk -v w="$DISPATCH_WORKER" '$1 == w { print $2 }')
   [ -n "$worker" ] || die "replay-mix $name: the pre-window phase stops $DISPATCH_WORKER, which run $RUN does not have"
   note "replay-mix $name: the pre-window phase at multiple $m, T $t, step 0's target ${OPT[embed-pending]} pending embeddings above its floor of $PHASE_EMBED_FLOOR"

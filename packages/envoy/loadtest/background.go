@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"os"
@@ -152,7 +153,10 @@ func (c backgroundClass) drained() bool { return c == classPhase || c == classUn
 // judge holds only the lower side of the loop's start to M times its base, where it does.
 // uncounted names each part of its owed work the count leaves out, with why: a part the phase
 // neither drains nor feeds would break the multiple. unmeasuredWhen answers true in a state whose
-// owed work count does not measure, and unmeasuredWhy says why.
+// owed work count does not measure, and unmeasuredWhy says why. A raise the copy holds too little
+// done work for first logs summarize's lines, what the loop's count counted, read from the copy's
+// database and NATS (js nil where loadgen background was given no -nats), so the refusal's log
+// says why the work stays owed.
 type backgroundLoopDef struct {
 	name, unit     string
 	tables         []string
@@ -163,6 +167,7 @@ type backgroundLoopDef struct {
 	class          backgroundClass
 	why            string
 	raise          func(ctx context.Context, tx pgx.Tx, extra int64) (raised int64, how string, err error)
+	summarize      func(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext) []string
 	drain          *phaseDrain
 	lowerOnly      string
 	uncounted      string
@@ -209,7 +214,9 @@ func runBackground(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), `"pods":[{"pod","deployment","gone_at","seconds_after_last_write"}]}}. A multi-input loop records each part separately.`)
 		_, _ = fmt.Fprintln(fs.Output(), "Its owed count is their sum, in input debts, not distinct recomputations. With -phase start,")
 		_, _ = fmt.Fprintln(fs.Output(), "-before, -held and -phase-record it first raises each re-mark loop by M × max(B, R) − R, by marking done work owed")
-		_, _ = fmt.Fprintln(fs.Output(), "again, and stops naming a loop whose done work is too little, and records the phase's T and pod stops (prewindow),")
+		_, _ = fmt.Fprintln(fs.Output(), "again, and stops naming a loop whose done work is too little, first logging what that loop's count counted where")
+		_, _ = fmt.Fprintln(fs.Output(), "it has a summary (the check states settler's: its marks due now and later by failures, samples, and the heads of")
+		_, _ = fmt.Fprintln(fs.Output(), "the issues with failures with their keys in the copy's CI-record bucket), and records the phase's T and pod stops (prewindow),")
 		_, _ = fmt.Fprintln(fs.Output(), "which a base made of the file carries. It raises no other loop: how says what raises it, or why it is out of R20.")
 		_, _ = fmt.Fprintln(fs.Output(), "-phase before -multiple M refuses an M above -copy's multiple before it reads anything. -phase before -url first")
 		_, _ = fmt.Fprintln(fs.Output(), "drains the work the copy or the setup left owed in each loop -phase drain drains, reading each live document")
@@ -354,7 +361,7 @@ func runBackground(args []string) error {
 				return err
 			}
 		}
-		if file, err = countBackground(ctx, conn, js, *phase, *multiple, before, held, time.Now); err != nil {
+		if file, err = countBackground(ctx, conn, js, *phase, *multiple, before, held, time.Now, newLogger("background")); err != nil {
 			return err
 		}
 		file.Setup, file.Prewindow = setup, prewindow
@@ -419,8 +426,9 @@ func backgroundLoopNames() string {
 // every loop in one transaction (backgroundHows). A loop whose tables, consumer or bucket the copy
 // does not hold is counted 0, named so. With no js, each NATS loop is unmeasured. now stamps the
 // file at the counts. The file holds the embedding queue's pending and embedded rows at the counts
-// and, where the start raises, before the raise.
-func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, phase string, multiple float64, before, held *backgroundFile, now func() time.Time) (backgroundFile, error) {
+// and, where the start raises, before the raise. A raise refused for too little done work first
+// logs on lg its loop's summary of what the count counted, where the loop has one (summarize).
+func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, phase string, multiple float64, before, held *backgroundFile, now func() time.Time, lg *log.Logger) (backgroundFile, error) {
 	missing := make([]string, len(backgroundLoops))
 	for i, def := range backgroundLoops {
 		for _, table := range def.tables {
@@ -443,6 +451,12 @@ func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 		}
 	}
 	hows, err := backgroundHows(ctx, conn, phase, multiple, before, held, missing)
+	// backgroundHows has rolled the raises back, so the summary reads what the count counted.
+	if short := (*raiseShortError)(nil); errors.As(err, &short) && short.def.summarize != nil {
+		for _, line := range short.def.summarize(ctx, conn, js) {
+			lg.Printf("%s: %s", short.def.name, line)
+		}
+	}
 	if err != nil {
 		return backgroundFile{}, err
 	}

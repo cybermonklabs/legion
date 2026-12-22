@@ -46,7 +46,7 @@ var backgroundLoops = []backgroundLoopDef{
 	{
 		name: "check states settler", unit: "issues", tables: []string{"check_states_owed", "check_state_sets"},
 		count: `select count(distinct issue_key) from check_states_owed`,
-		class: classReMark, raise: raiseCheckStates,
+		class: classReMark, raise: raiseCheckStates, summarize: summarizeCheckStatesOwed,
 	},
 	{
 		name: "suggestion outcome sweep", unit: "events", tables: []string{"events", "suggestion_outcome_cursor"},

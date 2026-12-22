@@ -769,6 +769,8 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		reads[index].checks = scoped
 		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{repo: subject.repo, sha: subject.head, checks: scoped, pullRequests: subject.pullRequests})
 		if err != nil && !ciReadSettles(err) {
+			slog.Warn("dispatch: read the CI record of a head whose check states are owed; the issue is settled again later",
+				"issue", issue, "repo", subject.repo, "head", subject.head, "error", err)
 			computed.retry = true
 		}
 		reads[index].cis = cis

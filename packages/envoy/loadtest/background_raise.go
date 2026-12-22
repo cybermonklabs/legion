@@ -5,9 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 )
 
 // backgroundHows says how each loop's count at phase was made, the loops missing names skipped.
@@ -92,10 +99,18 @@ func raiseBackgroundLoop(ctx context.Context, tx pgx.Tx, def backgroundLoopDef, 
 		return "", fmt.Errorf("%s: raise its owed %s by %s: %w", def.name, def.unit, formula, err)
 	}
 	if raised < extra {
-		return "", fmt.Errorf("%s: the raise %s needs %d done %s to mark owed again, and the copy holds %d", def.name, formula, extra, def.unit, raised)
+		return "", &raiseShortError{def: def, message: fmt.Sprintf("%s: the raise %s needs %d done %s to mark owed again, and the copy holds %d", def.name, formula, extra, def.unit, raised)}
 	}
 	return fmt.Sprintf("%s: from %d %s owed to %d, %s", how, owed, def.unit, owed+raised, formula), nil
 }
+
+// raiseShortError is a raise of loop def the copy holds too little done work for.
+type raiseShortError struct {
+	def     backgroundLoopDef
+	message string
+}
+
+func (e *raiseShortError) Error() string { return e.message }
 
 // raiseEmbeddings makes up to extra embedded rows, each holding its vector, pending again: their
 // embedded hash cleared and their retry state reset as a write's enqueue resets it, so the queue
@@ -269,4 +284,188 @@ func raiseCheckStates(ctx context.Context, tx pgx.Tx, extra int64) (int64, strin
 		return 0, "", err
 	}
 	return raised, fmt.Sprintf("marked %d issues that hold check states owed a settle again", raised), nil
+}
+
+// summaryIssues is how many issues a summary of the check states settler's owed marks names.
+const summaryIssues = 10
+
+// summarizeCheckStatesOwed says what the check states settler's count counted (check_states_owed):
+// its issues and marks; the issues due now, which the settler's next pass takes, and those due
+// later, each by the most failures their marks count, and when the later ones fall due; up to
+// summaryIssues issues as samples, the most failures first; and for up to summaryIssues issues
+// whose marks count failures, each head pull_request_heads attributes to it, with the keys the
+// copy's CI-record bucket holds of its pull request at that commit (headKeysListed). A failed read
+// of that bucket leaves only a count in the database (check_states_owed.failures), so the heads
+// and their keys are what the copy shows of its cause.
+func summarizeCheckStatesOwed(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext) []string {
+	var marks int64
+	var now, later [3]int64
+	var from, to *time.Time
+	if err := conn.QueryRow(ctx, `
+		with issues as (
+			select bool_or(due_at <= now()) as due_now, least(max(failures), 2) as failures, min(due_at) as next_due
+			from check_states_owed group by issue_key
+		)
+		select (select count(*) from check_states_owed),
+			count(*) filter (where due_now and failures = 0), count(*) filter (where due_now and failures = 1),
+			count(*) filter (where due_now and failures = 2), count(*) filter (where not due_now and failures = 0),
+			count(*) filter (where not due_now and failures = 1), count(*) filter (where not due_now and failures = 2),
+			min(next_due) filter (where not due_now), max(next_due) filter (where not due_now)
+		from issues`).Scan(&marks, &now[0], &now[1], &now[2], &later[0], &later[1], &later[2], &from, &to); err != nil {
+		return []string{"its owed marks could not be read: " + err.Error()}
+	}
+	falling := ""
+	if from != nil && to != nil {
+		falling = fmt.Sprintf("; falling due from %s to %s", from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
+	}
+	lines := []string{
+		fmt.Sprintf("its count counted %d issues holding %d marks in check_states_owed", now[0]+now[1]+now[2]+later[0]+later[1]+later[2], marks),
+		fmt.Sprintf("due now (due_at <= now(), which the settler's next pass takes): %d issues; by failures 0: %d, 1: %d, 2+: %d",
+			now[0]+now[1]+now[2], now[0], now[1], now[2]),
+		fmt.Sprintf("due later (marks only the settler leaves: a read again after a failed read of the CI record, failures 1 and up, or when a CI record leaves the bucket, failures 0): "+
+			"%d issues; by failures 0: %d, 1: %d, 2+: %d%s", later[0]+later[1]+later[2], later[0], later[1], later[2], falling),
+	}
+	rows, err := conn.Query(ctx, `
+		select issue_key, min(due_at), max(failures), bool_or(due_at <= now()), count(*)
+		from check_states_owed group by issue_key
+		order by max(failures) desc, min(due_at), issue_key limit $1`, summaryIssues)
+	if err != nil {
+		return append(lines, "its sample issues could not be read: "+err.Error())
+	}
+	for rows.Next() {
+		var issue string
+		var due time.Time
+		var failures, n int64
+		var dueNow bool
+		if err := rows.Scan(&issue, &due, &failures, &dueNow, &n); err != nil {
+			rows.Close()
+			return append(lines, "its sample issues could not be read: "+err.Error())
+		}
+		when, unit := "later", "marks"
+		if dueNow {
+			when = "now"
+		}
+		if n == 1 {
+			unit = "mark"
+		}
+		lines = append(lines, fmt.Sprintf("sample %s: due_at %s (%s), failures %d, %d %s", issue, due.UTC().Format(time.RFC3339), when, failures, n, unit))
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return append(lines, "its sample issues could not be read: "+err.Error())
+	}
+
+	const bucket = "the copy's NATS CI-record bucket (cistore settler lookup)"
+	lines = append(lines, "the settler reads CI from "+bucket+", and Dispatch's database keeps no error class of a failed read: only Dispatch's log names one")
+	var kv nats.KeyValue
+	switch {
+	case js == nil:
+		lines = append(lines, "no -nats was given, so "+bucket+" was not read")
+	default:
+		if kv, err = js.KeyValue(bus.CIStateBucket); err != nil {
+			lines = append(lines, bucket+" could not be opened: "+err.Error())
+			break
+		}
+		read, cancel := context.WithTimeout(ctx, backgroundNATSWait)
+		limits, err := streamLimits(read, js, "KV_"+bus.CIStateBucket)
+		cancel()
+		if err != nil {
+			limits = err.Error()
+		}
+		lines = append(lines, bucket+": "+limits)
+	}
+
+	rows, err = conn.Query(ctx, `
+		select o.issue_key, h.repo, h.number, h.head_sha, h.state, h.ci_read_sha, h.ci_gave_up_sha, h.ci_record_expires_at,
+			exists (select 1 from check_states s where s.issue_key = o.issue_key and lower(s.repo) = lower(h.repo)
+				and s.head_sha = h.head_sha and s.ci_case = 'read_failed')
+		from (
+			select issue_key, max(failures) as failures, min(due_at) as due from check_states_owed
+			group by issue_key having max(failures) > 0
+			order by max(failures) desc, min(due_at), issue_key limit $1
+		) o
+		left join pull_request_heads h on h.issue_key = o.issue_key
+		order by o.failures desc, o.due, o.issue_key, h.repo, h.number`, summaryIssues)
+	if err != nil {
+		return append(lines, "the heads of its issues with failures could not be read: "+err.Error())
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var issue string
+		var repo, sha, state, readSHA, gaveUp *string
+		var number *int
+		var expires *time.Time
+		var readFailed bool
+		if err := rows.Scan(&issue, &repo, &number, &sha, &state, &readSHA, &gaveUp, &expires, &readFailed); err != nil {
+			return append(lines, "the heads of its issues with failures could not be read: "+err.Error())
+		}
+		if repo == nil {
+			lines = append(lines, "head of "+issue+": none, since pull_request_heads attributes no pull request to it")
+			continue
+		}
+		none := func(s *string) string {
+			if s == nil {
+				return "none"
+			}
+			return *s
+		}
+		expiry, published := "none", "no"
+		if expires != nil {
+			expiry = expires.UTC().Format(time.RFC3339)
+		}
+		if readFailed {
+			published = "yes"
+		}
+		line := fmt.Sprintf("head of %s: %s#%d at %s, %s, ci_read_sha %s, ci_gave_up_sha %s, ci_record_expires_at %s, a check state published read_failed there: %s",
+			issue, *repo, *number, *sha, *state, none(readSHA), none(gaveUp), expiry, published)
+		if kv != nil {
+			line += "; " + headKeysListed(ctx, kv, *repo, *number, *sha)
+		}
+		lines = append(lines, line)
+	}
+	if err := rows.Err(); err != nil {
+		return append(lines, "the heads of its issues with failures could not be read: "+err.Error())
+	}
+	return lines
+}
+
+// headKeysListed says how many keys the CI-record bucket kv holds of pull request number at sha,
+// how many of them are repo's in any case, and how long the list took, listed as the settler's
+// lookup lists them (cistore's headKeys): one watch of the keys alone, *.*.pr<number>.<sha>,
+// within cistore.RecordWait, past which the settler's read fails and leaves a retry mark.
+func headKeysListed(ctx context.Context, kv nats.KeyValue, repo string, number int, sha string) string {
+	owner, name, _ := strings.Cut(repo, "/")
+	n := strconv.Itoa(number)
+	own := cistore.Key(owner, name, n, sha)
+	list, cancel := context.WithTimeout(ctx, cistore.RecordWait)
+	defer cancel()
+	start := time.Now()
+	w, err := kv.Watch("*.*.pr"+cievidence.Segment(n)+"."+cievidence.Segment(sha), nats.MetaOnly(), nats.IgnoreDeletes(), nats.Context(list))
+	if err != nil {
+		return fmt.Sprintf("the list of the bucket's keys of #%d at that commit failed: %v", number, err)
+	}
+	defer func() { _ = w.Stop() }()
+	var all, theirs int
+	for {
+		select {
+		case entry, ok := <-w.Updates():
+			if !ok {
+				return fmt.Sprintf("the list of the bucket's keys of #%d at that commit ended %.3f s in, before it listed every key, after %d", number, time.Since(start).Seconds(), all)
+			}
+			if entry == nil {
+				unit := "keys"
+				if all == 1 {
+					unit = "key"
+				}
+				return fmt.Sprintf("the bucket holds %d %s of #%d at that commit, %d under %s in any case, listed in %.3f s (the settler's lookup waits at most %s)",
+					all, unit, number, theirs, repo, time.Since(start).Seconds(), cistore.RecordWait)
+			}
+			all++
+			if strings.EqualFold(entry.Key(), own) {
+				theirs++
+			}
+		case <-list.Done():
+			return fmt.Sprintf("the list of the bucket's keys of #%d at that commit did not end within %s, past which the settler's lookup fails; %d keys were listed", number, cistore.RecordWait, all)
+		}
+	}
 }

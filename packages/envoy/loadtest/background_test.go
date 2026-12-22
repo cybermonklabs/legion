@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -319,6 +320,116 @@ func TestBackgroundStopsARaiseTheCopyHoldsTooLittleDoneWorkFor(t *testing.T) {
 	_, three := c.run(t, backgroundPhaseStart, "3", "-before", c.file(backgroundPhaseBefore, "5"), "-held", c.file(backgroundPhaseHeld, "5"), "-phase-record", c.phaseRecord(t, 3))
 	if got := three["embedding queue"].Owed; got != 3 {
 		t.Errorf("at multiple 3 the queue owes %d, want 3 × max(1, 1) = 3 (%s)", got, three["embedding queue"].How)
+	}
+}
+
+// TestBackgroundSummarizesTheCheckStatesMarksAtARefusedRaise: a copy whose settler owes 5 issues,
+// 2 due now (failures 0 and 1) and 3 due later (failures 0, 1 and 3), holds 1 issue with check
+// states and no mark, too few for the raise of 2 × max(5, 5) − 5 = 5. Before the refusal, loadgen
+// background logs what the count counted, read after the raise was rolled back: the marks split
+// into due now and due later, each by failures, when the later ones fall due, the issues with the
+// most failures as samples, and for each issue with failures its heads and the keys the copy's
+// CI-record bucket holds of each, as the settler's lookup lists them.
+func TestBackgroundSummarizesTheCheckStatesMarksAtARefusedRaise(t *testing.T) {
+	c := openBackgroundCopy(t)
+	ctx := context.Background()
+	b40, c40, d40 := strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
+	c.exec(t, `insert into people (email, member_kind) values ('alice', 'full') on conflict do nothing`)
+	c.exec(t, `insert into projects (key, name, next_number, default_assignee) values ('BGW', 'Background fixture', 7, 'alice')`)
+	rk := ""
+	for n := 1; n <= 6; n++ {
+		key := "BGW-" + strconv.Itoa(n)
+		rk = rank.Between(rk, "")
+		c.exec(t, `insert into issues (key, project_key, number, title, status, created_by, rank)
+			values ($1, 'BGW', $2, $1, 'triage', '{"kind":"user","id":"alice"}'::jsonb, $3)`, key, n, rk)
+	}
+	c.exec(t, `insert into pull_request_heads (repo, number, head_sha, state, issue_key, ci_read_sha) values
+		('acme/app', 21, $1, 'open', 'BGW-2', $1), ('acme/app', 41, $2, 'open', 'BGW-4', null), ('acme/app', 51, $3, 'open', 'BGW-5', null)`, d40, b40, c40)
+	c.exec(t, `insert into check_states (issue_key, repo, head_sha, check_block_id, check_artifact_id, check_version, state, reason, ci_case, event_seq)
+		values ('BGW-5', 'acme/app', $1, 'block-1', gen_random_uuid(), 1, 'unknown', 'read_failed', 'read_failed', 1)`, c40)
+	c.exec(t, `insert into check_state_sets (issue_key, repo, head_sha, event_seq) values ('BGW-6', 'acme/app', repeat('e', 40), 1)`)
+	// The writes above queue embeddings, search items and settles of their own; the counts below
+	// are the fixture's.
+	c.exec(t, `delete from embeddings`)
+	c.exec(t, `delete from search_items_queue`)
+	c.exec(t, `delete from check_states_owed`)
+	c.exec(t, `insert into check_states_owed (issue_key, due_at, failures) values
+		('BGW-1', '2020-01-01T00:00:00Z', 0), ('BGW-2', '2020-01-01T00:00:00Z', 1),
+		('BGW-3', '2030-01-01T00:00:00Z', 0), ('BGW-4', '2030-01-01T00:10:00Z', 1), ('BGW-5', '2030-01-01T00:20:00Z', 3)`)
+	c.exec(t, `update suggestion_outcome_cursor set event_id = 0`)
+
+	kv, err := c.js.KeyValue(bus.CIStateBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []cistore.State{{Owner: "acme", Repo: "app", Number: "41", SHA: b40}, {Owner: "other", Repo: "app", Number: "51", SHA: c40}} {
+		b, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := kv.Put(cistore.Key(record.Owner, record.Repo, record.Number, record.SHA), b); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	c.run(t, backgroundPhaseBefore, "2", "-copy", copyFile(t, 10))
+	c.run(t, backgroundPhaseHeld, "2")
+	before, err := readBackgroundCounts(c.file(backgroundPhaseBefore, "2"), "-before", backgroundPhaseBefore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := readBackgroundCounts(c.file(backgroundPhaseHeld, "2"), "-held", backgroundPhaseHeld)
+	if err != nil {
+		t.Fatal(err)
+	}
+	url, err := os.ReadFile(c.pgFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(ctx, strings.TrimSpace(string(url)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	var logged strings.Builder
+	_, err = countBackground(ctx, conn, c.js, backgroundPhaseStart, 2, before, held, time.Now, newLogger("background", &logged))
+	if want := "check states settler: the raise M × max(B, R) − R = 2 × max(5, 5) − 5 = 5 needs 5 done issues to mark owed again, and the copy holds 1"; err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Fatalf("the raise of 5 on 1 issue with check states and no mark: %v, want %q", err, want)
+	}
+	t.Logf("the summary:\n%s", logged.String())
+
+	var lines []string
+	for _, l := range strings.Split(logged.String(), "\n") {
+		if _, line, found := strings.Cut(l, "loadgen background: check states settler: "); found {
+			lines = append(lines, line)
+		}
+	}
+	want := []string{
+		"its count counted 5 issues holding 5 marks in check_states_owed",
+		"due now (due_at <= now(), which the settler's next pass takes): 2 issues; by failures 0: 1, 1: 1, 2+: 0",
+		"due later (marks only the settler leaves: a read again after a failed read of the CI record, failures 1 and up, or when a CI record leaves the bucket, failures 0): " +
+			"3 issues; by failures 0: 1, 1: 1, 2+: 1; falling due from 2030-01-01T00:00:00Z to 2030-01-01T00:20:00Z",
+		"sample BGW-5: due_at 2030-01-01T00:20:00Z (later), failures 3, 1 mark",
+		"sample BGW-2: due_at 2020-01-01T00:00:00Z (now), failures 1, 1 mark",
+		"sample BGW-4: due_at 2030-01-01T00:10:00Z (later), failures 1, 1 mark",
+		"sample BGW-1: due_at 2020-01-01T00:00:00Z (now), failures 0, 1 mark",
+		"sample BGW-3: due_at 2030-01-01T00:00:00Z (later), failures 0, 1 mark",
+		"the settler reads CI from the copy's NATS CI-record bucket (cistore settler lookup), and Dispatch's database keeps no error class of a failed read: only Dispatch's log names one",
+		"the copy's NATS CI-record bucket (cistore settler lookup): stream KV_" + bus.CIStateBucket + " holds 2 messages",
+		"head of BGW-5: acme/app#51 at " + c40 + ", open, ci_read_sha none, ci_gave_up_sha none, ci_record_expires_at none, a check state published read_failed there: yes; " +
+			"the bucket holds 1 key of #51 at that commit, 0 under acme/app in any case, listed in ",
+		"head of BGW-2: acme/app#21 at " + d40 + ", open, ci_read_sha " + d40 + ", ci_gave_up_sha none, ci_record_expires_at none, a check state published read_failed there: no; " +
+			"the bucket holds 0 keys of #21 at that commit, 0 under acme/app in any case, listed in ",
+		"head of BGW-4: acme/app#41 at " + b40 + ", open, ci_read_sha none, ci_gave_up_sha none, ci_record_expires_at none, a check state published read_failed there: no; " +
+			"the bucket holds 1 key of #41 at that commit, 1 under acme/app in any case, listed in ",
+	}
+	if len(lines) != len(want) {
+		t.Fatalf("the refusal logged %d lines of the check states settler's summary, want %d:\n%s", len(lines), len(want), strings.Join(lines, "\n"))
+	}
+	for i, w := range want {
+		if !strings.HasPrefix(lines[i], w) {
+			t.Errorf("line %d of the summary is\n%s\nwant it to start\n%s", i, lines[i], w)
+		}
 	}
 }
 
