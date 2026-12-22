@@ -1,4 +1,10 @@
-/** How the Playwright configuration selects stub projects and decides whether to start a stack. */
+/** What a run wants of the stubbed layer, read as `e2e/playwright.config.ts` reads it.
+ *
+ *  The three answers decide a lot and are easy to get wrong in one direction without anyone
+ *  noticing in the other: a run given the static file server where there is none to start dies
+ *  before its first row, and a run refused it has no page at all. These rows fix the cases no
+ *  ordinary run of the config shows, the deployed run and two-process mode among them.
+ */
 import { describe, expect, test } from "bun:test";
 
 import { stubProjectNames } from "../configurations";
@@ -11,6 +17,16 @@ function selectionOf(argv: readonly string[], env: NodeJS.ProcessEnv = {}, proce
 }
 
 describe("which runs hold a stubbed row", () => {
+  test("a run that names a stub project does, and one that names only others does not", () => {
+    expect(selectionOf(["--project=stub"]).holdsStubRow).toBe(true);
+    expect(selectionOf(["--project", "stub-phone"]).holdsStubRow).toBe(true);
+    expect(selectionOf(["--project=chromium", "--project=stub"]).holdsStubRow).toBe(true);
+    expect(selectionOf(["--project=stub-layout"]).holdsStubRow).toBe(true);
+    // The case that killed the full lane: the containerised visual job, where no bun exists.
+    expect(selectionOf(["--project=visual", "--project=visual-phone"]).holdsStubRow).toBe(false);
+    expect(selectionOf(["--no-deps", "--project=webkit-alone"]).holdsStubRow).toBe(false);
+  });
+
   test("a deployed run and two-process mode hold none", () => {
     // `bun run e2e:deployed` names no project and builds no web/dist: given the server it
     // would either refuse to start or replay these rows against a stale local build rather
