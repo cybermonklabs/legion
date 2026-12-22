@@ -1086,14 +1086,15 @@ func TestAReviewWhileHeldFromReviewingDecidesTheRound(t *testing.T) {
 			seedReview(t, pool, "green")
 			anEarlierReviewRead(t, pool)
 			engine := testEngine(config.DesignGateRootIssues, nil)
+			// Seed a stored failed-claim hold for the retry to release.
+			heldByFailure(t, pool, engine, "LEGION-208", claim.RoleReviewer, "")
 			for i, fact := range []intake.Fact{
-				intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleReviewer},
 				intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: tc.state, CommitID: headOne, Author: testReviewApp, Body: "the review", Submitted: roundSubmitted(t, pool, reviewClaim, headOne),
 					SubmittedAt: reviewTestedAt},
 				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
 				intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
 			} {
-				if i == 1 {
+				if i == 0 {
 					if got := issuePhase(t, pool); got != phase.Held {
 						t.Fatalf("before the review the issue is in %s, want held", got)
 					}
@@ -1160,10 +1161,13 @@ func TestARetryEndsARoundWhoseReviewerCompletedBeforeTheHold(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			for i, fact := range []intake.Fact{
 				intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
-				intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleReviewer},
 				intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: tc.state, CommitID: headOne, Author: testReviewApp, Body: "the review", Submitted: reviewerSubmitted(headOne)},
 				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
 			} {
+				if i == 1 {
+					// Seed a stored failed-claim hold after the reviewer completes.
+					heldByFailure(t, pool, engine, "LEGION-208", claim.RoleReviewer, "")
+				}
 				id := fmt.Sprintf("early-%d", i)
 				result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", id, fact, completion(pool, engine, id), engine)
 				if err != nil || result.Refusal != nil {
@@ -1196,12 +1200,16 @@ func TestARetryOfAStuckRoundTellsTheReviewerWhy(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	apply := applyFacts(t, pool, engine)
 	for i, fact := range []intake.Fact{
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
-		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleReviewer},
 		intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
 	} {
+		if i == 1 {
+			// Seed a stored failed-claim hold after the reviewer completes.
+			heldByFailure(t, pool, engine, "LEGION-208", claim.RoleReviewer, "")
+		}
 		if result := apply(fmt.Sprintf("stuck-%d", i), fact); result.Refusal != nil {
 			t.Fatalf("fact %d (%T) was refused: %+v", i, fact, result.Refusal)
 		}
@@ -1249,9 +1257,11 @@ func TestARetryOfAHoldWithASettledHeadRestoresThePhase(t *testing.T) {
 			if role != claim.RoleImplementer {
 				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: claim.Token(string(role) + "-claim")})
 			}
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			apply := applyFacts(t, pool, engine)
+			// Seed a stored failed-claim hold before applying the review facts.
+			heldByFailure(t, pool, engine, "LEGION-208", role, "")
 			for i, fact := range []intake.Fact{
-				intake.ClaimFailed{Issue: "LEGION-208", Role: role},
 				intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, CheckRuns: []record.AttemptRun{{Name: "lint", ID: 1}},
 					Generation: 1, Snapshot: "red-head", Failing: []string{"lint"}},
 				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},

@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "lanerepair",
+    srcs = [
+        "lanerepair.go",
+        "publisher.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/lanerepair",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/githubrate",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/githubapp",
+    ],
+)
+
+go_test(
+    name = "lanerepair_test",
+    srcs = [
+        "main_test.go",
+        "publisher_test.go",
+    ],
+    embed = [":lanerepair"],
+    deps = [
+        "//packages/envoy/githubrate",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

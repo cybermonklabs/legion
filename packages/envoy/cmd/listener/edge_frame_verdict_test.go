@@ -39,7 +39,7 @@ func TestEdgeFrameVerdict(t *testing.T) {
 	otherRecord := contracts.DispatchRecordSubject("PUB", "PUB-1", "step.recorded")
 
 	frame := func(topic, role string) []byte {
-		fields := map[string]string{}
+		fields := map[string]string{"source": "agent"}
 		if topic != "" {
 			fields["topic"] = topic
 		}
@@ -88,6 +88,57 @@ func TestEdgeFrameVerdict(t *testing.T) {
 			}
 		})
 	}
+	t.Run("task subagent topics", func(t *testing.T) {
+		const agent = "notifications.agent."
+		const alias = "subagent~c2VzX3Y~child"
+		const legacy = agent + alias
+		const concrete = agent + "PRIV." + alias
+		for _, tc := range []struct {
+			topic string
+			allow bool
+		}{
+			{legacy, true},
+			{concrete, true},
+			{agent + "PUB." + alias, false},
+			{agent + "*." + alias, false},
+			{agent + "PRIV.subagent~c2VzX3Y~*", false},
+			{agent + alias + ".lookalike", false},
+			{agent + "subagent~c2VzX3c~child", false},
+			{agent + "PRIV.ses_w", false},
+		} {
+			if reason, _, _ := edgeTopicRule(session, projects, tc.topic); (reason == "") != tc.allow {
+				t.Errorf("edgeTopicRule(%q) = %q, allow = %t", tc.topic, reason, tc.allow)
+			}
+		}
+		for _, tc := range []struct {
+			name, subject, topic, role string
+			allow                      bool
+		}{
+			{"legacy physical subject", legacy, legacy, "", true},
+			{"concrete physical subject", concrete, concrete, "", true},
+			{"other project", agent + "PUB." + alias, agent + "PUB." + alias, "", false},
+			{"wildcard project", agent + "*." + alias, agent + "*." + alias, "", false},
+			{"wildcard child", agent + "PRIV.subagent~c2VzX3Y~*", agent + "PRIV.subagent~c2VzX3Y~*", "", false},
+			{"another parent", agent + "PRIV.subagent~c2VzX3c~child", agent + "PRIV.subagent~c2VzX3c~child", "", false},
+			{"lookalike", legacy + ".lookalike", legacy + ".lookalike", "", false},
+			{"same parent but another child", legacy, legacy + "-other", "", false},
+			{"normal inbox is not an alias", own, legacy, privRole, false},
+			{"a role mark cannot admit an alias frame", legacy, legacy, privRole, false},
+			{"a project event cannot carry an alias envelope", ownIssue, concrete, "", false},
+			{"an alias cannot carry a project event envelope", legacy, ownIssue, "", false},
+			{"an alias frame must have a topic", legacy, "", "", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if got := edgeFrameVerdict(nil, session, projects, tc.subject, frame(tc.topic, tc.role)); (got.action == framePass) != tc.allow {
+					t.Errorf("edgeFrameVerdict(%q, topic %q, role %q) = %+v, allow = %t", tc.subject, tc.topic, tc.role, got, tc.allow)
+				}
+			})
+		}
+		data := []byte(`{"topic":"notifications.agent.subagent~c2VzX3Y~child","source":"human"}`)
+		if got := edgeFrameVerdict(nil, session, projects, legacy, data); got.action == framePass {
+			t.Errorf("edgeFrameVerdict accepted a non-agent source on an alias")
+		}
+	})
 }
 
 // TestEdgeFrameVerdictReadsEachFieldByItsExactKey holds the edge's frame rule to the fields the

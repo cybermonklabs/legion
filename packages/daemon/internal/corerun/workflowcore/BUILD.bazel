@@ -74,6 +74,7 @@ go_test(
         "forward_of_test.go",
         "generation_test.go",
         "groups_test.go",
+        "line_key_test.go",
         "line_state_test.go",
         "lock_order_test.go",
         "lost_test.go",
@@ -101,6 +102,7 @@ go_test(
         "stop_test.go",
         "sweep_error_test.go",
         "take_keeps_move_test.go",
+        "tree_fence_test.go",
         "wait_end_test.go",
         "workflowcore_test.go",
         "write_move_test.go",
@@ -137,6 +139,7 @@ go_test(
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

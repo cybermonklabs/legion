@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -527,7 +528,7 @@ func TestARunAdoptedBesideAHigherRunIsNotConfirmed(t *testing.T) {
 		t.Fatal(err)
 	}
 	higher, err := other.CreateCheckRun(t.Context(), token, "o", "r", githubapp.CheckRunPost{
-		Name: mergewindow.CheckRunName, HeadSHA: x.p, Conclusion: "failure", Title: "Held by #2", Summary: "An earlier request."})
+		Name: checknames.MergeWindowCheck, HeadSHA: x.p, Conclusion: "failure", Title: "Held by #2", Summary: "An earlier request."})
 	if err != nil || higher <= lost.ID {
 		t.Fatalf("the higher run = %d (%v), want an id above the lost create's %d", higher, err, lost.ID)
 	}

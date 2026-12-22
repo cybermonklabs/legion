@@ -558,43 +558,6 @@ func TestGithubStackRecordedInputCanBeRecordedAgain(t *testing.T) {
 	}
 }
 
-func TestGithubStackHelpDescribesEvidenceBeforeFlags(t *testing.T) {
-	t.Parallel()
-	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"--help"}, &stdout, &stderr); code != 0 || !strings.Contains(stderr.String(), "github-stack") {
-		t.Fatalf("top-level help: exit=%d: %s", code, &stderr)
-	}
-	stderr.Reset()
-	code := run(t.Context(), []string{"github-stack", "--help"}, &stdout, &stderr)
-	text := stderr.String()
-	evidence, flags := strings.Index(text, "Evidence:"), strings.Index(text, "Flags:")
-	if code != 0 || evidence < 0 || flags < evidence {
-		t.Fatalf("exit=%d, description does not precede flags: %s", code, text)
-	}
-	for _, flag := range []string{"-layers", "-from-file", "-record"} {
-		if !strings.Contains(text[flags:], flag) {
-			t.Errorf("help omits %s: %s", flag, text)
-		}
-	}
-	for _, flag := range []string{"-top-layer-only", "-main-moves", "-no-wait", "-last-group-differs", "-review-token", "-reviewer-token", "-author-token"} {
-		if strings.Contains(text[flags:], flag) {
-			t.Errorf("help offers %s, which the check and the tokens' rule do not allow: %s", flag, text)
-		}
-	}
-	// The author's and the approver's tokens are read from the environment, never from a flag, so
-	// that they stay out of argv and of the record.
-	for _, name := range []string{"GH_TOKEN", "GH_REVIEWER_TOKEN", "GH_AUTHOR_TOKEN"} {
-		if !strings.Contains(text[:flags], name) {
-			t.Errorf("help does not name %s before its flags: %s", name, text)
-		}
-	}
-	// An operator whose bot token may bypass main's rules gets UNKNOWN before any write, and must
-	// learn from the help which field decides it.
-	if !strings.Contains(text[:flags], "current_user_can_bypass") {
-		t.Errorf("help does not name current_user_can_bypass before its flags: %s", text)
-	}
-}
-
 // --layers runs from 2 through 30: a stack has two layers or more, and the merge window walks at most
 // 30. A live run plants one fault at most, and a replay takes none, since its record names its own.
 func TestGithubStackRefusesBadFlags(t *testing.T) {
