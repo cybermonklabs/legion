@@ -1,0 +1,220 @@
+package telemetry_test
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+)
+
+// result adds a result recorded on issue by worker (a person where worker is empty) against check
+// of checkIssue at commit, with role, the role Dispatch stored for the recording session, as
+// Dispatch appends it: result.recorded on the check's issue, its payload naming the issue it was
+// recorded on (model.CheckResultEventPayload). It answers the result's id.
+func (f *timelineFixture) result(issue, checkIssue, when, worker, role, check, commit, verdict string) string {
+	f.t.Helper()
+	id := uuid.NewString()
+	actor := person
+	if worker != "" {
+		actor = session(worker)
+	}
+	f.dispatch(checkIssue, "result.recorded", when, actor, f.payload(model.CheckResultEventPayload{ResultID: id, Issue: issue,
+		CheckIssue: checkIssue, CheckArtifactID: uuid.NewString(), CheckBlockID: check, CheckVersion: 1, When: "before_merge",
+		Verdict: verdict, Role: role, CommitSHA: commit}))
+	return id
+}
+
+// retraction adds result.retracted of the result id, recorded on issue against check of checkIssue.
+func (f *timelineFixture) retraction(issue, checkIssue, when, worker, id, check, commit string) {
+	f.t.Helper()
+	f.dispatch(checkIssue, "result.retracted", when, session(worker), f.payload(model.CheckResultRetractedEventPayload{ResultID: id,
+		Issue: issue, CheckIssue: checkIssue, CheckBlockID: check, CommitSHA: commit, Reason: "The run read the wrong commit."}))
+}
+
+// payload is value as the JSON object Dispatch writes of it.
+func (f *timelineFixture) payload(value any) map[string]any {
+	f.t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(data, &payload); err != nil {
+		f.t.Fatal(err)
+	}
+	return payload
+}
+
+// Every check run has its stage record (INFRA-979 plan row 73; gap 7 of INFRA-9398's telemetry
+// gaps, where a merger's session ran checks with no tester visit): a result recorded against a
+// check joins the stage visit it was recorded in, and a result recorded in no visit is a visit of
+// its own. TL-31's tester step holds its tester's result and hand-off, and the merger's step its
+// merger's two results, one of them retracted; the merger's later results at two revisions, after
+// its step ended, are two check runs of the merger (one per revision), and a session that holds no
+// role records one more, a check run of stage `check`. A person's result is a check run of no
+// session. A reviewer's hand-off with no visit is a visit of its own, as before. TL-32 is a child
+// whose tester runs its parent TL-33's check: Dispatch appends the result on TL-33, and it joins
+// the tester's visit on TL-32, where it was recorded, and makes no visit on TL-33; a person's
+// result after that visit is a check run, and TL-32's later return marks the tester's visit, not
+// the check run. Every result and every hand-off is in exactly one visit. The one-time fill
+// REFERENCE.md gives refills events.check_results, and the stored rows carry the checks and
+// hand-offs as the live view gives them. The controls: the view with no result (as #11906's view,
+// which reads none: the check runs do not appear), one whose results join no visit, one whose
+// returns may mark a check run, and the results keyed by the check's issue, which moves TL-32's
+// tester's result to TL-33.
+func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
+	store := migratedStoreWith(t, telemetrytest.EnvOptions())
+	holdTimelineRefreshes(t, store)
+	f := newTimelineFixture(t)
+	d := func(hm string) string { return "2026-12-20T" + hm + ":00Z" }
+	const a, b, c = "aaaaaaaa", "bbbbbbbb", "cccccccc"
+	for _, key := range []string{"TL-31", "TL-32", "TL-33"} {
+		f.issue(key, "issue.created", d("09:00"), d("09:00"), "todo", []string{"type:spec-change"}, []string{}, "ann@example.com")
+	}
+	f.record("TL-31", d("10:30"), map[string]any{"id": "step-31t", "kind": "step", "role": "tester", "started_at": d("10:00"),
+		"ended_at": d("10:30"), "result": "passed", "session": "ses_t31", "attempt": 1})
+	f.record("TL-31", d("11:30"), map[string]any{"id": "step-31m", "kind": "merge", "role": "merger", "started_at": d("11:00"),
+		"ended_at": d("11:30"), "result": "passed", "session": "ses_m31", "attempt": 4})
+	f.result("TL-31", "TL-31", d("10:10"), "ses_t31", "tester", "unit", a, "pass")
+	f.result("TL-31", "TL-31", d("11:05"), "ses_m31", "merger", "unit", b, "pass")
+	retracted := f.result("TL-31", "TL-31", d("11:10"), "ses_m31", "merger", "live", b, "fail")
+	f.retraction("TL-31", "TL-31", d("11:20"), "ses_m31", retracted, "live", b)
+	f.result("TL-31", "TL-31", d("12:00"), "ses_m31", "merger", "unit", b, "pass")
+	f.result("TL-31", "TL-31", d("12:05"), "ses_m31", "merger", "live", b, "pass")
+	f.result("TL-31", "TL-31", d("12:10"), "ses_m31", "merger", "unit", c, "fail")
+	f.result("TL-31", "TL-31", d("12:20"), "ses_x31", "", "unit", c, "pass")
+	f.result("TL-31", "TL-31", d("12:30"), "", "", "live", c, "pass")
+	f.handoff("TL-31", d("10:30"), "ses_t31", "test")
+	f.handoff("TL-31", d("13:00"), "ses_r31", "review")
+	f.comment("TL-32", d("09:05"), session("ses_t32"), "Testing notes.")
+	f.result("TL-32", "TL-33", d("09:20"), "ses_t32", "tester", "parent", a, "pass")
+	f.handoff("TL-32", d("09:30"), "ses_t32", "test")
+	f.result("TL-32", "TL-32", d("09:40"), "", "", "unit", a, "pass")
+	f.comment("TL-32", d("09:45"), person, "Return 1: tests\n\nRecord: none\n\nThe parent's check passed on the wrong head.")
+	f.send(store)
+	refreshTimeline(t, store)
+
+	const checksQuery = "SELECT issue_key, stage, visit, vid LIKE 'check/%', formatDateTime(started_at, '%H:%i'), start_record, " +
+		"formatDateTime(ended_at, '%H:%i'), end_record, session, step_id, attempt, length(handoff_ids), " +
+		"arrayMap(x -> (formatDateTime(x.at, '%H:%i'), x.stage, x.session, x.check_issue, x.check, x.commit, x.verdict, x.retracted), checks) " +
+		"FROM events.stage_visits WHERE project = 'TL' AND issue_key = '%s' ORDER BY stage, visit"
+	visits := func() string {
+		t.Helper()
+		var rows []string
+		for _, key := range []string{"TL-31", "TL-32", "TL-33"} {
+			if got := timelineRows(t, store, on(checksQuery, key)); got != "" {
+				rows = append(rows, got)
+			}
+		}
+		return strings.Join(rows, "\n")
+	}
+	wantVisits := strings.Join([]string{
+		"TL-31\tcheck\t1\t1\t\\N\tmissing\t12:20\tcheck\tses_x31\t\t\\N\t0\t[('12:20','','ses_x31','TL-31','unit','cccccccc','pass',false)]",
+		"TL-31\tcheck\t2\t1\t\\N\tmissing\t12:30\tcheck\t\t\t\\N\t0\t[('12:30','','','TL-31','live','cccccccc','pass',false)]",
+		"TL-31\tmerger\t1\t0\t11:00\tstep\t11:30\tstep\tses_m31\tstep-31m\t4\t0\t" +
+			"[('11:05','merger','ses_m31','TL-31','unit','bbbbbbbb','pass',false),('11:10','merger','ses_m31','TL-31','live','bbbbbbbb','fail',true)]",
+		"TL-31\tmerger\t2\t1\t\\N\tmissing\t12:05\tcheck\tses_m31\t\t\\N\t0\t" +
+			"[('12:00','merger','ses_m31','TL-31','unit','bbbbbbbb','pass',false),('12:05','merger','ses_m31','TL-31','live','bbbbbbbb','pass',false)]",
+		"TL-31\tmerger\t3\t1\t\\N\tmissing\t12:10\tcheck\tses_m31\t\t\\N\t0\t[('12:10','merger','ses_m31','TL-31','unit','cccccccc','fail',false)]",
+		"TL-31\treviewer\t1\t0\t\\N\tmissing\t13:00\thandoff\tses_r31\t\t\\N\t1\t[]",
+		"TL-31\ttester\t1\t0\t10:00\tstep\t10:30\tstep\tses_t31\tstep-31t\t1\t1\t[('10:10','tester','ses_t31','TL-31','unit','aaaaaaaa','pass',false)]",
+		"TL-32\tcheck\t1\t1\t\\N\tmissing\t09:40\tcheck\t\t\t\\N\t0\t[('09:40','','','TL-32','unit','aaaaaaaa','pass',false)]",
+		"TL-32\ttester\t1\t0\t09:05\tfirst_record\t09:30\thandoff\tses_t32\t\t\\N\t1\t[('09:20','tester','ses_t32','TL-33','parent','aaaaaaaa','pass',false)]",
+	}, "\n")
+	if got := visits(); got != wantVisits {
+		t.Errorf("events.stage_visits of TL-31 to TL-33:\n got %s\nwant %s", got, wantVisits)
+	}
+	// TL-32's return marks the tester's visit, the newest ended before it but the check run, which no
+	// return marks.
+	const returnsQuery = "SELECT stage, return_row, return_number FROM events.stage_visits WHERE project = 'TL' AND issue_key = 'TL-32' AND return_row != ''"
+	if got, want := timelineRows(t, store, returnsQuery), "tester\ttests\t1"; got != want {
+		t.Errorf("TL-32's return (stage, row, number): got %q, want %q", got, want)
+	}
+	restore := changedView(t, store, "stage_visits", "if(startsWith(y.vid, 'check/'), no_time, ifNull(y.ended_at, no_time))", "ifNull(y.ended_at, no_time)")
+	if got := timelineRows(t, store, returnsQuery); got != "check\ttests\t1" {
+		t.Errorf("control: events.stage_visits whose returns may mark a check run gives TL-32's return %q, want the check run's", got)
+	}
+	restore()
+	// Every result recorded on an issue is in exactly one of its visits, and so is every hand-off.
+	const coverageQuery = "SELECT count(), uniqExact(r.result_id), countIf(v.n = 1) FROM (SELECT issue_key, result_id FROM events.check_results FINAL " +
+		"WHERE project = 'TL' AND type = 'result.recorded') AS r LEFT JOIN (SELECT issue_key, c.id AS result_id, count() AS n FROM events.stage_visits " +
+		"ARRAY JOIN checks AS c WHERE project = 'TL' AND issue_key IN ('TL-31', 'TL-32', 'TL-33') GROUP BY issue_key, result_id) AS v " +
+		"ON v.issue_key = r.issue_key AND v.result_id = r.result_id"
+	if got, want := store.Query(t, telemetrytest.Admin, coverageQuery), "10\t10\t10"; got != want {
+		t.Errorf("results recorded, distinct, in exactly one visit: got %q, want %q", got, want)
+	}
+	const handoffsQuery = "SELECT count(), countIf(v.n = 1) FROM (SELECT issue_key, record_id FROM events.issue_facts FINAL " +
+		"WHERE project = 'TL' AND type = 'handoff.recorded') AS h LEFT JOIN (SELECT issue_key, id AS record_id, count() AS n FROM events.stage_visits " +
+		"ARRAY JOIN handoff_ids AS id WHERE project = 'TL' AND issue_key IN ('TL-31', 'TL-32', 'TL-33') GROUP BY issue_key, record_id) AS v " +
+		"ON v.issue_key = h.issue_key AND v.record_id = h.record_id"
+	if got, want := store.Query(t, telemetrytest.Admin, handoffsQuery), "3\t3"; got != want {
+		t.Errorf("hand-offs, in exactly one visit: got %q, want %q", got, want)
+	}
+	for _, control := range []struct {
+		what         string
+		replacements []string
+	}{
+		{"reads no result", []string{"type = 'result.recorded') AS recorded", "type = 'result.recorded' AND 0) AS recorded"}},
+		{"joins no result to a visit", []string{"arrayMap(c -> arrayLastIndex(x -> x.started_at IS NOT NULL", "arrayMap(c -> 0 * arrayLastIndex(x -> x.started_at IS NOT NULL"}},
+	} {
+		restore := changedView(t, store, "stage_visits", control.replacements...)
+		if got := visits(); got == wantVisits {
+			t.Errorf("control: events.stage_visits that %s still gives the visits of TL-31 to TL-33", control.what)
+		}
+		restore()
+	}
+	// The control of the view that reads no result is the view before this change: it gives no
+	// check run, the visit of TL-31's roleless session above among them.
+	restore = changedView(t, store, "stage_visits", "type = 'result.recorded') AS recorded", "type = 'result.recorded' AND 0) AS recorded")
+	if got := timelineRows(t, store, "SELECT count() FROM events.stage_visits WHERE project = 'TL' AND issue_key = 'TL-31' AND session = 'ses_x31'"); got != "0" {
+		t.Errorf("control: events.stage_visits with no result gives %s visits of the roleless session, want 0", got)
+	}
+	restore()
+
+	// The one-time fill REFERENCE.md gives (its statements as an agent copies them), over an emptied
+	// events.check_results: the store's result events reach it again through events.issue_facts.
+	refill := func() {
+		t.Helper()
+		statements := append([]string{"TRUNCATE TABLE events.check_results"},
+			referenceSQL(t, "-- The result events stored before 20261222071502_check_attempts.")...)
+		for _, statement := range statements {
+			if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+	}
+	// Keyed by the check's issue, the child's result is TL-33's, a check run there, and TL-32's
+	// visit holds none.
+	restoreFeed := changedFeed(t, store, "check_results_mv", "if(f.result_issue = '', f.issue_key, f.result_issue) AS issue_key", "f.issue_key AS issue_key")
+	refill()
+	if got := visits(); got == wantVisits || !strings.Contains(got, "TL-33\ttester\t1\t1") {
+		t.Errorf("control: results keyed by the check's issue still give the visits of TL-31 to TL-33, or no check run on TL-33:\n%s", got)
+	}
+	restoreFeed()
+	refill()
+	if got := visits(); got != wantVisits {
+		t.Errorf("events.stage_visits of TL-31 to TL-33 after the one-time fill:\n got %s\nwant %s", got, wantVisits)
+	}
+
+	refreshUntilStored(t, store)
+	const storedQuery = "SELECT issue_key, v.stage, v.visit, v.handoff_ids, v.checks FROM events.issue_timeline_rows FINAL ARRAY JOIN visits AS v " +
+		"WHERE project = 'TL' ORDER BY issue_key, v.stage, v.visit"
+	const liveQuery = "SELECT issue_key, stage, visit, handoff_ids, checks FROM events.stage_visits WHERE project = 'TL' ORDER BY issue_key, stage, visit"
+	if stored, live := store.Query(t, telemetrytest.Admin, storedQuery), store.Query(t, telemetrytest.Admin, liveQuery); stored != live {
+		t.Errorf("the stored visits' checks differ from the live view's:\nstored %s\n  live %s", stored, live)
+	}
+
+	// REFERENCE.md's read of a day's hand-offs and check results, as Dispatch's login reads it: every
+	// one has its stage record; two hand-offs and six results are visits of their own.
+	day := referenceSQL(t, "-- Each hand-off and check result of a day, with the stage record it has.")
+	if len(day) != 1 {
+		t.Fatalf("REFERENCE.md's read of a day is %d statements, want 1", len(day))
+	}
+	query := strings.NewReplacer("'ACME'", "'TL'", "2026-12-21 00:00:00", "2026-12-20 00:00:00", "2026-12-22 00:00:00", "2026-12-21 00:00:00").Replace(day[0])
+	if got, want := timelineRows(t, store, query), "check result\t10\t10\t6\nhand-off\t3\t3\t2"; got != want {
+		t.Errorf("TL's hand-offs and check results of 2026-12-20 (recorded, with a stage record, a visit of their own): got %q, want %q", got, want)
+	}
+}

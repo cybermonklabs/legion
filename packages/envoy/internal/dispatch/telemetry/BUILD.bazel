@@ -45,6 +45,9 @@ CONTAINER_PARTS = {
         "TestAStageEndedWithNoExitCodeEndsItsVisit",
         "TestAStepRunAndItsOverlappingLaunchAreOneVisit",
     ],
+    "telemetry_containers_check_attempts_test": [
+        "TestEveryCheckRunHasItsStageRecord",
+    ],
     "telemetry_containers_timeline_volume_test": [
         "TestTheTimelineReadsOneIssueInUnderASecond",
     ],
@@ -127,6 +130,7 @@ go_test(
         "store_schema_test.go",
         "store_test.go",
         "telemetry_test.go",
+        "timeline_checks_test.go",
         "timeline_fixture_test.go",
         "timeline_stored_test.go",
         "timeline_test.go",

@@ -862,7 +862,7 @@ Migration `20261222030000_issue_timeline` makes the views below: each issue's li
 The per-issue views (`issue_lives`, `issue_state_spans`, `issue_pull_requests`, `person_waits`, `stage_visits`, `issue_intervals`, `issue_events`) are plain views, live at each read.
 Name the issues in the query's `WHERE`, by `project` and `issue_key` (`WHERE project = 'ACME' AND issue_key = 'ACME-12'`, or `issue_key LIKE 'ACME-%'`): ClickHouse moves that filter into each table the view reads, which it then reads by its sort key.
 A read with no such filter reads every issue of the store.
-They read narrow tables that ClickHouse fills from each insert, each a column per fact and keyed by what a read names, because ClickHouse reads whole granules and whole columns: `events.issue_facts` (Dispatch's issue events, by issue), `events.pull_request_credit_events` (the credits, by pull request) and `events.pull_request_deliveries` (GitHub's deliveries, one row per pull request).
+They read narrow tables that ClickHouse fills from each insert, each a column per fact and keyed by what a read names, because ClickHouse reads whole granules and whole columns: `events.issue_facts` (Dispatch's issue events, by issue), `events.check_results` (the results recorded against checks, by the issue each was recorded on), `events.pull_request_credit_events` (the credits, by pull request) and `events.pull_request_deliveries` (GitHub's deliveries, one row per pull request).
 Each fact is computed once, by a column's `DEFAULT`, from the payload the table is given and does not keep (an `EPHEMERAL` column, which a read gives as `''`).
 A parameterized view analyses its own text again at each read, about 0.8 s for one issue's visits, so the rules live in plain views.
 Each view reads now as `now64(3, 'UTC')` at the query, so an open visit, wait or issue ages while nothing happens.
@@ -907,6 +907,20 @@ FROM events.dispatch_events WHERE issue_key = '' AND type = 'settings.project_de
 INSERT INTO events.pull_request_facts (fact_key, repository, number, kind, action, received_at, payload)
 SELECT fact_key, repository, number, kind, action, received_at, payload
 FROM events.github_deliveries WHERE number != 0;
+```
+
+Migration `20261222071502_check_attempts` adds `events.issue_facts`' six result columns, which `events.check_results` reads, and fills neither from the result events stored before it. An agent runs these once after it: the first gives the stored live result events their columns again, the second the history load's (an event it already holds live skips, as the history twin does), and each insert reaches `events.check_results` and marks the issues it names changed. `TestEveryCheckRunHasItsStageRecord` runs them:
+
+```sql
+-- The result events stored before 20261222071502_check_attempts.
+INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)
+SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at
+FROM events.dispatch_events FINAL WHERE issue_key != '' AND type IN ('result.recorded', 'result.retracted');
+
+INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, source_rank)
+SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, 0
+FROM events.dispatch_events_history FINAL
+WHERE issue_key != '' AND type IN ('result.recorded', 'result.retracted') AND event_id NOT IN (SELECT event_id FROM events.dispatch_events);
 ```
 
 The migration makes `events.dispatch_events_history`, so no store holds a history row its twins did not see.
@@ -998,6 +1012,7 @@ These numbers need an input that no event or view gives today, so no view gives 
 - **Waiting for CI** (R16, R26). `events.ci_runs` and `events.ci_jobs` are in the store, but no view joins them to an issue's credited pull requests, so CI time falls inside stage visits and the `handover` and `merge` gaps. It needs a join of CI runs by repository and the credited pull request's head commit.
 - **The time of a return to an earlier stage**, which R32 names as a wait. `stage_visits` marks each return (`return_row`, `returned_to_stage`), but no view gives a figure for how long a return lasts. It needs a rule for when a return ends.
 - **Steps, worker launches and prompts, and design gates of a Legion-run issue** come from `step.recorded`, the worker lane and the state lane's `designGate` change. The views read them as those producers write them (cybermonklabs/legion#9599, #9314 and #10057); until a producer publishes, its part of the timeline is empty, and an issue's phases stand for its steps.
+- **What asked for a check attempt, and an attempt that did not run** (INFRA-979 plan row 73, gap 7 of INFRA-9398's telemetry gaps). `stage_visits.checks` gives each recorded result's receipt, check, revision and verdict, and the visit it was recorded in (a Legion step's `step_id` and `attempt`, else the visit's `vid`), but no event names the request a check ran for: `result.recorded` carries no request or attempt id. And a result's verdict is `pass` or `fail`, with none for a check that could not run, so such an attempt leaves no record or reads as a fail; `check.state_changed`'s `no_result` says a head has no result, not that an attempt did not run. Each needs a field on `dispatch result` and its event (Dispatch's `CheckResultEventPayload`). The daemon's attestations (step, attempt, the head read, the verdict and the hand-off that reported it) append no event, so they are not in the store.
 
 ### events.dispatch_events_history
 
@@ -1049,9 +1064,38 @@ The facts of each Dispatch event of an issue that the timeline's views read, one
 | `ask_state` | `LowCardinality(String)` | An ask's state; empty where the event carries none. |
 | `asked_of` | `String` | An ask's named recipient; empty for none. |
 | `waits_for` | `Array(String)` | What a hand-off waits for: its event's `waits_for` (the hand-off body's, which Dispatch carries where it is a non-empty list of texts), sorted; empty for a hand-off that names no wait and for every other event. An event stored before this column reads empty. |
+| `result_id` | `String` | A result's id (`result.recorded`, `result.retracted`): the receipt of a check result. |
+| `result_issue` | `String` | The issue the result was recorded on (the payload's `issue`); the event's own issue is the check's. |
+| `check_id` | `String` | The block id of the check the result answers (`check_block_id`). |
+| `commit_sha` | `String` | The revision the result checked. |
+| `verdict` | `LowCardinality(String)` | A `result.recorded`'s verdict, `pass` or `fail`. |
+| `result_role` | `LowCardinality(String)` | A `result.recorded`'s role: the role Dispatch stored for the recording session on the issue it was recorded on; empty for none. An event stored before these six columns reads them empty. |
 | `written_at` | `DateTime64(3, 'UTC')` | As `events.dispatch_events`. |
 | `source_rank` | `UInt8` | The row's version: 1 for a row from `events.dispatch_events`, 0 for one from `events.dispatch_events_history`. |
 | `is_deleted` | `UInt8` | 1 for a superseding view's deleted row, which `FINAL` leaves out with the history row it hides; 0 otherwise. |
+
+### events.check_results
+
+Each result recorded against a check (`result.recorded`, from `dispatch result`) and each retraction of one (`result.retracted`), one row for each Dispatch event id, keyed by the issue the result was recorded on: Dispatch appends a result's events on the check's issue, and a child's run of its parent's check is recorded on the child, where its session holds its role, so `events.stage_visits` reads it among the child's records. Filled by `events.check_results_mv` from each insert into `events.issue_facts`, the live view's, the history twin's and the superseding view's alike, so its version (`source_rank`, `is_deleted`) is `events.issue_facts`' and `FINAL` keeps each event once as there (INFRA-979 plan row 73, migration `20261222071502_check_attempts`). `legion_reader` does not read it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The event's project. |
+| `issue_key` | `String` | The issue the result was recorded on; the event's issue where the payload names none. |
+| `event_id` | `UInt64` | The Dispatch event's id. |
+| `type` | `LowCardinality(String)` | `result.recorded` or `result.retracted`. |
+| `actor_kind` | `LowCardinality(String)` | Who recorded it, as `events.dispatch_events`. |
+| `actor_id` | `String` | As `events.dispatch_events`: the recording session's id where `actor_kind` is `session`. |
+| `issued_at` | `DateTime64(3, 'UTC')` | When Dispatch recorded it. |
+| `result_id` | `String` | The result's id, its receipt; a retraction names the result it withdraws. |
+| `check_issue` | `String` | The issue whose Verification document holds the check: the event's issue. |
+| `check_id` | `String` | The check's block id. |
+| `commit_sha` | `String` | The revision it checked. |
+| `verdict` | `LowCardinality(String)` | `pass` or `fail`; empty for a retraction. |
+| `role` | `LowCardinality(String)` | The role Dispatch stored for the recording session on the issue it was recorded on; empty for a person, for a session that holds none, and for a retraction. |
+| `written_at` | `DateTime64(3, 'UTC')` | As `events.dispatch_events`. |
+| `source_rank` | `UInt8` | As `events.issue_facts`: 1 live, 0 history. |
+| `is_deleted` | `UInt8` | As `events.issue_facts`. |
 
 ### events.pull_request_credit_events
 
@@ -1126,7 +1170,7 @@ GitHub's deliveries of each pull request, one row per pull request once merged, 
 
 ### events.timeline_changes
 
-The changes to the issues' timelines, a log in the order of time: one row for each issue an insert gave a new event, at the time of that insert, filled from each insert into `events.issue_facts` (a credit among them, which Dispatch writes on both issues of a move), `events.dispatch_records`, `events.legion_state_events`, `events.legion_worker_events`, `events.pull_request_facts` (a delivery of a pull request credited to the issue, a late one too) and `events.project_default_assignees` (every issue of the project with an ask, whose open ask can move to the new default), and from the reconcile (see "Each issue's timeline"). Its sort key starts with the time, so the refresh reads only its rows from the refresh's mark on. A row is dropped after 30 days. `legion_reader` does not read it.
+The changes to the issues' timelines, a log in the order of time: one row for each issue an insert gave a new event, at the time of that insert, filled from each insert into `events.issue_facts` (a credit among them, which Dispatch writes on both issues of a move), `events.check_results` (the issue a result was recorded on, where Dispatch appended it on its check's issue), `events.dispatch_records`, `events.legion_state_events`, `events.legion_worker_events`, `events.pull_request_facts` (a delivery of a pull request credited to the issue, a late one too) and `events.project_default_assignees` (every issue of the project with an ask, whose open ask can move to the new default), and from the reconcile (see "Each issue's timeline"). Its sort key starts with the time, so the refresh reads only its rows from the refresh's mark on. A row is dropped after 30 days. `legion_reader` does not read it.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -1143,7 +1187,7 @@ Each issue's stage visits, segments and life as `events.stage_visits`, `events.i
 | --- | --- | --- |
 | `project` | `LowCardinality(String)` | The issue's project. |
 | `issue_key` | `String` | The issue. |
-| `visits` | `Array(Tuple(issue_type String, issue_done Bool, stage String, visit UInt16, vid String, started_at Nullable(DateTime64(3, 'UTC')), start_record String, ended_at Nullable(DateTime64(3, 'UTC')), end_record String, open UInt8, minutes Nullable(Float64), age_minutes Nullable(Float64), session String, sessions Array(String), model String, attempt Nullable(UInt8), slug String, exit_code Nullable(Int32), step_id String, result String, returned_to Nullable(Int64), handoff_id String, handoff_phase String, handoff_at Nullable(DateTime64(3, 'UTC')), return_row String, return_number Nullable(UInt16), return_reason String, return_at Nullable(DateTime64(3, 'UTC')), returned_to_stage String, working_source String, working_minutes Nullable(Float64), idle_minutes Nullable(Float64), starting_minutes Nullable(Float64), wait_at Array(DateTime64(3, 'UTC')), waits_for Array(Array(String))))` | Its visits, each with `events.stage_visits`' columns; a row an earlier release's refresh stored reads `wait_at` and `waits_for` empty until the refresh computes its issue again. |
+| `visits` | `Array(Tuple(issue_type String, issue_done Bool, stage String, visit UInt16, vid String, started_at Nullable(DateTime64(3, 'UTC')), start_record String, ended_at Nullable(DateTime64(3, 'UTC')), end_record String, open UInt8, minutes Nullable(Float64), age_minutes Nullable(Float64), session String, sessions Array(String), model String, attempt Nullable(UInt8), slug String, exit_code Nullable(Int32), step_id String, result String, returned_to Nullable(Int64), handoff_id String, handoff_phase String, handoff_at Nullable(DateTime64(3, 'UTC')), return_row String, return_number Nullable(UInt16), return_reason String, return_at Nullable(DateTime64(3, 'UTC')), returned_to_stage String, working_source String, working_minutes Nullable(Float64), idle_minutes Nullable(Float64), starting_minutes Nullable(Float64), wait_at Array(DateTime64(3, 'UTC')), waits_for Array(Array(String)), handoff_ids Array(String), checks Array(Tuple(at DateTime64(3, 'UTC'), id String, stage String, session String, check_issue String, check String, commit String, verdict String, retracted Bool))))` | Its visits, each with `events.stage_visits`' columns; a row an earlier release's refresh stored reads `wait_at`, `waits_for`, `handoff_ids` and `checks` empty until the refresh computes its issue again. |
 | `segments` | `Array(Tuple(issue_type String, position UInt32, from_at DateTime64(3, 'UTC'), to_at DateTime64(3, 'UTC'), minutes Float64, kind String, segment String, state String, person String, detail String, ref String, open UInt8))` | Its segments, each with `events.issue_intervals`' columns, in position order. |
 | `life` | `Tuple(issue_type String, filed_at DateTime64(3, 'UTC'), done_at Nullable(DateTime64(3, 'UTC')))` | Its type, filing and last move to done while it is done, as `events.issue_lives` gives them; the window views count finished issues by it, so an issue filed and done in one instant, which has no segment, is finished all the same. An issue the store holds no issue event of has `('', 1970-01-01 00:00:00.000, NULL)`. |
 | `through` | `Tuple(changed_at DateTime64(3, 'UTC'), project String, issue_key String)` | The refresh's mark after it computed them: a place in `events.timeline_changes`' order before which every change is done. The same in each row of one refresh; the next refresh reads the greatest, from the projection `through_max`. |
@@ -1232,6 +1276,8 @@ Each stretch an open ask of an issue waited on one person, a question or an appr
 
 Each stage visit of each issue, whoever launched it (LINUX-2194 R16, check `c-stage-visits`; R32's open visits): one visit of one stage, from the issue's records, never a transcript. A visit starts at a `Stage started: <stage> <launch>` comment (ended by the first `Stage ended: <launch>, exit <code>` of that launch, where the code may be empty, as the launcher writes it for an empty exit file), a Legion step run (`step.recorded`, newest write of each record; a merge run is the merger's, a retro run no visit), or a Legion phase a role works (from the moment it first holds a slot in it) where no step record of the issue defines its steps; an issue with step records takes only its `admitted` phase from the phases. A step run and a `Stage started` launch of the same stage and session whose times overlap are one visit, as agent-infra's `issue-stages-fill.py` merges them: each step run, in start order, takes the first such launch that no earlier step run took, and the visit has the step run's start, the later of the two ends, the launch's name, exit code and model (the step run's model where the launch names none), the launch's `-r<n>` as its attempt where it has one, else the step run's, and the step run's result and return. A launch's later `Stage ended` comments, before its next start, are records of its visit, which a return's `Record:` line can name. A hand-off joins the newest visit of its stage that has started and has not ended by a record of its own, of the hand-off's session where both name one, and the visit ends at the last of its own end and its hand-offs that name no wait. A hand-off that names what it waits for (`events.issue_facts`' `waits_for`, from the hand-off body's `waits_for`) is a wait inside the visit it joins, never its end, as `issue-stages-fill.py` reads it (INFRA-979 plan row 45): the visit stays open with its waits (`wait_at`, `waits_for`) until its own end or a hand-off that names no wait. A hand-off that joins no visit and names no wait is a visit of its own, which it ends; one that names a wait makes a visit of its session and stage that stays open, which the session's next hand-offs of that stage that join no visit join, each one that names a wait as another wait, until the first that names none ends it. Such a visit starts at the session's launch on the worker lane, else the session's first record on the issue, for the session's first visit, and at the session's first prompt that was not refused after its previous visit for a later one; with none, its start is missing (`start_record` `missing`) and its length NULL, never 0, and it takes its place among the issue's visits at its end, else at its first wait. A hand-off whose event Dispatch wrote before it carried `waits_for` names no wait, so it ends its visit. A `Return <n>: <row>` comment ends no visit: it marks the visit whose record its `Record:` line names, else the newest visit ended before it.
 
+Every check run has its stage record (INFRA-979 plan row 73, migration `20261222071502_check_attempts`). A result a session records against a check (`dispatch result`: Dispatch's `result.recorded`, read from `events.check_results` on the issue it was recorded on) is a record of the visit it was recorded in, and ends none: it joins the newest visit that has started and has not ended when it is recorded, of its role and of its session or of none, where it names a role (Dispatch stores the role the recording session holds on the issue), and of its own session where it names none (a person's, or a session's that holds no role or whose credential does not prove it). The results that join no visit are check runs: those of one session, role and revision (`commit_sha`) are a visit of their own, `vid` `check/<the first result's id>`, `stage` the role (`check` where they name none), start missing (a result says when a check ended, not when it started), ended at the last of them (`end_record` `check`). With no start, a check run holds none of the issue's time in `issue_intervals` and no length in `stage_stats`; no return marks it, and it is no visit's next visit, so it moves no return. So a merger's checks after its step, a farm or devbox session's, and a person's appear as visits, where before this migration no record of them did. Each visit lists its results in `checks` and every hand-off that joined it in `handoff_ids`.
+
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `project` | `LowCardinality(String)` | The issue's project. |
@@ -1240,11 +1286,11 @@ Each stage visit of each issue, whoever launched it (LINUX-2194 R16, check `c-st
 | `issue_done` | `Bool` | True while the issue is done (`events.issue_lives`' `done_at`); an open visit of a done issue is no stuck work. |
 | `stage` | `String` | The stage: the role that works it. |
 | `visit` | `UInt16` | Its number among the issue's visits of the stage, from 1, in start order. |
-| `vid` | `String` | The record that starts it: `comment/<id>`, `step/<id>`, `phase/<phase>/<entry time>` or `handoff/<id>`. |
+| `vid` | `String` | The record that starts it: `comment/<id>`, `step/<id>`, `phase/<phase>/<entry time>`, `handoff/<id>` or `check/<result id>`. |
 | `started_at` | `Nullable(DateTime64(3, 'UTC'))` | Its start; NULL where it is missing. |
-| `start_record` | `String` | `stage_started`, `step`, `phase`, `launch`, `first_record`, `prompt` or `missing`. |
+| `start_record` | `String` | `stage_started`, `step`, `phase`, `launch`, `first_record`, `prompt` or `missing` (a check run's start is always missing). |
 | `ended_at` | `Nullable(DateTime64(3, 'UTC'))` | Its end; NULL while it is open. |
-| `end_record` | `String` | `stage_ended`, `step`, `phase` or `handoff`; empty while it is open. |
+| `end_record` | `String` | `stage_ended`, `step`, `phase`, `handoff` or `check` (a check run's last result); empty while it is open. |
 | `open` | `UInt8` | 1 while no record has ended it. |
 | `minutes` | `Nullable(Float64)` | Its length; NULL while it is open or its start is missing. |
 | `age_minutes` | `Nullable(Float64)` | Its age now while it is open; NULL once it ends. |
@@ -1271,6 +1317,8 @@ Each stage visit of each issue, whoever launched it (LINUX-2194 R16, check `c-st
 | `starting_minutes` | `Nullable(Float64)` | The minutes the claim stood `queued`, `launch_uncertain`, `launching` or `shim_connected`; NULL where `working_source` is `none`. |
 | `wait_at` | `Array(DateTime64(3, 'UTC'))` | The time of each hand-off of the visit that names what it waits for, oldest first; empty for none. An open visit with a wait is waiting on what it names, not stuck. |
 | `waits_for` | `Array(Array(String))` | What each of those hand-offs waits for (its sorted list), in the order of `wait_at`. |
+| `handoff_ids` | `Array(String)` | Every hand-off that joined it, oldest first: so each hand-off of the issue is in one visit's list. |
+| `checks` | `Array(Tuple(at DateTime64(3, 'UTC'), id String, stage String, session String, check_issue String, check String, commit String, verdict String, retracted Bool))` | Each result recorded in it, oldest first: when it was recorded (`at`), the result's id (`id`, its receipt), the role and session it was recorded by (`stage`, empty for none; `session`, empty for a person or a daemon), the check it answers (`check_issue`, the issue whose Verification document holds it, and `check`, its block id), the revision it checked (`commit`), its `verdict` (`pass` or `fail`; Dispatch has no verdict for a check that could not run) and whether a later `result.retracted` withdrew it. The visit's own `step_id` and `attempt` (a Legion step), else its `vid`, are the attempt the results were recorded in. |
 
 ### events.issue_intervals
 
@@ -1505,6 +1553,8 @@ A parameterized view (`issues`, `since`, `until`) over the stored rows, so as fa
 | `starting_minutes` | `Nullable(Float64)` | As `events.stage_visits`. |
 | `wait_at` | `Array(DateTime64(3, 'UTC'))` | As `events.stage_visits`. |
 | `waits_for` | `Array(Array(String))` | As `events.stage_visits`. |
+| `handoff_ids` | `Array(String)` | As `events.stage_visits`. |
+| `checks` | `Array(Tuple(at DateTime64(3, 'UTC'), id String, stage String, session String, check_issue String, check String, commit String, verdict String, retracted Bool))` | As `events.stage_visits`. |
 
 ### events.issue_intervals_public
 
@@ -1762,4 +1812,35 @@ ORDER BY issue_type, share DESC;
 
 SELECT *
 FROM events.issue_type_summaries(issues = 'ACME-%', since = now64(3) - INTERVAL 7 DAY, until = now64(3))
+```
+
+Whether each hand-off and each check result of a project's day has its stage record (INFRA-979 plan row 73), from the stored rows: how many were recorded, how many a visit holds (`handoff_ids`, `checks`), and how many of those are a visit of their own (a hand-off that joined no visit, a check run outside every visit). `TestEveryCheckRunHasItsStageRecord` runs it:
+
+```sql
+-- Each hand-off and check result of a day, with the stage record it has.
+SELECT * FROM (
+    SELECT 'hand-off' AS record, count() AS recorded, countIf(v.vid != '') AS with_stage_record,
+        countIf(startsWith(v.vid, 'handoff/')) AS in_a_visit_of_its_own
+    FROM (
+        SELECT issue_key, record_id AS id FROM events.issue_facts FINAL
+        WHERE project = 'ACME' AND type = 'handoff.recorded' AND issued_at >= '2026-12-21 00:00:00' AND issued_at < '2026-12-22 00:00:00'
+    ) AS r
+    LEFT JOIN (
+        SELECT issue_key, v.vid AS vid, id
+        FROM events.issue_timeline_rows FINAL ARRAY JOIN visits AS v ARRAY JOIN v.handoff_ids AS id
+        WHERE project = 'ACME'
+    ) AS v ON v.issue_key = r.issue_key AND v.id = r.id
+    UNION ALL
+    SELECT 'check result', count(), countIf(v.vid != ''), countIf(startsWith(v.vid, 'check/'))
+    FROM (
+        SELECT issue_key, result_id AS id FROM events.check_results FINAL
+        WHERE project = 'ACME' AND type = 'result.recorded' AND issued_at >= '2026-12-21 00:00:00' AND issued_at < '2026-12-22 00:00:00'
+    ) AS r
+    LEFT JOIN (
+        SELECT issue_key, v.vid AS vid, c.id AS id
+        FROM events.issue_timeline_rows FINAL ARRAY JOIN visits AS v ARRAY JOIN v.checks AS c
+        WHERE project = 'ACME'
+    ) AS v ON v.issue_key = r.issue_key AND v.id = r.id
+)
+ORDER BY record
 ```
