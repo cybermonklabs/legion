@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `mergeBotRunSubject(token, event)` is the subject of an event of a merge bot runner's run for the
+  Legion deployment whose project token is `token`: `notifications.legion.<token>.mergebot.run.<event>`,
+  for `started`, `finished` and `unavailable` (`MergeBotRunSubject` in the `Subject` union).
+  `bun run gen:go` writes it into Go as `MergeBotRunSubject`, and both languages hold it to the
+  shared rows of `fixtures/subject-project.json`.
+time: 2026-12-20T06:27:30Z
+custom:
+  Issue: INFRA-6469

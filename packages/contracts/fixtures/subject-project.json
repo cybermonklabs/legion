@@ -63,6 +63,16 @@
       "fn": "legionWorkerSubject",
       "args": ["legion"],
       "want": "notifications.legion.legion.worker"
+    },
+    {
+      "fn": "mergeBotRunSubject",
+      "args": ["infra", "started"],
+      "want": "notifications.legion.infra.mergebot.run.started"
+    },
+    {
+      "fn": "mergeBotRunSubject",
+      "args": ["priv", "finished"],
+      "want": "notifications.legion.priv.mergebot.run.finished"
     }
   ],
   "issueProject": [

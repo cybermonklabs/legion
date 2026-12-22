@@ -45,11 +45,14 @@
 #                      default); its sha256 is printed on each ARM line, and an arm it does not
 #                      apply to is refused
 #   LOAD_TURN_PATCH    the temporary rig-only patch that logs each fact holding the fact turn longer
-#                      than 5 s (50 ms in a smoke, so its short run writes the line too),
-#                      scripts/e2e/admission-pass-load-turn-holder.patch of this checkout by
-#                      default, applied after the sleeps to the arms LOAD_TURN_PATCH_ARMS names
-#                      (`base head`, the default, `head`, or `none`); its sha256, or none, is
-#                      printed on each ARM line
+#                      than 5 s (50 ms in a smoke, so its short run writes the line too). Each arm
+#                      applies the patch of its own tree
+#                      (scripts/e2e/admission-pass-load-turn-holder.patch of that arm's commit),
+#                      because the patch instruments the tree it lives in; LOAD_TURN_PATCH names
+#                      one patch for both arms instead. It is applied after the sleeps to the arms
+#                      LOAD_TURN_PATCH_ARMS names (`base head`, the default, `head`, or `none`);
+#                      the patch's sha256, or none, is printed on each ARM line, and an arm its
+#                      patch does not apply to is refused by name
 #   LOAD_RANK_PATCH    the temporary rig-only patch that logs each ask the rank reader takes,
 #                      scripts/e2e/admission-pass-load-rank-reader.patch of this checkout by
 #                      default, applied after the turn patch to the arms LOAD_RANK_PATCH_ARMS names
@@ -98,7 +101,7 @@ delay=${LOAD_DELAY_MS:-1}
 live_issues_y=${LOAD_LIVE_ISSUES_SLEEP:-0s}
 pass_read_x=${LOAD_PASS_READ_SLEEP:-0s}
 sleep_patch=${LOAD_SLEEP_PATCH:-$here/admission-pass-load-read-sleeps.patch}
-turn_patch=${LOAD_TURN_PATCH:-$here/admission-pass-load-turn-holder.patch}
+turn_patch=${LOAD_TURN_PATCH:-}
 turn_arms=${LOAD_TURN_PATCH_ARMS:-base head}
 case "$turn_arms" in
   'base head' | head | none) ;;
@@ -200,13 +203,26 @@ tree_of() {
   git -C "$source_dir" archive "$commit" | tar -x -C "$dir"
 }
 
-# patch_tree applies the patch FILE to the arm's tree DIR, or refuses the arm; git apply works
-# outside a repository, and the ceiling keeps it from taking a repository that holds LOAD_WORK for
-# the tree's own.
+# patch_tree applies the patch FILE to the arm's tree DIR, or refuses the arm by name, naming the
+# files of FILE's diff that the arm's tree does not hold; git apply works outside a repository, and
+# the ceiling keeps it from taking a repository that holds LOAD_WORK for the tree's own.
 patch_tree() {
-  local file=$1 dir=$2 what=$3
-  (cd "$dir" && GIT_CEILING_DIRECTORIES=$work git apply --verbose "$file") ||
-    fail "prerequisites: $what does not apply to the $(basename "$dir") tree"
+  local file=$1 dir=$2 what=$3 arm absent
+  arm=$(basename "$dir")
+  (cd "$dir" && GIT_CEILING_DIRECTORIES=$work git apply --verbose "$file") || {
+    absent=$(files_absent "$file" "$dir")
+    [ -z "$absent" ] || absent=": the $arm tree has no $absent"
+    fail "prerequisites: $what does not apply to the $arm tree$absent"
+  }
+}
+
+# files_absent lists the files FILE's diff changes that the tree DIR does not hold, comma
+# separated, and nothing where it holds every one of them.
+files_absent() {
+  local file=$1 dir=$2 path
+  while read -r path; do
+    [ -e "$dir/$path" ] || printf '%s\n' "$path"
+  done < <(sed -n 's|^--- a/||p' "$file" | sort -u) | paste -sd, - | sed 's/,/, /g'
 }
 
 # The temporary refresh timing line, in the non-test Go sources alone: the readers' tests and the
@@ -218,17 +234,38 @@ instrumented() {
 [ -f "$sleep_patch" ] || fail "prerequisites: LOAD_SLEEP_PATCH names no file: $sleep_patch"
 sleep_patch=$(cd "$(dirname "$sleep_patch")" && pwd)/$(basename "$sleep_patch")
 sleep_hash=$(sha256sum "$sleep_patch" | awk '{print $1}')
-turn_hash=none
 turn_long=5s
 [ "$mode" != smoke ] || turn_long=50ms
-if [ "$turn_arms" != none ]; then
+if [ -n "$turn_patch" ]; then
   [ -f "$turn_patch" ] || fail "prerequisites: LOAD_TURN_PATCH names no file: $turn_patch"
   turn_patch=$(cd "$(dirname "$turn_patch")" && pwd)/$(basename "$turn_patch")
-  turn_hash=$(sha256sum "$turn_patch" | awk '{print $1}')
 fi
-# turn_of is the turn patch's sha256 an arm runs with, none where it runs without one.
+# turn_patch_of is the turn patch file an arm applies: the one LOAD_TURN_PATCH names, which both
+# arms take, or, by default, the patch of that arm's own tree. The patch instruments the tree it
+# lives in, and the arms are two commits whose instrumented sources differ, so one checkout's patch
+# does not fit the other arm.
+turn_patch_of() {
+  if [ -n "$turn_patch" ]; then
+    echo "$turn_patch"
+  else
+    echo "$work/$1/scripts/e2e/admission-pass-load-turn-holder.patch"
+  fi
+}
+declare -A turn_hashes=()
+# take_turn_patch applies ARM's turn patch to its tree, where LOAD_TURN_PATCH_ARMS names ARM, and
+# keeps its sha256 for the arm's ARM line.
+take_turn_patch() {
+  local arm=$1 file
+  turn_hashes[$arm]=none
+  [[ " $turn_arms " == *" $arm "* ]] || return 0
+  file=$(turn_patch_of "$arm")
+  [ -f "$file" ] || fail "prerequisites: the $arm arm's turn patch names no file: $file"
+  turn_hashes[$arm]=$(sha256sum "$file" | awk '{print $1}')
+  patch_tree "$file" "$work/$arm" "the turn patch"
+}
+# turn_of is the sha256 of the turn patch an arm ran with, none where it ran without one.
 turn_of() {
-  if [ "$turn_hash" != none ] && [[ " $turn_arms " == *" $1 "* ]]; then echo "$turn_hash"; else echo none; fi
+  echo "${turn_hashes[$1]:-none}"
 }
 rank_hash=none
 if [ "$rank_arms" != none ]; then
@@ -242,7 +279,7 @@ rank_of() {
 }
 tree_of "$head" "$work/head"
 patch_tree "$sleep_patch" "$work/head" "the read sleeps patch"
-[ "$(turn_of head)" = none ] || patch_tree "$turn_patch" "$work/head" "the turn patch"
+take_turn_patch head
 [ "$(rank_of head)" = none ] || patch_tree "$rank_patch" "$work/head" "the rank patch"
 # c-hot-tree's daemon logs each acknowledgement (the rig's acknowledgement record) unless
 # LOAD_ACK_RECORD=off, the control that leaves every envelope with no fact without a completion.
@@ -258,7 +295,7 @@ if [ -z "$base_reports" ] && [ "$mode" != c-keeps-up-9x ] && [ "$mode" != c-hot-
   base=$(git -C "$source_dir" rev-parse "$LOAD_BASE^{commit}")
   tree_of "$base" "$work/base"
   patch_tree "$sleep_patch" "$work/base" "the read sleeps patch"
-  [ "$(turn_of base)" = none ] || patch_tree "$turn_patch" "$work/base" "the turn patch"
+  take_turn_patch base
   [ "$(rank_of base)" = none ] || patch_tree "$rank_patch" "$work/base" "the rank patch"
   patch_hash=none
   if [ -n "${LOAD_BASE_PATCH:-}" ]; then
