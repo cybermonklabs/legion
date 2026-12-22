@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The review event decides the round, and the reviewer's handoff records its findings
@@ -54,7 +55,7 @@ func TestTheReviewEventDecidesAndTheCompletionRecordsItsFindings(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			review := func() {
 				t.Helper()
-				if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "github", "review", intake.PullRequestReview{
+				if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "review", intake.PullRequestReview{
 					Repo: "sjawhar/legion", Number: 42, State: tc.decision, CommitID: headOne, Author: testReviewApp, Body: "the review", Submitted: roundSubmitted(t, pool, reviewClaim, headOne),
 					SubmittedAt: reviewTestedAt}, engine); err != nil {
 					t.Fatalf("apply the review: %v", err)
@@ -62,7 +63,7 @@ func TestTheReviewEventDecidesAndTheCompletionRecordsItsFindings(t *testing.T) {
 			}
 			complete := func() {
 				t.Helper()
-				result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "api", "reviewer-handoff", intake.HandoffComplete{Generation: 1,
+				result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "reviewer-handoff", intake.HandoffComplete{Generation: 1,
 					Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}, completion(pool, engine, "reviewer-handoff"), engine)
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("the reviewer's completion = %+v, %v; want it recorded", result.Refusal, err)
@@ -946,7 +947,7 @@ func TestAnApprovalStandsOnlyForTheHeadItNames(t *testing.T) {
 						Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}
 				}
 				event := fmt.Sprintf("%d-%s", i, step)
-				result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", event, fact, completion(pool, engine, event), engine)
+				result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", event, fact, completion(pool, engine, event), engine)
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("%s = %+v, %v", step, result.Refusal, err)
 				}
@@ -980,7 +981,7 @@ func TestACommentLeavesTheRoundsRequestForChanges(t *testing.T) {
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
 	} {
 		id := fmt.Sprintf("step-%d", i)
-		if result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", id, fact, completion(pool, engine, id), engine); err != nil || result.Refusal != nil {
+		if result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", id, fact, completion(pool, engine, id), engine); err != nil || result.Refusal != nil {
 			t.Fatalf("step %d = %+v, %v", i, result.Refusal, err)
 		}
 	}
@@ -1017,7 +1018,7 @@ func TestAReviewFromAnEarlierRoundDeliveredAgainRecordsNothing(t *testing.T) {
 		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: headOne, Author: testReviewApp, Body: "round 2", Submitted: reviewerSubmitted(headOne)},
 	} {
 		id := fmt.Sprintf("step-%d", i)
-		if result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", id, fact, completion(pool, engine, id), engine); err != nil || result.Refusal != nil {
+		if result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", id, fact, completion(pool, engine, id), engine); err != nil || result.Refusal != nil {
 			t.Fatalf("step %d = %+v, %v", i, result.Refusal, err)
 		}
 		switch got := issuePhase(t, pool); {
@@ -1045,7 +1046,7 @@ func TestAReviewOutsideReviewingSendsNothingBack(t *testing.T) {
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
 	} {
 		id := fmt.Sprintf("step-%d", i)
-		if result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", id, fact, completion(pool, engine, id), engine); err != nil || result.Refusal != nil {
+		if result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", id, fact, completion(pool, engine, id), engine); err != nil || result.Refusal != nil {
 			t.Fatalf("step %d = %+v, %v", i, result.Refusal, err)
 		}
 	}
@@ -1053,7 +1054,7 @@ func TestAReviewOutsideReviewingSendsNothingBack(t *testing.T) {
 		t.Fatalf("the issue is in %s, want accepting", got)
 	}
 	before := implementerPass(t, pool)
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", "late", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12,
+	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", "late", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12,
 		State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: "too late", Submitted: reviewerSubmitted(headOne)}, engine); err != nil {
 		t.Fatalf("apply the late review: %v", err)
 	}
@@ -1098,7 +1099,7 @@ func TestAReviewWhileHeldFromReviewingDecidesTheRound(t *testing.T) {
 					}
 				}
 				id := fmt.Sprintf("held-%d", i)
-				result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", id, fact, completion(pool, engine, id), engine)
+				result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", id, fact, completion(pool, engine, id), engine)
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("fact %d (%T) = %+v, %v", i, fact, result.Refusal, err)
 				}
@@ -1128,7 +1129,7 @@ func TestAReopenedPullRequestKeepsItsNewestReview(t *testing.T) {
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
 	} {
 		id := fmt.Sprintf("reopen-%d", i)
-		result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", id, fact, completion(pool, engine, id), engine)
+		result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", id, fact, completion(pool, engine, id), engine)
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("fact %d (%T) = %+v, %v", i, fact, result.Refusal, err)
 		}
@@ -1164,7 +1165,7 @@ func TestARetryEndsARoundWhoseReviewerCompletedBeforeTheHold(t *testing.T) {
 				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
 			} {
 				id := fmt.Sprintf("early-%d", i)
-				result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", id, fact, completion(pool, engine, id), engine)
+				result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", id, fact, completion(pool, engine, id), engine)
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("fact %d (%T) = %+v, %v", i, fact, result.Refusal, err)
 				}
