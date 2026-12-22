@@ -1,37 +1,48 @@
 # @legion/contracts
 
-This package has no release of its own, so nothing renders its changelog entries: each stays
-readable as the fragment file that holds it, under `.changes/unreleased/`. `CHANGELOG.md` is the
-history before that and stops where the fragments begin.
+This package has no release of its own, so nothing renders its changelog entries:
+each stays readable as the fragment file that holds it, under `.changes/unreleased/`.
+`CHANGELOG.md` is the history before that and stops where the fragments begin.
 
 ## Commands
 
 Run each from this directory.
 
 - `bun test`; one file: `bun test src/dispatch-tools.test.ts`.
+
 - `bun run typecheck` and `bun run lint`.
+
 - `bun run gen:go` creates missing output directories and rewrites the files `scripts/gen-go.ts` generates.
   `bun run check:go` names a stale one and writes nothing.
-- `bun run gen:api` renders `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts`
-  again; a default developer `bun install` at the repository root runs it through the root
-  `package.json`'s postinstall. CI installs pass `--ignore-scripts` and use explicit producers.
+
+- `bun run gen:api` renders `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` again;
+  a default developer `bun install` at the repository root runs it through the root `package.json`'s postinstall.
+  CI installs pass `--ignore-scripts` and use explicit producers.
 
 ## Generated files
 
 Change the source and regenerate; never edit these by hand.
 
 - `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` (the
-  envelope), `internal/contracts/generated.go` (its aliases and every shared constant),
+  envelope's types and format-first decoder, from `schemas/envelope.schema.json`),
+  `listenerwire/native/envelope_generated.go` (only the schema's raw-field reading that
+  `StatedSender` uses), `internal/contracts/generated.go` (the aliases and shared constants),
   `internal/dispatch/toolspec/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
   and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),
   `internal/dispatch/text/dashboard-pages.json` (a copy of `src/dashboard-pages.json`, which the
-  server embeds) and `internal/dispatch/api/issue_tree_history_fields_generated_test.go` (the
+  server embeds), `internal/dispatch/api/issue_tree_history_fields_generated_test.go` (the
   inventory of the issue tree's members at a stored version, from
-  `src/dispatch-api-history-absent.ts`, which only the api package's tests compile), and here
-  `src/block-schema.generated.ts`.
+  `src/dispatch-api-history-absent.ts`, which only the api package's tests compile),
+  `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
+  `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`) and
+  `listenerwire/native/subjects_generated.go`, `records_generated.go` and `frames_generated.go`
+  (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
+  and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
+
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
+
 - `schemas/dispatch-openapi/` (`/api/v1`) and `schemas/dispatch-openapi-v2/` (`/api/v2`)
   hold one generated file per path and component, plus fixed metadata.
   In `packages/envoy`, `go run ./cmd/dispatch openapi` updates those entries.
@@ -47,17 +58,56 @@ Change the source and regenerate; never edit these by hand.
   cached action, and each Bun target that reads an assembled document takes its output as the
   overlay of its copy (`API_GENERATED` in `bazel/bun/defs.bzl`).
   Go contract tests read entries directly through Dispatch's `packages/envoy/internal/dispatch/openapifiles` package.
-- `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` are rendered from those
-  documents, one each, by `scripts/gen-api.ts` and are in no commit, so two branches that each add
-  a route never edit one generated file. The default developer root postinstall renders both;
-  CI installs skip lifecycle scripts and use explicit producers. The `typecheck` script of every
-  package that compiles one renders them first, so `bun run typecheck` reads the documents the
-  tree holds. A `tsc` run directly, or an editor, reads the last render: run `bun run gen:api`
-  after a pull or a branch switch that changes a document. Only type checks read the modules:
-  `src/dispatch-api.ts` and `src/dispatch-api-v2.ts` re-export them with `export type *`, so a type
-  check in a tree where no producer has rendered them fails naming one.
+
+- `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` are rendered from those documents, one each, by `scripts/gen-api.ts` and are in no commit, so two branches that each add a route never edit one generated file.
+  The default developer root postinstall renders both; CI installs skip lifecycle scripts and use explicit producers.
+  The `typecheck` script of every package that compiles one renders them first, so `bun run typecheck` reads the documents the tree holds.
+  A `tsc` run directly, or an editor, reads the last render: run `bun run gen:api` after a pull or a branch switch that changes a document.
+  Only type checks read the modules: `src/dispatch-api.ts` and `src/dispatch-api-v2.ts` re-export them with `export type *`, so a type check in a tree where no producer has rendered them fails naming one.
+
 - `scripts/adopt-api-layout.sh` removes the generated aggregates and TypeScript modules
   from a merge of main into an older branch, with git or jj.
+
+## Native envelope and refusal readers
+
+`decodeEnvelope(body)` reads an envelope's optional `format` before validating the remaining fields.
+An absent format means 1; a JSON integer spelling such as `1.0` or `1e0` also means 1.
+An invalid format or supported body throws a malformed-body error.
+A higher format throws `UnsupportedEnvelopeFormatError`, whose `format` tells the caller which reader it needs.
+Supported delivered envelopes still ignore unknown keys, including keys nested in `sender`.
+The Go twins, `DecodeEnvelope` and `UnsupportedEnvelopeFormatError`, are generated into `listenerwire`.
+`listenerwire.Envelope` takes `format` only by that exact key, leaves case variants as unknown fields, and still encodes the lowercase field when it is set.
+`EnvelopeSchema` and its inferred TypeScript type come from the same schema; no handwritten envelope validator remains.
+
+`statedSender(body)` and `native.StatedSender(body)` return `sender.session_id`, unchanged, only from a supported envelope as the generated `EnvelopeSchema` reads it.
+They return the empty string for any other body and for an envelope with no sender.
+Fan-out and the role service hash that string, so both readers apply the schema's runtime rules rather than the legacy Go `Validate`:
+a timestamp is any JSON number whose double is whole and within ±(2^53 − 1), `0`, `1.0` and `1e3` included;
+a nonempty string may be white space;
+known keys match by case, unknown keys are ignored, and the last of a repeated key counts;
+and `expects_reply` is `false`, `"optional"` or `"required"`.
+The Go reader validates the raw fields with code that the generator writes from the schema into `listenerwire/native`, which holds no typed envelope.
+A body that is not UTF-8, or that opens more than 10,000 objects and arrays, is no envelope, and a sender with no UTF-8 encoding gives the empty string.
+`statedSender` takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate.
+An envelope's sender id remains any nonempty envelope string, not a native session-id token.
+`sourcePublicationId(msgId, sourceStreamId, sourceSeq)` returns `{ publicationId, msgIdRefused }`.
+Its Go twin is `SourcePublicationID(msgID, sourceStreamID string, sourceSeq uint64) (PublicationID, bool)`.
+An absent or empty message id selects the position with no refusal; invalid UTF-8 selects the position with the refusal flag set for `msg_id_refused`.
+TypeScript accepts wire ids as `Uint8Array` as well as strings, and refuses lone-surrogate strings instead of replacing their bytes.
+
+`decodeDeadLetter` and `encodeDeadLetter` share the session, role and inherited forms with Go's `DeadLetter` codec.
+Every record carries `form`, `identity`, `recipient`, `mailbox_stream_id`, `reason` and `sender_routing`, never the refused payload.
+`identity` names `mailbox_subject` and `mailbox_seq`, plus the refusing `context` for session and inherited forms.
+A session or inherited recipient names `session_id` and `context`; a role recipient names `project` and `role`.
+`reason.kind` is the refusal reason, with a required `case` for `agent_input_refused` and no case for other reasons.
+Sender routing names `session_id` and the concrete notification `subject` on which to tell that sender.
+`deadLetterIdentity` and `DeadLetterIdentity` return the canonical JSON identity, excluding the mailbox stream incarnation.
+Two predecessor mailboxes at one sequence therefore remain distinct, while a repeated report retains its identity.
+
+Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role receipt answers, the catch-up forms and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
+Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.
+Of two fields a record does not name, the refusal names the first in the byte order of their UTF-8, as Go's does, so one body is refused alike in both languages.
+The shared vectors in `fixtures/envoy-native/` hold both readers to these refusals; a vector's `splice` puts raw bytes in place of a marker in its text, and its `reason` ends each decoder's refusal.
 
 ## Browser snippet authority and accounts
 
@@ -84,8 +134,8 @@ The GET route's identity refusals also apply to DELETE.
 
 ## GitHub Topic Hierarchy
 
-The GitHub receiver publishes per-resource topics. Consumers subscribe at the
-granularity they need using wildcard patterns.
+The GitHub receiver publishes per-resource topics.
+Consumers subscribe at the granularity they need using wildcard patterns.
 
 ### Base subjects
 
@@ -132,10 +182,9 @@ The `*` wildcard matches exactly one level.
 A session's topic reaches `ci` subjects only when it names `ci` as its kind: a `*` or `>` before the owner position, a `>` at the owner or repository position, or a wildcard at the kind position does not reach them.
 A `*` in the owner or repository position does: `notifications.github.acme.*.ci.>` receives the CI copies of every repository of `acme`.
 
-`{owner}` and `{repo}` are each one level: a dot in either is written `_`, as
-`sanitizeSubjectSegment` writes one, so `sjawhar/.github` publishes under
-`notifications.github.sjawhar._github`. The spelling is lossy (`a.b` and `a_b`
-share one), so a consumer takes the repository from the payload's `repo`.
+`{owner}` and `{repo}` are each one level:
+a dot in either is written `_`, as `sanitizeSubjectSegment` writes one, so `sjawhar/.github` publishes under `notifications.github.sjawhar._github`.
+The spelling is lossy (`a.b` and `a_b` share one), so a consumer takes the repository from the payload's `repo`.
 
 ### Repository authority payloads
 
@@ -167,18 +216,44 @@ A page built before the type existed reads it as an unknown event and offers a r
 
 ### CI check settlement
 
-`notifications.github.{owner}.{repo}.pr.{number}.checks` publishes once a commit of the pull request has its recorded checks and suites settle after the quiet period, whether or not that commit is still the head. The payload's `sha` names the commit, and a consumer decides which commit a settlement stands for.
+`notifications.github.{owner}.{repo}.pr.{number}.checks` publishes once a commit of the pull request has its recorded checks and suites settle after the quiet period, whether or not that commit is still the head.
+The payload's `sha` names the commit, and a consumer decides which commit a settlement stands for.
 
-The payload's `check_runs` names the latest run of each check that has a run id, as `{name, id, conclusion, app_id}`, sorted by name. `conclusion` is GitHub's own word for that run (`success`, `failure`, `neutral`, `cancelled`, `skipped`, `timed_out`, `action_required`, `startup_failure` or `stale`), passed on as GitHub gave it, a word GitHub adds later included; `fixtures/checks-settlement/listener-rules.json` holds one, `a_conclusion_github_adds_later`. It is left out where the listener's record holds no word for the run, and a listener of an earlier release sends it for no run. `app_id` is the id of the GitHub App that posted the run, a number, as a base branch's rules name a required check's App (`integration_id`). It is left out where the listener's record names no App for the run, a listener of an earlier release sends it for no run, and the snapshot does not include it. A consumer shows a check by its word and decides by the groups, not by the word: the groups `failed`, `running`, `passed`, `queued`, `cancelled` and `skipped` are the listener's rule, so a word a consumer does not know still lands in one group, and a completed run whose word the listener does not know is in `failed`. `skipped` names each check whose run GitHub concluded `skipped` or `neutral`, neither of which proves a pass: a `skipped` run ran nothing on the commit, and a `neutral` run ran and proved nothing, so a consumer that names them apart reads the word. A listener of an earlier release puts a `neutral` run in `passed`.
+The payload's `check_runs` names the latest run of each check that has a run id, as `{name, id, conclusion, app_id}`, sorted by name.
+`conclusion` is GitHub's own word for that run (`success`, `failure`, `neutral`, `cancelled`, `skipped`, `timed_out`, `action_required`, `startup_failure` or `stale`), passed on as GitHub gave it, a word GitHub adds later included;
+`fixtures/checks-settlement/listener-rules.json` holds one, `a_conclusion_github_adds_later`.
+It is left out where the listener's record holds no word for the run, and a listener of an earlier release sends it for no run.
+`app_id` is the id of the GitHub App that posted the run, a number, as a base branch's rules name a required check's App (`integration_id`).
+It is left out where the listener's record names no App for the run, a listener of an earlier release sends it for no run, and the snapshot does not include it.
+A consumer shows a check by its word and decides by the groups, not by the word:
+the groups `failed`, `running`, `passed`, `queued`, `cancelled` and `skipped` are the listener's rule, so a word a consumer does not know still lands in one group, and a completed run whose word the listener does not know is in `failed`.
+`skipped` names each check whose run GitHub concluded `skipped` or `neutral`, neither of which proves a pass:
+a `skipped` run ran nothing on the commit, and a `neutral` run ran and proved nothing, so a consumer that names them apart reads the word.
+A listener of an earlier release puts a `neutral` run in `passed`.
 
-The payload's `concluded_runs` names each check whose latest run GitHub concluded exactly `skipped` while an older run of the same name (a lower id) concluded otherwise, as `{name, id, conclusion, group}` of the newest such older run, sorted by name. A workflow run of the `pull_request` event can skip a job that a `workflow_dispatch` run of the same commit runs, and the skipped job's check run can have the higher id, so `check_runs` and the groups name the skipped run and say nothing of the dispatched run's result. `conclusion` is GitHub's word for that older run, and `group` is the group the listener's rule puts that run in: `passed`, `failed`, `cancelled`, or `skipped` for a `neutral` run. A consumer decides by `group`, as it decides by the groups, not by the word. A `neutral` run is not skipped here: a check whose latest run is `neutral` has no entry, and a `neutral` older run under a `skipped` one is an entry in the group `skipped`. `check_runs`, the groups and `failing_checks` are the same with the field and without it. The field is left out when no check has such a run; `fixtures/checks-settlement/failed-run-under-skipped-run.json` holds a settlement with it. A consumer of an earlier release ignores the field and decides as before, and a listener of an earlier release sends it for no check.
+The payload's `concluded_runs` names each check whose latest run GitHub concluded exactly `skipped` while an older run of the same name (a lower id) concluded otherwise, as `{name, id, conclusion, group}` of the newest such older run, sorted by name.
+A workflow run of the `pull_request` event can skip a job that a `workflow_dispatch` run of the same commit runs, and the skipped job's check run can have the higher id, so `check_runs` and the groups name the skipped run and say nothing of the dispatched run's result.
+`conclusion` is GitHub's word for that older run, and `group` is the group the listener's rule puts that run in: `passed`, `failed`, `cancelled`, or `skipped` for a `neutral` run.
+A consumer decides by `group`, as it decides by the groups, not by the word.
+A `neutral` run is not skipped here: a check whose latest run is `neutral` has no entry, and a `neutral` older run under a `skipped` one is an entry in the group `skipped`.
+`check_runs`, the groups and `failing_checks` are the same with the field and without it.
+The field is left out when no check has such a run; `fixtures/checks-settlement/failed-run-under-skipped-run.json` holds a settlement with it.
+A consumer of an earlier release ignores the field and decides as before, and a listener of an earlier release sends it for no check.
 
-The payload's `statuses` names each commit status the record holds for that commit, as `{context, state, created_at}` in context order, with `state` one of `success`, `failure` and `error` and `created_at` GitHub's RFC 3339 text of when it created the status. The field is left out when the record holds no status. A commit status is no check run: `check_runs`, the status groups and the failing names hold check runs alone, and a status and a check run of one name are two entries. A status has no id, so `created_at` orders two statuses of one context, never `generation`: a settlement that names a context a consumer keeps no status of for that commit, or one with a later `created_at` than the status it keeps of that context, changes those statuses alone where its attempt set is older than the one the consumer keeps, or the same at a `generation` no higher than the kept one, and is newer, and applied whole, only where its attempt set is newer or mixed, or the same at a higher `generation`. A consumer merges the `statuses` of each settlement it applies into the statuses it keeps, one context at a time: the entry with the later `created_at` stands, on an equal one the settlement's where it is applied whole and the kept one where it changes those statuses alone, and a context the settlement leaves out stays as kept (the Legion daemon's `ClassifySettlement` and `mergedStatuses`, `packages/daemon/internal/classify/settlement.go`). Dispatch's CI reconcile records the statuses from GitHub's read of each open head, since GitHub's `status` webhook event names no pull request. `fixtures/checks-settlement/listener-rules.json` holds a settlement with statuses.
+The payload's `statuses` names each commit status the record holds for that commit, as `{context, state, created_at}` in context order, with `state` one of `success`, `failure` and `error` and `created_at` GitHub's RFC 3339 text of when it created the status.
+The field is left out when the record holds no status.
+A commit status is no check run: `check_runs`, the status groups and the failing names hold check runs alone, and a status and a check run of one name are two entries.
+A status has no id, so `created_at` orders two statuses of one context, never `generation`:
+a settlement that names a context a consumer keeps no status of for that commit, or one with a later `created_at` than the status it keeps of that context, changes those statuses alone where its attempt set is older than the one the consumer keeps, or the same at a `generation` no higher than the kept one, and is newer, and applied whole, only where its attempt set is newer or mixed, or the same at a higher `generation`.
+A consumer merges the `statuses` of each settlement it applies into the statuses it keeps, one context at a time:
+the entry with the later `created_at` stands, on an equal one the settlement's where it is applied whole and the kept one where it changes those statuses alone, and a context the settlement leaves out stays as kept (the Legion daemon's `ClassifySettlement` and `mergedStatuses`, `packages/daemon/internal/classify/settlement.go`).
+Dispatch's CI reconcile records the statuses from GitHub's read of each open head, since GitHub's `status` webhook event names no pull request.
+`fixtures/checks-settlement/listener-rules.json` holds a settlement with statuses.
 
 ## Slack Topic Hierarchy
 
-The Slack receiver publishes channel-level and thread-level topics. Consumers
-subscribe at the granularity they need using wildcard patterns.
+The Slack receiver publishes channel-level and thread-level topics.
+Consumers subscribe at the granularity they need using wildcard patterns.
 
 ### Base subjects
 
@@ -197,10 +272,8 @@ subscribe at the granularity they need using wildcard patterns.
 | Thread mention (`app_mention` in thread) | Channel topic + `notifications.slack.{team}.{channel}.thread.{normalized_ts}.mention` |
 | Standalone message (no `thread_ts`) | Channel topic only (no thread envelope) |
 
-**Thread timestamp normalization:** Slack `thread_ts` values contain dots
-(e.g., `1234567890.123456`) which conflict with NATS segment separators. The
-`slackThreadSubject` helper normalizes by replacing `.` with `_`
-(→ `1234567890_123456`), making the thread identifier a single NATS segment.
+**Thread timestamp normalization:** Slack `thread_ts` values contain dots (e.g., `1234567890.123456`) which conflict with NATS segment separators.
+The `slackThreadSubject` helper normalizes by replacing `.` with `_` (→ `1234567890_123456`), making the thread identifier a single NATS segment.
 
 ### Subscription granularity
 

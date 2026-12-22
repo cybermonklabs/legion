@@ -338,7 +338,7 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 // already hold the old name. If no write covers the new name, replay the last publication.
 func renamePullReferences(ctx context.Context, tx pgx.Tx, issue, from, to string, number int) (renamed, republished int, err error) {
 	const pr = `lower(s.pr_repo) = lower($2) and s.pr_number in (select number from moved)`
-	const given = `lower(s.given_pull_repo) = lower($2) and s.given_pull_number in (select number from moved)`
+	const given = `s.given_pull_known and lower(s.given_pull_repo) = lower($2) and s.given_pull_number in (select number from moved)`
 	launch := hasMovedAttestationPullSQL("s.attestation_pulls")
 	const moved = `with moved as (
 		select number from pull_requests where issue = $1 and lower(repo) = lower($3) and ($4::integer = 0 or number = $4)

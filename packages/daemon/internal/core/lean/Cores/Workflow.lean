@@ -256,6 +256,10 @@ import Cores.Workflow.RoundMembers
 import Cores.Workflow.Witnesses.RoundMembers
 import Cores.Workflow.Faults.SharesOutsideRound
 import Cores.Workflow.Faults.WaitsOutsideRound
+import Cores.Workflow.OwnPullChange
+import Cores.Workflow.Faults.LateCloseCleared
+import Cores.Workflow.Faults.LateMergeCleared
+import Cores.Workflow.Faults.LateOwnMergeDropped
 import Cores.Workflow.SignOffJoined
 import Cores.Workflow.Faults.SignOffRefused
 import Cores.Workflow.Faults.SignOffBeforeJoin

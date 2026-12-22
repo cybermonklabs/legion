@@ -14,13 +14,10 @@ import (
 // compareVersion reads into given the plan in force at fact's generation and what fact's version
 // changes over it (versionRefusal's second and third paragraphs), and answers the refusal that
 // comparison makes, nil for none. Before the first step that will run the version, a version in
-// force that only earlier owners gave is passed over (passedOver), and the version is judged as the
-// first plan of that step: before the generation's first step, and for every plan waiting at
-// generation 0, whose first step is the next one. Those owners are judged in the tree that step
-// runs in: the giver's tree for a plan waiting for its release (givenVersion.released), the
-// issue's own otherwise. A give of the version in force itself is taken (sameVersion), and compares
-// nothing. A later version is compared with the plan in force only where the route read that
-// version before the fact (intake.HeldPlan.Reads), and else refused (intake.HeldPlanChanged).
+// force that only earlier owners gave is passed over. The first plan may not leave out a task
+// with work that the first step would otherwise carry. A plan waiting at generation 0 is judged
+// for the run that will take it, in the giver's tree if the plan waits for a release. Later
+// versions are judged against the same version the route read.
 //
 // Each implementation task has at least one step that attests its work, and compareVersion holds
 // each version to it in the same three cases: a first plan is refused for each task no step attests
@@ -32,34 +29,54 @@ import (
 // (record.AttestingStep), and a step it writes at the type its role has now. The refused tasks are
 // given.unattested, which versionRefusal logs where its answer is that refusal (refusedUnattested),
 // and the warned ones given.warned, which planGiven logs once the version is taken
-// (warnUnattested). A later version's reasons of attestation come after the comparison's other
-// reasons, in one refusal.
+// (warnUnattested). A version's reasons of attestation come after the comparison's other reasons:
+// a first plan that leaves out work is refused for that work alone, and a later version's reasons
+// of attestation follow its other reasons in one refusal.
 //
-// When both block IDs are known, plan.CompareTasks keeps the held ID for a run Dispatch dates
-// from at or before the held version: Legion already took that run (plan.Task.Replaces). A later
-// occurrence also keeps the held ID if record.PlanTask.CanRemoveFromPlan is false: a refused
-// removal never took effect. givenRows writes the resulting IDs.
+// A version removes a task where it leaves the task's slug out and where it gives the slug to a new
+// block (plan.TaskChanges.Removes), and removalRefusal decides both alike. When both block IDs are
+// known, plan.CompareTasks keeps the held ID for a run Dispatch dates from at or before the held
+// version: Legion already took that run (plan.Task.Replaces). A later occurrence also keeps the
+// held ID where removalRefusal would refuse the held task's removal: a refused removal never took
+// effect. givenRows writes the resulting IDs.
 func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
 	var err error
+	var work issueWork
 	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
 		return nil, err
 	}
-	if given.stored != nil && given.issue != nil && (!given.recorded || beforeItsWork(*given.issue)) {
-		judged := *given.issue
-		if given.released {
-			judged.Tree = fact.Adopting
-		}
-		earlier, err := record.GivenByEarlierOwners(ctx, e.store, tx, given.stored.Version, judged)
+	judged := given.issue
+	if given.released {
+		released := *judged
+		released.Tree = fact.Adopting
+		judged = &released
+	}
+	if given.stored != nil && judged != nil && (!given.recorded || beforeItsWork(*judged)) {
+		earlier, err := record.GivenByEarlierOwners(ctx, e.store, tx, given.stored.Version, *judged)
 		if err != nil {
 			return nil, err
+		}
+		if earlier && given.recorded {
+			choice, err := e.selectFirstPlan(ctx, tx, judged, false, &work)
+			if err != nil {
+				return nil, err
+			}
+			if len(choice.kept) != 0 && choice.plan.Version.Generation == given.stored.Version.Generation {
+				earlier = false
+			}
 		}
 		if earlier {
 			given.passedOver, given.stored = &given.stored.Version, nil
 		}
 	}
 	if given.stored == nil {
-		if given.recorded && !beforeItsWork(*given.issue) {
-			return intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans(given.issue.Key)}), nil
+		if judged != nil {
+			if given.recorded && !beforeItsWork(*judged) {
+				return intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans(judged.Key)}), nil
+			}
+			if refusal, err := e.firstPlanRefusal(ctx, tx, fact, judged, &work); err != nil || refusal != nil {
+				return refusal, err
+			}
 		}
 		if given.unattested = plan.Unattested(fact.Plan, e.cfg.Deployment); len(given.unattested) > 0 {
 			return intake.PlanRefused(given.unattested), nil
@@ -68,6 +85,11 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 	}
 	if given.taken = sameVersion(given.stored.Version, fact.Plan); given.taken {
 		given.warned = plan.UnattestedKept(fact.Plan, e.cfg.Deployment, given.stored.StepTypes())
+		// Another giver moves a pending version's given_at forward. That can select it over a
+		// later run's plan, unlike an unchanged replay by one of the version's existing givers.
+		if !given.recorded && judged != nil && !slices.Contains(given.stored.Version.Givers(), fact.GivenBy) {
+			return e.firstPlanRefusal(ctx, tx, fact, judged, &work)
+		}
 		return nil, nil
 	}
 	if refusal := laterVersionRefusal(fact.Issue, given.stored.Version, fact.Plan); refusal != nil {
@@ -76,26 +98,50 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 	if given.unread = !fact.Held.Reads(given.stored.Version); given.unread {
 		return intake.PlanRefused([]plan.Refusal{intake.HeldPlanChanged(fact.Issue, fact.Held, given.stored.Version)}), nil
 	}
+	if !given.recorded && judged != nil {
+		if refusal, err := e.firstPlanRefusal(ctx, tx, fact, judged, &work); err != nil || refusal != nil {
+			return refusal, err
+		}
+	}
 	held := heldPlan(given.stored, fact.Held)
+	var keepErr error
 	fact.Plan, given.taskDiff = plan.CompareTasks(held, fact.Plan, func(id string) bool {
 		task, ok := given.stored.TaskOf(id)
-		return ok && !task.CanRemoveFromPlan()
+		if !ok || keepErr != nil {
+			return false
+		}
+		finished, reason, err := e.removalRefusal(ctx, tx, judged, fact, task, &work)
+		keepErr = err
+		return finished != nil || reason.Reason != ""
 	})
-	var running []plan.Refusal
+	if keepErr != nil {
+		return nil, keepErr
+	}
+	var refused []plan.Refusal
 	for _, id := range given.taskDiff.Changed {
 		task, ok := given.stored.TaskOf(id)
-		removing := given.taskDiff.Removes(id)
-		if !ok || (removing && task.CanRemoveFromPlan()) {
+		if !ok {
 			given.changed = append(given.changed, id)
+			continue
+		}
+		if given.taskDiff.Removes(id) {
+			finished, reason, err := e.removalRefusal(ctx, tx, judged, fact, task, &work)
+			if err != nil {
+				return nil, err
+			}
+			if finished != nil {
+				return finished, nil
+			}
+			if reason.Reason != "" {
+				refused = append(refused, reason)
+			} else {
+				given.changed = append(given.changed, id)
+			}
 			continue
 		}
 		state := task.State
 		if refusal := intake.FinishedTask(fact.Issue, id, state, intake.ChangeOfTask); refusal != nil {
 			return refusal, nil
-		}
-		if removing {
-			running = append(running, plan.RunningTaskChanged(id))
-			continue
 		}
 		// A held task is read as a running one (record.TaskState.RunningOrHeld): it stands at its
 		// place, as a running task of a held issue does.
@@ -104,19 +150,19 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 			continue
 		}
 		if refusal := plan.RunningChange(held, fact.Plan, id); refusal != nil && !e.definesRefusedRole(*fact, given.stored, task, held) {
-			running = append(running, *refusal)
+			refused = append(refused, *refusal)
 			continue
 		}
 		given.textOnly = append(given.textOnly, id)
 	}
-	running = append(running, mergeMovedFromRunning(given.stored, fact.Plan, running)...)
-	running = append(running, mergeMovedToPassed(given.stored, fact.Plan, running)...)
+	refused = append(refused, mergeMovedFromRunning(given.stored, fact.Plan, refused)...)
+	refused = append(refused, mergeMovedToPassed(given.stored, fact.Plan, refused)...)
 	if given.issue != nil {
-		moved, err := e.startedTasksMoved(*given.issue, *fact, *given, running)
+		moved, err := e.startedTasksMoved(*given.issue, *fact, *given, refused)
 		if err != nil {
 			return nil, err
 		}
-		running = append(running, moved...)
+		refused = append(refused, moved...)
 	}
 	stored := given.stored.StepTypes()
 	kept := make(plan.StepTypes, len(stored))
@@ -126,9 +172,9 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		}
 	}
 	given.unattested, given.warned = plan.UnattestedSince(fact.Plan, held, e.cfg.Deployment, stored, kept)
-	running = append(running, given.unattested...)
-	if len(running) > 0 {
-		return intake.PlanRefused(running), nil
+	refused = append(refused, given.unattested...)
+	if len(refused) > 0 {
+		return intake.PlanRefused(refused), nil
 	}
 	return nil, nil
 }

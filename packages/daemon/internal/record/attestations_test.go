@@ -525,7 +525,7 @@ func TestAttestationPullNamesFollowARepositoryRenameOrPullRequestMove(t *testing
 				}
 				f.report("pass", x, y)
 				_, err := f.tx.Exec(ctx, `update step_starts set given_pull_known = true, given_pull_repo = $2, given_pull_number = 41
-					where issue = $1 and task = 'c'`, f.issue.Key, f.issue.GitHubRepo)
+					where issue = $1 and task = 'c'`, f.issue.Key, "Acme/Widgets")
 				must(t, err)
 				if all {
 					_, err = RenameIssueRepository(ctx, f.tx, f.issue.Key, from, to)
@@ -838,6 +838,7 @@ func TestAttestationPublicationUsesTheAdjudicatedStepNotTheStandingEntry(t *test
 		{name: "unnamed pass", entry: 2, verdict: "pass"},
 		{name: "unnamed failure", entry: 2, verdict: "fail"},
 		{name: "unknown reported step", step: "b2f976d1-52fa-4b01-ac1f-000000000099", entry: 2, verdict: "pass"},
+		{name: "unnamed pass without own or input pull", entry: 2, verdict: "pass", noOwnOrInput: true},
 		{name: "unnamed failure without own or input pull", entry: 2, verdict: "fail", noOwnOrInput: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -907,7 +908,11 @@ func TestAttestationPublicationUsesTheAdjudicatedStepNotTheStandingEntry(t *test
 						t.Fatalf("the unidentified verdict was not kept locally: %+v", local)
 					}
 					if test.verdict == "pass" {
-						queued = append(queued, earlier...)
+						if test.noOwnOrInput {
+							queued = append(earlier, queued...)
+						} else {
+							queued = append(queued, earlier...)
+						}
 					}
 					n, err := f.records.QueueOpenAttestations(ctx, f.tx, f.issue.Project)
 					must(t, err)

@@ -865,13 +865,15 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // anything is written (earlierRunChange, decision
 // dispatch://INFRA-5910/comment/79bdb032-dba3-46c4-9d5d-3571b2c0bf3e): the pull request is no part
 // of that run, so its row goes as a clear takes a row, and the merge itself moves nothing, opens
-// no check and tells nobody. The merge is placed by GitHub's merged_at alone (fact.MergedAt): the
-// head_updated_at the row holds is when GitHub last changed the pull request before the merge, a
-// bound below the merge's time and not that time, so a head pushed before the run began says
-// nothing of when GitHub merged it, and a merge event with no merged_at is of the run, as a close
-// event with no updated_at is (earlierRunChange). A leave uses the same eligibility rule
-// (madeInRun), without substituting head_updated_at for an absent merged_at; the legacy fallback
-// remains for ordering merges (record.MergeMadeAt). A redelivered merge changes nothing.
+// no check and tells nobody. The merge of the own pull request of a task standing at its merge is a
+// merge whatever its date (earlierRunChange never clears that row): it is recorded and the task's
+// merge is taken, as a merge of the run is. The merge is placed by GitHub's merged_at alone
+// (fact.MergedAt): the head_updated_at the row holds is when GitHub last changed the pull request
+// before the merge, a bound below the merge's time and not that time, so a head pushed before the
+// run began says nothing of when GitHub merged it, and a merge event with no merged_at is of the
+// run, as a close event with no updated_at is (earlierRunChange). A leave uses the same eligibility
+// rule (madeInRun), without substituting head_updated_at for an absent merged_at; the legacy
+// fallback remains for ordering merges (record.MergeMadeAt). A redelivered merge changes nothing.
 //
 // It records the head the merge names, as a close does (closed). A synchronize or a push of that
 // head can be lost or wait behind a backlog, and after the merge nothing else moves the record's
@@ -1812,7 +1814,9 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 // updated_at. The close's own moment, its closed_at where the fact carries one (a read's) and else
 // its updated_at (a webhook's), places it before the run (the link read places its close the same
 // way, linkReadChangedAt) and says whether it repeats the close the record holds. A close with no
-// clock is of the run.
+// clock is of the run. The close of the own pull request of a task standing at its merge is a close
+// whatever its date (earlierRunChange never clears that row): it keeps the row closed and tells the
+// architect, as a close of the run does.
 //
 // The close of another task's pull request after the own pull request of the task that merges has
 // merged, into no other issue's branch, is the close that merge queued, which Legion makes itself
@@ -2039,6 +2043,14 @@ func (e *Engine) closedAfterMerge(ctx context.Context, tx pgx.Tx, issue record.I
 // and tells nobody: no `pr-merged`, no base-merged notice and no close notice. It answers whether it
 // applied; a merged row, a change of no known time, and a pull request whose issue the record does
 // not hold, are the handler's as before.
+//
+// It never clears the own pull request of a task standing at its merge (ownOfRow's atMerge: the own
+// of the task that merges, which awaits its merge, held from merging included): such a row is the
+// one merge that task waits for, and with it gone nothing
+// moves the task again, no merger is owed a turn and nobody is told. Its merge or close is the task's
+// whatever its date, and its handler takes it as it takes a change of the run: a close keeps the row
+// closed and tells the architect (`pr-closed-others-open`, or `pr-closed-unmerged` at the end of the
+// branch read or at once), and a merge keeps the row merged and takes the task's merge (closeMerged).
 func (e *Engine) earlierRunChange(ctx context.Context, tx pgx.Tx, pr record.PullRequest, what string, made time.Time) (bool, error) {
 	if pr.State == record.PullRequestMerged || made.IsZero() {
 		return false, nil
@@ -2051,8 +2063,8 @@ func (e *Engine) earlierRunChange(ctx context.Context, tx pgx.Tx, pr record.Pull
 	if err != nil {
 		return false, err
 	}
-	own, err := e.ownOfRow(ctx, tx, *issue, pr)
-	if err != nil || changedInRun(made, own, *issue, run) {
+	own, atMerge, err := e.ownOfRow(ctx, tx, *issue, pr)
+	if err != nil || atMerge || changedInRun(made, own, *issue, run) {
 		return false, err
 	}
 	if err := e.store.ClearEarlierRunPullRequest(ctx, tx, issue.Key, pr.Repo, pr.Number); err != nil {

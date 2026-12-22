@@ -371,6 +371,7 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 	}
 	var due time.Time
 	var previous []attestationPublicationEntry
+	reportedStep := a.Step
 	err := tx.QueryRow(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report,
 			task_block_id, attester_block_id, step_id, publication_pulls)
 		select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, target.block_id, attester.block_id,
@@ -399,6 +400,12 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 		return fmt.Errorf("record attestation of task %s by %s step %d: %w", a.Task, a.Attester, a.Position, err)
 	}
 	noteRecordWrite(ctx)
+	if reportedStep != "" && a.Step == "" {
+		slog.DebugContext(ctx, "attestation reporting step did not match a stored run",
+			"issue", a.Issue, "generation", a.Generation, "task", a.Task, "task_block_id", a.TaskBlockID,
+			"attester", a.Attester, "attester_block_id", a.AttesterBlockID, "place", a.Position,
+			"entry", a.Entry, "reported_step", reportedStep)
+	}
 	_, err = s.queueAttestationRecords(ctx, tx, &a, due, previous)
 	return err
 }
