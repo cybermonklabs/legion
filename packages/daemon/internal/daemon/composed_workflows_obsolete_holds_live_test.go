@@ -942,9 +942,14 @@ func observeObsoleteHoldsLaunch(t *testing.T, r *stepRecordsRig, f obsoleteHolds
 		composedCapture(t, "obsolete-holds-lease-replay.json", map[string]any{"row": replay.row, "delivery_id": delivery.ID, "failed_finishes": replay.count()})
 	}
 	r.d.stop()
-	n := len(launchesSince(r.rt, f.Entry.Claim, 0))
 	if os.Getenv("LEGION_E2E_COMPOSED_HOLDS_CONTROL") == "repeat-holds-launch" && f.Form == "failed" {
-		n += len(launchesSince(r.rt, f.Entry.Claim, 0))
+		// The runtime the daemon launched through takes the claim's launch again, through its own
+		// Spawn or Resume (replayLaunches), so its record holds a second launch of the claim.
+		replayLaunches(t, r.rt, launchesSince(r.rt, f.Entry.Claim, 0))
+	}
+	n := len(launchesSince(r.rt, f.Entry.Claim, 0))
+	if n == 0 {
+		t.Fatalf("obsolete-holds runtime record holds no launch of %s, want one", f.Entry.Claim)
 	}
 	if n != 1 {
 		t.Fatalf("obsolete-holds duplicate launch: %s launched %d times, want one", f.Entry.Claim, n)
