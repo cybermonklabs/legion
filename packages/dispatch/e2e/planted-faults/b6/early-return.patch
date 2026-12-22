@@ -8,5 +8,5 @@ diff --git a/packages/dispatch/e2e/traffic.ts b/packages/dispatch/e2e/traffic.ts
 +  // Planted fault (e2e/planted-faults/b6): the helper returns at once.
 +  if (page !== undefined) return;
    await loaded();
+   // Null means the build exposes no activity reader, which no later instant changes.
    if ((await activityAfterFrames(page)) === null) {
-     await quietWindow(traffic);
