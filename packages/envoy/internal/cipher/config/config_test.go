@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestLoadIgnoresTheOldIssueCreateSettingWithAWarning: BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS, which
@@ -92,7 +93,7 @@ func runWithASignInSecretFile(m *testing.M) int {
 	if err := os.WriteFile(signInSecretFile, []byte("\n  "+signInSecret+"  \n"), 0o600); err != nil {
 		panic(err)
 	}
-	return m.Run()
+	return testwait.Run(m)
 }
 
 // validEnv is a complete, minimal valid environment: every test starts from a copy of this and

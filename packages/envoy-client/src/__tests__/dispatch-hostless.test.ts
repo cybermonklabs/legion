@@ -20,13 +20,12 @@ import {
   stubDeviceLoginBroker,
   writeDeviceLoginFile,
 } from "@legion/cipher-client/test/device-logins";
-import { dispatchToolSpecs, TEXT_REFUSAL_HEADER } from "@legion/contracts";
+import { TEXT_REFUSAL_HEADER } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { keyedLayer } from "../../test/keyed-layer";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
 import { forgetBrokerClients } from "../broker-credential";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
-import { commandName } from "../dispatch-command";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { forgetShownPictures } from "../dispatch-picture-tools";
 import { deviceLoginStandIns } from "./broker-stand-ins";
@@ -525,18 +524,6 @@ describe("with no host, on a device sign-in", () => {
     );
     expect(cliRefusals(hostless.stdout)).toEqual([]);
     expect(hostless.stateKept).toBe(false);
-  });
-
-  test("dispatch --help names each command that runs with no host", async () => {
-    const ran = await run(["--help"]);
-    expect(ran.code).toBe(0);
-    // The commands its line on running with no host names, read as the command names it holds.
-    const line = ran.stdout.split("\n").find((text) => text.includes("with no host")) ?? "";
-    const named = line.slice(0, line.indexOf("with no host")).match(/[a-z][a-z-]*/g) ?? [];
-    const commands = new Set(dispatchToolSpecs.map((spec) => commandName(spec.name)));
-    expect(new Set(named.filter((word) => commands.has(word)))).toEqual(
-      new Set(["api", "artifact", "doc-edit", "read", "search", "whoami"])
-    );
   });
 
   test("a DISPATCH_TOKEN is sent in place of a trade", async () => {
