@@ -218,6 +218,10 @@ var resultOnly = map[string]string{
 		"a deadline of this process's socket",
 	"api.spillWriter.Write os.File.Write": "it writes the keyed request's body to the temporary file readKeyedBody creates for that request " +
 		"alone (os.CreateTemp, request_keys.go), which the request's keyedBody.close closes and removes",
+	"pmdoc.readSource io.RuneReader.ReadRune": "the ReadRune of the reader the function hands parser.Parser.Parse, lastLineColumns, comes from the goldmark reader " +
+		"it embeds (text.NewReader, lines.go), which reads a rune of its own source and moves only itself (reader.go)",
+	"mentions.linkRanges io.RuneReader.ReadRune": "the function hands parser.Parser.Parse goldmark's own reader (text.NewReader, runes.go), whose ReadRune " +
+		"reads a rune of its own source and moves only itself (reader.go); the walk reads the reader as any type the module converts to text.Reader",
 }
 
 // valueMethods are the methods the walk of the capability route's writes reaches only through a
@@ -366,11 +370,16 @@ const (
 
 // goldmarkChanges are goldmark's methods and functions, by their package within the module, that
 // change only the tree, the parser context or the reader the caller built, or visit a tree with
-// the walker it is handed, which the walk follows.
+// the walker it is handed, which the walk follows. A method of text.Reader moves only the reader,
+// goldmark's NewReader's or NewBlockReader's, both of which read nothing but their own source
+// (reader.go); a reader of the module the walk enters at the call.
 var goldmarkChanges = []string{
 	"ast.BaseNode.RemoveChild", "ast.BaseNode.SetAttribute", "ast.BaseNode.SetPos", "ast.NewRawTextSegment", "ast.Node.InsertAfter",
 	"ast.Node.InsertBefore", "ast.Node.RemoveChild", "ast.Node.ReplaceChild", "ast.Node.SetAttribute", "ast.Walk", "parser.Context.Get",
 	"parser.Context.Set", "parser.NewContext", "parser.WithContext", "text.NewReader",
+	"text.Reader.ResetPosition", "text.Reader.LineOffset", "text.Reader.SetPosition", "text.Reader.SetPadding", "text.Reader.Advance",
+	"text.Reader.AdvanceAndSetPadding", "text.Reader.AdvanceToEOL", "text.Reader.AdvanceLine", "text.Reader.SkipSpaces",
+	"text.Reader.SkipBlankLines", "text.Reader.Match", "text.Reader.FindSubMatch", "text.Reader.FindClosure",
 }
 
 // ygoReads are ygo's methods and functions, by their package within the module, that encode or
@@ -396,7 +405,8 @@ var goldmarkParse = map[string]ThirdPartyRead{
 }
 
 // goldmarkReads are goldmark's methods and functions, by their package within the module, that
-// read its tree, a segment of its source or a byte without changing anything.
+// read its tree, a segment of its source or a byte without changing anything; a method of
+// text.Reader reads the source of goldmark's own reader, as goldmarkChanges says.
 var goldmarkReads = []string{
 	"ast.Node.Kind", "ast.Node.Type", "ast.Node.Parent", "ast.Node.FirstChild", "ast.Node.LastChild", "ast.Node.NextSibling",
 	"ast.Node.PreviousSibling", "ast.Node.ChildCount", "ast.Node.HasChildren", "ast.Node.Lines", "ast.Node.Pos", "ast.Node.Attribute",
@@ -407,6 +417,8 @@ var goldmarkReads = []string{
 	"ast.NodeKind.String", "extension/ast.Alignment.String", "text.Segment.IsEmpty", "text.Segment.Value", "text.Segment.WithStart",
 	"text.Segment.WithStop", "text.Segments.At", "text.Segments.Len", "util.FindClosure", "util.FindEmailIndex", "util.FindURLIndex",
 	"util.IsBlank", "util.IsPunct", "util.IsPunctRune", "util.IsSpace", "util.IsSpaceRune", "util.ToRune",
+	"text.Reader.Source", "text.Reader.Peek", "text.Reader.PeekLine", "text.Reader.PrecendingCharacter", "text.Reader.Value",
+	"text.Reader.Position",
 }
 
 // withThirdPartyLists is reads with an entry for each of goldmarkReads, goldmarkChanges and
