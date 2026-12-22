@@ -8,11 +8,7 @@ export function registerEnvoyWhoamiCommand(
   api.registerCommand("whoami", {
     description: "Copy session ID",
     handler: async (_args, context: CommandContext) => {
-      // The extension resolves the address a reply reaches: the live session manager for an
-      // ordinary session — it is the source of truth, the envoy closure's cached ID being
-      // stale for sessions created lazily after session_start — and the session that spawned
-      // it for a `task` subagent, whose own live id is registered nowhere. A session this
-      // process cannot place, or a process with no session at all, reports none.
+      // A top-level session can get its ID lazily after the extension's session_start.
       const sessionID = await replyAddress(context, context.sessionManager.getSessionId());
       if (sessionID === "") {
         context.ui.notify("No active session", "warning");
