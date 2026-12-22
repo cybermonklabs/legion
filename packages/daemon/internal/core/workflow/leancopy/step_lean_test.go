@@ -7306,17 +7306,8 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 		{"custom implementation refuses its merged pull request at another head", otherHeadCustomPull, custom, 3, "HANDOFF_NO_PULL_REQUEST", "", nil},
 		{"custom non-implementation passes despite a closed pull request", customNonImplementation, custom, 4, "", "", nil},
 		{"custom implementation takes a matching own head", ordered(3), custom, 4, "", "", nil},
-		{"confirmed live read still holds at another stored head", staleCustom, custom, 3, "", "", func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
-			own := s.PullRequest
-			s.PullRequest.Head = e.Report.Commit
-			next, effects := workflow.Step(s, e)
-			next.PullRequest = own
-			return next, effects
-		}},
-		{"unread live head adds only conditional carry instructions", staleCustom, customUnread, 3, "", "", func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
-			e.Report.GitHubUnread = false
-			return workflow.Step(s, e)
-		}},
+		{"confirmed live read still holds at another stored head", staleCustom, custom, 3, "", "", nil},
+		{"unread live head adds only conditional carry instructions", staleCustom, customUnread, 3, "", "", nil},
 		{"built-in implementation takes the matching own head", ordered(1), builtIn, 2, "", "", nil},
 		{"built-in implementation waits for its own head despite a matching linked head", stale, builtIn, 1, "", "", func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
 			own := s.PullRequest
@@ -7480,6 +7471,35 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 			t.Fatalf("comparison must catch the first-phase return: %v, %v", d, err)
 		}
 		t.Logf("comparison caught the plant: %v", d)
+	})
+	t.Run("child wait names the step after the latest typed implementation", func(t *testing.T) {
+		s := ordered(5)
+		s.Tasks[0].State = workflow.TaskAwaitingChildren
+		s.Tasks[0].Line[1] = workflow.LineStep{Phase: workflow.Reviewing, Role: workflow.Reviewer}
+		s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "In progress"}}
+		event := workflow.NewBackward(200, workflow.Backward{Task: "a", Role: auditor,
+			To: workflow.Implementing, Generation: s.Generation, By: genClaim(auditor)})
+		d, err := compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{event},
+			func(_ workflow.State, _ workflow.Event, next workflow.State, effects []workflow.Effect) {
+				wantKinds(t, "child wait", effects, workflow.EffectRefuse)
+				if next.Tasks[0].At != 5 || !strings.Contains(effects[0].Refuse.Words, "goes back to testing by itself") {
+					t.Fatalf("the child wait did not name the test after the coder: %+v", effects)
+				}
+			})
+		if err != nil || d != nil {
+			t.Fatalf("Go and Lean differ: %v, %v", d, err)
+		}
+		s.Tasks[0].Line[2].Implements = false
+		d, err = compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{event},
+			func(_ workflow.State, _ workflow.Event, _ workflow.State, effects []workflow.Effect) {
+				wantKinds(t, "single implementation child wait", effects, workflow.EffectRefuse)
+				if !strings.Contains(effects[0].Refuse.Words, "goes back to reviewing by itself") {
+					t.Fatalf("the single implementation did not return to the next step: %+v", effects)
+				}
+			})
+		if err != nil || d != nil {
+			t.Fatalf("Go and Lean differ on the single implementation: %v, %v", d, err)
+		}
 	})
 }
 
