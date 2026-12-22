@@ -514,9 +514,9 @@ theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s
       simp [heldAgent, hb, auxiliaryStartHeld, Bool.or_eq_true, holdsForStep_iff, mergerHeld_iff]
   by_cases hheld : heldAgent = true
   · simp (config := { zetaDelta := true }) only
-      [hold_iff, hheld, ↓reduceIte, Id.run_pure, Bool.false_eq_true, not_true_eq_false, false_and]
+      [hold_iff, hheld, ↓reduceIte, Id.run_pure, Bool.false_eq_true, not_true_eq_false, false_and, true_and]
   simp (config := { zetaDelta := true }) only
-    [hold_iff, hheld, ↓reduceIte, not_false_eq_true, true_and, Id.run_bind]
+    [hold_iff, hheld, ↓reduceIte, Bool.false_eq_true, not_false_eq_true, not_false, true_and, Id.run_bind]
   let E := fun e : AgentWaiter => Q e ∧ SameAgent agent ⟨e.agent, e.claimAgent⟩
   rw [forIn_congr _ _ (g := fun e _ =>
     if decide (E e) = true then pure (ForInStep.done (some false, ())) else pure (ForInStep.yield (none, ()))) ?_,
@@ -542,9 +542,10 @@ theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s
     · rename_i hk
       simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Classical.not_not] at hk
       obtain ⟨h1, h2⟩ := hk
-      simp only [h1, h2, true_and, decide_eq_true_eq]
-      split <;> (try split) <;>
-        first | rfl | (exfalso; simp_all [sameAgent_iff, agent, t, aux, Bool.and_assoc]; done)
+      cases hi : taskIndex s.tasks e.task with
+      | mk i ok =>
+        simp only [hi, h1, h2, true_and, decide_eq_true_eq, sameAgent_iff, Bool.and_eq_true, Prod.fst, Prod.snd,
+          and_assoc, agent, aux, t, step]
 
 /-- A completed tester can resume a valid auxiliary wait, but not an ordinary wait. -/
 example :
