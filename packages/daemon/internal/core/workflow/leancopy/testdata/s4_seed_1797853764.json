@@ -647,7 +647,6 @@
       }
     ],
     "LastEffect": 8,
-    "PlanRoles": null,
     "OutOfWorkflow": false,
     "OwnArchitect": "",
     "ChildrenWait": { "Owner": "", "Start": "", "Reason": "", "Since": 0, "Children": null },

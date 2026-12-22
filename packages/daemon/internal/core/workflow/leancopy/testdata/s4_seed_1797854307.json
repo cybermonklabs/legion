@@ -302,7 +302,6 @@
     ],
     "Owed": null,
     "LastEffect": 11,
-    "PlanRoles": ["critic"],
     "OutOfWorkflow": false,
     "OwnArchitect": "LEG-7/architect",
     "ChildrenWait": { "Owner": "", "Start": "", "Reason": "", "Since": 0, "Children": null },

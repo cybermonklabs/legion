@@ -808,43 +808,65 @@ theorem current_rule (s : State) (t : Task) (r : Report) :
   rw [Bool.eq_iff_iff, decide_eq_true_iff, reportedPhase_rule, standing_rule, beq_iff_eq]
   rfl
 
+/-- An exact report selects the run's recorded place, if its task still gives that place to its
+role. Otherwise it selects the ordinary role place (the active one, then the first in the line). -/
+def selectedPlace (s : State) (t : Task) (r : Report) : Int64 :=
+  let p := rolePlaceOf t r.role
+  let e := (runThere s.runs t.id p r.role).getD default
+  if r.entry > 0 && r.claim != "" && (e.entry != r.entry || e.claim != r.claim) then
+    match ownRun s r with
+    | some run =>
+      let step := stepAt t run.place
+      if run.entry == r.entry && run.task == t.id && run.role == r.role &&
+          run.place != p && step.2 && step.1.role == run.role then run.place else p
+    | none => p
+  else p
+
+theorem reportPlace_rule (s : State) (t : Task) (r : Report) :
+    reportPlace s t r = selectedPlace s t r := by
+  unfold reportPlace selectedPlace
+  simp only [rolePlace_rule, entryRun_rule, reportedRun_rule]
+  cases ownRun s r <;> simp
+
 /-! ## The place a report is of (doc.go rule 9a) -/
 
 /-- doc.go rule 9a: the place `p` of task `task`'s line is an active place of T: today T's own place on T's own line,
 never a place off its line (0). -/
 def ActivePlace (t : Task) (task : String) (p : Int64) : Prop := task = t.id ∧ 1 ≤ p ∧ p = t.«at»
 
+instance (t : Task) (task : String) (p : Int64) : Decidable (ActivePlace t task p) := by
+  unfold ActivePlace
+  infer_instance
 /-- doc.go rule 9a: r is of an active place of T and of T's own current run there: rolePlace(T, r.Role) is one, T
 runs its step there (a task that waits for its agent has no current run, whatever another task runs), and r's run,
 where it is of r.Role, is at an active place of T. A task whose own place is no active place (it stands at no place of
 its line) is outside rule 9a. -/
-def Placed (s : State) (t : Task) (r : Report) : Prop :=
+def PlacedAt (s : State) (t : Task) (r : Report) (p : Int64) : Prop :=
   ¬ ActivePlace t t.id t.«at» ∨
-    (ActivePlace t t.id (rolePlaceOf t r.role) ∧
-      ((stepOf t (rolePlaceOf t r.role)).isSome = true →
-        RunsItsStep s t (rolePlaceOf t r.role) ((stepOf t (rolePlaceOf t r.role)).getD default).role) ∧
+    (ActivePlace t t.id p ∧
+      ((stepOf t p).isSome = true → RunsItsStep s t p ((stepOf t p).getD default).role) ∧
       ∀ run, ownRun s r = some run → run.role = r.role → ActivePlace t run.task run.place)
 
-instance (s : State) (t : Task) (r : Report) : Decidable (Placed s t r) := by
-  unfold Placed ActivePlace
+instance (s : State) (t : Task) (r : Report) (p : Int64) : Decidable (PlacedAt s t r p) := by
+  unfold PlacedAt
   cases ownRun s r with
   | none =>
-    exact decidable_of_iff (¬ (t.id = t.id ∧ 1 ≤ t.«at» ∧ t.«at» = t.«at») ∨
-      ((t.id = t.id ∧ 1 ≤ rolePlaceOf t r.role ∧ rolePlaceOf t r.role = t.«at») ∧
-        ((stepOf t (rolePlaceOf t r.role)).isSome = true →
-          RunsItsStep s t (rolePlaceOf t r.role) ((stepOf t (rolePlaceOf t r.role)).getD default).role))) (by simp)
+    exact decidable_of_iff (¬ ActivePlace t t.id t.«at» ∨
+      (ActivePlace t t.id p ∧ ((stepOf t p).isSome = true →
+        RunsItsStep s t p ((stepOf t p).getD default).role))) (by simp)
   | some run =>
-    exact decidable_of_iff (¬ (t.id = t.id ∧ 1 ≤ t.«at» ∧ t.«at» = t.«at») ∨
-      ((t.id = t.id ∧ 1 ≤ rolePlaceOf t r.role ∧ rolePlaceOf t r.role = t.«at») ∧
-        ((stepOf t (rolePlaceOf t r.role)).isSome = true →
-          RunsItsStep s t (rolePlaceOf t r.role) ((stepOf t (rolePlaceOf t r.role)).getD default).role) ∧
-        (run.role = r.role → run.task = t.id ∧ 1 ≤ run.place ∧ run.place = t.«at»))) (by simp)
+    exact decidable_of_iff (¬ ActivePlace t t.id t.«at» ∨
+      (ActivePlace t t.id p ∧ ((stepOf t p).isSome = true →
+        RunsItsStep s t p ((stepOf t p).getD default).role) ∧
+        (run.role = r.role → ActivePlace t run.task run.place))) (by simp)
+
+abbrev Placed (s : State) (t : Task) (r : Report) : Prop := PlacedAt s t r (rolePlaceOf t r.role)
 
 /-- `report`'s `reportPlaced` (Step.lean) is doc.go's rule 9a. -/
-theorem reportPlaced_rule (s : State) (t : Task) (r : Report) :
-    reportPlaced s t (rolePlace t r.role) r = decide (Placed s t r) := by
-  rw [Bool.eq_iff_iff, decide_eq_true_iff, rolePlace_rule]
-  unfold reportPlaced activePlace Placed ActivePlace
+theorem reportPlacedAt_rule (s : State) (t : Task) (r : Report) (p : Int64) :
+    reportPlaced s t p r = decide (PlacedAt s t r p) := by
+  rw [Bool.eq_iff_iff, decide_eq_true_iff]
+  unfold reportPlaced activePlace PlacedAt ActivePlace
   rw [reportedRun_rule, stepAt_rule, runsStep_rule]
   have himp : ∀ (b : Bool) (P : Prop) [Decidable P], ((!b || decide P) = true) ↔ (b = true → P) := by
     intro b P _; cases b <;> simp
@@ -855,6 +877,17 @@ theorem reportPlaced_rule (s : State) (t : Task) (r : Report) :
     simp only [Bool.or_eq_true, decide_eq_true_iff, Bool.and_eq_true, beq_iff_eq, himp, Option.getD_some,
       Option.isSome_some, Bool.not_true, Bool.false_or, bne_iff_ne, ne_eq, Option.some.injEq, forall_eq']
     by_cases hr : run.role = r.role <;> simp [hr, and_assoc]
+
+theorem reportPlaced_rule (s : State) (t : Task) (r : Report) :
+    reportPlaced s t (rolePlace t r.role) r = decide (Placed s t r) := by
+  rw [rolePlace_rule, reportPlacedAt_rule]
+
+theorem active_of_reportPlaced {s : State} {t : Task} {p : Int64} {r : Report}
+    (hp : reportPlaced s t p r = true) (hat : 1 ≤ t.«at») : p = t.«at» := by
+  rw [reportPlacedAt_rule, decide_eq_true_iff] at hp
+  rcases hp with hn | ⟨⟨-, -, hpl⟩, -, -⟩
+  · exact absurd ⟨rfl, hat, rfl⟩ hn
+  · exact hpl
 
 /-- A report rule 9a places, at a step place of its task that stands at a place of its line, is of the task's own place,
 where the task itself runs its step (`RunsItsStep`, and the run of rule 9a): no other task, and no task whose owed start
@@ -1193,6 +1226,27 @@ theorem worker_rule (s : State) (t : Task) (role : String) : copyWorker s t role
   | none =>
     unfold stepClaim
     cases stepOf t (rolePlaceOf t role) <;> rfl
+
+/-- The latest run or row is read at the selected place; only an absent place uses the
+issue-wide latest run of the role. -/
+def entryAtPlace (s : State) (t : Task) (role : String) (p : Int64) : Option Run :=
+  if p = 0 then latestOfRole s.runs role else runThere s.runs t.id p role
+
+def rowAtPlace (s : State) (t : Task) (role : String) (p : Int64) : Row :=
+  match (if p = 0 then entryAtPlace s t role p else none) with
+  | some e => rowThere s.rows e.task e.place role
+  | none => rowThere s.rows t.id p role
+
+def workerAtPlace (s : State) (t : Task) (role : String) (p : Int64) : String :=
+  match entryAtPlace s t role p with
+  | some e => e.claim
+  | none => stepClaim s t p
+
+theorem entryAtPlace_rule (s : State) (t : Task) (role : String) (p : Int64) :
+    (if (p == 0) = true then roleEntryRun s.runs role else
+      ((entryRun s.runs t.id p role).1, (entryRun s.runs t.id p role).2)) =
+      ((entryAtPlace s t role p).getD default, (entryAtPlace s t role p).isSome) := by
+  by_cases h : p = 0 <;> simp [entryAtPlace, h, entryRun_rule, roleEntryRun_rule]
 
 /-! ## The late review (doc.go:490-494)
 

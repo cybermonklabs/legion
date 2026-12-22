@@ -124,14 +124,6 @@ def implementationInputs (tasks : List Task) (t : Task) : List String := Id.run 
       inputs := inputs ++ [u.id]
   return inputs
 
-def lastImplementation (t : Task) : Int64 := Id.run do
-  let mut p := Int64.ofNat t.line.length
-  for step in t.line.reverse do
-    if step.implements then
-      return p
-    p := p - 1
-  return 0
-
 /-- Go's `attestedInputs` (`attest.go`): what an attesting step at `place` attests. An implementing task attests its own
 work from its last implementation on; any other task attests its implementation inputs, but a task carried from an ended
 change whose work did not merge (`endedUnmerged`): it attests what it joined, and its join reads no such task once its

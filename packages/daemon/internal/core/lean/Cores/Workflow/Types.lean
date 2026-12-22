@@ -462,7 +462,6 @@ structure State where
   applied : List Applied
   owed : List Owed
   lastEffect : Core.EffectID
-  planRoles : List String
   outOfWorkflow : Bool
   ownArchitect : String
   childrenWait : ChildrenWait
