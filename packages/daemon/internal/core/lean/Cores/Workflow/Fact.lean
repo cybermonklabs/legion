@@ -258,21 +258,14 @@ def ReadmittedFresh (s s' : State) : Prop :=
     s'.lastEffect = s.lastEffect ∧ s'.childrenWaitedAt = s.childrenWaitedAt ∧ s'.applied = s.applied ∧
     s'.runningAgentsKnown = s.runningAgentsKnown
 
--- Both kinds of re-admission accept the new generation with no merger debt and reject it
--- with even one of the old generation's debts, with every other field unchanged in each pair.
-example :
-    let before : State :=
-      { (default : State) with generation := 7,
-        tasks := [{ (default : Task) with id := "a", state := TaskDone },
-                  { (default : Task) with id := "c", state := TaskDone }],
-        mergerOwed := [⟨"a", 5⟩, ⟨"c", 9⟩] }
-    let carried := { before with generation := 8, mergerOwed := [] }
-    let fresh := { carried with tasks := [{ (default : Task) with state := TaskRunning }] }
-    Readmitted before carried ∧ ReadmittedFresh before fresh ∧
-      ¬ Readmitted before { carried with mergerOwed := [⟨"c", 9⟩] } ∧
-      ¬ ReadmittedFresh before { fresh with mergerOwed := [⟨"c", 9⟩] } := by
-  dsimp only [Readmitted, ReadmittedFresh]
-  decide +kernel
+-- The carried and fresh loaders both clear merger debt on a new generation.
+example {s s' : State} (h : Readmitted s s') : s'.mergerOwed = [] := by
+  obtain ⟨_, _, _, _, _, hState⟩ := h
+  exact congrArg State.mergerOwed hState
+
+example {s s' : State} (h : ReadmittedFresh s s') : s'.mergerOwed = [] := by
+  obtain ⟨_, _, _, _, _, _, _, _, hDebt, _⟩ := h
+  exact hDebt
 
 /-- The first step's write of a run's plan where its generation holds none (`workflow/plan.go:158-190`
 `takeFirstPlan`, from `planFirstStep` `:115-146`, from `gateOpened` `workflow/engine_phase_start.go:415-418`, at

@@ -93,7 +93,7 @@ theorem holdsStart_free {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {re
   · rw [holdsStart_retro (reason := reason) rfl hr] at hh
     simp at hh
 
-/-- Taking a merge marks its task done, or verifying if it is last to finish, without adding a snapshot occupant. -/
+/-- Taking a merge marks its task done or verifying and removes its snapshot occupant. -/
 theorem enterReady_take_fields (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
     (c : Handoff) (reason : String) (failed : FailedInput)
     (ht : (step.phase == Merging && takesMergeAtMove st.s t) = true) :
@@ -102,12 +102,12 @@ theorem enterReady_take_fields (st : Stepping) (t : Task) (step : LineStep) (cla
           { t with state := if lastToFinish st.s.tasks t.id then TaskVerifying else TaskDone } ∧
       (enterReady st t step claim mb c reason default true failed fresh).s.owed =
         st.s.owed.filter (fun o => !(o.task == t.id && o.place == t.«at» && o.role == step.role)) ∧
-      (enterReady st t step claim mb c reason default true failed fresh).s.runningAgents = st.s.runningAgents ∧
+      (enterReady st t step claim mb c reason default true failed fresh).s.runningAgents = leftAgents st.s t.id ∧
       (enterReady st t step claim mb c reason default true failed fresh).s.runningAgentsKnown =
         st.s.runningAgentsKnown ∧
       (enterReady st t step claim mb c reason default true failed fresh).s.ownArchitect = st.s.ownArchitect := by
   rw [enterReady_agent_take st t step claim mb c reason default failed ht, takeMerge_eq, tellEnded_default]
-  simp only [emit_eq, putTask]
+  simp only [emit_eq, putTask, forgetRunningAgent_left]
   refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> first | trivial | rfl
 
 /-- A held start's ready entry at a merge already in the issue's base: the task stays, and no occupant is put in. -/
@@ -373,8 +373,9 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
       h2id hSt (hSk.trans hHk.known) (hSa.trans hHk.arch)
       (owed_filter (fun o => o.task == t2.id && o.place == t2.«at» && o.role == (stepAt t t.«at»).1.role) hm []
         (fun _ h => absurd h List.not_mem_nil) (by rw [hSo, hHk.owed, List.append_nil]))
-    exact inv_of_frame F (put_quiet F (Or.inl (hSr.trans hHk.agents)) hsnap hap
-      (fun h => taken_ne_running _ h.1.1))
+    have hRemoved : EntryAgents B.runningAgents S.runningAgents t.id := Or.inl (by
+      rw [hSr, left_eq (hHk.known.trans hk), hHk.agents, h2id])
+    exact inv_of_frame F (entered_quiet F hRemoved hsnap hap (fun h => taken_ne_running _ h.1.1))
   have htk' : ((stepAt t t.«at»).1.phase == Merging && takesMergeAtMove H.s t2) = false := by simpa using htk
   by_cases hmb : ((stepAt t t.«at»).1.phase == Merging && t2.pullState == PullRequestMerged &&
       t2.pullMergedIntoIssueBase) = true

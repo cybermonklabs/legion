@@ -3359,7 +3359,12 @@ theorem leftAgents_of_absent (s : State) (task : String) (h : ∀ o ∈ s.runnin
   · split
     · rename_i hf
       obtain ⟨hi, hid⟩ := taskIndex_found_proof hf
-      obtain ⟨o, ho, he⟩ := List.mem_map.mp (getD_mem hi)
+      have hm : ((s.runningAgents.map fun a => { (default : Task) with id := a.task }).getD
+            (taskIndex (s.runningAgents.map fun a => { (default : Task) with id := a.task }) task).1 default) ∈
+          s.runningAgents.map (fun a => { (default : Task) with id := a.task }) := by
+        rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi]
+        exact List.getElem_mem hi
+      obtain ⟨o, ho, he⟩ := List.mem_map.mp hm
       exact (h o ho (by simpa using (congrArg Task.id he).trans hid)).elim
     · rfl
 

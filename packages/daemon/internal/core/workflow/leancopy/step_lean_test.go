@@ -6560,6 +6560,30 @@ func severalMergesCases() []stepCase {
 			},
 		})
 	}
+	for _, occupied := range []bool{false, true} {
+		s := start()
+		s.Tasks = s.Tasks[1:]
+		s.Tasks[0].At = 2
+		s.Tasks[0].PullState, s.Tasks[0].PullRepo, s.Tasks[0].PullNumber = workflow.PullRequestMerged, "o/r", 12
+		s.PullRequest.State = workflow.PullRequestMerged
+		s.Runs = nil
+		s.RunningAgentsKnown = true
+		if occupied {
+			s.RunningAgents = []workflow.AgentOccupant{{Task: "b", Place: 2, Agent: merger, ClaimAgent: merger}}
+		}
+		event := workflow.NewAwaitAgent(200, workflow.Owe{
+			Task: "b", Place: 2, Phase: workflow.Merging, Role: workflow.Merger, Claim: merger,
+		})
+		cases = append(cases, stepCase{
+			name: fmt.Sprintf("several_merges_handed_take_occupant_%t", occupied), start: s, events: []workflow.Event{event},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if states[0].Tasks[0].State != workflow.TaskVerifying || len(states[0].RunningAgents) != 0 ||
+					len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectTakeMerge {
+					t.Fatalf("handed merge must take and remove its occupant: state %+v effects %+v", states[0], effects[0])
+				}
+			},
+		})
+	}
 	s := start()
 	s.Tasks[0].State = workflow.TaskDone
 	s.Tasks[1].At, s.Tasks[1].State = 2, workflow.TaskVerifying
