@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func ghCacheBoundary(t *testing.T) *ghRelayCache {
@@ -593,7 +595,7 @@ func TestACompleteAnswerIsStoredAfterGhHangsUp(t *testing.T) {
 					capture.store()
 				}()
 			}
-			<-stored
+			testwait.Receive(t, "the capture's store to end", stored)
 			ghCacheBoundaryHit(t, cache, uri, body)
 		})
 	}
@@ -612,7 +614,7 @@ func TestConcurrentCacheStoresKeepTheirRecordedTotalAndBound(t *testing.T) {
 			ghCacheBoundaryStore(t, cache, "/parallel/"+strconv.Itoa(i/2), strings.Repeat("x", 1024))
 		}()
 	}
-	stores.Wait()
+	testwait.Returns(t, "the 20 stores to end", stores.Wait)
 	ghCacheBoundaryTotal(t, cache)
 }
 
