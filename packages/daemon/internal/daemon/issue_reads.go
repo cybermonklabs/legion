@@ -329,14 +329,14 @@ func (r issueRecords) pullRequest() *record.PullRequest {
 // generation, and nothing more is read; otherwise its two stored pull request identity columns
 // are read alone (record.Store.LatestRunPullRequest), without decoding another run or loading a
 // pull request row. A task that has not started stands at no place, and has none.
-func judgedRun(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, task record.PlanTask, runs []record.Run,
+func judgedRun(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, task record.PlanTask, steps []record.PlanStep, runs []record.Run,
 	read bool,
 ) (bool, *record.RunPullRequest, error) {
 	if !task.Place.Started() {
 		return false, nil, nil
 	}
 	if read {
-		place := task.Place.StepPlace(task.Task)
+		place := task.Place.StepPlaceOn(task.Task, steps)
 		for i := range runs {
 			run := &runs[i]
 			if run.Ref.Place() == place && run.Ref.Generation() == issue.Generation {
@@ -372,7 +372,7 @@ func (r issueRecords) implementing() (record.StepPlace, bool) {
 	}
 	merging, _ := r.plan.MergingTask()
 	at, _ := record.StandingOfTask(*r.issue, task, record.Line(r.plan.Steps[task.Task], task.Task == merging))
-	return task.Place.StepPlace(task.Task), at == phase.Implementing
+	return task.Place.StepPlaceOn(task.Task, r.plan.Steps[task.Task]), at == phase.Implementing
 }
 
 // judgedTask is the task of stored, the plan of an issue at its generation, whose pull request the
@@ -468,7 +468,7 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 		task, judged := judgedTask(stored, implementer, named)
 		read.task, read.branch, read.judged, read.plan = task.Task, task.BranchOf(key), judged, stored
 		if judged && stored != nil {
-			if read.ran, read.named, err = judgedRun(ctx, tx, records, *read.issue, task, runs, runsRead); err != nil {
+			if read.ran, read.named, err = judgedRun(ctx, tx, records, *read.issue, task, stored.Steps[task.Task], runs, runsRead); err != nil {
 				return err
 			}
 		}

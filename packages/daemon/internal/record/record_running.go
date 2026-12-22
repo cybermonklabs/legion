@@ -72,6 +72,10 @@ type RunningStep struct {
 	Task        string
 	Place       TaskPlace
 	At          TaskPlace
+	// RunAt is the place the runs and the phases row of At's plan step name (PlanStep.RunPlace),
+	// which a later version that moves that step keeps; At's position where no version moved it,
+	// and the retro's and the merge's place 0 (RunOfStep).
+	RunAt       int
 	Role        claim.Role
 	Phase       phase.Phase
 	Agent       claim.Agent
@@ -166,6 +170,7 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 		step.Phase = phase.Merging
 	default:
 		step.At.Position = row.At
+		step.RunAt = cmp.Or(row.RunAt, row.At)
 		step.Phase = plan.RunsAs(cmp.Or(row.Lead, row.Role))
 	}
 	step.Role = PlaceRole(row.Kind, PlanStep{Role: row.Role, AgentKey: row.Key})

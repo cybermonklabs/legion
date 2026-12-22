@@ -446,7 +446,8 @@ var handedOffSQL = builtSQL(("select issue.*, " + planTaskColumns +
 	(" join plan_tasks on plan_tasks.issue = issue.key and plan_tasks.generation = issue.generation" +
 		" join lateral (select r.kind, r.place, r.starts, r.role, r.pr_repo, r.pr_number, r.started_at from step_starts r" +
 		" where r.issue = plan_tasks.issue and r.generation = plan_tasks.generation and r.task = plan_tasks.task" +
-		" and r.kind = plan_tasks.running_kind and r.place = plan_tasks.position order by r.starts desc limit 1) run on true" +
+		" and r.kind = plan_tasks.running_kind and r.place = plan_step_place(plan_tasks.issue, plan_tasks.generation, plan_tasks.task, plan_tasks.position)" +
+		" order by r.starts desc limit 1) run on true" +
 		" join phases f on f.issue = plan_tasks.issue and f.role = " + runRoleSQL("run") +
 		" and f.step_task = plan_tasks.task and f.step_place = run.place") +
 	(" join lateral (select coalesce(array_agg(s.role order by s.position), '{}') roles," +

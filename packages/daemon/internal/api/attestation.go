@@ -26,7 +26,7 @@ func failedTasksKey(tasks []string) string {
 // attestationPlace is the reporting run's step, or the task's standing where no step run was read.
 func (p completionPosition) attestationPlace() record.TaskPlace {
 	if run := p.run.Ref.Place(); run.Task == p.task && run.Kind == record.PlaceStep {
-		return run.TaskPlace()
+		return run.TaskPlaceOn(p.steps)
 	}
 	return p.at
 }

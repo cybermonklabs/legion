@@ -32,14 +32,17 @@ import (
 // and StepPlace 0), the one row each role of an issue with no plan rows keeps, and the zero row
 // of no step where the role has none, so every read and write of such a role lands on one row.
 // Such a role works no step of the task, so no entry is raised there (workflow's enter).
+// The row's place is the run place of the role's step (PlanStep.RunPlace), which a later version
+// that moves the step keeps, so the step keeps its row wherever it stands.
 func RoleRowAt(rows []PhaseRow, role claim.Role, task string, at TaskPlace, steps []PlanStep, merges bool, standsIn phase.Phase) (row PhaseRow, place int, found RowFound) {
 	placed, ok := roleTaskPlace(role, task, at, steps, merges, standsIn)
 	if !ok {
 		row = RoleRowOfNoStep(rows, role)
 		return row, 0, RowNow
 	}
-	row, found = StepRowOf(rows, role, task, placed.Position)
-	return row, placed.Position, found
+	place = placed.StepPlaceOn(task, steps).Place
+	row, found = StepRowOf(rows, role, task, place)
+	return row, place, found
 }
 
 // RunPlaceAt is the place of role's step where the task of an issue stands, by the rule of
@@ -53,7 +56,7 @@ func RunPlaceAt(role claim.Role, task string, at TaskPlace, steps []PlanStep, me
 	if !ok {
 		return StepPlace{}, false
 	}
-	return placed.StepPlace(task), true
+	return placed.StepPlaceOn(task, steps), true
 }
 
 // roleTaskPlace is role's place in task where the task stands (rolePlace, at at, or for a task at

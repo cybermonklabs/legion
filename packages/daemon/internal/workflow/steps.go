@@ -128,7 +128,7 @@ func standingSteps(s TaskScope) []standing {
 	}
 	w := s.walk
 	steps := []standing{first}
-	if places := w.joinAt(first.place.TaskPlace()); len(places) > 1 {
+	if places := w.joinAt(w.taskPlaceOf(first.place)); len(places) > 1 {
 		for _, at := range places[1:] {
 			if step, ok := stepAt(w, s.issue, placeNamed(record.TaskPlace{Kind: record.PlaceStep, Position: at}, w.steps()[at-1])); ok {
 				steps = append(steps, step)
@@ -214,8 +214,8 @@ func stepAt(w Walk, issue record.Issue, site stepSite) (standing, bool) {
 }
 
 // placeOnWalk is the step the run whose walk is w runs at site, as a standing with no phase set
-// (stepAt fills it): the place its count of starts is kept under, whose Place is its place in the
-// task, its role, its type and the agent that does the work — the step of its one task at the
+// (stepAt fills it): the place its count of starts is kept under, whose Place is its step's run
+// place in the task (Walk.stepPlaceOf), its role, its type and the agent that does the work — the step of its one task at the
 // site's place on the task's line (stepOfWalk), under the task's id. An owner's plan of
 // `implementer reviewer` records its implementer at step 1 of its own task and has no step 3, 4 or
 // 5, of two steps that run as step it is the one the site names, and a run with no plan rows runs
@@ -230,7 +230,7 @@ func placeOnWalk(w Walk, site stepSite) (standing, bool) {
 	if !ok {
 		return standing{}, false
 	}
-	return standing{place: stands.StepPlace(w.Task), role: role, typ: typ, agent: agent}, true
+	return standing{place: w.stepPlaceOf(stands), role: role, typ: typ, agent: agent}, true
 }
 
 // stepAgent is the identity of the agent of the step s's task stands in, which a start of that
@@ -343,7 +343,7 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // run and writes its record whole (recordMadeMerge).
 func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step standing, agent claim.Token, entry record.RunEntry, pull taskPull) error {
 	issue := s.issue
-	if err := e.settleStart(ctx, tx, issue.Key, s.taskID.String(), step.place.TaskPlace(), entry.Entry, string(step.role)); err != nil {
+	if err := e.settleStart(ctx, tx, issue.Key, s.taskID.String(), s.walk.taskPlaceOf(step.place), entry.Entry, string(step.role)); err != nil {
 		return err
 	}
 	var err error
@@ -367,8 +367,7 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 		return err
 	}
 	var write record.StepRecord
-	place := step.place.TaskPlace()
-	run, err := e.store.StartRun(ctx, tx, s.taskID, place, record.RunStart{Claim: agent, StartedAt: now,
+	run, err := e.store.StartRun(ctx, tx, s.taskID, step.place.TaskPlace(), record.RunStart{Claim: agent, StartedAt: now,
 		PullRequestRead: !pull.legacy, PullRequest: pull.row, Entry: entry, Record: func(ref record.StepRef) record.StepRecord {
 			write = stepWrite(issue, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())
 			write.StartedAt = new(now)
@@ -493,7 +492,7 @@ func (e *Engine) reportEndedStep(ctx context.Context, tx pgx.Tx, s TaskScope, re
 	role, typ := stepRole(run.Kept.Role), plan.Type(run.Kept.Type)
 	if role == "" {
 		role = stepRole(run.Role)
-		step, _ := record.StepAt(s.walk.Steps, ref.Place().TaskPlace())
+		step, _ := record.StepAt(s.walk.Steps, s.walk.taskPlaceOf(ref.Place()))
 		typ = step.Type
 	}
 	drawn, err := e.variantOf(ctx, tx, issue.Key)
@@ -662,7 +661,7 @@ func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue
 			if place.Task != w.Task || run.Ref.Generation() != issue.Generation || run.StartedAt.IsZero() || !run.StartedAt.After(last) {
 				continue
 			}
-			ran := agentOf(w, place.TaskPlace())
+			ran := agentOf(w, w.taskPlaceOf(place))
 			if ran != "" {
 				ran = tokenAgent(run.Claim)
 			}
@@ -696,7 +695,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 		return e.startMadeMerge(ctx, tx, s, step, pull)
 	}
 	if step.at == phase.Accepting {
-		place := step.place.TaskPlace()
+		place := s.walk.taskPlaceOf(step.place)
 		if err := e.baselineTold(ctx, tx, s.issue, s.walk, agentOf(s.walk, place), step.agent, agent); err != nil {
 			return err
 		}
@@ -705,7 +704,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 }
 
 func (e *Engine) startMadeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, step standing, pull taskPull) error {
-	if err := e.settleStart(ctx, tx, s.issue.Key, s.taskID.String(), step.place.TaskPlace(), 0, ""); err != nil {
+	if err := e.settleStart(ctx, tx, s.issue.Key, s.taskID.String(), s.walk.taskPlaceOf(step.place), 0, ""); err != nil {
 		return err
 	}
 	latest, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, step.place)

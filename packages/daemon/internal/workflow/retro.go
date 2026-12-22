@@ -80,7 +80,7 @@ func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.
 	role := record.PlaceRole(record.PlaceRetro, record.PlanStep{})
 	w := retroWalk(s.walk)
 	if w.Stored {
-		run, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, record.TaskPlace{Kind: record.PlaceRetro}.StepPlace(w.Task))
+		run, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, w.stepPlaceOf(record.TaskPlace{Kind: record.PlaceRetro}))
 		if err != nil {
 			return role, "", err
 		}
@@ -102,7 +102,7 @@ func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.
 	if err != nil {
 		return role, "", err
 	}
-	place := record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}.StepPlace(w.Task)
+	place := record.StepPlace{Task: w.Task, Kind: record.PlaceStep, Place: step.RunPlace()}
 	latest, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, place)
 	if err != nil {
 		return role, "", err

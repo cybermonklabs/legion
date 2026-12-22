@@ -4963,7 +4963,8 @@ func standingRunPhase(open []record.Run, member record.Issue, token claim.Token,
 			continue
 		}
 		if slices.ContainsFunc(member.Running, func(step record.RunningStep) bool {
-			return !step.Held && step.Place.StepPlace(step.Task) == run.Ref.Place()
+			_, of := record.RunOfStep([]record.Run{run}, member.Key, step)
+			return !step.Held && of
 		}) {
 			return stands
 		}

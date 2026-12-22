@@ -351,7 +351,7 @@ func (c Core) retroRun(ctx context.Context, tx pgx.Tx, issue record.Issue, l lin
 	if l.place(retro) == 0 {
 		return "", nil
 	}
-	latest, _, err := c.store.LatestRun(ctx, tx, issue.Key, retro.StepPlace(l.task.Task))
+	latest, _, err := c.store.LatestRun(ctx, tx, issue.Key, l.runPlace(retro))
 	if err != nil {
 		return "", err
 	}
@@ -730,7 +730,7 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 		return workflow.Run{}, false
 	}
 	ran, _ := run.Phase()
-	return workflow.Run{Task: l.task.Task, Place: l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}),
+	return workflow.Run{Task: l.task.Task, Place: l.placeOfRun(run.Ref.Place()),
 		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
 		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
 		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt)}, true

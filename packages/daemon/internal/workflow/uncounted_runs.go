@@ -82,10 +82,10 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 			if !ok || counted[runAt{issue: issue.Key, place: step.place}] {
 				continue
 			}
-			if _, _, lost := s.walk.lostWork(step.place.TaskPlace(), e.cfg.Deployment); lost {
+			if _, _, lost := s.walk.lostWork(s.walk.taskPlaceOf(step.place), e.cfg.Deployment); lost {
 				continue
 			}
-			refused, err := e.coreEvents.Refused(ctx, tx, issue.Key, s.walk.Task, step.place.TaskPlace())
+			refused, err := e.coreEvents.Refused(ctx, tx, issue.Key, s.walk.Task, s.walk.taskPlaceOf(step.place))
 			if err != nil {
 				return 0, err
 			}
@@ -116,8 +116,7 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 				}
 				drawnRead = true
 			}
-			place := step.place.TaskPlace()
-			first, err := e.store.OpenUncountedStep(ctx, tx, s.taskID, place, record.RunStart{Claim: agent,
+			first, err := e.store.OpenUncountedStep(ctx, tx, s.taskID, step.place.TaskPlace(), record.RunStart{Claim: agent,
 				StartedAt: startedAt, Record: func(ref record.StepRef) record.StepRecord {
 					write := stepWrite(issue, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())
 					if !startedAt.IsZero() {

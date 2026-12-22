@@ -144,7 +144,7 @@ func (p completionPosition) runPlace(role claim.Role) (record.StepPlace, bool) {
 // alone works there, a merge reserving no agent. p holds an issue.
 func (p completionPosition) stands(role claim.Role, entry int64) bool {
 	place, ok := p.runPlace(role)
-	at := place.TaskPlace()
+	at := place.TaskPlaceOn(p.steps)
 	var superseding int64
 	for _, r := range p.refused {
 		if ok && r.Task == p.task && r.Place == at && r.Role == role {
@@ -158,9 +158,13 @@ func (p completionPosition) stands(role claim.Role, entry int64) bool {
 		return step.Task == p.task && step.Role == role && step.At == at
 	})
 	run := p.run.Ref.Place()
+	runAt := run.Place
+	if run.Task == p.task {
+		runAt = run.TaskPlaceOn(p.steps).Position
+	}
 	task := coreworkflow.Task{ID: p.task, At: int64(p.at.Position)}
-	return coreworkflow.StepStands(coreworkflow.ReportPlace{Task: task, Place: int64(place.Place), RunsStep: runs,
-		Own: p.run.Role == role, RunTask: run.Task, RunPlace: int64(run.Place)}, superseding, entry)
+	return coreworkflow.StepStands(coreworkflow.ReportPlace{Task: task, Place: int64(at.Position), RunsStep: runs,
+		Own: p.run.Role == role, RunTask: run.Task, RunPlace: int64(runAt)}, superseding, entry)
 }
 
 // roleEntry is the run whose start raised the entry role stands on where the task stands: the run
@@ -190,7 +194,7 @@ func (p completionPosition) roleEntry(role claim.Role) record.Run {
 func (p completionPosition) stepWorker(project string, role claim.Role) (claim.Token, error) {
 	return record.EntryWorker(project, p.issue.Key, p.issue.Generation, role, p.roleEntry(role), func() (record.PlanStep, bool) {
 		if place, placed := p.runPlace(role); placed {
-			return record.StepOfPlace(p.steps, place.TaskPlace())
+			return record.StepOfPlace(p.steps, place.TaskPlaceOn(p.steps))
 		}
 		return record.PlanStep{}, false
 	})

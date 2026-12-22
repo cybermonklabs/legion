@@ -127,7 +127,7 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 		if recordsSteps(s.issue) {
 			var run record.Run
 			if place, placed := s.walk.runPlace(role); placed {
-				run, _ = record.RunOfStep(runs, s.issue.Key, record.RunningStep{Task: place.Task, Place: place.TaskPlace()})
+				run, _ = record.RunAtPlace(runs, s.issue.Key, place)
 			}
 			var err error
 			worker, err = entryWorker(s, role, run)

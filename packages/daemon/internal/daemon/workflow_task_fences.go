@@ -137,11 +137,12 @@ func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.St
 		return false, err
 	}
 	task, found := stored.TaskOf(run.Ref.Task().String())
+	steps := stored.Steps[task.Task]
+	position := record.StepPositionOf(steps, run.Ref.Position())
 	if !found || task.State != record.TaskRunning || task.Place.Kind != record.PlaceStep ||
-		!slices.Contains(task.JoinReported, run.Ref.Position()) {
+		!slices.Contains(task.JoinReported, position) {
 		return false, nil
 	}
-	steps := stored.Steps[task.Task]
 	lead := slices.IndexFunc(steps, func(step record.PlanStep) bool { return step.Position == task.Place.Position })
 	if lead < 0 || lead+1 >= len(steps) || !steps[lead+1].Together {
 		return false, nil
@@ -150,11 +151,11 @@ func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.St
 	for end+1 < len(steps) && steps[end+1].Together {
 		end++
 	}
-	if run.Ref.Position() < steps[lead].Position || run.Ref.Position() > steps[end].Position {
+	if position < steps[lead].Position || position > steps[end].Position {
 		return false, nil
 	}
 	leadRole := claim.Role(steps[lead].Role)
-	leadRun, found, err := records.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
+	leadRun, found, err := records.LatestRun(ctx, tx, issue.Key, task.Place.StepPlaceOn(task.Task, steps))
 	if err != nil {
 		return false, err
 	}

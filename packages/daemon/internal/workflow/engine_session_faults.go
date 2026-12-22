@@ -82,7 +82,7 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 				}
 				if found && run.Mark == record.RunOpen && run.Ref.Generation() == issue.Generation && run.Ref.Kind() == record.PlaceStep {
 					if s, ok := scopeOn(*issue, stored, run.Ref.Task().String()); ok && s.at() == plan.RunsAs(string(run.Role)) &&
-						s.walk.Place.StepPlace(s.walk.Task) == run.Ref.Place() {
+						s.walk.stepPlaceOf(s.walk.Place) == run.Ref.Place() {
 						step, found := record.StepAt(s.walk.Steps, s.walk.Place)
 						if found && step.Role == string(run.Role) && step.AgentKey != "" && step.AgentName() == agent {
 							subject += fmt.Sprintf(", on its %s step,", run.Role)

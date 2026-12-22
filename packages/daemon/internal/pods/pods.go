@@ -356,6 +356,10 @@ type RunningRow struct {
 	Key           string `json:"key"`
 	Agent         string `json:"agent"`
 	At            int    `json:"at"`
+	// RunAt is the place the runs of that step name (record.PlanStep.RunPlace), which a later
+	// version that moves the step keeps; At where no version moved it. A row built without it
+	// holds 0, which record.RunningOf reads as At.
+	RunAt         int    `json:"run_at"`
 	OfAnotherRole bool   `json:"of_another_role"`
 	Lead          string `json:"lead"`
 	// AgentWaitEffect is plan_tasks.agent_wait_effect: positive where the workflow core owns the
@@ -453,10 +457,10 @@ func stepsColumn(key, generation, which, order string) string {
 	return (`case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
 		`coalesce((with task_steps as materialized (`) +
 		(`select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, t.step_wait_since, t.agent_wait_effect,
-			a.role, a.agent_key, a.agent, a.position as at,
+			a.role, a.agent_key, a.agent, a.position as at, coalesce(a.place, a.position) as run_at,
 			case when t.running_kind = 'step' then coalesce((select l.role from plan_steps l
 			where l.issue = t.issue and l.generation = t.generation and l.task = t.task and l.position = t.position), '') else '' end as lead
-			from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s
+			from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position, s.place from plan_steps s
 			where s.issue = t.issue and s.generation = t.generation and s.task = t.task
 			and (t.running_kind = 'step' and ` + joinedToPlaceSQL + ` and not s.position = any(t.join_reported)
 			or t.running_kind in ('retro', 'merge') and s.type = 'implementation' `) +
@@ -467,7 +471,7 @@ func stepsColumn(key, generation, which, order string) string {
 			` + AgentRolesCTE("task_steps") + ` `) +
 		(`select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind,
 			'position', t.position, 'role', coalesce(t.role, ''), 'key', coalesce(t.agent_key, ''), 'agent', coalesce(t.agent, ''),
-			'at', coalesce(t.at, 0), 'lead', t.lead, 'agent_wait_effect', t.agent_wait_effect, 'of_another_role', coalesce(` + OfAnotherRoleSQL("t") +
+			'at', coalesce(t.at, 0), 'run_at', coalesce(t.run_at, 0), 'lead', t.lead, 'agent_wait_effect', t.agent_wait_effect, 'of_another_role', coalesce(` + OfAnotherRoleSQL("t") +
 			`, false)) order by ` + order + `, t.at)
 			from task_steps t ` + AgentRoleJoinSQL("t") + `), '[]') end`)
 }

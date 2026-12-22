@@ -69,7 +69,7 @@ func (c Core) openRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, run 
 		Entry: run.Entry.Entry}
 	if l, ok := lineOfRun(lines, read.Task); ok {
 		read.Task = l.task.Task
-		read.Place = l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()})
+		read.Place = l.placeOfRun(run.Ref.Place())
 	}
 	if run.Ref.Kind() == record.PlaceRetro {
 		open, ok := reads.retros[generation]

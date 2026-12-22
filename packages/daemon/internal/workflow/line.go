@@ -251,9 +251,20 @@ func (w Walk) storedTask() string {
 // earlier step of the same role; other roles use the ordinary nearest-place rule.
 func (w Walk) runPlace(role claim.Role) (record.StepPlace, bool) {
 	if at := w.joinedPlace(role); at > 0 {
-		return (record.TaskPlace{Kind: record.PlaceStep, Position: at}).StepPlace(w.Task), true
+		return w.stepPlaceOf(record.TaskPlace{Kind: record.PlaceStep, Position: at}), true
 	}
 	return record.RunPlaceAt(role, w.storedTask(), w.Place, w.Steps, w.Merges, w.placePhase())
+}
+
+// stepPlaceOf is the place the runs of w's task at p name: a step's own run place on w's steps
+// (record.TaskPlace.StepPlaceOn), which a later version that moves the step keeps.
+func (w Walk) stepPlaceOf(p record.TaskPlace) record.StepPlace {
+	return p.StepPlaceOn(w.Task, w.Steps)
+}
+
+// taskPlaceOf is the place on w's steps of the step whose runs name rp (record.StepPlace.TaskPlaceOn).
+func (w Walk) taskPlaceOf(rp record.StepPlace) record.TaskPlace {
+	return rp.TaskPlaceOn(w.Steps)
 }
 
 // planTask is w's task as its plan row holds it where it stands: its stored identity, id, state,

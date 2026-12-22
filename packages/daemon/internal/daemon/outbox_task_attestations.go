@@ -36,11 +36,12 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 	var current bool
 	var starts int64
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		run, found, err := r.records.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
+		steps := stored.Steps[task.Task]
+		run, found, err := r.records.LatestRun(ctx, tx, issue.Key, task.Place.StepPlaceOn(task.Task, steps))
 		if err != nil {
 			return err
 		}
-		current = found && task.ReadsRun(run, payload.AttestationPosition, payload.AttestationEntry)
+		current = found && task.ReadsRun(run, steps, payload.AttestationPosition, payload.AttestationEntry)
 		if !current {
 			r.log.Info("outbox task attestation read serves a stale run; finished without acting", "issue", issue.Key,
 				"task", task.Task, "found", found, "run_entry", run.Entry.Entry, "payload_entry", payload.AttestationEntry,

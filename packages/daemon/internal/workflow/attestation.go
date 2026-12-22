@@ -669,7 +669,7 @@ func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue reco
 	if done, err := e.inputsDone(ctx, tx, issue, stored, task); err != nil || !done {
 		return err
 	}
-	run, own, err := e.ownRun(ctx, tx, issue, task)
+	run, own, err := e.ownRun(ctx, tx, issue, stored.Steps[task.Task], task)
 	if err != nil || !own {
 		return err
 	}
@@ -682,11 +682,12 @@ func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue reco
 	return e.enqueue(ctx, tx, issue.Key, read)
 }
 
-// ownRun is the latest run of task's place and whether it is task's own. The record keeps runs of
-// a place across generations, and a plan carried into a generation that ran none of it has none of
-// its own: a read fenced on another generation's run is never applied (record.PlanTask.ReadsRun).
-func (e *Engine) ownRun(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.PlanTask) (record.Run, bool, error) {
-	run, found, err := e.store.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
+// ownRun is the latest run of task's place on steps, its steps in force, and whether it is task's
+// own. The record keeps runs of a place across generations, and a plan carried into a generation
+// that ran none of it has none of its own: a read fenced on another generation's run is never
+// applied (record.PlanTask.ReadsRun).
+func (e *Engine) ownRun(ctx context.Context, tx pgx.Tx, issue record.Issue, steps []record.PlanStep, task record.PlanTask) (record.Run, bool, error) {
+	run, found, err := e.store.LatestRun(ctx, tx, issue.Key, task.Place.StepPlaceOn(task.Task, steps))
 	return run, err == nil && found && run.Ref.Task() == task.ID, err
 }
 
@@ -696,11 +697,12 @@ func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.
 		!(task.State == record.TaskPassed || task.State == record.TaskRunning && task.StepWait == record.StepWaitAttestation) {
 		return intake.Result{}, nil
 	}
-	run, found, err := e.store.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
+	steps := stored.Steps[task.Task]
+	run, found, err := e.store.LatestRun(ctx, tx, issue.Key, task.Place.StepPlaceOn(task.Task, steps))
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if !found || !task.ReadsRun(run, fact.AttestationPosition, fact.AttestationEntry) {
+	if !found || !task.ReadsRun(run, steps, fact.AttestationPosition, fact.AttestationEntry) {
 		return intake.Result{}, nil
 	}
 	if fact.Head != task.JoinedHead {
@@ -778,14 +780,15 @@ func (e *Engine) tellInputHead(ctx context.Context, tx pgx.Tx, issue record.Issu
 			place = record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}
 		}
 		var recipient record.Run
-		found := false
+		found, at := false, 0
 		for _, run := range runs {
+			position := record.StepPositionOf(stored.Steps[id], run.Ref.Position())
 			if run.Ref.Task() != task.ID || run.Ref.Kind() != record.PlaceStep ||
-				run.Ref.Position() > place.Position || run.Entry.Task == "" {
+				position == 0 || position > place.Position || run.Entry.Task == "" {
 				continue
 			}
-			if !found || run.Ref.Position() > recipient.Ref.Position() {
-				recipient, found = run, true
+			if !found || position > at {
+				recipient, found, at = run, true, position
 			}
 		}
 		if !found {

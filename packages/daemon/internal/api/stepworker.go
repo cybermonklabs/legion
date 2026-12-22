@@ -97,7 +97,7 @@ func (s *server) workerToken(ctx context.Context, issue string, role claim.Role,
 				return record.OwnerClaim(*recorded)
 			}
 			return record.EntryWorker(s.project, issue, recorded.Generation, role, run, func() (record.PlanStep, bool) {
-				return record.StepOfPlace(steps, place.TaskPlace())
+				return record.StepOfPlace(steps, place.TaskPlaceOn(steps))
 			})
 		})
 }

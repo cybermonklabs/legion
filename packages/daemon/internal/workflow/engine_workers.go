@@ -247,8 +247,9 @@ func phaseRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.R
 // of no step (record.RowNow).
 func roleRowIn(rows []record.PhaseRow, w Walk, role claim.Role) (record.PhaseRow, int, record.RowFound) {
 	if at := w.joinedPlace(role); at > 0 {
-		row, found := record.StepRowOf(rows, role, w.Task, at)
-		return row, at, found
+		place := w.stepPlaceOf(record.TaskPlace{Kind: record.PlaceStep, Position: at}).Place
+		row, found := record.StepRowOf(rows, role, w.Task, place)
+		return row, place, found
 	}
 	return record.RoleRowAt(rows, role, w.storedTask(), w.Place, w.Steps, w.Merges, w.placePhase())
 }
@@ -442,6 +443,6 @@ func entryWorker(s TaskScope, role claim.Role, entry record.Run) (claim.Token, e
 		if !placed {
 			return record.PlanStep{}, false
 		}
-		return w.stepAt(place.TaskPlace())
+		return w.stepAt(w.taskPlaceOf(place))
 	})
 }

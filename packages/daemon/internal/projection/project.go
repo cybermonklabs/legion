@@ -1524,7 +1524,7 @@ func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep
 		latest := int64(-1)
 		for _, run := range runs {
 			if run.Ref.Issue() == issue.Key && run.Ref.Generation() == issue.Generation &&
-				run.Ref.Place() == task.Place.StepPlace(task.Task) && run.Ref.Starts() > latest {
+				run.Ref.Place() == (record.StepPlace{Task: task.Task, Kind: task.Place.Kind, Place: task.Place.Position}) && run.Ref.Starts() > latest {
 				if at, ok := run.Phase(); ok {
 					act.Phase, latest = at, run.Ref.Starts()
 				}

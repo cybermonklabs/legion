@@ -209,7 +209,7 @@ func startRun(ctx context.Context, tx pgx.Tx, store record.Store, issue record.I
 		return record.Run{}, false, err
 	}
 	for _, step := range issue.Running {
-		if step.Place.StepPlace(step.Task) == run.Ref.Place() && step.Phase == start.Phase {
+		if at, ok := record.RunOfStep([]record.Run{run}, issue.Key, step); ok && at.Ref == run.Ref && step.Phase == start.Phase {
 			return run, true, nil
 		}
 	}

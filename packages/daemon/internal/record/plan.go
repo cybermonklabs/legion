@@ -199,15 +199,63 @@ type TaskPlace struct {
 	Position int
 }
 
-// StepPlace is the place task stands at as the count of starts keys it: the start of the step
-// running there inserts a run at the next count (StartRun), and its record's id names it.
+// StepPlace is the step place with p's own number: the place of a step whose run place is its
+// position, as every step of a task no later version moved is (PlanStep.RunPlace), and the run
+// place itself where p carries one (StartRun). A reader of a task's place on its steps reads
+// StepPlaceOn, which a moved step answers too.
 func (p TaskPlace) StepPlace(task string) StepPlace {
 	return StepPlace{Task: task, Kind: p.Kind, Place: p.Position}
 }
 
-// TaskPlace is p's kind and position without its task identity.
+// TaskPlace is p's kind and number as a TaskPlace, StepPlace's inverse; TaskPlaceOn is the position
+// of the step p is the run place of.
 func (p StepPlace) TaskPlace() TaskPlace {
 	return TaskPlace{Kind: p.Kind, Position: p.Place}
+}
+
+// StepPlaceOn is the place task stands at as the count of starts keys it: the start of the step
+// running there inserts a run at the next count (StartRun), and its record's id names it. A step's
+// run place is its own (PlanStep.RunPlace), which a later version that moves the step to another
+// position keeps, so steps are the task's steps in force; the retro and the merge, at place 0,
+// read none.
+func (p TaskPlace) StepPlaceOn(task string, steps []PlanStep) StepPlace {
+	if p.Kind != PlaceStep {
+		return StepPlace{Task: task, Kind: p.Kind, Place: p.Position}
+	}
+	return StepPlace{Task: task, Kind: p.Kind, Place: StepRunPlace(steps, p.Position)}
+}
+
+// TaskPlaceOn is the place on steps, the task's steps in force, whose runs p names: the position of
+// the step whose run place p is (StepPositionOf), and the retro or the merge as it is.
+func (p StepPlace) TaskPlaceOn(steps []PlanStep) TaskPlace {
+	if p.Kind != PlaceStep {
+		return TaskPlace{Kind: p.Kind, Position: p.Place}
+	}
+	return TaskPlace{Kind: p.Kind, Position: StepPositionOf(steps, p.Place)}
+}
+
+// StepRunPlace is the run place of the step at position of steps (PlanStep.RunPlace), and position
+// itself where steps hold no step there: a task with no plan rows, whose steps are today's.
+func StepRunPlace(steps []PlanStep, position int) int {
+	if step, ok := StepAt(steps, TaskPlace{Kind: PlaceStep, Position: position}); ok {
+		return step.RunPlace()
+	}
+	return position
+}
+
+// StepPositionOf is the position of the step of steps whose run place is place; place itself where
+// steps are none, a task with no plan rows, whose places are its positions; and 0, no position,
+// for the place of a step a later version removed, which no step in force holds.
+func StepPositionOf(steps []PlanStep, place int) int {
+	if len(steps) == 0 {
+		return place
+	}
+	for _, step := range steps {
+		if step.RunPlace() == place {
+			return step.Position
+		}
+	}
+	return 0
 }
 
 // Started says whether a task standing at p has started its work: it stands at a step, its retro
@@ -434,10 +482,11 @@ func IssueBranches(issueKey string, plan *StoredPlan) []string {
 	return branches
 }
 
-// ReadsRun fences an attestation ancestry read to this stored task's canonical place and run entry.
-func (t PlanTask) ReadsRun(run Run, position int, entry int64) bool {
+// ReadsRun fences an attestation ancestry read to this stored task's canonical place and run entry,
+// on steps, the task's steps in force.
+func (t PlanTask) ReadsRun(run Run, steps []PlanStep, position int, entry int64) bool {
 	return !t.ID.zero() && !run.Ref.zero() && run.Ref.Task() == t.ID &&
-		run.Ref.Place() == t.Place.StepPlace(t.Task) && t.Place.Position == position && run.Entry.Entry == entry
+		run.Ref.Place() == t.Place.StepPlaceOn(t.Task, steps) && t.Place.Position == position && run.Entry.Entry == entry
 }
 
 // PlanStep is one step of a task, at its place from 1: the role that runs it, the type of its
@@ -463,6 +512,19 @@ type PlanStep struct {
 	// plan_steps_together_check), and a row the release before 20261203062644_plan_step_together
 	// wrote holds false, a step that runs after the step before it.
 	Together bool
+	// Place is the place each run of the step names (StepPlace.Place), 0 for one a caller built
+	// without it, whose place is its position (RunPlace). A later version that keeps the step
+	// keeps its place wherever the step then stands, and a step it adds takes a place no step of
+	// the task held, so a run is never read as another step's.
+	Place int
+}
+
+// RunPlace is the place each run of s names: its own place, else its position.
+func (s PlanStep) RunPlace() int {
+	if s.Place > 0 {
+		return s.Place
+	}
+	return s.Position
 }
 
 // PlanRole is one role a plan defines with a role block: its name (the block's id), the version of
@@ -1025,9 +1087,9 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	for _, step := range steps {
-		if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent, together)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-			v.Issue, int64(v.Generation), step.Task, step.Position, step.Role, step.Type, step.AgentKey, string(step.Agent), step.Together); err != nil {
+		if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent, together, place)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			v.Issue, int64(v.Generation), step.Task, step.Position, step.Role, step.Type, step.AgentKey, string(step.Agent), step.Together, step.RunPlace()); err != nil {
 			return fmt.Errorf("%s: step %d of task %s: %w", describe, step.Position, step.Task, err)
 		}
 		// The name a key's agent holds is kept in the lasting record too (KeyNames), with the
@@ -1301,6 +1363,7 @@ func (s *Postgres) PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map
 		(`select v.*, defined.*, `+planTaskColumns+`,
 			coalesce(steps.positions, '{}'), coalesce(steps.roles, '{}'), coalesce(steps.types, '{}'),
 			coalesce(steps.keys, '{}'), coalesce(steps.agents, '{}'), coalesce(steps.of_another_role, '{}'), coalesce(steps.together, '{}'),
+			coalesce(steps.places, '{}'),
 			plan_tasks.task is null as no_task
 		from v
 		cross join lateral (select min(t.task) task from plan_tasks t where t.issue = v.issue and t.generation = v.generation) earliest
@@ -1374,7 +1437,7 @@ func (s *Postgres) PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map
 // version or generation gave it.
 func (s *Postgres) PlanStepsOf(ctx context.Context, tx pgx.Tx, issue string) ([]PlanStep, error) {
 	describe := fmt.Sprintf("read every step of the plans of %s", issue)
-	rows, err := tx.Query(ctx, `select generation, task, position, role, type, agent_key, agent, together
+	rows, err := tx.Query(ctx, `select generation, task, position, role, type, agent_key, agent, together, coalesce(place, position)
 		from plan_steps where issue = $1 order by generation, task, position`, issue)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
@@ -1384,7 +1447,7 @@ func (s *Postgres) PlanStepsOf(ctx context.Context, tx pgx.Tx, issue string) ([]
 	for rows.Next() {
 		step := PlanStep{Issue: issue}
 		var generation int64
-		if err := rows.Scan(&generation, &step.Task, &step.Position, &step.Role, &step.Type, &step.AgentKey, &step.Agent, &step.Together); err != nil {
+		if err := rows.Scan(&generation, &step.Task, &step.Position, &step.Role, &step.Type, &step.AgentKey, &step.Agent, &step.Together, &step.Place); err != nil {
 			return nil, fmt.Errorf("%s: %w", describe, err)
 		}
 		step.Generation = uint64(generation)
@@ -1547,17 +1610,19 @@ var planStepArrays = builtSQL(`coalesce(array_agg(s.position order by s.position
 	coalesce(array_agg(s.role order by s.position), '{}') roles, coalesce(array_agg(s.type order by s.position), '{}') types,
 	coalesce(array_agg(s.agent_key order by s.position), '{}') keys, coalesce(array_agg(s.agent order by s.position), '{}') agents,
 	coalesce(array_agg(` + pods.OfAnotherRoleSQL("s") + ` order by s.position), '{}') of_another_role,
-	coalesce(array_agg(s.together order by s.position), '{}') together`)
+	coalesce(array_agg(s.together order by s.position), '{}') together,
+	coalesce(array_agg(coalesce(s.place, s.position) order by s.position), '{}') places`)
 
 type planStepsScan struct {
 	positions                  []int
 	roles, types, keys, agents []string
 	ofAnotherRole              []bool
 	together                   []bool
+	places                     []int
 }
 
 func (s *planStepsScan) targets() []any {
-	return []any{&s.positions, &s.roles, &s.types, &s.keys, &s.agents, &s.ofAnotherRole, &s.together}
+	return []any{&s.positions, &s.roles, &s.types, &s.keys, &s.agents, &s.ofAnotherRole, &s.together, &s.places}
 }
 
 func (s *planStepsScan) steps(ctx context.Context, issue string, generation uint64, task string) []PlanStep {
@@ -1566,7 +1631,8 @@ func (s *planStepsScan) steps(ctx context.Context, issue string, generation uint
 		name := plan.StoredAgentName(s.keys[i], claim.Agent(s.agents[i]))
 		steps[i] = PlanStep{Issue: issue, Generation: generation, Task: task, Position: position,
 			Role: s.roles[i], Type: plan.Type(s.types[i]), AgentKey: s.keys[i], Agent: claim.Agent(s.agents[i]),
-			OfAnotherRole: s.ofAnotherRole[i] || pods.ClaimNameReserved(ctx, name, claim.Role(s.roles[i])), Together: s.together[i]}
+			OfAnotherRole: s.ofAnotherRole[i] || pods.ClaimNameReserved(ctx, name, claim.Role(s.roles[i])), Together: s.together[i],
+			Place: s.places[i]}
 	}
 	return steps
 }
@@ -1724,8 +1790,8 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers, added)
 			select issue, $3, version, source, artifact_id, given_by, given_at, earlier_givers, added from issue_plans where issue = $1 and generation = $2`,
 		tasks,
-		`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent, together)
-			select issue, $3, task, position, role, type, agent_key, agent, together
+		`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent, together, place)
+			select issue, $3, task, position, role, type, agent_key, agent, together, place
 			from plan_steps where issue = $1 and generation = $2`,
 		`insert into plan_roles (issue, generation, role, plan_version, type, model, prompt)
 			select issue, $3, role, plan_version, type, model, prompt

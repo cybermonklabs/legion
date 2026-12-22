@@ -534,7 +534,7 @@ func (c Core) raised(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) er
 // entryAt is the latest entry a run of role at on's place raised there in on's issue's generation,
 // 0 for none, read from runs (record.Store.EntryRuns).
 func entryAt(runs []record.Run, on owed, role string) int64 {
-	at := on.place.StepPlace(on.line.runTask())
+	at := on.line.runPlace(on.place)
 	var entry int64
 	for _, run := range runs {
 		if run.Ref.Generation() == on.issue.Generation && run.Ref.Place() == at && string(run.Role) == role && run.Entry.Entry > entry {
@@ -723,12 +723,12 @@ func (c Core) oweEntry(ctx context.Context, tx pgx.Tx, subject string, f workflo
 	if err != nil {
 		return err
 	}
-	at := on.place.StepPlace(on.line.runTask())
+	at := on.line.runPlace(on.place)
 	for _, run := range runs {
 		if run.Ref.Generation() != on.issue.Generation || run.Ref.Place() != at || string(run.Role) != o.Role || run.Entry.Entry != o.Entry {
 			continue
 		}
-		return c.flow.SendOwedEntryOfStep(ctx, tx, on.issue, record.RunningStep{Task: o.Task, Place: on.place, Role: run.Role}, run,
+		return c.flow.SendOwedEntryOfStep(ctx, tx, on.issue, record.RunningStep{Task: o.Task, Place: on.place, RunAt: at.Place, Role: run.Role}, run,
 			identity.ref, identity.generation)
 	}
 	return fmt.Errorf("send entry %d of %s at place %d of task %s of %s: the record holds no run of it", o.Entry, o.Role, o.Place, o.Task, subject)
@@ -745,7 +745,7 @@ func (c Core) endStep(ctx context.Context, tx pgx.Tx, subject string, s workflow
 	}
 	var returnedTo *int
 	if s.ReturnedTo != 0 {
-		position := on.line.taskPlace(s.ReturnedTo).Position
+		position := on.line.runPlace(on.line.taskPlace(s.ReturnedTo)).Place
 		returnedTo = &position
 	}
 	// Save can clear a decision when the review returns to its own step.
@@ -756,7 +756,7 @@ func (c Core) endStep(ctx context.Context, tx pgx.Tx, subject string, s workflow
 		row, _ := record.StepRowOf(q.phaseRows, claim.Role(s.Role), task, place)
 		pull = row.Decision.PullRequestAt(s.Commit)
 	}
-	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit, pull); err != nil {
+	if err := c.flow.NameStepEnd(ctx, on.issue, on.line.runPlace(on.place), s.Result, returnedTo, s.Record, s.Commit, pull); err != nil {
 		return err
 	}
 	_, err = c.runStarts(ctx, tx)

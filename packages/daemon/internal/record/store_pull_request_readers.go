@@ -941,7 +941,7 @@ func taskRunPullRequests(ctx context.Context, tx pgx.Tx, issues []string, only, 
 		from plan_tasks join issues on issues.key = plan_tasks.issue and issues.generation = plan_tasks.generation
 		join lateral (select r.pr_repo, r.pr_number from step_starts r
 			where r.issue = plan_tasks.issue and r.generation = plan_tasks.generation and r.task = plan_tasks.task
-				and r.kind = plan_tasks.running_kind and r.place = plan_tasks.position
+				and r.kind = plan_tasks.running_kind and r.place = plan_step_place(plan_tasks.issue, plan_tasks.generation, plan_tasks.task, plan_tasks.position)
 			order by r.starts desc limit 1) run on true
 		where plan_tasks.issue = any($1) and ($2::text = '' or plan_tasks.task = $2) and plan_tasks.running_kind <> ''`, issues, only)
 	if err != nil {
@@ -1085,7 +1085,8 @@ func latestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place Tas
 	var repo *string
 	var number *int
 	err := tx.QueryRow(ctx, `select pr_repo, pr_number from step_starts
-		where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 order by starts desc limit 1`,
+		where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = plan_step_place($1, $2, $3, $5)
+		order by starts desc limit 1`,
 		task.issue, int64(task.generation), task.id, place.Kind, place.Position).Scan(&repo, &number)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

@@ -697,8 +697,8 @@ func (e *Engine) changeAfterRunEnds(ctx context.Context, tx pgx.Tx, runs *factRu
 // live start of the task's start again at that place, which it then makes no second time (its
 // awaitAgent). The route the agents slice deletes takes this with it.
 func (e *Engine) endStoppedRun(ctx context.Context, tx pgx.Tx, s TaskScope, step standing) error {
-	place := step.place.TaskPlace()
-	ctx = context.WithValue(ctx, stoppedRunKey{}, stoppedRun{issue: s.issue.Key, place: place.StepPlace(s.taskID.String())})
+	place := s.walk.taskPlaceOf(step.place)
+	ctx = context.WithValue(ctx, stoppedRunKey{}, stoppedRun{issue: s.issue.Key, place: step.place})
 	return e.settleStart(ctx, tx, s.issue.Key, s.taskID.String(), place, 0, "")
 }
 
@@ -727,7 +727,7 @@ func (e *Engine) endOpenRun(ctx context.Context, tx pgx.Tx, runs *factRuns, row 
 	if !onWalk {
 		return e.endOffWalk(ctx, tx, row, runs.endOf(run))
 	}
-	return e.endStep(ctx, tx, row, ran.issue, ran.walk, placeNamed(place.TaskPlace(), ranAt), runs.endOf(run))
+	return e.endStep(ctx, tx, row, ran.issue, ran.walk, placeNamed(ran.walk.taskPlaceOf(place), ranAt), runs.endOf(run))
 }
 
 // offWalkEndedLine is the line endOffWalk logs. The tests that tell an end on no step of the walk

@@ -118,6 +118,18 @@ func (l line) taskPlace(p int64) record.TaskPlace {
 	return record.TaskPlace{Kind: record.PlaceMerge}
 }
 
+// runPlace is the place the runs of the record's place tp on l name (record.TaskPlace.StepPlaceOn):
+// a step's own run place, which a later version that moves the step keeps.
+func (l line) runPlace(tp record.TaskPlace) record.StepPlace {
+	return tp.StepPlaceOn(l.runTask(), l.steps)
+}
+
+// placeOfRun is the core's place of the step whose runs name rp on l, 0 for the place of a step a
+// later version took off l.
+func (l line) placeOfRun(rp record.StepPlace) int64 {
+	return l.place(rp.TaskPlaceOn(l.steps))
+}
+
 // role is the role that works the core's place p on l (record.PlaceRole).
 func (l line) role(p int64) claim.Role {
 	return record.PlaceRoleAt(l.steps, l.taskPlace(p))
@@ -142,7 +154,7 @@ func (l line) rowPlace(row record.PhaseRow) int64 {
 	case !l.planned:
 		return l.placeOfRole(row.Role)
 	case row.StepPlace >= 1:
-		return l.place(record.TaskPlace{Kind: record.PlaceStep, Position: row.StepPlace})
+		return l.placeOfRun(record.StepPlace{Kind: record.PlaceStep, Place: row.StepPlace})
 	case row.Role == claim.RoleImplementer:
 		return l.place(record.TaskPlace{Kind: record.PlaceRetro})
 	case row.Role == claim.RoleMerger:
@@ -151,12 +163,13 @@ func (l line) rowPlace(row record.PhaseRow) int64 {
 	return 0
 }
 
-// rowKey is the step task and step place of the phases row of the core's place p on l.
+// rowKey is the step task and step place of the phases row of the core's place p on l: the run
+// place of its step, which the step's row keeps wherever a later version moves the step.
 func (l line) rowKey(p int64) (string, int) {
 	if !l.planned {
 		return "", 0
 	}
-	return l.task.Task, l.taskPlace(p).Position
+	return l.task.Task, l.runPlace(l.taskPlace(p)).Place
 }
 
 // lineSteps is l's line as the core reads it: each place's phase, the role that works it, the

@@ -267,7 +267,7 @@ func (s *TaskScope) attachRun(runs []record.Run) {
 	s.run = record.StepRef{}
 	for _, run := range runs {
 		if run.Mark == record.RunOpen && run.Ref.Task() == s.taskID &&
-			run.Ref.Place() == s.walk.Place.StepPlace(s.walk.Task) {
+			run.Ref.Place() == s.walk.stepPlaceOf(s.walk.Place) {
 			s.run = run.Ref
 			return
 		}

@@ -858,7 +858,7 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 			// including a run whose entry was uncounted.
 			var run record.Run
 			if place, placed := s.walk.runPlace(role); placed {
-				run, _ = record.RunOfStep(runs, issue.Key, record.RunningStep{Task: place.Task, Place: place.TaskPlace()})
+				run, _ = record.RunAtPlace(runs, issue.Key, place)
 			}
 			to.worker, err = entryWorker(s, role, run)
 		}

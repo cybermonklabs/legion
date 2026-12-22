@@ -94,7 +94,7 @@ func retroHeldNotice(parent string, held acceptanceHold, movedBack bool, from ph
 // tells them nothing again, and tells only a hold of the other two that comes to hold the parent.
 func (e *Engine) tellRetroHeld(ctx context.Context, tx pgx.Tx, parent record.Issue, w Walk, held acceptanceHold, entry TriggerKind) error {
 	place, _ := w.PlaceOf(w.afterSteps())
-	latest, _, err := e.store.LatestRun(ctx, tx, parent.Key, place.StepPlace(w.Task))
+	latest, _, err := e.store.LatestRun(ctx, tx, parent.Key, w.stepPlaceOf(place))
 	if err != nil {
 		return err
 	}
