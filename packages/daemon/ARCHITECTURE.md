@@ -90,7 +90,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
   A tester, reviewer or acceptance step reads a pull request, so in a task with an implementer it comes after the implementer's step, whose pull request it reads.
   A task with no implementer must need other tasks and have no step of the type implementation: Legion opens its pull request, and its steps' work attests the work of the tasks it needs.
-  A plan may omit testing and review steps. When a plan has them, the engine uses the stored step type to decide which steps attest; the owner's sign-off does not attest.
+  A plan may omit testing and review steps.
+  When a plan has them, the engine uses the stored step type to decide which steps attest; the owner's sign-off does not attest.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
   A task that needs others joins their work before its first step starts.

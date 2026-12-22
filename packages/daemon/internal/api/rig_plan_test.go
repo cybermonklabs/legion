@@ -59,10 +59,9 @@ func TestRigPlanCheck(t *testing.T) {
 		holds  string
 	}{
 		{"a plan of one task is taken", []rigPlanBlock{task("rig-a", "implementer reviewer")}, nil, http.StatusOK, `"id":"rig-a"`},
-		// The rig's feature reader gives this plan to learn whether the label refuses an
-		// implementation task that no step attests (label-features.ts UNATTESTED_PLAN); the row
-		// above, whose reviewer attests the task, is its control.
-		{"a lone implementer is refused: no step attests its work", []rigPlanBlock{task("rig-a", "implementer")}, nil, http.StatusConflict, "attests its work"},
+		// The rig probes this shape to distinguish releases that require an attester from those
+		// that accept an implementer alone.
+		{"a lone implementer is taken", []rigPlanBlock{task("rig-a", "implementer")}, nil, http.StatusOK, `"id":"rig-a"`},
 		// A step of a role neither the deployment nor the plan defines is refused at every label
 		// this entry builds at, where a plan of two tasks is not: a label that runs several tasks
 		// of one plan takes one.
@@ -134,8 +133,7 @@ func decodeRigPlanRequest(data []byte) (rigPlanRequest, error) {
 // of the tree root LEGION-208, recorded at admitted in its first run, whose latest version is
 // req.LatestVersion, and answers what register_plan answers the root's architect for that version.
 // The route answers on the daemon's own workflow (newWorkflowHarness), which judges the version
-// after the route's checks, attestation among it, so the answer is the one a label's daemon
-// gives. The route and the workflow judge against Legion's roles and the request's roles alike.
+// after the route's checks. Both judge against Legion's roles and the request's roles.
 func rigPlanCheck(t *testing.T, req rigPlanRequest) rigPlanAnswer {
 	t.Helper()
 	roles := plan.BuiltinRoles()

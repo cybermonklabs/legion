@@ -1032,9 +1032,9 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 		d.Roles[coder] = RoleDef{Name: coder, Type: TypeImplementation}
 	}
 	for _, tc := range []struct {
-		name  string
-		plan  Plan
-		want  []shown
+		name string
+		plan Plan
+		want []shown
 	}{
 		{name: "needs words that name no task, past the bound", plan: planOf(t, 1, taskNeeding("a", numbered("x", past)...)),
 			want: slices.Concat(naming("a", numbered("x", MostReasons)...), counting(7))},

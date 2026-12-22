@@ -327,14 +327,13 @@ func checkDefaultSteps(cfg Config) error {
 		if steps == nil {
 			continue
 		}
-		field := projectField(key, cfg.Projects[key])
 		task := plan.Plan{Tasks: []plan.Task{{ID: plan.DefaultTask, Steps: steps}}}
 		if refusals := plan.Refusals(task, deployment); len(refusals) > 0 {
 			reasons := make([]string, len(refusals))
 			for i, refusal := range refusals {
 				reasons[i] = refusal.Reason
 			}
-			return fmt.Errorf("%s.default_steps: %s", field, strings.Join(reasons, " "))
+			return fmt.Errorf("%s.default_steps: %s", projectField(key, cfg.Projects[key]), strings.Join(reasons, " "))
 		}
 	}
 	return nil
