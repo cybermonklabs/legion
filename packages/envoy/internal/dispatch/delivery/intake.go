@@ -17,9 +17,8 @@
 // (errGitHubAuthorityNotApplied). Intake.deliver explains why it keeps an in-flight slot and logs
 // at ERROR past the head-write cap. The intake also hands a push of a branch to the architecture
 // importer (PushImports), so a component source's branch is imported when it moves, and the
-// importer's five-minute pass then leaves the source unread for an hour
-// (architecture.Importer.ListDue); so a hand-off that fails is handed back as well, under the head
-// write's bound (errPushNotHandedOver).
+// importer's five-minute pass then leaves the source unread for an hour, so a hand-off that
+// fails is handed back as well, under the head write's bound (errPushNotHandedOver).
 package delivery
 
 import (
@@ -82,7 +81,7 @@ const intakeCaller = "webhook_intake"
 // (errPushNotHandedOver) is handed back for redelivery, logged at WARN, until the deliveries
 // allowed are spent (headWriteMaxDeliveries); then it is logged at ERROR and acknowledged, and
 // architecture.Run's pass reads the source once its latest successful sync is older than
-// architecture's syncCover (architecture.Importer.ListDue).
+// architecture's syncCover.
 //
 // StartIntakes wires the consumer, GitHub App, database, event broker and optional importer.
 type Intake struct {
@@ -407,7 +406,7 @@ func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings)
 	if written > 0 {
 		in.tuning.log.Info("dispatch delivery: recorded issue.deployed", "events", written, "by", "intake")
 	}
-	if _, err := RecordProductionDeploys(ctx, in.pool, settings); err != nil {
+	if _, err := RecordProductionDeploys(ctx, in.pool, in.events, settings); err != nil {
 		in.tuning.log.Error("dispatch delivery: record production deploys after an envelope", "error", err)
 	}
 }
@@ -969,13 +968,15 @@ var errCheckStatesNotMarked = errors.New("the check states of the issues holding
 // Where Dispatch holds the pull request merged at the settled commit, its final head, the
 // settlement then folds the listener's record of that head into the runs Dispatch keeps of it
 // (keepMergedHeadCI, RecordMergedHeadCI). That catches a run that finished before the merge whose
-// webhook or settlement arrived after it. A run that ends, or is rerun, after the merge reaches no
-// record and so no settlement, unless its suite's head_branch is refs/pull/<n>/head: GitHub names
-// only open pull requests on a check run, and the listener records a CI delivery that names none
-// only by that head branch (contracts.GithubCIObservations). The fold keeps the higher-ranked of
-// two copies of a run, so a repeat writes nothing, and the keep claims no effect of the delivery. A
-// failure to keep them is errMergedHeadCINotKept, which deliver hands back as well. It reads no
-// setting, so it marks and keeps with no settings saved as well, and it makes no call to GitHub.
+// webhook or settlement arrived after it, and a run that ends, or is rerun, after the merge while
+// the bucket still holds the head's record: GitHub names only open pull requests on a check run,
+// so such a delivery names none, and the listener writes it onto every record it holds of that
+// commit (contracts.GithubCIUnattributed, cistore's RecordHeld), which re-arms the record and
+// settles it again. Once the record has left the bucket, such a run reaches no record and no
+// settlement. The fold keeps the higher-ranked of two copies of a run, so a repeat writes nothing,
+// and the keep claims no effect of the delivery. A failure to keep them is errMergedHeadCINotKept,
+// which deliver hands back as well. It reads no setting, so it marks and keeps with no settings
+// saved as well, and it makes no call to GitHub.
 func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]string) error {
 	number, err := strconv.Atoi(payload["number"])
 	if err != nil {

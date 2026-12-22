@@ -332,7 +332,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	recordRead("replay owed deliveries", errors.Join(replayErr, r.replayOwedDeliveries(ctx, &settings, now, true)))
 	// Record deploy facts already stored by intake before attributing merges to production.
-	if _, err := RecordProductionDeploys(ctx, r.pool, settings); err != nil {
+	if _, err := RecordProductionDeploys(ctx, r.pool, r.events, settings); err != nil {
 		record("record production deploys", err)
 	}
 	recordRead("attribute merged pull requests to deploys", r.reconcileDeployAttribution(ctx))
