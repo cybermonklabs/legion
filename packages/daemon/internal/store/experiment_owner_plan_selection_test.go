@@ -66,8 +66,8 @@ func TestOwnerPlanSelectionMigrationBackfillsOnlyProvenSelections(t *testing.T) 
 	}
 	migrate := func() {
 		t.Helper()
-		if n, err := st.Migrate(t.Context()); err != nil || n != 1 {
-			t.Fatalf("migrate the selection record: applied %d migrations, %v", n, err)
+		if n := migrateThrough(t, st, ownerPlanSelectionVersion); n != 1 {
+			t.Fatalf("migrate the selection record: applied %d migrations, want only %d", n, ownerPlanSelectionVersion)
 		}
 	}
 	assertRows := func() {
