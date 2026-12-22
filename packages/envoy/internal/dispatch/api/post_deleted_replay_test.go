@@ -46,7 +46,9 @@ func TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "TEST", "Keyed repeats of deleted posts", "alpha bravo charlie")
 	session := sessionActor()["id"].(string)
 	// The mention and the attempt a session answers are written as a send to a live listener
-	// would leave them, since the reply is what these rows are about.
+	// would leave them, since the reply is what these rows are about. A message route's post is
+	// the comment with the same id, its target that comment's one mention, so its rows seed the
+	// same.
 	seedMention := func(t *testing.T, commentID string) {
 		t.Helper()
 		if _, err := database.Pool.Exec(context.Background(), `
@@ -58,15 +60,6 @@ func TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow(t *testing.T) {
 			values ($1, 'session:' || $2, 1, 'steer', $2, 'pending')
 		`, commentID, session); err != nil {
 			t.Fatalf("seed the mention the session answers: %v", err)
-		}
-	}
-	seedAttempt := func(t *testing.T, messageID string) {
-		t.Helper()
-		if _, err := database.Pool.Exec(context.Background(), `
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-			values ($1, 1, 'steer', $2, 'pending')
-		`, messageID, session); err != nil {
-			t.Fatalf("seed the attempt the session answers: %v", err)
 		}
 	}
 
@@ -161,7 +154,7 @@ func TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow(t *testing.T) {
 		}},
 		{"POST /api/v1/messages/{id}/reply", func(t *testing.T, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Over to the session."}, "alice")
-			seedAttempt(t, message.ID)
+			seedMention(t, message.ID)
 			return func(key string) *httptest.ResponseRecorder {
 					return keyedSessionRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/reply", map[string]any{
 						"actor": sessionActor(), "attempt": 1, "body": "Answered, " + phrase + ".",
@@ -172,7 +165,7 @@ func TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow(t *testing.T) {
 		}},
 		{"POST /api/v1/messages/{id}/reply, a duplicate", func(t *testing.T, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Over to the session again."}, "alice")
-			seedAttempt(t, message.ID)
+			seedMention(t, message.ID)
 			reply := map[string]any{"actor": sessionActor(), "attempt": 1, "body": "Answered again, " + phrase + "."}
 			if answered := sessionRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/reply", reply); answered.Code != http.StatusCreated {
 				t.Fatalf("the session answers the attempt: status=%d body=%s", answered.Code, answered.Body.String())

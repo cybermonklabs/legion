@@ -616,12 +616,12 @@ func TestV2PostCorrections(t *testing.T) {
 	}
 
 	for _, post := range []struct {
-		kind, pattern, corrections, column string
-		make                               func(*testing.T) string
-		missing                            apicode.Code
+		kind, pattern, corrections string
+		make                       func(*testing.T) string
+		missing                    apicode.Code
 	}{
-		{"comment", "/comments/{id}", "/comments/{id}/corrections", "comment_id", func(t *testing.T) string { return tour.comment(t, tour.issue(t)) }, apicode.CommentNotFound},
-		{"message", "/messages/{id}", "/messages/{id}/corrections", "message_id", func(t *testing.T) string { return tour.targetedMessage(t, tour.issue(t)) }, apicode.MessageNotFound},
+		{"comment", "/comments/{id}", "/comments/{id}/corrections", func(t *testing.T) string { return tour.comment(t, tour.issue(t)) }, apicode.CommentNotFound},
+		{"message", "/messages/{id}", "/messages/{id}/corrections", func(t *testing.T) string { return tour.targetedMessage(t, tour.issue(t)) }, apicode.MessageNotFound},
 	} {
 		t.Run(post.kind, func(t *testing.T) {
 			id := post.make(t)
@@ -674,10 +674,12 @@ func TestV2PostCorrections(t *testing.T) {
 
 			// Two corrections written at one time, as two writes of one clock reading would be: a
 			// page of one read down from the newest takes each in turn by its id, and one read up
-			// from the oldest takes them back in the other order, neither lost nor repeated.
+			// from the oldest takes them back in the other order, neither lost nor repeated. A
+			// message route's post is the comment with the same id, so both posts' history rows
+			// name it by comment_id.
 			tied := newer.EditedAt.Add(time.Hour)
 			if _, err := tour.database.Pool.Exec(t.Context(), `
-				insert into post_body_history (`+post.column+`, body, edited_by, edited_at)
+				insert into post_body_history (comment_id, body, edited_by, edited_at)
 				values ($1, 'tied one', '{"kind":"user","id":"alice"}', $2), ($1, 'tied two', '{"kind":"user","id":"alice"}', $2)
 			`, id, tied); err != nil {
 				t.Fatalf("write two corrections at one time: %v", err)

@@ -128,9 +128,9 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 			act(t, created.ID, "reject")
 			return created.ID, "alice", withdraw
 		}},
-		// 3.11: a reply's message.answered carries its own body, which its own delete takes;
-		// the preview it froze of the message it answers is not the deleted post's.
-		{kind: "message.answered", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
+		// 3.11: a reply written through the message route is the comment with the same id, whose
+		// comment.created carries its own body, which its own delete takes.
+		{kind: "comment.created", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
 			root := createIssueMessage(t, handler, issue, map[string]any{"body": "Is the build green?"}, "bob")
 			reply := createIssueMessage(t, handler, issue, map[string]any{"body": phrase + ", it is green.", "in_reply_to": root.ID}, "alice")
 			return reply.ID, "alice", func() { deleteIssueMessage(t, handler, reply.ID, "alice") }
@@ -218,21 +218,43 @@ func TestEveryReadOfTheEventLogGivesADeletedPostsEventsWithTheMarkAndNoBody(t *t
 		phrase: "zarquonloggedmessage",
 	}
 
+	// postEvents is the event of each post's creation, or of its delete where deleted is set,
+	// each by its id. A message route's post is the comment with the same id, so both posts'
+	// events are of one type, and a read that waited for a type alone could end before the
+	// second post's event reached it.
+	postEvents := func(t *testing.T, deleted bool) []int64 {
+		t.Helper()
+		eventType := "comment.created"
+		if deleted {
+			eventType = "comment.deleted"
+		}
+		ids := []int64{}
+		for _, post := range []logged{comment, message} {
+			var id int64
+			if err := database.Pool.QueryRow(t.Context(), `
+				select id from events where type = $1 and payload->>'id' = $2
+			`, eventType, post.post.id).Scan(&id); err != nil {
+				t.Fatalf("read the %s event of %s: %v", eventType, post.post.id, err)
+			}
+			ids = append(ids, id)
+		}
+		return ids
+	}
 	// socketReplay is a socket of alice's subscribed to the event feed after since, and every
-	// event it is sent until one of each kind of want has arrived, as one JSON array.
-	socketReplay := func(t *testing.T, sub string, want ...string) []byte {
+	// event it is sent until each event of want has arrived, as one JSON array.
+	socketReplay := func(t *testing.T, sub string, want []int64) []byte {
 		t.Helper()
 		client := rig.dialBuild(t, "dev", asUser("alice"))
 		subscribeEvents(t, client, sub, &since)
-		missing := map[string]bool{}
-		for _, kind := range want {
-			missing[kind] = true
+		missing := map[int64]bool{}
+		for _, id := range want {
+			missing[id] = true
 		}
 		events := []json.RawMessage{}
 		for len(missing) > 0 {
 			frame, event := nextEvent(t, client, sub)
 			events = append(events, frame.Event)
-			delete(missing, event.Type)
+			delete(missing, event.ID)
 		}
 		encoded, err := json.Marshal(events)
 		if err != nil {
@@ -240,17 +262,17 @@ func TestEveryReadOfTheEventLogGivesADeletedPostsEventsWithTheMarkAndNoBody(t *t
 		}
 		return encoded
 	}
-	// logRead is GET /api/v1/events/log, read once the horizon holds an event of each kind of
-	// want, as one JSON array of the log's events.
-	logRead := func(t *testing.T, want ...string) []byte {
+	// logRead is GET /api/v1/events/log, read once the horizon holds each event of want, as one
+	// JSON array of the log's events.
+	logRead := func(t *testing.T, want []int64) []byte {
 		t.Helper()
-		rows, byID := readEventLogBehindHorizon(t, handler, database, "the event log holding "+strings.Join(want, " and "), func(rows []eventLogRow) bool {
-			seen := map[string]bool{}
+		rows, byID := readEventLogBehindHorizon(t, handler, database, "the event log holding both posts' events", func(rows []eventLogRow) bool {
+			seen := map[int64]bool{}
 			for _, row := range rows {
-				seen[row.Type] = true
+				seen[row.ID] = true
 			}
-			for _, kind := range want {
-				if !seen[kind] {
+			for _, id := range want {
+				if !seen[id] {
 					return false
 				}
 			}
@@ -302,20 +324,18 @@ func TestEveryReadOfTheEventLogGivesADeletedPostsEventsWithTheMarkAndNoBody(t *t
 		}},
 		// attachPostMarks, through readEventsAfterID.
 		{"1.27 GET /api/v1/events/log", []logged{comment, message}, func(t *testing.T, deleted bool) []byte {
-			if deleted {
-				return logRead(t, "comment.deleted", "message.deleted")
-			}
-			return logRead(t, "comment.created", "message.created")
+			return logRead(t, postEvents(t, deleted))
 		}},
 		// attachPostMarks, through replayThrough's readEventsAfterID and the relay's
 		// readEventsAfterIDOnLog.
 		{"1.28 GET /ws/live, the events view's replay", []logged{comment, message}, func(t *testing.T, deleted bool) []byte {
+			sub := "before"
 			if deleted {
-				return socketReplay(t, "after", "comment.deleted", "message.deleted")
+				sub = "after"
 			}
-			return socketReplay(t, "before", "comment.created", "message.created")
+			return socketReplay(t, sub, postEvents(t, deleted))
 		}},
-		// attachPostMarks, through readEvents of the issue; the delete appends message.deleted,
+		// attachPostMarks, through readEvents of the issue; the delete appends comment.deleted,
 		// which moves the validator (eventFeedETag).
 		{"2.3 GET /api/v1/issues/{key}/events under the ETag given before a message's delete", []logged{message}, feedRead},
 	}

@@ -101,11 +101,26 @@ func TestClosedIssueTakesCommentsAndMessagesFromPeopleAndAgents(t *testing.T) {
 	}, "alice")
 	assertCreatedOnClosedIssue(t, "a person's message reply", threadReply)
 
-	events := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
-	body := events.Body.String()
-	if events.Code != http.StatusOK || strings.Count(body, `"type":"comment.created"`) != 3 ||
-		strings.Count(body, `"type":"message.created"`) != 2 || strings.Count(body, `"type":"message.answered"`) != 1 {
-		t.Fatalf("closed issue's events: status=%d body=%s, want three comments, two messages and a reply", events.Code, body)
+	// A message route's post is the comment with the same id, so each of the six writes appends
+	// one comment.created about the post it wrote.
+	posts := map[string]string{
+		decodeBody[model.Comment](t, person).ID:        "a person's comment",
+		decodeBody[model.Comment](t, agent).ID:         "an agent's comment",
+		decodeBody[model.Comment](t, reply).ID:         "an agent's thread reply",
+		decodeBody[model.Message](t, personMessage).ID: "a person's message",
+		decodeBody[model.Message](t, agentMessage).ID:  "an agent's message",
+		decodeBody[model.Message](t, threadReply).ID:   "a person's message reply",
+	}
+	created := map[string]int{}
+	for _, event := range decodedIssueEvents(t, handler, issue.Key) {
+		if id, _ := event.Payload["id"].(string); event.Type == "comment.created" && posts[id] != "" {
+			created[posts[id]]++
+		}
+	}
+	for _, name := range posts {
+		if created[name] != 1 {
+			t.Fatalf("the closed issue's events hold %d comment.created of %s, want one: %v", created[name], name, created)
+		}
 	}
 }
 

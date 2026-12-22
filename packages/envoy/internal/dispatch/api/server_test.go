@@ -396,6 +396,21 @@ type testServerOptions struct {
 	// long a search of the present lets its meaning statement run before it starts its keyword
 	// statement beside it. Zero is no hedge, the deployment that has not set it.
 	searchHedgeAfter time.Duration
+	// movedVectorExactBound is the bound of an exact read of one project's moved posts' copies on
+	// this server (server.movedVectorBound), which a test passes the index pass too
+	// (runMeaningVectorIndexPass); zero keeps store.MovedCommentVectorExactWindows. A case that needs
+	// a project above the bound passes one below its fixture's size.
+	movedVectorExactBound int
+	// movedVectorPaths is handed each path a meaning statement reads a project's moved posts by
+	// (server.movedVectorPathsRead); nil hands them to nothing.
+	movedVectorPaths func(map[string]store.MovedCommentVectorPath)
+	// commentMeaningArms are comment meaning arms each meaning statement of this server unions into
+	// kinds beside the moved posts' own (server.commentMeaningArms), which then runs statements of
+	// its own; nil adds none.
+	commentMeaningArms []searchCommentArm
+	// statementObserved is handed each meaning statement of a search and of a related-item check,
+	// with its arguments and transaction, before it runs (server.searchStatementObserved).
+	statementObserved func(ctx context.Context, tx pgx.Tx, statement string, arguments []any)
 	// slotWait is how long an interactive search waits in line for a meaning slot
 	// (server.slotWait); zero keeps production's meaningSlotWait. A case that needs a search to
 	// stay in line until the case moves passes pastTheRun; a case of a busy search passes
@@ -668,6 +683,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+		MovedVectorExactBound: options.movedVectorExactBound,
 	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
@@ -809,6 +825,13 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.inboxStatementBound = options.inboxStatementBound
 	served.cutStatementBound = options.cutStatementBound
 	served.slotWait = options.slotWait
+	served.movedVectorBound = options.movedVectorExactBound
+	served.movedVectorPathsRead = options.movedVectorPaths
+	if len(options.commentMeaningArms) > 0 {
+		served.commentMeaningArms = options.commentMeaningArms
+		served.ownRelatedStatements = newRelatedStatements(options.commentMeaningArms)
+	}
+	served.searchStatementObserved = options.statementObserved
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound
 	served.processLiveWindow = options.processLiveWindow
@@ -2335,9 +2358,11 @@ func TestMessageMutationAppendsAndPublishesEvent(t *testing.T) {
 	if message.Code != http.StatusCreated {
 		t.Fatalf("create message: status=%d body=%s", message.Code, message.Body.String())
 	}
-	log := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
-	if !strings.Contains(log.Body.String(), `"type":"message.created"`) || !strings.Contains(log.Body.String(), `"notify":true`) {
-		t.Fatalf("message event: status=%d body=%s", log.Code, log.Body.String())
+	// A message route's post is the comment with the same id: a person's message appends its
+	// comment.created, which notifies.
+	messageID := decodeBody[model.Message](t, message).ID
+	if event := commentCreatedEventOf(t, handler, issue.Key, messageID); !event.Notify {
+		t.Fatalf("the message's comment.created = %+v, want notify true", event)
 	}
 }
 

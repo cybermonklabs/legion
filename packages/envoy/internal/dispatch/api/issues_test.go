@@ -504,6 +504,27 @@ func TestListIssuesKeepsASubMicrosecondBoundsMeaning(t *testing.T) {
 	}
 }
 
+// commentCreatedEventOf is the one comment.created event about the post id that GET
+// /api/v1/issues/{key}/events gives, failing t on any other count. A message route's post is the
+// comment with the same id, so this is a message's own event too.
+func commentCreatedEventOf(t *testing.T, handler http.Handler, issueKey, id string) model.Event {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the events of %s: status=%d body=%s", issueKey, response.Code, response.Body.String())
+	}
+	var found []model.Event
+	for _, event := range decodeBody[[]model.Event](t, response) {
+		if payload, _ := event.Payload.(map[string]any); event.Type == "comment.created" && payload["id"] == id {
+			found = append(found, event)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("the events of %s hold %d comment.created of %s, want one: %s", issueKey, len(found), id, response.Body.String())
+	}
+	return found[0]
+}
+
 func TestListIssuesIncludesEventUpdatedIssuesSinceWatermark(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -536,11 +557,13 @@ func TestListIssuesIncludesEventUpdatedIssuesSinceWatermark(t *testing.T) {
 			t.Fatalf("set %s updated_at: %v", key, err)
 		}
 	}
-	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+updatedByEvent.Key+"/messages", map[string]string{
+	written := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+updatedByEvent.Key+"/messages", map[string]string{
 		"body": "Advance this issue after the watermark.",
-	}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create message: status=%d body=%s", response.Code, response.Body.String())
+	}, "alice")
+	if written.Code != http.StatusCreated {
+		t.Fatalf("create message: status=%d body=%s", written.Code, written.Body.String())
 	}
+	message := decodeBody[model.Message](t, written)
 
 	listed := dispatchRequest(t, handler, http.MethodGet,
 		"/api/v1/issues?project=TEST&updated_since="+url.QueryEscape(watermark.Format(time.RFC3339Nano)), nil, "alice")
@@ -556,21 +579,7 @@ func TestListIssuesIncludesEventUpdatedIssuesSinceWatermark(t *testing.T) {
 		t.Fatalf("issues at or after watermark = %#v, want %s and %s", summaries, updatedByEvent.Key, atWatermark.Key)
 	}
 
-	eventsResponse := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+updatedByEvent.Key+"/events", nil, "alice")
-	if eventsResponse.Code != http.StatusOK {
-		t.Fatalf("read issue events: status=%d body=%s", eventsResponse.Code, eventsResponse.Body.String())
-	}
-	events := decodeBody[[]model.Event](t, eventsResponse)
-	var messageEvent *model.Event
-	for index := range events {
-		if events[index].Type == "message.created" {
-			messageEvent = &events[index]
-			break
-		}
-	}
-	if messageEvent == nil {
-		t.Fatalf("message event not found in %#v", events)
-	}
+	messageEvent := commentCreatedEventOf(t, handler, updatedByEvent.Key, message.ID)
 	if got := byKey[updatedByEvent.Key].UpdatedAt; !got.Equal(messageEvent.CreatedAt) {
 		t.Fatalf("event-updated issue timestamp = %s, want event timestamp %s", got, messageEvent.CreatedAt)
 	}

@@ -81,10 +81,11 @@ func (r correctionRunRig) requireOneChangeByRun(t *testing.T, what, kind, id, ev
 }
 
 // An edit of an issue message's words made for a run names the message changed by that run (spec
-// requirement r-interaction), as an edit of a comment's words does: one changed_by_run out of the
-// message's node to the run's interaction, signed by the edit's writer and caused by the
-// message.edited the edit appends in its own transaction, and no other node named changed by the
-// run. The same edit of another of alice's messages, with no run header, names nothing changed.
+// requirement r-interaction), as an edit of a comment's words does. A message route's post is the
+// comment with the same id, so the mark is one changed_by_run out of that comment's node to the
+// run's interaction, signed by the edit's writer and caused by the comment.edited the edit appends
+// in its own transaction, and no other node named changed by the run. The same edit of another of
+// alice's messages, with no run header, names nothing changed.
 func TestAMessageEditMadeForARunNamesTheMessageChangedByIt(t *testing.T) {
 	t.Parallel()
 	rig := newCorrectionRunRig(t, "RME")
@@ -92,7 +93,7 @@ func TestAMessageEditMadeForARunNamesTheMessageChangedByIt(t *testing.T) {
 	edited := createIssueMessage(t, rig.handler, rig.issue, map[string]any{"body": "A message alice edits for her run."}, "alice")
 
 	editIssueMessage(t, rig.handler, unrun.ID, "A message alice edited for no run.", "alice")
-	rig.requireNoChangeByRun(t, "the edit of message "+unrun.ID, graphstore.KindMessage, unrun.ID)
+	rig.requireNoChangeByRun(t, "the edit of message "+unrun.ID, graphstore.KindComment, unrun.ID)
 
 	const body = "A message alice edited for her run."
 	response := requestForRun(t, rig.handler, http.MethodPatch, "/api/v1/messages/"+edited.ID, map[string]any{"body": body}, "alice", rig.run)
@@ -100,7 +101,7 @@ func TestAMessageEditMadeForARunNamesTheMessageChangedByIt(t *testing.T) {
 	if response.Code != http.StatusOK || decodeBody[model.Message](t, response).Body != body {
 		t.Fatalf("edit message %s under run %s's header: status=%d body=%s, want 200 with the new body", edited.ID, rig.run, response.Code, response.Body.String())
 	}
-	rig.requireOneChangeByRun(t, "the edit of message "+edited.ID, graphstore.KindMessage, edited.ID, "message.edited")
+	rig.requireOneChangeByRun(t, "the edit of message "+edited.ID, graphstore.KindComment, edited.ID, "comment.edited")
 }
 
 // A delete of a comment made for a run names the comment changed by that run, as an edit of its
@@ -126,10 +127,10 @@ func TestACommentDeleteMadeForARunNamesTheCommentChangedByIt(t *testing.T) {
 }
 
 // A delete of an issue message made for a run names the message changed by that run, as a
-// comment's delete does: one changed_by_run out of the message's node to the run's interaction,
-// signed by the delete's writer and caused by the message.deleted the delete appends in its own
-// transaction, and no other node named changed by the run. The same delete of another of alice's
-// messages, with no run header, names nothing changed.
+// comment's delete does: one changed_by_run out of the node of the comment with the message's id
+// to the run's interaction, signed by the delete's writer and caused by the comment.deleted the
+// delete appends in its own transaction, and no other node named changed by the run. The same
+// delete of another of alice's messages, with no run header, names nothing changed.
 func TestAMessageDeleteMadeForARunNamesTheMessageChangedByIt(t *testing.T) {
 	t.Parallel()
 	rig := newCorrectionRunRig(t, "RMD")
@@ -137,12 +138,12 @@ func TestAMessageDeleteMadeForARunNamesTheMessageChangedByIt(t *testing.T) {
 	deleted := createIssueMessage(t, rig.handler, rig.issue, map[string]any{"body": "A message alice deletes for her run."}, "alice")
 
 	deleteIssueMessage(t, rig.handler, unrun.ID, "alice")
-	rig.requireNoChangeByRun(t, "the delete of message "+unrun.ID, graphstore.KindMessage, unrun.ID)
+	rig.requireNoChangeByRun(t, "the delete of message "+unrun.ID, graphstore.KindComment, unrun.ID)
 
 	response := requestForRun(t, rig.handler, http.MethodDelete, "/api/v1/messages/"+deleted.ID, nil, "alice", rig.run)
 	t.Logf("alice's delete of message %s under run %s: status=%d body=%s", deleted.ID, rig.run, response.Code, response.Body.String())
 	if response.Code != http.StatusOK || decodeBody[model.Message](t, response).DeletedAt == nil {
 		t.Fatalf("delete message %s under run %s's header: status=%d body=%s, want 200 with the delete mark", deleted.ID, rig.run, response.Code, response.Body.String())
 	}
-	rig.requireOneChangeByRun(t, "the delete of message "+deleted.ID, graphstore.KindMessage, deleted.ID, "message.deleted")
+	rig.requireOneChangeByRun(t, "the delete of message "+deleted.ID, graphstore.KindComment, deleted.ID, "comment.deleted")
 }

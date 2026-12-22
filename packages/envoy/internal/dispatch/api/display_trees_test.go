@@ -168,8 +168,8 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 	// own. Its subject is the first line of the comment above, which the Inbox draws through the
 	// one renderer every body is drawn with (web/src/features/inbox/ThreadTitle.tsx). The reply
 	// says what the comment above says, because the event-log row below holds every
-	// comment.created event to one expected reading: a second body there would be a second
-	// expectation, and this row needs a reply rather than a different text.
+	// comment.created event but the message's to one expected reading: a second body there would
+	// be a second expectation, and this row needs a reply rather than a different text.
 	sessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body": commentBody, "reply_to": commentID,
 	})
@@ -251,8 +251,9 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 				t.Errorf("GET %s without the header carries trees: %s", log.target, bare.Body.String())
 			}
 			type event struct {
-				Type  string                     `json:"type"`
-				Trees map[string]json.RawMessage `json:"trees"`
+				Type    string                     `json:"type"`
+				Payload json.RawMessage            `json:"payload"`
+				Trees   map[string]json.RawMessage `json:"trees"`
 			}
 			var events []event
 			answer := treesRequest(t, handler, log.target, true)
@@ -270,16 +271,26 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 			} else if err := json.Unmarshal(answer.Body.Bytes(), &events); err != nil {
 				t.Fatalf("decode %s: %v", log.target, err)
 			}
-			want := map[string]json.RawMessage{
-				"comment.created": pmdoc.DisplayJSON(commentBody, pmdoc.DisplayLatest),
-				"message.created": pmdoc.DisplayJSON(messageBody, pmdoc.DisplayLatest),
-			}
+			// A message route's post is the comment with the same id, so the message's
+			// comment.created carries the message's body, and every other comment.created here,
+			// the comment's and the reply's, the comment's.
+			commentTree, messageTree := pmdoc.DisplayJSON(commentBody, pmdoc.DisplayLatest), pmdoc.DisplayJSON(messageBody, pmdoc.DisplayLatest)
 			seen := map[string]bool{}
 			for _, event := range events {
-				if tree, carried := want[event.Type]; carried {
-					seen[event.Type] = true
+				if event.Type == "comment.created" {
+					var payload struct {
+						ID string `json:"id"`
+					}
+					if err := json.Unmarshal(event.Payload, &payload); err != nil {
+						t.Fatalf("decode a comment.created payload %s: %v", event.Payload, err)
+					}
+					name, tree := "comment.created", commentTree
+					if payload.ID == messageID {
+						name, tree = "the message's comment.created", messageTree
+					}
+					seen[name] = true
 					if !bytes.Equal(event.Trees["payload.body"], tree) {
-						t.Errorf("%s trees[payload.body] = %s, want %s", event.Type, event.Trees["payload.body"], tree)
+						t.Errorf("%s trees[payload.body] = %s, want %s", name, event.Trees["payload.body"], tree)
 					}
 				}
 				if event.Type == "ask.opened" || event.Type == "ask.answered" {
@@ -299,7 +310,7 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 					}
 				}
 			}
-			for _, kind := range []string{"comment.created", "message.created", "ask.opened", "ask.answered"} {
+			for _, kind := range []string{"comment.created", "the message's comment.created", "ask.opened", "ask.answered"} {
 				if !seen[kind] {
 					t.Errorf("%s carried no %s", log.target, kind)
 				}

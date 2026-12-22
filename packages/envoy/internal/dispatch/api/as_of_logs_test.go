@@ -55,10 +55,11 @@ func loggedEventIDs(t *testing.T, body []byte) []int64 {
 
 // TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody: each event log at a cut gives the
 // events of a post that its author deleted after the cut as the present log gives them: with the
-// post's delete and no body. The answer names /*/payload/body absent. A reply's event keeps the
-// preview that it froze of the deleted message. The events of a message edited before and after
-// the cut read as written, with the edit mark at the cut. A comment deleted before the cut was
-// deleted at the cut, so a page that holds only it and the edited message names nothing absent.
+// post's delete and no body. The answer names /*/payload/body absent. A block reply's event keeps
+// the text that it froze of the block of the deleted message it answers. The events of a message
+// edited before and after the cut read as written, with the edit mark at the cut. A comment
+// deleted before the cut was deleted at the cut, so a page that holds only it and the edited
+// message names nothing absent.
 // The logs are an issue's (a comment, a message and the reply), a project document's (a comment
 // on the document) and the whole log (all of them). Each answer at the cut is held to the answer
 // read at the cut by the harness's comparison, which takes each deleted post's body and marks out
@@ -79,7 +80,7 @@ func TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody(t *testing.T) {
 	remark := decodeBody[model.Comment](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+handbook.ID+"/comments",
 		map[string]any{"body": "A remark its author withdraws later: plover."}, "alice")).ID
 	message := world.message(t, map[string]any{"body": "A message its author withdraws later: kingfisher."}, "alice").ID
-	reply := world.message(t, map[string]any{"body": "Bob quotes it before it goes.", "in_reply_to": message}, "bob").ID
+	reply := world.message(t, map[string]any{"body": "Bob quotes it before it goes.", "in_reply_to": message, "in_reply_to_block": "b1"}, "bob").ID
 	edited := world.message(t, map[string]any{"body": "The draft as first written."}, "alice").ID
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/messages/"+edited, map[string]any{"body": "The draft as edited before the cut."}, "alice")
 	world.settle(t)
@@ -134,8 +135,14 @@ func TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody(t *testing.T) {
 	issueLog := then[0].body
 	asOf := documentRead(t, handler, withAsOf(t, logs[0].target, cut))
 	quoted := loggedPayloads(t, asOf.body, reply)
-	if len(quoted) != 1 || !strings.Contains(fmt.Sprint(quoted[0]["reply_body"]), "kingfisher") {
-		t.Errorf("the reply's events as of the cut are %v, want one that keeps its preview of the message it quoted", quoted)
+	var preview any
+	if len(quoted) == 1 {
+		if block, _ := quoted[0]["reply_block"].(map[string]any); block != nil {
+			preview = block["text"]
+		}
+	}
+	if len(quoted) != 1 || !strings.Contains(fmt.Sprint(preview), "kingfisher") {
+		t.Errorf("the reply's events as of the cut are %v, want one that keeps its preview of the block it quoted", quoted)
 	}
 	present := documentRead(t, handler, logs[0].target)
 	for index, payload := range loggedPayloads(t, asOf.body, edited) {

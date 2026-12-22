@@ -280,11 +280,13 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 // A delete's deleted_at is when its transaction began (clearDeletedPostBody), before it waited
 // for the owner's lock, so a keyed write that claims its key after that, takes the lock first and
 // reads the post before the delete commits keeps the body under a key newer than the delete. Each
-// row stands for that race, one row for each arm of answerEndedQuery: the write is sent under a
-// key and answers the deleted text, the post is deleted through its route, its deleted_at is moved
-// an hour back, before the key was claimed, and the same key is sent again. The repeat is a
-// replay, under the first answer's status, answered ANSWER_NOT_KEPT, with no part of the deleted
-// text: a delete ends the answer whatever time it began (answerEndedByDelete).
+// row stands for that race, one row for each arm of answerEndedQuery and one for a message, whose
+// delete through the message route marks the comment with the same id, which the comments arm
+// reads: the write is sent under a key and answers the deleted text, the post is deleted through
+// its route, its deleted_at is moved an hour back, before the key was claimed, and the same key is
+// sent again. The repeat is a replay, under the first answer's status, answered ANSWER_NOT_KEPT,
+// with no part of the deleted text: a delete ends the answer whatever time it began
+// (answerEndedByDelete).
 func TestADeleteEndsAKeptAnswerWhateverTimeItBegan(t *testing.T) {
 	t.Parallel()
 	_, handler, database := browserDocumentService(t)
@@ -319,7 +321,7 @@ func TestADeleteEndsAKeptAnswerWhateverTimeItBegan(t *testing.T) {
 			refreshTermStats(t, database, "TEST")
 			return related(t, match), func() (string, string) {
 				deleteIssueMessage(t, handler, message.ID, "alice")
-				return "messages", message.ID
+				return "comments", message.ID
 			}
 		}},
 		{"a version a delete renamed: a rename of the document an accept named a version of", func(t *testing.T, letter, phrase string) (func(string) *httptest.ResponseRecorder, func() (string, string)) {

@@ -40,25 +40,27 @@ func decodedIssueEvents(t *testing.T, handler http.Handler, issueKey string) []s
 	return read
 }
 
-// onePayloadOfType is the one payload of eventType in the issue's log, failing t on any other
-// count.
-func onePayloadOfType(t *testing.T, handler http.Handler, issueKey, eventType string) map[string]any {
+// onePayloadOf is the one payload of eventType about the post id in the issue's log, failing t on
+// any other count.
+func onePayloadOf(t *testing.T, handler http.Handler, issueKey, eventType, id string) map[string]any {
 	t.Helper()
 	var found []map[string]any
 	for _, event := range decodedIssueEvents(t, handler, issueKey) {
-		if event.Type == eventType {
+		if event.Type == eventType && event.Payload["id"] == id {
 			found = append(found, event.Payload)
 		}
 	}
 	if len(found) != 1 {
-		t.Fatalf("the issue holds %d %s events, want the one the write appended", len(found), eventType)
+		t.Fatalf("the issue holds %d %s events of %s, want the one the write appended", len(found), eventType, id)
 	}
 	return found[0]
 }
 
-// An edit and a delete of each kind append their own event, in the order they were written. An
-// edit carries the new body; a delete carries no body and the fields the outbox reads to compute
-// its destinations, beside the mark.
+// An edit and a delete of a comment and of an issue message append their own event, in the order
+// they were written. A message route's post is the comment with the same id, so its edit and its
+// delete append comment.edited and comment.deleted as the comment's do. An edit carries the new
+// body; a delete carries no body and the fields the outbox reads to compute its destinations,
+// beside the mark.
 func TestTheFourCorrectionEventsCarryTheirBodiesAndTheirMarks(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -73,51 +75,43 @@ func TestTheFourCorrectionEventsCarryTheirBodiesAndTheirMarks(t *testing.T) {
 	}
 	// Each edit's payload is read while its post stands: once the post is deleted no read of its
 	// events gives a body at all, which is what the two tests below prove.
-	if payload := onePayloadOfType(t, handler, issue.Key, "comment.edited"); payload["body"] != "the comment body that replaces it" {
-		t.Fatalf("the comment.edited payload body = %v, want the new body", payload["body"])
+	if payload := onePayloadOf(t, handler, issue.Key, "comment.edited", comment.ID); payload["body"] != "the comment body that replaces it" {
+		t.Fatalf("the comment's comment.edited payload body = %v, want the new body", payload["body"])
 	}
 	deleteThreadComment(t, handler, comment.ID, "alice")
 	editIssueMessage(t, handler, message.ID, "the message body that replaces it", "alice")
-	if payload := onePayloadOfType(t, handler, issue.Key, "message.edited"); payload["body"] != "the message body that replaces it" {
-		t.Fatalf("the message.edited payload body = %v, want the new body", payload["body"])
+	if payload := onePayloadOf(t, handler, issue.Key, "comment.edited", message.ID); payload["body"] != "the message body that replaces it" {
+		t.Fatalf("the message's comment.edited payload body = %v, want the new body", payload["body"])
 	}
 	deleteIssueMessage(t, handler, message.ID, "alice")
 
+	posts := map[string]string{comment.ID: "comment", message.ID: "message"}
 	var order []string
-	corrections := map[string]bool{
-		"comment.edited": true, "comment.deleted": true, "message.edited": true, "message.deleted": true,
-	}
 	for _, event := range decodedIssueEvents(t, handler, issue.Key) {
-		if corrections[event.Type] {
-			order = append(order, event.Type)
+		if event.Type != "comment.edited" && event.Type != "comment.deleted" {
+			continue
 		}
+		id, _ := event.Payload["id"].(string)
+		order = append(order, posts[id]+" "+event.Type)
 	}
-	want := []string{"comment.edited", "comment.deleted", "message.edited", "message.deleted"}
+	want := []string{"comment comment.edited", "comment comment.deleted", "message comment.edited", "message comment.deleted"}
 	if !slices.Equal(order, want) {
 		t.Fatalf("the issue's correction events = %v, want %v in the order they were written", order, want)
 	}
 
 	// A delete carries the fields of the post's own create event except every body: they are
-	// what the outbox reads to compute its destinations. These posts are short and the comment
-	// has no suggestion, so no event of either ever carried body_truncated or a suggestion, and
-	// the body is all there is to check here. The two tests below check body_truncated on a
+	// what the outbox reads to compute its destinations. These posts are short and have no
+	// suggestion, so no event of either ever carried body_truncated or a suggestion, and the
+	// body is all there is to check here. The two tests below check body_truncated on a
 	// deleted post's events, and a suggestion on a deleted comment's, with posts whose events
 	// carried them while they stood.
-	commentDeleted := onePayloadOfType(t, handler, issue.Key, "comment.deleted")
-	requireNoBody(t, "comment.deleted", commentDeleted)
-	requirePayloadKeys(t, "comment.deleted", commentDeleted, "id", "issue_key", "author", "reply_to", "ask_id")
-	if commentDeleted["id"] != comment.ID {
-		t.Fatalf("the comment.deleted payload names %v, want the comment %s", commentDeleted["id"], comment.ID)
+	for _, post := range []struct{ name, id string }{{"comment", comment.ID}, {"message", message.ID}} {
+		deleted := onePayloadOf(t, handler, issue.Key, "comment.deleted", post.id)
+		eventType := post.name + "'s comment.deleted"
+		requireNoBody(t, eventType, deleted)
+		requirePayloadKeys(t, eventType, deleted, "id", "issue_key", "author", "reply_to", "ask_id")
+		requireDeletedMark(t, eventType, deleted, "alice")
 	}
-	requireDeletedMark(t, "comment.deleted", commentDeleted, "alice")
-
-	messageDeleted := onePayloadOfType(t, handler, issue.Key, "message.deleted")
-	requireNoBody(t, "message.deleted", messageDeleted)
-	requirePayloadKeys(t, "message.deleted", messageDeleted, "id", "issue_key", "author", "in_reply_to", "target")
-	if messageDeleted["id"] != message.ID {
-		t.Fatalf("the message.deleted payload names %v, want the message %s", messageDeleted["id"], message.ID)
-	}
-	requireDeletedMark(t, "message.deleted", messageDeleted, "alice")
 }
 
 // requireNoBody fails t when the payload gives the post's body, or carries any of the keys named
@@ -287,7 +281,7 @@ func TestEveryEventOfADeletedCommentGivesNoBodyAndKeepsTheReplysFrozenPreview(t 
 }
 
 // The message twin: every event of a deleted message reads with the mark and no body, and the
-// reply_body a reply's own event froze stays.
+// block text a block reply's own event froze stays.
 //
 // The message's body is too long for one event, so while it stands its creation carries a body
 // and body_truncated. A message has no suggestion, so those two are every key of its events that
@@ -300,7 +294,7 @@ func TestEveryEventOfADeletedMessageGivesNoBodyAndKeepsTheReplysFrozenPreview(t 
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": phrase + "\n\n" + paragraphBody(3, 15_000)}, "alice")
 	editIssueMessage(t, handler, message.ID, phrase+", corrected once", "alice")
 	reply := createIssueMessage(t, handler, issue.Key, map[string]any{
-		"body": "the reply that quotes it", "in_reply_to": message.ID,
+		"body": "the reply that quotes it", "in_reply_to": message.ID, "in_reply_to_block": "b1",
 	}, "bob")
 	carried := map[string]bool{}
 	for _, event := range decodedIssueEvents(t, handler, issue.Key) {
@@ -328,8 +322,10 @@ func TestEveryEventOfADeletedMessageGivesNoBodyAndKeepsTheReplysFrozenPreview(t 
 			continue
 		}
 		if event.Payload["id"] == reply.ID {
-			if preview, _ := event.Payload["reply_body"].(string); strings.Contains(preview, phrase) {
-				frozen++
+			if block, _ := event.Payload["reply_block"].(map[string]any); block != nil {
+				if text, _ := block["text"].(string); strings.Contains(text, phrase) {
+					frozen++
+				}
 			}
 		}
 	}
@@ -340,21 +336,19 @@ func TestEveryEventOfADeletedMessageGivesNoBodyAndKeepsTheReplysFrozenPreview(t 
 
 // A delete event carries no body, whoever's body it is (dispatch://INFRA-1523, the architect's
 // ruling of 2026-11-16, and chk-events: "the payload of each delete event carries no body"). A
-// reply's own creation froze a preview of the post it answers, which the event log keeps. Its
-// delete is a new event, written after the fact, so it writes no new copy of that other post's
-// text: comment.deleted and message.deleted of a reply carry no reply_body and no reply_block
-// text, for a plain reply and for one naming a block, with the parent still standing; a block
-// reply's reply_block keeps the fields that name the block and route the event. The control is
-// the reply's creation, which keeps the preview.
+// block reply's own creation froze the text of the block it answers, which the event log keeps.
+// Its delete is a new event, written after the fact, so it writes no new copy of that other post's
+// text: the comment.deleted of a block reply carries no reply_block text, for a reply written and
+// deleted through the message routes and for one written and deleted through the comment routes,
+// with the parent still standing. A plain reply's events carry no text of its parent at all, since
+// every comment.* event is built from the comment row, so only a block reply holds a preview its
+// delete could copy. The control is the reply's creation, which keeps the preview.
 func TestAReplysDeleteEventCarriesNoTextOfThePostItAnswers(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "A reply's delete event", "A spec")
 	const phrase = "the standing parent whose words its replies quote"
 	parent := createIssueMessage(t, handler, issue.Key, map[string]any{"body": phrase + "\n\nIts second paragraph."}, "alice")
-	plain := createIssueMessage(t, handler, issue.Key, map[string]any{
-		"body": "a plain reply to withdraw", "in_reply_to": parent.ID,
-	}, "bob")
 	block := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "a block reply to withdraw", "in_reply_to": parent.ID, "in_reply_to_block": "b1",
 	}, "bob")
@@ -370,7 +364,7 @@ func TestAReplysDeleteEventCarriesNoTextOfThePostItAnswers(t *testing.T) {
 		}
 		return strings.Contains(preview, phrase) || strings.Contains(blockText, phrase)
 	}
-	replies := []string{plain.ID, block.ID, commentReply.ID}
+	replies := []string{block.ID, commentReply.ID}
 	for _, id := range replies {
 		froze := false
 		for _, event := range decodedIssueEvents(t, handler, issue.Key) {
@@ -383,20 +377,24 @@ func TestAReplysDeleteEventCarriesNoTextOfThePostItAnswers(t *testing.T) {
 		}
 	}
 
-	deleteIssueMessage(t, handler, plain.ID, "bob")
 	deleteIssueMessage(t, handler, block.ID, "bob")
 	deleteThreadComment(t, handler, commentReply.ID, "bob")
 
+	deleted := map[string]int{}
 	for _, event := range decodedIssueEvents(t, handler, issue.Key) {
-		if id, _ := event.Payload["id"].(string); !slices.Contains(replies, id) {
+		id, _ := event.Payload["id"].(string)
+		if event.Type != "comment.deleted" || !slices.Contains(replies, id) {
 			continue
 		}
-		if event.Type != "message.deleted" && event.Type != "comment.deleted" {
-			continue
-		}
+		deleted[id]++
 		if quotes(event.Payload) {
 			t.Fatalf("the %s of reply %s carries reply_body %q and reply_block %v, its parent's text: a delete event writes no copy of another post's text",
-				event.Type, event.Payload["id"], event.Payload["reply_body"], event.Payload["reply_block"])
+				event.Type, id, event.Payload["reply_body"], event.Payload["reply_block"])
+		}
+	}
+	for _, id := range replies {
+		if deleted[id] != 1 {
+			t.Fatalf("the log holds %d comment.deleted events of reply %s, want the one its delete appended", deleted[id], id)
 		}
 	}
 }

@@ -4,11 +4,12 @@ import "testing"
 
 // A delete event carries no text of another post (dispatch://INFRA-1523, the architect's ruling
 // of 2026-11-19 22:21Z), and a block reply's delete event still says which block of its parent
-// the reply names: message.deleted and comment.deleted of such a reply carry reply_block with its
-// node and its id and an empty text, beside the fields that route the reply, and message.deleted
-// carries no reply_body. The dashboard refreshes the read of the block that lists the reply from
-// that node (event-refresh.ts's appendRepliedBlock), so an event without it leaves that read
-// stale. Each routing field is read from the reply's creation first, so each check can fail.
+// the reply names: the comment.deleted of such a reply, written and deleted through the message
+// routes or through the comment routes, carries reply_block with its node and its id and an empty
+// text, beside the fields that route the reply. The dashboard refreshes the read of the block that
+// lists the reply from that node (event-refresh.ts's appendRepliedBlock), so an event without it
+// leaves that read stale. Each routing field is read from the reply's creation first, so each
+// check can fail.
 func TestABlockReplysDeleteEventNamesTheBlockItAnswersAndNoTextOfIt(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -27,13 +28,13 @@ func TestABlockReplysDeleteEventNamesTheBlockItAnswersAndNoTextOfIt(t *testing.T
 
 	events := decodedIssueEvents(t, handler, issue.Key)
 	for _, reply := range []struct {
-		// created is the event of the reply's creation: message.answered for a reply message,
-		// comment.created for a reply comment. routing is each field that routes the reply,
-		// which that event carries.
+		// created is the event of the reply's creation. routing is each field that routes the
+		// reply, which that event carries: a message route's in_reply_to is its comment's reply_to
+		// and answers.
 		id, created, deleted string
 		routing              []string
 	}{
-		{id: message.ID, created: "message.answered", deleted: "message.deleted", routing: []string{"in_reply_to"}},
+		{id: message.ID, created: "comment.created", deleted: "comment.deleted", routing: []string{"reply_to", "answers", "thread_root_id"}},
 		{id: comment.ID, created: "comment.created", deleted: "comment.deleted", routing: []string{"reply_to", "thread_root_id"}},
 	} {
 		var created, deleted map[string]any
@@ -70,11 +71,6 @@ func TestABlockReplysDeleteEventNamesTheBlockItAnswersAndNoTextOfIt(t *testing.T
 			}
 			if deleted[field] != created[field] {
 				t.Fatalf("the %s of reply %s carries %s %v, want %v as its creation carried it", reply.deleted, reply.id, field, deleted[field], created[field])
-			}
-		}
-		if reply.deleted == "message.deleted" {
-			if preview, _ := deleted["reply_body"].(string); preview != "" {
-				t.Fatalf("the message.deleted of reply %s carries reply_body %q, want none", reply.id, preview)
 			}
 		}
 	}
