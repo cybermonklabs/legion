@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/githubevent"
 )
 
 // relayTooLargeReason is the reason a too-large notice's payload names (relayTooLargePayload).
@@ -48,7 +49,7 @@ var errRelayNoticeTooLarge = errors.New("the notice of a frame too large to publ
 // to publish (relayTooLargeNotice): which message it stands for - its event id, the topic it was
 // sent on and its stream sequence - how large it is - its stored bytes, the frame they make with
 // the relay's headers, and the server's max payload they are past - and who sent it, as far as
-// the message says. repo is the repository a GitHub event names (eventRepository), which the
+// the message says. repo is the repository a GitHub event names (githubevent.Repository), which the
 // session reads the notice of a GitHub event by; an edge listener's relay socket does not take it
 // as the message's, and judges the message the stream holds (relaySocket.noticeVerdict).
 //
@@ -249,7 +250,7 @@ func (m tooLargeMessage) notice(carried noticeTexts) (relayNoticeForm, error) {
 }
 
 // relayNoticeClaimed reports whether data, a relay frame's, claims to be a too-large notice: its
-// exact "source" key holds envoy, read as the session's plugin reads a frame (exactFrameField), and
+// exact "source" key holds envoy, read as the session's plugin reads a frame (githubevent.ExactField), and
 // its "dedupe_key" either begins relayNoticeDedupePrefix under its exact key or is a key readers
 // disagree on (named twice, or beside a spelling of it in another case), which some reader may
 // read as a notice's. The claim decides only which judgment an edge listener's relay socket makes
@@ -260,11 +261,11 @@ func (m tooLargeMessage) notice(carried noticeTexts) (relayNoticeForm, error) {
 // carry a notice the relay never built past that judgment. A frame whose source readers disagree
 // on claims nothing, and is withheld as every such frame is (edgeFrameVerdict's exact-key rule).
 func relayNoticeClaimed(data []byte) bool {
-	source, named, err := exactFrameField(data, "source")
+	source, named, err := githubevent.ExactField(data, "source")
 	if err != nil || !named || source != "envoy" {
 		return false
 	}
-	key, named, err := exactFrameField(data, "dedupe_key")
+	key, named, err := githubevent.ExactField(data, "dedupe_key")
 	return err != nil || (named && strings.HasPrefix(key, relayNoticeDedupePrefix))
 }
 
@@ -277,14 +278,14 @@ func relayNoticeClaimed(data []byte) bool {
 type noticeTexts struct {
 	eventID, originalTopic, source, sourceSession, payloadSummary, repo, role, traceID string
 	// repoUnread, on what a message holds, is a repository the event names in a way readers
-	// disagree on (eventRepository's errAmbiguousFrameKey and errPrototypeFrameKey): it holds a
+	// disagree on (githubevent.Repository's ErrAmbiguousKey and ErrPrototypeKey): it holds a
 	// repo that no notice can carry, so cut names it. What a notice carries never sets it.
 	repoUnread bool
 }
 
 // heldNoticeTexts is each text of original, the message the stream stored as data on subject, as
 // the message holds it (noticeTexts). Its repo is the repository the GitHub event names
-// (eventRepository, which reads a CI delivery's by its subject), owner/name, and none for an event
+// (githubevent.Repository, which reads a CI delivery's by its subject), owner/name, and none for an event
 // that names none; an event that names one in a way readers disagree on holds one no notice
 // carries (repoUnread).
 func heldNoticeTexts(original contracts.Envelope, subject string, data []byte) noticeTexts {
@@ -297,7 +298,7 @@ func heldNoticeTexts(original contracts.Envelope, subject string, data []byte) n
 		role:           original.Role,
 		traceID:        original.TraceID,
 	}
-	owner, name, named, err := eventRepository(subject, data)
+	owner, name, named, err := githubevent.Repository(subject, data)
 	switch {
 	case err != nil:
 		held.repoUnread = true

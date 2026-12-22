@@ -64,7 +64,7 @@ func Repository(subject string, data []byte) (owner, name string, named bool, er
 // beside its body_omitted. A CI payload carries no normalized repo, and a repo field does not stand
 // for either form.
 func ciRepository(payload []byte) (string, bool, error) {
-	repository, found, err := exactJSONField(payload, "repository")
+	repository, found, err := ExactJSONField(payload, "repository")
 	if err != nil || !found {
 		return "", false, err
 	}
@@ -77,7 +77,7 @@ func ciRepository(payload []byte) (string, bool, error) {
 	if err != nil || found {
 		return fullName, found, err
 	}
-	holder, found, err := exactJSONField(repository, "owner")
+	holder, found, err := ExactJSONField(repository, "owner")
 	if err != nil || !found {
 		return "", false, err
 	}
