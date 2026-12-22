@@ -148,13 +148,14 @@ type Table struct {
 	// declaration at all, each of the two functions the package does not declare, and each field of
 	// routeDecl and routeRow the reader neither reads nor names in Unmodelled.
 	Unreadable []Unread
-	// Judges is the function each call of declareCapabilityJudge names as its judge, by
-	// types.Func.FullName ("(*<path>.server).judgeX"), in source order; JudgeUnread marks a call
-	// whose judge names no function.
+	// Judges is each function a declareCapabilityJudge call names, its judge and the read its
+	// readsBodyTargets option gives, by types.Func.FullName ("(*<path>.server).judgeX"), in source
+	// order, and Bound each route goingToolRoutesV2 binds a tool to ("<METHOD> <pattern>");
+	// JudgeUnread and BoundUnread mark calls or a table the reader cannot read whole (ReadJudges,
+	// ReadBindings). They ride on the table because the census's pass of cmd/dispatch has no syntax
+	// of package api, so this fact is the only way it can read them.
 	Judges      []string
 	JudgeUnread bool
-	// Bound is each route goingToolRoutesV2 binds a tool to ("<METHOD> <pattern>", Binding's
-	// Route); BoundUnread marks a table the reader cannot read whole (ReadBindings).
 	Bound       []string
 	BoundUnread bool
 }
@@ -491,7 +492,6 @@ func (r *reader) table() {
 		}
 		declare[name] = function
 	}
-	judgeDeclare, _ := r.pass.Pkg.Scope().Lookup("declareCapabilityJudge").(*types.Func)
 	for name, value := range astread.Vars(files) {
 		if object, ok := r.pass.TypesInfo.Defs[name].(*types.Var); ok {
 			r.values[object] = value
@@ -522,10 +522,6 @@ func (r *reader) table() {
 				return true
 			}
 			called := r.pass.TypesInfo.Uses[name]
-			if judgeDeclare != nil && called == judgeDeclare {
-				r.judge(call)
-				return true
-			}
 			kind := ""
 			for _, declared := range []string{"declareRoute", "declareRow"} {
 				if function := declare[declared]; function != nil && called == function {
@@ -555,6 +551,14 @@ func (r *reader) table() {
 	for _, name := range []string{"routeDecl", "routeRow"} {
 		r.coverFields(name)
 	}
+	judged, faults := ReadJudges(r.pass, files)
+	for _, each := range judged {
+		r.result.Table.Judges = append(r.result.Table.Judges, each.Judge.Origin().FullName())
+		if each.BodyTargets != nil {
+			r.result.Table.Judges = append(r.result.Table.Judges, each.BodyTargets.Origin().FullName())
+		}
+	}
+	r.result.Table.JudgeUnread = len(faults) > 0
 	r.result.Table.BoundUnread = true
 	if literal, ok := ast.Unparen(astread.Value(files, "goingToolRoutesV2")).(*ast.CompositeLit); ok {
 		bindings, unread := ReadBindings(r.pass, literal)
@@ -636,26 +640,107 @@ func ReadBindings(pass *analysis.Pass, literal *ast.CompositeLit) ([]Binding, []
 	return bindings, faults
 }
 
-// judge reads call, a call of declareCapabilityJudge, into Table.Judges: the function its second
-// argument names, a method expression or a function's name; JudgeUnread where it names none.
-func (r *reader) judge(call *ast.CallExpr) {
-	if len(call.Args) != 2 {
-		r.result.Table.JudgeUnread = true
-		return
+// Judged is what one declareCapabilityJudge call declares: the route it judges ("<METHOD>
+// /api/v2<pattern>"), its judge, the read of a step's body-named targets its readsBodyTargets
+// option gives (nil for none), and where.
+type Judged struct {
+	Route              string
+	Judge, BodyTargets *types.Func
+	At                 token.Pos
+}
+
+// JudgeFault is a declareCapabilityJudge call, or an option of one, its reader cannot read, and
+// where, in the words the capability rule census reports it with.
+type JudgeFault struct {
+	At      token.Pos
+	Message string
+}
+
+// ReadJudges reads each declareCapabilityJudge("<METHOD> /api/v2<pattern>", (*server).<judge>,
+// <option>…) call of files, package api's non-test files, in source order, with each call or
+// option it cannot read and each second declaration of a route. An option is judgeReadsTargets,
+// which gives no function, or readsBodyTargets((*server).<read>); any other one is a fault, since
+// it could give a read of a body's targets that no walk of the census would start from.
+func ReadJudges(pass *analysis.Pass, files []*ast.File) ([]Judged, []JudgeFault) {
+	scope := pass.Pkg.Scope()
+	declare, _ := scope.Lookup("declareCapabilityJudge").(*types.Func)
+	if declare == nil {
+		return nil, nil
+	}
+	readsTargets := scope.Lookup("judgeReadsTargets")
+	bodyTargets, _ := scope.Lookup("readsBodyTargets").(*types.Func)
+	var judged []Judged
+	var faults []JudgeFault
+	declared := map[string]bool{}
+	for _, file := range files {
+		ast.Inspect(file, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok || funcValue(pass, call.Fun) != declare {
+				return true
+			}
+			fault := func(message string) {
+				faults = append(faults, JudgeFault{At: call.Pos(), Message: message})
+			}
+			if len(call.Args) < 2 {
+				fault("declareCapabilityJudge takes a route and a judge, then the route's options")
+				return true
+			}
+			route, readable := astread.StringValue(pass, call.Args[0])
+			judge := funcValue(pass, call.Args[1])
+			switch {
+			case !readable:
+				fault("declareCapabilityJudge names a route the census cannot read: write it as a string")
+				return true
+			case judge == nil:
+				fault("declareCapabilityJudge names for " + route + " a judge the census cannot read: name it as (*server).<judge>")
+				return true
+			case declared[route]:
+				fault("declareCapabilityJudge names a second judge for " + route)
+				return true
+			}
+			declared[route] = true
+			each := Judged{Route: route, Judge: judge, At: call.Pos()}
+			for _, option := range call.Args[2:] {
+				if named, ok := ast.Unparen(option).(*ast.Ident); ok && readsTargets != nil && pass.TypesInfo.Uses[named] == readsTargets {
+					continue
+				}
+				var read *types.Func
+				if given, ok := ast.Unparen(option).(*ast.CallExpr); ok && bodyTargets != nil && funcValue(pass, given.Fun) == bodyTargets && len(given.Args) == 1 {
+					read = funcValue(pass, given.Args[0])
+				}
+				if read == nil {
+					fault("declareCapabilityJudge gives " + route + " an option the census cannot read: write judgeReadsTargets, or readsBodyTargets((*server).<read>)")
+					continue
+				}
+				each.BodyTargets = read
+			}
+			judged = append(judged, each)
+			return true
+		})
+	}
+	return judged, faults
+}
+
+// funcValue is the function or method value names in place, instantiated or not: a function's
+// name, a method expression or a method value; nil for a literal, a variable, a field or any other
+// value.
+func funcValue(pass *analysis.Pass, value ast.Expr) *types.Func {
+	expression := ast.Unparen(value)
+	switch generic := expression.(type) {
+	case *ast.IndexExpr:
+		expression = ast.Unparen(generic.X)
+	case *ast.IndexListExpr:
+		expression = ast.Unparen(generic.X)
 	}
 	var named *ast.Ident
-	switch judge := ast.Unparen(call.Args[1]).(type) {
+	switch e := expression.(type) {
 	case *ast.Ident:
-		named = judge
+		named = e
 	case *ast.SelectorExpr:
-		named = judge.Sel
+		named = e.Sel
 	}
-	fn, ok := r.pass.TypesInfo.Uses[named].(*types.Func)
-	if named == nil || !ok {
-		r.result.Table.JudgeUnread = true
-		return
-	}
-	r.result.Table.Judges = append(r.result.Table.Judges, fn.Origin().FullName())
+	fn, _ := pass.TypesInfo.Uses[named].(*types.Func)
+	return fn
 }
 
 // coverFields lists as unreadable each field of the package's struct name that the reader neither

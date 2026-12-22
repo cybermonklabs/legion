@@ -187,7 +187,7 @@ func heldParam(info *types.Info, body *ast.BlockStmt, variable *types.Var) bool 
 
 // readOriginsOnTx reads rowFacts.origins: each parameter of judgeStep that every call of it hands
 // the transaction, which a walk from judgeStep starts with; and, as judgeStep runs each judge and
-// each body read through a value of their func types (judgesVar, bodyTargetsVar), handing it one
+// each body read through a value of their func types (judgeFuncType, bodyReadType), handing it one
 // of those parameters at an argument, the judges' or the reads' parameter at that argument.
 func (r *run) readOriginsOnTx(facts *rowFacts) {
 	step := r.c.apiNode(judgeStepName)
@@ -205,8 +205,8 @@ func (r *run) readOriginsOnTx(facts *rowFacts) {
 	for _, each := range judges {
 		judged = append(judged, each.node)
 	}
-	reads, _ := r.c.bodyReads()
-	judgeType, readType := r.c.mapElement(judgesVar), r.c.mapElement(bodyTargetsVar)
+	reads := r.c.bodyReads()
+	judgeType, readType := r.c.apiType(judgeFuncType), r.c.apiType(bodyReadType)
 	for _, c := range step.calls {
 		if c.expr == nil {
 			continue

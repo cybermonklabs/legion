@@ -49,14 +49,14 @@ import (
 // follow, or whose implementations it cannot list, reports, named. An interface's method value
 // runs the method of each such type that implements it, so one whose module implementations the
 // summary keeps none of calls nothing. A call through a value of the type of the declared body
-// reads (stepBodyTargets) reaches every read declareStepBodyTargets names, as a declared judge is
-// reached; judgeStep's call of its judge parameter, routeLayerTable's settled calls, a call of a
-// next-layer parameter and an at-call report nothing. A func-typed variable or field that no
-// non-test file stores is a test seam, which calls nothing where Census.Seams names it, and a
-// func-typed field of Deps that only the copy from DepsInput stores calls nothing where
-// Census.DepsFields names it. A module error type's own Is or As method whose form the census
-// cannot read (program.Matches) reports too: errors.Is and errors.As could find a refusal a
-// writer maps through it unseen.
+// reads (stepBodyTargetRead) reaches every read a readsBodyTargets option of declareCapabilityJudge
+// gives, as a declared judge is reached; judgeStep's call of its judge parameter, routeLayerTable's
+// settled calls, a call of a next-layer parameter and an at-call report nothing. A func-typed
+// variable or field that no non-test file stores is a test seam, which calls nothing where
+// Census.Seams names it, and a func-typed field of Deps that only the copy from DepsInput stores
+// calls nothing where Census.DepsFields names it. A module error type's own Is or As method whose
+// form the census cannot read (program.Matches) reports too: errors.Is and errors.As could find a
+// refusal a writer maps through it unseen.
 
 const (
 	unreadAdvice = "call the function itself, or store only functions the program names where it calls through"
@@ -115,10 +115,10 @@ type unreading struct {
 }
 
 func (r *run) readUnread(table Census) {
-	reads, _ := r.c.bodyReads()
+	reads := r.c.bodyReads()
 	r.unread = &unreading{
 		depsFields: table.DepsFields, shapes: map[*call]*shape{}, findings: map[finding]bool{}, met: map[string]bool{},
-		bodyReads: reads, judgeType: r.c.mapElement(judgesVar), readType: r.c.mapElement(bodyTargetsVar),
+		bodyReads: reads, judgeType: r.c.apiType(judgeFuncType), readType: r.c.apiType(bodyReadType),
 	}
 }
 

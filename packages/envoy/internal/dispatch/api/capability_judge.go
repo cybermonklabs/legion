@@ -89,44 +89,65 @@ func atCallStep(atCall *ruleAtCall) capabilityStepAnswer {
 }
 
 // capabilityJudge runs the rules a route's handler runs, in its order, for a step judgeStep has
-// held to the route's layers and whose targets the caller reads (or, for a route of
-// targetsReadByJudge, whose targets it reads itself where its handler first reads): it answers
+// held to the route's layers and whose targets the caller reads (or, for a route declared with
+// judgeReadsTargets, whose targets it reads itself where its handler first reads): it answers
 // nothing for a step its call would make, a *ruleAtCall for the first rule it cannot judge, and the
 // error the write answers for the first rule that refuses, or a failure, which judgeStep tells
 // apart by its status. It is registered as a method expression, such as (*server).judgeIssuePatch.
 type capabilityJudge func(s *server, ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error)
 
-// capabilityJudges is the judge of each route a capability check judges, by "<METHOD> /api/v2
-// <pattern>" as the route is mounted, each declared once (declareCapabilityJudge). A step of a
-// route it holds no judge for is no step but a NO_DECLARATION gap (planCapabilitySteps).
-var capabilityJudges = map[string]capabilityJudge{}
-
-// declareCapabilityJudge declares judge the judge of route, "<METHOD> /api/v2<pattern>", in a
-// package-level var of the file that holds the judge, so no two families of judges edit one
-// registry. It answers true, for that var, and panics for a route declared twice. The capability
-// rule census reads each call from source, so route is written as a string and judge as
-// (*server).<judge>.
-func declareCapabilityJudge(route string, judge capabilityJudge) bool {
-	if _, declared := capabilityJudges[route]; declared {
-		panic("api: a second capability judge declared for " + route)
-	}
-	capabilityJudges[route] = judge
-	return true
+// judgedRoute is a route's judge, with the options its declaration gives it.
+type judgedRoute struct {
+	judge capabilityJudge
+	judgeOption
 }
 
-// targetsReadByJudge are the routes whose handler runs rules on its caller or its body before its
-// first read, so that their call refuses on such a rule whatever its targets are: their judge reads
-// the step's targets itself, after those rules (stepTargetsReadable), and judgeStep does not read
-// them first. Each is declared once, in the file of its judge (declareTargetsReadByJudge).
-var targetsReadByJudge = map[string]bool{}
+// judgedRoutes is each route a capability check judges, by "<METHOD> /api/v2<pattern>" as the
+// route is mounted, each declared once (declareCapabilityJudge). A step of a route it does not
+// hold is no step but a NO_DECLARATION gap (planCapabilitySteps).
+var judgedRoutes = map[string]judgedRoute{}
 
-// declareTargetsReadByJudge declares that route's judge reads its step's targets itself. It
-// answers true, for a package-level var, and panics for a route declared twice.
-func declareTargetsReadByJudge(route string) bool {
-	if targetsReadByJudge[route] {
-		panic("api: a second declaration that its judge reads the targets of " + route)
+// judgeOption is what an option of declareCapabilityJudge gives its route: whether its judge reads
+// the step's targets itself (judgeReadsTargets), and the read of the rows the step's body names
+// (readsBodyTargets), nil for a route whose body names none.
+type judgeOption struct {
+	readsTargets bool
+	bodyTargets  stepBodyTargetRead
+}
+
+// judgeReadsTargets is the option of a route whose handler runs rules on its caller or its body
+// before its first read, so that its call refuses on such a rule whatever its targets are: its
+// judge reads the step's targets itself, after those rules (stepTargetsReadable), and judgeStep
+// does not read them first.
+var judgeReadsTargets = judgeOption{readsTargets: true}
+
+// readsBodyTargets is the option of a route whose body names rows its call answers as not found:
+// read is the read of them, made where a path's targets are read (readStepTargets), so a missing
+// one and one the caller may not see answer alike.
+func readsBodyTargets(read stepBodyTargetRead) judgeOption {
+	return judgeOption{bodyTargets: read}
+}
+
+// declareCapabilityJudge declares judge the judge of route, "<METHOD> /api/v2<pattern>", with
+// options, in a package-level var of the file that holds the judge, so each family of judges
+// declares its routes in its own file. It answers true, for that var, and panics for a route
+// declared twice, so a route's options are given once, beside its judge. The capability rule
+// census reads each call from source (routes.ReadJudges), so route is written as a string, judge
+// as (*server).<judge>, and each option as judgeReadsTargets or readsBodyTargets((*server).<read>).
+func declareCapabilityJudge(route string, judge capabilityJudge, options ...judgeOption) bool {
+	if _, declared := judgedRoutes[route]; declared {
+		panic("api: a second capability judge declared for " + route)
 	}
-	targetsReadByJudge[route] = true
+	declared := judgedRoute{judge: judge}
+	for _, option := range options {
+		if option.readsTargets {
+			declared.readsTargets = true
+		}
+		if option.bodyTargets != nil {
+			declared.bodyTargets = option.bodyTargets
+		}
+	}
+	judgedRoutes[route] = declared
 	return true
 }
 
@@ -156,9 +177,9 @@ func missingTargetUnreadable(err error) error {
 	return err
 }
 
-// stepTargetsReadable is the read of step's targets (readStepTargets) for a judge of
-// targetsReadByJudge, at the place its handler first reads: errStepTargetUnreadable where the
-// caller cannot read one.
+// stepTargetsReadable is the read of step's targets (readStepTargets) for the judge of a route
+// declared with judgeReadsTargets, at the place its handler first reads: errStepTargetUnreadable
+// where the caller cannot read one.
 func (s *server) stepTargetsReadable(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) error {
 	read, err := s.readStepTargets(ctx, q, caller, step)
 	if err == nil && read != targetsRead {
@@ -203,8 +224,8 @@ func (unreadTargetBatch) Tx() pgx.Tx               { return nil }
 // request meets the layers routeLayers wraps the route's handler in from the same rows, then judge.
 // A row's judge may mark the step's context as its layer marks the call's request (marked), and the
 // judges after it and the route's judge read the step on that context. The innermost row's judge
-// reads the path's targets where the handler's first read stands (the judge's own, for a route of
-// targetsReadByJudge). The first refusal is the step's denial, with
+// reads the path's targets where the handler's first read stands (the judge's own, for a route
+// declared with judgeReadsTargets). The first refusal is the step's denial, with
 // the code and message the call answers, in the version of r, the capability request
 // (handlerRefusalOf); a refusal of the call's body is at-call INPUT_REFUSED, and a target the call
 // would answer as not found, or that the caller cannot read, at-call TARGET_NOT_READABLE. A target
@@ -296,7 +317,7 @@ const (
 // readStepTargets reads the targets of step on q as its call's handler first reads them, and
 // answers whether caller reads each, and of one it does not, where the call answers it
 // (stepTargetRead): every object the path names (pathObjectOf), the rows a body names that its
-// call answers as not found (stepBodyTargets), and the project a body names for a write of one
+// call answers as not found (readsBodyTargets), and the project a body names for a write of one
 // (scopeProjectInBody), read as the handler reads it but with no lock. Each
 // object's project is read first, through the project check's resolver, and one of a project the
 // caller does not read now (viewerReads) is unreadable: for a document, the hidden-document rule
@@ -352,7 +373,7 @@ func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCall
 			return unread, err
 		}
 	}
-	if read, declared := stepBodyTargets[route]; declared && step.decoded != nil {
+	if read := judgedRoutes[route].bodyTargets; read != nil && step.decoded != nil {
 		if readable, err := read(s, ctx, q, caller, step); err != nil || !readable {
 			return targetUnread, err
 		}
@@ -384,22 +405,6 @@ func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCall
 // answers as not found, read as the call reads them; any other refusal of those reads is the
 // route's judge's to answer.
 type stepBodyTargetRead func(s *server, ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (bool, error)
-
-// stepBodyTargets is the read of the body-named targets of each route that has them, by "<METHOD>
-// /api/v2<pattern>", each declared once (declareStepBodyTargets): a target a body names is read
-// where a path's is, so a missing one and one the caller may not see answer alike.
-var stepBodyTargets = map[string]stepBodyTargetRead{}
-
-// declareStepBodyTargets declares read the read of route's body-named targets, in a package-level
-// var of the file that holds the route's judge. It answers true, for that var, and panics for a
-// route declared twice.
-func declareStepBodyTargets(route string, read stepBodyTargetRead) bool {
-	if _, declared := stepBodyTargets[route]; declared {
-		panic("api: a second read of body-named targets declared for " + route)
-	}
-	stepBodyTargets[route] = read
-	return true
-}
 
 // stepTargetHeld is whether the object of kind of that a path names by value exists, read on q:
 // an issue's as its handlers read it (requireIssueV2), a project's (requireProjectV2), a

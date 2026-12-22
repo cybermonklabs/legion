@@ -432,9 +432,10 @@ func (*server) judgeV2Upload(_ context.Context, _ queryer, _ ruleCaller, step *r
 
 // judgeStepTargets is withinSeenDocument's judge: the read of step's targets where the route's
 // handler first reads them (readStepTargets), whose hidden-document rule is the layer's. The judge
-// of a route of targetsReadByJudge reads them itself, after the rules its handler runs first.
+// of a route declared with judgeReadsTargets reads them itself, after the rules its handler runs
+// first.
 func (s *server) judgeStepTargets(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
-	if targetsReadByJudge[step.route.Method+" "+step.route.Pattern] {
+	if judgedRoutes[step.route.Method+" "+step.route.Pattern].readsTargets {
 		return layerJudgement{}, nil
 	}
 	read, err := s.readStepTargets(ctx, q, caller, *step)

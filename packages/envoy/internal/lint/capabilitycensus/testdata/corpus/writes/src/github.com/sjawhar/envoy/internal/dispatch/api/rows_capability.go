@@ -33,17 +33,14 @@ var capabilityJudges = map[string]capabilityJudge{}
 type stepBodyTargetRead func(s *server, ctx context.Context, q queryer, step ruleStep) (bool, error)
 
 // stepBodyTargets is the read of the body-named targets of each route that has them, by route,
-// each declared once (declareStepBodyTargets).
+// each given with its judge (readsBodyTargets).
 var stepBodyTargets = map[string]stepBodyTargetRead{}
 
-// declareStepBodyTargets declares read the read of route's body-named targets, for a
-// package-level var.
-func declareStepBodyTargets(route string, read stepBodyTargetRead) bool {
-	stepBodyTargets[route] = read
-	return true
+// readsBodyTargets is the option of declareCapabilityJudge that gives read as the read of its
+// route's body-named targets.
+func readsBodyTargets(read stepBodyTargetRead) stepBodyTargetRead {
+	return read
 }
-
-var _ = declareStepBodyTargets("POST /api/v2/writes/steps", (*server).stepBodyTargetsHeld)
 
 // sharedPool is the server's pool.
 var sharedPool = &pgxpool.Pool{}

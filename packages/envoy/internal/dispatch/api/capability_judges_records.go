@@ -24,9 +24,7 @@ var (
 	_ = declareCapabilityJudge("POST /api/v2/projects", (*server).judgeProjectCreate)
 	_ = declareCapabilityJudge("POST /api/v2/projects/{key}/architecture-syncs", (*server).judgeArchitectureSync)
 	_ = declareCapabilityJudge("POST /api/v2/issues/{key}/handoffs", (*server).judgeIssueHandoff)
-	_ = declareCapabilityJudge("POST /api/v2/issues/{key}/lenses", (*server).judgeLensInvocation)
-
-	_ = declareStepBodyTargets("POST /api/v2/issues/{key}/lenses", (*server).lensBodyTargetsHeld)
+	_ = declareCapabilityJudge("POST /api/v2/issues/{key}/lenses", (*server).judgeLensInvocation, readsBodyTargets((*server).lensBodyTargetsHeld))
 )
 
 // judgeResultRetraction judges a step of PUT /api/v2/results/{id}/state as putResultStateV2 and
