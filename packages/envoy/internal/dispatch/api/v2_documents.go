@@ -748,7 +748,7 @@ func (s *server) createArtifactAskV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	written := s.newWrittenAskV2(r)
-	_, advice, suggestions, ok := s.openAsk(w, r, owner, v2Body[createAskInput](r), written.readBack)
+	_, advice, suggestions, ok := s.openAsk(w, r, owner, v2Body[createAskInput](r), written.readBack, &written.people)
 	if !ok {
 		return
 	}
@@ -953,6 +953,7 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		outgoing = seenOutgoing(r.Context(), outgoing)
 		items = make([]artifactReferenceV2, len(outgoing))
 		for index, edge := range outgoing {
 			items[index] = artifactReferenceV2{Kind: edge.Kind, ToID: edge.ToID}
@@ -967,6 +968,7 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		referencedBy = seenReferencedBy(r.Context(), referencedBy)
 		items = make([]artifactReferenceV2, len(referencedBy))
 		for index, edge := range referencedBy {
 			items[index] = artifactReferenceV2{

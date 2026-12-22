@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { themeTokenDeclarations } from "@legion/design/checks/built-css-tokens";
 import { act, renderHook } from "@testing-library/react";
 import { useLayoutEffect } from "react";
 
-import { themeTokenDeclarations } from "./built-css-tokens";
 import { readColorToken, useColorTokens } from "./color-tokens";
 
 // happy-dom loads no style sheet: the preload (`__tests__/setup.ts`) sets each token of

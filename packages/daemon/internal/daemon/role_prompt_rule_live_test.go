@@ -594,7 +594,7 @@ func (r *rolePromptRuleLive) holdsComposition(token claim.Token, composition str
 		t.Fatalf("read the embedded guidance of %s: %v", composition, err)
 	}
 	want, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: paths, RepositoryRole: spec.RepositoryRole, Addressing: spec.Addressing,
-		DeploymentInstructionsPath: spec.DeploymentInstructionsPath, VariantInstructionsPaths: spec.VariantInstructionsPaths})
+		DeploymentInstructionsPath: spec.DeploymentInstructionsPath, VariantInstructions: spec.VariantInstructions})
 	if err != nil {
 		t.Fatalf("compose the prompt %s's launch would carry: %v", token, err)
 	}
@@ -866,7 +866,7 @@ func descendantCarrying(root int, word string) int {
 // composer gives: the controller's two (ControllerPromptPaths) are held by the steps that run them
 // (controllerCarriesItsComposition, operatorControllerRuns), and no step of this proof runs the
 // compositions of a repository role file in `mode: replace` (ComposeReplaced,
-// ControllerReplacedPromptPaths) or of a role the deployment or a plan defines (ComposeStep).
+// ControllerReplacedPromptPaths) or of a role a plan defines (ComposeStep).
 func (r *rolePromptRuleLive) everyCompositionPrintsItsSize() {
 	r.t.Helper()
 	ran := func(composition string) bool {

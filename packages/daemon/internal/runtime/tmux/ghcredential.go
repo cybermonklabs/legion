@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -67,8 +69,8 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // (Options.GitHubBundles nil: a daemon with no GitHub Apps) wrote no pane any gh files, so it
 // has nothing to refresh.
 //
-// A pane whose role names no App on its claim's issue — a role that neither Legion, the deployment
-// nor that issue's plan defines (appauth.ErrRoleNotDefined), of a claim whose pane still runs — is
+// A pane whose role names no App on its claim's issue — a role that neither Legion nor that
+// issue's plan defines (appauth.ErrRoleNotDefined), of a claim whose pane still runs — is
 // passed over without a word too, and its lease expires without another mint; logged, the refusal
 // would recur at every tick for the pane's life. A pane of a role that issue's plan defines names
 // the App of its type there.
@@ -79,7 +81,7 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // read of every page of its App's installations under a fresh JWT (appauth.GitHubBundles' mint), so
 // the panes of one issue running as one App cost the tick one read rather than one apiece. The
 // memo is the walk's and is dropped at its end, so every tick reads GitHub for what its bundles
-// hold (INFRA-2543 R2).
+// hold.
 //
 // A pane's bundle is asked for on its claim's issue, whose plan can define the pane's role and
 // then decides its App: the issue the launch recorded, or, for a pane this runtime adopted, the
@@ -88,6 +90,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 	if r.newGitHubBundles == nil {
 		return
 	}
+	ctx = githubrate.WithCaller(ctx, runtime.CredentialRefreshCaller)
 	bundles := r.newGitHubBundles()
 	for _, entry := range r.trackedProcesses() {
 		token := entry.locator.Claim

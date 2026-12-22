@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // supportEntryKind names the role of an entry in the committed support list.
@@ -97,6 +98,11 @@ var envoySupportList = []supportListEntry{
 		kind:   entryTestSupport,
 		entry:  "internal/dispatch/model/answercases",
 		reason: "The answer table's row schema and decoder that the tests of model and of every reader of an answer's line share; no production code imports it.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/dispatch/text/units16cases",
+		reason: "The UTF-16 table's row schema, decoder and fuzz seeds that the tests of text and of every UTF-16 counter share; no production code imports it.",
 	},
 	{
 		kind:   entryTestSupport,
@@ -248,6 +254,7 @@ var envoyRequiredTestSupport = []string{
 	"internal/dispatch/pmdoc/heavybodies",
 	"internal/dispatch/legionfacts/independent",
 	"internal/dispatch/text/fencecases",
+	"internal/dispatch/text/units16cases",
 	"internal/dispatch/model/answercases",
 }
 
@@ -473,14 +480,9 @@ func runGoList(cfg testSupportConfig) ([]goListPackage, []string, error) {
 		"GOFLAGS=",
 	}, cfg.listEnv...)
 	cmd.Env = append(os.Environ(), overrides...)
-	out, err := cmd.Output()
+	out, err := testgo.Output(cmd)
 	if err != nil {
-		var stderr string
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			stderr = strings.TrimSpace(string(exitErr.Stderr))
-		}
-		return nil, nil, fmt.Errorf("go %s in %s: %v: %s", strings.Join(args, " "), cfg.moduleDir, err, stderr)
+		return nil, nil, fmt.Errorf("go %s in %s: %w", strings.Join(args, " "), cfg.moduleDir, err)
 	}
 
 	var pkgs []goListPackage

@@ -147,7 +147,7 @@ implementation, on a plan that attests (`Attest.lean:118-125`). -/
 theorem attested_impl {s : State} {u : Task} {p : Int64} (himp : implements u = true) :
     attestedInputs s u p = (if !s.attests then [] else if !(stepAt u p).2 || !(stepAt u p).1.attests then []
       else if p < lastImplementation u then [] else [u.id]) := by
-  unfold attestedInputs
+  simp only [attestedInputs_eq]
   rcases stepAt u p with ⟨step, ok⟩
   simp [himp]
 
@@ -384,7 +384,7 @@ theorem write_noMergeWaits {s s' : State} (hw : ModelledWrite s s') (h : NoMerge
     obtain ⟨-, -, -, -, hw', -⟩ := hr
     exact hread hw'
   case readmitFresh hr =>
-    obtain ⟨-, -, -, -, -, -, -, -, -, -, -, hw', -⟩ := hr
+    obtain ⟨-, -, -, -, -, -, -, -, -, -, hw', -⟩ := hr
     exact hread hw'
   case firstPlan hr =>
     obtain ⟨-, -, he⟩ := hr

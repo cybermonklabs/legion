@@ -136,11 +136,6 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 				return c.ListWorkflowRunArtifacts(ctx, "acme", "widgets", 7, "", 100, nil, decode)
 			})
 		}},
-		{"repository artifacts", repoPath + "/actions/artifacts", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
-			return countActionsItems(func(decode ActionsPageDecode) error {
-				return c.ListRepositoryArtifacts(ctx, "acme", "widgets", "main-record", 100, nil, decode)
-			})
-		}},
 		{"CheckRunsAt", commitPath + "/check-runs", `{"total_count":2,"check_runs":[{"id":1,"name":"ci-ok","head_sha":"c0ffee"}]}`, `{"total_count":2,"check_runs":[{"id":2,"name":"ci-ok","head_sha":"c0ffee"}]}`, func(c *Client) (int, error) {
 			runs, err := c.CheckRunsAt(ctx, "test-installation-token", "acme", "widgets", "c0ffee", "ci-ok")
 			return len(runs), err
@@ -218,15 +213,15 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 						switch {
 						case cursor:
 							q.Set("cursor", "v1_7+next")
-							w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, r.Host, row.path, q.Encode()))
+							w.Header().Set("Link", fmt.Sprintf(`<%s?%s>; rel="next"`, githubtest.URL(r, row.path), q.Encode()))
 						case backward:
-							w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?page=7>; rel="last"`, r.Host, row.path))
+							w.Header().Set("Link", fmt.Sprintf(`<%s?page=7>; rel="last"`, githubtest.URL(r, row.path)))
 						case row.name == "check runs":
 							q.Set("page", "7")
-							w.Header().Set("Link", fmt.Sprintf(`<http://%s/repositories/123/commits/c0ffee/check-runs?%s>; rel="next"`, r.Host, q.Encode()))
+							w.Header().Set("Link", fmt.Sprintf(`<%s?%s>; rel="next"`, githubtest.URL(r, "/repositories/123/commits/c0ffee/check-runs"), q.Encode()))
 						case row.name == "cancellation workflow runs":
 							q.Set("page", "2")
-							w.Header().Set("Link", fmt.Sprintf(`<http://%s/repositories/11/actions/workflows/ci.yaml/runs?%s>; rel="next"`, r.Host, q.Encode()))
+							w.Header().Set("Link", fmt.Sprintf(`<%s?%s>; rel="next"`, githubtest.URL(r, "/repositories/11/actions/workflows/ci.yaml/runs"), q.Encode()))
 						default:
 							githubtest.LinkNextPage(w, r, 7)
 						}
@@ -240,7 +235,7 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 							t.Errorf("second request query = %s, want the page or cursor from Link", r.URL.RawQuery)
 						}
 						if backward {
-							w.Header().Set("Link", fmt.Sprintf(`<http://%[1]s%[2]s?page=3>; rel="prev", <http://%[1]s%[2]s?page=1>; rel="first"`, r.Host, row.path))
+							w.Header().Set("Link", fmt.Sprintf(`<%[1]s?page=3>; rel="prev", <%[1]s?page=1>; rel="first"`, githubtest.URL(r, row.path)))
 						}
 						_, _ = fmt.Fprint(w, row.second)
 					case 3:
@@ -335,7 +330,7 @@ func TestALinkWhosePageGoGitHubCannotReadFailsTheListing(t *testing.T) {
 					return
 				}
 				for _, link := range links {
-					w.Header().Add("Link", strings.ReplaceAll(link, "{origin}", "http://"+r.Host))
+					w.Header().Add("Link", strings.ReplaceAll(link, "{origin}", githubtest.URL(r, "")))
 				}
 				_, _ = fmt.Fprint(w, row.body)
 			}})
