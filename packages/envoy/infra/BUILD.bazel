@@ -95,7 +95,7 @@ _STAMPED_URL = "https://example.invalid/envoy-infra/stamped-plugin"
 sh_binary(
     name = "plugin_schema_command",
     srcs = ["check-plugin-schema.sh"],
-    data = ["//.github/scripts:repo-paths.sh"],
+    data = ["//:.github/scripts/repo-paths.sh"],
 )
 
 # keep

@@ -62,8 +62,8 @@ _WEB_DATA = _LANE_DATA + glob([
     "web/**/*.test.ts",
     "web/**/*.test.tsx",
 ]) + [
-    "//.github/scripts:edited-migrations-base.sh",
-    "//.github/scripts:fetch-main-history.sh",
+    "//bazel:edited-migrations-base.sh",
+    "//bazel:fetch-main-history.sh",
     "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
     "//packages/envoy/internal/dispatch/api:reads_dispatch",
@@ -187,9 +187,8 @@ bun_test(
         # e2e/__tests__/shard-split.test.ts reads the shard job's matrix, and
         # e2e/__tests__/census-scripts.test.ts runs the census's scripts group over this
         # repository, including the testing index and its per-rule guides.
-        "//:.github/workflows/dispatch-browser.yaml",
         "//:testing_guides",
-        "//.github/scripts:reads_dispatch_harness",
+        "e2e/tools/dispatch-browser-shard-suite.sh",
         "//packages/contracts:reads_dispatch_harness",
         # The Codex frames agent-codex-kinds.e2e.ts reads when it loads; listing the specs loads
         # it.
@@ -263,7 +262,7 @@ bun_test(
     bun_args = ["e2e/population.test.ts"],
     data = _LANE_DATA + [
         ":e2e_population",
-        "//.github/scripts:dispatch-browser-shard-suite.sh",
+        "//packages/dispatch:e2e/tools/dispatch-browser-shard-suite.sh",
     ],
     script = "test:harness",
 )
@@ -598,7 +597,7 @@ bun_script_test(
     tags = ["resources:memory:3400"],
 )
 
-# This tree's web app, which the browser targets serve (.github/scripts/dispatch-browser-built-inputs.sh
+# This tree's web app, which the browser targets serve (packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh
 # hands it to them as DISPATCH_E2E_WEB_DIST) and this tree's own build carries as its web/
 # (//packages/envoy/cmd/dispatch:dispatch_current_build): `bun run build:web` on the pinned Bun
 # (bazel/bun/defs.bzl, bun_build), from what the build reads. The stamp of its entry chunk
@@ -783,7 +782,7 @@ filegroup(
         ":e2e_data",
         ":e2e_shared_inputs",
         ":web_dist",
-        "//.github/scripts:dispatch-browser-built-inputs.sh",
+        "//packages/dispatch:e2e/tools/dispatch-browser-built-inputs.sh",
         "//:go_work",
         "//packages/envoy:dispatch_e2e_binaries",
         "//packages/envoy-client:dispatch_cli",
@@ -798,14 +797,14 @@ filegroup(
 
 # The start of each browser target's command, after any run identity reader: it exports
 # what Bazel built for the leg, from its runfiles, as the variables the harness reads
-# (.github/scripts/dispatch-browser-built-inputs.sh lists them), so no leg reads a build of the
+# (packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh lists them), so no leg reads a build of the
 # job's own and no leg builds one. _FULL_BUILT adds the historical web app the full lane reads,
 # and _VERIFIED_GITHUB_BUILT the webhook listener, its fixturebuckets and the signed-IAP server
 # that :e2e_verified_github's rows run.
 # A leg names each in its own data (_BUILT_DATA, _FULL_BUILT_DATA, _VERIFIED_GITHUB_BUILT_DATA),
 # where $(rlocationpath) finds it.
 _BUILT_OPTIONS = [
-    "../../.github/scripts/dispatch-browser-built-inputs.sh",
+    "e2e/tools/dispatch-browser-built-inputs.sh",
     "--web-dist",
     "$(rlocationpath :web_dist)",
     "--binaries",
@@ -816,7 +815,7 @@ _BUILT = _BUILT_OPTIONS + ["--"]
 
 _BUILT_DATA = [
     ":web_dist",
-    "//.github/scripts:dispatch-browser-built-inputs.sh",
+    "//packages/dispatch:e2e/tools/dispatch-browser-built-inputs.sh",
     "//packages/envoy:dispatch_e2e_binaries",
 ]
 
@@ -837,9 +836,9 @@ _VERIFIED_GITHUB_BUILT = _BUILT_OPTIONS + [
 _VERIFIED_GITHUB_BUILT_DATA = _BUILT_DATA + ["//packages/envoy:dispatch_e2e_verified_github_binaries"]
 
 # setup-bazel writes the run identity outside the test key; the wrapper reads it only on execution.
-_RUN_IDENTITY = "../../.github/scripts/dispatch-browser-run-identity.sh"
+_RUN_IDENTITY = "e2e/tools/dispatch-browser-run-identity.sh"
 
-_RUN_IDENTITY_DATA = "//.github/scripts:dispatch-browser-run-identity.sh"
+_RUN_IDENTITY_DATA = "//packages/dispatch:e2e/tools/dispatch-browser-run-identity.sh"
 
 _CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 
@@ -1071,7 +1070,7 @@ _NIGHTLY_LEG = browser_legs(
 ]
 
 # The command every group target runs from this directory of the checkout, after the tool wrapper:
-# the run identity reader, then the group runner (.github/scripts/dispatch-browser-shard-suite.sh
+# the run identity reader, then the group runner (packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh
 # --target), which starts a real-stack group's own file store and servers. Its data also holds the
 # nightly's leg script (dispatch-browser-shard-by-name.sh), which names the group targets a leg
 # runs, so a change to it selects them.
@@ -1084,10 +1083,10 @@ sh_binary(
         ":e2e_data",
         "//:bazel_pins",
         "//:dispatch_browser_runtime_inputs",
-        "//.github/scripts:dispatch-browser-samples.sh",
-        "//.github/scripts:dispatch-browser-shard-by-name.sh",
-        "//.github/scripts:dispatch-browser-shard-record.sh",
-        "//.github/scripts:dispatch-browser-shard-suite.sh",
+        "//packages/dispatch:e2e/tools/dispatch-browser-samples.sh",
+        "//packages/dispatch:e2e/tools/dispatch-browser-shard-by-name.sh",
+        "//packages/dispatch:e2e/tools/dispatch-browser-shard-record.sh",
+        "//packages/dispatch:e2e/tools/dispatch-browser-shard-suite.sh",
         "//scripts/e2e/lib:process-tree.sh",
     ],
     tags = ["manual"],
@@ -1099,7 +1098,7 @@ _REAL_BROWSER_DATA = [
     "e2e/fake-broker-account-token",
     "e2e/fake-listener-account-token",
     "e2e/run-server.sh",
-    "//.github/scripts:dispatch-browser-wait-for-store.sh",
+    "//packages/dispatch:e2e/tools/dispatch-browser-wait-for-store.sh",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
     "//packages/envoy/internal/tests3:one-collection.sh",
     "//scripts/e2e/lib:held-port.py",
@@ -1127,7 +1126,7 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
             "--",
             _RUN_IDENTITY,
         ] + (_FULL_BUILT if group["mode"] == "real" else []) + [
-            "../../.github/scripts/dispatch-browser-shard-suite.sh",
+            "e2e/tools/dispatch-browser-shard-suite.sh",
             "--target",
             str(group["number"]),
             group["mode"],
@@ -1209,15 +1208,15 @@ test_suite(
         # why: .github/ci-notes/dispatch-browser.md#alone-budget
         timeout = "long" if project == "chromium-alone" else "moderate",
         command = [_RUN_IDENTITY] + _BUILT + [
-            "../../.github/scripts/dispatch-browser-alone-suite.sh",
+            "e2e/tools/dispatch-browser-alone-suite.sh",
             project,
         ],
         data = _BUILT_DATA + [
             _RUN_IDENTITY_DATA,
             ":e2e_harness_data",
-            "//.github/scripts:dispatch-browser-alone-record.sh",
-            "//.github/scripts:dispatch-browser-alone-suite.sh",
-            "//.github/scripts:dispatch-browser-samples.sh",
+            "//packages/dispatch:e2e/tools/dispatch-browser-alone-record.sh",
+            "//packages/dispatch:e2e/tools/dispatch-browser-alone-suite.sh",
+            "//packages/dispatch:e2e/tools/dispatch-browser-samples.sh",
         ] + (["e2e/answer-parties.bus.e2e.ts"] if project == "chromium-bus" else _CLOCK_BROWSER_SPECS),
         directory = "packages/dispatch",
         env_inherit = _CI_IDENTITY + [
@@ -1314,8 +1313,8 @@ bun_script_test(
     timeout = "long",
     before = _HOST_BROWSER_BEFORE,
     command = [
-        "../../.github/scripts/dispatch-browser-run-identity.sh",
-        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "e2e/tools/dispatch-browser-run-identity.sh",
+        "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
         "$(rlocationpath :web_dist)",
         "--binaries",
@@ -1406,8 +1405,8 @@ bun_script_test(
     timeout = "eternal",
     before = _HOST_BROWSER_BEFORE,
     command = [
-        "../../.github/scripts/dispatch-browser-run-identity.sh",
-        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "e2e/tools/dispatch-browser-run-identity.sh",
+        "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
         "$(rlocationpath :web_dist)",
         "--binaries",
@@ -1475,13 +1474,13 @@ step_test(
     name = "e2e_visual",
     timeout = "moderate",
     command = [_RUN_IDENTITY] + _BUILT + [
-        "../../.github/scripts/dispatch-browser-visual-suite.sh",
+        "e2e/tools/dispatch-browser-visual-suite.sh",
     ],
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
         "e2e/visual.e2e.ts",
         ":e2e_harness_data",
-        "//.github/scripts:dispatch-browser-visual-suite.sh",
+        "//packages/dispatch:e2e/tools/dispatch-browser-visual-suite.sh",
     ],
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [
@@ -1512,16 +1511,16 @@ _LAYOUT_PROJECT = "chromium-layout"
 step_test(
     name = "e2e_layout",
     command = [_RUN_IDENTITY] + _BUILT + [
-        "../../.github/scripts/dispatch-browser-alone-suite.sh",
+        "e2e/tools/dispatch-browser-alone-suite.sh",
         _LAYOUT_PROJECT,
         "4",
     ],
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
         ":e2e_harness_data",
-        "//.github/scripts:dispatch-browser-alone-record.sh",
-        "//.github/scripts:dispatch-browser-alone-suite.sh",
-        "//.github/scripts:dispatch-browser-samples.sh",
+        "//packages/dispatch:e2e/tools/dispatch-browser-alone-record.sh",
+        "//packages/dispatch:e2e/tools/dispatch-browser-alone-suite.sh",
+        "//packages/dispatch:e2e/tools/dispatch-browser-samples.sh",
     ] + E2E_LAYOUT_SPECS,
     deadline = 840,
     directory = "packages/dispatch",
@@ -1602,16 +1601,16 @@ filegroup(
 )
 
 # The web app's TypeScript, every fireEvent call of which the fireEvent reason check's harness
-# holds to its reason in its last case (//.github/scripts:check_fireevent_reasons_test), and every
+# holds to its reason in its last case (the fireEvent reason check), and every
 # scroll site of which the reader's-place check's harness holds to its module
-# (//.github/scripts:check_readers_place_test).
+# (the reader-position check).
 filegroup(
     name = "reads_github_scripts",
     srcs = glob([
         "web/src/**/*.ts",
         "web/src/**/*.tsx",
     ]),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # The web app's sources outside its tests, with the manifest and the TypeScript settings Bun reads
@@ -1663,11 +1662,11 @@ exports_files(
 )
 
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# that check's package mode and its tests (the image pin inventory).
 # keep
 exports_files(
     ["e2e/visual-run.sh"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # The tests of the production looks of INFRA-6722's write path, each next to its look: a log

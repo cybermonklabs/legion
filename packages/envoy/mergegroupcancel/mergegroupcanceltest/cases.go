@@ -1,5 +1,5 @@
 // Package mergegroupcanceltest is what the tests of mergegroupcancel and of the merge-group cancel
-// worker share of .github/merge-group-cancels.cases.json, the table the bash decision and
+// worker share of packages/envoy/mergegroupcancel/merge-group-cancels.cases.json, the table the bash decision and
 // mergegroupcancel answer alike: one case's schema (Case), the table's decoder (ReadCases) and the
 // parser of a removal case's ls-remote reads (ParseRead). No production code imports it.
 package mergegroupcanceltest
@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/mergegroupcancel"
 )
 
-// Case is one case of .github/merge-group-cancels.cases.json, the table the bash decision
+// Case is one case of packages/envoy/mergegroupcancel/merge-group-cancels.cases.json, the table the bash decision
 // and mergegroupcancel answer alike.
 type Case struct {
 	Name   string `json:"name"`

@@ -73,7 +73,7 @@ func Require(t testing.TB, dir string) {
 // RequireTag is Require for the files of one build tag. It exists for a package whose test files of
 // other builds do not keep the rule, as cmd/dispatch's do not: such a package cannot run Require,
 // and can still hold one build's files to the rule. It selects those files as the tagged-tests
-// wrapper's tag filter (TaggedFilter in tools/bazelci/cmd/tagged-tests) does, so that it reads
+// wrapper's tag filter (TaggedFilter in tools/tagged-tests) does, so that it reads
 // exactly the files whose tests that tag's Bazel target runs: each _test.go file directly in dir whose
 // `//go:build` line, in the comments before the package clause, reads the tag alone, whitespace
 // aside, whatever the file's name. It fails t, naming the file, for each file whose constraint

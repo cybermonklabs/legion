@@ -42,7 +42,7 @@ rig_binaries_guard_test(name = "rig_binaries_guard_test")
 # naming the one it cannot set: LEGION_REVISION, the checkout's HEAD, and LEGION_CONTRACT_ORDER,
 # the contract entries' merge order, which scripts/daemon-contract-order.sh reads from git history
 # (an input no file holds). In a CI leg, the step "Fetch HEAD's and main's history, without their
-# files" fetches HEAD's whole history and .github/scripts/ci-leg.sh points origin/main at the change
+# files" fetches HEAD's whole history and the former CI leg runner points origin/main at the change
 # base, before any test runs. The wrapper also sets the two plugin
 # versions, PI_LEGION_VERSION and PI_ENVOY_VERSION, each to the value the target inherits from the
 # run, which a person sets only to reproduce a release's build, else to the empty string, as
@@ -264,13 +264,13 @@ tree_files(
 )
 
 # Job test-arm64: the gofmt check of this module: gofmt -l packages/daemon,
-# failing when it lists a file (.github/scripts/gofmt-check.sh). In the sandbox, over the module's
+# failing when it lists a file (bazel/sh/gofmt-check.sh). In the sandbox, over the module's
 # Go files in its runfiles (:gofmt_files), with the gofmt on PATH; //:go_work holds go.work's Go
 # version, which is that gofmt's.
 # keep
 harness_test(
     name = "gofmt",
-    src = "//.github/scripts:gofmt-check.sh",
+    src = "//bazel/sh:gofmt-check.sh",
     args = ["packages/daemon"],
     data = [
         ":gofmt_files",
@@ -286,7 +286,7 @@ exports_files(
         "docker/azure-cli/requirements.in",
         "docker/azure-cli/requirements.txt",
     ],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -303,14 +303,13 @@ exports_files(
 
 # Files the tests of other packages read, each named in the data of that test, and a file of CI's
 # reach that .github/scripts/check-ci-images.sh reads image references out of, for that check's
-# package mode and its tests (//.github/scripts, families/images.bzl).
+# package mode and its tests (the image pin inventory).
 # keep
 exports_files(
     [
         "docker/worker.Dockerfile",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/launcher:__pkg__",
         "//packages/daemon/internal/podsafety:__pkg__",
@@ -407,7 +406,6 @@ exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
-        "//.github/scripts:__pkg__",
         "//scripts:__pkg__",
     ],
 )
@@ -428,7 +426,6 @@ exports_files(
 go_srcs(
     name = "legion_go_srcs",
     visibility = [
-        "//.github/scripts:__pkg__",
         "//packages/daemon/internal/leakguard:__pkg__",
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/daemon/internal/stream:__pkg__",
@@ -437,7 +434,7 @@ go_srcs(
 )
 
 # The module's changelog configuration and the fragments it has not released, for the check that
-# renders each fragment (//.github/scripts:release_push_fold_check).
+# renders each fragment (the changelog fragment check).
 # keep
 filegroup(
     name = "changelog",
@@ -445,7 +442,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # The daemon packages packages/pi-legion/scripts/skill-scenarios/daemon-pane.go imports, which

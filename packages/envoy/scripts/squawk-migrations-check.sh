@@ -8,7 +8,7 @@
 # digest.
 #
 # Usage, from anywhere in the checkout: squawk-migrations-check.sh <base>
-#   <base>  the commit the change lands onto (.github/scripts/edited-migrations-base.sh), which
+#   <base>  the commit the change lands onto (bazel/edited-migrations-base.sh), which
 #           //packages/envoy:squawk_migrations passes from LEGION_BASE_SHA.
 #
 # Exits with squawk-migrations.sh's status (0 no added migration or no finding, 1 a finding, 2 it

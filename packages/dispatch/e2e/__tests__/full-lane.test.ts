@@ -1,7 +1,7 @@
 /** The full browser lane's spec groups, held to the files its projects select.
  *
  *  Each spec group of packages/dispatch/BUILD.bazel is a target `e2e_full_shard_<n>` that runs
- *  `.github/scripts/dispatch-browser-shard-suite.sh`, which runs the group's files in the projects
+ *  `packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh`, which runs the group's files in the projects
  *  its one `projects="..."` assignment names. A file those projects select that no group holds
  *  loses its rows, and a file a group holds that the projects do not select fails that group's
  *  target ("selected no full-lane rows"), so the groups' union must be exactly the files the
@@ -44,7 +44,7 @@ function suiteProjects(script: string): string[] {
 
 const fullProjects = suiteProjects(
   readFileSync(
-    new URL("../../../../.github/scripts/dispatch-browser-shard-suite.sh", import.meta.url),
+    new URL("../../../../packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh", import.meta.url),
     "utf8"
   )
 );

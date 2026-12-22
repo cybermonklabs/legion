@@ -4,9 +4,9 @@
 {"id":{"testSummary":{"label":"//bazel/tools:tool_crane_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//bazel/tools:tool_shellcheck_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//scripts/github-apps:lint","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
-{"id":{"testSummary":{"label":"//.github/scripts:dispatch_browser_samples_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
-{"id":{"testSummary":{"label":"//.github/scripts:with_legion_base_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
-{"id":{"testSummary":{"label":"//.github/scripts:check_fireevent_reasons_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
+{"id":{"testSummary":{"label":"//recorded-ci/scripts:dispatch_browser_samples_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
+{"id":{"testSummary":{"label":"//recorded-ci/scripts:with_legion_base_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
+{"id":{"testSummary":{"label":"//recorded-ci/scripts:check_fireevent_reasons_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//bazel/go/testdata/narrow:declared_reader_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/envoy/modelreplay/fixturelock:fixturelock_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/envoy/internal/dispatch/pmdoc/genviews:genviews_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
@@ -31,9 +31,9 @@
 {"id":{"testSummary":{"label":"//tests/models:formal_models_validate","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/envoy/testpool:testpool_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/envoy/internal/dispatch/auth:auth_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
-{"id":{"testSummary":{"label":"//tools/bazelci/cmd/ci-test-results:ci-test-results_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
+{"id":{"testSummary":{"label":"//recorded-ci-tools/cmd/ci-test-results:ci-test-results_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/envoy/cievidence/kvask:kvask_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
-{"id":{"testSummary":{"label":"//.github/scripts:daily_report_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
+{"id":{"testSummary":{"label":"//recorded-ci/scripts:daily_report_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/envoy/internal/lint/regexguard:regexguard_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//bazel/nats:server_jetstream_pool_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/envoy/internal/cipher/exchange:exchange_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
@@ -65,10 +65,10 @@
 {"id":{"testSummary":{"label":"//packages/envoy/internal/cipher/natscallout:natscallout_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/daemon/internal/ghtool:ghtool_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//tools/moves/internal/check:check_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
-{"id":{"testSummary":{"label":"//.github/scripts:release_push_fold_orphans","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
+{"id":{"testSummary":{"label":"//recorded-ci/scripts:release_push_fold_orphans","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/envoy-client:bun_test_dispatch_keyed_resend","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//scripts:red_at_base_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/daemon/internal/fault:fault_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
-{"id":{"testSummary":{"label":"//.github/actions/setup-bazel:downloader_config_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
+{"id":{"testSummary":{"label":"//recorded-ci/actions/setup-bazel:downloader_config_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/envoy/internal/topology/realhub:realhub_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//packages/envoy/internal/dispatch/architecture:architecture_alone_test","configuration":{"id":"203e684ca5b96aa1cb599fc4634f9b2d978887d984d8daba16049c1a23d0272f"}}},"testSummary":{"overallStatus":"PASSED"}}

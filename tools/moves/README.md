@@ -371,13 +371,13 @@ A part whose header is not the form above, or whose runs and `//carry:part` line
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
 CI runs it as the Bazel target `//tools/moves/registry:registry_test`.
-On a pull request, a local run or a manual run outside `main`, the test checks the whole branch head.
-For each added map, it applies that map to the head's merge-base tree with the base: `origin/main` in a local run, and in CI the commit the run's tree lands onto, which the leg's history step put in the checkout and `.github/scripts/ci-leg.sh` names in `REGISTRY_BASE_SHA`.
+On a pull request or a local run, the test checks the whole branch head.
+For each added map, it applies the map to the head's merge base with `origin/main` locally or `LEGION_BASE_SHA` in CI.
 It compares the generated tree with the head, excluding the map's own registry directory.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
-CI names its mode in `REGISTRY_MODE` and the head it checks in `REGISTRY_HEAD_SHA`; in head mode the test fails where the checkout stands on another head.
-On a merge group (`REGISTRY_MODE=merged-range`), the base is the commit of `main` under the group.
+The checkout supplies the head.
+On a push (`LEGION_BASE_KIND=merged-range`), the job supplies the base of the range.
 The registry test checks each registry-changing commit on the group's first-parent line against that commit's first parent.
 It does not include unrelated edits from another pull request in the move's comparison.
 A manual CI run on `main` is a merged-range run too, whose base is the supplied migration base.

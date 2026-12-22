@@ -16,7 +16,7 @@ _PACKAGE = glob(
 _BUILD_DATA = _PACKAGE + [
     # tests/build-inputs.test.ts holds its $CLAUDE_ENVOY_VERSION_ARGS to scripts/build-inputs.txt.
     "//:.github/workflows/release.yaml",
-    "//.github/scripts:reads_claude_envoy_build",
+    "//:.github/scripts/release-push.sh",
     "//packages/contracts:daemon_api_fixtures",
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy-client:srcs",
@@ -42,12 +42,20 @@ _ROOT_FILES = [
 # and pack hold it.
 _PACKS = ["//:bun_install_inputs"]
 
+_RELEASE_SCRIPTS = [
+    "//:.github/scripts/check-private-names.sh",
+    "//:.github/scripts/release-claude-envoy-check-packed.sh",
+    "//:.github/scripts/release-claude-envoy-manifest-repository.sh",
+    "//:.github/scripts/release-claude-envoy-version.sh",
+    "//:.github/scripts/release-codex-envoy-check-packed.sh",
+    "//:.github/scripts/repo-paths.sh",
+]
+
 # What the tests read beside the build's inputs: the release scripts they copy into roots of their
 # own and run (with scripts/daemon-contract.sh beside them), the root files above, the test helpers
 # of envoy-client and pi-shared, and contracts' fixtures.
-_TEST_DATA = _BUILD_DATA + _ROOT_FILES + [
-    "//.github/actions/private-names-packed-plugin:all_files",
-    "//.github/scripts:reads_claude_envoy",
+_TEST_DATA = _BUILD_DATA + _ROOT_FILES + _RELEASE_SCRIPTS + [
+    "//:.github/actions/private-names-packed-plugin/action.yml",
     "//packages/contracts:reads_claude_envoy",
     "//packages/envoy-client:test_support",
     "//packages/pi-shared:test_support",
@@ -240,9 +248,8 @@ bun_script_test(
         "bash",
         "tests/pack-check.sh",
     ],
-    data = _BUILD_DATA + _ROOT_FILES + _PACKS + [
-        "//.github/actions/private-names-packed-plugin:all_files",
-        "//.github/scripts:reads_claude_envoy",
+    data = _BUILD_DATA + _ROOT_FILES + _PACKS + _RELEASE_SCRIPTS + [
+        "//:.github/actions/private-names-packed-plugin/action.yml",
         "//scripts:daemon-contract.sh",
     ],
 )
@@ -250,9 +257,7 @@ bun_script_test(
 # Job test-arm64: `bun run test:stall` (whose --timeout is the suite's one guard) on
 # tests/envoy-channel-stall.test.ts, which runs bin/envoy-channel.ts against the Envoy stack. The
 # stack starts the natsd, fixturebuckets and listener of //packages/envoy:envoy_stack_binaries,
-# which the target holds in its data: the test-arm64 leg builds the bundle once before any test and
-# names its copy in LEGION_ENVOY_STACK_BIN, which the target inherits (.github/scripts/ci-leg.sh
-# prepare), so it runs no host go; it reads the bundle nowhere in its own copy of the tree, so the
+# The target holds the compiled stack bundle as data and does not build it with host Go.
 # runner copies none of its binaries there: the BUN_RUNNER_RUNFILE_ONLY_ entry names the bundle's
 # runfile, which bazel/bun/runner.sh then leaves out of $TEST_TMPDIR/ws, and the bundle stays in
 # the data for the test's key. It runs outside the sandbox, as the session-stall suites of
@@ -354,15 +359,14 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# The package's changelog configuration and the fragments it has not released, for the check that
-# renders each fragment (//.github/scripts:release_push_fold_check).
+# The package's unreleased changelog fragments and their configuration.
 filegroup(
     name = "changelog",
     srcs = [".changie.yaml"] + glob(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).

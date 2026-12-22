@@ -49,7 +49,7 @@ go_test(
         "worker_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//:.github/merge-group-cancels.cases.json",  # keep
+        "//packages/envoy/mergegroupcancel:merge-group-cancels.cases.json",  # keep
     ],
     embed = [":cancel"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).

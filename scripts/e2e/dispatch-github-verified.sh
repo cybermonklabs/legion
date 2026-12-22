@@ -701,7 +701,7 @@ static_binaries() {
 }
 
 # read_connections reads the connections each stack's PostgreSQL must allow, as
-# .github/scripts/dispatch-browser-built-inputs.sh reads them from the `connections` program, and
+# packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh reads them from the `connections` program, and
 # hands them to the harness as DISPATCH_E2E_PG_CONNECTIONS.
 read_connections() {
   set -euo pipefail

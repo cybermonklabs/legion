@@ -22,7 +22,7 @@
 # once, so it runs in a build Job or a CI step, never in an issue pod. It needs go, git, curl,
 # python3 and jq, and the loopback ports 4221-4251, 6231-6233, 8221-8251 and 19020-19059 free; it
 # fetches the nats CLI it uses (natscli v0.5.2, the natscli row of .github/ci-tools.yaml, with
-# .github/scripts/fetch-ci-tool.sh). Every listener and NATS server it starts listens on loopback
+# scripts/fetch-ci-tool.sh). Every listener and NATS server it starts listens on loopback
 # alone.
 #
 # A listener of a commit whose tree holds packages/envoy/internal/testnats/cmd/fixturebuckets
@@ -219,7 +219,7 @@ nats_server_version=$(cd "$work/listener/packages/envoy" && GOWORK=off go list -
 # shellcheck source=scripts/e2e/lib/nats-server.sh
 source "$repo/scripts/e2e/lib/nats-server.sh"
 build_nats_server "$work/listener/packages/envoy" "$nats_server_version" "$bin/nats-server"
-"$repo/.github/scripts/fetch-ci-tool.sh" natscli "$bin/nats"
+"$repo/scripts/fetch-ci-tool.sh" natscli "$bin/nats"
 (cd "$repo/packages/daemon" && go build -o "$bin/capture" ./internal/notify/publishcapture)
 (cd "$repo/packages/daemon" && go test -c -o "$bin/notify.test" ./internal/notify)
 echo "capture.sh: built the listener${fixturebuckets:+ and its fixturebuckets}, nats-server $nats_server_version, the capture program and the notify test binary, and fetched natscli v0.5.2"

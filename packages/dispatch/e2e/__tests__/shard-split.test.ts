@@ -100,62 +100,6 @@ test("a row the table holds costs its own time, else its file's mean row, else i
   });
 });
 
-/** The nightly's leg count is written twice: the shard job's matrix
- *  (.github/workflows/dispatch-browser.yaml), which starts one leg for each entry, and
- *  `_NIGHTLY_LEGS` (packages/dispatch/BUILD.bazel), which builds one suite `e2e_full_leg_<k>` for
- *  each k up to it. A matrix that names a leg with no suite fails the leg's `bazel query`, but one
- *  shorter than the suites leaves the last suites' groups unrun, and no row reader can see it:
- *  each reads the legs the run started. So each difference is a fault here, a sentence apiece. */
-function nightlyLegFaults(matrix: unknown, buildLegs: number): string[] {
-  if (typeof matrix !== "object" || matrix === null) return ["the shard job has no matrix"];
-  const keys = Object.keys(matrix);
-  if (keys.length !== 1 || !("shard" in matrix))
-    return [`the matrix holds ${keys.join(", ")}, not the one key shard`];
-  const shards = matrix.shard;
-  const want = Array.from({ length: buildLegs }, (_, index) => index + 1);
-  return JSON.stringify(shards) === JSON.stringify(want)
-    ? []
-    : [
-        `the matrix's shard list is ${JSON.stringify(shards)}; _NIGHTLY_LEGS builds ${buildLegs} suites`,
-      ];
-}
-
-/** The value at `path` in a parsed document, or undefined where a step of it is missing. */
-function at(value: unknown, path: readonly string[]): unknown {
-  let here = value;
-  for (const key of path) {
-    if (typeof here !== "object" || here === null || !(key in here)) return undefined;
-    here = Reflect.get(here, key);
-  }
-  return here;
-}
-
-const buildText = readFileSync(new URL("../../BUILD.bazel", import.meta.url), "utf8");
-const buildLegs = Number(/^_NIGHTLY_LEGS = (\d+)$/mu.exec(buildText)?.[1]);
-const shardMatrix = at(
-  Bun.YAML.parse(
-    readFileSync(
-      new URL("../../../../.github/workflows/dispatch-browser.yaml", import.meta.url),
-      "utf8"
-    )
-  ),
-  ["jobs", "shard", "strategy", "matrix"]
-);
-
-test("the shard job's matrix starts one leg for each nightly suite the BUILD file builds", () => {
-  expect(buildLegs).toBeGreaterThan(0);
-  expect(nightlyLegFaults(shardMatrix, buildLegs)).toEqual([]);
-  // The controls: a shorter list, a hole, a second key and no matrix are each named.
-  expect(nightlyLegFaults({ shard: [1, 2, 3, 4, 5] }, 6)).toEqual([
-    "the matrix's shard list is [1,2,3,4,5]; _NIGHTLY_LEGS builds 6 suites",
-  ]);
-  expect(nightlyLegFaults({ shard: [1, 2, 4] }, 3)).toHaveLength(1);
-  expect(nightlyLegFaults({ include: [{ shard: 7 }], shard: [1, 2] }, 2)).toEqual([
-    "the matrix holds include, shard, not the one key shard",
-  ]);
-  expect(nightlyLegFaults(undefined, 6)).toEqual(["the shard job has no matrix"]);
-});
-
 test("the heaviest unit goes first, each onto the leg with the least time so far", () => {
   const skipped: Row = { file: "e.e2e.ts", project: "iphone", runs: false, title: "skipped" };
   const units: Unit[] = [
@@ -352,7 +296,7 @@ test(
 
 /** The shard job's browser step's script, which this file holds to naming no bus project. */
 const shardSuiteScript = readFileSync(
-  new URL("../../../../.github/scripts/dispatch-browser-shard-suite.sh", import.meta.url),
+  new URL("../../../../packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh", import.meta.url),
   "utf8"
 );
 
@@ -369,7 +313,7 @@ test(
     for (const project of busProjectNames) {
       expect(
         shardSuiteScript.includes(`--project=${project}`),
-        `.github/scripts/dispatch-browser-shard-suite.sh names --project=${project}`
+        `packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh names --project=${project}`
       ).toBe(false);
     }
     const rows = rowsOfListing((await defaultSelection).whole);

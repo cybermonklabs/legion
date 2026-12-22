@@ -39,7 +39,7 @@
  *     of one fingerprint for a new one at the same total fails. Without it, `--update-baseline`
  *     would record a new copy and the scan would pass it. The base is `--base <rev>` where given;
  *     on CI, by GITHUB_EVENT_NAME, main's commit under a merge group (the merge base of HEAD with
- *     origin's main, which .github/scripts/edited-migrations-base.sh finds in the history the
+ *     origin's main, which bazel/edited-migrations-base.sh finds in the history the
  *     checkout holds, run from the repository's root, and not the payload's
  *     `merge_group.base_sha`, the head of the group ahead: a group then holds every entry ahead of
  *     it to the ratchet too), and the same commit on a `workflow_dispatch` of a merge-group ref
@@ -53,7 +53,7 @@
  *     that names none; and on a local run (no GITHUB_EVENT_NAME)
  *     `git merge-base HEAD origin/main`. A pull request's or a dispatch's base commit that the
  *     checkout does not hold is refused by name: a CI job's step that runs
- *     .github/scripts/fetch-main-history.sh after actions/checkout leaves HEAD's and main's whole
+ *     bazel/fetch-main-history.sh after actions/checkout leaves HEAD's and main's whole
  *     history in the checkout without the files, and the gate makes no fetch of its own; a base
  *     file such a checkout lacks, git fetches from origin as the ratchet reads it. A base with no
  *     baseline passes. With the no-base fact CI_COMPARISON_KIND=none the ratchet compares
@@ -126,7 +126,7 @@ const MARK_START = "jscpd:ignore-start";
 const USAGE = "usage: bun run check:clones [--base <rev>] [--update-baseline]";
 
 /** The script, below the repository's root, that finds main's commit under a merge group. */
-const BASE_SCRIPT = ".github/scripts/edited-migrations-base.sh";
+const BASE_SCRIPT = "bazel/edited-migrations-base.sh";
 
 /** What to do about a new copy, in each fault that names one. */
 const ADVICE =
@@ -586,7 +586,7 @@ function held(sha: string, what: string): Base {
   });
   if (look.code === 0) return { sha, what };
   return {
-    error: `${what} is no commit this checkout holds: a CI job's step that runs .github/scripts/fetch-main-history.sh fetches HEAD's and main's whole history, and the base is a commit of it`,
+    error: `${what} is no commit this checkout holds: a CI job's step that runs bazel/fetch-main-history.sh fetches HEAD's and main's whole history, and the base is a commit of it`,
   };
 }
 

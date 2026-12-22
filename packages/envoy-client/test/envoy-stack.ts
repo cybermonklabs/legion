@@ -10,7 +10,7 @@ import { z } from "zod";
 // LEGION_ENVOY_STACK_BIN, when set and not empty, names an absolute directory holding the Go
 // commands the stacks start, each built from this checkout ({@link checkoutBinaries}): each stack
 // uses those binaries without running Go. In CI the test-arm64 leg's prepare step
-// (.github/scripts/ci-leg.sh prepare) builds them once as //packages/envoy:envoy_stack_binaries,
+// (the former CI preparation step) builds them once as //packages/envoy:envoy_stack_binaries,
 // before any test runs, and passes LEGION_ENVOY_STACK_BIN, their directory, to the targets that
 // inherit it, so no suite compiles them beside rows that read real clocks.
 const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;

@@ -2313,7 +2313,7 @@ commit and lets `build-dispatch-build.sh` check the copy, building instead where
 incomplete; with no such entry it builds. `builder` is the step of
 `//packages/envoy/scripts:dispatch_previous_build` and `:dispatch_first_rollout_build`. All three
 run from the checkout, never a runfiles copy. A CI leg fetches the history before its tests
-(`.github/scripts/fetch-main-history.sh`) and pins `origin/main` to `LEGION_BASE_SHA`.
+(`bazel/fetch-main-history.sh`) and pins `origin/main` to `LEGION_BASE_SHA`.
 Each command locks the repository's common directory and reads one snapshot of origin's release-tag
 refs with `git ls-remote --refs`. With `LEGION_BASE_SHA` set, it uses that commit as the release
 base and never fetches main. Otherwise it also reads origin's main and fetches it, if needed, into

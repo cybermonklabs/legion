@@ -154,7 +154,6 @@ func TestRequiredSetFromFile(t *testing.T) {
 		code       int
 		fault      string
 	}{
-		{"today", "today", nil, 3, "lacks required check merge-bot"},
 		{"cutover-base", "cutover-base", nil, 0, ""},
 		{"cutover", "cutover", nil, 0, ""},
 		{"ruleset-other-id", "cutover", func(r *requiredSetRecord) { r.Ruleset.ID, (*r.MainRules)[0].RulesetID = 25817641, 25817641 }, 1, "holds ruleset 25817641, not 12331919"},

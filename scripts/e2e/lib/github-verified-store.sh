@@ -1,6 +1,6 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # dgv_root, dgv_work, dgv_store_dir and dgv_filer_collection are the caller's; dgv_store_ports is the caller's to read
 # The S3 file store of dispatch-github-verified.sh: its ports, its start and its readiness, as the
-# CI browser image's shard job runs them (.github/scripts/dispatch-browser-shard-suite.sh). Sourced
+# CI browser image's shard job runs them (packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh). Sourced
 # by that driver alone, once it sets dgv_root; the functions read dgv_work, dgv_store_dir and
 # dgv_filer_collection, which the driver sets later, only when its steps run them. It defines the
 # store's ports and file_store_start, file_store_ready and file_store_endpoint, which the driver
@@ -32,7 +32,7 @@ file_store_endpoint() {
 
 # file_store_start starts the store with the shard job's command on the eight ports and with the
 # filer's own collection (dgv_filer_collection), its log where
-# .github/scripts/dispatch-browser-wait-for-store.sh reads it ($RUNNER_TEMP/weed.log), and keeps
+# packages/dispatch/e2e/tools/dispatch-browser-wait-for-store.sh reads it ($RUNNER_TEMP/weed.log), and keeps
 # its pid for file_store_ready.
 file_store_start() {
   set -euo pipefail
@@ -67,5 +67,5 @@ file_store_ready() {
     DISPATCH_E2E_FILE_STORE_BUCKET="$bucket" \
     SEAWEED_MASTER_PORT="$dgv_master_port" SEAWEED_MASTER_GRPC_PORT="$dgv_master_grpc_port" \
     SEAWEED_FILER_PORT="$dgv_filer_port" SEAWEED_FILER_GRPC_PORT="$dgv_filer_grpc_port" \
-    bash .github/scripts/dispatch-browser-wait-for-store.sh "$pid" "$dgv_filer_collection,$bucket"
+    bash packages/dispatch/e2e/tools/dispatch-browser-wait-for-store.sh "$pid" "$dgv_filer_collection,$bucket"
 }

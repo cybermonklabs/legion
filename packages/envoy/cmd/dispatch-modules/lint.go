@@ -28,7 +28,7 @@ type lintInput struct {
 	config   []byte
 }
 
-// runLint is lint, the one command that //.github/scripts:dispatch_boundary and a local run both
+// runLint is lint, the one command that the Dispatch module boundary check and a local run both
 // lint with, so that a local run sees what CI sees. It runs check, or check --exact with --exact,
 // and then, whatever else check found, golangci-lint: it writes the lint file that check filled
 // with its two sections from write's model into a temporary directory, and runs golangci-lint run
@@ -103,7 +103,7 @@ func golangciRun(repo repository, input *lintInput, exeFlag string, stdout io.Wr
 }
 
 // runBuildGolangci is build-golangci-lint: it builds the pinned golangci-lint at the path its one
-// argument names, which //.github/scripts:dispatch_boundary then passes to lint and prove, and
+// argument names, which the Dispatch module boundary check then passes to lint and prove, and
 // refuses one that is not the pinned release.
 func runBuildGolangci(dir string, args []string, stdout io.Writer) error {
 	if len(args) != 1 || args[0] == "" {

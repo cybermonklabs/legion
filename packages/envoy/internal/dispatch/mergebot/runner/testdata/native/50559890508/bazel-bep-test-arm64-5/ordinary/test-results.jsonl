@@ -1,16 +1,16 @@
 {"id":{"label":"//bazel/tools:tool_bazel_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:repo_paths_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/actions/setup-bazel:test_docker_test"},"execution":"reused-remote"}
+{"id":{"label":"//recorded-ci/scripts:repo_paths_test"},"execution":"reused-remote"}
+{"id":{"label":"//recorded-ci/actions/setup-bazel:test_docker_test"},"execution":"reused-remote"}
 {"id":{"label":"//bazel:coverage_list_test"},"execution":"reused-remote"}
 {"id":{"label":"//bazel/bun:install_key_test"},"execution":"reused-remote"}
 {"id":{"label":"//bazel/go:wrapper_test"},"execution":"reused-remote"}
 {"id":{"label":"//scripts:bun_test_same_code"},"execution":"reused-remote"}
 {"id":{"label":"//bazel/tools:tool_nats_servers_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:check_changelog_fragments_test"},"execution":"reused-remote"}
+{"id":{"label":"//recorded-ci/scripts:check_changelog_fragments_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/cipher-client:bun_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy-client:typecheck"},"execution":"reused-remote"}
 {"id":{"label":"//packages/dispatch:build"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:shellcheck_changed"},"execution":"executed"}
+{"id":{"label":"//recorded-ci/scripts:shellcheck_changed"},"execution":"executed"}
 {"id":{"label":"//tools/quality/internal/testgit:testgit_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/internal/dispatch/modelpace:modelpace_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/roleholder:roleholder_test"},"execution":"reused-remote"}
@@ -39,7 +39,7 @@
 {"id":{"label":"//packages/envoy/internal/cipher/awssdk:awssdk_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/infra/internal/textcheck:textcheck_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/internal/session:session_stale_bound_ten_runs_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:check_bun_workspace_manifests"},"execution":"executed"}
+{"id":{"label":"//recorded-ci/scripts:check_bun_workspace_manifests"},"execution":"executed"}
 {"id":{"label":"//tools/moves/internal/check:check_test"},"execution":"executed"}
 {"id":{"label":"//packages/envoy/internal/cipher/secretstore/gcp:gcp_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/cmd/cipher:cipher_modules_test"},"execution":"reused-remote"}
@@ -50,7 +50,7 @@
 {"id":{"label":"//packages/envoy/envoybus:envoybus_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/internal/cipher/proxyrules/proxyrulestest:proxyrulestest_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/cmd/cipher:cipher_backend_count_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:check_legion_release_paths_test"},"execution":"executed"}
+{"id":{"label":"//recorded-ci/scripts:check_legion_release_paths_test"},"execution":"executed"}
 {"id":{"label":"//packages/daemon/internal/testnats:testnats_container_test"},"execution":"executed"}
 {"id":{"label":"//packages/envoy-client:bun_test_ci_result_refusal_log"},"execution":"executed"}
 {"id":{"label":"//packages/envoy-client:bun_test_retired_document_read"},"execution":"executed"}
@@ -71,5 +71,5 @@
 {"id":{"label":"//packages/daemon/internal/api:api_census_test"},"execution":"executed"}
 {"id":{"label":"//packages/envoy/internal/dispatch/store/storetest:storetest_test"},"execution":"executed"}
 {"id":{"label":"//packages/envoy/cmd/dispatch:event_store_containers_test"},"execution":"executed"}
-{"id":{"label":"//.github/scripts:dispatch_browser_run_reads_test"},"execution":"executed"}
+{"id":{"label":"//recorded-ci/scripts:dispatch_browser_run_reads_test"},"execution":"executed"}
 {"id":{"label":"//packages/envoy/cmd/cipher:cipher_alone_test"},"execution":"reused-remote"}

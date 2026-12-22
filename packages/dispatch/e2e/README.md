@@ -686,7 +686,7 @@ A pair started on the stack's database shares its signing key too, so one row ca
 An isolated pair changes only the URL's database name (including any query `dbname` override), leaving encoded credentials, socket or TCP routing and other options intact; only its own database is created and dropped, never the stack's.
 
 Bazel builds the web app and every Go program the profile runs: `//packages/dispatch:web_dist`; `//packages/envoy:dispatch_e2e_binaries` with the server, the dev OIDC issuer and natsd; and `//packages/envoy:dispatch_e2e_verified_github_binaries` with the listener, its `fixturebuckets` and the IAP server.
-`//packages/dispatch:e2e_verified_github` runs the profile over them: its command starts with `.github/scripts/dispatch-browser-built-inputs.sh`, which exports from the target's runfiles the variables its header lists.
+`//packages/dispatch:e2e_verified_github` runs the profile over them: its command starts with `packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh`, which exports from the target's runfiles the variables its header lists.
 It runs in a copy of the files it declares with the declared install (`bazel/bun/runner.sh`), builds the API documents and contracts' dist there first, and declares what its stacks run beside those programs (`_HOST_BROWSER_TOOLS` in `packages/dispatch/BUILD.bazel`): Playwright's Chromium as `playwright install chromium` lays it out, at the revisions this Playwright names (`bazel/chromium.bzl`), and the PostgreSQL 18 tree of `//bazel/postgres`, with pgvector and pg_textsearch, which its script, `e2e/verified-github-run.sh`, hands the harness as `DISPATCH_E2E_PG_BIN`.
 It then runs UI and ACCOUNT in one run of this profile and CACHE in a second run with `DISPATCH_E2E_GITHUB_EVENTS=1`, and lists each run's rows with `--list` before it runs them, so a row a selection drops is seen rather than missing.
 Each run writes its traces under the target's undeclared outputs (`test.outputs` beside its `test.log`).
@@ -1399,7 +1399,6 @@ where the command names it (above, after the harness inputs).
 ## The tools that measure the suite
 
 The tools under `e2e/tools/` that measure the browser suite for INFRA-8839 run from this package, and the header of each file holds the rest of its contract.
-`bash e2e/tools/browser-job.sh --commit <sha> --targets <labels> --out <dir>` runs `bazel test --config=ci` of the targets at a pushed commit in a build Job, in the image that ci.yaml's `&browser-image` names at that commit, and copies the records of each target back to `<dir>`.
 `bun e2e/tools/lane-cost.ts --population <json> --report <report.json>` prints what one browser run cost: row-seconds by target, spec, project and stack, counted as docs/testing/what-a-spec-costs-the-browser-lane.md counts them.
 Its `--requests` figures port two scripts of BrowserRows, kept as written in `e2e/tools/reference/` so that the port can be checked against them on the same run: `python3 e2e/tools/reference/prof.py <out prefix> <blobs dir> <artifacts dir>` (the requests a row's worker served while the row ran) and `python3 e2e/tools/reference/setup.py <blobs dir> <artifacts dir> <spec>...` (the seed phase, the seed calls and the duplicate seed groups).
 `bun e2e/tools/selection-replay.ts --base <sha> --changes e2e/tools/replay/changes.json` reports, for each recorded change, what CI's selection and Bazel's test cache would run of the browser lane.
@@ -1469,7 +1468,7 @@ Native browser commands outside Bazel print their output in the GitHub job log.
 The Bazel browser targets with an early timing preload label CI evidence with five CI identity fields: `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_JOB`, `RUNNER_NAME` and `GITHUB_SHA`.
 No target inherits them, since a per-run value in a test's environment is in its action key and would make every run's key unique.
 Each job's "Set up Bazel" step (`.github/actions/setup-bazel`) writes them to `$RUNNER_TEMP/run-identity.env`, which is no input of any test.
-Each such target in `packages/dispatch/BUILD.bazel` starts its command with `.github/scripts/dispatch-browser-run-identity.sh`, which exports the five fields from that file when the test runs and ignores every other line.
+Each such target in `packages/dispatch/BUILD.bazel` starts its command with `packages/dispatch/e2e/tools/dispatch-browser-run-identity.sh`, which exports the five fields from that file when the test runs and ignores every other line.
 A result the cache serves keeps the identity of the run that executed it, which is the run its timing evidence describes.
 `//packages/dispatch:e2e_multiprocess_witness` also names `GITHUB_SHA` as its records' source commit (`DISPATCH_E2E_WITNESS_SOURCE_COMMIT`), since the copy it runs in holds no git history; a record the cache serves names the commit of the run that executed it.
 The `.bazelrc` CI configuration passes `CI` and `GITHUB_ACTIONS`, but not the five identity fields.
@@ -2268,7 +2267,7 @@ For those files, the refusal at the top of `e2e/playwright.config.ts` (`timingFi
 `bun run e2e:clock` names it too.
 Each still caps its own workers at one, which holds a project's own rows to one at a time
 however wide the run is: `workers: 1` in `e2e/playwright.config.ts` is that config's default, which a command
-line replaces, and CI names its own (.github/scripts/dispatch-browser-shard-suite.sh and
+line replaces, and CI names its own (packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh and
 dispatch-browser-alone-suite.sh). Playwright 1.64.1 takes that cap per project -
 `testProject.workers`, "The maximum number of concurrent worker processes to use for
 parallelizing tests from this project"
@@ -2495,7 +2494,7 @@ learns how this run's rows ended, which is what decides whether its stack logs a
 (e2e/run-outcome.ts says why no other way reaches it). It is in every run that takes this
 list - and a `--reporter` on the command line REPLACES this list rather than adding to it,
 which is why a run given one keeps its logs whatever it did, and why
-.github/scripts/dispatch-browser-shard-suite.sh and dispatch-browser-alone-suite.sh name
+packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh and dispatch-browser-alone-suite.sh name
 this file in theirs. `shard-reporter.ts` does nothing in a run without `--shard`, and in one
 with it places the rows on the legs by measured row time in place of Playwright's split by
 count (e2e/shard-split.ts says why), so a local `--shard` run holds the rows the CI leg of

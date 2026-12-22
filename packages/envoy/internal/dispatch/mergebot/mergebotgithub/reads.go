@@ -168,7 +168,7 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 // mergebot.FailedTargetsArtifactPrefix plus the job's check run id. The attempt's
 // jobs list supplies that id in check_run_url (delivery.FetchedJob.CheckRunID).
 // The test legs of ci.yaml upload it on a merge group and on the bot's staging run, after a
-// failed verdict (.github/scripts/ci-leg.sh failed-targets); a run of any other CI has none, and
+// failed verdict (the recorded failed-targets step); a run of any other CI has none, and
 // missing files leave causes unknown. Each conclusion is read by its class in the one table of
 // conclusion classes (cievidence.Conclusion.Class). Only a pass or no result (success,
 // neutral and skipped) counts as passed: they carry no failed work to explain. Other

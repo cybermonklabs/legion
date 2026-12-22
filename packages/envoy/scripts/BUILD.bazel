@@ -932,7 +932,7 @@ bun_script_test(
 # (`bun packages/envoy/scripts/count-filters/run.ts` from the root), c-count-filters' check.
 # run.ts starts the Dispatch stack, which starts the dispatch of //packages/envoy:envoy_stack_binaries,
 # which the target holds in its data and whose copy the leg names in LEGION_ENVOY_STACK_BIN, which
-# the target inherits (.github/scripts/ci-leg.sh prepare), and migrates a database of its own on the
+# the target inherits (the former CI preparation step), and migrates a database of its own on the
 # leg's Postgres service (DISPATCH_TEST_DATABASE_URL, which the macros give each external target).
 # It reads the bundle nowhere in its own copy of the tree, so the BUN_RUNNER_RUNFILE_ONLY_ entry
 # keeps the bundle out of that copy (bazel/bun/runner.sh). It runs outside the sandbox with a

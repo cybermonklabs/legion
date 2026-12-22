@@ -4,9 +4,9 @@
 {"id":{"label":"//bazel/tools:tool_crane_test"},"execution":"reused-remote"}
 {"id":{"label":"//bazel/tools:tool_shellcheck_test"},"execution":"reused-remote"}
 {"id":{"label":"//scripts/github-apps:lint"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:dispatch_browser_samples_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:with_legion_base_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:check_fireevent_reasons_test"},"execution":"reused-remote"}
+{"id":{"label":"//recorded-ci/scripts:dispatch_browser_samples_test"},"execution":"reused-remote"}
+{"id":{"label":"//recorded-ci/scripts:with_legion_base_test"},"execution":"reused-remote"}
+{"id":{"label":"//recorded-ci/scripts:check_fireevent_reasons_test"},"execution":"reused-remote"}
 {"id":{"label":"//bazel/go/testdata/narrow:declared_reader_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/modelreplay/fixturelock:fixturelock_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/internal/dispatch/pmdoc/genviews:genviews_test"},"execution":"reused-remote"}
@@ -31,9 +31,9 @@
 {"id":{"label":"//tests/models:formal_models_validate"},"execution":"executed"}
 {"id":{"label":"//packages/envoy/testpool:testpool_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/internal/dispatch/auth:auth_test"},"execution":"reused-remote"}
-{"id":{"label":"//tools/bazelci/cmd/ci-test-results:ci-test-results_test"},"execution":"reused-remote"}
+{"id":{"label":"//recorded-ci-tools/cmd/ci-test-results:ci-test-results_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/cievidence/kvask:kvask_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:daily_report_test"},"execution":"reused-remote"}
+{"id":{"label":"//recorded-ci/scripts:daily_report_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/internal/lint/regexguard:regexguard_test"},"execution":"reused-remote"}
 {"id":{"label":"//bazel/nats:server_jetstream_pool_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/internal/cipher/exchange:exchange_test"},"execution":"reused-remote"}
@@ -65,10 +65,10 @@
 {"id":{"label":"//packages/envoy/internal/cipher/natscallout:natscallout_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/daemon/internal/ghtool:ghtool_test"},"execution":"reused-remote"}
 {"id":{"label":"//tools/moves/internal/check:check_test"},"execution":"executed"}
-{"id":{"label":"//.github/scripts:release_push_fold_orphans"},"execution":"executed"}
+{"id":{"label":"//recorded-ci/scripts:release_push_fold_orphans"},"execution":"executed"}
 {"id":{"label":"//packages/envoy-client:bun_test_dispatch_keyed_resend"},"execution":"executed"}
 {"id":{"label":"//scripts:red_at_base_test"},"execution":"executed"}
 {"id":{"label":"//packages/daemon/internal/fault:fault_test"},"execution":"executed"}
-{"id":{"label":"//.github/actions/setup-bazel:downloader_config_test"},"execution":"executed"}
+{"id":{"label":"//recorded-ci/actions/setup-bazel:downloader_config_test"},"execution":"executed"}
 {"id":{"label":"//packages/envoy/internal/topology/realhub:realhub_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/internal/dispatch/architecture:architecture_alone_test"},"execution":"reused-remote"}

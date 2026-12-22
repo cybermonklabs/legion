@@ -1,11 +1,7 @@
 load("//bazel/go:defs.bzl", "go_test")
 
-# TestRegistryMoves reads the checkout's git history, so it runs outside the sandbox, in the
-# directory its test file's link resolves to (TestMain). A move's map reaches the target through
-# its all_files. REGISTRY_MODE, REGISTRY_HEAD_SHA and REGISTRY_BASE_SHA name the CI check's mode
-# and range; a local run without a mode checks HEAD against origin/main. History between the commits
-# is not a declared input, so the target stays outside the cache. CI_COMPARISON_KIND=none skips
-# the check against a base (registry_test.go says why).
+# TestRegistryMoves reads the checkout's Git history for the selected comparison base.
+
 go_test(
     name = "registry_test",
     srcs = [
@@ -14,10 +10,9 @@ go_test(
     ],
     deadline = 900,  # keep
     env_inherit = [
-        "CI_COMPARISON_KIND",
-        "REGISTRY_BASE_SHA",
-        "REGISTRY_HEAD_SHA",
-        "REGISTRY_MODE",
+        "LEGION_BASE_KIND",
+        "LEGION_BASE_REQUIRED",
+        "LEGION_BASE_SHA",
     ],  # keep
     tags = ["no-sandbox"],  # keep
     deps = [

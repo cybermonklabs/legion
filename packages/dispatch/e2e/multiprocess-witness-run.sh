@@ -6,7 +6,7 @@
 #
 # Each record names the commit it ran from (e2e/witness/run.ts): DISPATCH_E2E_WITNESS_SOURCE_COMMIT
 # where the caller names one (--test_env), else GITHUB_SHA, the commit of the run that executes it,
-# which .github/scripts/dispatch-browser-run-identity.sh exports from the job's identity file outside
+# which packages/dispatch/e2e/tools/dispatch-browser-run-identity.sh exports from the job's identity file outside
 # the test's key. The copy of the declared files the target runs in holds no git history, so a run
 # with neither records the missing commit as an error.
 #
@@ -22,7 +22,7 @@
 # navigator.onLine as true.
 #
 # Run from packages/dispatch, as the target runs it (bazel/bun/runner.sh, directory
-# packages/dispatch), after .github/scripts/dispatch-browser-built-inputs.sh has exported the built
+# packages/dispatch), after packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh has exported the built
 # programs.
 set -euo pipefail
 

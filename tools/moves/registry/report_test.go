@@ -28,12 +28,8 @@ func asksMove() manifest.Manifest {
 	}
 }
 
-// A merged-range run (a merge group, a manual main run) checks each registry entry against its
-// parent, not the whole group's tip against its base. A head run (a pull request, any other run CI
-// names) and a local run still check the whole branch: committing the map before the mechanical
-// move is valid, but adding an unrelated edit after the move is not. A run CI names reads its
-// range from REGISTRY_BASE_SHA and REGISTRY_HEAD_SHA, never from origin/main, which these rows point
-// at another commit; a local run reads origin/main and the checkout's head.
+// A merged-range run checks each registry entry against its own parent.
+// A pull request and a local run check the whole branch.
 func TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -87,12 +83,16 @@ func TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead(t *testing.T)
 		{name: "a merge group entry that is the move with an unrelated edit", mode: "merged-range", originMain: mainTip, head: mixed, moves: asks, problem: "README.md"},
 		{name: "a merge group entry that edits a map main has merged", mode: "merged-range", originMain: move, head: editsMerged, problem: registry + "/manifest.json"},
 		{name: "a merge group entry that adds a malformed map", mode: "merged-range", originMain: mainTip, head: malformed, refusal: "bad-move-map"},
-		{name: "a pull request whose branch commits its map before the move", mode: "head", originMain: mainTip, head: branch, moves: asks},
+		{name: "a pull request whose branch commits its map before the move", mode: "pull-request", originMain: mainTip, head: branch, moves: asks},
 		{name: "a local run on that branch", originMain: mainTip, head: branch, moves: asks},
-		{name: "a pull request whose branch adds an unrelated commit after its move", mode: "head", originMain: mainTip, head: unrelated, moves: asks, problem: "README.md"},
+		{name: "a pull request whose branch adds an unrelated commit after its move", mode: "pull-request", originMain: mainTip, head: unrelated, moves: asks, problem: "README.md"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			setRange(t, tc.mode, tc.originMain, tc.head)
+			base := tc.originMain
+			if tc.mode == "" {
+				base = ""
+			}
+			setRange(t, tc.mode, base)
 			originMain := tc.originMain
 			if tc.mode != "" {
 				originMain = malformed
@@ -142,7 +142,7 @@ func TestRegistryReportPreservesRangeHistoryAndReadFailures(t *testing.T) {
 	testrepo.Git(t, dir, "checkout", "-q", "--detach", head)
 	t.Chdir(dir)
 
-	setRange(t, "merged-range", side, head)
+	setRange(t, "merged-range", side)
 	_, err = registryReport(ctx)
 	var refusal *refuse.Refusal
 	if !errors.As(err, &refusal) || refusal.Kind != "base-not-first-parent" {
@@ -150,49 +150,33 @@ func TestRegistryReportPreservesRangeHistoryAndReadFailures(t *testing.T) {
 	}
 
 	const missing = "0123456789abcdef0123456789abcdef01234567"
-	for _, mode := range []string{"head", "merged-range"} {
-		setRange(t, mode, missing, head)
+	for _, mode := range []string{"pull-request", "merged-range"} {
+		setRange(t, mode, missing)
 		if _, err := registryReport(ctx); err == nil || !strings.Contains(err.Error(), missing) {
 			t.Fatalf("registryReport of a %s range from a base the checkout lacks = %v; want a read failure naming %s", mode, err, missing)
 		}
 	}
 }
 
-// A run that names a mode names its whole range and a mode the check has, and in head mode the
-// head it names is the one the checkout stands on: anything else fails, and checks no map.
-func TestRegistryReportRefusesARangeItCannotHoldTheCheckoutTo(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
-	dir := testrepo.Init(t, map[string]string{"README.md": "base\n"})
-	mainTip := testrepo.Git(t, dir, "rev-parse", "HEAD")
-	head := testrepo.Commit(t, dir, map[string]string{"README.md": "head\n"}, nil, "a commit")
-	t.Chdir(dir)
-	for _, tc := range []struct{ mode, base, head, names string }{
-		{"merged-range", "", head, `.github/scripts/ci-leg.sh sets both from the selection`},
-		{"merged-range", "", head, "REGISTRY_BASE_SHA=$(git merge-base HEAD origin/main)"},
-		{"head", mainTip, "", "REGISTRY_HEAD_SHA"},
-		{"first-parent", mainTip, head, `REGISTRY_MODE is "first-parent"`},
-		{"head", mainTip, mainTip, "the checkout's head is " + head},
+func TestRegistryReportRefusesMissingOrUnknownComparisonInputs(t *testing.T) {
+	for _, tc := range []struct{ kind, base, want string }{
+		{"merged-range", "", "LEGION_BASE_SHA is required"},
+		{"", "0123456789abcdef0123456789abcdef01234567", "LEGION_BASE_KIND is required"},
+		{"first-parent", "0123456789abcdef0123456789abcdef01234567", `unknown LEGION_BASE_KIND "first-parent"`},
 	} {
-		setRange(t, tc.mode, tc.base, tc.head)
-		if report, err := registryReport(ctx); err == nil || !strings.Contains(err.Error(), tc.names) {
-			t.Errorf("registryReport of mode %q, base %q and head %q = %+v, %v; want a failure naming %s", tc.mode, tc.base, tc.head, report, err, tc.names)
+		setRange(t, tc.kind, tc.base)
+		t.Setenv("LEGION_BASE_REQUIRED", "1")
+		if _, err := registryReport(t.Context()); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("comparison kind %q and base %q returned %v; want %q", tc.kind, tc.base, err, tc.want)
 		}
 	}
 }
 
-// setRange gives the test the range a CI run names (REGISTRY_MODE, REGISTRY_BASE_SHA and
-// REGISTRY_HEAD_SHA), or, with no mode, none of the three, as a local run has.
-func setRange(t *testing.T, mode, base, head string) {
+func setRange(t *testing.T, kind, base string) {
 	t.Helper()
-	for name, value := range map[string]string{"REGISTRY_MODE": mode, "REGISTRY_BASE_SHA": base, "REGISTRY_HEAD_SHA": head} {
-		t.Setenv(name, value)
-		if mode == "" {
-			if err := os.Unsetenv(name); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
+	t.Setenv("LEGION_BASE_KIND", kind)
+	t.Setenv("LEGION_BASE_SHA", base)
+	t.Setenv("LEGION_BASE_REQUIRED", "")
 }
 
 // childTest runs the tests run names in a child of this binary, with none of this run's no-base
@@ -204,7 +188,7 @@ func childTest(t *testing.T, run string, env ...string) (string, error) {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(t.Context(), self, "-test.run="+run, "-test.v", "-test.count=1")
-	inputs := []string{"CI_COMPARISON_KIND=", "REGISTRY_MODE=", "REGISTRY_BASE_SHA=", "REGISTRY_HEAD_SHA="}
+	inputs := []string{"LEGION_BASE_KIND=", "LEGION_BASE_SHA=", "LEGION_BASE_REQUIRED="}
 	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		return slices.ContainsFunc(inputs, func(input string) bool { return strings.HasPrefix(variable, input) })
 	}), env...)
@@ -212,10 +196,7 @@ func childTest(t *testing.T, run string, env ...string) (string, error) {
 	return string(out), err
 }
 
-// With the no-base fact, CI_COMPARISON_KIND=none, TestRegistryMoves skips and reads no history,
-// whatever range the environment names: stand-ins for git and jj, first on PATH, log every run
-// and fail, and the fact leaves their log empty, where the same test without it runs them. The
-// fact of another value fails the test.
+// A missing CI base must fail before a history read instead of falling back to origin/main.
 func TestRegistryMovesWithNoBase(t *testing.T) {
 	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "runs.log")
 	for _, tool := range []string{"git", "jj"} {
@@ -231,22 +212,11 @@ func TestRegistryMovesWithNoBase(t *testing.T) {
 		}
 		return string(raw)
 	}
-	for _, event := range [][]string{nil, {"REGISTRY_MODE=merged-range", "REGISTRY_BASE_SHA=0123456789abcdef0123456789abcdef01234567", "REGISTRY_HEAD_SHA=89abcdef0123456789abcdef0123456789abcdef"}} {
-		out, err := childTest(t, "^TestRegistryMoves$", append(append(standIns, event...), "CI_COMPARISON_KIND=none")...)
-		if err != nil || !strings.Contains(out, "--- SKIP: TestRegistryMoves ") || !strings.Contains(out, "this run has no base (CI_COMPARISON_KIND=none)") {
-			t.Fatalf("TestRegistryMoves with no base and %q = %v, want a skip naming the missing base:\n%s", event, err, out)
-		}
-		if got := runs(); got != "" {
-			t.Fatalf("TestRegistryMoves with no base and %q ran git or jj:\n%s", event, got)
-		}
+	out, err := childTest(t, "^TestRegistryMoves$", append(standIns, "LEGION_BASE_REQUIRED=1")...)
+	if err == nil || !strings.Contains(out, "LEGION_BASE_SHA is required") || runs() != "" {
+		t.Fatalf("missing CI base did not fail before reading Git: %v\n%s", err, out)
 	}
 	if out, err := childTest(t, "^TestRegistryMoves$", standIns...); err == nil || runs() == "" {
 		t.Fatalf("TestRegistryMoves with no fact = %v and ran no stand-in, so the stand-ins prove nothing:\n%s", err, out)
-	}
-	for _, kind := range []string{"commit", "", "NONE"} {
-		out, err := childTest(t, "^TestRegistryMoves$", append(standIns, "CI_COMPARISON_KIND="+kind)...)
-		if err == nil || !strings.Contains(out, "--- FAIL: TestRegistryMoves ") || !strings.Contains(out, "CI_COMPARISON_KIND is \""+kind+"\"") {
-			t.Errorf("TestRegistryMoves with CI_COMPARISON_KIND %q = %v, want a failure naming it:\n%s", kind, err, out)
-		}
 	}
 }

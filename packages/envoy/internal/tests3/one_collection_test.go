@@ -175,7 +175,7 @@ var storeCases = []storeCase{{
 // share one server, each with its script at a path of its own, and the rest run in a server each,
 // so the test starts four servers, not one a case. TestS3AgainstAnS3CompatibleServer
 // (internal/dispatch/files) runs the whole script through Start, which is the case that must
-// pass. The real-stack browser groups run the same script (.github/scripts/dispatch-browser-wait-for-store.sh),
+// pass. The real-stack browser groups run the same script (packages/dispatch/e2e/tools/dispatch-browser-wait-for-store.sh),
 // so these cases hold for their servers too. Every weed shell of the script runs behind its wait
 // for a registered volume server and under its own bound, so no case can leave a shell waiting for
 // ever.

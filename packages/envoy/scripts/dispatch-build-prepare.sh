@@ -84,7 +84,7 @@ commit_pin() {
 }
 
 # The time each attempt of release_history's ls-remote and fetch may take before it is stopped,
-# and tried again up to three attempts in all, as .github/scripts/fetch-main-history.sh tries its
+# and tried again up to three attempts in all, as bazel/fetch-main-history.sh tries its
 # fetch. A bound to stop a fetch that hangs, far above the fetch's measured time: on 2026-12-19, on
 # a development box at a load average of 13,556 to 15,202, the fetch that makes a clone of main 50
 # commits deep whole took 7.7, 9.0 and 10.9 s, and the one that gives a whole clone without

@@ -1,9 +1,9 @@
 {"id":{"label":"//scripts/owner-proxy:bun_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:postgres_service_settings_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:release_bump_test"},"execution":"reused-remote"}
+{"id":{"label":"//recorded-ci/scripts:postgres_service_settings_test"},"execution":"reused-remote"}
+{"id":{"label":"//recorded-ci/scripts:release_bump_test"},"execution":"reused-remote"}
 {"id":{"label":"//bazel/tools:tool_jj_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:leg_selection_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:cache_superseded_test"},"execution":"reused-remote"}
+{"id":{"label":"//recorded-ci/scripts:leg_selection_test"},"execution":"reused-remote"}
+{"id":{"label":"//recorded-ci/scripts:cache_superseded_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/pi-shared:typecheck"},"execution":"reused-remote"}
 {"id":{"label":"//bazel/go:required_cases_check_test"},"execution":"reused-remote"}
 {"id":{"label":"//scripts/conflicts:typecheck"},"execution":"reused-remote"}
@@ -11,10 +11,10 @@
 {"id":{"label":"//tools/models/internal/report:report_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/testexec:testexec_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/internal/dispatch/retry:retry_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/scripts:ci_route_test"},"execution":"reused-remote"}
+{"id":{"label":"//recorded-ci/scripts:ci_route_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/loadtest/listenerclient:listenerclient_test"},"execution":"reused-remote"}
 {"id":{"label":"//bazel/go/testdata/narrow:shared_reader_test"},"execution":"reused-remote"}
-{"id":{"label":"//.github/actions/setup-bazel:remote_cache_test"},"execution":"reused-remote"}
+{"id":{"label":"//recorded-ci/actions/setup-bazel:remote_cache_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/pi-shared:bun_test"},"execution":"reused-remote"}
 {"id":{"label":"//packages/envoy/internal/fileowner:fileowner_test"},"execution":"reused-remote"}
 {"id":{"label":"//bazel/tools:bun_checkout_test"},"execution":"reused-remote"}
@@ -49,7 +49,7 @@
 {"id":{"label":"//bazel/go/testdata/wrapped:service_part_test"},"execution":"executed"}
 {"id":{"label":"//tools/moves/cmd/legion-carry:legion-carry_test"},"execution":"executed"}
 {"id":{"label":"//packages/envoy-client:bun_test_typed_block_insert"},"execution":"executed"}
-{"id":{"label":"//.github/scripts:check_zod_version"},"execution":"executed"}
+{"id":{"label":"//recorded-ci/scripts:check_zod_version"},"execution":"executed"}
 {"id":{"label":"//packages/envoy-client:bun_test_moved_approval_advice"},"execution":"executed"}
 {"id":{"label":"//packages/envoy/internal/lint/evalsimports:evalsimports_test"},"execution":"executed"}
 {"id":{"label":"//packages/envoy/internal/textcheck:textcheck_test"},"execution":"executed"}
@@ -66,7 +66,7 @@
 {"id":{"label":"//packages/envoy/internal/dispatch/mergewindow:mergewindow_test"},"execution":"executed"}
 {"id":{"label":"//packages/envoy/internal/dispatch/docs:docs_block_path_test"},"execution":"executed"}
 {"id":{"label":"//packages/envoy/cmd/dispatch:dispatch_checkout_builds_test"},"execution":"executed"}
-{"id":{"label":"//.github/scripts:go_release_notices"},"execution":"executed"}
+{"id":{"label":"//recorded-ci/scripts:go_release_notices"},"execution":"executed"}
 {"id":{"label":"//packages/envoy/internal/dispatch/store:store_test"},"execution":"executed"}
 {"id":{"label":"//packages/envoy/internal/dispatch/api:api_pg_stat_test"},"execution":"executed"}
 {"id":{"label":"//packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test"},"execution":"executed"}

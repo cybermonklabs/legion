@@ -34,7 +34,7 @@ go_test(
 )
 
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of (its
-# image constant), for that check's package mode and its tests (//.github/scripts,
+# image constant), for that check's package mode and its tests (the image pin inventory,
 # families/images.bzl).
 # keep
 exports_files(

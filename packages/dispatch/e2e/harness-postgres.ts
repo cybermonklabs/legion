@@ -78,7 +78,7 @@ const superuserReserved = 3;
  *
  *  `DISPATCH_E2E_PG_CONNECTIONS`, when set, is that number. Every CI job that starts stacks here
  *  sets it before its browser run: each Bazel browser target starts with
- *  `.github/scripts/dispatch-browser-built-inputs.sh`, which runs the `connections` program of
+ *  `packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh`, which runs the `connections` program of
  *  `//packages/envoy:dispatch_e2e_binaries` (the command `connectionsArgs` runs), since the
  *  containers some of them run in carry no Go. Unset, which is a developer's or an issue pod's
  *  run, where Go is installed, the harness runs `go` with `connectionsArgs` itself. */

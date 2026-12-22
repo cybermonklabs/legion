@@ -48,7 +48,7 @@ exports_files(
     ],
 )
 
-# The configuration of the boundary check (//.github/scripts:dispatch_boundary).
+# The configuration of the boundary check (the Dispatch module boundary check).
 # keep
 exports_files(
     [
@@ -59,7 +59,7 @@ exports_files(
 )
 
 # Files of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# that check's package mode and its tests (the image pin inventory).
 # keep
 exports_files(
     [
@@ -338,7 +338,7 @@ filegroup(
 # of the Go notices that names ce-noslop, and fails naming a missing file or the missing ce-noslop
 # line. It reads the image ENVOY_SMOKE_IMAGE names, which it inherits, so the leg builds that image
 # (//packages/envoy:smoke_image) before the part's tests run, as it does for the smoke test
-# (.github/scripts/ci-leg.sh prepare), and the check builds no image of its own. A run of the image
+# (the former CI preparation step), and the check builds no image of its own. A run of the image
 # target beside it builds the same inputs under the same tag, so either image it reads is this
 # commit's. Its data hold the image target, so a change to an input of the image reaches this check
 # too.
@@ -779,7 +779,7 @@ build_test(
 # runs them by (DISPATCH_E2E_BROKER_BIN_DIR, e2e/run-broker.sh): the server, the sign-in issuer,
 # the secrets broker, the request seeder, natsd, and the command that prints the connections each
 # stack's Postgres must allow. The browser targets of //packages/dispatch run them from their
-# runfiles (.github/scripts/dispatch-browser-built-inputs.sh), so the targets' keys hold these
+# runfiles (packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh), so the targets' keys hold these
 # bytes. The binaries of internal/ are visible inside this module alone, so the list lives here.
 # keep
 static_binaries(
@@ -799,7 +799,7 @@ static_binaries(
 # dispatch-stack.ts, ci-results-stack.ts and the suites that start a part themselves), in one
 # directory under the names the stacks run them by, as `go build` names each but cipher, which the
 # CI results stack runs as agent-secrets. A CI leg whose part holds a test that inherits
-# LEGION_ENVOY_STACK_BIN builds this bundle once and names its copy there (.github/scripts/ci-leg.sh
+# LEGION_ENVOY_STACK_BIN builds this bundle once and names its copy there (the former CI leg runner
 # prepare), so no such test builds a stack with the host go. The names are STACK_COMMANDS in
 # packages/envoy-client/test/envoy-stack.ts, the only commands the TypeScript stack helpers start
 # from it (packages/pi-envoy/scripts/smoke-role-takeover.sh reads natsd, fixturebuckets and the
@@ -858,7 +858,7 @@ filegroup(
 )
 
 # The module's changelog configuration and the fragments it has not released, for the check that
-# renders each fragment (//.github/scripts:release_push_fold_check).
+# renders each fragment (the changelog fragment check).
 # keep
 filegroup(
     name = "changelog",

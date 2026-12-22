@@ -1,8 +1,8 @@
 #!/bin/sh
 # Every collection a SeaweedFS server's writes go into, each grown before anything is written, and
 # the checks that say it held. This is the one implementation of that rule, and each place that
-# starts this store runs it: the real-stack browser groups (.github/scripts/dispatch-browser-shard-suite.sh,
-# through .github/scripts/dispatch-browser-wait-for-store.sh), for the browser suite's file store,
+# starts this store runs it: the real-stack browser groups (packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh,
+# through packages/dispatch/e2e/tools/dispatch-browser-wait-for-store.sh), for the browser suite's file store,
 # and tests3.Start (seaweedfs.go beside this file, which embeds it), for the Go tests' SeaweedFS
 # server. So the order of its steps, its waits and its checks cannot drift apart between them.
 #
