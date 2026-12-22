@@ -31,8 +31,10 @@
 -- writes every document that holds none of that, and refuses one that holds it with
 -- DOC_NEWER_CONTENT. No build before 23 creates pull_request, and none before 24 creates
 -- attests, workspace or an issue-tree need, outside a test process, so no document a deployment
--- serves holds one before then. Roll back the image alone, leaving these additive rows and the
--- migration record; a return to this image applies nothing. One transaction publishes the new
+-- serves holds one before then. The way back is this migration's .down.sql, which leaves the
+-- schema's nodes and tuples as 20261222135742 left them, run with a delete of this version from
+-- schema_migrations in one transaction; a rollback of the image alone also serves, since a build
+-- of 21 filters out what it does not read. One transaction publishes the new
 -- schema at commit. All tuples retain history, use sentinel source_event 0 and this migration's
 -- writer; now() orders them after earlier migrations. Its attribute node writes and the
 -- attribute_of tuple mark every ask's kept backlink count stale (the triggers of 20261221015408
