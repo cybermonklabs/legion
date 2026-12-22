@@ -164,11 +164,11 @@ CONTAINER_PARTS = {
         "TestStageVisitSegmentsAddUpToTheVisit",
     ],
     "telemetry_containers_13_test": [
+        "TestIssueCIWaitMarksStaleOpenUnknown",
+    ],
+    "telemetry_containers_14_test": [
         "TestStageVisitSegmentsSpecLockFollowsTheDesignGateChanges",
         "TestStageVisitSegmentsReadManyJobsUnderTheReaderLimits",
-    ],
-    "telemetry_containers_13_test": [
-        "TestIssueCIWaitMarksStaleOpenUnknown",
     ],
     "telemetry_containers_49_test": [
         "TestLegionReaderReadsRepositoryCIOfAPublicRepositoryAlone",
