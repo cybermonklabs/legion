@@ -718,6 +718,10 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 	var created []corpusDocument
 	files := corpusFiles(t, writer.corpus)
 	phase := time.Now()
+	// The assertions are about each document, not its issue. Create one owner, then keep a
+	// separate real document and socket for every file.
+	holder := createExcerptIssue(t, writer.process, project, "Corpus documents")
+	artifacts := "/api/v1/issues/" + holder + "/artifacts"
 	for _, file := range files {
 		markdown, err := os.ReadFile(filepath.Join(writer.corpus, file))
 		if err != nil {
@@ -730,7 +734,11 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 			t.Logf("%s: left out where the %s writes and the %s reads: %s", file, writer.name, reader.name, reason)
 			continue
 		}
-		_, artifactID := createDocument(t, writer.process, project, "Corpus "+file, string(markdown))
+		name := fmt.Sprintf("corpus-%d.md", len(created))
+		artifactID, version := uploadText(t, writer.process, artifacts, name, string(markdown), nil)
+		if version != 1 {
+			t.Fatalf("%s: the %s stored the corpus document at version %d, want 1", file, writer.name, version)
+		}
 		created = append(created, corpusDocument{file: file, artifactID: artifactID})
 	}
 	t.Logf("created the corpus documents in %s", time.Since(phase))
