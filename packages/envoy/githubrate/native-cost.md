@@ -228,13 +228,14 @@ A crossing range whose lower amount fits but upper amount exceeds the budget is 
 
 ## Shared controls
 
+The shared fixtures are in `packages/envoy/githubreceipts`, beside the reader.
 `testdata/native/complete.jsonl` contains a REST request, a seven-point GraphQL answer, another caller's eleven-point answer, an explicit zero price and a quiet second process.
 `membership.json` independently lists both executions.
 `pass.json` and `fail.json` differ only in the fixed GraphQL budget.
 `incomplete.jsonl` retains an unpriced answer and omits the membership-listed quiet process; `unknown.json` cannot pass.
 `old-reading.jsonl` remains incomplete native evidence.
 
-The package's grouped native tests derive missing-answer, timeout, unpriced, unfinished, unknown-installation, absent-participant, missing-close, sequence, reset-drift, join/leave, restart and boundary cases from this one fixture set.
+`githubreceipts`' grouped native tests derive missing-answer, timeout, unpriced, unfinished, unknown-installation, absent-participant, missing-close, sequence, reset-drift, join/leave, restart and boundary cases from this one fixture set.
 Emitter tests feed actual shared receipts to the canonical reader.
 The Dispatch smoke boots the actual server and runs the built command on its emitted stream.
 External consumers use the built canonical reader directly as documented above, preserving its JSON result and exit status.

@@ -24,7 +24,10 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 )
 
-const MembershipSchema = "github-native-cost-membership/v1"
+const (
+	ManifestSchema   = "github-native-cost-manifest/v1"
+	MembershipSchema = "github-native-cost-membership/v1"
+)
 
 // NativeManifest fixes the prospective question, not a sampled installation limit.
 // Paths are relative to the manifest; membership is separate, independent evidence.
@@ -305,7 +308,7 @@ func nativeUnit(api string) string {
 
 func (r *costReader) validateManifest() map[budgetKey]NativeBudget {
 	m := r.manifest
-	if m.Schema != githubrate.ManifestSchema || m.Start.IsZero() || !m.End.After(m.Start) || m.Revision == "" ||
+	if m.Schema != ManifestSchema || m.Start.IsZero() || !m.End.After(m.Start) || m.Revision == "" ||
 		m.Registration == "" || m.ApprovedAt.IsZero() || !m.ApprovedAt.Before(m.Start) || m.App == "" ||
 		m.Caller == "" || len(m.Repositories) == 0 || len(m.Installations) == 0 || m.Population == "" ||
 		m.Membership == "" || len(m.Receipts) == 0 {

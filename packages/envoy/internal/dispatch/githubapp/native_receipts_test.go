@@ -307,7 +307,7 @@ func TestNativeCostCountsALinkedUsersReadsAsNoInstallations(t *testing.T) {
 			}
 			limit := func(n int64) *int64 { return &n }
 			write("manifest.json", githubreceipts.NativeManifest{
-				Schema: githubrate.ManifestSchema, Registration: "Invented prospective approval of this test's interval",
+				Schema: githubreceipts.ManifestSchema, Registration: "Invented prospective approval of this test's interval",
 				ApprovedAt: start.Add(-time.Hour), Start: start, End: end, Revision: identity.Revision, App: "4242",
 				Caller: judged, Repositories: []string{"acme/widgets"}, Installations: []string{"7"},
 				Population: "test-senders", Membership: "membership.json", Receipts: []string{"receipts.jsonl"},

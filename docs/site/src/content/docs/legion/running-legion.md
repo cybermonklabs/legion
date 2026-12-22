@@ -513,7 +513,8 @@ they do not reconstruct charged REST points. The shared GraphQL hook records an 
 price, including zero, before an error return; no daemon-only charge accumulator or extra GitHub
 read supplies it.
 
-Build the canonical reader from its pinned checkout root and run its binary directly:
+The canonical reader is `packages/envoy/githubreceipts`, which `cmd/github-native-cost` runs.
+Build that command from its pinned checkout root and run its binary directly:
 
 ```sh
 BIN=/absolute/owned/scratch/github-native-cost
@@ -534,8 +535,9 @@ unfinished or unpriced judged-caller attempts and unbounded timeout penalties pr
 each upper amount within budget, and `FAIL`/exit 3 requires a lower amount above budget. Do not
 run through `go run`, which loses those nonzero exit statuses. Other callers' evidence stays
 separate, sampled installation-wide usage is never a caller charge, and old reading-only inputs
-remain `UNKNOWN`. `packages/envoy/githubrate/native-cost.md` holds the full versioned schemas,
-result fields and the shared fixtures that the emitters' tests and the command use.
+remain `UNKNOWN`. `packages/envoy/githubrate/native-cost.md` holds the full versioned schemas and
+result fields, and names the shared fixtures in `packages/envoy/githubreceipts/testdata/native`
+that the emitters' tests and the command use.
 
 `scripts/github-apps/create.ts` registers all three from the manifests beside it:
 `scripts/github-apps/implement.json` and `review.json` carry no webhook. The implement App
