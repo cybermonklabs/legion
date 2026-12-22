@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // ACME-0's plan: z, the task that merges, on legion/ACME-0, needs b on legion/ACME-0.b. b is done
@@ -1385,7 +1386,7 @@ func TestAKeepReadsAWaitOnARowKeptUnderTheRenamedName(t *testing.T) {
 				ProductionCheckBound: checkBound, RepositoryRenames: ghrepo.MustRenames(ghrepo.MustRename(oldName, newName))}, nil, testCore)
 			apply := func(id string, fact intake.Fact) {
 				t.Helper()
-				if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "keep-renamed", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+				if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "keep-renamed", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
 					t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 				}
 			}
