@@ -558,4 +558,8 @@ end WorkGateWitnesses
 /-- info: 'Workflow.Witnesses.ReachMergeMissing.control_own_head_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control_own_head_only
 
+#print axioms gate_reads_with_current_run
+#print axioms gate_unread_blocked_notifies_once
+#print axioms gate_covered_work_stays_quiet
+#print axioms control_full
 end Workflow.Witnesses.ReachMergeMissing

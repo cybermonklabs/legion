@@ -550,6 +550,7 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
           if t.joinBlocked then
             st := tellGateStalled st t
             continue
+          continue
         else if t.joinBlocked then
           st := tellGateWorkStalled st t
           continue

@@ -1070,6 +1070,7 @@ func (st *stepping) settleAttestations() {
 						st.tellGateStalled(t)
 						continue
 					}
+					continue
 				} else if t.JoinBlocked {
 					st.tellGateWorkStalled(t)
 					continue
