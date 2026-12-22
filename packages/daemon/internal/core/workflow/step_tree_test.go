@@ -125,7 +125,7 @@ func treeSequences() []sequence {
 	}
 	awaitReviewer := func(children ...OpenChild) Effect {
 		return Effect{ID: 1, Kind: EffectAwaitChildren, Owe: Owe{Claim: cReviewer, Role: Reviewer, Task: "a", Place: 4, Phase: Reviewing,
-			Report: testHandoff(VerdictPass, "tests pass", testBody)}, Children: children}
+			Report: testHandoff(VerdictPass, "tests pass", testBody)}, Notice: Notice{Why: "the tester completed testing"}, Children: children}
 	}
 	reviewerWaitNotice := func(why string) Effect {
 		return Effect{ID: 2, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeAwaitingChildren, Task: "a", Place: 4, Role: Architect,
@@ -203,7 +203,7 @@ func treeSequences() []sequence {
 		return step{NewReport(200, reviewerReport()), next, []Effect{
 			reviewFinished,
 			{ID: 2, Kind: EffectAwaitChildren, Owe: Owe{Claim: token, Role: role, Task: "a", Place: 5, Phase: to, Report: reviewHandoff()},
-				Children: []OpenChild{child}},
+				Notice: Notice{Why: "a review approved the head"}, Children: []OpenChild{child}},
 			{ID: 3, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeAwaitingChildren, Task: "a", Place: 5, Role: Architect,
 				Phase: Reviewing, Summary: "reviewed", Why: words}},
 			reviewerEnd(4, ResultPassed, 0),
@@ -271,7 +271,8 @@ func treeSequences() []sequence {
 			steps: []step{
 				{NewReport(200, fail), implementerWaits, []Effect{
 					{ID: 1, Kind: EffectAwaitChildren, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing,
-						MovedBack: true, Report: testHandoff(VerdictFail, "tests fail", failBody)}, Children: []OpenChild{leg8}},
+						MovedBack: true, Report: testHandoff(VerdictFail, "tests fail", failBody)},
+						Notice: Notice{Why: "the tester completed testing"}, Children: []OpenChild{leg8}},
 					{ID: 2, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeAwaitingChildren, Task: "a", Place: 2, Role: Architect,
 						Phase: Testing, Summary: "tests fail", Verdict: VerdictFail,
 						Why: awaitingWords("implementing", "the tester completed testing", "LEG-8 (todo)", "", "")}},
@@ -338,7 +339,8 @@ func treeSequences() []sequence {
 					s.LastEffect = 3
 				}), []Effect{
 					{ID: 1, Kind: EffectAwaitChildren, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing,
-						MovedBack: true, Report: reviewHandoff()}, Children: []OpenChild{leg8}},
+						MovedBack: true, Report: reviewHandoff()},
+						Notice: Notice{Why: "a review asked for changes"}, Children: []OpenChild{leg8}},
 					{ID: 2, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeAwaitingChildren, Task: "a", Place: 2, Role: Architect,
 						Phase: Reviewing, Summary: "reviewed", Why: awaitingWords("implementing", "a review asked for changes", "LEG-8 (todo)", "", "")}},
 					reviewerEnd(3, ResultFailed, 2),

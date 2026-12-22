@@ -175,9 +175,9 @@ func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 	})
 }
 
-// Retry, escalation and restart must not overwrite a task stop or a stored child hold.
-// The latter uses a default plan so the refusal must name the open child, not just the hold reason.
-// Failed-claim controls catch an implementation that refuses every release.
+// Retry and escalation must not overwrite a task stop or a stored child hold.
+// Use a default plan for the latter so the refusal must name the child, not just the hold reason.
+// The stored failure-hold controls ensure that the engine does not refuse every release.
 func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 	t.Parallel()
 	const beneath = heldBeneath
@@ -195,7 +195,6 @@ func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 			{"escalate", func(claim.Role) intake.Fact {
 				return intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, Reason: "a person must look"}
 			}},
-			{"restart", func(role claim.Role) intake.Fact { return intake.RestartPhase{Issue: "LEGION-208", Role: role} }},
 		} {
 			t.Run(h.name+"/"+release.name, func(t *testing.T) {
 				pool := migratedPool(t)

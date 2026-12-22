@@ -13,9 +13,9 @@ step, by the settle's sign-off pass (`settleSignOffs`).
 - `Plant.step`: the plant, the copy's step without the visit guard. `Plant.enter` is the copy's `enter` with no
   `clearSignOff`, and `Plant.rejoinedRow` the copy's `rejoinedRow` keeping the acceptance's completion. Every other
   function in this namespace but `step` is copied word for word from Step.lean (`clearRejoinedRound` from Review.lean):
-  each is one the plant must change, since it calls one of the changed functions. `Plant.step` answers the four events
-  whose handlers change (a report, a pull request event, a settle, a sign-off) with the plant's handlers and every other
-  event with the copy's `step`. Every other definition is the copy's.
+  each is one the plant must change, since it calls one of the changed functions. `Plant.step` answers the seven events
+  whose handlers change (a report, a pull request event, a settle, a sign-off, a move back, a retry and a lost worker)
+  with the plant's handlers and every other event with the copy's `step`. Every other definition is the copy's.
 - The state is the one of Go's `TestAReturnIntoASignedOffAcceptanceLeavesTheTaskThere`
   (`core/workflow/step_signoff_visit_test.go`): task `a` of LEG-7, on a plan that does not attest, with the implementer,
   the owner's acceptance (owner `LEG-1/architect`) and the tester on its line, stands at its tester's place 3. The
@@ -50,10 +50,10 @@ namespace Plant
 
 /-- The copy's `enter` without the visit guard: its first step forgets the task's running agent and clears no
 completion. So an entry into the owner's acceptance keeps the sign-off of an earlier visit on that place's row. -/
-def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
-    Stepping := Id.run do
+def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice)
+    (fresh : Bool := false) : Stepping := Id.run do
   let st := forgetRunningAgent st t.id
-  let (holds, st) := holdsStart st t movedBack carried ended
+  let (holds, st) := holdsStart st t movedBack carried ended reason
   if holds then return rememberHeldRetroAgent st t.id
   let mut st := st
   let t := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
@@ -66,9 +66,9 @@ def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (rea
     let (row, stands) := enteredRow st.s t step
     if stands then st := { st with s.rows := putRow st.s.rows row }
     st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
-    st := waitAgent st t step { (default : Owe) with claim, movedBack, report := carried, reason } st.«at»
+    st := waitAgent st t step { (default : Owe) with claim, movedBack, report := carried, reason, fresh } st.«at»
     return tellEnded st ended
-  return enterReady st t step claim movedBack carried reason ended false default
+  return enterReady st t step claim movedBack carried reason ended false default fresh
 
 def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
@@ -133,11 +133,12 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Step
   let failed := failedInputs st.s t t.«at» entry.entry
   if failed.length == 0 then
     return (false, st)
+  let verifies := aTaskVerifies st.s.tasks
   st := waitAttestation st ti
   for id in failed.filter (fun id => !onMain (taskOf st.s.tasks id).1) do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
     st := tellInputHead st id a.sourceHead "failed" a.readHead
-  st := returnInputs st failed { (default : FailedInput) with
+  st := if verifies then holdInputs st failed else returnInputs st failed { (default : FailedInput) with
     task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody := row.decision.body } carried
   return (true, st)
 
@@ -209,6 +210,8 @@ def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let (step, ok) := stepAt t place
   if implements t || !ok then
     return st
+  if aTaskVerifies st.s.tasks then
+    return waitVerifying st ti
   let «from» := standing t
   st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
   t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
@@ -278,7 +281,8 @@ def settleRounds : Nat → Stepping → Stepping
   | 0, st => st
   | fuel + 1, st =>
     let next := attestRound st
-    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks then next
+    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks &&
+        verifyingWaits next.s.tasks == verifyingWaits st.s.tasks then next
     else settleRounds fuel next
 
 def settleAttestations (st : Stepping) : Stepping :=
@@ -517,7 +521,7 @@ def releaseHeldRetro (st : Stepping) : Stepping := Id.run do
     if holds then
       st := holdRetro st ti t hold default
       continue
-    let t := { t with state := TaskRunning }
+    let t := { t with state := TaskRunning, retroHeldMovedBack := false }
     st := { st with s.tasks := putTask st.s.tasks ti t }
     st := { st with s.movedAt := st.«at» }
     st := enter st t false (lastReport st.s t) "" default
@@ -531,14 +535,17 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
   for t in s0.tasks do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
     if returnsLacking s0 t && lastImplementation u != 0 then
-      st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
+      if aTaskVerifies s0.tasks then
+        st := waitVerifying st (taskIndex st.s.tasks t.id).1
+      else
+        st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
     else if rejoinsUnread s0 t then
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st
 
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
+  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations (releaseVerifying st)) none)))
   (st.s, st.effects)
 
 def signOff (s : State) (at_ : Core.Time) (task : String) : State × List Effect :=
@@ -550,13 +557,93 @@ def signOff (s : State) (at_ : Core.Time) (task : String) : State × List Effect
       { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
     (st.s, st.effects)
 
-/-- **The plant**: the copy's `step`, with the events whose handlers change (a report, a pull request event, a settle and
-a sign-off) answered by the functions above; every other event is the copy's. -/
+def moveBack (st : Stepping) (ti : Nat) (target : Int64) (reason : String) (ended : Notice) (worked : StepRecord) :
+    Stepping := Id.run do
+  let mut st := st
+  let mut t := st.s.tasks.getD ti default
+  t := { t with wait := "", «at» := target, pass := t.pass + 1 }
+  st := { st with s.tasks := putTask st.s.tasks ti t }
+  st := enter st t true default reason ended
+  st := (emit st { (default : Effect) with
+    kind := EffectEndStep, step := { worked with result := ResultFailed, returnedTo := target } }).2
+  return st
+
+def applyBackward (st : Stepping) (ti : Nat) (target : Int64) (b : Backward) : Stepping :=
+  let s := st.s
+  let t := s.tasks.getD ti default
+  let stands := actStanding t
+  let here := (stepAt t t.«at»).1
+  let ending := endingOf s t stands (rowAt s.rows t.id t.«at» here.role) (backwardEntry s t b.role).1
+  let toPhase := (stepAt t target).1.phase
+  let ended := { ending.1 with summary := "", verdict := "", why := backwardNoticeWords toPhase here.role b.reason }
+  let st := { st with s.movedAt := st.«at» }
+  let st := if stands == Retro || stands == Merging then
+      (emit st { (default : Effect) with
+        kind := EffectCarryDefects, step := { (default : StepRecord) with task := t.id, place := t.«at», role := here.role } }).2
+    else st
+  let st := moveBack st ti target b.reason ended ending.2
+  if (st.s.tasks.getD ti default).state == TaskAwaitingChildren then st
+  else (emit st { (default : Effect) with
+    kind := EffectPost, message := { to := "", role := b.role, body := backwardMoveReason stands toPhase b.role b.reason } }).2
+
+def backward (s : State) («at» : Core.Time) (b : Backward) : State × List Effect :=
+  match backwardJudge s b with
+  | .refused r => refuse { s, effects := [], «at» } r.status r.code r.words r.unspent
+  | .applied ti target =>
+    let st := applyBackward { s, effects := [], «at» } ti target b
+    (st.s, st.effects)
+
+def restartOut (s : State) («at» : Core.Time) : Restart → State × List Effect
+  | .refused status code words => refuse { s, effects := [], «at» } status code words
+  | .nothing => (s, [])
+  | .rehold ti start since =>
+    let t := s.tasks.getD ti default
+    let step := (stepAt t t.«at»).1
+    let st := mootOwed { s, effects := [], «at» } (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role)
+      Core.EntrySuperseded
+    let st := forgetRunningAgent st t.id
+    let st := waitAgent st t step start since
+    (st.s, st.effects)
+  | .reowe o lost =>
+    let st := keepLost { s, effects := [], «at» } lost
+    let st := owe st EffectOweEntry o
+    (st.s, st.effects)
+  | .resend o =>
+    let st := (emit { s, effects := [], «at» } { (default : Effect) with kind := EffectOweEntry, owe := { o with resent := true } }).2
+    (st.s, st.effects)
+  | .enter ti fresh reason =>
+    let st := Plant.enter { s, effects := [], «at» } (s.tasks.getD ti default) false default reason default fresh
+    (st.s, st.effects)
+  | .stopped o lost limit =>
+    let st := keepLost { s, effects := [], «at» } (some lost)
+    let st := (emit st { (default : Effect) with
+      kind := EffectNotice
+      notice := { (default : Notice) with
+        to := s.owner, kind := NoticeRestartsStopped, task := o.task, place := o.place, role := o.role,
+        phase := o.phase, why := restartsStoppedWords s.issue o limit } }).2
+    (st.s, st.effects)
+  | .awaitChildren ti reason =>
+    let t := s.tasks.getD ti default
+    let step := (stepAt t t.«at»).1
+    let st := Workflow.awaitChildren { s, effects := [], «at» } ti t false default
+      { (default : Notice) with phase := step.phase, role := step.role, why := reason } s.openChildren reason
+    (st.s, st.effects)
+
+def retry (s : State) («at» : Core.Time) (r : Retry) : State × List Effect := restartOut s «at» (retryJudge s «at» r)
+
+def workerLost (s : State) («at» : Core.Time) (w : WorkerLost) : State × List Effect :=
+  restartOut s «at» (workerLostJudge s «at» w)
+
+/-- **The plant**: the copy's `step`, with the events whose handlers change (a report, a pull request event, a settle, a
+sign-off, a move back, a retry and a lost worker) answered by the functions above; every other event is the copy's. -/
 def step (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventPullRequest then pullRequestEvent s e.«at» e.pullRequest
   else if e.kind == EventSettle then settle s e.«at»
   else if e.kind == EventSignOff then signOff s e.«at» e.signOffTask
+  else if e.kind == EventBackward then backward s e.«at» e.backward
+  else if e.kind == EventRetry then retry s e.«at» e.retry
+  else if e.kind == EventWorkerLost then workerLost s e.«at» e.workerLost
   else Workflow.step s e
 
 end Plant

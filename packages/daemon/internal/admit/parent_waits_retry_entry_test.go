@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A retry's task belongs to its own entry. A later start owed to the same worker must keep
-// the later entry's work when a child opens, not reacquire the old retry's task.
+// A failed worker is sent its existing entry. The later start owed to that worker must keep
+// its own work when a child opens, not reacquire the earlier entry's work.
 func TestOpeningAChildKeepsTheOwedEntryAfterAnEarlierRetry(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -25,11 +25,9 @@ func TestOpeningAChildKeepsTheOwedEntryAfterAnEarlierRetry(t *testing.T) {
 	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token}, 3, pwTask(spParent, phase.Implementing), fixedNow.Add(-time.Hour))
 	pwApplied(t, pool, admission, "supervisor", "failed", intake.ClaimFailed{Issue: spParent, Role: claim.RoleImplementer,
 		Reason: "the launch budget ran out"})
-	pwApplied(t, pool, admission, "api", "retry", intake.RetryOrEscalate{Issue: spParent, Decision: intake.RetryDecision,
-		Reason: "the runner is back"})
 	retry := pnWorkerStart(t, pool, spParent, claim.RoleImplementer)
-	if retry.Entry != 3 || !strings.Contains(retry.Task, "Reason: the runner is back.") {
-		t.Fatalf("the retry's start = %+v; want the retry's own task on entry 3", retry)
+	if retry.Entry != 3 || !retry.ResendEntry {
+		t.Fatalf("the start after the implementer's failed claim = %+v; want entry 3 owed again", retry)
 	}
 	putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle, "")
 	pwDeliver(t, pool, spParent, token, retry)
@@ -50,8 +48,8 @@ func TestOpeningAChildKeepsTheOwedEntryAfterAnEarlierRetry(t *testing.T) {
 		t.Fatalf("the parent after the tester's failure = phase %s, want implementing", got.Phase)
 	}
 	fixed := pnWorkerStart(t, pool, spParent, claim.RoleImplementer)
-	if fixed.Entry != 4 || strings.Contains(fixed.Task, "the runner is back") {
-		t.Fatalf("the implementer's start after the tester's failure = %+v; want entry 4 on the work of that failure", fixed)
+	if fixed.Entry != 4 || fixed.Task == retry.Task {
+		t.Fatalf("the implementer's start after the tester's failure = %+v; want entry 4 on the work of that failure, not the restart's task %q", fixed, retry.Task)
 	}
 	// The retry's turn ended at the implementer's completion. Entry 4 is written but not sent.
 	if _, err := pool.Exec(context.Background(), `delete from pending_task_deliveries where claim_token = $1 and delivery_id = 'outbox:delivered'`,
@@ -91,7 +89,7 @@ func TestOpeningAChildPreservesTheRetryOnTheCurrentEntry(t *testing.T) {
 			role := claim.RoleImplementer
 			token := pwRoleToken(t, spParent, role)
 			seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: role, Claim: token}, 3, row.entry, fixedNow.Add(-time.Hour))
-			pwApplied(t, pool, admission, "supervisor", "failed", intake.ClaimFailed{Issue: spParent, Role: role, Reason: "the launch budget ran out"})
+			pwHoldFailed(t, pool, phase.Implementing)
 			pwApplied(t, pool, admission, "api", "retry", intake.RetryOrEscalate{Issue: spParent, Decision: intake.RetryDecision, Reason: "the runner is back"})
 			retry := pnWorkerStart(t, pool, spParent, role)
 			if retry.Entry != 3 || !retry.ResendEntry || !strings.Contains(retry.Task, "Reason: the runner is back.") {

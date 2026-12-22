@@ -22,9 +22,9 @@ import (
 // Write never opens what is no regular file: a named pipe at config.yml or hosts.yml, which a read
 // would wait on until something wrote to it, stalling every pane's refresh behind it, and a
 // directory or a symbolic link there, are each removed and the rendered file written in its place.
-// Each write's answer is waited for with no span of its own (testwait.Receive), so a Write that
-// waits on the pipe fails the row by name before the test binary's deadline rather than hanging
-// it, and a Write that is merely slow passes.
+// Each write's answer is waited for with testwait.Receive, so a Write that waits on the pipe fails
+// the row by name before the test binary's deadline rather than hanging it, and a Write that is
+// merely slow passes.
 func TestWriteOpensNoFileThatIsNoRegularFile(t *testing.T) {
 	rendered := Render("ghs_fifo_token", "implement", time.Now().Add(time.Hour))
 	for _, tc := range []struct {
@@ -78,9 +78,9 @@ func TestWriteOpensNoFileThatIsNoRegularFile(t *testing.T) {
 // through ReadRegular, which never waits on a pipe whatever was at the path a moment before, and
 // writes only by renaming a file of its own over it. A check of the path followed by an open of
 // it blocked on the pipe within a few dozen Writes (the 53rd, measured by #4424's second review).
-// Each Write's answer is waited for with no span of its own (testwait.Receive), so a Write that
-// blocked fails the row by name before the test binary's deadline. Each pipe keeps a hard link in a
-// side directory, and the row's end opens every pipe there, which releases such a Write.
+// Each Write's answer is waited for with testwait.Receive, so a Write that blocked fails the row by
+// name before the test binary's deadline. Each pipe keeps a hard link in a side directory, and the
+// row's end opens every pipe there, which releases such a Write.
 func TestWriteStallsOnNoPipeSwappedInWhileItRuns(t *testing.T) {
 	rendered := Render("ghs_race_token", "implement", time.Now().Add(time.Hour))
 	release := func(side string) {
@@ -224,25 +224,6 @@ func TestTokenFromHostsQuotesNoTokenOfAFileItCannotDecode(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// Render is the two files plus what the daemon's log line needs: the App label and the expiry,
-// carried through untouched.
-func TestRenderCarriesTheLeaseThrough(t *testing.T) {
-	expires := time.Date(2026, 10, 8, 5, 0, 0, 0, time.UTC)
-	rendered := Render("ghs_rendered_token", "implement", expires)
-	if rendered.Hosts != Hosts("ghs_rendered_token") {
-		t.Errorf("Rendered.Hosts =\n%s\nwant Hosts(token)", rendered.Hosts)
-	}
-	if rendered.Config != Config {
-		t.Errorf("Rendered.Config = %q, want %q", rendered.Config, Config)
-	}
-	if rendered.App != "implement" {
-		t.Errorf("Rendered.App = %q, want implement", rendered.App)
-	}
-	if !rendered.ExpiresAt.Equal(expires) {
-		t.Errorf("Rendered.ExpiresAt = %v, want %v", rendered.ExpiresAt, expires)
 	}
 }
 

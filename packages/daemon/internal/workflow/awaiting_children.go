@@ -851,19 +851,18 @@ func (e *Engine) KeepWaitChildren(ctx context.Context, tx pgx.Tx, issue record.I
 	return true, e.WriteIssue(ctx, tx, issue)
 }
 
-// waitingRefusal refuses act — request_backward_move or stop_task (actBackwardMove, actStopTask) —
-// of requester on issue, which stands in awaiting_children (the sign-off's is the workflow core's)
-// (WAITING_ON_CHILDREN, dispatch://INFRA-3320 R11): each acts on a phase or on the task standing
-// in one, and the parent stands in none, so none writes anything. The reason names the open
-// children as the daemon reads them now, the start the parent holds and where the return takes it
-// on w, the walk of its run, which the caller has read (goesBack). To the architect, whose
-// move back and stop these are, it ends with the architect's levers, which are the
-// children, the sentence on a status not taken yet and the rules for ending a child
-// (record.StatusNotTakenYet, record.EndChildRule), as every refusal over children still in the
-// workflow does. A phase worker's move back is refused here before the guard reads its role
-// (backward), and a worker acts on no child, so its refusal ends by naming the architect that does
-// instead. A parent whose last open child has gone since the last admission pass is told that the
-// next pass brings it back.
+// waitingRefusal refuses act — stop_task (actStopTask) — of requester on issue, which stands in
+// awaiting_children (the sign-off's and the move back's are the workflow core's) (WAITING_ON_CHILDREN,
+// dispatch://INFRA-3320 R11): it acts on a phase or on the task standing in one, and the parent
+// stands in none, so it writes nothing. The reason names the open children as the daemon reads them
+// now, the start the parent holds and where the return takes it on w, the walk of its run, which
+// the caller has read (goesBack). To the architect, whose stop this is, it ends with the
+// architect's levers, which are the children, the sentence on a status not taken yet and the rules
+// for ending a child (record.StatusNotTakenYet, record.EndChildRule), as every refusal over
+// children still in the workflow does; to any other requester it names the architect that acts on
+// them. The move back's refusal says the same in the workflow core's words (its
+// waitingRefusalWords). A parent whose last open child has gone since the last admission pass is
+// told that the next pass brings it back.
 func (e *Engine) waitingRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, act architectAct, requester claim.Role) (intake.Result, error) {
 	open, err := e.childrenOpen(ctx, tx, issue, nil)
 	if err != nil {

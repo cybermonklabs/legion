@@ -31,11 +31,11 @@ import (
 // before the person's event can end the wait without queuing a seed of its own. The outbox hold
 // ensures the read runs on the chosen side of the status write.
 //
-// A retry run after the status write reads P back in_progress, which can duplicate the
-// registration's first read and change nothing. In the tick and boot repair cases there is no
-// transition into awaiting_children to end the wait through endsAcceptedBases. Removing both
-// the end at the person's event and the repair's protection for a queued seed strands R; the
-// cases with the repair first then fail at the verdict after the seed, not at a missing write.
+// A retry after the status write can read the same in_progress status as the original seed.
+// In the tick and boot repair cases, no new child wait can end the pending basis for it.
+// Once all held seeds finish, read the stored verdict directly rather than wait for it to change.
+// A control that removes both the event's end and the repair's protection for a queued seed
+// fails at that verdict, not at the check for a status write.
 
 // refuseSignOff writes P into accepting by hand and has its architect's sign-off refused while R
 // waits on P's approval request (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), so P stands at accepting with

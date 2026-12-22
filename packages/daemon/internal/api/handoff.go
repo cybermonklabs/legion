@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -1054,9 +1055,9 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		working := s.workingCopyArg(*issue, branch)
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", fmt.Sprintf(
 			"the open pull request #%d on %s %s is at head %s, not at this completion's commit %s; nothing was recorded. "+
-				"If %s holds %s, stand on it (`jj -R %s git fetch`, then `jj -R %s new %s@origin`), and complete again with a report whose `head` is %s. "+
+				"If %s holds %s, stand on it (`jj -R %s git fetch`, then, if it succeeds, `jj -R %s new %s`), and complete again with a report whose `head` is %s. "+
 				"If %s is newer, GitHub did not move the pull request onto your push: carry it with an empty commit of your own (`jj -R %s new --no-edit --insert-after @- -m '%s: carry the pull request to the pushed commit'`), push it, and complete there with a report whose `head` is that new `@-`.",
-			pull.Number, issue.GitHubRepo, branch, pull.Head.SHA, commit, pull.Head.SHA, commit, working, working, branch, pull.Head.SHA, commit, working, issue.Key))
+			pull.Number, issue.GitHubRepo, branch, pull.Head.SHA, commit, pull.Head.SHA, commit, working, working, jjrevset.OneOriginShell(branch), pull.Head.SHA, commit, working, issue.Key))
 		return false, false
 	}
 	if recorded != nil && recorded.State == record.PullRequestOpen && recorded.Number == pull.Number {
@@ -1387,8 +1388,10 @@ func retroReportRecorded(retro *record.RunRetro, run uint64) bool {
 //   - RETRO_NOT_OPEN: the issue holds no retro of no phase of that run — none was opened, or a
 //     later run's replaced it — or that retro ended at its 24-hour bound
 //     (workflow.RetroAfterCloseBound), at a todo that took the issue into a new run, when the
-//     merger sent the work back, or when a next change of the issue started, each named. A retro
-//     its own report ended is left to the apply, so
+//     merger sent the work back, when its task, stopped at its merge, started again, when a later
+//     version of the plan moved the merge away from its task, or when a next change of the issue
+//     started, each named (record.RunRetro.EndedHow). A retro its own report ended is left to the
+//     apply, so
 //     the same report sent again is answered as already received, as a phase completion's is.
 //   - RETRO_AGENT_MISMATCH: the grant is not the claim of the retro's agent (record.RunRetro.Agent).
 //   - RETRO_VERDICT_UNEXPECTED: a verdict, which no retro gives: its report rates the plan.
@@ -1434,6 +1437,7 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 	}
 	name := record.RetroName(issue, run)
 	if retro == nil || retro.Generation != run || (retro.EndedAt != nil && retro.EndedBy != record.RetroEndReport) {
+		s.logRetroNotOpen(r, grant, retro, run)
 		s.writeFailure(w, r, http.StatusConflict, "RETRO_NOT_OPEN", retroNotOpen(grant.Issue, run, retro, name))
 		return
 	}
@@ -1495,6 +1499,28 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 		return
 	}
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
+}
+
+// logRetroNotOpen writes the one log line of a report of grant's retro of run that is refused
+// RETRO_NOT_OPEN here, naming the issue, the task of the retro's newest run (record.RetroTaskOf,
+// read in its own read-only transaction; "" where that read fails, which the line says) and the run,
+// with what ended the retro, so the refused late reports after a release are counted from the log,
+// as the workflow's own refusal of a report that reaches the apply is (workflow's retroReported).
+func (s *server) logRetroNotOpen(r *http.Request, grant credential.Grant, retro *record.RunRetro, run uint64) {
+	var endedBy record.RetroEndCause
+	if retro != nil && retro.Generation == run {
+		endedBy = retro.EndedBy
+	}
+	task, err := store.ReadOnly(r.Context(), s.pool, "read the task of the retro of "+grant.Issue,
+		func(ctx context.Context, tx pgx.Tx) (string, error) {
+			return record.RetroTaskOf(ctx, tx, grant.Issue, run)
+		})
+	readErr := ""
+	if err != nil {
+		readErr = err.Error()
+	}
+	s.log.Info("api: a report of a retro that is not open is refused", "issue", grant.Issue, "task", task, "run", run,
+		"ended_by", endedBy, "claim", grant.Claim, "code", "RETRO_NOT_OPEN", "task_read_error", readErr)
 }
 
 // retroNotOpen is why a report of the retro of no phase of key's run, called name

@@ -300,8 +300,8 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		approveReview(t, pool, engine)
 
 		assertTerminalChildrenWait(t, pool, engine, "LEGION-208", phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, heldParentChild)
-		if ancestor := record.AcceptedAncestor(*issueRecord(t, pool, heldParentChild), treeByKey(t, pool, "LEGION-208")); ancestor != "" {
-			t.Fatalf("the accepted ancestor of %s = %q, want none: nothing of the held parent is accepted", heldParentChild, ancestor)
+		if record.Accepted(*issueRecord(t, pool, "LEGION-208")) {
+			t.Fatalf("the parent waiting before retro reads as accepted")
 		}
 		assertTerminalWaitNotice(t, pool, "LEGION-208", phase.Reviewing, "holding the start of retro", heldParentChild)
 		childLeavesDone(t, pool, engine)

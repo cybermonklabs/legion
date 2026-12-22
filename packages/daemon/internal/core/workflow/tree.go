@@ -63,21 +63,23 @@ type retroHold struct {
 }
 
 // holdsStart says whether the move that put t at its place holds the start there rather than
-// entering it, and makes that hold; ended is the move's notice of the step it ended. A task that
-// enters its retro enters a new run of it, whose holds its owner has not been told yet.
-func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, ended Notice) bool {
+// entering it, and makes that hold; reason is the move's reason and ended its notice of the step it
+// ended. A task that enters its retro enters a new run of it, whose holds its owner has not been
+// told yet.
+func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, reason string, ended Notice) bool {
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
 	if hold, ok := retroHoldOf(st.s, t); ok {
 		if hold.code == signOffRestingRoot {
+			t.RetroHeldMovedBack = movedBack
 			st.holdRetro(ti, t, hold, ended)
 		} else {
 			st.tellEnded(ended)
-			st.awaitChildren(ti, t, movedBack, carried, ended, completionChildren(st.s))
+			st.awaitChildren(ti, t, movedBack, carried, reason, ended, completionChildren(st.s))
 		}
 		return true
 	}
 	if st.childrenHold(t, ended.Phase) {
-		st.awaitChildren(ti, t, movedBack, carried, ended, st.s.OpenChildren)
+		st.awaitChildren(ti, t, movedBack, carried, reason, ended, st.s.OpenChildren)
 		return true
 	}
 	if _, at := heldBefore(t); at && t.RetroHeldTold != nil {
@@ -139,7 +141,8 @@ func heldBefore(t Task) (string, bool) {
 
 // holdRetro holds t at its retro, which starts nothing: the owner is told the step finished, and
 // told the hold once for each hold and each run of the retro, since a later fact that finds the
-// same hold tells nothing new.
+// same hold tells nothing new, in the words of the move that entered the hold, which t carries
+// (RetroHeldMovedBack, set by holdsStart from its move and kept by the settle's later tells).
 func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
 	t.State = TaskHeldForChildren
 	tells := !slices.Contains(t.RetroHeldTold, hold.code)
@@ -151,7 +154,7 @@ func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
 	st.tellEnded(ended)
 	if tells {
 		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeRetroHeld, Task: t.ID, Place: t.At,
-			Role: Implementer, Phase: Retro, Why: retroHeldWords(st.s.Issue, hold)}})
+			Role: Implementer, Phase: Retro, Why: retroHeldWords(st.s.Issue, hold, t.RetroHeldMovedBack)}})
 	}
 }
 
@@ -161,13 +164,13 @@ func (st *stepping) childrenHold(t Task, from Phase) bool {
 		childwait.HoldsStart(s.ExplicitPlan, mergedToMain(s.PullRequest), s.ChildrenWait.Start != "", string(t.Line[t.At-1].Phase))
 }
 
-// awaitChildren saves a start instead of entering its phase.
 // A nonterminal return can repeat a prior step, so older runs cannot report across that wait.
-func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handoff, ended Notice, open []OpenChild) {
+// The worker's saved task names reason; the wait record names the cause derived from ended.
+func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handoff, reason string, ended Notice, open []OpenChild) {
 	s := st.s
 	step := t.Line[t.At-1]
 	from := ended.Phase
-	cause := heldCause(from, ended.Role, movedBack)
+	cause := heldCause(from, ended.Role, movedBack, ended.Why)
 	var children []string
 	for _, child := range open {
 		if !slices.Contains(children, child.Key) {
@@ -188,7 +191,7 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 		}
 	}
 	st.emit(Effect{Kind: EffectAwaitChildren, Owe: Owe{Claim: claimOf(st.s, t, t.At), Role: step.Role, Task: t.ID, Place: t.At,
-		Phase: step.Phase, MovedBack: movedBack, Report: carried}, Children: open})
+		Phase: step.Phase, MovedBack: movedBack, Report: carried, Reason: reason}, Notice: Notice{Why: cause}, Children: open})
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeAwaitingChildren, Task: t.ID, Place: t.At,
 		Role: Architect, Phase: from, Summary: carried.Summary, Verdict: carried.Verdict,
 		Why: awaitingChildrenWords(s.Issue, t, cause, open)}})

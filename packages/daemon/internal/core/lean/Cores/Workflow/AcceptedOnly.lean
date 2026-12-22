@@ -446,19 +446,39 @@ theorem AccIn.waitAttestation {x : Stepping} {ti : Nat} (h : AccIn s x) : AccIn 
   acc_unfold [Workflow.waitAttestation]
   repeat' acc_step
 
+/-- The hold of a task for a verifying (`waitVerifying`) writes its wait alone and emits nothing. -/
+theorem AccIn.waitVerifying {x : Stepping} {ti : Nat} (h : AccIn s x) : AccIn s (waitVerifying x ti) := by
+  rcases waitVerifying_cases x ti with he | ⟨-, he⟩ <;> rw [he]
+  · exact h
+  · exact h
+
 /-- The clear of the round a rejoin enters (`clearRejoinedRound`) writes the rows and the linked pull requests alone. -/
 theorem AccIn.clearRejoinedRound {x : Stepping} {t : Task} {place : Int64} {step : LineStep} (h : AccIn s x) :
     AccIn s (clearRejoinedRound x t place step) := by
   rw [Workflow.clearRejoinedRound_eq]
   exact h
 
-theorem AccIn.rejoinAttester {x : Stepping} {ti : Nat} (h : AccIn s x) : AccIn s (rejoinAttester x ti) := by
+theorem AccIn.rejoinAttester {x : Stepping} {ti : Nat} {c : Bool} (h : AccIn s x) :
+    AccIn s (rejoinAttester x ti c) := by
   acc_unfold [Workflow.rejoinAttester]
   repeat' acc_step
 
 theorem AccIn.joinCarried {x : Stepping} (h : AccIn s x) : AccIn s (joinCarried x) := by
   acc_unfold [Workflow.joinCarried]
   repeat' acc_step
+
+/-- The end of the waits for a verifying (`releaseVerifying`) writes the tasks' waits alone and emits nothing. -/
+theorem AccIn.releaseVerifying {x : Stepping} (h : AccIn s x) : AccIn s (releaseVerifying x) := by
+  rw [releaseVerifying_eq]
+  split
+  · exact h
+  · exact h
+
+/-- A lost worker's point (`keepLost`) writes the lost workers alone. -/
+theorem AccIn.keepLost {x : Stepping} {l : Option LostWorker} (h : AccIn s x) : AccIn s (keepLost x l) := by
+  obtain ⟨lw, hk⟩ := S6Judge.keepLost_eq x l
+  rw [hk]
+  exact h
 
 theorem AccIn.endOverRuns {x : Stepping} {starting : Option StartPlace} (h : AccIn s x) :
     AccIn s (endOverRuns x starting) := by
@@ -481,12 +501,12 @@ theorem AccIn.holdRetro {x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} 
   repeat' acc_step
 
 theorem AccIn.awaitChildren {x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    {kids : List OpenChild} (h : AccIn s x) : AccIn s (awaitChildren x ti t mb c n kids) := by
+    {kids : List OpenChild} {reason : String} (h : AccIn s x) : AccIn s (awaitChildren x ti t mb c n kids reason) := by
   acc_unfold [Workflow.awaitChildren]
   repeat' acc_step
 
-theorem AccIn.holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : AccIn s x) :
-    AccIn s (holdsStart x t mb c n).2 := by
+theorem AccIn.holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
+    (h : AccIn s x) : AccIn s (holdsStart x t mb c n reason).2 := by
   show AccInP s _
   acc_unfold [Workflow.holdsStart]
   repeat' acc_step
@@ -502,13 +522,13 @@ theorem AccIn.waitAgent {x : Stepping} {t : Task} {step : LineStep} {start : Owe
   repeat' acc_step
 
 theorem AccIn.enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
-    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : AccIn s x) :
-    AccIn s (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} {fresh : Bool}
+    (h : AccIn s x) : AccIn s (enterReady x t step claim movedBack carried reason ended fromAgent failed fresh) := by
   acc_unfold [Workflow.enterReady]
   repeat' acc_step
 
 theorem AccIn.enter {x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
-    {ended : Notice} (h : AccIn s x) : AccIn s (enter x t movedBack carried reason ended) := by
+    {ended : Notice} {fresh : Bool} (h : AccIn s x) : AccIn s (enter x t movedBack carried reason ended fresh) := by
   acc_unfold [Workflow.enter]
   repeat' acc_step
 
@@ -603,7 +623,9 @@ theorem AccIn.returnLacking {x : Stepping} (h : AccIn s x) : AccIn s (returnLack
       show AccIn s (lackingStep x.s t p)
       unfold lackingStep
       split
-      · exact AccIn.returnMoved hp
+      · split
+        · exact AccIn.waitVerifying hp
+        · exact AccIn.returnMoved hp
       · split
         · exact AccIn.rejoinAttester hp
         · exact hp
@@ -628,10 +650,15 @@ theorem AccIn.returnAttested {x : Stepping} {ti : Nat} {c : Handoff} (h : AccIn 
     intro hn
     rw [hn] at hf
     exact hf rfl
-  rw [returnAttested_input_trace x ti c ha himp hins hf', returnInputTrace_loop]
-  refine forIn_inv (AccIn s) ?_ fun _ _ p hp => AccIn.returnInputStep hp
-  unfold failedTells
-  exact forIn_inv (AccIn s) (AccIn.waitAttestation h) fun _ _ p hp => AccIn.tellInputHead hp
+  have htells : AccIn s (failedTells (Workflow.waitAttestation x ti) (x.s.tasks.getD ti default) (toldFor x ti)) := by
+    unfold failedTells
+    exact forIn_inv (AccIn s) (AccIn.waitAttestation h) fun _ _ p hp => AccIn.tellInputHead hp
+  rcases Bool.eq_false_or_eq_true (aTaskVerifies x.s.tasks) with hv | hv
+  -- while a task verifies the failed inputs are held, each hold writing one task's wait
+  · rw [returnAttested_held_trace x ti c ha himp hins hf' hv]
+    exact holdInputs_inv (AccIn s) (fun _ _ hp => AccIn.waitVerifying hp) _ _ htells
+  · rw [returnAttested_input_trace x ti c ha himp hins hf' hv, returnInputTrace_loop]
+    exact forIn_inv (AccIn s) htells fun _ _ p hp => AccIn.returnInputStep hp
 
 theorem AccIn.returnWork {x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : AccIn s x) : AccIn s (returnWork x ti rt c reason n w) := by
@@ -826,10 +853,10 @@ theorem accOut_of {X : Stepping} (h : AccIn s X) : AccOut s (X.s, X.effects) := 
 
 theorem accOut_nil {S : State} : AccOut s (S, []) := fun _ hf => absurd hf List.not_mem_nil
 
-theorem accOut_refuse {X : Stepping} {status : Int64} {code w : String} (h : AccIn s X) :
-    AccOut s (refuse X status code w) :=
-  accOut_of (acc_emit (e := { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words := w } })
-    h rfl)
+theorem accOut_refuse {X : Stepping} {status : Int64} {code w : String} {unspent : Bool} (h : AccIn s X) :
+    AccOut s (refuse X status code w unspent) :=
+  accOut_of (acc_emit
+    (e := { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words := w, unspent } }) h rfl)
 
 theorem accOut_refuseSpent {X : Stepping} {r : Report} {code w : String} (h : AccIn s X) :
     AccOut s (refuseSpent X r code w) :=
@@ -920,9 +947,103 @@ theorem accOut_signOff (t : Core.Time) (task : String) (hN : (s.tasks.map (·.id
 
 theorem accOut_settle (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) : AccOut s (settle s t) := by
   unfold settle
-  have hA : AccIn s (Workflow.settleAttestations { s, effects := [], «at» := t }) :=
-    AccIn.settleAttestations acc_nil hN rfl
+  have hk := KeepsDone.releaseVerifying (KeepsDone.refl { s, effects := [], «at» := t } hN)
+  have hA : AccIn s (Workflow.settleAttestations (releaseVerifying { s, effects := [], «at» := t })) :=
+    AccIn.settleAttestations (AccIn.releaseVerifying acc_nil) (by rw [hk.ids]; exact hN) hk.shapes
   exact accOut_of (AccIn.returnLacking (AccIn.joinCarried (AccIn.releaseHeldRetro (AccIn.endOverRuns hA))))
+
+/-! ### The S6 requests: the move back, the retry and the lost worker -/
+
+/-- A move back (`moveBack`): the task written at the earlier place, entered there as a move enters it, and the run it
+left ended. -/
+theorem AccIn.moveBack {x : Stepping} {ti : Nat} {target : Int64} {reason : String} {n : Notice} {w : StepRecord}
+    (h : AccIn s x) : AccIn s (moveBack x ti target reason n w) := by
+  acc_unfold [Workflow.moveBack]
+  repeat' acc_step
+
+/-- A move back that nothing refuses (`applyBackward`): the defects it carries, the move back, and its post. -/
+theorem AccIn.applyBackward {x : Stepping} {ti : Nat} {target : Int64} {b : Backward} (h : AccIn s x) :
+    AccIn s (applyBackward x ti target b) := by
+  acc_unfold [Workflow.applyBackward]
+  repeat' acc_step
+
+theorem accOut_backward (t : Core.Time) (b : Backward) : AccOut s (backward s t b) := by
+  unfold backward
+  split
+  · exact accOut_refuse acc_nil
+  · exact accOut_of (AccIn.applyBackward acc_nil)
+
+/-- A retry's owe, or its re-send, names no accepted place: `retryOwe` sets none. -/
+theorem retryJudge_unaccepted {at_ : Core.Time} {r : Retry} {o : Owe} {lost : Option LostWorker}
+    (h : retryJudge s at_ r = .reowe o lost ∨ retryJudge s at_ r = .resend o) : o.accepted = 0 := by
+  unfold retryJudge at h
+  dsimp only at h
+  split at h
+  · simp at h
+  split at h
+  · simp at h
+  split at h
+  · simp at h
+  split at h
+  · simp at h
+  split at h
+  · split at h <;> simp at h
+  split at h
+  · simp at h
+  split at h
+  · simp at h
+  split at h
+  · simp at h
+  split at h
+  · simp only [Restart.resend.injEq, reduceCtorEq, false_or] at h
+    subst h
+    rfl
+  · simp only [Restart.reowe.injEq, reduceCtorEq, or_false] at h
+    obtain ⟨rfl, -⟩ := h
+    rfl
+
+/-- A lost worker's owe names no accepted place: the owe `workerLostJudge` builds sets none. -/
+theorem workerLostJudge_unaccepted {at_ : Core.Time} {w : WorkerLost} {o : Owe} {lost : Option LostWorker}
+    (h : workerLostJudge s at_ w = .reowe o lost) : o.accepted = 0 := by
+  unfold workerLostJudge at h
+  split at h
+  · exact absurd h (by simp)
+  split at h
+  · exact absurd h (by simp)
+  dsimp only at h
+  split at h
+  · exact absurd h (by simp)
+  split at h
+  · exact absurd h (by simp)
+  simp only [Restart.reowe.injEq] at h
+  obtain ⟨rfl, -⟩ := h
+  rfl
+
+/-- No lost worker re-sends an owe. -/
+theorem workerLostJudge_ne_resend (at_ : Core.Time) (w : WorkerLost) (o : Owe) :
+    workerLostJudge s at_ w ≠ .resend o := by
+  intro hj
+  rcases S6Judge.workerLostJudge_shape s at_ w with h' | ⟨o', p, h'⟩ | ⟨o', p, l, h'⟩ <;> rw [h'] at hj <;>
+    exact absurd hj (by simp)
+
+/-- What a retry's or a lost worker's decision does, where each owe it makes names no accepted place: a refusal, a start
+held again, an owe or its re-send, a step entered as a move enters it, a stop's notice, or a hold for the children. -/
+theorem accOut_restartOut (t : Core.Time) (j : Restart)
+    (ho : ∀ o lost, j = .reowe o lost ∨ j = .resend o → o.accepted = 0) : AccOut s (restartOut s t j) := by
+  cases j with
+  | refused status code words => exact accOut_refuse acc_nil
+  | nothing => exact accOut_nil
+  | rehold ti start since =>
+    exact accOut_of (AccIn.waitAgent (AccIn.forgetRunningAgent (AccIn.mootOwed acc_nil)))
+  | reowe o lost =>
+    rw [S6Judge.restartOut_reowe_eq]
+    exact accOut_of (AccIn.owe (AccIn.keepLost acc_nil) (ho o lost (Or.inl rfl)))
+  | resend o => exact accOut_of (acc_emit acc_nil (ho o none (Or.inr rfl)))
+  | enter ti fresh reason => exact accOut_of (AccIn.enter acc_nil)
+  | stopped o lost limit =>
+    rw [S6Judge.restartOut_stopped_eq]
+    exact accOut_of (acc_emit (AccIn.keepLost acc_nil) rfl)
+  | awaitChildren ti reason => exact accOut_of (AccIn.awaitChildren acc_nil)
 
 /-- Every step of the copy, from a state with distinct task ids, emits only `Fine` effects. -/
 theorem step_accOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) : AccOut s (step s e) := by
@@ -955,7 +1076,17 @@ theorem step_accOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) :
   by_cases h10 : (e.kind == EventSignOff) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
     exact accOut_signOff _ _ hN
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+  by_cases h11 : (e.kind == EventBackward) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, Bool.false_eq_true, ↓reduceIte]
+    exact accOut_backward _ _
+  by_cases h12 : (e.kind == EventRetry) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
+    exact accOut_restartOut _ _ fun _ _ hj => retryJudge_unaccepted hj
+  by_cases h13 : (e.kind == EventWorkerLost) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, h13, Bool.false_eq_true, ↓reduceIte]
+    exact accOut_restartOut _ _ fun o _ hj =>
+      hj.elim workerLostJudge_unaccepted fun hr => absurd hr (workerLostJudge_ne_resend _ _ o)
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, h13, Bool.false_eq_true, ↓reduceIte]
     exact accOut_nil
 
 /-! ## The statement -/

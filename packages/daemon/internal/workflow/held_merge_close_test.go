@@ -86,14 +86,14 @@ func heldChildAfterReplan(t *testing.T, leaveB func(rig *waitRig)) *waitRig {
 	rig.seedRoot(phase.Implementing, "in_progress")
 	rig.seedChild(waitChild, phase.Admitted, "todo")
 	seedArchitectClaim(t, rig.pool, waitRoot)
-	a := givenTask(t, "Build the widget.", "implementer")
+	a := givenTask(t, "Build the widget.", "implementer", "tester")
 	mustTake(t, "version 1", rig.fact(ownersPlan(t, waitChild, waitGeneration, 1, a)))
 	firstStep(t, rig.pool, rig.engine, waitChild)
 	rig.fact(intake.PullRequestOpened{Repo: waitRepo, Number: waitChildNumber, Branch: claim.IssueBranch(waitChild), Base: "main", HeadSHA: headTwo,
 		UpdatedAt: rig.now})
 	mustTake(t, "the owner's stop of a", rig.fact(ownersStop(t, rig.issue(waitChild), "a")))
 	a.Needs = []string{"b"}
-	b := givenTask(t, "Build the part.", "implementer")
+	b := givenTask(t, "Build the part.", "implementer", "tester")
 	b.ID = "b"
 	mustTake(t, "version 2", rig.fact(ownersPlan(t, waitChild, waitGeneration, 2, a, b)))
 	leaveB(rig)
@@ -518,18 +518,21 @@ func TestAnArchitectsDoneStandsAHeldMergedChildInVerifyingBesideATaskThatStandsA
 }
 
 // The owning architect's done on a merged child held with its task stopped while another task stands
-// held at its step for a failed claim leaves the child held, where its tasks put it
-// (heldChildAfterReplan): the claim of b's agent fails, which holds b at its implementer's step, and
-// the owner stops a where it waits. #43 merges, and the done leaves a stopped at no act and b held.
-// The set-back tells the architect why the child stays held and names b.
+// held at its step leaves the child held, where its tasks put it (heldChildAfterReplan): b stands
+// held at its implementer's step in the stored plan, and the owner stops a where it waits. #43
+// merges, and the done leaves a stopped at no act and b held. The set-back tells the architect
+// why the child stays held and names b.
 //
 // The fault it catches is a move into verifying that ends only the task that merges while another
 // task is held (its control: stoppedMergeVerifies counting a held task as done).
 func TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsHeld(t *testing.T) {
 	t.Parallel()
 	rig := heldChildAfterReplan(t, func(rig *waitRig) {
-		step := planStandingOf(t, rig.pool, rig.engine, waitChild, waitGeneration).plan.Steps["b"][0]
-		mustTake(t, "the failure of b's agent's claim", rig.fact(failedClaimOf(t, waitChild, claim.RoleImplementer, step.Agent)))
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, waitChild, waitGeneration, "b"), "")
+		})
+		standAsRows(t, rig.pool, waitChild)
 	})
 	mergeInRun(rig)
 	architectsDone(rig)

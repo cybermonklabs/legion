@@ -638,22 +638,45 @@ type pwPath struct {
 	move func(*testing.T, *pgxpool.Pool, *Admission)
 }
 
-// pwHeldFromTesting records the parent held from testing after its tester's claim failed, as the
-// architect's retry and the operator's restart find it, and answers the admission pass.
-func pwHeldFromTesting(t *testing.T, pool *pgxpool.Pool) *Admission {
+// Losing the worker no longer puts the issue in held; an operator restart still attempts a start.
+func pwFailedTester(t *testing.T, pool *pgxpool.Pool) *Admission {
 	t.Helper()
 	admission := pwAdmission(t, 2)
 	spSeedParent(t, pool, spParent, phase.Testing, true, nil)
 	pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 	pwApplied(t, pool, admission, "supervisor", "failed", intake.ClaimFailed{Issue: spParent, Role: claim.RoleTester,
 		Reason: "the launch budget ran out"})
-	if got := issue(t, pool, spParent); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Testing {
-		t.Fatalf("the parent after its tester's claim failed = phase %s, hold %+v; want held from testing", got.Phase, got.Hold)
+	if got := issue(t, pool, spParent); got.Phase != phase.Testing || got.Hold != nil {
+		t.Fatalf("the parent after its tester's claim failed = phase %s, hold %+v; want testing, no hold: a failed claim holds nothing", got.Phase, got.Hold)
 	}
 	return admission
 }
 
-// pwPaths covers transition triggers and the three separate acts that release a held phase.
+// The architect's retry of a stored failure hold is separate from a worker restart.
+func pwHeldFromTesting(t *testing.T, pool *pgxpool.Pool) *Admission {
+	t.Helper()
+	spSeedParent(t, pool, spParent, phase.Held, true, func(held *record.Issue) {
+		held.Hold = &record.Hold{From: phase.Testing}
+	})
+	pwPullRequest(t, pool, spParent, record.PullRequestOpen)
+	return pwAdmission(t, 2)
+}
+
+// Seed both records of a failure hold because worker loss no longer writes one.
+func pwHoldFailed(t *testing.T, pool *pgxpool.Pool, from phase.Phase) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		records := record.NewStore()
+		if err := records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, spParent, 1, plan.DefaultTask), ""); err != nil {
+			t.Fatalf("hold the task of %s as a failure held it: %v", spParent, err)
+		}
+	})
+	held := issue(t, pool, spParent)
+	held.Phase, held.Hold = phase.Held, &record.Hold{From: from}
+	putIssue(t, pool, held)
+}
+
+// Include the operator restart as well as the releases of stored holds: both can attempt a start.
 func pwPaths(t *testing.T) []pwPath {
 	t.Helper()
 	var paths []pwPath
@@ -683,7 +706,7 @@ func pwPaths(t *testing.T) []pwPath {
 				pwApplied(t, pool, admission, "api", "retry", intake.RetryOrEscalate{Issue: spParent, Decision: intake.RetryDecision,
 					Reason: "the runner is back"})
 			}},
-		pwPath{name: "the operator's restart of a parent held from testing", at: phase.Testing, seed: pwHeldFromTesting,
+		pwPath{name: "the operator's restart of a parent whose tester's claim failed", at: phase.Testing, seed: pwFailedTester,
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				pwApplied(t, pool, admission, "api", "restart", intake.RestartPhase{Issue: spParent, Role: claim.RoleTester})
 			}},
@@ -1108,8 +1131,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			spSeedParent(t, pool, spParent, held.from, true, nil)
 			pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 			role := recordtest.LineRole(held.from)
-			pwApplied(t, pool, admission, "supervisor", "failed", intake.ClaimFailed{Issue: spParent, Role: role,
-				Reason: "the launch budget ran out"})
+			pwHoldFailed(t, pool, held.from)
 			if got := issue(t, pool, spParent); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != held.from {
 				t.Fatalf("the parent after its %s's claim failed = phase %s, hold %+v; want held from %s", role, got.Phase, got.Hold, held.from)
 			}
@@ -1438,8 +1460,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		pwApplied(t, pool, admission, "api", "back", intake.BackwardMove{Issue: spParent, Requester: claim.RoleImplementer,
 			To: phase.Implementing, Reason: pwBackFromRetro})
 		runStart(t, pool, spParent)
-		pwApplied(t, pool, admission, "supervisor", "failed", intake.ClaimFailed{Issue: spParent, Role: claim.RoleImplementer,
-			Reason: "the launch budget ran out"})
+		pwHoldFailed(t, pool, phase.Implementing)
 		if got := issue(t, pool, spParent); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Implementing {
 			t.Fatalf("the parent after its implementer's claim failed = phase %s, hold %+v; want held from implementing", got.Phase, got.Hold)
 		}

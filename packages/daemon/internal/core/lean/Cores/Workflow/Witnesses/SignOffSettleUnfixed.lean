@@ -186,13 +186,16 @@ theorem refutes : ¬ RepeatedFor targetedSettle := by
 /-- **The settle is fixed after the sign-off**: at the witness, a state that keeps `Inv`, one more pass of the
 attestation settle and one more sign-off pass each change nothing of the stepping the settle leaves (`Close.settleFix`,
 the reading of the SHARED stall "Settle fixpoint" the close takes, `Close.settleFix_fixpoint`): the two readings agree.
+The close's settle begins with the release of the verifying holds, so the fixpoint is read of
+`settleAttestations (releaseVerifying abAt)`, which is `Close.settleFix witness 300`.
 After the old settle one more pass of the attestation settle changes a task: it rejoins `b`. -/
 theorem readings_agree :
     Progress.Inv witness ∧ settlePass (Close.settleFix witness 300) = Close.settleFix witness 300 ∧
       settleSignOffs (Close.settleFix witness 300) = Close.settleFix witness 300 ∧
       (settlePass (targetedSettle abAt)).s.tasks ≠ (targetedSettle abAt).s.tasks := by
   have hN : (witness.tasks.map (·.id)).Nodup := by decide +kernel
-  exact ⟨by inv_dec rankW, Close.settleFix_fixpoint witness 300 hN, SettleFixpoint.settle_signOffs_fixpoint abAt hN,
+  exact ⟨by inv_dec rankW, Close.settleFix_fixpoint witness 300 hN,
+    SettleFixpoint.settle_signOffs_fixpoint (releaseVerifying abAt) (by rw [releaseVerifying_ids]; exact hN),
     by decide +kernel⟩
 
 /-- **Control**: the same state with `b` joined at `h2`, `a`'s new head. The sign-off moves `a` as before, `b`'s join

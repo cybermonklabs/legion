@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1160,7 +1161,9 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 
 	// named is the line a start task gives defect id, which says text (reasonLines).
 	named := func(id int64, text string) string { return fmt.Sprintf("\n- %d (defect) %s", id, text) }
-	// planOfAB is the plan of task a, standing at at, which needs task b, done.
+	// planOfAB is the plan of task a, standing at at, which needs task b, done. a's own tester
+	// attests a's work, so a version that changes a's text is no change of a task no step attests
+	// (plan.UnattestedSince).
 	planOfAB := func(t *testing.T, rig *waitRig, at record.TaskPlace) {
 		t.Helper()
 		// seedRoot now writes today's default plan. Replace it rather than leaving a
@@ -1170,7 +1173,7 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		})
 		seedTasks(t, rig.pool, waitRoot, waitGeneration,
 			planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskDone, place: stepPlace(1)},
-			planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, needs: []string{"b"}, state: record.TaskRunning, place: at})
+			planTask{id: "a", steps: []string{"implementer:a", "tester:a"}, agents: []claim.Agent{"impl-a", "impl-a"}, needs: []string{"b"}, state: record.TaskRunning, place: at})
 		// b took a branch of its own, so the root's pull request #42, on the issue's branch, is the
 		// merging task's (record.StoredPlan.TaskOfBranch).
 		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
@@ -1218,7 +1221,8 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 	t.Run("the retro's return, then the owner's stop and a version that restarts its task", func(t *testing.T) {
 		t.Parallel()
 		rig, id, returned := returnedFromRetro(t)
-		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, block("a", " Fix the retry.", "b"), block("b", ""), block("x", "", "a"))))
+		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, keyed(t, "a", " Fix the retry.", []string{"implementer:a", "tester:a"}, "b"), block("b", ""),
+			keyed(t, "x", "", []string{"implementer:x", "tester:x"}, "a"))))
 
 		starts := startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a")
 		if len(starts) != 1 || starts[0].Entry <= returned || starts[0].Generation != waitGeneration || starts[0].Phase != phase.Implementing {
@@ -1234,6 +1238,7 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 
 		ownPullRequest(t, rig, "a", 44)
 		taskMoves(t, rig.pool, rig.engine, waitRoot, "a", TriggerImplementationReady, "")
+		taskMoves(t, rig.pool, rig.engine, waitRoot, "a", TriggerTesterPassed, "")
 		siblings := startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "x")
 		if len(siblings) != 1 {
 			t.Fatalf("x's implementer starts once a is done = %+v, want one", siblings)
@@ -1244,7 +1249,7 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 	t.Run("the retro's return, then a version that removes its task and keeps another", func(t *testing.T) {
 		t.Parallel()
 		rig, id, _ := returnedFromRetro(t)
-		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, block("b", ""), block("c", "", "b"))))
+		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, block("b", ""), keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "b"))))
 
 		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].id != id || rows[0].carriedBy != 0 || rows[0].merged || rows[0].withdrawn {
 			t.Fatalf("the defects after version 2 = %+v, want defect %d open and uncarried before the merge: no start of the version names it", rows, id)
@@ -1257,6 +1262,7 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 
 		own := ownPullRequest(t, rig, "c", 44)
 		taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerImplementationReady, "")
+		taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerTesterPassed, "")
 		rig.stands(waitRoot, phase.Merging, "retro")
 		merged := rig.now
 		rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: own.Number, MergeSHA: waitRootMerge, HeadSHA: own.HeadSHA, MergedAt: merged})
@@ -1297,7 +1303,8 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		}
 		first := report(text)
 		mustTake(t, "the owner's stop of a", rig.fact(ownersStop(t, rig.issue(waitRoot), "a")))
-		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, block("a", " Fix the retry.", "b", "s"), block("b", ""), block("s", ""))))
+		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, keyed(t, "a", " Fix the retry.", []string{"implementer:a", "tester:a"}, "b", "s"), block("b", ""),
+			keyed(t, "s", "", []string{"implementer:s", "tester:s"}))))
 		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].carriedBy != waitGeneration || rows[0].merged {
 			t.Fatalf("the defects after the restart = %+v, want defect %d carried by generation %d", rows, first, waitGeneration)
 		}
@@ -1309,6 +1316,7 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 
 		ownPullRequest(t, rig, "s", 44)
 		taskMoves(t, rig.pool, rig.engine, waitRoot, "s", TriggerImplementationReady, "")
+		taskMoves(t, rig.pool, rig.engine, waitRoot, "s", TriggerTesterPassed, "")
 		starts := startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a")
 		if len(starts) != 1 || !strings.Contains(starts[0].Task, named(first, text)) {
 			t.Fatalf("a's implementer starts once s is done = %+v, want one that names defect %d", starts, first)
@@ -1316,14 +1324,22 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		restarted := starts[0].Entry
 		ownPullRequest(t, rig, "a", 45)
 		taskMoves(t, rig.pool, rig.engine, waitRoot, "a", TriggerImplementationReady, "")
+		taskMoves(t, rig.pool, rig.engine, waitRoot, "a", TriggerTesterPassed, "")
 		rig.stands(waitRoot, phase.Merging, "retro")
 		next := report(second)
 		mustTake(t, "the return out of the merge", rig.fact(intake.BackwardMove{Issue: waitRoot, Requester: claim.RoleMerger, To: phase.Implementing,
 			Task: "a", Reason: "the head GitHub shows is not the head this merger read"}))
 
-		starts = startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a")
+		// The merger's move back preserves the queued retro start (RetroRun) from a's move into
+		// merging. The return queues one implementation start for a alongside that retro start.
+		all := startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a")
+		retros := slices.DeleteFunc(slices.Clone(all), func(start record.SuperviseRequest) bool { return start.RetroRun == 0 })
+		starts = slices.DeleteFunc(all, func(start record.SuperviseRequest) bool { return start.RetroRun != 0 })
+		if len(retros) != 1 {
+			t.Fatalf("a's retro starts after the return = %+v, want the retro beside the merge's one: the merger's return ends no retro", retros)
+		}
 		if len(starts) != 1 || starts[0].Entry <= restarted {
-			t.Fatalf("a's implementer starts after the return = %+v, want the return's alone, past the restart's entry %d", starts, restarted)
+			t.Fatalf("a's implementer starts of its step after the return = %+v, want the return's alone, past the restart's entry %d", starts, restarted)
 		}
 		if !strings.Contains(starts[0].Task, named(first, text)) {
 			t.Fatalf("the return's start of a = %q, want it to name defect %d, which the restart carries for a", starts[0].Task, first)
@@ -2995,7 +3011,8 @@ func TestAProductionClaimFailureKeepsItsPendingWorkIdentity(t *testing.T) {
 // Nor can a failure naming a closed assessment, another merge's check, the check the change
 // started from, an unknown opening or another claim. Each leaves the assessment and phase alone.
 // The active issue's architect is told which look failed, but parked and lingering exits stay silent.
-// Pending non-look work owns its failure; a served phase also owns it with no pending delivery.
+// Pending non-look work owns its failure; a served phase also owns it with no pending delivery, and
+// a phase worker's failure does not create a hold (worker_lost).
 func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 	t.Parallel()
 	inTesting := func(t *testing.T, rig *waitRig) {
@@ -3069,12 +3086,13 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 				lingerTree(t, rig)
 				return &supervise.Delivery{CheckLook: supervise.CheckLook{Look: origin.Looks, OpenedAt: origin.OpenedAt}}
 			}},
-		{name: "a served phase with no pending delivery", want: phase.Held,
+		// worker_lost handles the served phase's failure without a hold, leaving it in testing.
+		{name: "a served phase with no pending delivery", want: phase.Testing,
 			pending: func(t *testing.T, rig *waitRig, _ record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
 				inTesting(t, rig)
 				return nil
 			}},
-		{name: "a pending phase delivery", want: phase.Held,
+		{name: "a pending phase delivery", want: phase.Testing,
 			pending: func(t *testing.T, rig *waitRig, _ record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
 				inTesting(t, rig)
 				return &supervise.Delivery{Phase: phase.Testing, Generation: changeGeneration, Entry: 1}

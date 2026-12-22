@@ -99,15 +99,14 @@ const (
 
 // architectAct is an act a hold on an issue refuses, named as the request that makes it names it:
 // the close of a root (closeRoot), which an acceptance hold refuses (acceptanceHold.refusal), and
-// the move back (backward, an architect's or a worker's) and the owner's stop of a task
-// (taskStopped), which a parent's wait on its children refuses (waitingRefusal). The owner's
-// sign-off is the workflow core's to refuse (its sign_off event).
+// the owner's stop of a task (taskStopped), which a parent's wait on its children refuses
+// (waitingRefusal). The owner's sign-off is the workflow core's to refuse (its sign_off event), and
+// so is the move back (its backward event).
 type architectAct string
 
 const (
-	actCloseRoot    architectAct = "close_root"
-	actBackwardMove architectAct = "request_backward_move"
-	actStopTask     architectAct = "stop_task"
+	actCloseRoot architectAct = "close_root"
+	actStopTask  architectAct = "stop_task"
 )
 
 // holdTexts is what one hold acceptanceHeld answers says wherever it is named. holding is the
@@ -184,13 +183,8 @@ func (e *Engine) acceptanceHeldOver(ctx context.Context, tx pgx.Tx, issue record
 // issue (Store.DispatchChildren), judged with the daemon's own record of each child, so a child
 // that runs as a tree of its own is open while it is in the workflow there, and a child filed and
 // never released is open until it is closed or in icebox. The judgement is the admission pass's
-// own of every started parent (record.OpenChildWaits), which leaves out a child of issue's own
-// tree that the daemon itself holds at admitted under an accepted ancestor, as OpenBeneath leaves
-// it out: otherwise the sign-off's hold would wait on a child that the daemon's own hold keeps
-// from starting while that ancestor stands in retro or merging (record.HeldUnderAccepted,
-// record.AcceptedPhase). members is issue's tree where the caller has read it already
-// (acceptanceHeld), and nil for one to read it only when Dispatch shows a child under issue at
-// all, which is what the guard on every phase start reads (childrenHolding).
+// own of every started parent (record.OpenChildWaits). members is issue's tree if the caller
+// already read it for acceptance; otherwise the tree is read only if Dispatch has a child here.
 func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) ([]record.OpenChild, error) {
 	mirrored, err := e.store.DispatchChildren(ctx, tx, []string{issue.Key})
 	if err != nil {
@@ -285,7 +279,9 @@ func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 // SignOffRefusal is the refusal the architect's sign_off fact meets as the daemon records its
 // issue now, nil where the sign-off is taken: the fences every architect's request meets
 // (requestRefusal: the tree's architect, the generation and the run of accepting the route read),
-// then the workflow core's judgement of the sign-off (signOffScope), read and never written, so the
+// then the hold of an issue for its plan's unrecorded needs (sinksHeldCallOn, on the plan it reads
+// for the hold), as the fact meets them in the same order (Engine.apply), then the workflow core's
+// judgement of the sign-off (signOffScope), read and never written, so the
 // sign_off route judges a sign-off in a read-only transaction before it writes anything in
 // Dispatch, and the fact's sign_off event judges it again in its own. It judges the sign-off on the
 // scope, walk and pull-request row (scopePullRequestRow) of the task the core accepts, as signOff
@@ -300,6 +296,13 @@ func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.Sign
 	}
 	if refusal, err := e.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
 		return refusal, false, err
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, false, err
+	}
+	if refusal := e.sinksHeldCallOn(ctx, fact, *issue, stored); refusal != nil {
+		return refusal, false, nil
 	}
 	s, refusal, err := e.signOffScope(ctx, tx, *issue, fact.Task)
 	if err != nil || refusal != nil {

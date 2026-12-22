@@ -122,7 +122,7 @@ theorem move_guard {st w : String} {c ok : Bool}
 /-- **One pass of the attestation settle keeps every property of a stepping that its moves keep.** -/
 theorem settlePass_of (K : Stepping → Prop)
     (hFin : ∀ st, K st → K (finishAttested st))
-    (hRej : ∀ st ti, K st → ti < st.s.tasks.length → K (rejoinAttester st ti))
+    (hRej : ∀ st ti c, K st → ti < st.s.tasks.length → K (rejoinAttester st ti c))
     (hMove : ∀ st ti c n w, K st → ti < st.s.tasks.length → (st.s.tasks.map (·.id)).Nodup →
       (st.s.tasks.getD ti default).state = TaskRunning →
       (st.s.tasks.getD ti default).wait = WaitAttestation →
@@ -155,7 +155,7 @@ theorem settlePass_of (K : Stepping → Prop)
     rw [hti]
     try dsimp only
     split
-    · exact ⟨_, rfl, rejoin_step hx, hRej x n hK hxl⟩
+    · exact ⟨_, rfl, rejoin_step hx (fun _ _ _ _ => hS n), hRej x n _ hK hxl⟩
     split
     · exact ⟨_, rfl, hx.skip, hK⟩
     rename_i hB
@@ -166,7 +166,7 @@ theorem settlePass_of (K : Stepping → Prop)
     all_goals refine ⟨_, rfl, ?_⟩
     all_goals first
       | with_reducible exact ⟨hx.skip, hK⟩
-      | with_reducible exact ⟨rejoin_step hx, hRej x n hK hxl⟩
+      | with_reducible exact ⟨rejoin_step hx (fun _ _ _ _ => hS n), hRej x n _ hK hxl⟩
       | exact ⟨(move_step hx hS hxl hxN hr hw _ _ _ (moveEnding_task _ _ _ _ _)).acceptedMove hx.len _ _,
           hAcc _ _ _ _ (hMove x n _ _ _ hK hxl hxN (by rw [hT]; exact hr) (by rw [hT]; exact hw)
             (by rw [hT]; exact hok))⟩
@@ -181,7 +181,7 @@ theorem attestRound_ids (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) :
 sign-off pass (`settleSignOffs_signed`), then the pass (`settlePass_of`), and keeps the task ids. -/
 theorem settleAttestations_of (K : Stepping → Prop)
     (hFin : ∀ st, K st → K (finishAttested st))
-    (hRej : ∀ st ti, K st → ti < st.s.tasks.length → K (rejoinAttester st ti))
+    (hRej : ∀ st ti c, K st → ti < st.s.tasks.length → K (rejoinAttester st ti c))
     (hMove : ∀ st ti c n w, K st → ti < st.s.tasks.length → (st.s.tasks.map (·.id)).Nodup →
       (st.s.tasks.getD ti default).state = TaskRunning →
       (st.s.tasks.getD ti default).wait = WaitAttestation →

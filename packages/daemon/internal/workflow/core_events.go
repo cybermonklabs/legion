@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -52,6 +53,11 @@ type CoreEvents interface {
 	// JudgeSignOff is the core's judgement of that sign-off on the record as tx holds it, read and
 	// never written: its refusal, or else the task it accepts.
 	JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error)
+	// Request has the core judge and apply r, a request it decides on issue (a move back, a retry
+	// of a step's worker, a lost worker), in the fact's transaction, under key ("" for a nonce): the
+	// core's refusal is the fact's answer, a repeat of a spent key answers Duplicate and changes
+	// nothing, and otherwise what it moved is carried as every core move is.
+	Request(ctx context.Context, tx pgx.Tx, issue, key string, r coreworkflow.Event) (intake.Result, error)
 	// HandBack starts again, in the fact's transaction, each start of issue's steps the engine
 	// refused (refuseLostStart) that the core still owes, through StartStep with the refused start's
 	// own obligation: a start whose role or model the deployment defines or lists now starts, once,
