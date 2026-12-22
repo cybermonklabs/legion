@@ -1,0 +1,5 @@
+kind: Changed
+body: 'The `dispatch` command''s personal-token expiry warning is unchanged: it now comes from its own module (`dispatch-token-expiry-warning.ts`), and it is tested on hostless runs and on dry runs.'
+time: 2026-12-22T20:23:14.824693691Z
+custom:
+    Issue: INFRA-7327
