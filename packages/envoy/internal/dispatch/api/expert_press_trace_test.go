@@ -82,11 +82,12 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
 	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
-	// The ask reads, the answers and the comment posts (an ask reply's among them) each first read
-	// the caller's viewer, one statement and one round trip, before the handler: the hidden-target
-	// check (withinSeenTarget). Here no project is private, so that viewer sees every row and the
-	// check reads nothing more; where one is, it reads whether the caller sees the ask or the issue
-	// too (seenAskStatement, seenIssueStatement).
+	// Each request also resolves its caller's viewer once, in the sight gate before its handler
+	// (holdToSight, access.VisibleProjectsSQL): one statement and one round trip of every count.
+	// The hidden-target check (withinSeenTarget) on the answers and the comment posts reads that
+	// same viewer, so it adds no statement here, where no project is private and that viewer sees
+	// every row; where one is, it reads whether the caller sees the ask or the issue too
+	// (seenAskStatement, seenIssueStatement).
 	// The change of the block's answer rewrites the answer's part, a block the ask's index held, so
 	// its batch ends with the mark of the replies naming that part (refs.ItemIndexing.Queue, one
 	// statement in the batch's last round trip); the first answer only adds the part, which no
@@ -94,11 +95,11 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             13,
 		"bearer-get-ask":             11,
-		expertPressColdComments:      5,
-		expertPressKeptComments:      8,
+		expertPressColdComments:      6,
+		expertPressKeptComments:      9,
 		"cookie-post-answer":         36,
 		"cookie-post-comment":        35,
-		expertPressSendName:          36,
+		expertPressSendName:          37,
 		expertPressBlockAnswer:       50,
 		expertPressBlockAnswerChange: 56,
 		expertPressAskReply:          37,
@@ -106,11 +107,11 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             11,
 		"bearer-get-ask":             9,
-		expertPressColdComments:      5,
-		expertPressKeptComments:      8,
+		expertPressColdComments:      6,
+		expertPressKeptComments:      9,
 		"cookie-post-answer":         12,
 		"cookie-post-comment":        11,
-		expertPressSendName:          21,
+		expertPressSendName:          22,
 		expertPressBlockAnswer:       17,
 		expertPressBlockAnswerChange: 21,
 		expertPressAskReply:          12,
