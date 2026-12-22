@@ -131,7 +131,10 @@ theorem settle_start_entry_zero_withdraws_nothing :
 def aRun0 : Run := { (default : Run) with task := "a", place := 2, role := Implementer, claim := "i", entry := 0 }
 
 /-- `StaleEntry.running` where the later run at `a`'s place and role has entry 0: the loader gives it alone. -/
-def staleBeside : State := { StaleEntry.running with runs := [Witness.run 1 Planner "p" 1, aRun0] }
+def staleBeside : State :=
+  { StaleEntry.running with
+    runs := [Witness.run 1 Planner "p" 1, aRun0]
+    pullRequest := { StaleEntry.running.pullRequest with head := StaleEntry.late.commit } }
 
 theorem stale_entry_beside_entry_zero_taken :
     (step StaleEntry.running (NewReport 200 StaleEntry.late)).2.map (fun f => (f.kind, f.refuse.code)) =

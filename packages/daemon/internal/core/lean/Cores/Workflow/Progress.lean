@@ -673,6 +673,22 @@ def FactActs (stepFn : State → Event → State × List Effect) («at» : Core.
     State → List (String × Int64) → List Act → Prop :=
   ActsOK stepFn (fun _ _ => True) (CloseOK stepFn «at» mid post)
 
+/-- Scope the stored pull request to the report before the fact sends the report event. -/
+def loadReportHead (s : State) (task head : String) : State :=
+  { s with pullRequest := { s.pullRequest with task, head } }
+
+theorem loadReportHead_write (s : State) (task head : String) (hnoMerge : mergeTakes s s.tasks = []) :
+    EngineWrite s (loadReportHead s task head) [] [] := by
+  have hw : GitHubWrite s (loadReportHead s task head).pullRequest s.rows s.tasks := by
+    refine ⟨⟨fun hm => ⟨hm, rfl⟩, fun hn hm => (hn hm).elim⟩, rfl, ?_, rfl, ?_⟩
+    · intro _ _
+      rfl
+    · intro _ _
+      exact ⟨rfl, fun hm => ⟨hm, rfl⟩, fun hs => hs.elim Or.inl (fun hc => Or.inr (Or.inl hc))⟩
+  have hg := EngineWrite.gitHub s (loadReportHead s task head).pullRequest s.linked s.rows s.tasks hw
+  rw [hnoMerge] at hg
+  exact hg
+
 /-- Every fact of a run meets the contract on its acts, from the state the facts before it left. -/
 def FactsOK (stepFn : State → Event → State × List Effect) :
     State → List (List Act × Core.Time × List Act × List Act) → Prop

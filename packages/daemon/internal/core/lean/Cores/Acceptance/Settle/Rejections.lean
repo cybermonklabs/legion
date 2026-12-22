@@ -148,6 +148,7 @@ theorem noJoin_rejected : ¬ AttestationsSettled rejoinCase noJoinOut := by
   -- no task of `rejoinCase` verifies, so the clause asks the rejoin and its join
   exact absurd (h2.1 (by decide +kernel)).2 (by decide +kernel)
 
+set_option maxRecDepth 4096 in
 theorem rejoin_copy_accepted : AttestationsSettled rejoinCase (settleAttestations rejoinCase) :=
   copy_settled rejoinCase (by decide)
 

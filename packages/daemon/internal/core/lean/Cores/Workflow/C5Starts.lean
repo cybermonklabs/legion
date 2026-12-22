@@ -843,7 +843,7 @@ theorem KeepsStarts.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {
   repeat' keeps_step
 
 theorem KeepsStarts.tellPullRequestAtAnotherHead {a x : Stepping} {t : Task} {row : Row} {pr : PullRequest}
-    (h : KeepsStarts a x) : KeepsStarts a (tellPullRequestAtAnotherHead x t row pr) := by
+    {unread : Bool} (h : KeepsStarts a x) : KeepsStarts a (tellPullRequestAtAnotherHead x t row pr unread) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' keeps_step
 

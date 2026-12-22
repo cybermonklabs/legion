@@ -122,10 +122,10 @@ def implReport : Report :=
     commit := "a1", summary := "again", body := "{\"impl\":2}", record := "rec-impl",
     version := 1, session := "s-impl" }
 
-/-- Fact 2: the start of `a`'s run, its delivery (effect 1, the `owe_task` of fact 1), `a`'s implementer's report at
-`a1`; then its close. -/
+/-- Fact 2 scopes the stored pull request to `a`, starts and delivers its run, then reports at `a1`. -/
 def acts2 (s : State) : List Act :=
-  [.write (started s), .event (NewDelivered 250 1), .event (NewReport 260 implReport)]
+  let loaded := loadReportHead s implReport.task implReport.commit
+  [.write loaded, .write (started loaded), .event (NewDelivered 250 1), .event (NewReport 260 implReport)]
 
 def r2 : State := factOf step r1 (acts2 r1) 300 [] []
 
@@ -196,7 +196,10 @@ theorem r1_progressing (reaches : Notice → Prop) : Progressing reaches r1 := b
 /-! ## Fact 2: `a` passes again at `a1` -/
 
 theorem acts2_ok : FactActs step 300 [] [] r1 [] (acts2 r1) := by
-  refine ⟨trivial, [], [(aRun.task, aRun.place)], .startRun r1 aRun (by decide +kernel) (by decide +kernel),
+  let loaded := loadReportHead r1 implReport.task implReport.commit
+  refine ⟨trivial, [], [], loadReportHead_write _ _ _ (by decide +kernel),
+    by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
+  refine ⟨trivial, [], [(aRun.task, aRun.place)], .startRun loaded aRun (by decide +kernel) (by decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, trivial⟩ <;> decide +kernel
 

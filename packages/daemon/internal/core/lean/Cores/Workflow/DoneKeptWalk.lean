@@ -586,7 +586,7 @@ theorem KeepsPast.endOverRuns {a x : Stepping} {starting : Option StartPlace} (h
   repeat' kp_step
 
 theorem KeepsPast.tellPullRequestAtAnotherHead {a x : Stepping} {t : Task} {row : Row} {pr : PullRequest}
-    (h : KeepsPast a x) : KeepsPast a (tellPullRequestAtAnotherHead x t row pr) := by
+    {unread : Bool} (h : KeepsPast a x) : KeepsPast a (tellPullRequestAtAnotherHead x t row pr unread) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' kp_step
 

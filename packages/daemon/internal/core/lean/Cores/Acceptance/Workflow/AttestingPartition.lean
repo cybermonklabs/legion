@@ -26,8 +26,8 @@ theorem partition (s : State) (t : Core.Time) (r : Report) :
     · exact Or.inl (Or.inl h)
     · exact Or.inl (Or.inr (Or.inl h))
   by_cases hI : reportImplements s r = true
-  · by_cases hh : r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit
-    · exact Or.inr (Or.inl ⟨hI, hh.1, hh.2.1, hh.2.2⟩)
+  · by_cases hh : s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit
+    · exact Or.inr (Or.inl ⟨hI, hh⟩)
     · cases hl : appliesImplementation s.pullRequest
       · exact Or.inr (Or.inr (Or.inl (Or.inl ⟨hI, hl, hh⟩)))
       · exact Or.inl (Or.inr (Or.inr (Or.inl ⟨hI, hl, hh⟩)))

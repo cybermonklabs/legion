@@ -337,8 +337,8 @@ theorem Lw.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} 
 
 theorem Lw.spend {st : Stepping} {r : Report} (h : Lw W st) : Lw W (spend st r) := h
 
-theorem Lw.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {row : Row} {pr : PullRequest} (h : Lw W st) :
-    Lw W (tellPullRequestAtAnotherHead st t row pr) := by
+theorem Lw.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {row : Row} {pr : PullRequest}
+    {unread : Bool} (h : Lw W st) : Lw W (tellPullRequestAtAnotherHead st t row pr unread) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' lw_step
 
@@ -569,7 +569,12 @@ theorem Lw.returnLacking {st : Stepping} (h : Lw W st) : Lw W (returnLacking st)
         exact Lw.returnInput hy
     · split
       · exact Lw.rejoinAttester hy
-      · exact hy
+      · split
+        · unfold readForward
+          split
+          · exact hy
+          · exact lw_emit hy
+        · exact hy
 
 /-- The release of the waits for a verifying, where no task verifies, writes the tasks alone
 (`StepVerifying.releaseVerifying_eq`). -/

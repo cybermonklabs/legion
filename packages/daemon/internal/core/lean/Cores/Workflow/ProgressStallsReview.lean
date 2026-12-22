@@ -106,10 +106,11 @@ def rvImplReport : Report :=
     commit := "a1", summary := "again", body := "{\"impl\":2}", record := "rec-impl",
     version := 1, session := "s-impl" }
 
-/-- Fact 2: the start of `a`'s run, its delivery (effect 1, fact 1's owe), `a`'s implementer's report at `a1`; then the
-close. -/
+/-- Fact 2 scopes the stored pull request to `a`, starts and delivers the run, then reports at `a1`. -/
 def rvFact2 (s : State) : List Act :=
-  [.write { s with openRuns := s.openRuns ++ [rvRun] }, .event (NewDelivered 250 1), .event (NewReport 260 rvImplReport)]
+  let loaded := loadReportHead s rvImplReport.task rvImplReport.commit
+  [.write loaded, .write { loaded with openRuns := loaded.openRuns ++ [rvRun] },
+    .event (NewDelivered 250 1), .event (NewReport 260 rvImplReport)]
 
 def rvAfter2 : State := factOf step rvAfter1 (rvFact2 rvAfter1) 300 [] []
 
@@ -153,7 +154,10 @@ theorem rvAfter1_progressing (reaches : Notice → Prop) : Progressing reaches r
     (WaitsFor.need (by decide +kernel) (by decide +kernel) (by decide +kernel)) ha
 
 theorem rvFact2_ok : FactActs step 300 [] [] rvAfter1 [] (rvFact2 rvAfter1) := by
-  refine ⟨trivial, [], [(rvRun.task, rvRun.place)], .startRun rvAfter1 rvRun (by decide +kernel) (by decide +kernel),
+  let loaded := loadReportHead rvAfter1 rvImplReport.task rvImplReport.commit
+  refine ⟨trivial, [], [], loadReportHead_write _ _ _ (by decide +kernel),
+    by contract_dec rvRank, by decide +kernel, by decide +kernel, ?_⟩
+  refine ⟨trivial, [], [(rvRun.task, rvRun.place)], .startRun loaded rvRun (by decide +kernel) (by decide +kernel),
     by contract_dec rvRank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 

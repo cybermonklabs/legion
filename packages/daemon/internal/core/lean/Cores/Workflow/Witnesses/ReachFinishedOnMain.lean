@@ -307,13 +307,18 @@ def aReport : Report :=
     commit := "h1", summary := "fixed", body := "{\"impl\":2}", record := "rec-a2",
     version := 1, session := "s-a" }
 
-/-- The run's start, the delivery of `a`'s owed start, and the implementer's report. -/
+/-- Scope the stored pull request to `a`, start and deliver `a`'s run, and report at `h1`. -/
 def acts3 (s : State) : List Act :=
-  [.write (startedA s), .event (NewDelivered 400 (s.owed.headD default).effect), .event (NewReport 410 aReport)]
+  let loaded := loadReportHead s aReport.task aReport.commit
+  [.write loaded, .write (startedA loaded), .event (NewDelivered 400 (s.owed.headD default).effect),
+    .event (NewReport 410 aReport)]
 def r3 : State := factOf step r2 (acts3 r2) 420 [] []
 
 theorem acts3_ok : FactActs step 420 [] [] r2 [] (acts3 r2) := by
-  refine ⟨trivial, [], [(aRun.task, aRun.place)], .startRun r2 aRun (by decide +kernel) (by decide +kernel),
+  let loaded := loadReportHead r2 aReport.task aReport.commit
+  refine ⟨trivial, [], [], loadReportHead_write _ _ _ (by decide +kernel),
+    by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
+  refine ⟨trivial, [], [(aRun.task, aRun.place)], .startRun loaded aRun (by decide +kernel) (by decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
@@ -424,7 +429,10 @@ def r4o : State := factOf step r3o (acts4 r3o) 500 [] []
 def r5o : State := factOf step r4o (acts5 r4o) 610 [] []
 
 theorem acts3o_ok : FactActs step 420 [] [] r1 [] (acts3 r1) := by
-  refine ⟨trivial, [], [(aRun.task, aRun.place)], .startRun r1 aRun (by decide +kernel) (by decide +kernel),
+  let loaded := loadReportHead r1 aReport.task aReport.commit
+  refine ⟨trivial, [], [], loadReportHead_write _ _ _ (by decide +kernel),
+    by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
+  refine ⟨trivial, [], [(aRun.task, aRun.place)], .startRun loaded aRun (by decide +kernel) (by decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 

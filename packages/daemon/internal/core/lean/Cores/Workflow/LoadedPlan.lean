@@ -12,22 +12,10 @@ Paths are under `packages/daemon/internal/`.
 namespace Workflow
 namespace Progress
 
-/-- Every implementing step of a task's line is the Implementer's. A step's phase is read from its role's name alone:
-`plan.RunsAs` (`plan/plan.go:561-568`) gives each of Legion's five roles its phase from `builtinRoles`
-(`plan/plan.go:513-519`), where `implementer` alone runs as implementing, and every other role, of the deployment or of
-the plan, runs as step whatever its type (`TestHowAStepRunsIsItsRolesAndNeverItsType`, `plan/plan_test.go:167`); the
-line the core loads is built from it (`record.Line`, `plan.Line`, `plan/plan.go:664-673`, read at
-`corerun/workflowcore/line.go:39`). A plan reaches the record only past `plan.Refusals` (`plan/validate.go:28-30`), at
-`register_plan` (`api/plan.go:212-215`) and at a project's `default_steps` (`config/roles.go:324-345`), whose
-`stepReasons` refuses a role named at two steps (roleTwice, `plan/validate_steps.go:92-98`;
-`TestSupportedRefusesWhatThisReleaseDoesNotCarryOut`, `plan/validate_test.go:274`;
-`TestAHooksRolesAndDefaultStepsTakeARoleOfTheDeployment`, `config/deployment_role_keys_test.go:218`), a task with a step
-of the type implementation and no implementer (noImplementer, `plan/validate_steps.go:99-114`;
-`TestATaskThatNeedsAnotherTaskMayHaveNoImplementer`, `plan/validate_test.go:795`), and such a step after the
-implementer (implementationAfter, `plan/validate_steps.go:131-135`; `TestARetroOfAnotherRoleIsNotCarriedOutYet`,
-`plan/validate_test.go:821`; `TestRegisterPlanTakesARoleTheDeploymentDefines`, `api/plan_test.go:239`). So the row an
-implementing step's task is judged by, the Implementer's at `rolePlace t Implementer`, is the row of the step it stands
-at. -/
+/-- Every `Implementing` step is assigned to the built-in implementer. The loader gives a step its phase from
+`plan.RunsAs` (`plan/plan.go`), not its type. A custom implementation step runs as `StepPhase`; its type
+is carried separately as `LineStep.implements` (`corerun/workflowcore/line.go`). A line may repeat a
+role. Its active place identifies the step and its row, even when another place has the same role. -/
 def ImplementerSteps (s : State) : Prop :=
   ∀ t ∈ s.tasks, ∀ step ∈ t.line, step.phase = Implementing → step.role = Implementer
 
