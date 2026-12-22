@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -93,7 +95,7 @@ func (r *stateRig) seed(t *testing.T, write func(ctx context.Context, tx pgx.Tx,
 // nothing filled in. It answers the claim store, which the route reads the claims through.
 func (r *stateRig) serveState(t *testing.T, view source) *store.Store {
 	t.Helper()
-	st, err := store.Open(context.Background(), r.pool.Config().ConnString())
+	st, err := testpg.OpenStore(context.Background(), r.pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -108,14 +110,28 @@ func (r *stateRig) serveState(t *testing.T, view source) *store.Store {
 }
 
 // getState is the body GET /legion/v1/state serves now (serveState), which a case expects served.
-// The request goes through the server's own client (stateClient), not http.DefaultTransport, which
-// another test's server's Close reaches, and waits for its reply under replyContext, cancelled once
-// the body is read.
 func (r *stateRig) getState(t *testing.T) []byte {
+	t.Helper()
+	return r.getStateStating(t, 0)
+}
+
+// getStateStating is the body GET /legion/v1/state serves the operator stating contract in
+// Legion-Plugin-Contract where it is positive, and stating none at 0. The request goes through the
+// server's own client (stateClient), not http.DefaultTransport, which another test's server's
+// Close reaches, and waits for its reply under replyContext, cancelled once the body is read.
+func (r *stateRig) getStateStating(t *testing.T, contract int) []byte {
 	t.Helper()
 	ctx, cancel := replyContext(t)
 	defer cancel()
-	response, err := operatorGet(ctx, r.stateClient, r.stateURL+"/legion/v1/state")
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, r.stateURL+"/legion/v1/state", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	if contract > 0 {
+		request.Header.Set("Legion-Plugin-Contract", strconv.Itoa(contract))
+	}
+	response, err := r.stateClient.Do(request)
 	if err != nil {
 		t.Fatalf("GET the state: %v", err)
 	}
@@ -763,6 +779,9 @@ func (r *admissionStateRig) running(t *testing.T, key, rank string) {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: time.Now()}); err != nil {
+			return err
+		}
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		_, err := records.OpenTreeLifecycle(ctx, tx, "legion", key, treelifecycle.AuthorityWorkflow)

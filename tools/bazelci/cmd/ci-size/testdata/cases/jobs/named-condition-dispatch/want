@@ -1,0 +1,3 @@
+exit 1
+jobs	merge_group	3
+FAIL	ci.yaml:test-rig	((github.event_name != 'pull_request') && (((inputs.job == '') || ((inputs.job == 'test-rig') || (inputs.job == 'test-arm64'))) && (needs.targets.outputs.reach-test-rig == 'true')))	a rig job's condition can be true on a dispatch that names test-arm64

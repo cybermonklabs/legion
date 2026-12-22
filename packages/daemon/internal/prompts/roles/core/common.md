@@ -45,3 +45,15 @@ These parts give you goals and context, not a list of rules. Use your judgement,
    - Otherwise, before each push, run in your own pod or box the tests that the change reaches, with the commands of the CI jobs that run them, within your machine's limits, such as `bazel test` with the flags of its CI configuration. They are the targets that the repository's build tool selects for the change, or else the tests of each changed file, its callers' tests, and the tests that list or count what it adds or removes. Push only when they pass. A reached test that your machine cannot run, or that fails only there, runs in CI or on the deployment's heavy-run route at the pushed head: name it in the pull request body.
    - A round is the whole change at its first push, or all the fixes that one return of findings or one red CI run needs. Push once per round, never once per fix, and push nothing for a return or a red run that needed no change. The empty commit that opens a pull request, or carries it onto a pushed commit, is no round's push.
    - Push nothing only to see CI, such as an empty commit to test a head again: each push starts the pull request's CI again.
+
+### Working with Legion
+
+- **CI instructions for subagents.**
+  Include these instructions in every subagent brief:
+  > If your assignment needs CI status, read the assigned head's checks once.
+  > Report running checks as running.
+  > Do not wait for or poll CI.
+  > Never run `gh run watch` or `gh pr checks --watch`.
+  > Do not loop or `sleep` around a CI read.
+  > Return the result to your caller.
+  > Your caller waits for CI on Envoy events.
