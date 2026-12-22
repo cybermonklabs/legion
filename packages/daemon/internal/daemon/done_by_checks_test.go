@@ -1312,11 +1312,9 @@ func productionOf(issue api.Issue) *api.CloseWaitProductionView {
 // merge passes, and the issue still waits for that new check: only its pass closes the issue.
 func TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment(t *testing.T) {
 	t.Parallel()
-	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, issues: []doneByChecksIssueSpec{
-		{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
-	}})
+	r, holdReads := newPersonClosedMergeRig(t)
 	key := r.key
-	first := closedByAPersonAfterItsMerge(r, key)
+	first := closedByAPersonAfterItsMerge(r, key, holdReads)
 	gates := r.forgetMerge(key)
 	sent := r.controllerRequest(key)
 	requestTaken(r, key, gates, sent)
@@ -1325,14 +1323,30 @@ func TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment(t *testin
 	closesOnTheNewAssessment(r, key, first)
 }
 
+// newPersonClosedMergeRig lets a fixture record a pass without letting the daemon claim
+// the close before the person's status write.
+func newPersonClosedMergeRig(t *testing.T) (*doneByChecksRig, *atomic.Bool) {
+	t.Helper()
+	holdReads := new(atomic.Bool)
+	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
+		tune: func(o *overrides) {
+			o.holdOutbox = func(row record.OutboxRow) bool {
+				return row.Kind == record.OutboxKindCloseRead && holdReads.Load()
+			}
+		},
+		issues: []doneByChecksIssueSpec{
+			{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
+		},
+	})
+	return r, holdReads
+}
+
 // closedByAPersonAfterItsMerge walks issue to its merge with a pass of its check before the merge at
-// its head. Its production check opens at the first read after the merge, and the tester's look 1
-// reports pass, so the check closes recorded at generation 1. Its check after the merge has no
-// pass, so it waits in verifying, and a person's done closes it. The done queues the close's
-// message, which waits until Dispatch holds it (awaitCloseMessage), and the close suspends its
-// claims, whose role holders Dispatch then holds none of (awaitNoRoleHolders). It answers the
-// closed check.
-func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string) record.ProductionCheck {
+// its head. The tester reports on its production check. A person then records the done status
+// with a passing after-merge result that Dispatch can read but the daemon has not fetched yet.
+// The done queues the close's message, and the close suspends its claims. Wait for both before
+// returning the closed production check.
+func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string, holdReads *atomic.Bool) record.ProductionCheck {
 	t := r.t
 	t.Helper()
 	r.walkToMergingPassingBefore(doneByChecksPull, stepRecordsHead)
@@ -1360,8 +1374,11 @@ func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string) record.Produ
 	if check.Open() || check.Outcome != record.CheckRecorded || check.Generation != 1 || check.Number != doneByChecksPull || check.MergeSHA != doneByChecksMergeCommit {
 		t.Fatalf("%s's production check after its pass is %+v, want generation 1's closed recorded at #%d and %s", issue, check, doneByChecksPull, doneByChecksMergeCommit)
 	}
+	holdReads.Store(true)
+	r.recordCheck(doneByChecksCheck, "pass", doneByChecksMergeCommit)
 	r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": record.DoneStatus}, http.StatusOK, nil)
 	r.awaitIssue(issue, "a person's done", inPhase(phase.Done))
+	holdReads.Store(false)
 	r.awaitCloseMessage(issue)
 	r.awaitNoRoleHolders(issue)
 	return check
@@ -1762,13 +1779,10 @@ func closesOnTheNewAssessment(r *doneByChecksRig, issue string, first record.Pro
 // it; no daemon prompt carries that hint itself.
 func TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase(t *testing.T) {
 	t.Parallel()
-	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
-		issues: []doneByChecksIssueSpec{
-			{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
-		}})
+	r, holdReads := newPersonClosedMergeRig(t)
 	key := r.key
 	branch := claim.IssueBranch(key)
-	closedByAPersonAfterItsMerge(r, key)
+	closedByAPersonAfterItsMerge(r, key, holdReads)
 	pool := r.st.Pool()
 	recordOutboxWrites(t, pool)
 	writes := len(r.standIn.refWritesOf(branch))
