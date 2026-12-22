@@ -793,13 +793,19 @@ test("Inbox reading pane and phone strip draw decorative urgency notches for com
         ? readingViewOf(page, id).locator("[data-inbox-reading-bar]")
         : undefined;
       if (strip !== undefined) await expect(strip).toBeVisible();
-      await expectRecordNotch(
-        frame,
-        record,
-        seeded.clock,
-        strip === undefined ? "long" : "short",
-        strip
+      // Even at the 1440 px desktop viewport, the reply card's byline is narrower than the
+      // 32 rem container boundary in age.tsx. The open-ask case above covers the long form.
+      const byline = frame.locator("[data-ask-byline]");
+      await expect(byline).toBeVisible();
+      const widthInRem = await byline.evaluate(
+        (node) =>
+          node.getBoundingClientRect().width /
+          Number.parseFloat(getComputedStyle(document.documentElement).fontSize)
       );
+      expect(widthInRem, "the completed reply's byline is below the long-age boundary").toBeLessThan(
+        32
+      );
+      await expectRecordNotch(frame, record, seeded.clock, "short", strip);
     }
   } finally {
     await alice.close();
