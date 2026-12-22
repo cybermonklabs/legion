@@ -290,11 +290,22 @@ def RejoinsWaiting (s : State) (t : Task) : Prop :=
   implements t = false ∧ WaitsSettled s t ∧
     (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)
 
+/-- The guard for a listed input whose failure still belongs to this attempt. -/
+def ListedRetry (s : State) (t : Task) : Prop :=
+  retriesListedInput s t (stepAt t t.«at»).1.role = true
+
+def RejoinsListed (s : State) (t : Task) : Prop :=
+  t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧ (stepAt t t.«at»).2 = true ∧
+    ListedRetry s t ∧ (completionInputs s t t.«at»).2 = true
+
+instance (s : State) (t : Task) : Decidable (ListedRetry s t) := by unfold ListedRetry; infer_instance
+
 /-- doc.go lines 737-740: any other such task, at reviewing only on an approval of its pull request's head unless its
 own pull request merged to main. -/
 def MovesOn (s : State) (t : Task) : Prop :=
   WaitsSettled s t ∧
-    ¬ (implements t = false ∧ (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)) ∧
+    (¬ (implements t = false ∧ (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)) ∧
+      ¬ ListedRetry s t) ∧
     ReviewLets s t
 
 /-- LEGION's ruling of 2026-12-19 11:30:16Z (option (a), INFRA-6532; ClassifyJoinWait's case (iii), ProgressProof's
@@ -308,6 +319,7 @@ def RejoinsUnjoined (s : State) (t : Task) : Prop :=
     (stepAt t t.«at»).2 = true ∧ ¬ WorkStandsDoc s t ∧ (latestRunAt s.runs t.id (firstAttesting t)).2 = false
 
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
+instance (s : State) (t : Task) : Decidable (RejoinsListed s t) := by unfold RejoinsListed; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStands s t) := by unfold WorkStands; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStandsDoc s t) := by unfold WorkStandsDoc; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkRejected s t) := by unfold WorkRejected; infer_instance
@@ -322,24 +334,27 @@ instance (s : State) (t : Task) : Decidable (RejoinsUnjoined s t) := by unfold R
 /-- The settle's rejoin cases, the three a task that implements nothing goes back to its first attesting place in:
 idle with a stale join (`RejoinsIdle`), waiting at a step whose work stands and sends it back (`RejoinsWaiting`), and
 waiting before its first join at a step whose work does not stand (`RejoinsUnjoined`). -/
-def Rejoins (s : State) (t : Task) : Prop := RejoinsIdle s t ∨ RejoinsWaiting s t ∨ RejoinsUnjoined s t
+def Rejoins (s : State) (t : Task) : Prop := RejoinsIdle s t ∨ RejoinsWaiting s t ∨ RejoinsUnjoined s t ∨ RejoinsListed s t
 
 instance (s : State) (t : Task) : Decidable (Rejoins s t) := by unfold Rejoins; infer_instance
 
 theorem Rejoins.idle {s : State} {t : Task} (h : RejoinsIdle s t) : Rejoins s t := Or.inl h
 theorem Rejoins.waiting {s : State} {t : Task} (h : RejoinsWaiting s t) : Rejoins s t := Or.inr (Or.inl h)
-theorem Rejoins.unjoined {s : State} {t : Task} (h : RejoinsUnjoined s t) : Rejoins s t := Or.inr (Or.inr h)
+theorem Rejoins.unjoined {s : State} {t : Task} (h : RejoinsUnjoined s t) : Rejoins s t := Or.inr (Or.inr (Or.inl h))
+theorem Rejoins.listed {s : State} {t : Task} (h : RejoinsListed s t) : Rejoins s t := Or.inr (Or.inr (Or.inr h))
+
+def rejoinPlace (t : Task) : Int64 := if implements t then t.«at» else firstAttesting t
 
 /-- doc.go lines 654-656: `t` back at its first attesting place, running, its Pass and JoinAttempt raised, its join
 asked. -/
 def Rejoined (t : Task) : Task :=
-  { t with «at» := firstAttesting t, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1,
+  { t with «at» := rejoinPlace t, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1,
            joinAttempt := t.joinAttempt + 1 }
 
 /-- The join asked for `t` at its first attesting place, its attempt raised. -/
 def AsksJoin (t : Task) (l : List Effect) : Prop :=
   ∃ f ∈ l, f.kind = EffectJoin ∧ f.join.task = t.id ∧ f.join.attempt = t.joinAttempt + 1 ∧
-    f.join.place = firstAttesting t
+    f.join.place = rejoinPlace t
 
 /-- `t`'s step ended, passed, carrying its row's claim and record. -/
 def EndsStep (s : State) (t : Task) (l : List Effect) : Prop :=

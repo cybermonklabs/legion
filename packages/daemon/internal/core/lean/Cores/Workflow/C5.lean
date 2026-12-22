@@ -2748,7 +2748,7 @@ theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A
   have htells : Ok s e A (afterFailureTells st ti) := by
     unfold afterFailureTells failedTells
     exact forIn_inv (Ok s e A) hw fun _ _ _ hp => Ok.tellInputHead hp
-  rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
+  cases hv : aTaskVerifies st.s.tasks
   · rw [returnAttested_external_trace st ti c hf hv, returnInputTrace_loop]
     exact forIn_inv (Ok s e A) htells fun _ _ p hp =>
       Ok.returnInputStep hp fun hd => ⟨Or.inl ⟨(hin hd).1, (hin hd).2.1⟩, (hin hd).2.2 ▸ ha⟩

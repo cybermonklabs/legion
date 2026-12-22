@@ -74,6 +74,7 @@ def ReturnExact (rw : ReturnFn) : Prop :=
     (st.s.tasks.getD ti default).line.length < 2 ^ 62 → ImplementsAtSteps (st.s.tasks.getD ti default) →
     Working (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» →
     (0 < rt → Working (st.s.tasks.getD ti default) rt) →
+    NoExternalFailure st ti →
     let T := st.s.tasks.getD ti default
     let out := rw st ti rt c reason ended worked
     let d := (out.s.tasks.getD ti default).«at»
@@ -100,6 +101,7 @@ def ReturnExactR3 (rw : ReturnFn) : Prop :=
     (st.s.tasks.getD ti default).line.length < 2 ^ 62 → ImplementsAtSteps (st.s.tasks.getD ti default) →
     Working (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» →
     (0 < rt → Working (st.s.tasks.getD ti default) rt) →
+    NoExternalFailure st ti →
     let T := st.s.tasks.getD ti default
     let out := rw st ti rt c reason ended worked
     let d := (out.s.tasks.getD ti default).«at»
@@ -123,6 +125,7 @@ def ReturnExactR2 (rw : ReturnFn) : Prop :=
     (st.s.tasks.getD ti default).line.length < 2 ^ 62 → ImplementsAtSteps (st.s.tasks.getD ti default) →
     Working (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» →
     (0 < rt → Working (st.s.tasks.getD ti default) rt) →
+    NoExternalFailure st ti →
     let T := st.s.tasks.getD ti default
     let out := rw st ti rt c reason ended worked
     let d := (out.s.tasks.getD ti default).«at»
@@ -387,13 +390,13 @@ theorem enteredAs_owed_sub {X Y : Stepping} {t : Task} {c : Handoff} {reason : S
 
 /-! ## The theorem -/
 
-theorem return_exact : ReturnExact returnWork := by
-  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+theorem return_own_exact : ReturnExact returnWork := by
+  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt hOwn
   simp only []
   generalize hTdef : st.s.tasks.getD ti default = T at himp hok hN hsteps hw hwrt hfirst
   obtain ⟨hspec, hne⟩ := returnPlace_spec T rt hok hN
   have heq := returnWork_eq st ti rt c reason ended worked
-    (returnAttested_implements c (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hne)
+    (returnAttested_own_only c hOwn) (by rw [hTdef]; exact hne)
   rw [hTdef] at heq
   let P := returnPlace T rt
   obtain ⟨ow, M, hL, hsub, -, hM⟩ := leftFrom_shape st T P
@@ -483,7 +486,10 @@ theorem return_exact : ReturnExact returnWork := by
     simp only [List.append_assoc]
     exact List.drop_left
 
-theorem return_whole : ReturnWhole returnWork := ⟨return_rule, return_exact⟩
+theorem return_exact : ReturnExact returnWork ∧ ListedReturnRule returnWork :=
+  ⟨return_own_exact, return_listed_rule⟩
+
+theorem return_whole : ReturnWhole returnWork := ⟨return_own_rule, return_own_exact⟩
 
 /-- info: 'Workflow.Rows.ReturnRule.return_whole' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms return_whole
@@ -492,8 +498,8 @@ theorem return_whole : ReturnWhole returnWork := ⟨return_rule, return_exact⟩
 
 /-- `ReturnExact` implies the statement before its exact list. -/
 theorem returnExact_r3 {rw : ReturnFn} (h : ReturnExact rw) : ReturnExactR3 rw := by
-  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  have h' := h st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt hOwn
+  have h' := h st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt hOwn
   exact ⟨h'.1, h'.2.1, h'.2.2.1, h'.2.2.2.1⟩
 
 /-- info: 'Workflow.Rows.ReturnRule.returnExact_r3' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -519,8 +525,8 @@ theorem opensAfter_append_right {issue owner : String} {l m : List Effect} (hl :
 
 /-- The statement before the exact list implies the statement the second re-check read. -/
 theorem returnExactR3_r2 {rw : ReturnFn} (h : ReturnExactR3 rw) : ReturnExactR2 rw := by
-  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  have h' := h st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt hOwn
+  have h' := h st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt hOwn
   simp only [] at h' ⊢
   generalize rw st ti rt c reason ended worked = out at h' ⊢
   obtain ⟨hs, hwr, ⟨m, hm⟩, ho⟩ := h'
