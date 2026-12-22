@@ -1,0 +1,14 @@
+--- a/packages/daemon/internal/agentsession/gateway/gateway.go
++++ b/packages/daemon/internal/agentsession/gateway/gateway.go
+@@ -193,10 +193,7 @@
+ 	}
+ 	identities := make([]tokenCaller, 0, len(callers))
+ 	seen := make(map[[sha256.Size]byte]event.Actor, len(callers))
+-	for i, caller := range callers {
+-		if !directActor(caller.Actor) {
+-			return fmt.Errorf("gateway: caller %d has invalid actor %q; name a person or service", i+1, caller.Actor)
+-		}
++	for _, caller := range callers {
+ 		if len(caller.Token) == 0 {
+ 			return fmt.Errorf("gateway: caller %s has an empty token", caller.Actor)
+ 		}

@@ -19,11 +19,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -358,7 +359,7 @@ func (r *retroRig) expireLinger(t *testing.T) {
 // is written beside these and is no part of what the retro's end reads.
 func (r *retroRig) readmits(t *testing.T, key string) {
 	t.Helper()
-	if err := store.Transact(r.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(r.pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(r.engine.OpenFact(t.Context()), testpg.ForProject(r.pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := r.engine.store.Issue(ctx, tx, key)
 		if err != nil || stored == nil {
 			return fmt.Errorf("read %s: %v", key, err)
@@ -394,14 +395,16 @@ func (r *retroRig) mark(t *testing.T) int64 {
 }
 
 // closeOnChecks is what closes key once its merge stood it in verifying at run: the outbox's read
-// of its checks, which finds no check and no child and opens the production check, the tester's
-// pass of that check's first look, and the read after the pass, which closes it.
-func (r *retroRig) closeOnChecks(t *testing.T, key string, run uint64) {
+// of its checks, which answers checks (none where none is given) and lists no child and opens the
+// production check, the tester's pass of that check's first look, and the read after the pass,
+// which closes it. An issue with an open check row lists that check passing, since a read answers
+// the row only through its check (CL-27).
+func (r *retroRig) closeOnChecks(t *testing.T, key string, run uint64, checks ...dispatch.CheckBlock) {
 	t.Helper()
 	issueStandsIn(t, r.pool, key, phase.Verifying)
 	read := func(id string, after time.Duration) {
 		r.apply(id, intake.CloseChecksRead{Issue: key, Generation: run, ReadAt: r.clock.now.Add(after),
-			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}})
+			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key, Checks: checks}}})
 	}
 	read("read:"+key, time.Second)
 	check := productionCheck(t, r.pool, key)
@@ -1195,7 +1198,9 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 			r.closeOnChecks(t, "LEGION-209", 3)
 			assertNoRetroQueued(t, r.pool, "LEGION-209", mark)
-			assertClosedAsToday(t, r.pool, "LEGION-209", mark, 0, 0)
+			// The production check's close in verifying queues the suspension while the tree
+			// lingers (checkClosed); the member's close on its checks queues none.
+			assertClosedAsToday(t, r.pool, "LEGION-209", mark, 0, 1)
 			assertRetroHad(t, r.pool, "LEGION-209", 3)
 		}},
 		row{"c26 an issue in merging with an open pull request, a person's done", func(t *testing.T) {
@@ -1258,7 +1263,9 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.readChecks("read-the-pass:LEGION-208", "LEGION-208", 2, passing("c-after", "merge-42"))
 			r.at(bound + 4*time.Minute)
 			mark := r.mark(t)
-			r.closeOnChecks(t, "LEGION-208", 2)
+			// The change's reason, c-after's fail, stays an open row until a read lists c-after
+			// passing (CL-27), so the close's reads list it.
+			r.closeOnChecks(t, "LEGION-208", 2, passing("c-after", "merge-42"))
 			lingering(t, r.pool, "LEGION-208")
 			assertRetroOwed(t, r.pool, "LEGION-208", 2, mark)
 			if got := rowsSince(t, r.pool, "LEGION-208", string(record.OutboxKindIssueSuspend), mark); len(got) != 0 {
@@ -1535,7 +1542,7 @@ func TestARetroAfterACloseThatNobodyReportsEndsAtItsBound(t *testing.T) {
 
 	r.at(RetroAfterCloseBound - time.Hour)
 	early := lastOutboxID(t, r.pool)
-	_, err := intake.ApplyFact(context.Background(), countedFixturePool(r.pool), "outbox", "retro-bound:LEGION-209:3", ended, r.engine, admissionStub{})
+	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "outbox", "retro-bound:LEGION-209:3", ended, r.engine, admissionStub{})
 	if !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the bound's fact an hour before the bound = %v, want a wait", err)
 	}
@@ -1702,7 +1709,7 @@ func TestALingersEndAtItsDeadlineDefersOnlyTheCloseOfAnOpenRetrosIssue(t *testin
 		t.Fatalf("the root's run_retros row after its close = %+v (found %t), want its retro after the close open", row, found)
 	}
 	apply := func(id string, fact intake.LingerExpired) error {
-		_, err := intake.ApplyFact(context.Background(), countedFixturePool(r.pool), "outbox", id, fact, r.engine, admissionStub{})
+		_, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "outbox", id, fact, r.engine, admissionStub{})
 		return err
 	}
 	// closes counts the tree_close rows of each issue and role, and the workspace removals of each
@@ -1980,7 +1987,7 @@ func (h *hourAfterRetros) after(d time.Duration) { h.clock.now = h.ended.Add(d) 
 
 // fromOutbox applies fact under id as the outbox applies a row's fact, and answers its error.
 func (h *hourAfterRetros) fromOutbox(id string, fact intake.Fact) error {
-	_, err := intake.ApplyFact(context.Background(), countedFixturePool(h.pool), "outbox", id, fact, h.engine, admissionStub{})
+	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(h.pool), "outbox", id, fact, h.engine, admissionStub{})
 	return err
 }
 

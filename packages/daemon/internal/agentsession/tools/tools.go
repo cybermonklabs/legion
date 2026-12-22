@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/filetool"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolargs"
 )
 
 // Tool is one tool as the model is offered it, and where it runs.
@@ -255,27 +256,11 @@ func check(t Tool, args json.RawMessage) (time.Duration, error) {
 		_, err := checkTask(args)
 		return 0, err
 	case Notes:
-		_, err := decode[notesArgs](args)
+		_, err := toolargs.Decode[notesArgs](args)
 		return 0, err
 	case History:
-		_, err := decode[historyArgs](args)
+		_, err := toolargs.Decode[historyArgs](args)
 		return 0, err
 	}
 	return t.Deadline, nil
-}
-
-// required is implemented by an argument type whose fields the model must give.
-type required interface{ missing() string }
-
-func decode[T required](args json.RawMessage) (T, error) {
-	var v T
-	dec := json.NewDecoder(bytes.NewReader(args))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&v); err != nil {
-		return v, fmt.Errorf("the arguments do not fit the tool: %w", err)
-	}
-	if name := v.missing(); name != "" {
-		return v, fmt.Errorf("the arguments miss %s", name)
-	}
-	return v, nil
 }

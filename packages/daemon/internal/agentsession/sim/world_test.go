@@ -349,6 +349,9 @@ type execLog struct {
 	hold func(key string) bool
 	// started, when set, is told of each tool_started as it commits, before its tool runs.
 	started func(call string, epoch, seq int64)
+	// A schedule may hold an already-dispatched store request independently of caller cancellation.
+	heldWriteContext context.Context
+	heldWriteDone    func()
 }
 
 func (l *execLog) held(key string) bool { return l.hold == nil || l.hold(key) }
@@ -356,6 +359,10 @@ func (l *execLog) held(key string) bool { return l.hold == nil || l.hold(key) }
 func (l *execLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
 	for _, ev := range evs {
 		if key := "write/" + callOf(ev); ev.Kind == event.KindToolStarted && l.held(key) {
+			if l.heldWriteContext != nil {
+				ctx = l.heldWriteContext
+				defer l.heldWriteDone()
+			}
 			if err := l.gate.wait(ctx, key); err != nil {
 				return nil, err
 			}

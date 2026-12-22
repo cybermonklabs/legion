@@ -20,6 +20,8 @@
       "Cores.AgentSession.Faults.CompactFailedEndsAtOnce",
       "Cores.AgentSession.Faults.CompactSplits",
       "Cores.AgentSession.Faults.EndsTurnIgnored",
+      "Cores.AgentSession.Faults.EndsTurnEarly",
+      "Cores.AgentSession.Faults.ModelCallAfterEnd",
       "Cores.AgentSession.Faults.ListsUnseenInput",
       "Cores.AgentSession.Faults.LimitKillsNothing",
       "Cores.AgentSession.Faults.NoLeaseCheck",
@@ -137,6 +139,26 @@
     }
   ],
   "faults": [
+    {
+      "id": "lean-ends-turn-early",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.EndsTurnEarly",
+      "refutes": "AgentSession.endsTurnAfterAllResults",
+      "witness": "AgentSession.Faults.EndsTurnEarly.breaks_endsTurnAfterAllResults",
+      "test": "TestLean_Faults_EndsTurnEarly_breaks",
+      "valid": "AgentSession.Faults.EndsTurnEarly.valid",
+      "valid_test": "TestLean_Faults_EndsTurnEarly_valid"
+    },
+    {
+      "id": "lean-model-call-after-end",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.ModelCallAfterEnd",
+      "refutes": "AgentSession.endsTurnAfterAllResults",
+      "witness": "AgentSession.Faults.ModelCallAfterEnd.breaks_endsTurnAfterAllResults",
+      "test": "TestLean_Faults_ModelCallAfterEnd_breaks",
+      "valid": "AgentSession.Faults.ModelCallAfterEnd.valid",
+      "valid_test": "TestLean_Faults_ModelCallAfterEnd_valid"
+    },
     {
       "id": "lean-no-lease-check",
       "kind": "lean",

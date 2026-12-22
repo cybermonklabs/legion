@@ -19,9 +19,9 @@ const connectedAnswerWithin = 100 * time.Millisecond
 // answers holds that lock for seconds on end. Connected must answer through it: its readers -
 // /healthz, the keeper's pass and dispatch/outbox's lease checks - read it on their own loops, so a
 // read that waits for the dial stalls them with it.
+//
+//nolint:paralleltest // each Connected read must answer within connectedAnswerWithin (100 ms), a wall-clock bound.
 func TestConnectedAnswersWhileAReconnectDialHangs(t *testing.T) {
-	// Not parallel: each Connected read must answer within connectedAnswerWithin (100 ms), a
-	// wall-clock bound.
 	_, uri := startNATS(t)
 	proxy := startRelayProxy(t, uri)
 	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.WithName(t.Name()))
@@ -35,7 +35,7 @@ func TestConnectedAnswersWhileAReconnectDialHangs(t *testing.T) {
 
 	// Every connection from here is held before the proxy dials the server, so the reconnect
 	// reaches no INFO and hangs with the connection's lock held.
-	proxy.delay.Store(int64(time.Minute))
+	proxy.hold()
 	proxy.drop()
 	awaitHeldConnectionLock(t, client.Conn)
 
@@ -50,7 +50,7 @@ func TestConnectedAnswersWhileAReconnectDialHangs(t *testing.T) {
 
 	// The reconnect that lands is what puts the answer back: a flag the callbacks stopped keeping
 	// current would leave the client reading disconnected for the rest of its life.
-	proxy.delay.Store(0)
+	proxy.open()
 	waitFor(t, "the client to read connected again once its link is back", client.Connected)
 }
 

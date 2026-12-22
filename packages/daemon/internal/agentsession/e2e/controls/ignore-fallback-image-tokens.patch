@@ -1,0 +1,9 @@
+--- a/packages/daemon/internal/agentsession/modelcall/modelcall.go
++++ b/packages/daemon/internal/agentsession/modelcall/modelcall.go
+@@ -166,5 +166,5 @@
+ 				// Omitting images can make an otherwise oversized request sendable.
+ 				size = RequestTokens(req, route.Model.Endpoint.Kind)
+-			case i > 0 && images > 0:
++			case false && i > 0 && images > 0:
+ 				// The fallback's image cost can raise the estimate, but not erase measured usage.
+ 				size = max(size, RequestTokens(req, route.Model.Endpoint.Kind))

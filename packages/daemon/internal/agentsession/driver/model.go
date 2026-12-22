@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -150,6 +151,8 @@ func (s *session) modelFinished(r modelResult) error {
 	if err := s.catchUp(); err != nil {
 		return err
 	}
+	// A failed attempt the step retries is fed as no core event, so judge its spend here.
+	s.stopAtCostLimit()
 	if !retry || !s.stillCalling(e) {
 		return nil
 	}
@@ -228,16 +231,35 @@ func (s *session) compactAt() int {
 	return int(float64(s.routes[0].Entry.ContextWindow) * windowShare)
 }
 
-// compact writes the checkpoint Step asked for: the items that open the next window, by the
-// methods of the definition's compaction order for the request in turn until one produces them;
-// the core's state and the facts as of CoversTo, so a resume from it reports the same sums; the
-// head of the next window; what the method spent; and each method that fell through, with why and
-// what it spent. When none does, it writes one compaction_failed, which tells Step, and so ends a
-// running turn with context_overflow.
+// compact tries each method in order until the next request fits the compaction threshold.
+// If no method fits, keep the smallest usable checkpoint; only a failure of every method
+// leaves the session without a checkpoint.
 func (s *session) compact(e core.Compact) error {
 	order := s.def.CompactionOrder(event.Method(e.Method))
 	attempts := []event.Attempt{}
 	var spent event.Usage
+	type candidate struct {
+		method  event.Method
+		items   []event.Item
+		usage   event.Usage
+		tokens  int
+		attempt int
+	}
+	var best candidate
+	var haveCheckpoint bool
+	at := s.compactAt()
+	if window := s.largestRouteWindow(); at <= 0 || (window > 0 && window < at) {
+		at = window
+	}
+	head := s.newWindowHead()
+	sizing := s.imageEstimate()
+	base := windowHeadTokens(&head)
+	// Metering after CoversTo describes the old request, not the new checkpoint.
+	for _, ev := range s.window.Events {
+		if ev.Seq > e.CoversTo {
+			base += sizing.eventTokens(ev)
+		}
+	}
 	for _, method := range order {
 		items, usage, err := s.windowItems(method, e.CoversTo)
 		spent = addUsage(spent, usage)
@@ -249,8 +271,24 @@ func (s *session) compact(e core.Compact) error {
 			attempts = append(attempts, event.Attempt{Method: method, Reason: err.Error(), Usage: usage})
 			continue
 		}
+		size := base + sizing.itemTokens(items)
+		current := candidate{method, items, usage, size, len(attempts)}
+		if at <= 0 || size <= at {
+			best, haveCheckpoint = current, true
+			break
+		}
+		if !haveCheckpoint || size < best.tokens {
+			best, haveCheckpoint = current, true
+		}
+		attempts = append(attempts, event.Attempt{Method: method, Usage: usage,
+			Reason: fmt.Sprintf("left the request at about %d tokens, above the compaction size %d", size, at)})
+	}
+	if haveCheckpoint {
+		if best.attempt < len(attempts) {
+			attempts = slices.Delete(attempts, best.attempt, best.attempt+1)
+		}
 		state, f := s.at(e.CoversTo)
-		ev, err := reqctx.Checkpoint(method, e.CoversTo, items, core.EncodeState(state), s.newWindowHead())
+		ev, err := reqctx.Checkpoint(best.method, e.CoversTo, best.items, core.EncodeState(state), head)
 		if err != nil {
 			return err
 		}
@@ -258,7 +296,7 @@ func (s *session) compact(e core.Compact) error {
 		if err != nil {
 			return err
 		}
-		cp.Attempts, cp.Usage = attempts, usage
+		cp.Attempts, cp.Usage = attempts, best.usage
 		f.stamp(&cp)
 		if ev, err = event.New(event.KindCheckpoint, event.AuthorDriver, cp); err != nil {
 			return err
@@ -272,6 +310,14 @@ func (s *session) compact(e core.Compact) error {
 		Reason: "no method of the order produced a checkpoint"})
 }
 
+func (s *session) largestRouteWindow() int {
+	window := 0
+	for _, route := range s.routes {
+		window = max(window, route.Entry.ContextWindow)
+	}
+	return window
+}
+
 // windowItems runs one compaction method, and answers what its model calls spent.
 func (s *session) windowItems(method event.Method, coversTo int64) ([]event.Item, event.Usage, error) {
 	switch method {
@@ -280,7 +326,18 @@ func (s *session) windowItems(method event.Method, coversTo int64) ([]event.Item
 		return items, event.Usage{}, err
 	case event.MethodSoft:
 		var spent event.Usage
-		items, err := reqctx.Soft(s.ctx(), s.window, coversTo, func(ctx context.Context, req modelcall.Request) (string, error) {
+		window := s.largestRouteWindow()
+		output := s.d.cfg.OutputTokens
+		if window > 0 {
+			// The regular reply allowance can exceed a small route's whole context.
+			output = min(output, max(1, window/8))
+			if window <= output {
+				return nil, spent, errors.New("no model window can fit a soft compaction request")
+			}
+		}
+		input := max(0, window-output)
+		items, err := reqctx.Soft(s.ctx(), s.window, coversTo, input, func(ctx context.Context, req modelcall.Request) (string, error) {
+			req.OutputTokens = output
 			summary, usage, err := s.summarize(ctx, req)
 			spent = addUsage(spent, usage)
 			return summary, err
@@ -296,8 +353,9 @@ func (s *session) summarize(ctx context.Context, req modelcall.Request) (string,
 	if s.setupErr != nil {
 		return "", event.Usage{}, s.setupErr
 	}
-	req.Time, req.OutputTokens = s.d.cfg.ModelTime, s.d.cfg.OutputTokens
-	out, err := s.client().Call(ctx, s.routes, 0, func(modelcall.Route) (modelcall.Request, error) { return req, nil }, nil)
+	req.Time = s.d.cfg.ModelTime
+	size := modelcall.RequestTokens(req, s.apiKind()) + req.OutputTokens
+	out, err := s.client().Call(ctx, s.routes, size, func(modelcall.Route) (modelcall.Request, error) { return req, nil }, nil)
 	var spent event.Usage
 	for _, a := range out.Attempts {
 		u := a.Result.Step.Usage

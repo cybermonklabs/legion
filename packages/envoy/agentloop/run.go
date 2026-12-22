@@ -190,15 +190,12 @@ func (req Request) validate() error {
 	}
 	named := make(map[string]bool, len(req.Tools))
 	for _, t := range req.Tools {
-		switch {
-		case t.Name == "":
-			return errors.New("agentloop: a tool has no name")
-		case t.Run == nil:
-			return fmt.Errorf("agentloop: tool %s runs nothing", t.Name)
-		case named[t.Name]:
-			return fmt.Errorf("agentloop: tool %s is registered twice", t.Name)
+		if err := rememberToolName(named, t.Name, "registered"); err != nil {
+			return err
 		}
-		named[t.Name] = true
+		if t.Run == nil {
+			return fmt.Errorf("agentloop: tool %s runs nothing", t.Name)
+		}
 	}
 	return nil
 }
@@ -714,7 +711,7 @@ func (r *run) prepareStep(state aisdk.PrepareStepState) (*aisdk.PrepareStepResul
 		result.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceRequired}
 	}
 	messages := state.Messages
-	if anthropicKind(r.kind) && !r.req.NoCache && len(messages) > 0 {
+	if r.marksNewest(r.req.NoCache, messages) {
 		messages = slices.Clone(messages)
 		sdk := anthropicSDK()
 		for i := afterHistory(messages, r.history); i < len(messages); i++ {
@@ -731,6 +728,10 @@ func (r *run) prepareStep(state aisdk.PrepareStepState) (*aisdk.PrepareStepResul
 		result.Messages = slices.Concat(messages, []provider.Message{provider.UserText(r.req.LastCall)})
 	}
 	return result, nil
+}
+
+func (c *caller) marksNewest(noCache bool, messages []provider.Message) bool {
+	return anthropicKind(c.kind) && !noCache && len(messages) > 0
 }
 
 // afterHistory is the index, in a step's messages, of the first message after the run's own
@@ -1089,8 +1090,8 @@ func priced(usage provider.Usage, price Price) Usage {
 	}
 	counts := Usage{
 		Input: input, Output: output, CacheWrite: write, CacheRead: read,
-		Reasoning: reasoning,
-		Metered:   slices.ContainsFunc(counted, func(n *int) bool { return n != nil }),
+		Reasoning: reasoning, ReasoningReported: reasoningReported(usage),
+		Metered: slices.ContainsFunc(counted, func(n *int) bool { return n != nil }),
 	}
 	counts.CostUSD = price.cost(counts)
 	return counts
@@ -1120,22 +1121,44 @@ func reasoningApart(raw json.RawMessage) int {
 	return 0
 }
 
-// SumUsage is two usages added, their costs included; the sum is metered where either side is.
+// reasoningReported says the provider reported a call's reasoning, 0 included. The Chat
+// Completions SDK gives a reasoning count of 0 for a usage that holds no
+// completion_tokens_details.reasoning_tokens, so a usage of that protocol's shape, raw as the
+// provider sent it, reports it only where it holds that field; another protocol's SDK gives a
+// count only where its provider sent one.
+func reasoningReported(usage provider.Usage) bool {
+	if usage.OutputTokens.Reasoning == nil {
+		return false
+	}
+	var chat struct {
+		Prompt  *int `json:"prompt_tokens"`
+		Details *struct {
+			Reasoning *int `json:"reasoning_tokens"`
+		} `json:"completion_tokens_details"`
+	}
+	if len(usage.Raw) == 0 || json.Unmarshal(usage.Raw, &chat) != nil || chat.Prompt == nil {
+		return true
+	}
+	return chat.Details != nil && chat.Details.Reasoning != nil
+}
+
+// SumUsage is two usages added, their costs included; the sum is metered where either side is,
+// and its reasoning reported where either side's is.
 func SumUsage(a, b Usage) Usage {
 	return Usage{
 		Input: a.Input + b.Input, Output: a.Output + b.Output,
 		CacheWrite: a.CacheWrite + b.CacheWrite, CacheRead: a.CacheRead + b.CacheRead,
-		Reasoning: a.Reasoning + b.Reasoning,
-		CostUSD:   a.CostUSD + b.CostUSD,
-		Metered:   a.Metered || b.Metered,
+		Reasoning: a.Reasoning + b.Reasoning, ReasoningReported: a.ReasoningReported || b.ReasoningReported,
+		CostUSD: a.CostUSD + b.CostUSD,
+		Metered: a.Metered || b.Metered,
 	}
 }
 
 // openaiEffort is the loop's own effort words in OpenAI's: a model asked for no reasoning at all
-// is configured "off", which both of OpenAI's protocols name "none". Every other word is the
-// provider's own and rides as it is.
+// is configured "off" or EffortThinkingOff, which both of OpenAI's protocols name "none". Every
+// other word is the provider's own and rides as it is.
 func openaiEffort(effort string) string {
-	if effort == "off" {
+	if effort == "off" || effort == EffortThinkingOff {
 		return "none"
 	}
 	return effort

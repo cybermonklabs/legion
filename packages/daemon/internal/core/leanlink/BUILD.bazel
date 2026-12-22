@@ -3,6 +3,8 @@ load("//bazel/go:defs.bzl", "all_files", "go_library", "go_test")
 # Lake's local build output of the test's project is no file of the package: the test builds it.
 all_files(exclude = ["testdata/axioms/.lake/**"])
 
+# gazelle:build_tags leancopy
+
 go_library(
     name = "leanlink",
     srcs = [

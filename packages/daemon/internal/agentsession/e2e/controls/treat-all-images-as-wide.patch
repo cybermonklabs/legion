@@ -1,0 +1,9 @@
+--- a/packages/daemon/internal/agentsession/modelcall/images.go
++++ b/packages/daemon/internal/agentsession/modelcall/images.go
+@@ -97,5 +97,5 @@
+ 	if anthropicImages(p.route.Model.Endpoint.Kind) {
+ 		cfg, err := imageConfig(data)
+-		wide := err != nil || max(cfg.Width, cfg.Height) > manyImageMaxSide
++		wide := true || err != nil || max(cfg.Width, cfg.Height) > manyImageMaxSide
+ 		if p.sent >= manyImageThreshold && (p.wide || wide) {
+ 			return "would exceed Anthropic's many-image dimension limit"

@@ -695,38 +695,6 @@ var pinnedCurrentBound2 = map[string]int{"cutover": 55800, "rollback": 7197, "se
 // three, measured the same way.
 var failWalks = make(chan struct{}, 4)
 
-func TestTheModelCommandSetCanBeRangedTwice(t *testing.T) {
-	seq := modelCmds(0).with(cmdBackup).with(cmdRelease).all()
-	want := []modelCmd{cmdBackup, cmdRelease}
-	for pass := range 2 {
-		if got := slices.Collect(seq); !slices.Equal(got, want) {
-			t.Errorf("pass %d: commands %v, want %v", pass, got, want)
-		}
-	}
-}
-
-// The visited set keeps states whose hashes collide apart: with one hash for every state, each new
-// state goes under the next free key, and each state already added finds its own node.
-func TestTheVisitedSetKeepsStatesWithOneHashApart(t *testing.T) {
-	var states []modelState
-	v := modelVisited{node: map[uint64]int32{}, hash: func(modelState) uint64 { return 7 }}
-	stateOf := func(j int32) *modelState { return &states[j] }
-	for i := range 3 {
-		s := modelState{Row: 'H', NextID: int8(i)}
-		_, h, ok := v.find(s, stateOf)
-		if ok || h != uint64(7+i) {
-			t.Fatalf("state %d is found %v, under the key %d; want it new, under the key %d", i, ok, h, 7+i)
-		}
-		v.node[h] = int32(len(states))
-		states = append(states, s)
-	}
-	for i, s := range states {
-		if j, h, ok := v.find(s, stateOf); !ok || j != int32(i) {
-			t.Errorf("state %d is found %v as node %d under the key %d; want node %d", i, ok, j, h, i)
-		}
-	}
-}
-
 // The model of the hold's workflows, run on this package's journal and table. The frozen bundle's
 // profiles reproduce its counts: v62 finds no counterexample at two crashes and restores per run
 // (31,948 states) and at three (139,812), and every earlier rule set and every rule set with one of

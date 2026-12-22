@@ -293,6 +293,25 @@ func TestARouteWhoseWindowCannotHoldTheRequestIsSkipped(t *testing.T) {
 	}
 }
 
+func TestVisionFallbackKeepsTheMeasuredSizeFloor(t *testing.T) {
+	t.Parallel()
+	primary := newStandIn(t, status(529, "overloaded_error", "Overloaded"))
+	small := newStandIn(t, status(400, "invalid_request_error", "prompt is too long"))
+	large := newStandIn(t, textAndCall("large served"))
+	_, routes := deployment(t, primary, small, large)
+	for i, window := range []int{2000, 800, 4000} {
+		routes[i].Entry = agentdef.ModelEntry{ContextWindow: window, Vision: true}
+	}
+	req := request()
+	req.Input[0].Blocks = append(req.Input[0].Blocks, agentloop.Block{
+		Kind: agentloop.ImageBlock, MediaType: "image/gif", Data: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
+	})
+	out, err := Client{}.Call(t.Context(), routes, 1000, same(req), nil)
+	if err != nil || out.Answer == nil || out.Answer.Route.Provider != "p3" || small.requests() != 0 {
+		t.Fatalf("answer %+v (%v), small route got %d requests; want p3 without calling p2", out.Answer, err, small.requests())
+	}
+}
+
 // same is a build that sends every route req.
 func same(req Request) func(Route) (Request, error) {
 	return func(Route) (Request, error) { return req, nil }

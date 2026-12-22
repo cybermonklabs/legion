@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolargs"
 )
 
 type taskArgs struct {
@@ -19,12 +20,12 @@ type taskArgs struct {
 	Detached bool     `json:"detached"`
 }
 
-func (a taskArgs) missing() string {
+func (a taskArgs) Missing() string {
 	return firstOf(when(!a.Fork && a.Agent == "", "agent"), when(a.Task == "", "task"))
 }
 
 func checkTask(args json.RawMessage) (taskArgs, error) {
-	a, err := decode[taskArgs](args)
+	a, err := toolargs.Decode[taskArgs](args)
 	if a.Fork && a.Agent != "" {
 		return a, fmt.Errorf("a forked subagent runs this session's agent; leave agent empty")
 	}
@@ -35,7 +36,7 @@ type notesArgs struct {
 	Text *string `json:"text"`
 }
 
-func (a notesArgs) missing() string { return when(a.Text == nil, "text") }
+func (a notesArgs) Missing() string { return when(a.Text == nil, "text") }
 
 type historyArgs struct {
 	FromSeq   int64  `json:"from_seq"`
@@ -45,7 +46,7 @@ type historyArgs struct {
 	ToChunk   int    `json:"to_chunk"`
 }
 
-func (a historyArgs) missing() string {
+func (a historyArgs) Missing() string {
 	if a.CallID != "" {
 		return when(a.ToChunk <= a.FromChunk, "to_chunk past from_chunk")
 	}
@@ -95,15 +96,22 @@ const (
 	historyChunks    = 1
 )
 
-// RunDriver runs the driver-side call callID: a log tool here, a compiled-in tool through its Run.
-// A refusal the model should read is a result with isError; an error is the session's failure, such
-// as a lost lease, which ends the turn rather than answer it.
-func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, name string, args json.RawMessage) (event.CallToolResult, error) {
-	refuse := func(err error) (event.CallToolResult, error) {
-		return event.TextResult(fmt.Sprintf("%s: %v", name, err), true), nil
+// DriverResult distinguishes a harness refusal from a tool's execution error.
+type DriverResult struct {
+	event.CallToolResult
+	Refused bool
+}
+
+// RunDriver runs a log tool or calls a compiled-in tool's Run. Only a refusal
+// by the harness sets Refused; a tool that ran can still return IsError.
+// A Go error is a session failure, such as a lost lease.
+func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, name string, args json.RawMessage) (DriverResult, error) {
+	refuse := func(err error) (DriverResult, error) {
+		return DriverResult{CallToolResult: event.TextResult(fmt.Sprintf("%s: %v", name, err), true), Refused: true}, nil
 	}
 	if t, ok := r.Lookup(name); ok && t.Run != nil {
-		return t.Run(ctx, args)
+		result, err := t.Run(ctx, args)
+		return DriverResult{CallToolResult: result}, err
 	}
 	switch name {
 	case Task:
@@ -120,20 +128,20 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 		}
 		id, err := s.StartChild(ctx, Child{Key: callID, Agent: a.Agent, Fork: a.Fork, Task: a.Task, Tools: granted, Depth: env.Depth - 1, Detached: a.Detached})
 		if err != nil {
-			return event.CallToolResult{}, err
+			return DriverResult{}, err
 		}
-		return TaskStartedResult(id, a.Agent, a.Fork), nil
+		return DriverResult{CallToolResult: TaskStartedResult(id, a.Agent, a.Fork)}, nil
 	case Notes:
-		a, err := decode[notesArgs](args)
+		a, err := toolargs.Decode[notesArgs](args)
 		if err != nil {
 			return refuse(err)
 		}
 		if err := s.SaveNotes(ctx, *a.Text); err != nil {
-			return event.CallToolResult{}, err
+			return DriverResult{}, err
 		}
-		return event.TextResult(fmt.Sprintf("Saved the notes document (%d bytes).", len(*a.Text)), false), nil
+		return DriverResult{CallToolResult: event.TextResult(fmt.Sprintf("Saved the notes document (%d bytes).", len(*a.Text)), false)}, nil
 	case History:
-		a, err := decode[historyArgs](args)
+		a, err := toolargs.Decode[historyArgs](args)
 		if err != nil {
 			return refuse(err)
 		}
@@ -141,32 +149,34 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 			to := min(a.ToChunk, a.FromChunk+historyChunks)
 			data, err := s.Chunks(ctx, a.CallID, a.FromChunk, to)
 			if err != nil {
-				return event.CallToolResult{}, err
+				return DriverResult{}, err
 			}
 			text := event.ValidText(data)
 			if to < a.ToChunk {
 				text += fmt.Sprintf("\n[read on from chunk %d]\n", to)
 			}
-			return event.TextResult(text, false), nil
+			return DriverResult{CallToolResult: event.TextResult(text, false)}, nil
 		}
 		to := a.FromSeq + min(a.ToSeq-a.FromSeq, historyEvents)
 		events, err := s.Range(ctx, a.FromSeq, to)
 		if err != nil {
-			return event.CallToolResult{}, err
+			return DriverResult{}, err
 		}
 		var next int64
 		if len(events) > historyEvents {
 			next = events[historyEvents].Seq
 			events = events[:historyEvents]
+		} else if len(events) == historyEvents && events[len(events)-1].Seq < a.ToSeq {
+			next = events[len(events)-1].Seq + 1
 		}
 		var abandoned []int64
 		if len(events) != 0 {
 			abandoned, err = s.Abandoned(ctx, events[0].Seq, events[len(events)-1].Seq)
 			if err != nil {
-				return event.CallToolResult{}, err
+				return DriverResult{}, err
 			}
 		}
-		return event.TextResult(renderHistory(events, abandoned, next), false), nil
+		return DriverResult{CallToolResult: event.TextResult(renderHistory(events, abandoned, next), false)}, nil
 	}
 	return refuse(fmt.Errorf("no driver tool %q", name))
 }

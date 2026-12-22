@@ -310,7 +310,7 @@ func (g *gen) answer(e agentsession.Effect) {
 		r := agentsession.Reply{Seq: g.nextSeq(), Turn: e.Turn, Step: e.Step}
 		switch g.src.intn(8) {
 		case 0:
-			r.Fault = agentsession.Fault(1 + g.src.intn(int(agentsession.FaultRefusedLoop)))
+			r.Fault = agentsession.FaultCostLimit + agentsession.Fault(g.src.intn(int(agentsession.FaultRefusedLoop-agentsession.FaultCostLimit)+1))
 		case 1, 2:
 			r.Final = true
 		case 3:
@@ -426,9 +426,9 @@ func (g *gen) junk() {
 	case 4:
 		g.add(agentsession.Reply{Seq: seq, Turn: g.s.Turn, Step: g.s.Step, Final: true})
 	case 5:
-		g.add(agentsession.CancelApplied{Seq: seq, Turn: g.s.Turn, Code: agentsession.TurnCode(g.src.intn(9))})
+		g.add(agentsession.CancelApplied{Seq: seq, Turn: g.s.Turn, Code: g.turnCode()})
 	case 6:
-		g.add(agentsession.TurnEnded{Seq: seq, Turn: g.s.Turn, Code: agentsession.TurnCode(g.src.intn(9))})
+		g.add(agentsession.TurnEnded{Seq: seq, Turn: g.s.Turn, Code: g.turnCode()})
 	case 7:
 		g.add(agentsession.Checkpoint{Seq: seq, CoversTo: int64(g.src.intn(int(g.seq) + 1))})
 	case 8:
@@ -437,4 +437,13 @@ func (g *gen) junk() {
 	default:
 		g.add(agentsession.SessionEnded{Seq: seq, Code: agentsession.CodeDone})
 	}
+}
+
+func (g *gen) turnCode() agentsession.TurnCode {
+	const first = agentsession.CodeCostLimit
+	n := g.src.intn(2 + int(agentsession.CodeClosed-first) + 1)
+	if n < 2 {
+		return agentsession.TurnCode(n)
+	}
+	return first + agentsession.TurnCode(n-2)
 }

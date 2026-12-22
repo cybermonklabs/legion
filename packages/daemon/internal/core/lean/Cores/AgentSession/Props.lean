@@ -180,17 +180,19 @@ def EndedHasNoPendingRewind (st : State → Event → State × List Effect) : Pr
     after.rewinds = [] ∧ after.rewindWriting = false ∧ after.reappending = [] ∧
       (after.session = .closed ∨ after.session = .publishing)
 
-/-- `endsTurnAfterAllResults`: when the result that closes the last open call of a running turn
-comes in, and a call of the turn that ends the turn is among the closed ones, the step ends the
-turn `done` by that call and calls the model no more. -/
+/-- A result cannot advance the turn while another call is open. The last result ends the turn
+`done` by the turn-ending call, without another model call. -/
 def EndsTurnAfterAllResults (st : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (q : Int64) (id : String) (r : ResultStatus),
+  (∀ (s : State) (q : Int64) (id : String) (r : ResultStatus),
+    anyOpen (st s (.toolResult q id r)).1.calls = true →
+    (st s (.toolResult q id r)).2 = []) ∧
+  (∀ (s : State) (q : Int64) (id : String) (r : ResultStatus),
     s.lost = false → s.phase = .running → s.calling = false → s.cancel = .none →
     hasOpen s.calls id = true →
     (∀ c ∈ (st s (.toolResult q id r)).1.calls, c.status = .done) →
     (∃ c ∈ (st s (.toolResult q id r)).1.calls, c.turn = s.turn ∧ c.endsTurn = true) →
     ∃ who ins, (st s (.toolResult q id r)).2 = [.endTurn .done ins who] ∧
-      ∃ c ∈ (st s (.toolResult q id r)).1.calls, c.id = who ∧ c.turn = s.turn ∧ c.endsTurn = true
+      ∃ c ∈ (st s (.toolResult q id r)).1.calls, c.id = who ∧ c.turn = s.turn ∧ c.endsTurn = true)
 
 /-- `limitKillsRunning`, in three parts. A cost limit on the starting or running turn emits the
 stop's records (`cancel_applied` with `cost_limit`, a kill of each call that may have a process),

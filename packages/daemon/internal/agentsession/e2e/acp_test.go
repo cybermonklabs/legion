@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -68,6 +69,30 @@ func (r *rig) connectAs(ctx context.Context, name string) (*client, error) {
 		return nil, fmt.Errorf("authenticate: %w", err)
 	}
 	return c, nil
+}
+
+func TestSplitGatewayReadsTheDriversDefinitionSource(t *testing.T) {
+	r := newRig(t, apart)
+	const body = "---\nname: worker\nmodel: mock/mock-model\n---\nDefinition source fixture.\n"
+	path := r.file("agents/worker.md", body)
+	r.startAll()
+	c := r.dial()
+	sid := r.session(c)
+	if end := c.prompt(sid, "e2e-definition-source", "").wait(t, time.Minute); end.Code != "done" {
+		t.Fatalf("the turn ended %+v, want done", end)
+	}
+	raw, err := c.conn.CallExtension(c.ctx, legionacp.MethodState, legionacp.SessionParams{SessionID: sid.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state legionacp.StateResult
+	if err := json.Unmarshal(raw, &state); err != nil {
+		t.Fatal(err)
+	}
+	want := legionacp.DefinitionSource{Origin: path, Digest: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body)))}
+	if state.AgentDefinition == nil || *state.AgentDefinition != want {
+		t.Fatalf("the split gateway reported definition %+v, want %+v", state.AgentDefinition, want)
+	}
 }
 
 // dial and dialAs close their connection when the test ends.

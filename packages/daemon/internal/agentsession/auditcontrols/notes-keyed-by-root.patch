@@ -1,0 +1,41 @@
+diff --git a/packages/daemon/internal/agentsession/driver/model.go b/packages/daemon/internal/agentsession/driver/model.go
+--- a/packages/daemon/internal/agentsession/driver/model.go
++++ b/packages/daemon/internal/agentsession/driver/model.go
+@@ -4,7 +4,8 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"math"
+ 	"slices"
+ 	"strings"
+ 	"sync/atomic"
+ 	"time"
+@@ -60,11 +61,28 @@
+ 	current := reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.allowed))
+ 	sid, turn, step := s.id, int(e.Turn), int(e.Step)
+ 	live := s.d.live
++	var rootNotes string
++	if root := s.head.Spec.Root; root != sid {
++		events, err := s.log().Range(s.ctx(), root, 1, math.MaxInt64)
++		if err != nil {
++			return err
++		}
++		for _, ev := range events {
++			if ev.Kind == event.KindDocRevision {
++				if doc, err := event.Decode[event.DocRevision](ev.Body); err == nil && doc.Doc == event.DocNotes {
++					rootNotes = doc.Text
++				}
++			}
++		}
++	}
+ 	build := func(route modelcall.Route) (modelcall.Request, error) {
+ 		req, err := reqctx.Build(current, window, reqctx.Target{Provider: route.Provider, API: route.Model.Endpoint.Kind, Model: route.Model.ID}, base)
+ 		if err != nil {
+ 			return req, err
+ 		}
++		if rootNotes != "" {
++			req.System += "\n\nYour notes document:\n" + rootNotes
++		}
+ 		req.Time, req.OutputTokens = s.d.cfg.ModelTime, s.d.cfg.OutputTokens
+ 		req.OnText = func(text string) error {
+ 			live.Delta(sid, turn, step, false, text)

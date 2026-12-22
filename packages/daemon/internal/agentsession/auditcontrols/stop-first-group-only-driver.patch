@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/agentsession/driver/effects.go b/packages/daemon/internal/agentsession/driver/effects.go
+--- a/packages/daemon/internal/agentsession/driver/effects.go
++++ b/packages/daemon/internal/agentsession/driver/effects.go
+@@ -31,6 +31,12 @@
+ 	case core.RunTool:
+ 		return s.runTool(e.Call)
+ 	case core.KillTool:
++		for _, call := range s.state.Calls {
++			if call.Placement == core.PlaceExecutor && call.Turn == s.state.Turn {
++				if call.ID != e.Call { return nil }
++				break
++			}
++		}
+ 		return s.killTool(e.Call)
+ 	case core.ApplyCancel:
+ 		killed := make([]string, len(e.Kill))

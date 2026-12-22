@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/fork.go
++++ b/packages/daemon/internal/agentsession/sessionlog/fork.go
+@@ -53,7 +53,7 @@
+ 	if !access.Permits(relation, access.Fork) {
+ 		return forbidden(fork.Session, actor, relation, access.Fork)
+ 	}
+-	if fork.Seq < 1 || fork.Seq > head || fork.Seq == math.MaxInt64 {
++	if fork.Seq < 1 || fork.Seq == math.MaxInt64 {
+ 		return ErrForkPoint
+ 	}
+ 	gap, err := pointInRewindGap(ctx, tx, fork.Session, fork.Seq)

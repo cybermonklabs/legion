@@ -8,7 +8,7 @@ The run takes the count the daemon's boot gives such a run: 0 where the place ho
 Where it follows an `uncounted` row it marks that row ended, as the boot's open does, so the row keeps its key and count and its claim no longer reads as working a step.
 Its claim, entry facts and moment are the row's; it names no pull request, keeps no record and changes no other row.
 
-Run the way back in the header of `20261210084214_legacy_reviewer_runs.up.sql` with every project's daemon stopped, before its earlier image starts, in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs).
+Run the way back in the header of `20261210084214_legacy_reviewer_runs.up.sql` with every project's daemon stopped, before its earlier image starts, in its place among [the ways back of the rollback](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs).
 The header is the authoritative executable transaction.
 
 The way back deletes only this migration's version row and keeps every run the migration wrote, and the ended mark it gave each `uncounted` row it followed: nothing marks such a run as the migration's, since an earlier release left ended runs with no record too.

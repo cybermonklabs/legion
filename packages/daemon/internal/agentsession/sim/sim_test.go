@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/modelreplay"
 
+	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy"
 )
 
@@ -49,6 +50,50 @@ func TestSimulation(t *testing.T) {
 			t.Run(p.name, func(t *testing.T) { runPlan(t, db, p) })
 		}
 	})
+}
+
+func TestEndsTurnAfterTheLastResult(t *testing.T) {
+	t.Parallel()
+	for _, first := range []agentsession.CallID{"ending", "ordinary"} {
+		t.Run(string(first), func(t *testing.T) {
+			s := agentsession.State{Phase: agentsession.Running, Turn: 1, Step: 1, Calling: true}
+			feed := func(e agentsession.Event) []agentsession.Effect {
+				var effects []agentsession.Effect
+				s, effects = agentsession.Step(s, e)
+				return effects
+			}
+			if effects := feed(agentsession.Reply{Seq: 1, Turn: 1, Step: 1, Calls: []agentsession.ToolCall{
+				{ID: "ending", Placement: agentsession.PlaceExecutor},
+				{ID: "ordinary", Placement: agentsession.PlaceExecutor},
+			}}); len(effects) != 2 {
+				t.Fatalf("reply planned %v, want two calls", effects)
+			}
+			feed(agentsession.ToolPlanned{Seq: 2, Call: "ending", EndsTurn: true})
+			feed(agentsession.ToolPlanned{Seq: 3, Call: "ordinary"})
+			feed(agentsession.ToolStarted{Seq: 4, Call: "ending"})
+			feed(agentsession.ToolStarted{Seq: 5, Call: "ordinary"})
+			if effects := feed(agentsession.ToolResult{Seq: 6, Call: first}); len(effects) != 0 {
+				t.Fatalf("the turn ended before its last result or emitted another effect: %v", effects)
+			}
+			last := agentsession.CallID("ordinary")
+			if first == last {
+				last = "ending"
+			}
+			effects := feed(agentsession.ToolResult{Seq: 7, Call: last})
+			for _, e := range effects {
+				if _, ok := e.(agentsession.CallModel); ok {
+					t.Fatalf("a model call followed the turn's last result: %v", effects)
+				}
+			}
+			if len(effects) != 1 {
+				t.Fatalf("last result emitted %v, want exactly one end-turn effect", effects)
+			}
+			end, ok := effects[0].(agentsession.EndTurn)
+			if !ok || end.Code != agentsession.CodeDone || end.EndedBy != "ending" {
+				t.Fatalf("last result emitted %v, want EndTurn{done, ending}", effects)
+			}
+		})
+	}
 }
 
 // writeSchedules writes each core run of a saved schedule as sim-<plan>-<n>.sched, in place of the

@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -1262,10 +1263,7 @@ func TestSyncRecordsAReResolvedInstallation(t *testing.T) {
 	}
 }
 
-// ListDue names every enabled source no sync has succeeded on as its project and repository,
-// ordered by project and then by the order the project's sources were added (not by repository
-// name).
-func TestListDueNamesEveryEnabledSource(t *testing.T) {
+func TestTheScheduleListsEnabledSourcesInProjectAndSourceOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	importer, database := newImporterFixture(t, &fakeSource{t: t, files: validFiles()})
@@ -1279,11 +1277,15 @@ func TestListDueNamesEveryEnabledSource(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed sources: %v", err)
 	}
-	sources, err := importer.ListDue(ctx)
+	sources, err := importer.scheduledSources(ctx)
 	if err != nil {
 		t.Fatalf("list the sources due an import: %v", err)
 	}
-	want := []EnabledSource{{"CORE", archRepo}, {"CORE", "acme/infra"}, {"OPS", "legion/ops"}}
+	want := []scheduledSource{
+		{EnabledSource{"CORE", archRepo}, true},
+		{EnabledSource{"CORE", "acme/infra"}, true},
+		{EnabledSource{"OPS", "legion/ops"}, true},
+	}
 	if !reflect.DeepEqual(sources, want) {
 		t.Fatalf("enabled sources = %#v\nwant %#v", sources, want)
 	}
@@ -1983,8 +1985,9 @@ func TestACollisionRacedAcrossProcessesFailsOneSourceByName(t *testing.T) {
 		winner, loser = 1, 0
 	}
 	want := `component id "shared" is already a component of CORE from ` + repos[winner]
-	if !strings.Contains(failures[loser].Error(), want) || strings.Contains(failures[loser].Error(), "23505") {
-		t.Fatalf("%s failed with %v, want %q and no primary-key error", repos[loser], failures[loser], want)
+	if err := failures[loser]; !strings.Contains(err.Error(), want) ||
+		store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) || store.TextNamesSQLState(err.Error(), pgerrcode.UniqueViolation) {
+		t.Fatalf("%s failed with %v, want %q and no primary-key error", repos[loser], err, want)
 	}
 	var lastError *string
 	if err := database.Pool.QueryRow(ctx, `select last_error from architecture_sources where repo = $1`, repos[loser]).Scan(&lastError); err != nil ||

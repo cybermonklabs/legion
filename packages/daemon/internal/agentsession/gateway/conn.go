@@ -347,7 +347,11 @@ func (c *conn) Authenticate(_ context.Context, params acp.AuthenticateRequest) (
 	if selected == -1 {
 		return acp.AuthenticateResponse{}, authRequired("the token does not match a caller")
 	}
-	c.actor = c.callers[selected].actor
+	actor := c.callers[selected].actor
+	if !directActor(actor) {
+		return acp.AuthenticateResponse{}, authRequired("the token does not match an eligible caller")
+	}
+	c.actor = actor
 	return acp.AuthenticateResponse{}, nil
 }
 
@@ -387,6 +391,7 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ 
 			return acp.NewSessionResponse{}, fmt.Errorf("store the agent definition: %w", err)
 		}
 		spec.Agent, spec.AgentDigest = definition.Name, digest
+		spec.AgentOrigin = "embedded:" + definition.Name
 	case spec.Agent == "":
 		spec.Agent = c.g.opts.Agent
 	}
@@ -520,7 +525,7 @@ func (c *conn) Prompt(ctx context.Context, params acp.PromptRequest) (_ acp.Prom
 		return acp.PromptResponse{}, logError(sid, err)
 	}
 	c.own(in.DeliveryID)
-	seq, dup, err := c.appendRequestWithWait(c.ctx, ctx, sid, actor, event.KindInput, in, sessionlog.AppendOpts{})
+	seq, dup, err := c.appendPrompt(c.ctx, ctx, sid, actor, in, sessionlog.AppendOpts{})
 	c.committed(string(params.SessionId), arrival)
 	if errors.Is(err, context.Canceled) && ctx.Err() == context.Canceled && c.ctx.Err() == nil {
 		return acp.PromptResponse{StopReason: acp.StopReasonCancelled}, nil

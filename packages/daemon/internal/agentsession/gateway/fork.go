@@ -139,9 +139,14 @@ func (c *conn) createFork(ctx context.Context, actor event.Actor, source session
 		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 	}
+	var origin string
+	if source.Spec.AgentDigest != "" {
+		origin = source.DefinitionOrigin
+	}
 	forkID, err := c.g.log.CreateFork(ctx, id, actor, sessionlog.SessionSpec{
 		Fork: &sessionlog.ForkPoint{Session: sid, Seq: point, Keep: keep}, OneTurn: oneTurn, Key: key,
-		Agent: source.Spec.Agent, AgentDigest: source.Spec.AgentDigest, Env: source.Spec.Env, Workspace: workspace,
+		Agent: source.Spec.Agent, AgentDigest: source.Spec.AgentDigest, AgentOrigin: origin,
+		Env: source.Spec.Env, Workspace: workspace,
 		Tools: source.Spec.Tools, Depth: source.Spec.Depth,
 	}, open)
 	if err != nil {

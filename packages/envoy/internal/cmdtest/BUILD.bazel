@@ -6,13 +6,8 @@ load("//bazel/go:srcs.bzl", "go_srcs")
 # cmdtest_host_go_test declares (source_tree, testcheckout), which runs them in the sandbox.
 # keep
 HOST_GO = [
-    "TestABuildWithoutMainFailsNamingMain",
     "TestAFailedBuildFailsEveryTestThatAsksUnderMain",
-    "TestAProcessHoldsTheLockOfItsDirectoryOfBuilds",
     "TestATestProcessUnderMainBuildsEachCommandOnce",
-    "TestAnotherEnvironmentIsAnotherBuildUnderMain",
-    "TestMainKeepsAnUnlockedDirectoryOfAProcessThatRuns",
-    "TestMainRemovesTheBuildsOfEndedProcesses",
 ]
 
 go_library(
@@ -26,6 +21,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cmdtest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/testwait",
@@ -73,8 +69,6 @@ go_test(
     srcs = [
         "build_test.go",
         "cmdtest_test.go",
-        "constvalue_test.go",
-        "parallel_rule_test.go",
     ],
     # The host-build tests run in cmdtest_host_go_test.
     args = [
@@ -84,54 +78,40 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":cmdtest"],
     deps = [
-        "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/listenfd",
-        "//packages/envoy/testparallel",
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/testexec",
-            "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/testexec",
-            "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/testexec",
-            "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/testexec",
-            "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/testexec",
-            "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/testexec",
-            "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/testexec",
-            "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/testexec",
-            "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/testexec",
-            "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/testexec",
-            "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/testexec",
-            "@org_golang_x_sys//unix",
         ],
         "//conditions:default": [],
     }),

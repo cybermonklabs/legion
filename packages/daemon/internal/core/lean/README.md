@@ -14,8 +14,9 @@ Lean proves the core's theorems over the copy.
 - `Cores/Codec.lean`: the byte encoding Go's `internal/core/leancodec` shares, the proof that its reader undoes its writer (`Codec.Wire`), and the marks of the round trip (`Codec.Mark`).
 - `Cores/Core/Link.lean`: the round trip of the leaf's types. The `step-daemon` entry runs the `leancodec` round trips and `leancopy` theorem checks.
 - `Cores/<Core>/`: one core's copy: its types, their `Wire` and `Mark` instances, its step, its `Link` module, its theorems and its planted faults.
-- `entries/<id>.json`: one file per step entry, which `cores.bzl` makes the targets `<id>_archive`, `<id>_link`, `<id>_test`, `<id>_seeded_test` and `<id>_fuzz_test` of (`step-workflow` gives `step_workflow_test`); `BUILD.bazel`'s `go_tests` names the Go test targets of each entry's `go.packages`.
-- `entries/models/<id>.json`: one file per Lean model that has no Go copy to compare, such as the issue tree's (`Cores/Tree`): its `id` and its `lean.modules`. `models_test` holds every model's modules built, so a broken proof or `#guard_msgs` line fails it; no model entry at all fails it as UNKNOWN.
+- `Cores/Close/`: the close judge (`Rules`), guarantee 7b (`RulesGuarantee`), decisions for merge and status writes (`Doors`), and the rule that an unmerged passed head holds the close (`Unmerged`). `entries/models/close.json` builds its proofs and planted faults in `models_test` without relying on the Go comparison.
+- `entries/<id>.json`: one file per step entry, which `cores.bzl` makes the tests `<id>_test` and `<id>_fixed_seed_test`, the run targets `<id>_seeded_compare` and `<id>_fuzz_compare`, and `<id>_archive` and `<id>_link` of (`step-workflow` gives `step_workflow_test`); `BUILD.bazel`'s `go_tests` names the Go test targets of each entry's `go.packages`.
+- `entries/models/<id>.json`: one file per model checked without a Go comparison, such as the issue tree's (`Cores/Tree`): its `id` and its `lean.modules`. `models_test` holds every model's modules built, so a broken proof or `#guard_msgs` line fails it; no model entry at all fails it as UNKNOWN.
 - `entries/harness/harness.json`: the harness every copy links: its `lean.modules`, its `lean.archive` and its `go.packages`, which `harness_test` runs.
 - `modules.bzl`: every module and what it imports, and each entry's modules, which `leancores` writes from the Lean files' imports and the entry files (`go run ./internal/core/lean/leancores generate`, in `packages/daemon`); `leancores_test` fails while it is stale, so no BUILD line names a module.
 - `cores.bzl`, `lean-module.sh` and `entry-test.sh`: the Bazel targets, below.
@@ -27,7 +28,7 @@ Lean proves the core's theorems over the copy.
   Its encoders, readers and marks of the core's types are in the same package, untagged.
 - Its comparison `TestStepAgreesWithLean` and its round trip are in the core's package, in files with the tag `leancopy`, so an untagged binary holds no comparison and reports none. Where the run expects a copy (`leanlink.Expected`: the tag `leancopy`, or `LEGION_LEAN_EXPECTED=1`, which `entry-test.sh` sets for each binary it runs) and `leanlink.Available` is false (a build without cgo or without the entry's archive), each fails instead of skipping.
 - Each theorem has a Go test `TestLean_<theorem>` in `leancopy` (tags `leancopy && cgo`), which requires `#print axioms` to name only `propext`, `Classical.choice` and `Quot.sound`.
-  Declare each module's theorems with `leanlink.NewTheorems(project, module, names...)`: every module so declared in the test binary is built by one `lake build` and printed by one Lean process, which reads the project's builds from `LEAN_PATH` and starts no Lake. Where `LEGION_LEAN_BUILT` names the project's directory (`leanlink.Built`; `entry-test.sh` names the copy's project, whose every module its `lean_module` action built and checked), no `lake build` runs at all.
+  Declare each module's theorems with `leanlink.NewTheorems(project, module, names...)`. Lean prints the axioms of all declarations in the test binary in one process, reading the builds from `LEAN_PATH`. When `LEGION_LEAN_BUILT` names the project and its module builds are present, the test does not run `lake build`.
 - Each module of theorems also ends with `#guard_msgs in #print axioms` of each theorem, so `lake build` fails on any other axiom.
 - A planted fault in a rule is a module under `Cores/<Core>/Faults/` holding the faulted definition and a theorem `¬ <theorem>`, proved by a concrete sequence with `decide` or an explicit proof, never `native_decide`.
   A planted fault in Go is a subtest of the comparison that runs it against a faulted step and asserts the first event that differs.
@@ -45,16 +46,53 @@ bazel build //packages/daemon/internal/core/lean:Cores.Workflow.Step   # one mod
 
 Each module is a target of its own, named after it: `lake build <module>` in a project that holds its source, its imports' sources and their builds, so Lake builds that module alone, and Bazel's caches rebuild a changed module and its importers and nothing else.
 A broken proof or a `#guard_msgs` axioms line fails the module's build.
-An entry's `<id>_test` runs each Go test target `go_tests` names for it, built with the tag `leancopy` and linked with the archive of its `lean.archive` (`<id>_link`, through the label_flag `:link` every Go package that links Lean takes as `cdeps`), in a writable copy of their runfiles beside the project with the source and the build of each of the entry's modules and nothing else. `LEGION_LEAN_BUILT` names that project to the binaries, so the `TestLean_` tests run no `lake build` of it and no test builds Lean: on a loaded runner Lake's start alone, reading its own library, took most of the 300 s deadline.
-It fuzzes the entry's fuzz target for 60 s beside them, then holds each test the entry names to a pass, the targets' packages to `go.packages`, and the run to the entry's `limit`, the target's deadline.
-`harness_test` does the same for the harness every copy links.
-A theorem or fault whose `module` the entry's `lean.modules` do not reach is refused by `leancores`: add that module to `lean.modules`. The `lean.archive` does not count: its modules reach the test as objects linked into the binaries, not as the `.olean` files a `TestLean_` test reads. Where a build is missing all the same, `leanlink` runs `lake build` instead of reading it, and the package's `all_files` leaves out a checkout's `.lake`, so a local build never stands in for one the test lacks.
-So is a module of `Cores` that no step entry, model entry or the harness reaches through its `lean.modules`, its `lean.archive` and their imports: a module's target builds only for a test that reaches it, and CI builds only the tests it selects, so CI would never check that module's proofs. Add it to the `lean.modules` of the entry, model entry or harness whose proofs it holds.
-Every fuzz run runs `<id>_fuzz_binary`: the fuzz package's test built with `-d=libfuzzer` on every package (rules_go's `gc_goopts` setting), the compiler flag `go test -fuzz` adds. Built without it, as rules_go builds a test, the binary warns that it "was not built with coverage instrumentation" and fuzzes blind.
-Each fuzz run names its workers: two beside the entry's tests, and four for `<id>_fuzz_test` on any machine, the CPUs of the hosted runner the scheduled run takes. Left to itself, the engine starts a worker for every CPU Go counts, each a process with the Lean runtime, which on a large machine is far too many: 288 workers filled 24 GiB and stalled a 30-minute run. `nproc` is no bound either: it reads 288 on a dev box with no CPU limit.
-The deep runs, `<id>_seeded_test` (the comparison over seeds of its own for 20 minutes) and `<id>_fuzz_test` (30 minutes of the fuzz target), run on CI's scheduled run alone; by hand, `bazel test` them by name.
+An entry's `<id>_test` runs each Go test target `go_tests` names for it, built with the tag `leancopy` and linked with the archive of its `lean.archive` (`<id>_link`, through the label flag `:link` every Go package that links Lean takes as `cdeps`).
+It sets `LEGION_LEAN_BUILT` to the project in the writable runfiles copy so the `TestLean_` tests read the prebuilt modules without starting Lake.
+The entry compares fixed seeds and replays checked-in Go fuzz inputs without generating new inputs.
+The runner requires at least one fuzz corpus file and a passing replay for every file from the Go package's `testdata/fuzz/<target>` and this package's `replay/<entry-id>`. It rejects duplicate filenames across the two directories.
+It also requires each test the entry names to pass, the targets' packages to match `go.packages`, and the run to finish within the entry's `limit`.
+`harness_test` runs the harness's Go test packages and checks their verdicts; it has no fuzz target.
 
-By hand, from the repository root, with the toolchain `lean-toolchain` names on PATH:
+`leancores` refuses a theorem name registered twice, whether in one step entry or in different entries.
+It also refuses a theorem or fault whose `module` is not listed in the entry's `lean.modules` or imported by one of those modules. Add the module to `lean.modules`: the `lean.archive` links objects into the binaries, but it does not supply the `.olean` files that `TestLean_` reads. The package's `all_files` excludes the checkout's `.lake` directory so local build output cannot stand in for a missing Bazel input.
+`leancores` also refuses a module of `Cores` that no step entry, model entry or harness reaches through its `lean.modules`, its `lean.archive` and their imports. Add it to the `lean.modules` of the entry, model entry or harness whose proofs it holds.
+
+`<id>_fuzz_compare` uses `<id>_fuzz_binary`, built with Go's coverage instrumentation (`-d=libfuzzer`), and four workers on every machine.
+
+### The fixed-seed test and the comparisons over fresh seeds
+
+`<id>_fixed_seed_test` compares a fixed range of seeds after the entry test's own (`cores.bzl`'s `_FIXED_SEEDS`), with every fuzz target's corpus, and then plants one difference in the core's seed comparison (`LEANCOMPARE_PLANT=1`) and fails unless the comparison reports it. It is a Bazel test whose result can be cached.
+
+`<id>_seeded_compare` (the comparison over seeds from the run's clock for `LEANCOPY_DURATION`, default `20m`) and `<id>_fuzz_compare` (the fuzz target for `LEANCOMPARE_FUZZTIME`, default `30m`), both Go durations, are run targets, not tests: their seeds are new each run, so no cached result could stand for one. With neither variable set they keep the duration of the 20- and 30-minute deep tests they replace; `LEANCOPY_COUNT`, where set, runs that many seeds instead, and the run target then drops any `LEANCOPY_DURATION` (the Go tests refuse the two together). Run these comparisons explicitly; CI does not schedule them.
+
+#### Before a pull request that changes a core merges
+
+A pull request that changes a core, its Go comparison or its Lean copy runs both run targets of each core it changes and merges only when both exit 0. Run these commands with their default durations in a build job on the build cluster, from a checkout of the pull request's head:
+
+```sh
+bazel run --config=ci //packages/daemon/internal/core/lean:step_agentsession_seeded_compare
+bazel run --config=ci //packages/daemon/internal/core/lean:step_agentsession_fuzz_compare
+bazel run --config=ci //packages/daemon/internal/core/lean:step_workflow_seeded_compare
+bazel run --config=ci //packages/daemon/internal/core/lean:step_workflow_fuzz_compare
+bazel run --config=ci //packages/daemon/internal/core/lean:step_daemon_seeded_compare
+bazel run --config=ci //packages/daemon/internal/core/lean:step_daemon_fuzz_compare
+LEANCOMPARE_OUTPUTS=$PWD/out bazel run --config=ci //packages/daemon/internal/core/lean:step_daemon_seeded_compare   # keep the findings in ./out
+LEANCOPY_SEED=1797747887 LEANCOPY_COUNT=19601 bazel run --config=ci //packages/daemon/internal/core/lean:step_workflow_seeded_compare   # one run's range again
+```
+
+Each exits non-zero on a difference between Go and the copy, on a run of no seed or no fuzz execution, and on any other failure, and ends with one line, the last on stdout:
+
+```text
+leancompare: target=<name> seeds=<n> differences=<k> first_seed=<s> last_seed=<e> seconds=<t>
+```
+
+For a fresh-seed run, `first_seed` to `last_seed` is the range it compared, which `LEANCOPY_SEED=<s> LEANCOPY_COUNT=<n>` runs again; for a fuzz run, `seeds` counts the engine's executions and `first_seed` and `last_seed` are the failing seed, or `none`. Each failing seed is printed (`difference at seed <n>`) and kept in the outputs directory (`LEANCOMPARE_OUTPUTS`, or a new directory the run names): `failures.txt`, or the fuzz run's failing input. `LEANCOMPARE_PLANT=1` plants one difference, so a run that sets it must fail. `LEANCOPY_DURATION` and `LEANCOMPARE_FUZZTIME` shorten a run for a quick look.
+
+To replay a saved fuzz input in the entry and fixed-seed tests, add it to either corpus directory above. Both formats start with `go test fuzz v1` on the first line. For a numeric fuzzer, put `uint64(<n>)` on the next line, as in `replay/step-daemon/seed-6580`. For the agent-session fuzzer, the next line is a Go byte-slice literal, `[]byte("…")`. Its saved schedules in `testdata/schedules` are fixtures for the named Go tests, not Go fuzz corpus files.
+
+### With Lake and go, without Bazel
+
+From the repository root, with the toolchain `lean-toolchain` names on PATH:
 
 ```sh
 cd packages/daemon/internal/core/lean

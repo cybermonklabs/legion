@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -211,9 +212,13 @@ func runForkSchedule(t *testing.T, db *database, seed uint64, fault forkFault) {
 	rng := rand.New(rand.NewPCG(seed, 0x9156))
 	t.Logf("seed=%d fault=%+v", seed, fault)
 	xg := newGate()
-	w := newMultiWorld(t, db, &execLog{log: db.log, gate: xg, hold: func(key string) bool {
+	lateWriteDone := make(chan struct{})
+	xl := &execLog{log: db.log, gate: xg, hold: func(key string) bool {
 		return strings.HasPrefix(key, "write/") && strings.HasSuffix(key, "_late")
-	}})
+	}}
+	w := newMultiWorld(t, db, xl)
+	xl.heldWriteContext = w.ctx
+	xl.heldWriteDone = sync.OnceFunc(func() { close(lateWriteDone) })
 	var armed, fired atomic.Bool
 	w.callModel = workModel
 	releaseChildEnd := make(chan struct{})
@@ -233,6 +238,14 @@ func runForkSchedule(t *testing.T, db *database, seed uint64, fault forkFault) {
 		}
 	}
 	w.commitFault = func(d *simDriver, sid uuid.UUID, evs []event.Event, after bool) error {
+		if !after && sid == w.sid && armed.Load() && slices.ContainsFunc(evs, isRewind) {
+			// Observe the already-dispatched start while the rewind request still waits.
+			select {
+			case <-lateWriteDone:
+			case <-w.ctx.Done():
+				return w.ctx.Err()
+			}
+		}
 		if !armed.Load() || w.role(sid) != fault.role || after != fault.after || !slices.ContainsFunc(evs, func(ev event.Event) bool { return ev.Kind == fault.kind }) || !fired.CompareAndSwap(false, true) {
 			return nil
 		}

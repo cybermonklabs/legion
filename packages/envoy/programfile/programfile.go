@@ -15,13 +15,20 @@ package programfile
 import (
 	"io"
 	"os"
+	"slices"
 	"syscall"
 )
 
-// Write opens name with os.O_WRONLY|os.O_CREATE|flag and perm, gives it perm exactly, since the
-// umask may have taken bits off the create's, copies content into it and closes it. flag says what
-// is done with a file already at name: os.O_EXCL refuses it, a link or a fifo included, which is
-// what a write into a directory another process can write needs; os.O_TRUNC writes over it.
+// WriteOption controls how Write treats the output file.
+type WriteOption uint8
+
+// RespectUmask leaves an existing file's mode alone and filters a new file's mode by the umask.
+const RespectUmask WriteOption = 1
+
+// Write opens name with os.O_WRONLY|os.O_CREATE|flag and perm, copies content into it and closes
+// it. It sets perm exactly unless RespectUmask is passed. The flag controls what happens if name
+// exists: os.O_EXCL refuses it, a link or a fifo included, which is what a write into a directory
+// another process can write needs; os.O_TRUNC writes over it.
 //
 // It holds syscall.ForkLock for reading from the open to the close. Every fork os/exec makes, in
 // syscall.ForkExec or syscall.StartProcess, which os.StartProcess and exec.Cmd run, takes that lock
@@ -33,16 +40,18 @@ import (
 // the process until it does; a run of a file written in that instant can still be refused. Every
 // fork os/exec makes waits for the write, so content is a reader of what is already in memory or
 // in a local file, and its reads start no process: a fork there would wait on the lock it holds.
-func Write(name string, flag int, perm os.FileMode, content io.Reader) error {
+func Write(name string, flag int, perm os.FileMode, content io.Reader, options ...WriteOption) error {
 	syscall.ForkLock.RLock()
 	defer syscall.ForkLock.RUnlock()
 	file, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|flag, perm)
 	if err != nil {
 		return err
 	}
-	if err := file.Chmod(perm); err != nil {
-		_ = file.Close()
-		return err
+	if !slices.Contains(options, RespectUmask) {
+		if err := file.Chmod(perm); err != nil {
+			_ = file.Close()
+			return err
+		}
 	}
 	if _, err := io.Copy(file, content); err != nil {
 		_ = file.Close()

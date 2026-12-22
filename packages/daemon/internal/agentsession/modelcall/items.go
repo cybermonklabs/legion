@@ -150,6 +150,11 @@ func Convert(items []event.Item) ([]agentloop.Message, []agentloop.ToolChange, e
 			}
 			msg := agentloop.Message{Role: agentloop.User}
 			for _, part := range item.Content {
+				// Keep blank text in the log, not on the wire: Anthropic rejects blank text blocks.
+				// https://github.com/anthropics/claude-code/issues/23440
+				if part.Type == "input_text" && strings.TrimSpace(part.Text) == "" {
+					continue
+				}
 				b, err := partBlock(part)
 				if err != nil {
 					return nil, nil, fmt.Errorf("item %d: %w", i, err)

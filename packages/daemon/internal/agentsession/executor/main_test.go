@@ -10,9 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
-// toolwrapBinEnv names the legion-toolwrap binary a run supplies: under Bazel, the runfile path
-// of //packages/daemon/cmd/legion-toolwrap (relative to TEST_SRCDIR); for TestToolIdentity's root
-// helper, the absolute path its parent resolved. Unset, TestMain builds the binary.
+// toolwrapBinEnv names the legion-toolwrap binary: a Bazel runfile path relative to TEST_SRCDIR,
+// or an absolute path inside the credential container. Unset, TestMain builds the binary.
 const toolwrapBinEnv = "LEGION_TEST_TOOLWRAP"
 
 // toolwrapBin is the legion-toolwrap binary every executor of these tests starts its tools under.

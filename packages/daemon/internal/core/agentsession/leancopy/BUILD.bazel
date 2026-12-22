@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags leancopy
+
 go_library(
     name = "leancopy",
     srcs = [
@@ -40,7 +42,10 @@ go_test(
     ],
     # copy_test.go reads the copy's .lean files and its entry.
     data = glob(["testdata/**"]) + ["//packages/daemon/internal/core/lean:all_files"],
-    visibility = ["//packages/daemon/internal/core/lean:__pkg__"],
+    visibility = [
+        "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
+        "//packages/daemon/internal/core/lean:__pkg__",
+    ],
     deps = [
         ":leancopy",
         "//packages/daemon/internal/core/agentsession",

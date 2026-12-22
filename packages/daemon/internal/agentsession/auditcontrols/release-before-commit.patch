@@ -1,0 +1,20 @@
+diff --git a/packages/daemon/internal/agentsession/executor/executor.go b/packages/daemon/internal/agentsession/executor/executor.go
+--- a/packages/daemon/internal/agentsession/executor/executor.go
++++ b/packages/daemon/internal/agentsession/executor/executor.go
+@@ -475,6 +475,7 @@
+ 		e.removeCall(r.Session, r.Call, spec.Output)
+ 		return err
+ 	}
++	releaseErr := sup.release()
+ 	started, err := event.New(event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
+ 		CallID: r.Call, ExecutorID: e.cfg.ID, PID: sup.pid, PGID: sup.pid,
+ 	})
+@@ -487,7 +488,7 @@
+ 		e.removeCall(r.Session, r.Call, spec.Output)
+ 		return fmt.Errorf("executor: tool_started for %s, so the tool did not run: %w", r.Call, err)
+ 	}
+-	if err := sup.release(); err != nil {
++	if err := releaseErr; err != nil {
+ 		sup.abort(e.cfg.Grace)
+ 		if rec, rerr := toolwrap.ReadRecord(path); rerr == nil && (rec == nil || rec.State == toolwrap.StateStarting || rec.Ended == toolwrap.EndedNotStarted) {
+ 			e.removeCall(r.Session, r.Call, spec.Output)

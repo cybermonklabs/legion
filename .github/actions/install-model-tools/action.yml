@@ -21,7 +21,7 @@ runs:
         esac
         tools_dir="$RUNNER_TEMP/model-tools"
         installed=$(bash "$GITHUB_ACTION_PATH/install.sh" "${args[@]}" "$tools_dir")
-        printf 'MODELS_TOOLS_DIR=%s\n%s\n' "$tools_dir" "$installed" >> "$GITHUB_ENV"
+        printf '%s\n' "$installed" >> "$GITHUB_ENV"
         while IFS='=' read -r name value; do
           if [[ $name == QUINT ]]; then
             printf '%s\n' "${value%/*}" >> "$GITHUB_PATH"

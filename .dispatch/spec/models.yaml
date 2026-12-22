@@ -435,6 +435,24 @@ failing_example:
   - The planted fault start-after-cancel, in which the fenced start write no longer refuses a call of a cancelled turn.
 ---
 type: check
+id: agentsession-deep-ends-turn-after-all-results
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession EndsTurnAfterAllResults
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: When a turn ends without cancellation, the log holds a result for every tool call of that turn.
+procedure_text:
+  - Sample the agent session model and check that an ended turn without cancellation holds all its results.
+  - Run endsTurnTwoResults with each planted fault. Expect a failure each time.
+failing_example:
+  - The planted fault end-after-first-result ends the turn before the second result.
+  - The planted fault extra-model-call appends a model call after the turn ends.
+---
+type: check
 id: agentsession-deep-agrees
 serves: formal-models-deep-checks-pass
 subject: code

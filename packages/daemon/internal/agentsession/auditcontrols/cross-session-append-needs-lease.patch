@@ -1,0 +1,22 @@
+diff --git a/packages/daemon/internal/agentsession/sessionlog/append.go b/packages/daemon/internal/agentsession/sessionlog/append.go
+--- a/packages/daemon/internal/agentsession/sessionlog/append.go
++++ b/packages/daemon/internal/agentsession/sessionlog/append.go
+@@ -49,6 +49,18 @@
+ 		}
+ 	}
+ 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
++		if actor.Kind == event.ActorSession && actor.ID != sid.String() {
++			var live bool
++			if err := tx.QueryRow(ctx, pg.Read(`select exists (select 1 from sessions
++				where id::text = $1 and lease_owner is not null and lease_expires_at > clock_timestamp())`,
++				actor.ID)).Scan(&live); err != nil {
++				return err
++			}
++			if !live {
++				return ErrFenced
++			}
++		}
++
+ 		if opts.ParentEpoch != 0 {
+ 			if err := lockParentLease(ctx, tx, parent, opts.ParentEpoch); err != nil {
+ 				return err

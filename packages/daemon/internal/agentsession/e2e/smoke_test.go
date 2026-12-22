@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -181,4 +184,125 @@ func text(items []event.Item) string {
 		}
 	}
 	return strings.Join(parts, "")
+}
+
+func TestOneBinaryDefaultAndSplit(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		r := newRig(t, m)
+		var gateway, driver, executor *proc
+		if m == together {
+			gateway = r.start("run")
+			driver, executor = gateway, gateway
+		} else {
+			models, err := os.ReadFile(r.modelsFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Every part receives the same deployment file; each command must select its role.
+			config := r.file("topology.yaml", fmt.Sprintf(`harness:
+  models:
+    %s
+  agents_dir: %q
+  record_dir: %q
+  output_dir: %q
+  toolwrap: %q
+  executor:
+    workdir: %q
+`, strings.ReplaceAll(strings.TrimSuffix(string(models), "\n"), "\n", "\n    "),
+				r.agentsDir, r.recordDir, r.outputDir, binary(t, "legion-toolwrap"), r.workDir))
+			executor = r.spawnCommand("executor", r.workDir, append(r.args("executor"), "--config", config))
+			driver = r.spawnCommand("driver", r.workDir, append(r.args("driver"), "--config", config))
+			gateway = r.spawnCommand("gateway", r.workDir, append(r.args("gateway"), "--config", config))
+			r.waitListening(gateway, r.gatewayAddr)
+			// A standalone driver may serve the prompt as soon as it sees the executor's
+			// registration. A gateway that mistakenly runs all parts has no registry row.
+			testwait.Eventually(t, "the standalone executor or an active in-process executor", func() bool {
+				_, err := r.log.ResolveExecutor(r.ctx, executorID)
+				return err == nil || auditProcessFiles(t, gateway.pid())[filepath.Join(r.recordDir, ".lock")]
+			})
+		}
+		c := r.dial()
+		sid := r.session(c)
+		turn := c.prompt(sid, "audit-transfer", "")
+		start := r.waitEvent(sid, "the topology test's tool to start", event.KindToolStarted, nil)
+		call := decode[event.ToolStarted](t, start).CallID
+		rec := testwait.Until(t, "the topology test's tool to be running", func() (toolwrap.Record, bool) {
+			got, ok := r.record(sid, call)
+			return got, ok && got.State == toolwrap.StateRunning
+		})
+		toolParent, _ := auditProcessRelation(t, rec.Supervisor)
+		holder := r.auditHead(sid).LeaseOwner
+		same := auditOwnsListener(t, gateway.pid(), r.gatewayAddr) &&
+			strings.HasSuffix(holder, fmt.Sprintf("-%d", gateway.pid())) && toolParent == gateway.pid()
+		if m == together && !same {
+			t.Fatalf("the default run used more than one process: gateway command pid %d, lease holder %q, executor pid %d", gateway.pid(), holder, toolParent)
+		}
+		if m == apart {
+			if same {
+				t.Fatal("the split commands ran in one process")
+			}
+			if !auditOwnsListener(t, gateway.pid(), r.gatewayAddr) ||
+				!strings.HasSuffix(holder, fmt.Sprintf("-%d", driver.pid())) ||
+				toolParent != executor.pid() || !auditOwnsListener(t, executor.pid(), r.executorAddr) {
+				t.Fatalf("split roles do not match the three processes: gateway %d, driver %d (lease %q), executor %d (tool supervisor parent %d)",
+					gateway.pid(), driver.pid(), holder, executor.pid(), toolParent)
+			}
+		}
+		r.file("work/audit-transfer-go", "")
+		if end := turn.wait(t, 10*time.Second); end.Code != string(event.CodeDone) {
+			t.Fatalf("turn in %s topology ended %s, want done", m, end.Code)
+		}
+	})
+}
+
+func auditOwnsListener(t *testing.T, pid int, addr string) bool {
+	t.Helper()
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := fmt.Sprintf("/proc/%d", pid)
+	sockets := auditProcessFiles(t, pid)
+	hexPort := fmt.Sprintf(":%04X", n)
+	for _, table := range []string{"tcp", "tcp6"} {
+		data, err := os.ReadFile(filepath.Join(base, "net", table))
+		if os.IsNotExist(err) && table == "tcp6" {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			f := strings.Fields(line)
+			if len(f) > 9 && strings.HasSuffix(f[1], hexPort) && f[3] == "0A" && sockets["socket:["+f[9]+"]"] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func auditProcessFiles(t *testing.T, pid int) map[string]bool {
+	t.Helper()
+	dir := fmt.Sprintf("/proc/%d/fd", pid)
+	fds, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := make(map[string]bool, len(fds))
+	for _, fd := range fds {
+		path, err := os.Readlink(filepath.Join(dir, fd.Name()))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		paths[path] = true
+	}
+	return paths
 }

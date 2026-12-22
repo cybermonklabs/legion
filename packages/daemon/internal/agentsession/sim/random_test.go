@@ -692,11 +692,11 @@ func (w *simWorld) startDriver() *simDriver {
 			}
 			return driverExec{s: s}, nil
 		},
-		Agents: func(name string) ([]byte, error) {
+		Agents: func(name string) ([]byte, string, error) {
 			if name != "sim" {
-				return nil, fmt.Errorf("no agent %q", name)
+				return nil, "", fmt.Errorf("no agent %q", name)
 			}
-			return w.agent, nil
+			return w.agent, "/sim/sim.md", nil
 		},
 		Deployment: agentdef.Deployment{Providers: map[string]agentdef.Provider{
 			"fake": {API: agentloop.OpenAIResponses, BaseURL: "http://127.0.0.1:9", TokenFile: "/nonexistent"},

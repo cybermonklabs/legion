@@ -1,0 +1,8 @@
+--- a/packages/daemon/internal/agentsession/gateway/admission.go
++++ b/packages/daemon/internal/agentsession/gateway/admission.go
+@@ -20,4 +20,4 @@
+ func (c *conn) appendPrompt(ctx, waitCtx context.Context, sid uuid.UUID, actor event.Actor, in event.Input, opts sessionlog.AppendOpts) (int64, bool, error) {
+-	if c.g.checkPromptSize {
++	if false && c.g.checkPromptSize {
+ 		err := c.g.promptSize(ctx, sid, in)
+ 		var refusal *acp.RequestError

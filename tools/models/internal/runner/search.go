@@ -56,8 +56,10 @@ func (s *session) newSearch(ctx context.Context, m manifest.Model, stage string,
 	if !q.tlc() {
 		q.backend = s.rustBackend()
 		q.limits = fmt.Sprintf("samples=%s steps=%s threads=1", b.Samples, b.Steps)
-		if b.Timeout != "" {
-			q.limits += " timeout=" + b.Timeout
+		if b.SimulateTimeout == 0 {
+			q.bounds.SimulateTimeout = checker.Timeout
+		} else {
+			q.limits += " timeout=" + b.SimulateTimeout.String()
 		}
 		q.args = []string{s.env["QUINT"], "run", "--backend=rust", "--n-threads=1", "--max-samples=" + b.Samples.String(), "--max-steps=" + b.Steps.String()}
 		return q, nil
@@ -127,7 +129,7 @@ func (q *search) capture(ctx context.Context, cwd, file, module string, c check,
 		args = append(args, "--main", module)
 	}
 	args = append(args, c.flags...)
-	out := q.session.capture(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: q.runTimeout()})
+	out := q.session.capture(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: q.bounds.SimulateTimeout})
 	if limitBeforeStart(ctx, out) {
 		seed = ""
 	}
@@ -142,14 +144,6 @@ func (q *search) run(ctx context.Context, tree string, c check, kind, own string
 func parseBound(timeout string) time.Duration {
 	bound, _ := time.ParseDuration(timeout) // The manifest validates every bound it holds.
 	return bound
-}
-
-// runTimeout bounds one `quint run`: the depth's simulate.timeout, where the manifest sets one.
-func (q *search) runTimeout() time.Duration {
-	if q.bounds.Timeout != "" {
-		return parseBound(q.bounds.Timeout)
-	}
-	return checker.Timeout
 }
 
 // transpileBound is the bound of one entry's transpile: the `transpile` bound of the stage, which

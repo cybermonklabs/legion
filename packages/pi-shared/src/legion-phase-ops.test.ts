@@ -12,11 +12,13 @@ import {
   type ClaimCapability,
   executePhaseOp,
   legionToolDescription,
+  NOT_CURRENT_STEP_INSTRUCTION,
   PHASE_OP_SENTENCES,
   PHASE_OPS,
   PhaseOpArguments,
   type PhaseOpField,
   type PhaseOpRuntime,
+  PLAN_SINKS_HELD_INSTRUCTION,
   phaseOpParameters,
   RUN_SUPERSEDED_INSTRUCTION,
   STALE_ENTRY_INSTRUCTION,
@@ -227,6 +229,41 @@ test("a look's report names its check and its look and is posted as it is, with 
       lookId: LOOK_ID,
     });
   }
+});
+
+test.each([40, 64])("a merger reports %i-character GitHub commits", async (length) => {
+  const { ops, routes, posted, lookups } = runtime(
+    { ...implementer, role: "merger" },
+    stateAtPhase("merging")
+  );
+  const head = "1".repeat(length);
+  const mergeCommit = "2".repeat(length);
+  await expect(
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Merged",
+      merged_pull_request: { repo: "acme/widgets", number: 41, head, merge_commit: mergeCommit },
+    })
+  ).resolves.toEqual({});
+  expect(routes).toEqual(["/legion/v1/grants", "/legion/v1/handoff/complete"]);
+  expect(lookups).toEqual([]);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Merged",
+    verdict: "",
+    commit: head,
+    mergedPullRequest: { repo: "acme/widgets", number: 41, mergeCommit },
+  });
+
+  const control = runtime({ ...implementer, role: "tester" }, stateAtPhase("merging"));
+  await expect(
+    executePhaseOp(control.ops, {
+      op: "handoff_complete",
+      summary: "Merged",
+      merged_pull_request: { repo: "acme/widgets", number: 41, head, merge_commit: mergeCommit },
+    })
+  ).rejects.toThrow("Only the merger");
+  expect(control.routes).toEqual([]);
 });
 
 test.each(["done", "verifying"] as const)(
@@ -441,6 +478,46 @@ test("the description ends HANDOFF_RUN_SUPERSEDED's clause with the instruction 
   expect(clause).toEndWith(RUN_SUPERSEDED_INSTRUCTION);
 });
 
+// The daemon refuses a completion of an issue held for its plan's unrecorded needs
+// PLAN_SINKS_HELD, unspent, and ends that refusal with an instruction of its own
+// (`PlanSinksHeldInstruction` in packages/daemon/internal/record/record_holds.go). The daemon's
+// golden test (`packages/daemon/internal/api`, TestPlanSinksHeldInstructionGolden) writes its code
+// and its constant to `plan-sinks-held.json`: this case holds the tool's constant to the daemon's,
+// and the description to ending that code's clause, `PLAN_SINKS_HELD (` up to its `), `, with the
+// constant. It holds no word of the description.
+test("the description ends PLAN_SINKS_HELD's clause with the instruction the daemon's refusal ends with", () => {
+  const { code, instruction } = daemonFixture("plan-sinks-held.json") as {
+    readonly code: string;
+    readonly instruction: string;
+  };
+  expect(code).toBe("PLAN_SINKS_HELD");
+  expect(PLAN_SINKS_HELD_INSTRUCTION).toBe(instruction);
+  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
+  const opens = description.indexOf(`${code} (`);
+  expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
+  const clause = description.slice(opens, description.indexOf("), ", opens));
+  expect(clause).toEndWith(PLAN_SINKS_HELD_INSTRUCTION);
+});
+
+// The daemon refuses a completion that is not of its task's own current run at the step the task
+// stands at HANDOFF_NOT_CURRENT_STEP and ends that refusal with an instruction of its own
+// (`NotCurrentStepInstruction` in packages/daemon/internal/core/workflow/words.go), which its golden
+// test (TestNotCurrentStepInstructionGolden) writes to `not-current-step.json`: this case holds the
+// tool's constant to the daemon's, and the description to ending that code's clause with it.
+test("the description ends HANDOFF_NOT_CURRENT_STEP's clause with the instruction the daemon's refusal ends with", () => {
+  const { code, instruction } = daemonFixture("not-current-step.json") as {
+    readonly code: string;
+    readonly instruction: string;
+  };
+  expect(code).toBe("HANDOFF_NOT_CURRENT_STEP");
+  expect(NOT_CURRENT_STEP_INSTRUCTION).toBe(instruction);
+  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
+  const opens = description.indexOf(`${code} (`);
+  expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
+  const clause = description.slice(opens, description.indexOf("), ", opens));
+  expect(clause).toEndWith(NOT_CURRENT_STEP_INSTRUCTION);
+});
+
 // The daemon refuses an implementer's completion whose open pull request stands at another head
 // HANDOFF_NO_PULL_REQUEST, naming jj commands that stand on that head or carry the pull request to
 // the pushed commit, each run in the completing task's working copy and on its branch
@@ -455,7 +532,7 @@ test("the description's HANDOFF_NO_PULL_REQUEST remedy runs jj in the task's wor
   const clause = description.slice(opens, description.indexOf("; one naming a closed", opens));
   expect([...clause.matchAll(/`(jj [^`]*)`/g)].map(([, command]) => command)).toEqual([
     "jj -R <copy> git fetch",
-    "jj -R <copy> new <branch>@origin",
+    'jj -R <copy> new \'exactly(remote_bookmarks(exact:"<branch>", exact:"origin"), 1)\'',
     "jj -R <copy> new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'",
   ]);
   expect(clause).toContain(
@@ -1412,7 +1489,7 @@ test("a root architect's handoff_complete with no plan rating is refused as unav
   }
   await expect(executePhaseOp(root.ops, { op: "handoff_complete", phase: "plan" })).rejects.toThrow(
     new Error(
-      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks; ${refusal}`
+      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks, merged_pull_request; ${refusal}`
     )
   );
   expect(root.routes).toEqual([]);
@@ -1472,7 +1549,7 @@ test("a field an op does not take is refused naming the fields the op takes", as
     ],
     [
       { op: "handoff_complete", summary: "x", phase: "plan", other: 1 },
-      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks',
+      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks, merged_pull_request',
     ],
   ] as const;
   for (const [input, message] of refusals) {
@@ -2195,9 +2272,10 @@ const DEFECT_REPORT = {
 const reportWithout = (field: keyof typeof DEFECT_REPORT): Record<string, unknown> =>
   Object.fromEntries(Object.entries(DEFECT_REPORT).filter(([name]) => name !== field));
 
-/** The refusal of a head that is not the 40 lower-case hex characters of a full commit. */
+/** The refusal of a head that is no whole commit id, in the contracts' words for the rule
+ * (COMMIT_ID_RULE_WORDS), written out here so the test reads the words a role sees. */
 const HEAD_REFUSAL =
-  "report_defect's head is the 40-character lower-case commit the pull request's head stood at when you saw the defect";
+  "report_defect's head is the whole commit id the pull request's head stood at when you saw the defect: 40 lowercase hex characters, or 64 for a SHA-256 repository";
 
 // The daemon takes a defect only with its issue, its text and the head it was seen at
 // (DEFECT_TEXT_REQUIRED, DEFECT_HEAD_REQUIRED), so the tool refuses a call that leaves one out, or
@@ -2216,6 +2294,9 @@ test("report_defect refuses each field it requires by name, and a head that is n
     [{ ...DEFECT_REPORT, head: `${HEAD_SEEN}0` }, HEAD_REFUSAL],
     [{ ...DEFECT_REPORT, head: "3f2a9c4" }, HEAD_REFUSAL],
     [{ ...DEFECT_REPORT, head: "g".repeat(40) }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: "c7".repeat(32).slice(0, 63) }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: `${"c7".repeat(32)}0` }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: "C7".repeat(32) }, HEAD_REFUSAL],
     [
       { ...DEFECT_REPORT, check: " " },
       "report_defect's check is the block id of one of the issue's checks",
@@ -2301,6 +2382,23 @@ test("report_defect mints a grant, posts the defect, its head and its check, and
       defect: DEFECT_REPORT.defect,
       head: HEAD_SEEN,
       check: "c-after",
+    },
+  });
+
+  // A pull request of a SHA-256 repository stands at a 64-digit head, which the tool posts as it
+  // posts a 40-digit one.
+  posted.length = 0;
+  const sha256Head = "c7".repeat(32);
+  await expect(
+    executePhaseOp(runtimeFor(implementer), { ...DEFECT_REPORT, head: sha256Head })
+  ).resolves.toEqual(recorded);
+  expect(posted.at(-1)).toEqual({
+    route: "/legion/v1/defects/report",
+    body: {
+      grantId: "grant-for-one-command",
+      issue: "LEGION-208",
+      defect: DEFECT_REPORT.defect,
+      head: sha256Head,
     },
   });
 

@@ -13,13 +13,17 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // rowDrive is how a drive sends one GET row of the table on the seeded store (newDriveWorld) and
@@ -103,6 +107,22 @@ const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body
 
 var projectControllerReadStatement = statementOf(`\bfrom\s+projects\s+p\s+left\s+join\s+project_controllers\b`)
 var issueMapReadStatement = statementOf(`\bwith\s+recursive\s+map_subtree\s+as\b`)
+
+// accessorVersionRead is a read of document versions through the versions accessor: a select of
+// artifact_versions v whose second column is the accessor's text (versions.TextOf) and whose list
+// ends at the column last, reading the artifact $1::uuid where v.number matches number. The
+// accessor's reads by number share that head and that where clause, so last tells them apart:
+// versions.Version's list ends at the v.sha256 a read of a version answers, versions.Text's and
+// versions.Texts' at v.renderer_version.
+func accessorVersionRead(last, number string) *regexp.Regexp {
+	return statementOf(`\bselect\s+v\.number,\s*` + regexp.QuoteMeta(versions.TextOf("v")) + `,.*\b` + last +
+		`\s+from\s+artifact_versions\s+v\s+where\s+v\.artifact_id\s*=\s*\$1::uuid\s+and\s+v\.number\s*=\s*` + number)
+}
+
+// versionRead is versions.Version's statement, the read of a document's version with the metadata
+// its answer carries, which each route that answers a version by its number runs on a document
+// (serveArtifactVersion).
+var versionRead = accessorVersionRead(`v\.sha256`, `\$2\b`)
 
 var inboxCountsStatement = statementOf(`\bselect\s+coalesce\(a\.author->>'kind',\s*''\)`)
 
@@ -321,8 +341,11 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/broadcasts/{id}":        {target: "/api/v1/broadcasts/$broadcast", statement: statementOf(`\bfrom\s+broadcasts\s+where\s+id\s*=\s*\$1\b`)},
 	"GET /api/v1/issues/{key}/asks":      {target: "/api/v1/issues/$issue/asks?thread=1", statement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`)},
 	"GET /api/v1/issues/{key}/decisions": {target: "/api/v1/issues/$issue/decisions", statement: statementOf(`\bfrom\s+decision_keeps\b`)},
-	"GET /api/v1/asks/open": {target: "/api/v1/asks/open?project=$project", statement: statementOf(`\bwith\s+recursive\s+mine\s+as\b`),
-		volatile: []volatileMember{{"as_of", readTime}, {"asks.*.age_seconds", "each ask's age, counted to the moment of the read"}}},
+	"GET /api/v1/asks/open": {
+		target:    "/api/v1/asks/open?project=$project",
+		statement: statementOf(`\bmine\s+as\s*\(\s*select\s+a\.id,`),
+		volatile:  []volatileMember{{"as_of", readTime}, {"asks.*.age_seconds", "each ask's age, counted to the moment of the read"}},
+	},
 	"GET /api/v1/asks/{id}":             {target: "/api/v1/asks/$ask", statement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*\$1\b`)},
 	"GET /api/v1/asks/{id}/followers":   {target: "/api/v1/asks/$followedAsk/followers", statement: statementOf(`^\s*select\s+a\.issue_key,\s*a\.artifact_id::text\s+from\s+asks\s+a\s+where\s+a\.id\s*=\s*\$1\s*$`)},
 	"GET /api/v1/issues/{key}/comments": {target: "/api/v1/issues/$issue/comments", statement: statementOf(`\bfrom\s+comment_watermarks\b`)},
@@ -346,25 +369,27 @@ var readRowDrives = map[string]rowDrive{
 		statement: statementOf(`\bselect\s+h\.version,\s*coalesce\(u\.xmin::text`)},
 	"GET /api/v1/artifacts/{id}/text": {target: "/api/v1/artifacts/$notes/text?blocks=true", statement: statementOf(`\bselect\s+max\(number\)\s+from\s+artifact_versions\b`)},
 	"GET /api/v1/artifacts/{id}/versions/{number}": {target: "/api/v1/artifacts/$notes/versions/1",
-		statement: statementOf(`\bfrom\s+artifact_versions\s+v\s+where\s+v\.artifact_id\s*=\s*\$1\s+and\s+v\.number\s*=\s*\$2\b`)},
+		statement: versionRead},
+	// versions.Texts, the one read of both versions the change set compares.
 	"GET /api/v1/artifacts/{id}/changes": {target: "/api/v1/artifacts/$notes/changes?from=1&to=2",
-		statement: statementOf(`\bfrom\s+artifact_versions\s+where\s+artifact_id\s*=\s*\$1::uuid\s+and\s+number\s*=\s*any\(\$2::int\[\]\)`)},
+		statement: accessorVersionRead(`v\.renderer_version`, `any\(\$2::int\[\]\)`)},
+	// versions.Text, the read of the version the spec form is shown of.
 	"GET /api/v1/artifacts/{id}/spec-form": {target: "/api/v1/artifacts/$notes/spec-form?version=1",
-		statement: statementOf(`\bselect\s+coalesce\(markdown,\s*''\)\s+from\s+artifact_versions\s+where\s+artifact_id\s*=\s*\$1\s+and\s+number\s*=\s*\$2\b`)},
+		statement: accessorVersionRead(`v\.renderer_version`, `\$2\b`)},
 	"GET /api/v1/issues/{key}/artifacts/{slug}": {target: "/api/v1/issues/$issue/artifacts/$notesSlug", statement: statementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+ref_key\s*=\s*\$1\b`)},
 	"GET /api/v1/issues/{key}/artifacts/{slug}/text": {target: "/api/v1/issues/$issue/artifacts/$notesSlug/text",
 		statement: statementOf(`\bselect\s+max\(number\)\s+from\s+artifact_versions\b`)},
 	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks": {target: "/api/v1/issues/$issue/artifacts/$notesSlug/blocks",
 		statement: statementOf(`\bselect\s+anchor_block_id,\s*count\(\*\)`)},
 	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}": {target: "/api/v1/issues/$issue/artifacts/$notesSlug/versions/2",
-		statement: statementOf(`\bfrom\s+artifact_versions\s+v\s+where\s+v\.artifact_id\s*=\s*\$1\s+and\s+v\.number\s*=\s*\$2\b`)},
+		statement: versionRead},
 	"GET /api/v1/projects/{key}/artifacts/{slug}": {target: "/api/v1/projects/$project/artifacts/$guideSlug", statement: statementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+ref_key\s*=\s*\$1\b`)},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/summary": {target: "/api/v1/projects/$project/artifacts/$guideSlug/summary",
 		statement: statementOf(`\bfrom\s+artifacts\s+a\s+left\s+join\s+artifact_deletions\s+ad\s+on\s+ad\.artifact_id\s*=\s*a\.id\s+where\s+ref_key\s*=\s*\$1\b`)},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/text": {target: "/api/v1/projects/$project/artifacts/$guideSlug/text",
 		statement: statementOf(`\bselect\s+max\(number\)\s+from\s+artifact_versions\b`)},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}": {target: "/api/v1/projects/$project/artifacts/$guideSlug/versions/1",
-		statement: statementOf(`\bfrom\s+artifact_versions\s+v\s+where\s+v\.artifact_id\s*=\s*\$1\s+and\s+v\.number\s*=\s*\$2\b`)},
+		statement: versionRead},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks": {target: "/api/v1/projects/$project/artifacts/$guideSlug/blocks",
 		statement: statementOf(`\bselect\s+anchor_block_id,\s*count\(\*\)`)},
 	"GET /api/v1/me/state":                 {target: "/api/v1/me/state", statement: statementOf(`\bfrom\s+user_issue_state\s+where\s+login\b`)},
@@ -377,6 +402,8 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/signins":                  {target: "/api/v1/signins", fromMemory: noBroker, status: http.StatusNotFound},
 	"GET /api/v1/credentials/capabilities": {target: "/api/v1/credentials/capabilities", fromMemory: noBroker},
 	"GET /api/v1/artifacts/_test/rooms":    {target: "/api/v1/artifacts/_test/rooms", fromMemory: testHookRead},
+	"GET /api/v1/artifacts/_test/schema-rechecks": {target: "/api/v1/artifacts/_test/schema-rechecks",
+		fromMemory: testHookRead, status: http.StatusNotFound},
 	"GET /api/v1/artifacts/{id}/_test/ask-attributes": {target: "/api/v1/artifacts/$spec/_test/ask-attributes",
 		fromMemory: documentHookRead, status: http.StatusNotFound},
 	"GET /api/v1/artifacts/{id}/_test/room-counters": {target: "/api/v1/artifacts/$spec/_test/room-counters",
@@ -654,13 +681,16 @@ var (
 
 // History refuses the read-only credential the general drive traces. Trace a person-scoped
 // request too, so the successful path that receives the host's page cannot write to Postgres.
+// The server's identity cache runs on a clock each version's request moves past the entry the
+// request before it kept (identity.IdentityCacheTTL), so each looks its token up, as the drive's
+// personal pairs do (startPersonalPair).
 func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 	t.Parallel()
 	const page = `{"v":1,"kind":"history","session_id":"` + plannerSessionID + `","frames":[{"kind":"message","seq":1}],"earlier":"older"}`
 	source := agentstream.NewMemory()
 	source.SetHistory(plannerSessionID, "cursor", agentstream.Frame(page))
-	world := &driveWorld{raw: storetest.Open(t), tracer: &poolStatements{}}
-	world.rig = newBrokerTokenRigOn(t, testServerOptions{store: world.raw, tracer: world.tracer, agentStream: source})
+	world := &driveWorld{raw: storetest.Open(t), tracer: &poolStatements{}, entries: clocktest.New(time.Now())}
+	world.rig = newBrokerTokenRigOn(t, testServerOptions{store: world.raw, tracer: world.tracer, agentStream: source, identityCache: identity.NewCache(world.entries)})
 	world.rig.served.readWorkers = &duty.Work{}
 	world.tracer.waitWork = world.waitReadWork
 	viewer := personalSend("a person-scoped token", personalTokenHolding(t, world.raw, model.ScopePerson))
@@ -669,6 +699,7 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			target := "/api/" + version + agentHistoryPath + "?before=cursor"
+			world.entries.Advance(identity.IdentityCacheTTL)
 			var answer *httptest.ResponseRecorder
 			statements := world.tracer.window(t, target, 0, func() {
 				answer = world.rig.serve(viewer.request(t, target))

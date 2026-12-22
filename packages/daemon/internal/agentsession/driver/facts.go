@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"crypto/sha256"
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
@@ -75,18 +76,56 @@ func (f facts) add(ev event.Event, planned map[core.CallID]event.ToolPlanned) fa
 		if b, err := event.Decode[event.CompactionFailed](ev.Body); err == nil {
 			f = f.spend(b.Usage, true)
 		}
+	case event.KindToolStarted:
+		if f.open && f.turn.Refusal.Count != 0 {
+			if st, err := event.Decode[event.ToolStarted](ev.Body); err == nil {
+				p := planned[core.CallID(st.CallID)]
+				if p.Turn == f.turn.Turn && refusalFingerprint(p) != f.turn.Refusal.Fingerprint {
+					f.turn.Refusal = event.RefusalStreak{}
+				}
+			}
+		}
 	case event.KindToolResult:
 		r, err := event.Decode[event.ToolResult](ev.Body)
-		if err != nil || r.Status != event.StatusOK {
+		if err != nil {
 			break
 		}
-		for _, path := range changedPaths(planned[core.CallID(r.CallID)]) {
+		p := planned[core.CallID(r.CallID)]
+		if f.open && p.Turn == f.turn.Turn {
+			f.turn.Refusal = refusalAfter(f.turn.Refusal, p, r.Refused)
+		}
+		if r.Status != event.StatusOK {
+			break
+		}
+		for _, path := range changedPaths(p) {
 			if !slices.Contains(f.totals.ChangedFiles, path) {
 				f.totals.ChangedFiles = append(slices.Clone(f.totals.ChangedFiles), path)
 			}
 		}
 	}
 	return f
+}
+
+const refusalLimit = 3
+
+func refusalAfter(previous event.RefusalStreak, plan event.ToolPlanned, refused bool) event.RefusalStreak {
+	if !refused {
+		return event.RefusalStreak{}
+	}
+	next := event.RefusalStreak{Fingerprint: refusalFingerprint(plan), Count: 1}
+	if previous.Fingerprint == next.Fingerprint {
+		next.Count += previous.Count
+	}
+	return next
+}
+
+func refusalFingerprint(plan event.ToolPlanned) (sum [32]byte) {
+	h := sha256.New()
+	h.Write([]byte(plan.Name))
+	h.Write([]byte{0})
+	h.Write(plan.Args)
+	h.Sum(sum[:0])
+	return sum
 }
 
 // spend adds u to the totals and, for a compaction during an open turn, to the turn.

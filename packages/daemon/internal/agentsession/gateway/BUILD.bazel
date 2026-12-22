@@ -4,12 +4,16 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "gateway",
     srcs = [
+        "admission.go",
         "btw.go",
         "conn.go",
         "convert.go",
         "errors.go",
         "fork.go",
         "gateway.go",
+        "image.go",
+        "image_gif.go",
+        "image_png.go",
         "legion.go",
         "rewind.go",
         "stream.go",
@@ -18,13 +22,17 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/agentsession/access",
+        "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/modelcall",
         "//packages/daemon/internal/agentsession/reqctx",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/envoy/agentloop",
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
+        "@org_golang_x_image//riff",
+        "@org_golang_x_image//webp",
     ],
 )
 
@@ -34,11 +42,21 @@ go_test(
         "actors_test.go",
         "fork_bound_compaction_test.go",
         "gateway_test.go",
+        "image_test.go",
         "rig_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":gateway"],
+    embedsrcs = [
+        "testdata/alpha-4000x3000.webp.gz",
+        "testdata/opaque-8000x6250.webp.gz",
+        "testdata/progressive-4000x4000.jpeg.gz",
+        "testdata/progressive-cmyk-4000x2500.jpeg.gz",
+        "testdata/progressive-cmyk-4000x4000.jpeg.gz",
+    ],
     # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/access",
         "//packages/daemon/internal/agentsession/agentdef",

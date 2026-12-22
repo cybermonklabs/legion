@@ -17,8 +17,8 @@ import (
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // Event wraps an issue's workflow event for the composed step.
@@ -27,15 +27,17 @@ func Event(issue string, event workflow.Event) composed.WorkflowEvent {
 }
 
 // composedCore adapts the owner's composed workflow step. Its project state is locked and stored
-// once per project, not once per issue. step is that composed step (stepWorkflow); its output's
-// owed identities are bound (bindOwedIdentities) whatever step produced it.
+// once per project, not once per issue. step is that composed step (stepWorkflow, or RunnerUnder's
+// under its limits); its output's owed identities are bound (bindOwedIdentities) whatever step
+// produced it.
 type composedCore struct {
 	Core
 	step func(composed.WorkflowState, composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect)
 }
 
-// stepWorkflow is the composed step of every production runner: the owner's workflow core and
-// obligation table under the default limits.
+// stepWorkflow is Runner's composed step: the owner's workflow core and obligation table under
+// the default limits. The daemon's own runner (RunnerUnder) steps the same composed.StepWorkflow
+// under the limits it is given, the default ones in production.
 func stepWorkflow(s composed.WorkflowState, e composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect) {
 	return composed.StepWorkflow(composed.DefaultLimits(), s, e)
 }
@@ -51,14 +53,17 @@ func (c composedCore) project(ctx context.Context, tx pgx.Tx, subject string) (s
 	return issue.Project, nil
 }
 
-// LockComposition takes the project row before the runner locks its subject. A project with no
+// LockComposition takes the project barrier and then the project row before the runner locks its
+// subject. The barrier is the fact's own where the apply runs in a fact or in the runner's own
+// transaction (treelock.Ensure); a transaction store.TransactScoped did not open is refused
+// (treelock.ErrNotRunner), so no apply of the core skips the pool's fact gate. A project with no
 // row gets one whose table mints its effects, and so its points, above every point id the runner
 // spent for the project: a point is applied once by its key (point:<project>:<id>), and the
 // runner's spent keys outlive the table (the way back of 20261217084904 drops the table alone), so
 // a table started at 0 would ask points whose keys are already spent, which then fire nothing.
 func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject string) (core.Time, error) {
-	if err := intake.SerializeFacts(ctx, tx); err != nil {
-		return 0, fmt.Errorf("serialize the composed fact: %w", err)
+	if err := treelock.Ensure(ctx, tx); err != nil {
+		return 0, fmt.Errorf("take the project barrier for the composed fact: %w", err)
 	}
 	project, err := c.project(ctx, tx, subject)
 	if err != nil {
@@ -136,6 +141,19 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 	case composed.PartWorkflow, composed.PartTable:
 	default:
 		return composed.WorkflowState{}, nil, fmt.Errorf("unknown composed event part %q", event.Part)
+	}
+	if event.Part == composed.PartWorkflow && event.Workflow.Kind == workflow.EventReport {
+		// The start the step owes on the report it applies reads it where the core read it
+		// (appliedRow): the step may clear the row it completes from it (a return to the place the
+		// task stands at), so the record holds no completion of it.
+		var site workflow.ReportSite
+		sited := false
+		for _, issue := range state.Issues {
+			if issue.Issue == event.Issue {
+				site, sited = workflow.ReportSiteOf(issue, event.Workflow.Report)
+			}
+		}
+		keepReport(ctx, event.Issue, event.Workflow.At, event.Workflow.Report, site, sited)
 	}
 	next, effects := c.step(state, event)
 	if err := c.bindOwedIdentities(ctx, tx, subject, state, next, effects); err != nil {

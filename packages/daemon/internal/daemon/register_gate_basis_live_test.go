@@ -53,6 +53,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/hosttool"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -106,11 +108,12 @@ const (
 // the go test timeout.
 const registerGateToolDeadline = 2 * time.Minute
 
-// registerGateBasisLive is one run of the proof: the rig, the checkout whose tool runs, the home
-// bun runs in, and the world the steps build.
+// registerGateBasisLive is one run of the proof: the rig, the checkout whose tool runs, the bun
+// that runs it and the home bun runs in, and the world the steps build.
 type registerGateBasisLive struct {
 	*personHandoverRig
 	toolRoot string
+	bun      string
 	home     string
 	// across is a run across projects, and ticks then the daemon's one source of controller ticks.
 	across bool
@@ -138,10 +141,9 @@ var registerGateSent = []string{"POST /legion/v1/grants", "POST /legion/v1/gates
 
 // TestRegisterGateBasisToolLive drives the proof's steps against one booted daemon and one
 // Dispatch; across projects, two more.
+//
+//nolint:paralleltest // a live proof whose daemon and scratch Dispatch run on the one NATS server LEGION_E2E_NATS_URL names, and which writes the file LEGION_E2E_DAEMON_LOG names and the dispatch.log beside it, which a proof beside it would share.
 func TestRegisterGateBasisToolLive(t *testing.T) {
-	// Not parallel: a live proof whose daemon and scratch Dispatch run on the one NATS server
-	// LEGION_E2E_NATS_URL names, and which writes the file LEGION_E2E_DAEMON_LOG names and the
-	// dispatch.log beside it, which a proof beside it would share.
 	r := newRegisterGateBasisLive(t)
 	r.step("world", "P is approved with requirement blocks, and R is a view under it", r.world)
 	r.step("registration", "the tool registers R's spec step on P's approval, and the daemon records the basis", r.registers)
@@ -187,8 +189,9 @@ func newRegisterGateBasisLive(t *testing.T) *registerGateBasisLive {
 	// testbuild builds the packages/envoy of the checkout testbuild.RootEnv names, once for this
 	// process: named here, before the rig starts Dispatch, it builds dispatchRoot's.
 	t.Setenv(testbuild.RootEnv, dispatchRoot)
-	if _, err := exec.LookPath("bun"); err != nil {
-		t.Fatalf("bun is not on PATH, and the legion tool runs under it: %v", err)
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		t.Fatalf("the legion tool runs under bun: %v", err)
 	}
 	board := scratchDispatchOptions{natsURL: natsURL, root: dispatchRoot}
 	daemonLog := os.Getenv(liveDaemonLogEnv)
@@ -215,7 +218,7 @@ func newRegisterGateBasisLive(t *testing.T) *registerGateBasisLive {
 	} else {
 		rig = newPersonHandoverRigOn(t, board, 2)
 	}
-	r := &registerGateBasisLive{personHandoverRig: rig, toolRoot: toolRoot, home: t.TempDir(), across: across, linkBySQL: linkBySQL}
+	r := &registerGateBasisLive{personHandoverRig: rig, toolRoot: toolRoot, bun: bun, home: t.TempDir(), across: across, linkBySQL: linkBySQL}
 	if across {
 		r.ticks = make(chan time.Time)
 		r.tune = func(o *overrides) { o.controllerTicks = r.ticks }
@@ -438,10 +441,13 @@ func (r *registerGateBasisLive) opensAtTheTick() {
 	}
 	r.note("GET /legion/v1/state: %s in %s, its spec step %s on %s's request %s", root.Key, waiting.Issues[root.Key].Phase, stepOf(waiting, root.Key).Status, ancestor.Key, ask)
 
+	r.waitPendingBasisSeeds(root.Key, "registration")
+
 	ticked := controllerTicks(t, r.pool)
 	approval := r.approve(ancestor.PrimaryArtifactID)
 	r.patch(root.Key, asSession, map[string]any{"title": "Tidal gauge calibration, phase one"})
 	r.quiet(root.Key)
+	r.waitPendingBasisSeeds(root.Key, "the approval")
 	if step := stepOf(r.d.state(), root.Key); step.Status != api.GatedStepPendingOnBasis || controllerTicks(t, r.pool) != ticked {
 		t.Fatalf("after the person's approval of %s and before a tick, the spec step of %s = %+v (ticks %d, were %d), want it pending",
 			ancestor.Key, root.Key, step, controllerTicks(t, r.pool), ticked)
@@ -471,7 +477,7 @@ func (r *registerGateBasisLive) refusedOnAnAcceptedBasis() {
 		"spec": requirementsMarkdown("Uplink", "u1", "u2")}))
 	r.setStatus(ancestor.Key, "in_progress")
 	approved := r.approve(ancestor.PrimaryArtifactID).Version
-	client := dispatch.New(r.baseURL, dispatch.BearerTransport(r.scratch.token, nil))
+	client := dispatch.New(r.baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(r.scratch.token, nil))
 	read, err := client.IssueRow(t.Context(), ancestor.Key)
 	if err != nil {
 		t.Fatalf("read %s before its acceptance: %v", ancestor.Key, err)
@@ -566,7 +572,7 @@ func (r *registerGateBasisLive) tool(root scratchIssue, call map[string]any) reg
 	pane := filepath.Join(r.toolRoot, "packages", "pi-legion")
 	ctx, cancel := context.WithTimeout(t.Context(), registerGateToolDeadline)
 	defer cancel()
-	command := exec.CommandContext(ctx, "bun", filepath.Join(pane, "test", "register-gate-basis-driver.ts"))
+	command := exec.CommandContext(ctx, r.bun, filepath.Join(pane, "test", "register-gate-basis-driver.ts"))
 	// A child bun leaves holding the output pipes would hold Run past the kill; this bounds that.
 	command.WaitDelay = time.Second
 	command.Dir = pane

@@ -169,7 +169,7 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // runs in it is written but not answered; a GitHub Actions suite that has not completed holds the
 // answer only while one of its runs on the head has not, for actionsSuiteQuiet after its newest
 // change (the latest of its updated_at and its runs' completed_at) or while one of those times
-// does not parse, and while a read finds a run in it that the read before did not
+// is missing, and while a read finds a run in it that the read before did not
 // (judgeSuites). A held answer writes the request's revision as the record's hold
 // (cistore.Writer.MarkHeld), which the waiting listener reads to log no ERROR of a head GitHub
 // still runs. Only where a suite holds the answer, a fresh read of its own pull request may

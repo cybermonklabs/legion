@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/fork.go
++++ b/packages/daemon/internal/agentsession/sessionlog/fork.go
+@@ -71,7 +71,7 @@
+ 	if b.HeadSeq >= 0 && b.HeadSeq < h.seq {
+ 		var first int64
+ 		err := tx.QueryRow(ctx, pg.Read(`select seq from events where session_id = $1 and seq = $2
+-			and kind = 'rewind_requested' and actor = $3 and (body ->> 'head_seq')::bigint = $4
++			and kind = 'rewind_requested' and $3::text is not null and (body ->> 'head_seq')::bigint = $4
+ 			and (body ->> 'to_seq')::bigint = $5`, h.sid, b.HeadSeq+1, ev.Actor.String(), b.HeadSeq, b.ToSeq)).Scan(&first)
+ 		if err == nil {
+ 			return first, true, nil

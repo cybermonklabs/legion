@@ -34,24 +34,29 @@ import (
 // closeReadBoard is outboxDispatch answering the reads of an issue's close: its results (and its
 // results at one commit, each commit asked kept in askedAt), its children, and its Verification
 // document's approval and blocks at each version. resultsErr is what the results read answers in
-// place of all that. onResults runs at the start of each results read, the read's first Dispatch
+// place of all that, and resultsErrFor what the results read of each issue it names answers in
+// place of resultsErr. onResults runs at the start of each results read, the read's first Dispatch
 // call, after the executor captured its issue snapshot.
 type closeReadBoard struct {
 	*outboxDispatch
-	mu         sync.Mutex
-	results    dispatch.IssueResults
-	atHead     dispatch.IssueResults
-	askedAt    []string
-	children   []dispatch.IssueChild
-	approved   int
-	blocks     map[int][]dispatch.DocumentBlock
-	resultsErr error
-	onResults  func()
+	mu            sync.Mutex
+	results       dispatch.IssueResults
+	atHead        dispatch.IssueResults
+	askedAt       []string
+	children      []dispatch.IssueChild
+	approved      int
+	blocks        map[int][]dispatch.DocumentBlock
+	resultsErr    error
+	resultsErrFor map[string]error
+	onResults     func()
 }
 
-func (d *closeReadBoard) IssueResults(context.Context, string) (dispatch.IssueResults, error) {
+func (d *closeReadBoard) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
 	if d.onResults != nil {
 		d.onResults()
+	}
+	if err, named := d.resultsErrFor[key]; named {
+		return d.results, err
 	}
 	return d.results, d.resultsErr
 }
@@ -71,12 +76,12 @@ func (d *closeReadBoard) ApprovedVersionBefore(context.Context, string, int) (in
 	return d.approved, nil, nil
 }
 
-func (d *closeReadBoard) PlanDocument(_ context.Context, artifactID string, version int) (dispatch.DocumentVersion, error) {
+func (d *closeReadBoard) VersionBlocks(_ context.Context, _ string, version int) ([]dispatch.DocumentBlock, error) {
 	blocks, held := d.blocks[version]
 	if !held {
-		return dispatch.DocumentVersion{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "the document has no such version"}
+		return nil, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "the document has no such version"}
 	}
-	return dispatch.DocumentVersion{ArtifactID: artifactID, IssueKey: "LEGION-208", Version: version, Blocks: blocks}, nil
+	return blocks, nil
 }
 
 // The read of an issue's checks for its close reads Dispatch's results, the results at the recorded
@@ -272,7 +277,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 				executor.repositories = renamedRepositories([]string{serving},
 					ghrepo.MustRenames(ghrepo.MustRename(merge.Repo, serving)))
 			}
-			lease, err := (roleTokens{}).Token(t.Context(), appauth.Implement, ghrepo.MustParse(serving).Owner(), []string{"legion"})
+			lease, err := (roleTokens{}).Token(t.Context(), appauth.Implement, ghrepo.MustParse(serving).Owner())
 			if err != nil {
 				t.Fatalf("mint the expected test token: %v", err)
 			}
@@ -410,7 +415,7 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 			}
 			runner := &outbox{dispatch: board, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			answer, err := runner.readCloseChecks(t.Context(), record.Issue{Key: results.Issue, Repo: "acme/widgets",
-				Merge: record.Merge{Head: mergeHead, Repo: "acme/widgets"}})
+				Merge: record.Merge{Head: mergeHead, Repo: "acme/widgets"}}, closeHeads{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -568,7 +573,8 @@ func TestACloseReadKeepsTheGenerationOfItsIssueSnapshot(t *testing.T) {
 			since := time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
 			now := since.Add(time.Minute)
 			clock := func() time.Time { return now }
-			issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+			// The merge stamped the entry in the issue's generation, 3: a read counts only after such an entry.
+			issue := waitingIssue(t, since, record.StoredWait{Entered: since, EnteredGeneration: 3})
 			putOutboxIssue(t, pool, records, issue)
 			merge := record.Merge{Repo: issue.Repo, Number: 42, Base: "main", MergedAt: since,
 				Head: "1111111111111111111111111111111111111111", SHA: "4444444444444444444444444444444444444444"}
@@ -714,9 +720,14 @@ func TestACloseReadKeepsTheGenerationOfItsIssueSnapshot(t *testing.T) {
 				t.Fatalf("decode the consumer's stored wait: %v", err)
 			}
 			if tc.inFlight {
+				// The change's start stamped its entry in its own generation, so the in-flight
+				// read, of the generation before, counts for nothing: the stored wait is unread on it
+				// (CL-20), and the change stays open.
+				wantCause := "the read is of generation 3, not of generation 4"
 				if current.Generation != issue.Generation+1 || current.NextChange != current.Generation ||
-					current.Phase != phase.Admitted || wait.Ended != nil || wait.Unread != nil {
-					t.Fatalf("the in-flight read resolved or moved the later production change: issue %+v, wait %+v", current, wait)
+					current.Phase != phase.Admitted || wait.Ended != nil || wait.Unread == nil || !strings.Contains(wait.Unread.Cause, wantCause) {
+					t.Fatalf("the in-flight read resolved or moved the later production change: issue %+v, wait %+v (unread %+v), want it unread: %s",
+						current, wait, wait.Unread, wantCause)
 				}
 			} else if current.Generation != issue.Generation+1 || current.NextChange != 0 ||
 				current.Phase != phase.Verifying || wait.Ended == nil ||

@@ -383,7 +383,7 @@ func (p *parser) enum(words []string) uint8 {
 		return 0
 	}
 	for i, w := range words {
-		if !t.quoted && t.text == w {
+		if w != "unknown" && !t.quoted && t.text == w {
 			return uint8(i)
 		}
 	}

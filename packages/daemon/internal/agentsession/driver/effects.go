@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,17 +113,20 @@ func (s *session) commit(ev event.Event) (int64, error) {
 }
 
 func (s *session) planTool(e core.PlanTool) error {
-	item, ok := s.replyCalls[e.Call]
-	if !ok {
-		return fmt.Errorf("plan call %s: no reply in the window holds it", e.Call)
-	}
-	planned, _ := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
 	for _, c := range s.state.Calls {
-		if c.ID == e.Call {
-			planned.Turn = int(c.Turn)
+		if c.ID != e.Call || c.Status != core.Planning {
+			continue
 		}
+		item, ok := s.replyCalls[e.Call]
+		if !ok {
+			return fmt.Errorf("plan call %s: no reply in the window holds it", e.Call)
+		}
+		planned, _ := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
+		planned.Turn = int(c.Turn)
+		return s.write(event.KindToolPlanned, planned)
 	}
-	return s.write(event.KindToolPlanned, planned)
+	// A cancellation may have closed the call since PlanTool was queued.
+	return nil
 }
 
 // runTool runs a planned call where it was placed: a workspace call through the executor, which
@@ -183,6 +187,16 @@ func (s *session) afterFailedRun(call core.CallID, runErr error) error {
 	}
 	rec, err := s.reconcileOnce(s.workspace.ExecutorID, open)
 	if err != nil {
+		if s.ctx().Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			// A committed cancel fences a late start even when the executor has not said
+			// whether the Run reached it. Do not wait out the lease to read that cancel.
+			if catchErr := s.catchUp(); catchErr != nil {
+				return catchErr
+			}
+			if s.state.Cancel != core.CancelNone {
+				return nil
+			}
+		}
 		return fmt.Errorf("reconcile the open calls after call %s's run failed (%v): %w", call, runErr, err)
 	}
 	return s.settle(rec)
@@ -229,9 +243,9 @@ func (s *session) toolEnv() map[string]string {
 // refused with its reason, and writes the result. Fencing tool_started before the call lets recovery
 // distinguish an unstarted call from one it must settle without running it again.
 func (s *session) runDriverTool(plan event.ToolPlanned) error {
-	var result event.CallToolResult
+	var outcome tools.DriverResult
 	if _, problem := s.d.tools.Plan(plan.CallID, plan.Name, plan.Args, s.allowed); problem != nil {
-		result = event.TextResult(problem.Error(), true)
+		outcome = tools.DriverResult{CallToolResult: event.TextResult(problem.Error(), true), Refused: true}
 	} else {
 		started, err := event.New(event.KindToolStarted, event.AuthorDriver, event.ToolStarted{CallID: plan.CallID})
 		if err != nil {
@@ -251,18 +265,54 @@ func (s *session) runDriverTool(plan event.ToolPlanned) error {
 		var refused *refusal
 		switch {
 		case errors.As(err, &refused):
-			result = event.TextResult(fmt.Sprintf("%s: %v", plan.Name, refused.err), true)
+			outcome = tools.DriverResult{CallToolResult: event.TextResult(fmt.Sprintf("%s: %v", plan.Name, refused.err), true), Refused: true}
 		case err != nil:
 			return fmt.Errorf("call %s (%s): %w", plan.CallID, plan.Name, err)
 		default:
-			result = r
+			outcome = r
 		}
 	}
 	status := event.StatusOK
-	if result.IsError {
+	if outcome.IsError {
 		status = event.StatusError
 	}
-	return s.write(event.KindToolResult, event.ToolResult{CallID: plan.CallID, Status: status, Result: result})
+	body := event.ToolResult{CallID: plan.CallID, Status: status, Result: outcome.CallToolResult, Refused: outcome.Refused}
+	if refusalAfter(s.facts.turn.Refusal, plan, body.Refused).Count < refusalLimit {
+		return s.write(event.KindToolResult, body)
+	}
+	return s.stopRefusedLoop(body)
+}
+
+func (s *session) stopRefusedLoop(result event.ToolResult) error {
+	killed := make([]string, 0)
+	for _, c := range s.state.Calls {
+		if c.Placement == core.PlaceExecutor && (c.Status == core.Planned || c.Status == core.Started) {
+			killed = append(killed, string(c.ID))
+		}
+	}
+	stop, err := event.New(event.KindCancelApplied, event.AuthorDriver,
+		event.CancelApplied{Turn: int(s.state.Turn), Killed: killed, Code: event.CodeRefusedLoop})
+	if err != nil {
+		return err
+	}
+	refused, err := event.New(event.KindToolResult, event.AuthorDriver, result)
+	if err != nil {
+		return err
+	}
+	// Commit the stop with the refusal, and replay it first so a refused turn-ending
+	// call cannot end the turn as done before the stop takes effect.
+	if _, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, stop, refused); err != nil {
+		return err
+	}
+	if err := s.catchUp(); err != nil {
+		return err
+	}
+	for _, call := range killed {
+		if err := s.killTool(core.CallID(call)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // killTool kills a workspace call's process group, through the executor that started it, else

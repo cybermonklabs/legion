@@ -164,6 +164,11 @@ var (
 	// SpecFormBroken is an approval request, or an approval, of a document a root of The Spec
 	// covers whose text breaks the form of The Spec (refuseSpecForm).
 	SpecFormBroken = Condition{"text breaks the form of The Spec"}
+	// PersonPodDecision is a person's own decision on an ask, an answer, an approval, a decline, a
+	// hand-on to another person or the close of another session's approval request, made under a
+	// person's pod's broker token: an agent in that person's pod, which acts for them but is not
+	// the person deciding (recordAnswer, recordDecline, handAskOn, recordResolution).
+	PersonPodDecision = Condition{"a person's decision on an ask made under a person's pod's token"}
 	// DocumentOpenInRoom is the rebuild of a document a room holds open.
 	DocumentOpenInRoom = Condition{"document open in a room"}
 	// DocumentHistoryLoads is the rebuild of a document whose history loads.
@@ -254,6 +259,9 @@ var (
 	HandoffInputInvalid = Condition{"handoff input invalid"}
 	// AgentTokenNameBlank is a personal token's name given blank.
 	AgentTokenNameBlank = Condition{"agent token name blank"}
+	// AgentTokenExpiryOutOfBounds is a personal token's expires_at given at or before the
+	// database's now, or more than 366 days after it.
+	AgentTokenExpiryOutOfBounds = Condition{"agent token expiry out of bounds"}
 	// TokenScopesInvalid is a personal token's scopes left out of a change of them, or naming a
 	// scope the deployment does not know or the caller does not hold.
 	TokenScopesInvalid = Condition{"token scopes invalid"}
@@ -343,8 +351,8 @@ var (
 	// DocumentPreconditionUnmet is a write's precondition the live document no longer meets, or
 	// one on a first upload of a name, which replaces no version.
 	DocumentPreconditionUnmet = Condition{"document precondition unmet"}
-	// EditLost is an edit, or a suggestion's accept, whose text a concurrent change removed before
-	// it could be versioned.
+	// EditLost is an edit, a suggestion's accept, or a reject whose update reinserted kept text,
+	// whose text a concurrent change removed before it could be versioned.
 	EditLost = Condition{"edit lost to a concurrent change"}
 	// QuoteAmbiguous is a quote an edit or an anchor names that the document holds in several
 	// places, or a quote a reply names that its block holds more than once, with no occurrence.
@@ -495,6 +503,12 @@ var (
 	ParentLockContended        = Condition{"parent lock contended"}
 	ParentStatusRuleBroken     = Condition{"parent status would be out of line with child status"}
 	StatusChangeOptionsInvalid = Condition{"status change options or fields invalid"}
+	// StatusWriterNotPermitted is a status write the child-status rule refuses its writer: a move of
+	// a Legion child, or of a Legion root to backlog, or a reopen of a closed child in a listed tree.
+	StatusWriterNotPermitted = Condition{"status write by a writer the child status rule does not allow"}
+	// LegionLabelRemovalNotPermitted is a removal of the legion label by a writer that is neither a
+	// person nor the project's proven controller.
+	LegionLabelRemovalNotPermitted = Condition{"legion label removal by a writer that is no person or controller"}
 	// StatusWriteInputInvalid is a marked status write's body (POST
 	// /api/v2/issues/{key}/status-writes) without status or expected_sequence, or whose write_id
 	// is no UUID: the write stores write_id on its own event, so it writes nothing without the
@@ -663,7 +677,7 @@ var (
 	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
 	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
 	// CIVerificationQueryInvalid is a CI verification read whose query names no issue key, no
-	// GitHub repository, no positive pull-request number or no 40-character lowercase hex commit.
+	// GitHub repository, no positive pull-request number or no whole commit id (commitid.Valid).
 	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
 	// CIVerificationNotFound is a CI verification read of an issue the caller cannot see, of an
 	// issue whose effective repository is another one, or of a head the CI bucket holds no record of.
@@ -822,6 +836,9 @@ var (
 	// DesignGateChangesDayInvalid is GET /api/v2/design-gate-changes's day that is missing or no
 	// UTC date, YYYY-MM-DD.
 	DesignGateChangesDayInvalid = Condition{"design gate changes day invalid"}
+	// WorkflowChangesDayInvalid is GET /api/v2/workflow-changes's day that is missing or no UTC
+	// date, YYYY-MM-DD.
+	WorkflowChangesDayInvalid = Condition{"workflow changes day invalid"}
 )
 
 // The conditions of what the caller's credential covers.

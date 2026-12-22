@@ -42,8 +42,9 @@ import (
 )
 
 // TestFirstMessageInIssuePod runs the daemon and its listener against a real Sandbox issue pod.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestFirstMessageInIssuePod(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	host, image, kubeconfig, kubecontext := os.Getenv("LEGION_E2E_STREAM_HOST"), os.Getenv("LEGION_E2E_IMAGE"), os.Getenv("LEGION_E2E_KUBECONFIG"), os.Getenv("LEGION_E2E_KUBE_CONTEXT")
 	for name, value := range map[string]string{"LEGION_E2E_STREAM_HOST": host, "LEGION_E2E_IMAGE": image, "LEGION_E2E_KUBECONFIG": kubeconfig, "LEGION_E2E_KUBE_CONTEXT": kubecontext} {
 		if value == "" {
@@ -87,7 +88,8 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := testwait.Context(t)
+	// ctx serves the whole proof, which live_rig_proof runs under -test.timeout=90m.
+	ctx := testwait.Context(t, testwait.Span(90*time.Minute))
 	secret, err := liveProvidersSecret(r.cfg, quietLogger())
 	if err != nil {
 		t.Fatal(err)
@@ -99,7 +101,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	t.Cleanup(func() {
 		_ = client.CoreV1().Secrets(secret.Namespace).Delete(context.Background(), secret.Name, metav1.DeleteOptions{})
 	})
-	configureFirstMessagePodModel(t, r, client, host)
+	configureFirstMessagePodModel(t, r, client, host, r.standin.url)
 	leakAPI := serveLiveLeakCheck(t)
 
 	seedFirstMessagePod(t, r, issue)
@@ -117,12 +119,14 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	tokens := &firstMessagePodTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
 	o.workflowTokens = tokens
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
-		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
+		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
+		held func() bool) (runtime.Runtime, error) {
 		external := "tcp://" + podTCPForward(t, host, strings.TrimPrefix(address, "tcp://"))
 		rt, _, err := burstableLiveRuntime(ctx, r.cfg, rc, listener, leakAPI, slog.New(r.daemon), burstableLiveRepository,
 			func(opts *sandbox.Options) {
 				opts.Agent = nil
 				opts.Store = st
+				opts.ProjectReleaseHolds = held
 				opts.StreamURL = external
 			})
 		if err == nil {
@@ -322,14 +326,17 @@ func firstMessagePodRoles(t *testing.T, kubeconfig, kubecontext, namespace, pod 
 	return roles
 }
 
-func configureFirstMessagePodModel(t *testing.T, r *rig, client *kubernetes.Clientset, host string) {
+// configureFirstMessagePodModel points every pod's Oh My Pi at the model endpoint model, through a
+// relay on host: the rig's profile models.yml, with the rig's own stand-in endpoint replaced, and an
+// overlay naming the rig's model, mounted from a ConfigMap of the project.
+func configureFirstMessagePodModel(t *testing.T, r *rig, client *kubernetes.Clientset, host, model string) {
 	t.Helper()
 	agent := filepath.Join(r.home, ".omp", "profiles", r.profile, "agent")
 	models, err := os.ReadFile(filepath.Join(agent, "models.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	external := podURLForward(t, host, r.standin.url)
+	external := podURLForward(t, host, model)
 	if strings.Count(string(models), r.standin.url) != 1 {
 		t.Fatalf("stand-in endpoint not found once in %s", models)
 	}
@@ -457,14 +464,14 @@ type firstMessagePodTokens struct {
 	*workflowTokenRecorder
 }
 
-func (s *firstMessagePodTokens) Token(ctx context.Context, role appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {
-	lease, err := s.workflowTokenRecorder.Token(ctx, role, owner, repositories)
+func (s *firstMessagePodTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	lease, err := s.workflowTokenRecorder.Token(ctx, role, owner)
 	lease.Identity.Email = "legion-" + string(role) + "@example.test"
 	return lease, err
 }
 
-func (s *firstMessagePodTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {
-	lease, err := s.workflowTokenRecorder.ReadToken(ctx, role, owner, repositories)
+func (s *firstMessagePodTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	lease, err := s.workflowTokenRecorder.ReadToken(ctx, role, owner)
 	lease.Identity.Email = "legion-" + string(role) + "@example.test"
 	return lease, err
 }

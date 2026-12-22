@@ -100,6 +100,7 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if betas := r.Header.Values("anthropic-beta"); len(betas) > 0 {
 		e.Headers = http.Header{"Anthropic-Beta": betas}
 	}
+	var requestFault string
 	if messages {
 		var req request
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -116,6 +117,12 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			m.rec.add(e)
 			return
 		}
+		if _, checksImages := m.scenario.ImageLimits[e.Model]; checksImages {
+			requestFault = req.imageFault(m.scenario.ImageLimits)
+		}
+		if requestFault == "" {
+			requestFault = req.contextFault(m.scenario.ContextWindows[e.Model])
+		}
 	} else {
 		var req responsesRequest
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -125,29 +132,47 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		e.Model, e.Stream = req.Model, req.Stream
 		e.Prompt, e.Step = req.promptAndStep()
 	}
+	if sid, ok := strings.CutPrefix(e.Prompt, "e2e-resume: history-memory "); ok {
+		w.Header().Set("X-Legion-Mock-History-Session", sid)
+	}
 	a := m.scenario.answer(e.Model, e.Prompt, e.Step)
+	limit := m.scenario.RequestBytes[e.Model]
+	tooManyBytes := messages && limit > 0 && len(body) > limit
+	if tooManyBytes {
+		a.Do.Fail = "provider request byte limit exceeded"
+	} else if requestFault != "" {
+		a.Do.Fail = requestFault
+	}
 	e.Rule, e.Fail, e.Calls = a.Rule, a.Do.Fail, callNames(a.Do)
 	m.started.add(e)
+	var delay time.Duration
 	if a.Do.DelayMS > 0 {
+		start := time.Now()
 		select {
 		case <-time.After(time.Duration(a.Do.DelayMS) * time.Millisecond):
+			delay = time.Since(start)
 		case <-r.Context().Done():
 			return
 		}
 	}
-	if responses {
+	switch {
+	case tooManyBytes:
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"request_too_large","message":"provider request byte limit exceeded"}}`)
+	case requestFault != "":
+		invalidRequest(w, requestFault)
+	case responses:
 		replyResponses(w, e.Model, len(body), a.Do, e.Step, e.Stream)
-	} else {
-		switch {
-		case a.Do.Fail != "" && a.Do.Fail != "cut":
-			failure(w, a.Do.Fail)
-		case e.Stream:
-			stream(w, e.Model, len(body), a.Do, e.Step)
-		default:
-			whole(w, e.Model, len(body), a.Do, e.Step)
-		}
+	case a.Do.Fail != "" && a.Do.Fail != "cut":
+		failure(w, a.Do.Fail)
+	case e.Stream:
+		stream(w, e.Model, len(body), a.Do, e.Step)
+	default:
+		whole(w, e.Model, len(body), a.Do, e.Step)
 	}
 	e.Answered = time.Now()
+	e.Delay = delay
 	m.rec.add(e)
 }
 
@@ -220,6 +245,7 @@ type entry struct {
 	N        int             `json:"n"`
 	Received time.Time       `json:"received"`
 	Answered time.Time       `json:"answered"`
+	Delay    time.Duration   `json:"delay_ns,omitempty"`
 	Path     string          `json:"path"`
 	Model    string          `json:"model"`
 	Stream   bool            `json:"stream"`

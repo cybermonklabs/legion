@@ -1,0 +1,26 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/append.go
++++ b/packages/daemon/internal/agentsession/sessionlog/append.go
+@@ -38,6 +38,11 @@
+ 
+ // AppendInput appends one gateway input under opts.
+ func (l *PG) AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts AppendOpts) (int64, bool, error) {
++	if action, ok := kindAction(in.Kind); ok {
++		if err := l.Permit(ctx, sid, actor, action); err != nil {
++			return 0, false, err
++		}
++	}
+ 	var seq int64
+ 	var dup bool
+ 	var parent uuid.UUID
+@@ -422,11 +427,7 @@
+ 	if ev.Actor != (event.Actor{}) {
+ 		return 0, false, ErrWriter
+ 	}
+-	action, _ := kindAction(ev.Kind)
+ 	relation := access.Relate(h.sid, h.owner, h.ancestors, operators, actor)
+-	if !access.Permits(relation, action) {
+-		return 0, false, forbidden(h.sid, actor, relation, action)
+-	}
+ 	ev.Actor = actor
+ 	if ev.Kind == event.KindRewindRequested {
+ 		return h.applyRewindRequest(ctx, tx, ev)

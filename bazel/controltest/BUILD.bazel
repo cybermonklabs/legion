@@ -1,0 +1,82 @@
+load("//bazel:controls.bzl", "control_must_fail_test", "go_control_run_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
+load(":analysis.bzl", "metadata_mismatch_test")
+
+harness_test(
+    name = "control_run_test",
+    src = "control_run_test.sh",
+    args = ["$(rootpath //bazel:control_run.sh)"],
+    data = ["//bazel:control_run.sh"],
+)
+
+go_control_run_test(
+    name = "control_noop_inner",
+    filter = "TestAnswer",
+    inner = True,
+    library = "//bazel/controltest/fixture",
+    message = "the fixture answer changed",
+    patch = "noop.patch",
+    test = "//bazel/controltest/fixture:fixture_test",
+)
+
+control_must_fail_test(
+    name = "control_noop_must_fail",
+    control = ":control_noop_inner",
+)
+
+go_control_run_test(
+    name = "control_rebuilt_library",
+    filter = "TestAnswer",
+    library = "//bazel/controltest/fixture",
+    message = "the fixture answer changed",
+    patch = "change-answer.patch",
+    test = "//bazel/controltest/fixture:fixture_test",
+)
+
+go_control_run_test(
+    name = "control_data_override",
+    data_override = "//bazel/controltest/fixture:testdata/value.txt",
+    data_override_env = "LEGION_CONTROL_FIXTURE_DATA",
+    filter = "TestData",
+    library = "",
+    message = "the fixture data changed",
+    patch = "data.patch",
+    test = "//bazel/controltest/fixture:fixture_test",
+)
+
+go_control_run_test(
+    name = "control_bad_metadata",
+    env = {"CONTROL_FIXTURE_SENTINEL": "not declared by the test"},
+    filter = "TestAnswer",
+    inner = True,
+    library = "//bazel/controltest/fixture",
+    message = "the fixture answer changed",
+    patch = "change-answer.patch",
+    test = "//bazel/controltest/fixture:fixture_test",
+)
+
+metadata_mismatch_test(
+    name = "control_metadata_mismatch_test",
+    target_under_test = ":control_bad_metadata",
+)
+
+go_control_run_test(
+    name = "control_e2e_rebuild",
+    deadline = 900,
+    env = {
+        "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
+        "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+        "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/mockmodel)",
+        "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
+    },
+    filter = "TestExecutorReconcile/run/a_running_tool_is_attached",
+    library = "//packages/daemon/internal/agentsession/driver",
+    message = "want the tool's own result",
+    patch = "//packages/daemon/internal/agentsession/e2e:controls/driver-ignores-record.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = "//packages/daemon/internal/agentsession/e2e:e2e_test",
+)
+
+all_files()

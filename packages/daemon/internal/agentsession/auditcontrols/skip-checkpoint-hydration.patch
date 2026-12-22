@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/agentsession/reqctx/reqctx.go b/packages/daemon/internal/agentsession/reqctx/reqctx.go
+--- a/packages/daemon/internal/agentsession/reqctx/reqctx.go
++++ b/packages/daemon/internal/agentsession/reqctx/reqctx.go
+@@ -142,7 +142,11 @@
+ 		}
+ 		return w, nil
+ 	}
+-	return WindowOf(*checkpoint, tail)
++	w, err := WindowOf(*checkpoint, tail)
++	if err == nil {
++		w.Checkpoint.WindowItems = nil
++	}
++	return w, err
+ }
+ 
+ // Target identifies the provider, API and model that may read a reply's opaque items.

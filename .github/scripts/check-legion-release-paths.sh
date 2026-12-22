@@ -38,8 +38,7 @@
 #   * Which targets legion is built for: `release-push.sh legion-targets`, which the build runs.
 #   * With which environment and command: release-build-legion.sh, whose modes run what its build
 #     runs.
-#   * Which files a target's binaries are built from: go. `go list -deps -f` over ./cmd/legion and
-#     ./cmd/legion-toolwrap, which the archive holds beside it, run
+#   * Which files a target's binary is built from: go. `go list -deps -f` over ./cmd/legion, run
 #     through release-build-legion.sh list, names for each package the files it compiles or
 #     embeds (GoFiles, CgoFiles, CFiles, CXXFiles, MFiles, HFiles, FFiles, SFiles, SwigFiles,
 #     SwigCXXFiles, SysoFiles and EmbedFiles, in its directory) and its module's go.mod (GoMod),
@@ -97,7 +96,7 @@ format+='{{"\n"}}{{end}}'
 : >"$work/modules"
 for target in "${targets[@]}"; do
   if ! .github/scripts/release-build-legion.sh list "$target" -deps -f "$format" </dev/null >>"$work/listed" 2>"$work/errors"; then
-    echo "::error file=packages/daemon/cmd/legion::go list -deps ./cmd/legion ./cmd/legion-toolwrap failed in packages/daemon, so the packages the legion binary links are unknown (target $target):" >&2
+    echo "::error file=packages/daemon/cmd/legion::go list -deps ./cmd/legion failed in packages/daemon, so the packages the legion binary links are unknown (target $target):" >&2
     cat "$work/errors" >&2
     exit 1
   fi
@@ -272,7 +271,7 @@ for line in text(LISTED).splitlines():
     if gomod and (module := file_of(gomod)) is not None:
         modules.add(module)
 if not packages:
-    fatal("go list -deps ./cmd/legion ./cmd/legion-toolwrap in packages/daemon printed no package of this repository, so this check compared nothing")
+    fatal("go list -deps ./cmd/legion in packages/daemon printed no package of this repository, so this check compared nothing")
 # The go.mod of each module the build's go.work uses, a package of it linked or not.
 for gomod in sorted(set(text(MODULES).splitlines()) - {""}):
     if (module := file_of(gomod)) is None:
@@ -309,7 +308,7 @@ if missing:
 bound = f", and {' and '.join(workspace)}, which {'bind' if len(workspace) > 1 else 'binds'} them" if workspace else ""
 print(
     f"{RELEASE}'s LEGION_VERSION_ARGS covers every tracked file that the {len(packages)} packages of this repository "
-    f"go list -deps ./cmd/legion ./cmd/legion-toolwrap prints for the {TARGETS} legion targets of .github/go-release-targets.json compile or "
+    f"go list -deps ./cmd/legion prints for the {TARGETS} legion targets of .github/go-release-targets.json compile or "
     f"embed, and the go.mod and go.sum of the {len(modules)} modules the build uses{bound}"
 )
 PY

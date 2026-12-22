@@ -92,6 +92,9 @@ func Init(state []byte) (State, error) {
 	s.Session = SessionState(r.enum(uint64(SessionClosed)))
 	s.EndCode = TurnCode(r.enum(uint64(CodeClosed)))
 	s.Lost = r.bool()
+	if s.Code == reservedTurnCode || s.EndCode == reservedTurnCode {
+		r.fail(fmt.Errorf("reserved turn code %d", reservedTurnCode))
+	}
 	if r.err == nil && len(r.buf) > 0 {
 		s.OneTurn = r.bool()
 		if n := r.count(); n > 0 {

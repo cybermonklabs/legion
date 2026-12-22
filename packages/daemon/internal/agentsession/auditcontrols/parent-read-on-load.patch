@@ -1,0 +1,14 @@
+--- a/packages/daemon/internal/agentsession/gateway/conn.go
++++ b/packages/daemon/internal/agentsession/gateway/conn.go
+@@ -434,6 +434,11 @@
+ 	if err != nil {
+ 		return acp.LoadSessionResponse{}, logError(sid, err)
+ 	}
++	if fork := snap.Head.Spec.Fork; fork != nil {
++		if _, err := c.g.log.Range(ctx, fork.Session, 1, 1); err != nil {
++			return acp.LoadSessionResponse{}, logError(sid, err)
++		}
++	}
+ 	replay := replayPlan(snap, afterSeq)
+ 	r := c.newReplay(sid)
+ 	if replay.checkpoint != nil {

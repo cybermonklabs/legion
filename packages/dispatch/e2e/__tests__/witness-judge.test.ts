@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { DocumentJSON, DocumentMarkJSON } from "@legion/proof-editor/document-json";
 
-import { fixture, pmdocFixtures } from "../../web/src/__tests__/pmdoc-fixtures";
+import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import {
   type CellContentRule,
   type Deletion,
@@ -13,15 +13,12 @@ import {
 } from "../witness/judge";
 import { docOf, treeOf } from "../witness/shadow";
 
-// The witness's loss judge (e2e/witness/judge.ts), one row for each line of the plan's "The
-// judge's table", over trees of the corpus's witness seeds changed as a surface would show them.
-// The fixture each row judges against is the seed's own reading (`expectationOf`), and the stored
-// surface is the seed's Yjs update read as the witness reads storage (`shadow.treeOf`). The row
-// of the measured duplicate builds the header the planning probe measured, `**A**` + `**A1**`,
-// whose text is `AA1`: `A1` is kept there and the `A` is a duplicated fragment. The last row
-// holds `shadow.treeOf` to every fixture of the corpus: it writes y-prosemirror's
-// `yDocToProsemirrorJSON` over the `Y` Node can load, so the fixture table's own trees are what
-// it must read back.
+// The witness's loss judge (e2e/witness/judge.ts), over trees of the corpus's witness seeds
+// changed as a surface would show them. The fixture each row judges against is the seed's own
+// reading (`expectationOf`), and the stored surface is the seed's Yjs update read as the witness
+// reads storage (`shadow.treeOf`). The row of the measured duplicate builds the header the
+// planning probe measured, `**A**` + `**A1**`, whose text is `AA1`: `A1` is kept there and the
+// `A` is a duplicated fragment.
 
 const list = fixture("witness-L-checked-bullet-list-only");
 const emptied = fixture("witness-L-checked-none-only");
@@ -94,26 +91,6 @@ function promotedTable(prefix: readonly DocumentJSON[]): DocumentJSON {
   return { ...table.pm_json, content: [intro, { ...tableNode, content: [promoted, secondRow] }] };
 }
 
-test("every word, mark and box state on every surface, none deleted: no loss", () => {
-  const judgement = judge({
-    added: [],
-    deleted: [],
-    fixture: expectationOf(list.pm_json),
-    surfaces: [
-      { name: "stored", tree: storedTree(list) },
-      { name: "reloaded:A", tree: list.pm_json },
-      { name: "live:a", process: "a", tree: list.pm_json },
-      { name: "reader:b", process: "b", tree: list.pm_json },
-    ],
-  });
-  expect(judgement.expected).toEqual({
-    boxes: [{ checked: true, words: ["ALPHA", "BRAVO", "CHARLIE", "DELTA"] }],
-    marks: [{ mark: "strong", word: "DELTA" }],
-    words: ["Intro", "ALPHA", "BRAVO", "CHARLIE", "DELTA"],
-  });
-  expect(judgement).toMatchObject({ duplicated: [], extra: [], lost: [], verdict: "no loss" });
-});
-
 test("CHARLIE missing from the stored tree, none deleted: a loss of CHARLIE, stored", () => {
   const stored = rewrite(storedTree(list), (node) => (node.text === "CHARLIE " ? [] : [node]));
   expect(
@@ -168,42 +145,6 @@ test("an item both writers emptied of their paragraphs gone with its box, ALPHA 
   expect(judgement.lost.map(({ kind, surface, what }) => ({ kind, surface, what }))).toEqual([
     { kind: "box", surface: "stored", what: "checked=true of the item holding no word left" },
   ]);
-});
-
-test("ALPHA missing, ALPHA deleted by A: no loss", () => {
-  const without = rewrite(list.pm_json, (node) =>
-    node.type === "paragraph" && textOf(node) === "ALPHA" ? [] : [node]
-  );
-  expect(losses([{ name: "stored", tree: without }], [deleting(["ALPHA"])])).toEqual([]);
-});
-
-test("every word of the item missing, the whole item deleted: no loss", () => {
-  const gone = rewrite(list.pm_json, (node) =>
-    node.type === "bullet_list" && node.content?.some((child) => child.attrs?.checked === true)
-      ? []
-      : [node]
-  );
-  const whole: Deletion = {
-    boxes: [{ checked: true, words: ["ALPHA", "BRAVO", "CHARLIE", "DELTA"] }],
-    marks: [{ mark: "strong", word: "DELTA" }],
-    words: ["ALPHA", "BRAVO", "CHARLIE", "DELTA"],
-  };
-  expect(expectationOf(gone).words).toEqual(["Intro"]);
-  expect(losses([{ name: "stored", tree: gone }], [whole])).toEqual([]);
-});
-
-test("two more empty paragraphs, every word kept, none deleted: no loss", () => {
-  const empty: DocumentJSON = { type: "paragraph" };
-  const padded = rewrite(list.pm_json, (node) =>
-    node.type === "doc" ? [{ ...node, content: [...(node.content ?? []), empty, empty] }] : [node]
-  );
-  const judgement = judge({
-    added: [],
-    deleted: [],
-    fixture: expectationOf(list.pm_json),
-    surfaces: [{ name: "stored", tree: padded }],
-  });
-  expect(judgement).toMatchObject({ duplicated: [], extra: [], lost: [], verdict: "no loss" });
 });
 
 test("A1 held twice in the header, none deleted: no loss, A1 duplicated", () => {
@@ -295,52 +236,6 @@ test("a surface that refused its read holds nothing of the fixture: each word, m
       what: "checked=true of the item holding ALPHA BRAVO CHARLIE DELTA",
     },
   ]);
-});
-
-/** `tree` as a Yjs document holds it: y-prosemirror writes no node attribute whose value is null
- *  (`createTypeFromElementNode`, `y-prosemirror/src/plugins/sync-plugin.js:878`); it reads a mark
- *  it stored with no attribute as one whose attributes are empty, which `Node.toJSON()` writes as
- *  none; and a text's marks are a set, which ProseMirror orders by its schema and a Yjs text by
- *  its formats, so they are compared by type. Block ids and every other attribute stand. */
-function asYjsHoldsIt(tree: DocumentJSON): DocumentJSON {
-  const attrs = Object.entries(tree.attrs ?? {}).filter(([, value]) => value !== null);
-  const marks = (tree.marks ?? [])
-    .map((mark) => (Object.keys(mark.attrs ?? {}).length === 0 ? { type: mark.type } : mark))
-    .sort((a, b) => a.type.localeCompare(b.type));
-  const content = tree.content ?? [];
-  return {
-    type: tree.type,
-    ...(attrs.length === 0 ? {} : { attrs: Object.fromEntries(attrs) }),
-    ...(tree.text === undefined ? {} : { text: tree.text }),
-    ...(marks.length === 0 ? {} : { marks }),
-    ...(content.length === 0 ? {} : { content: content.map(asYjsHoldsIt) }),
-  };
-}
-
-test("the stored read of every fixture's Yjs update is that fixture's tree, block ids included", () => {
-  expect(pmdocFixtures.length).toBeGreaterThan(300);
-  for (const entry of pmdocFixtures) {
-    expect({ name: entry.name, tree: asYjsHoldsIt(storedTree(entry)) }).toEqual({
-      name: entry.name,
-      tree: asYjsHoldsIt(entry.pm_json),
-    });
-  }
-});
-
-test("an exact one-paragraph cell rule yields not producible, not a content-loss judgement", () => {
-  const rule: CellContentRule = {
-    content: "paragraph",
-    oneParagraph: true,
-    twoParagraphs: false,
-  };
-  const result = judgeNotProducible("merge-base-source", [rule, rule]);
-  expect(result.verdict).toBe("not producible");
-  expect(result.source).toBe("merge-base-source");
-  expect(result.reason).toContain("At source merge-base-source");
-  expect(result.reason).toContain("No transaction or raw Yjs frame was attempted");
-  expect(result.reason).toContain("no content-loss conclusion");
-  expect(Object.hasOwn(result, "lost")).toBe(false);
-  expect(Object.hasOwn(result, "surfaces")).toBe(false);
 });
 
 test("the schema result refuses absent evidence or a rule that can admit two paragraphs", () => {

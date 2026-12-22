@@ -1,5 +1,6 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")  # keep
 
 go_library(
     name = "executor",
@@ -22,8 +23,44 @@ go_library(
     ],
 )
 
+# keep
+TOOLWRAP = "//packages/daemon/cmd/legion-toolwrap"
+
+# keep
+TOOLWRAP_ENV = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath %s)" % TOOLWRAP}
+
+# keep
+filegroup(
+    name = "executor_credential_guest",
+    testonly = True,
+    srcs = [":executor_core_test_inner"],
+)
+
+# keep
 go_test(
     name = "executor_test",
+    srcs = ["//packages/daemon/internal/agentsession/credentialtest:slice_a_test.go"],
+    args = [
+        "-test.run",
+        anchored(["TestToolIdentity"]),
+    ],
+    data = [
+        ":executor_credential_guest",
+        TOOLWRAP,
+    ],
+    embed = ["//packages/daemon/internal/agentsession/credentialtest"],
+    env = TOOLWRAP_ENV | CREDENTIAL_ENV | {
+        "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :executor_credential_guest)",
+    },
+    images = CREDENTIAL_IMAGES,
+    services = ["postgres"],
+    tags = ["requires-docker"],
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+)
+
+# keep
+go_test(
+    name = "executor_core_test",
     srcs = [
         "directory_test.go",
         "executor_test.go",
@@ -31,14 +68,16 @@ go_test(
         "main_test.go",
         "pglog_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(["TestToolIdentity"]),
+    ],
     # The tools of every test run under the legion-toolwrap binary the executor starts.
-    data = ["//packages/daemon/cmd/legion-toolwrap"],  # keep
+    data = [TOOLWRAP],  # keep
     embed = [":executor"],
-    env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},  # keep
+    env = TOOLWRAP_ENV,  # keep
     services = ["postgres"],
-    # TestToolIdentity runs its helper as root through sudo -n, which the linux-sandbox's user
-    # namespace refuses.
-    tags = ["no-sandbox"],  # keep
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/sessionlog",
@@ -47,6 +86,7 @@ go_test(
         "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/testexec",
         "@com_github_google_uuid//:uuid",
         "@org_golang_x_sys//unix",
     ],

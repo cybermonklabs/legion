@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/agentsession/sessionlog/read.go b/packages/daemon/internal/agentsession/sessionlog/read.go
+--- a/packages/daemon/internal/agentsession/sessionlog/read.go
++++ b/packages/daemon/internal/agentsession/sessionlog/read.go
+@@ -78,6 +78,11 @@
+ 			}
+ 			covers = cp.CoversToSeq
+ 			snap.Checkpoint = &cps[0]
++			_, discarded, err := queryEvents(ctx, tx, `seq < $2 order by seq desc limit 1000`, sid, head.CheckpointSeq)
++			if err != nil {
++				return err
++			}
++			snap.countStoreRead(discarded)
+ 		}
+ 		tail, count, err := queryEvents(ctx, tx, `seq > $2 and seq <> $3 order by seq`, sid, covers, head.CheckpointSeq)
+ 		if err != nil {

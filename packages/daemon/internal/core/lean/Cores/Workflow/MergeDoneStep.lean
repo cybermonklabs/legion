@@ -59,7 +59,7 @@ theorem KeepsMain.keepAttestations {a x : Stepping} {ti : Nat} {r : Report} {kep
 attestation at a step of its line. -/
 theorem settleBody_moves (settled : State) (t : Task) (st : Stepping) :
     ∃ y, MergedNeverBack.settleBody settled t st = ForInStep.yield y ∧
-      (y = st ∨ y = rejoinAttester st (taskIndex st.s.tasks t.id).1 ∨
+      (y = st ∨ (∃ c, y = rejoinAttester st (taskIndex st.s.tasks t.id).1 c) ∨
         t.wait = WaitAttestation ∧ (stepAt t t.«at»).2 = true ∧
           ∃ c e w, y = moveOn st (taskIndex st.s.tasks t.id).1 c e w) := by
   unfold MergedNeverBack.settleBody
@@ -67,13 +67,13 @@ theorem settleBody_moves (settled : State) (t : Task) (st : Stepping) :
   repeat' split
   all_goals first
     | exact ⟨_, rfl, Or.inl rfl⟩
-    | exact ⟨_, rfl, Or.inr (Or.inl rfl)⟩
+    | exact ⟨_, rfl, Or.inr (Or.inl ⟨_, rfl⟩)⟩
     | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, ?_, _, _, _, rfl⟩)⟩ <;> simp_all)
 
-/-- The settle of the attestations: it rejoins tasks, and moves on a task that waits for its attestation, which no
-task does at a merge, so it stands at a step of its line that is no merge. -/
-theorem KeepsMain.settleAttestations {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settleAttestations x) := by
-  rw [MergedNeverBack.settleAttestations_eq]
+/-- One pass of the settle of the attestations: it rejoins tasks, and moves on a task that waits for its attestation,
+which no task does at a merge, so it stands at a step of its line that is no merge. -/
+theorem KeepsMain.settlePass {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settlePass x) := by
+  rw [MergedNeverBack.settlePass_eq]
   split
   · exact h
   have hF : KeepsMain a (Workflow.finishAttested x) := KeepsMain.finishAttested h
@@ -113,14 +113,14 @@ theorem KeepsMain.settleAttestations {a x : Stepping} (h : KeepsMain a x) : Keep
       rcases hfr.2 _ hij with e | ⟨-, e⟩ <;> rw [e] <;> exact hat u hu hud'
     obtain ⟨y', hb, hc⟩ := settleBody_moves S.s t y
     refine ⟨y', hb, ?_⟩
-    rcases hc with rfl | rfl | ⟨hwt, hok, c, e, w, rfl⟩
+    rcases hc with rfl | ⟨b, rfl⟩ | ⟨hwt, hok, c, e, w, rfl⟩
     · exact ⟨hy, fun u hu hud =>
         hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
-    · exact ⟨KeepsMain.rejoinAttester hy, hother _ (SettleFrame.rejoin_frame y _).1⟩
+    · exact ⟨KeepsMain.rejoinAttester hy, hother _ (SettleFrame.rejoin_frame y _ b).1⟩
     · have hTt : TaskMain a.s (taskIndex S.s.tasks t.id).1 t := by
         have := hF.task (taskIndex S.s.tasks t.id).1
         rwa [hSt] at this
-      have hph : (stepAt t t.«at»).1.phase ≠ Merging := hTt.2.2.2.2.1 hwt
+      have hph : (stepAt t t.«at»).1.phase ≠ Merging := hTt.2.2.2.2.1 (Or.inl hwt)
       have hat' : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).«at» = t.«at» := hat t ht htd
       have hline : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).line = t.line := by
         have h1 := (hy.task (taskIndex y.s.tasks t.id).1).1
@@ -133,6 +133,10 @@ theorem KeepsMain.settleAttestations {a x : Stepping} (h : KeepsMain a x) : Keep
       refine ⟨KeepsMain.moveOn hy (by rw [hstep]; exact hok) (by rw [hstep]; exact hph), ?_⟩
       exact hother _ (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1
   exact hP.1
+
+/-- The settle of the attestations: its pass, again until a pass is quiet. -/
+theorem KeepsMain.settleAttestations {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settleAttestations x) :=
+  SettleRepeat.settle_inv (KeepsMain a) (fun _ hx => KeepsMain.settlePass hx) x h
 
 namespace DoneKept
 
@@ -188,7 +192,7 @@ theorem mergeContract_of {s : State} {out : State × List Effect} (h : MainOut s
   · obtain ⟨i, hi, rfl⟩ := hline u hu
     exact (hk.task i).2.2.2.1
   · obtain ⟨i, hi, rfl⟩ := hline u hu
-    exact fun hp hw => (hk.task i).2.2.2.2.1 hw hp
+    exact fun hp => ⟨fun hw => (hk.task i).2.2.2.2.1 (Or.inl hw) hp, fun hw => (hk.task i).2.2.2.2.1 (Or.inr hw) hp⟩
 
 /-! ## A taken report: rule 17's writes, then at most one move of its own task, at a step of its line that is no
 merge -/
@@ -445,7 +449,7 @@ theorem mainOut_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contr
     MainOut s (report s t r) := by
   have hk : KeepsMain { s, effects := [], «at» := t } { s, effects := [], «at» := t } :=
     KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm
-  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact mainOut_refuse hk
   · rw [report_noRun h]
     obtain ⟨code, w, h1⟩ :=
@@ -458,6 +462,7 @@ theorem mainOut_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contr
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h; rw [hw]; exact mainOut_refuse hk
   · obtain ⟨w, hw⟩ := report_behind (t := t) h; rw [hw]
     exact mainOut_refuse (kmn_ite (kmn_ite (KeepsMain.emit hk) (KeepsMain.owe hk)) hk)
+  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h; rw [hw]; exact mainOut_refuse hk
   · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact mainOut_refuseSpent hk
     · rw [hw]; exact mainOut_refuse hk
@@ -466,12 +471,13 @@ theorem mainOut_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contr
     exact mainOut_of (KeepsMain.settleAttestations
       (rreach_main hc hm (C5Frames.taskIndex_found (OfTask.bools h.1.1.1).2.1).1 hR))
 
-/-- What a move of the task an own pull request's event names reads: it stands at its implementation step. -/
-theorem impl_facts {T : Task} {b : Bool} (h : ¬(!b || standing T != Implementing) = true) :
+/-- What a move of the task an own pull request's event names reads: it stands at its implementation step (the event's
+first guard, which also holds every passed task). -/
+theorem impl_facts {T : Task} {b c : Bool} (h : ¬(!b || standing T != Implementing || c) = true) :
     (stepAt T T.«at»).2 = true ∧ (stepAt T T.«at»).1.phase ≠ Merging := by
   have e : standing T = Implementing := by
     simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not] at h
-    exact h.2
+    exact h.1.2
   refine ⟨MergedNeverBack.stepAt_ok_of_standing e (by decide) (by decide) (by decide) (by decide) (by decide), ?_⟩
   rw [phase_of_standing e (by unfold StepPhaseOf; decide)]
   decide
@@ -549,7 +555,8 @@ theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeC
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
     exact mainOut_of (KeepsMain.returnLacking (KeepsMain.joinCarried
-      (KeepsMain.releaseHeldRetro (KeepsMain.endOverRuns (KeepsMain.settleAttestations (hk e.«at»))))))
+      (KeepsMain.releaseHeldRetro (KeepsMain.endOverRuns (KeepsMain.settleAttestations
+        (KeepsMain.releaseVerifying (hk e.«at»)))))))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

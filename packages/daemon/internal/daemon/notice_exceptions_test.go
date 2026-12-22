@@ -57,7 +57,7 @@ func (r laneReport) envelope(t *testing.T) []byte {
 // architectClaimOn creates issue's architect claim in state, registered as session.
 func architectClaimOn(t *testing.T, sup *supervisor, issue string, state supervise.ClaimState, session string) {
 	t.Helper()
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: mustClaimToken(t, issue, claim.RoleArchitect), Project: "legion", Tree: "LEGION-1", Issue: issue, Role: claim.RoleArchitect, State: state, Session: session,
 	}, ""); err != nil {
 		t.Fatalf("create the architect claim of %s: %v", issue, err)
@@ -119,7 +119,8 @@ func TestANoticeTheListenerCouldNotForwardIsQueuedAgain(t *testing.T) {
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion",
 				now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 			notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
-			report := laneReport{"evt-exception", tc.reason, architectTopic(t, "LEGION-1"), "pull-request-missing on LEGION-2", notice, "legion-outbox:7", tc.recipient}
+			key := keptNoticeKey(t, pool, 7, clock.Add(-time.Minute))
+			report := laneReport{"evt-exception", tc.reason, architectTopic(t, "LEGION-1"), "pull-request-missing on LEGION-2", notice, key, tc.recipient}
 
 			if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
 				t.Fatalf("rehold: %v", err)
@@ -149,8 +150,8 @@ func TestANoticeTheListenerCouldNotForwardIsQueuedAgain(t *testing.T) {
 			if fmt.Sprint(deliveredKinds(t, delivered)) != "[pull-request-missing to LEGION-1]" || outboxRows(t, pool) != 0 {
 				t.Fatalf("delivered %v with %d rows left, want the re-held notice at the root architect", deliveredKinds(t, delivered), outboxRows(t, pool))
 			}
-			if sent := delivered[0]; sent.key != "legion-outbox:7" || sent.payload.(record.Notice).ResendOf != 0 {
-				t.Fatalf("the copy went out under key %q with payload %+v; want the key of row 7, and the notice without the row it copies", sent.key, sent.payload)
+			if sent := delivered[0]; sent.key != key || sent.payload.(record.Notice).ResendOf != 0 {
+				t.Fatalf("the copy went out under key %q with payload %+v; want %s, the key of row 7, and the notice without the row it copies", sent.key, sent.payload, key)
 			}
 		})
 	}
@@ -183,7 +184,8 @@ func TestAReheldNoticeIsPublishedByItsLaneWithoutASweep(t *testing.T) {
 			runLanes(t, runner, clock)
 
 			notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
-			report := laneReport{"evt-exception", tc.reason, architectTopic(t, "LEGION-1"), "pull-request-missing on LEGION-2", notice, "legion-outbox:7", tc.recipient}
+			key := keptNoticeKey(t, pool, 7, time.Now().Add(-time.Minute))
+			report := laneReport{"evt-exception", tc.reason, architectTopic(t, "LEGION-1"), "pull-request-missing on LEGION-2", notice, key, tc.recipient}
 			delay := noticeReholdDelays[0]
 			_, delaysBefore := clock.armed(delay)
 			if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
@@ -207,8 +209,8 @@ func TestAReheldNoticeIsPublishedByItsLaneWithoutASweep(t *testing.T) {
 				return len(delivered) == 1 && outboxRows(t, pool) == 0
 			})
 			_, delivered := publisher.snapshot()
-			if fmt.Sprint(deliveredKinds(t, delivered)) != "[pull-request-missing to LEGION-1]" || delivered[0].key != "legion-outbox:7" {
-				t.Fatalf("delivered %v under key %q, want the re-held notice at the root architect under the key of the row it copies", deliveredKinds(t, delivered), delivered[0].key)
+			if fmt.Sprint(deliveredKinds(t, delivered)) != "[pull-request-missing to LEGION-1]" || delivered[0].key != key {
+				t.Fatalf("delivered %v under key %q, want the re-held notice at the root architect under %s, the key of the row it copies", deliveredKinds(t, delivered), delivered[0].key, key)
 			}
 			if _, sweeps := clock.armed(outboxLease); !tc.delayed && sweeps != 1 {
 				t.Fatalf("sweep timers armed = %d, want the one Run armed at boot and never fired", sweeps)
@@ -241,7 +243,7 @@ func TestAReportOfTheExecutorsOwnPublishIsQueuedAgain(t *testing.T) {
 	if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
 		t.Fatalf("rehold: %v", err)
 	}
-	published, _ := record.ParseOutboxKey(sent.key)
+	published, _, _ := record.ParseOutboxKey(sent.key)
 	want := fmt.Sprintf(`LEGION-2 {"kind": "pull-request-missing", "role": "architect", "reason": "no pull request", "resends": 1, "resend_of": %d}`, published)
 	if got := queuedNotices(t, pool); len(got) != 1 || got[0] != want {
 		t.Fatalf("after a report of the publish %+v, queued %v; want %s", sent, got, want)
@@ -436,13 +438,14 @@ func TestANoticeItsArchitectsSessionDidNotConfirmIsQueuedAgainOnTheReholdSchedul
 		now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, clock))
 	original := noticeRowID(t, pool)
+	key := rowKey(t, pool, original)
 
 	for resends, delay := range noticeReholdDelays {
 		if err := runner.RunOnce(context.Background()); err != nil {
 			t.Fatalf("run copy %d: %v", resends, err)
 		}
 		published := publisher.publishes()
-		if len(published) != resends+1 || published[resends].key != record.OutboxKey(original) || published[resends].topic != architectTopic(t, "LEGION-1") {
+		if len(published) != resends+1 || published[resends].key != key || published[resends].topic != architectTopic(t, "LEGION-1") {
 			t.Fatalf("after copy %d published %+v; want one publish more, to the root architect under the key of row %d", resends, published, original)
 		}
 		var nextAt time.Time
@@ -486,11 +489,11 @@ func TestOneNoticePublishIsQueuedAgainOnceFromAnswersAndExceptions(t *testing.T)
 			publisher := &outboxPublisher{err: confirmedAnswer(notify.ReasonReceiptTimeout, "ses_stopped")}
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
-			row := mustOutboxRow(t, "LEGION-2", notice, time.Now())
-			enqueueOutbox(t, pool, records, row)
-			row.ID = noticeRowID(t, pool)
-			row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
-			report := laneReport{"evt-exception", "receipt_timeout", architectTopic(t, "LEGION-1"), "pull-request-missing on LEGION-2", notice, record.OutboxKey(row.ID), "ses_stopped"}
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", notice, time.Now()))
+			// The key the answer step's publish goes out under, kept as the outbox keeps it before that
+			// publish, which an exception step reports whichever comes first.
+			key := keptNoticeKey(t, pool, row.ID, row.CreatedAt)
+			report := laneReport{"evt-exception", "receipt_timeout", architectTopic(t, "LEGION-1"), "pull-request-missing on LEGION-2", notice, key, "ses_stopped"}
 
 			for _, step := range steps {
 				var err error
@@ -1155,7 +1158,7 @@ func TestAReheldCatchUpNeverFollowsANewerOne(t *testing.T) {
 			root := record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-1", Title: "Root", Phase: phase.Implementing, Generation: tc.generation, Status: "in_progress"}
 			putOutboxIssue(t, pool, records, root)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-			if _, _, err := sup.Create(context.Background(), supervise.Claim{
+			if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 				Token: mustClaimToken(t, "LEGION-1", claim.RoleArchitect), Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect,
 				State: tc.state, Session: "ses_new", Generation: tc.launch,
 			}, ""); err != nil {
@@ -1191,7 +1194,7 @@ func TestACatchUpCopyCommittedAfterTheFreshOneIsNotPublished(t *testing.T) {
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: mustClaimToken(t, "LEGION-1", claim.RoleArchitect), Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect,
 		State: supervise.StateReady, Session: "ses_arch", Generation: 3,
 	}, ""); err != nil {
@@ -1345,7 +1348,7 @@ func TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: architect, Project: "legion", Tree: root.Key, Issue: root.Key,
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: architect, Project: "legion", Tree: root.Key, Issue: root.Key,
 		Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), State: supervise.StateFailed}, ""); err != nil {
 		t.Fatalf("make the architect's failed claim: %v", err)
 	}
@@ -1365,7 +1368,7 @@ func TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("queue the architect's start: %v", err)
 	}
-	if held := runner.noticeAnswered(context.Background(), row, notice, tree, architect, noHolder); !errors.Is(held, errNoticeWaits) || !routineWait(held) {
+	if held := runner.noticeAnswered(context.Background(), row, notice, tree, architect, noHolder); !errors.Is(held, errNoticeWaits) || !wait.OnlyRoutine(held) {
 		t.Fatalf("answer for a failed architect whose start is queued = %v, want the notice held for it as a routine wait (errNoticeWaits)", held)
 	}
 
@@ -1424,7 +1427,7 @@ func TestANoticeWaitsForAnArchitectWhoseStartRunsBetweenItsReads(t *testing.T) {
 		t.Fatalf("queue the architect's start: %v", err)
 	}
 	landing := &startBetweenReads{Store: records, land: func() {
-		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: architect, Project: "legion", Tree: root.Key, Issue: root.Key,
+		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: architect, Project: "legion", Tree: root.Key, Issue: root.Key,
 			Role: claim.RoleArchitect, State: supervise.StateQueued}, ""); err != nil {
 			t.Errorf("make the architect's claim: %v", err)
 		}

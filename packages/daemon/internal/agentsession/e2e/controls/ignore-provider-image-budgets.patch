@@ -1,0 +1,14 @@
+--- a/packages/daemon/internal/agentsession/modelcall/images.go
++++ b/packages/daemon/internal/agentsession/modelcall/images.go
+@@ -84,9 +84,9 @@
+ 	}
+-	if p.providerCount > 0 && p.sent >= p.providerCount {
++	if false && p.providerCount > 0 && p.sent >= p.providerCount {
+ 		return "would exceed the provider's image count for one request"
+ 	}
+ 	if entry.ImageLimit > 0 && p.sent >= entry.ImageLimit {
+ 		return "exceeds this model's image count limit"
+ 	}
+-	if p.byteBudget > 0 && len(data) > p.byteBudget-p.sentBytes {
++	if false && p.byteBudget > 0 && len(data) > p.byteBudget-p.sentBytes {
+ 		return "would exceed the provider's request size limit"

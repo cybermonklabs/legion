@@ -171,7 +171,7 @@ func newCloseWaitRig(t *testing.T, checkRole claim.Role) *closeWaitRig {
 	if err != nil {
 		t.Fatalf("mint the architect's locator: %v", err)
 	}
-	if r.architect, _, err = sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root, Issue: root,
+	if r.architect, _, err = createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root, Issue: root,
 		Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: supervise.StateIdle, Locator: &locator,
 		Session: "ses-architect", SessionFile: t.TempDir() + "/session.jsonl"}, ""); err != nil {
 		t.Fatalf("create the root architect's claim: %v", err)
@@ -501,7 +501,7 @@ func TestACloseWaitNoticeWhoseIssueCameBackToVerifyingIsPublished(t *testing.T) 
 // status and no phase_read_at: the read of the issue is close-wait-standing's and
 // close-wait-no-result's alone. The notice is the close-waits the workflow queues on the
 // architect's own issue when it sets back that architect's done on a merged child (workflow's
-// architectsDoneSetBack), here on the root in implementing.
+// setBackAndJudge), here on the root in implementing.
 func TestANoticeOfAnotherKindPublishesWithNoIssueRead(t *testing.T) {
 	t.Parallel()
 	r := newCloseWaitRig(t, claim.RoleTester)

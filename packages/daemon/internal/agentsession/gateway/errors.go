@@ -59,6 +59,10 @@ func endedError(sid uuid.UUID, detail string) error {
 // logError is err of the log as the client reads it. ErrIdle passes as it is, for steer, the one
 // caller that appends with IfBusy, to read.
 func logError(sid uuid.UUID, err error) error {
+	var clientErr *acp.RequestError
+	if errors.As(err, &clientErr) {
+		return clientErr
+	}
 	switch {
 	case errors.Is(err, sessionlog.ErrNoSession):
 		return refusal(codeResourceNotFound, "Resource not found", legionacp.ErrorData{Code: legionacp.ErrSessionNotFound, SessionID: sid.String()})

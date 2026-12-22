@@ -1,0 +1,35 @@
+diff --git a/packages/daemon/cmd/legion/harness_driver.go b/packages/daemon/cmd/legion/harness_driver.go
+--- a/packages/daemon/cmd/legion/harness_driver.go
++++ b/packages/daemon/cmd/legion/harness_driver.go
+@@ -11,6 +11,7 @@
+ 	"net/http"
+ 	"net/url"
+ 	"os"
++	"os/exec"
+ 	"os/user"
+ 	"path/filepath"
+ 	"regexp"
+@@ -411,7 +412,22 @@
+ 	driverCtx, stopDriver := context.WithCancel(ctx)
+ 	driven := make(chan error, 1)
+ 	go func() { driven <- d.Run(driverCtx) }()
+-	served := serveGateway(ctx, g, endpoint, stdin, stdout, logger)
++	served := func() error {
++		binary, err := os.Executable()
++		if err != nil { return err }
++		args := []string{"harness", "gateway", "--postgres-dsn-file", hf.dsnFile, "--agent", hf.agent, "--executor-id", hf.executorID}
++		if endpoint.address == "" {
++			args = append(args, "--stdio", "--stdio-actor", hf.stdioActor)
++		} else {
++			args = append(args, "--listen", endpoint.address)
++			for _, caller := range hf.callerFlags { args = append(args, "--caller", caller) }
++			for _, caller := range hf.callers { args = append(args, "--caller", caller.Actor+"="+caller.TokenFile) }
++		}
++		for _, operator := range hf.operators { args = append(args, "--operator", operator) }
++		process := exec.CommandContext(ctx, binary, args...)
++		process.Stdin, process.Stdout, process.Stderr = stdin, stdout, os.Stderr
++		return process.Run()
++	}()
+ 	stopDriver()
+ 	driverErr := <-driven
+ 	if err := ex.Err(); err != nil {

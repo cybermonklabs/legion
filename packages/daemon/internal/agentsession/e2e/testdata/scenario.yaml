@@ -1,7 +1,93 @@
 # The mock model's answers for the harness's end-to-end tests (mockmodel's Scenario). A rule
 # answers each prompt that contains its match; the first rule that matches wins, so a rule whose
 # match contains another rule's match comes first.
+image_limits:
+  plain: 0
+  tight-plain: 0
+  tool-narrow: 0
+  limited: 1
+  mock-model: 600
+  provider-count: 100
+context_windows:
+  # The gateway accepts the prompt on the configured window; the provider's limit drives the turn fault.
+  tiny: 64
+  small-window: 1024
+  large-window: 8192
+  tight-plain: 600
+  tool-narrow: 300
+  tool-compaction: 2400
+  image-window: 500
+request_bytes:
+  claude-byte-budget: 32000000
 rules:
+  - name: audit-write
+    match: audit-write
+    steps:
+      - calls:
+          - name: write
+            input: {path: audit-start, content: "committed\n"}
+      - text: The write finished.
+  - name: audit-bash
+    match: audit-bash
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo committed > audit-start"}
+      - text: Bash finished.
+  - name: audit-cancel-groups
+    match: audit-cancel-groups
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "sleep 300 & child=$!; echo \"$BASHPID $child\" > audit-pids-1; wait \"$child\""}
+          - name: bash
+            input: {command: "sleep 300 & child=$!; echo \"$BASHPID $child\" > audit-pids-2; wait \"$child\""}
+  - name: audit-recover-choose
+    match: audit-recover-choose
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo old >> audit-old; sleep 300"}
+      - calls:
+          - name: bash
+            input: {command: "echo chosen >> audit-new"}
+      - text: The chosen call finished.
+  - name: audit-recover-no-call
+    match: audit-recover-no-call
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo old >> audit-old; sleep 300"}
+      - text: No more calls.
+  - name: audit-transfer
+    match: audit-transfer
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "until test -f audit-transfer-go; do sleep 0.05; done; echo transferred"}
+      - text: The transferred turn finished.
+  - name: audit-parent
+    match: audit-parent
+    steps:
+      - calls:
+          - name: task
+            input: {agent: worker, task: "audit-child-resume: wait for release"}
+          - name: bash
+            input: {command: "until test -f audit-parent-go; do sleep 0.05; done"}
+      - text: The parent continued.
+  - name: audit-child-resume
+    match: audit-child-resume
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "until test -f audit-child-go; do sleep 0.05; done"}
+      - text: The child continued.
+
+  - name: primary-image-fallback
+    match: Try the image fallback.
+    model: plain
+    steps:
+      - fail: server
   - name: tool-identity
     match: e2e-tool-identity
     steps:
@@ -9,6 +95,30 @@ rules:
           - name: bash
             input: {command: "id -u; LC_ALL=C cat ../dsn ../gateway-token-owner ../model-token; true"}
       - text: e2e-tool-identity done
+
+  - name: credential-fixtures
+    match: e2e-credential-fixtures
+    steps:
+      - calls:
+          - name: bash
+            input:
+              command: |
+                id -u
+                for name in executor-dsn executor-boot-token driver-dsn driver-gateway-token driver-model-key; do
+                  if err=$(LC_ALL=C cat "../credential-fixtures/$name" 2>&1 >/dev/null); then
+                    printf '%s: read\n' "$name"
+                  elif [[ "$err" == *'Permission denied'* ]]; then
+                    printf '%s: denied\n' "$name"
+                  else
+                    printf '%s: %s\n' "$name" "$err"
+                  fi
+                done
+      - text: e2e-credential-fixtures done
+
+  - name: definition-source
+    match: e2e-definition-source
+    steps:
+      - text: Definition loaded.
 
   - name: actors
     match: e2e-actors
@@ -47,6 +157,90 @@ rules:
           - name: bash
             input: {command: "echo child-ran > e2e-child.txt && echo child-ran"}
       - text: "e2e-child-end: the child wrote its file."
+
+  - name: notes-child-end
+    match: e2e-notes-child-end
+    steps:
+      - text: The parent read the child's end.
+  - name: notes-parent
+    match: e2e-notes-parent
+    steps:
+      - calls:
+          - name: notes
+            input: {text: N-P}
+      - calls:
+          - name: task
+            input: {agent: worker, task: "e2e-notes-child: write the child's notes."}
+      - text: The parent wrote its notes and started the child.
+  - name: notes-child
+    match: "e2e-notes-child:"
+    steps:
+      - calls:
+          - name: notes
+            input: {text: N-C}
+      - text: "e2e-notes-child-end: the child wrote its notes."
+
+  - name: turn-refusal
+    match: e2e-turn-refusal
+    steps:
+      - text: I refuse this request.
+        stop: refusal
+  - name: turn-provider-error
+    match: e2e-turn-provider-error
+    steps:
+      - fail: server
+  # The input fits the offered schema; the harness rejects its patch syntax before starting it.
+  - name: turn-refused-loop
+    match: e2e-turn-refused-loop
+    steps:
+      - calls:
+          - name: apply_patch
+            input: {input: "first malformed patch"}
+        repeat: 2
+      - calls:
+          - name: apply_patch
+            input: {input: "first malformed patch"}
+          - name: notes
+            input: {text: must-not-run}
+      - text: The turn should already have stopped.
+  - name: turn-changed-arguments
+    match: e2e-turn-changed-arguments
+    steps:
+      - calls:
+          - name: apply_patch
+            input: {input: "first malformed patch"}
+        repeat: 2
+      - calls:
+          - name: apply_patch
+            input: {input: "second malformed patch"}
+      - text: The changed request broke the streak.
+  - name: turn-argument-reset
+    match: e2e-turn-argument-reset
+    steps:
+      - calls:
+          - name: apply_patch
+            input: {input: "first malformed patch"}
+        repeat: 2
+      - calls:
+          - name: apply_patch
+            input: {input: "second malformed patch"}
+        repeat: 3
+      - text: The new streak should already have stopped the turn.
+  - name: turn-run-reset
+    match: e2e-turn-run-reset
+    steps:
+      - calls:
+          - name: apply_patch
+            input: {input: "first malformed patch"}
+        repeat: 2
+      - calls:
+          - name: notes
+            input: {text: ran between refusals}
+      - calls:
+          - name: apply_patch
+            input: {input: "first malformed patch"}
+        repeat: 2
+      - text: The successful call broke the streak.
 
   # A duplicate delivery while its turn runs.
   - name: dup
@@ -130,3 +324,12 @@ rules:
             input: {command: "true step {{step}}"}
         repeat: 49
       - text: e2e-short-steps done
+
+  - name: clock-delayed
+    match: e2e-clock-delayed
+    steps:
+      - delay_ms: 50
+        calls:
+          - name: bash
+            input: {command: "sleep 0.08"}
+      - text: clock delayed done

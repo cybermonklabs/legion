@@ -1,11 +1,11 @@
-"""The build checks of the live proofs' control patches (scripts/e2e/docs/control-patches.md).
+"""Build and test the live proofs' control patches (scripts/e2e/docs/control-patches.md).
 
 go_control_test: one control patch of a driver, applied to a copy of the Go package it mutates and
 compiled, with no run. A driver's control mutates a private copy of the tree and builds it before
 it runs the mutant, so a patch that no longer applies, or a mutant that no longer compiles, ends the
 driver's run at that control, after every step before it ran. This test makes the same apply and
-compile in the build graph, so a pull request that changes the patch, its driver, the package or
-anything the package's compile reads runs it, and fails, naming the control.
+compile in the build graph, so a merge group whose change touches the patch, its driver, the
+package or anything the package's compile reads runs it, and fails, naming the control.
 
 The patch applies to a copy of the package's sources and embedded files, each at its path from the
 repository root, with `patch --batch --forward --fuzz=0 -p1`: no fuzz, as each driver applies its
@@ -14,6 +14,9 @@ package does not hold, or that adds or removes a file, fails. The copy then comp
 does: the library's own GoInfo with the copied files in place of its own, against the archives of
 its dependencies that the graph already holds, so a run compiles the mutated package alone, not the
 binary the driver links.
+
+go_control_run_test: link a patched library into a test and its data binaries in a separate
+configuration, then require the named test to run and fail with its expected assertion.
 
 ts_control_test: one TypeScript control, its patch applied in a bun_script_test's copy of the tree
 and the mutant type-checked.
@@ -25,79 +28,19 @@ control rule gives as ControlPatchInfo, not for a patch its runfiles merely hold
 
 load("@rules_go//go:def.bzl", "GoInfo", "go_context", "go_rule")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
+load("//bazel/control:defs.bzl", "apply_control")
+load("//bazel/go:services.bzl", "SERVICES", "service_env", "service_test_tags")
+load("//bazel/sh:defs.bzl", "deadline_timeout", "job_url_inherit", "test_tags")
 
 ControlPatchInfo = provider(
     doc = "The control patch a control test applies: the one file its apply step reads.",
     fields = {"patch": "The patch File."},
 )
 
-_APPLY = """\
-set -euo pipefail
-control=$1
-patch=$2
-out=$3
-shift 3
-work=$(mktemp -d "${TMPDIR:-/tmp}/control.XXXXXX")
-trap 'rm -rf "$work"' EXIT
-mkdir "$work/tree"
-held=()
-sources=()
-for pair in "$@"; do
-  src=${pair%%=*}
-  rel=${pair#*=}
-  held+=("$rel")
-  if [ "$src" = "$rel" ]; then
-    sources+=("$rel")
-  else
-    mkdir -p "$work/tree/${rel%/*}"
-    cp "$src" "$work/tree/$rel"
-  fi
-done
-# The files of the source tree in one copy, which keeps each at its path from the repository root.
-if [ "${#sources[@]}" -gt 0 ]; then
-  cp --parents -t "$work/tree" "${sources[@]}"
-fi
-if ! answer=$(patch --batch --forward --fuzz=0 -p1 -d "$work/tree" < "$patch" 2>&1); then
-  printf 'control %s: %s does not apply to the package it mutates:\\n%s\\n' "$control" "$patch" "$answer" >&2
-  exit 1
-fi
-find "$work/tree" -type f \\( -name '*.orig' -o -name '*.rej' \\) -delete
-(cd "$work/tree" && find . -type f | sed 's|^\\./||' | LC_ALL=C sort) > "$work/after"
-printf '%s\\n' "${held[@]}" | LC_ALL=C sort > "$work/before"
-changed=$(LC_ALL=C comm -3 "$work/before" "$work/after")
-if [ -n "$changed" ]; then
-  printf 'control %s: %s adds or removes files, which this test does not compile:\\n%s\\n' "$control" "$patch" "$changed" >&2
-  exit 1
-fi
-mkdir -p "$out"
-cp -R "$work/tree/." "$out/"
-"""
-
 def _go_control_test_impl(ctx):
     info = ctx.attr.library[GoInfo]
     control = ctx.file.patch.basename.removesuffix(".patch")
-    patched = {}
-    args = ctx.actions.args()
-    args.add(control)
-    args.add(ctx.file.patch)
-    files = info.srcs + info.embedsrcs
-    for f in files:
-        if f.short_path.startswith("../"):
-            fail("%s: %s is a file of another repository, which no control patch applies to" % (ctx.label, f.short_path))
-        patched[f] = ctx.actions.declare_file("%s/%s" % (ctx.label.name, f.short_path))
-
-    # The copy's root: each output is its file's path from the repository root under it.
-    args.add(patched[files[0]].path.removesuffix(files[0].short_path))
-    args.add_all(["%s=%s" % (f.path, f.short_path) for f in files])
-    ctx.actions.run_shell(
-        command = _APPLY,
-        arguments = [args],
-        inputs = info.srcs + info.embedsrcs + [ctx.file.patch],
-        outputs = patched.values(),
-        env = {"PATH": "/usr/bin:/bin"},
-        mnemonic = "ControlPatch",
-        progress_message = "Applying control %s to a copy of %s" % (control, ctx.attr.library.label),
-    )
+    patched = apply_control(ctx, ctx.file.patch, info.srcs + info.embedsrcs)
     fields = {name: getattr(info, name) for name in dir(info) if name not in ("to_json", "to_proto")}
     fields.update(
         label = ctx.label,
@@ -157,6 +100,30 @@ def go_control_test(name, library, patch, driver, **kwargs):
         **kwargs
     )
 
+def _data_control_test_impl(ctx):
+    source = ctx.file.source
+    patched = apply_control(ctx, ctx.file.patch, [source])[source]
+    script = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.write(
+        script,
+        "#!/usr/bin/env bash\necho %s\n" % _quote("control %s applies to %s" % (ctx.file.patch.short_path, source.short_path)),
+        is_executable = True,
+    )
+    return [
+        DefaultInfo(executable = script, runfiles = ctx.runfiles(files = [patched] + ctx.files._pins)),
+        ControlPatchInfo(patch = ctx.file.patch),
+    ]
+
+data_control_test = rule(
+    implementation = _data_control_test_impl,
+    attrs = {
+        "patch": attr.label(mandatory = True, allow_single_file = [".patch"]),
+        "source": attr.label(mandatory = True, allow_single_file = True),
+        "_pins": attr.label(default = "//:bazel_pins"),
+    },
+    test = True,
+)
+
 def _control_patch_impl(ctx):
     return [DefaultInfo(files = depset([ctx.file.patch])), ControlPatchInfo(patch = ctx.file.patch)]
 
@@ -215,7 +182,7 @@ def _control_inventory_test_impl(ctx):
     problems = []
     for control in ctx.attr.controls:
         if ControlPatchInfo not in control:
-            problems.append("%s names no patch its apply step reads: list a go_control_test, or the _patch target of a ts_control_test" % control.label)
+            problems.append("%s names no patch its apply step reads: list a go_control_test, go_control_run_test, or the _patch target of a ts_control_test" % control.label)
             continue
         covered.setdefault(control[ControlPatchInfo].patch.short_path, []).append(str(control.label))
     for path, controls in sorted(covered.items()):
@@ -225,7 +192,7 @@ def _control_inventory_test_impl(ctx):
         if path in covered and path in ctx.attr.excluded:
             problems.append("%s: a control test applies it, and excluded names it too" % path)
         elif path not in covered and path not in ctx.attr.excluded:
-            problems.append("%s: no control test applies and compiles it; add one beside the package it mutates (scripts/e2e/docs/control-patches.md), or name it in excluded with the reason no driver builds it from this tree" % path)
+            problems.append("%s: no control test applies it; add its control test (scripts/e2e/docs/control-patches.md), or name it in excluded with a reason" % path)
     for path in sorted(covered.keys()):
         if path not in held:
             problems.append("%s: a control test applies it, and the patches glob does not hold it" % path)
@@ -237,7 +204,7 @@ def _control_inventory_test_impl(ctx):
     if problems:
         body = "".join(["echo %s >&2\n" % _quote(problem) for problem in problems]) + "exit 1\n"
     else:
-        body = "echo %s\n" % _quote("%d control patches under %s: %d applied and built by a control test each, %d excluded with a reason" % (len(held), ", ".join(roots), len(covered), len(ctx.attr.excluded)))
+        body = "echo %s\n" % _quote("%d control patches under %s: %d covered by a control test each, %d excluded with a reason" % (len(held), ", ".join(roots), len(covered), len(ctx.attr.excluded)))
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
     ctx.actions.write(script, "#!/usr/bin/env bash\n" + body, is_executable = True)
     return [DefaultInfo(executable = script)]
@@ -248,7 +215,7 @@ def _quote(text):
 control_inventory_test = rule(
     _control_inventory_test_impl,
     attrs = {
-        "controls": attr.label_list(doc = "Every control: each go_control_test, and the _patch target of each ts_control_test, which name the patch their apply step reads (ControlPatchInfo)."),
+        "controls": attr.label_list(doc = "Each go_control_test, go_control_run_test or ts_control_test's _patch target. The run rule also checks the target's service, routing and environment attributes during analysis."),
         "patches": attr.label_list(allow_files = [".patch"], doc = "Every patch under roots."),
         "roots": attr.string_list(mandatory = True, doc = "The directories, from the repository root and ending in /, that hold control patches."),
         "excluded": attr.string_dict(doc = "Each patch under roots that no control test applies: its path, to the reason."),
@@ -256,3 +223,233 @@ control_inventory_test = rule(
     test = True,
     doc = "Every patch under roots has one control test, or a reason it has none.",
 )
+
+_LIBRARY_SETTING = "//bazel/control:library"
+_PATCH_SETTING = "//bazel/control:patch"
+
+def _mutant_transition_impl(_settings, attr):
+    return {
+        _LIBRARY_SETTING: "" if attr.data_override else attr.library,
+        _PATCH_SETTING: "//bazel/control:no_patch" if attr.data_override else attr.patch_label,
+    }
+
+_mutant_transition = transition(
+    implementation = _mutant_transition_impl,
+    inputs = [],
+    outputs = [_LIBRARY_SETTING, _PATCH_SETTING],
+)
+
+_TestInvocationInfo = provider(fields = ["args", "env", "services", "tags"])
+_ControlRunInfo = provider(fields = ["name", "test"])
+
+def _test_invocation_impl(_target, ctx):
+    attr = ctx.rule.attr
+    kind = ctx.rule.kind
+    tags = getattr(attr, "tags", [])
+    if kind == "timed_service_test":
+        service = attr.service
+        inner = service[_TestInvocationInfo]
+        return [_TestInvocationInfo(
+            args = [attr.args[0], service[DefaultInfo].files_to_run.executable.short_path] + inner.args,
+            env = inner.env,
+            services = inner.services,
+            tags = tags,
+        )]
+    if kind not in ("go_test", "sh_test", "service_test"):
+        fail("%s: control runner cannot invoke a %s" % (ctx.label, kind))
+    args = [
+        ctx.expand_location(arg, targets = attr.data).replace("$$", "$")
+        for arg in attr.args
+    ]
+    if kind == "service_test" and args[:1] == ["--shard"]:
+        # A mutation runs its named witness regardless of which public shard owns it.
+        args = args[3:]
+    if kind == "sh_test":
+        wrapped = ["bazel/go/wrapper.sh", "bazel/tools/with-tools.sh"]
+        paths = [file.short_path for src in attr.srcs for file in src[DefaultInfo].files.to_list()]
+        if "bazel/sh/deadline.sh" in paths and len(args) >= 2:
+            paths.append(args[1])
+        if any([path in wrapped for path in paths]):
+            fail("%s: control runner cannot invoke a tagged, checked or tools wrapper" % ctx.label)
+    return [_TestInvocationInfo(
+        args = args,
+        env = getattr(attr, "env", {}),
+        services = sorted([str(service.label) for service in getattr(attr, "services", [])]),
+        tags = tags,
+    )]
+
+_test_invocation = aspect(
+    implementation = _test_invocation_impl,
+    attr_aspects = ["service"],
+)
+
+def _one_target(value):
+    return value[0] if type(value) == "list" else value
+
+def _compare(ctx, test, field, declared, actual):
+    if declared != actual:
+        fail("%s: %s differs from %s (repeat the test's %s)" % (ctx.label, field, test.label, field))
+
+def _control_run_impl(ctx):
+    test = _one_target(ctx.attr.test)
+    info = test[DefaultInfo]
+    invocation = test[_TestInvocationInfo]
+    actual_env = test[RunEnvironmentInfo] if RunEnvironmentInfo in test else RunEnvironmentInfo(environment = {}, inherited_environment = [])
+    _compare(ctx, test, "tags", sorted([tag for tag in ctx.attr.tags if tag not in ("manual", "nightly-harness-control")]), sorted(invocation.tags))
+    _compare(ctx, test, "services", sorted(ctx.attr.service_labels), invocation.services)
+    _compare(ctx, test, "env", ctx.attr.expected_env, {key: value for key, value in invocation.env.items() if key != "GO_TEST_RUN_FROM_BAZEL"})
+    _compare(ctx, test, "env_inherit", sorted(ctx.attr.expected_env_inherit), sorted(actual_env.inherited_environment))
+
+    patch = ctx.file.patch
+    control = patch.basename.removesuffix(".patch")
+    exe = info.files_to_run.executable
+    if not exe:
+        fail("%s: %s has no executable test" % (ctx.label, test.label))
+    script = ctx.actions.declare_file(ctx.label.name + ".sh")
+    runfiles = [exe, ctx.file._runner, patch] + ctx.files._pins
+    body = "#!/usr/bin/env bash\nset -euo pipefail\ncd \"$TEST_SRCDIR/$TEST_WORKSPACE\"\nunset GO_TEST_WRAP_TESTV XML_OUTPUT_FILE TESTBRIDGE_TEST_ONLY\nexport GO_TEST_RUN_FROM_BAZEL=1\n"
+    if ctx.file.data_override:
+        src = ctx.file.data_override
+        patched = apply_control(ctx, patch, [src])[src]
+        runfiles.append(patched)
+        body += "export %s=\"$PWD/\"%s\n" % (ctx.attr.data_override_env, _quote(patched.short_path))
+    args = [ctx.file._runner.short_path, control, ctx.attr.run_line, ctx.attr.message, exe.short_path] + invocation.args + ctx.attr.test_args
+    body += "exec bash %s\n" % " ".join([_quote(arg) for arg in args])
+    ctx.actions.write(script, body, is_executable = True)
+    return [
+        DefaultInfo(executable = script, runfiles = ctx.runfiles(files = runfiles).merge(info.default_runfiles)),
+        RunEnvironmentInfo(environment = actual_env.environment, inherited_environment = actual_env.inherited_environment),
+        ControlPatchInfo(patch = patch),
+        _ControlRunInfo(name = control, test = test.label),
+    ]
+
+_CONTROL_RUN_ATTRS = {
+    "library": attr.string(mandatory = True),
+    "patch": attr.label(mandatory = True, allow_single_file = [".patch"]),
+    "patch_label": attr.string(mandatory = True),
+    "test": attr.label(mandatory = True, cfg = _mutant_transition, aspects = [_test_invocation]),
+    "test_args": attr.string_list(),
+    "run_line": attr.string(mandatory = True),
+    "message": attr.string(mandatory = True),
+    "data_override": attr.label(allow_single_file = True),
+    "data_override_env": attr.string(),
+    "service_labels": attr.string_list(),
+    "expected_env": attr.string_dict(),
+    "expected_env_inherit": attr.string_list(),
+    "_runner": attr.label(default = "//bazel:control_run.sh", allow_single_file = True),
+    "_pins": attr.label(default = "//:bazel_pins"),
+    "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
+}
+
+_go_control_run_test = rule(
+    implementation = _control_run_impl,
+    attrs = _CONTROL_RUN_ATTRS,
+    test = True,
+)
+
+# CI selects test targets by label, including manual ones. The verdict fixtures must run only
+# through the outer checks that expect their failures.
+_go_control_run = rule(
+    implementation = _control_run_impl,
+    attrs = _CONTROL_RUN_ATTRS | {
+        "control_size": attr.string(),
+        "control_timeout": attr.string(),
+    },
+    executable = True,
+)
+
+def go_control_run_test(name, library, patch, test, filter, message, test_args = None, run_line = None, data_override = None, data_override_env = "", tags = [], services = [], env = {}, env_inherit = [], deadline = None, size = None, timeout = None, cacheable = False, inner = False, **kwargs):
+    """Run the named test against the mutant, accepting only its named failure."""
+    if not filter or not message:
+        fail("%s: filter and message must not be empty" % name)
+    if bool(data_override) != bool(data_override_env):
+        fail("%s: set data_override and data_override_env together" % name)
+    if data_override_env and (data_override_env[0].isdigit() or any([not c.isalnum() and c != "_" for c in data_override_env.elems()])):
+        fail("%s: invalid data_override_env name" % name)
+    if test_args == None:
+        parts = filter.split("/")
+        for part in parts:
+            if not part or any([not c.isalnum() and c not in "_-" for c in part.elems()]):
+                fail("%s: give exact test_args for a filter with non-identifier characters" % name)
+        test_args = ["-test.run=" + "/".join(["^" + part + "$" for part in parts]), "-test.v", "-test.count=1"]
+    if run_line == None:
+        run_line = "=== RUN   " + filter
+    test = native.package_relative_label(test)
+    library = native.package_relative_label(library) if library else None
+    if library == None and not data_override:
+        fail("%s: name the library that the control patch mutates" % name)
+    if library and library.workspace_name:
+        fail("%s: a control can only patch a library in the main repository" % name)
+    normalized_tags = test_tags(tags, cacheable = cacheable)
+    service_labels = []
+    if services:
+        env = env | service_env(str(test), services, env)
+        normalized_tags = service_test_tags(normalized_tags)
+        service_labels = [str(Label(SERVICES[service].label)) for service in services]
+    elif "no-test-services" not in tags:
+        env_inherit = [key for key in job_url_inherit(env_inherit, normalized_tags) if key not in env]
+    if deadline != None:
+        normalized_tags = normalized_tags + ["deadline:" + str(deadline)]
+        timeout = deadline_timeout(deadline, timeout, size)
+    runner = _go_control_run_test
+    budget = {"size": size, "timeout": timeout}
+    if inner:
+        runner = _go_control_run
+        if "manual" not in normalized_tags:
+            normalized_tags = normalized_tags + ["manual"]
+        budget = {"control_size": size, "control_timeout": timeout, "testonly": True}
+    runner(
+        name = name,
+        library = "//%s:%s" % (library.package, library.name) if library else "",
+        patch = patch,
+        patch_label = str(native.package_relative_label(patch)),
+        test = test,
+        test_args = test_args,
+        run_line = run_line,
+        message = message,
+        data_override = data_override,
+        data_override_env = data_override_env,
+        tags = normalized_tags,
+        service_labels = service_labels,
+        expected_env = env,
+        expected_env_inherit = env_inherit,
+        **(budget | kwargs)
+    )
+
+def _control_must_fail_impl(ctx):
+    inner = ctx.attr.control
+    info = inner[DefaultInfo]
+    control = inner[_ControlRunInfo].name
+    script = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.write(script, """#!/usr/bin/env bash
+set -euo pipefail
+cd "$TEST_SRCDIR/$TEST_WORKSPACE"
+status=0
+log=$(%s 2>&1) || status=$?
+printf '%%s\\n' "$log"
+[[ $status != 0 ]] && grep -Fxq -- %s <<<"$log"
+""" % (_quote(info.files_to_run.executable.short_path), _quote("control %s: the test passed against the mutant" % control)), is_executable = True)
+    return [
+        DefaultInfo(executable = script, runfiles = ctx.runfiles(files = [info.files_to_run.executable]).merge(info.default_runfiles)),
+        inner[RunEnvironmentInfo],
+    ]
+
+_control_must_fail_test = rule(
+    implementation = _control_must_fail_impl,
+    attrs = {"control": attr.label(mandatory = True, providers = [_ControlRunInfo])},
+    test = True,
+)
+
+def control_must_fail_test(name, control):
+    """Expect refusal of a same-package control, with its original test budget and routing."""
+    label = native.package_relative_label(control)
+    inner = native.existing_rule(label.name)
+    if label.package != native.package_name() or not inner:
+        fail("%s: declare the wrapped control in this package first" % name)
+    _control_must_fail_test(
+        name = name,
+        control = label,
+        tags = [tag for tag in inner["tags"] if tag != "manual"],
+        size = inner.get("control_size") or inner.get("size"),
+        timeout = inner.get("control_timeout") or inner.get("timeout"),
+    )

@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/fork.go
++++ b/packages/daemon/internal/agentsession/sessionlog/fork.go
+@@ -96,7 +96,7 @@
+ 	if err != nil {
+ 		return 0, false, err
+ 	}
+-	if gap {
++	if gap && false {
+ 		return 0, false, ErrRewindPoint
+ 	}
+ 	seq, err := h.insert(ctx, tx, ev)

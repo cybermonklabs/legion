@@ -358,9 +358,9 @@ func TestAStandbyTakesAFreeHoldWithNoNotification(t *testing.T) {
 // has written no row, no cursor row and no hold, then and after a span of 5 s (notServingWhy).
 // Once Serving closes, as it does once the server listens and is admitted to the registry of live
 // server processes, the rows come.
+//
+//nolint:paralleltest // it holds a span of 5 s of real time with Serving open (notServingWhy), in which a write the parallel tests' load delayed past the span would pass.
 func TestTheFillWritesNothingUntilTheServerListens(t *testing.T) {
-	// Not parallel: it holds a span of 5 s of real time with Serving open (notServingWhy), in which
-	// a write the parallel tests' load delayed past the span would pass.
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	broker := events.NewBroker()
@@ -417,15 +417,18 @@ func requireNothingWritten(t *testing.T, database *store.Store, when string) {
 // fire. A renewal that left the deadline where it was would let the hold lapse 13 s in, and the
 // fill release it and take it again. Then, with the fake standing still, the fill sends no
 // statement at all, renewals included, over a span of 19 s (caughtUpWhy).
+//
+//nolint:paralleltest // it holds a span of 19 s of real time over every statement of the fill (caughtUpWhy), in which a statement the parallel tests' load delayed past the span would pass.
 func TestACaughtUpFillSendsNoStatement(t *testing.T) {
-	// Not parallel: it holds a span of 19 s of real time over every statement of the fill
-	// (caughtUpWhy), in which a statement the parallel tests' load delayed past the span would
-	// pass.
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	broker := events.NewBroker()
 	fill, watch := startWatchedFill(t, database)
-	awaitLiveHolder(t, database, "a fill to take the hold")
+	// The fill's clock does not move until requireQuiet moves it, so its hold renews nothing until
+	// then: the row is planted a day ahead on the database's clock, so it stays live however long
+	// the writes below take.
+	holder := awaitLiveHolder(t, database, "a fill to take the hold")
+	plantHoldExpiry(t, database, holder, 24*time.Hour)
 	var ids []int64
 	for range 3 {
 		ids = append(ids, commitComment(t, database, broker, textversionstest.Issue).id)
@@ -433,18 +436,19 @@ func TestACaughtUpFillSendsNoStatement(t *testing.T) {
 	fill.Wake()
 	// The rows' statements were sent before the read returns, and the test's one wake before that.
 	textversionstest.AwaitRows(t, database, ids, nil)
-	watch.requireQuiet(t, fill, "a fill caught up with nothing written")
+	watch.requireQuiet(t, fill, holder, "a fill caught up with nothing written")
 }
 
 // caughtUpWatch is what requireQuiet reads of a fill that startWatchedFill runs: its statements
-// (renewalsApart), the fake clock it runs on, and waited, its last report that it waits for its
-// next pass (Config.waiting): the wait due then, whether a wake it had not taken yet stood on its
-// events channel, which ends that wait at once, and how many statements other than the renewals
-// it had sent by then.
+// (renewalsApart), the fake clock it runs on, the database it runs against, and waited, its last
+// report that it waits for its next pass (Config.waiting): the wait due then, whether a wake it had
+// not taken yet stood on its events channel, which ends that wait at once, and how many statements
+// other than the renewals it had sent by then.
 type caughtUpWatch struct {
-	tracer renewalsApart
-	fake   *clocktest.Fake
-	waited struct {
+	tracer   renewalsApart
+	fake     *clocktest.Fake
+	database *store.Store
+	waited   struct {
 		sync.Mutex
 		seen, woken bool
 		due         time.Duration
@@ -457,7 +461,7 @@ type caughtUpWatch struct {
 // counted apart from the rest, and answers it with what requireQuiet reads of it.
 func startWatchedFill(t *testing.T, database *store.Store) (*fillProcess, *caughtUpWatch) {
 	t.Helper()
-	watch := &caughtUpWatch{fake: clocktest.New(fakeStart)}
+	watch := &caughtUpWatch{fake: clocktest.New(fakeStart), database: database}
 	fill := startFillWith(t, storetest.TracedStore(t, database, &watch.tracer), nil, true, func(config *Config) {
 		config.Clock = watch.fake
 		// config is startFillWith's Config, whose Events the fill's goroutine sets before it runs
@@ -480,9 +484,11 @@ func startWatchedFill(t *testing.T, database *store.Store) (*fillProcess, *caugh
 // statement, and arms the next renewal and the loss deadline holdOptions.TTL - holdOptions.Margin
 // past the renewal's moment, so every timer the fill and its hold run on the fake has had 20 s to
 // fire. A renewal that left the deadline where it was would let the hold lapse 13 s in, and the
-// fill release it and take it again. Then, with the fake standing still, the fill sends no
-// statement at all over a span of 19 s (caughtUpWhy).
-func (w *caughtUpWatch) requireQuiet(t *testing.T, fill *fillProcess, what string) {
+// fill release it and take it again. Before each move the hold's row is planted a day ahead on
+// the database's clock (plantHoldExpiry), on a pool the tracer does not see, so each renewal finds
+// the row live however much wall time a loaded machine put before it. Then, with the fake standing
+// still, the fill sends no statement at all over a span of 19 s (caughtUpWhy).
+func (w *caughtUpWatch) requireQuiet(t *testing.T, fill *fillProcess, holder, what string) {
 	t.Helper()
 	tracer, fake := &w.tracer, w.fake
 	// The state: the fill's last report, with no statement after it and no wake standing, is of a
@@ -521,6 +527,7 @@ func (w *caughtUpWatch) requireQuiet(t *testing.T, fill *fillProcess, what strin
 	// and arms the next renewal and the loss deadline from the renewal's moment.
 	renewed, others := tracer.renewals.Load(), tracer.others.Count()
 	for range 4 {
+		plantHoldExpiry(t, w.database, holder, 24*time.Hour)
 		fake.Set(renewal)
 		renewed++
 		want := []time.Time{renewal.Add(holdOptions.Renew), renewal.Add(holdOptions.TTL - holdOptions.Margin)}

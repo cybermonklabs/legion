@@ -1,0 +1,514 @@
+load("//bazel/go:defs.bzl", "all_files")
+load(":defs.bzl", "audit_control", "audit_inventory")
+
+all_files()
+
+_HARNESS = "//packages/daemon/internal/agentsession/"
+
+_LEGION = "//packages/daemon/cmd/legion:legion_lib"
+
+_CORE = "//packages/daemon/internal/core/agentsession"
+
+[
+    audit_control(
+        "control_audit_" + patch.replace("-", "_"),
+        library,
+        target,
+        case,
+        message,
+    )
+    for patch, library, target, case, message in [
+        (
+            "skip-checkpoint-hydration",
+            _HARNESS + "reqctx",
+            "e2e",
+            "TestColdRestartRebuildsCheckpointAndTail",
+            "the restarted request lacks the checkpoint marker",
+        ),
+        (
+            "drop-tail-event",
+            _HARNESS + "reqctx",
+            "e2e",
+            "TestColdRestartRebuildsCheckpointAndTail",
+            "the restarted request lacks the tail marker",
+        ),
+        (
+            "dispatch-before-commit",
+            _HARNESS + "driver",
+            "driver",
+            "TestReplyActsOnlyAfterCommit",
+            "a tool started before its reply committed",
+        ),
+        (
+            "task-skips-start-write",
+            _HARNESS + "driver",
+            "driver",
+            "TestDriverPlacedCallWaitsForFencedStart/task",
+            "a driver-placed call took effect without its start record",
+        ),
+        (
+            "stop-first-group-only-driver",
+            _HARNESS + "driver",
+            "e2e",
+            "TestCancelStopsEveryRunningGroup",
+            "a running group survived the cancel",
+        ),
+        (
+            "stop-first-group-only-executor",
+            _HARNESS + "executor",
+            "e2e",
+            "TestCancelStopsEveryRunningGroup",
+            "a running group survived the cancel",
+        ),
+        (
+            "suppress-chosen-call",
+            _HARNESS + "driver",
+            "e2e",
+            "TestRecoveryFollowsTheModelsNextDecision/choose",
+            "the model's chosen call did not run",
+        ),
+        (
+            "acquire-over-live-lease",
+            _HARNESS + "sessionlog",
+            "sessionlog",
+            "TestAcquireRefusesALiveLease",
+            "a second holder acquired a live lease",
+        ),
+        (
+            "cross-session-append-needs-lease",
+            _HARNESS + "sessionlog",
+            "sessionlog",
+            "TestCrossSessionAppendNeedsNoSourceLease",
+            "the first permitted cross-session append failed",
+        ),
+        (
+            "pin-session-to-driver",
+            _HARNESS + "sessionlog",
+            "e2e",
+            "TestSecondDriverTakesOver",
+            "the second driver did not finish the session",
+        ),
+        ("invert-default-mode", _LEGION, "e2e", "TestOneBinaryDefaultAndSplit/run", "the default run used more than one process"),
+        ("ignore-split-selection", _LEGION, "e2e", "TestOneBinaryDefaultAndSplit/split", "the split commands ran in one process"),
+        (
+            "pin-child-to-parent-driver",
+            _HARNESS + "sessionlog",
+            "e2e",
+            "TestChildResumesOnAnotherDriver",
+            "the child did not resume on the replacement driver",
+        ),
+        (
+            "notes-keyed-by-root",
+            _HARNESS + "driver",
+            "e2e",
+            "TestNotesBelongToTheirSession",
+            "a session read another session's notes",
+        ),
+        ("harness-todo-command", _LEGION, "legion", "TestNoTodoTool", "the harness exposes a to-do command"),
+        (
+            "omit-model",
+            _HARNESS + "agentdef",
+            "agentdef",
+            "TestAgentSkills",
+            "a definition without a model resolved",
+        ),
+        (
+            "drop-listed-skill",
+            _HARNESS + "agentdef",
+            "agentdef",
+            "TestAgentSkills",
+            "the resolved skills differ from the definition's",
+        ),
+        (
+            "add-unlisted-skill",
+            _HARNESS + "agentdef",
+            "agentdef",
+            "TestAgentSkills",
+            "the resolved skills differ from the definition's",
+        ),
+        (
+            "swap-fault-code",
+            _HARNESS + "driver",
+            "e2e",
+            "TestEveryTurnEndCode/run/context_overflow",
+            "turn code mismatch for context_overflow",
+        ),
+        (
+            "refused-loop-threshold-four",
+            _HARNESS + "driver",
+            "e2e",
+            "TestEveryTurnEndCode/run/refused_loop",
+            "turn code mismatch for refused_loop",
+        ),
+        (
+            "refused-loop-ignores-arguments",
+            _HARNESS + "driver",
+            "e2e",
+            "TestEveryTurnEndCode/run/changed_arguments",
+            "turn code mismatch for done",
+        ),
+        (
+            "seed-model-from-previous-turn",
+            _HARNESS + "driver",
+            "driver",
+            "TestReplyFreeTurnHasNoModel",
+            "a reply-free turn named a model",
+        ),
+        (
+            "start-clock-before-model-answer",
+            _HARNESS + "e2e/internal/stepreport",
+            "e2e_steps",
+            "TestStepClocksChargeTheRightIntervals/run",
+            "harness time includes model time",
+        ),
+        (
+            "count-tool-in-both",
+            _HARNESS + "e2e/internal/stepreport",
+            "e2e_steps",
+            "TestStepClocksChargeTheRightIntervals/run",
+            "harness time includes tool time",
+        ),
+        (
+            "compare-inclusive-column",
+            _HARNESS + "e2e/internal/stepreport",
+            "e2e_steps",
+            "TestStepReportComparesHarnessTime",
+            "the report compared step time with tool with the target",
+        ),
+        ("end-after-first-result", _CORE, "sim", "TestEndsTurnAfterTheLastResult", "the turn ended before its last result"),
+        ("extra-model-call", _CORE, "sim", "TestEndsTurnAfterTheLastResult", "a model call followed the turn's last result"),
+        (
+            "stop-lost-group-by-remembered-id",
+            _HARNESS + "executor",
+            "executor_core",
+            "TestNoStopAfterRecordLoss",
+            "a group without a record was stopped",
+        ),
+        (
+            "authorize-outside-transaction",
+            _HARNESS + "sessionlog",
+            "sessionlog",
+            "TestActorCheckInTheWriteTransaction",
+            "authorization ran outside the write transaction",
+        ),
+        (
+            "no-caller-guard",
+            _HARNESS + "gateway",
+            "gateway",
+            "TestReservedNamesRefusedAtEachEntry/callers",
+            "callers accepted a reserved name",
+        ),
+        (
+            "no-stdio-guard",
+            _HARNESS + "gateway",
+            "gateway",
+            "TestReservedNamesRefusedAtEachEntry/stdio_actor",
+            "stdio_actor accepted a reserved name",
+        ),
+        (
+            "no-presented-identity-guard",
+            _HARNESS + "gateway",
+            "gateway",
+            "TestReservedNamesRefusedAtEachEntry/presented_identity",
+            "presented identity accepted a reserved name",
+        ),
+        (
+            "no-acting-for-guard",
+            _HARNESS + "gateway",
+            "gateway",
+            "TestReservedNamesRefusedAtEachEntry/actingFor",
+            "actingFor accepted a reserved name",
+        ),
+        (
+            "migration-operator-only",
+            _HARNESS + "sessionlog",
+            "sessionlog",
+            "TestActorsMigration",
+            "a service's message to a pre-migration session was refused",
+        ),
+        (
+            "drop-definition-origin",
+            _HARNESS + "gateway",
+            "gateway",
+            "TestStateNamesDefinitionOrigin",
+            "state did not name the definition origin",
+        ),
+        (
+            "executor-client-no-timeout",
+            _HARNESS + "driver",
+            "driver",
+            "TestHungExecutorDoesNotBlockTheLoop",
+            "a hung executor blocked the session loop",
+        ),
+        ("allow-uid0-tool-user", _LEGION, "legion", "TestHarnessToolUserRefusesRoot", "a uid-0 tool user was accepted"),
+        (
+            "cancel-fallback-skip-on-arrival",
+            _HARNESS + "driver",
+            "driver",
+            "TestACancelDuringAModelFallbackStopsTheCall",
+            "the fallback model's context did not end within two seconds of the cancel",
+        ),
+        (
+            "filetool-ignores-umask",
+            _HARNESS + "filetool",
+            "filetool",
+            "TestWritesRespectWorkspaceModes",
+            "the write did not respect workspace permissions",
+        ),
+    ]
+]
+
+[
+    audit_control(
+        name = "control_audit_" + patch.replace("-", "_"),
+        filter = case,
+        library = _HARNESS + library,
+        message = message,
+        size = "enormous",
+        test = test,
+    )
+    for patch, library, test, case, message in [
+        (
+            "drop-upper-bound-guard",
+            "sessionlog",
+            "sessionlog",
+            "TestCreateFork/past_the_head",
+            "a fork past the source head was created",
+        ),
+        (
+            "drop-child-guard",
+            "sessionlog",
+            "sessionlog",
+            "TestRewindRequested/child",
+            "a rewind of a child session appended",
+        ),
+        (
+            "drop-one-turn-guard",
+            "sessionlog",
+            "sessionlog",
+            "TestRewindRequested/one-turn",
+            "a rewind of a one-turn session appended",
+        ),
+        (
+            "repeat-ignores-actor",
+            "sessionlog",
+            "sessionlog",
+            "TestRewindRetrySecondActor",
+            "a second actor's retry got the first result",
+        ),
+        (
+            "drop-fork-gap",
+            "sessionlog",
+            "gateway",
+            "TestPointInsideRewindGapRefused/fork",
+            "want a JSON-RPC error",
+        ),
+        (
+            "drop-rewind-gap",
+            "sessionlog",
+            "gateway",
+            "TestPointInsideRewindGapRefused/rewind",
+            "refused rewind advanced head to 91",
+        ),
+        (
+            "skip-answer-lock",
+            "sessionlog",
+            "gateway",
+            "TestRewindMethod",
+            "rewind answered under the lock",
+        ),
+        (
+            "drop-child-source-guard",
+            "gateway",
+            "gateway",
+            "TestForkMethod/child_source_authorized_actor",
+            "a child session was forked",
+        ),
+        (
+            "parent-read-on-load",
+            "gateway",
+            "gateway",
+            "TestForkLoadNeverReadsParent",
+            "a load of the fork read the parent's events",
+        ),
+        (
+            "skip-gateway-confirmation",
+            "gateway",
+            "gateway",
+            "TestRewindMethod",
+            "rewind answered under the lock",
+        ),
+        (
+            "drop-btw-extension",
+            "gateway",
+            "gateway",
+            "TestBTWMethod/done",
+            "method_not_found",
+        ),
+        (
+            "ignore-refused-rewinds",
+            "gateway",
+            "gateway",
+            "TestRewindRefusedWhenSessionCloses",
+            "committed rewind refusal:",
+        ),
+        (
+            "drop-session-ended-wake",
+            "gateway",
+            "gateway",
+            "TestRewindEndedWithoutOutcome",
+            "rewind waiter reached the test deadline",
+        ),
+        (
+            "answer-before-rewind-notice",
+            "gateway",
+            "gateway",
+            "TestRewoundComesBeforeThePromptsAnswer",
+            "prompt answer arrived without a prior rewind notification",
+        ),
+        (
+            "drop-failed-btw-close",
+            "gateway",
+            "gateway",
+            "TestBTWMethod/failed_question_closes_fork",
+            "no close_requested committed after the refused question",
+        ),
+        (
+            "cancel-btw-append-on-disconnect",
+            "gateway",
+            "gateway",
+            "TestBTWCommitsQuestionAfterDisconnect",
+            "no input event reached session",
+        ),
+        (
+            "ignore-source-fork-bound",
+            "gateway",
+            "gateway",
+            "TestForkInheritsTheSourceToolBound",
+            "fork after soft compaction regained tools",
+        ),
+        (
+            "discard-fork-tool-bound",
+            "gateway",
+            "gateway",
+            "TestNarrowedForkStaysNarrowAfterSoftCompaction",
+            "after soft compaction the nested fork offered [notes history], want only history",
+        ),
+    ]
+]
+
+[
+    audit_control(
+        name = "control_audit_release_before_commit_" + placement,
+        filter = "TestHeldChildWaitsForStartCommit/" + placement,
+        library = _HARNESS + "executor",
+        message = "the tool ran before its start record committed",
+        patch = "release-before-commit.patch",
+        test = "e2e",
+    )
+    for placement in [
+        "bash",
+        "write",
+    ]
+]
+
+[
+    audit_control(
+        name = "control_audit_store_wrong_actor_" + actor,
+        filter = "TestInputStoresItsActor/" + actor,
+        library = _HARNESS + "sessionlog",
+        message = "stored actor differs for " + actor,
+        patch = "store-wrong-actor.patch",
+        test = "sessionlog",
+    )
+    for actor in [
+        "person",
+        "session",
+        "service",
+    ]
+]
+
+[
+    audit_control(
+        name = "control_audit_drop_registered_theorem_" + theorem,
+        data_override = "//packages/daemon/internal/core/lean:entries/step-agentsession.json",
+        data_override_env = "LEGION_LEAN_REGISTRY",
+        filter = "TestRegistryListsEveryTheorem",
+        library = "",
+        message = "a listed theorem is not registered: " + theorem,
+        patch = "drop-registered-theorem-" + theorem + ".patch",
+        test = "leancopy",
+    )
+    for theorem in [
+        "noSecondRun",
+        "noEffectAfterLeaseLost",
+        "checkpointKeepsPairs",
+        "cancelKillsRunning",
+        "ackAfterCommit",
+        "noStaleWrite",
+        "endsTurnAfterAllResults",
+        "limitKillsRunning",
+        "noLostInput",
+        "rewindStopsTurn",
+        "rewindOnlyWhenIdle",
+        "rewoundDropsAbandoned",
+        "oneTurnEnds",
+        "endedHasNoPendingRewind",
+        "rewindWithdrawsStarting",
+        "state_get_put",
+        "event_get_put",
+        "effect_get_put",
+    ]
+]
+
+[
+    audit_control(
+        name = "control_audit_readable_" + fixture.replace("-", "_"),
+        data_override = _HARNESS + "e2e:testdata/credential-fixtures.json",
+        data_override_env = "LEGION_HARNESS_CREDENTIAL_FIXTURES",
+        filter = "TestCredentialFilesUnreadableOnOneHost",
+        library = "",
+        message = "a tool read " + fixture,
+        test = "e2e_tooluser",
+    )
+    for fixture in [
+        "executor-dsn",
+        "executor-boot-token",
+        "driver-dsn",
+        "driver-gateway-token",
+        "driver-model-key",
+    ]
+]
+
+[
+    audit_control(
+        name = "control_audit_retain_per_session_state_while_busy_" + mode,
+        filter = "TestDriverMemory/" + mode + "/turns_not_sessions",
+        library = _HARNESS + "driver",
+        message = "busy memory grew with the session count",
+        patch = "retain-per-session-state-while-busy.patch",
+        test = "e2e_memory",
+    )
+    for mode in [
+        "run",
+        "split",
+    ]
+]
+
+audit_control(
+    name = "control_audit_use_input_before_commit",
+    filter = "TestInputUsedOnlyAfterCommit",
+    library = "//packages/daemon/internal/agentsession/driver",
+    message = "an input was used before its commit",
+    test = "driver",
+)
+
+audit_control(
+    name = "control_audit_tool_runs_as_pane_user",
+    filter = "TestToolUserCannotReadRunCredentials",
+    library = _HARNESS + "executor",
+    message = "the tool did not run as the tool user",
+    test = "e2e_tooluser",
+)
+
+audit_inventory()

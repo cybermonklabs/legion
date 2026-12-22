@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -54,7 +55,11 @@ func (startup *startupState) prepareServices() {
 	if boot.IAPAudience != "" {
 		slog.Info("dispatch: naming people from Identity-Aware Proxy's signed assertion", "audience", boot.IAPAudience, "keys", boot.IAPKeySetURL, "domain", boot.SignInDomain)
 	}
-	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn)
+	// The process's one identity cache: the request identity keeps each sign-in's answer there,
+	// and the API each personal token's, for at most identity.IdentityCacheTTL, and every writer
+	// that ends a credential drops its entry there.
+	identityCache := identity.NewCache(clock.Real())
+	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
 	broker := events.NewBroker()
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
@@ -83,6 +88,7 @@ func (startup *startupState) prepareServices() {
 	startup.signingKey = signingKey
 	startup.sessions = sessions
 	startup.requestIdentity = requestIdentity
+	startup.identityCache = identityCache
 	startup.broker = broker
 	startup.documentService = documentService
 	startup.specForm = specForm
@@ -92,7 +98,7 @@ func (startup *startupState) configureRuntime() {
 	boot, ctx := startup.boot, startup.ctx
 	signingKey, webDistDir := startup.signingKey, startup.webDistDir
 	dashboardBuild, people, sessions := startup.dashboardBuild, startup.people, startup.sessions
-	requestIdentity, signIn := startup.requestIdentity, startup.signIn
+	requestIdentity, identityCache, signIn := startup.requestIdentity, startup.identityCache, startup.signIn
 	database, serverURL, documentService := startup.database, startup.serverURL, startup.documentService
 	specForm, broker := startup.specForm, startup.broker
 	appCfg, agentStream, agentPublisher := startup.appCfg, startup.agentStream, startup.agentPublisher
@@ -118,10 +124,10 @@ func (startup *startupState) configureRuntime() {
 	// pacer is the process's one pacer of model deployments (modelpace): every part of the server
 	// that calls a model joins it, so the callers of one deployment share its quota.
 	pacer := modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas})
-	// answerer is nil where the deployment configured no model, which newAnswerer logs: the
-	// server boots and says it cannot answer. A shape it could not build from is a refusal to
-	// boot, as the embedder's is, since the deployment asked for a model and got none.
-	answerer, err := newAnswerer(boot.Answerer, pacer)
+	// answerer is nil where the deployment configured no command bar model, which newAnswerer
+	// logs: the server boots and says it cannot answer. A shape it could not build from is a
+	// refusal to boot, as the embedder's is, since the deployment asked for a model and got none.
+	answerer, err := newAnswerer(boot.Writing.CommandBarModel, pacer)
 	if err != nil {
 		slog.Error("dispatch: build the answerer", "error", err)
 		os.Exit(1)
@@ -170,6 +176,7 @@ func (startup *startupState) configureRuntime() {
 		People:         people,
 		Sessions:       sessions,
 		Identity:       requestIdentity,
+		IdentityCache:  identityCache,
 		SignIn:         signIn,
 		Store:          database,
 		ServerURL:      serverURL,
@@ -204,6 +211,7 @@ func (startup *startupState) configureRuntime() {
 	// field would read as a model configured, and the capability route would say so.
 	if answerer != nil {
 		built.Answerer = answerer
+		built.AnswerModel = boot.Writing.CommandBarModel.Deployment
 	}
 	brokerTokens, err := brokerTokenVerifier(boot, database, serverURL)
 	if err != nil {
@@ -264,6 +272,7 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.Settle = boot.SettleDelay
 	built.MarkWait = boot.MarkWait
 	built.UnrecordedMarkTTL = boot.UnrecordedMarkTTL
+	built.RoomQueryDeadline = boot.RoomQueryDeadline
 	built.EditNoticeQuiet = boot.EditNoticeQuiet
 	built.MaxLiveRooms = boot.MaxLiveRooms
 	built.MaxDocConnections = boot.MaxDocConnections
@@ -371,6 +380,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.EnvoyToken = boot.EnvoyToken
 	built.EnvoyAccountTokenFile = boot.EnvoyAccountTokenFile
 	built.EnvoyGoogleAudience = boot.EnvoyGoogleAudience
+	built.EnvoyCallDeadline = boot.EnvoyCallDeadline
 	built.GitHubAPIBase = boot.GitHubAPIBase
 	// The link names the App main loaded: DISPATCH_APP_CLIENT_ID's client id where it is set,
 	// which the App's own client id then is, and app.json's where only that file names the App.
@@ -382,14 +392,17 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.IssueCreateScope = boot.IssueCreateScope
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
+	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	// main starts the search items worker (startStoreLoops, api.RunSearchItemsWorker) before it
 	// serves, in every process, so no search drains the queue itself (api.Deps.SearchItemsWorkerRuns).
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.RouteRosterTTL = boot.RouteRosterTTL
+	built.CredentialCheck = boot.CredentialCheck
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.DefineBound = boot.DefineBound
+	built.GoingFrozenSearch = boot.GoingFrozenSearch
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
 	built.ListenerRosterUncached = boot.ListenerRosterUncached
@@ -397,5 +410,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.DevSignIn = boot.DevSignIn
 	built.APIV1End = boot.APIV1End
 	built.RUM = boot.RUM
+	built.LargeFileStorage = boot.LargeFileStorage
 	return built
 }

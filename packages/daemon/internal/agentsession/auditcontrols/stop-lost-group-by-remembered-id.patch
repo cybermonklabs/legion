@@ -1,0 +1,33 @@
+--- a/packages/daemon/internal/agentsession/executor/executor.go
++++ b/packages/daemon/internal/agentsession/executor/executor.go
+@@ -189,6 +189,7 @@
+ }
+ 
+ type session struct {
++	remembered map[string]toolwrap.Record
+ 	mu     sync.Mutex
+ 	loaded bool
+ 	newest int64
+@@ -495,6 +496,12 @@
+ 		}
+ 		e.cfg.Logf("executor: release %s: %v", r.Call, err)
+ 	}
++	if rec, err := toolwrap.ReadRecord(path); err == nil && rec != nil && rec.State == toolwrap.StateRunning {
++		if s.remembered == nil {
++			s.remembered = make(map[string]toolwrap.Record)
++		}
++		s.remembered[r.Call] = *rec
++	}
+ 	e.follow(r.Session, r.Call, sup.exited)
+ 	return nil
+ }
+@@ -674,6 +681,9 @@
+ 	s := e.session(k.Session)
+ 	defer s.mu.Unlock()
+ 	if err := e.checkIdentity(); err != nil {
++		if rec, ok := s.remembered[k.Call]; ok && toolwrap.Alive(rec.PID, rec.Start) {
++			toolwrap.StopGroup(rec.PGID, e.cfg.Grace, toolwrap.KillBound)
++		}
+ 		return err
+ 	}
+ 	if err := validCall(k.Call); err != nil {

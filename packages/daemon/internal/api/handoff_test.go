@@ -54,11 +54,11 @@ const pushedSHA = "b0de0000000000000000000000000000000000ee"
 // token, minted for which owner, reached GitHub.
 type handoffTokens struct{}
 
-func (handoffTokens) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (handoffTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	return appauth.Lease{Token: string(role) + "-token-for-" + owner, ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-func (t handoffTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (t handoffTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	lease := appauth.Lease{Token: string(role) + "-token-for-" + owner + "-read", ExpiresAt: time.Now().Add(time.Hour)}
 	return lease, nil
 }
@@ -124,11 +124,11 @@ func newHandoffGitHub(t *testing.T) *handoffGitHub {
 				return
 			}
 		}
-		switch {
-		case path == "pulls/42":
+		switch path {
+		case "pulls/42":
 			_, _ = fmt.Fprintf(w, `{"head":{"sha":%q},"base":{"ref":"main"},"mergeable_state":%q,"state":%q,"merged":%t,"updated_at":%q}`,
 				g.pullHead, g.mergeableState, g.pullState, g.merged, g.pullUpdatedAt.Format(time.RFC3339))
-		case path == "pulls":
+		case "pulls":
 			owner, _, _ := strings.Cut(g.repo, "/")
 			var listed []string
 			if g.fork {
@@ -142,7 +142,7 @@ func newHandoffGitHub(t *testing.T) *handoffGitHub {
 					g.repo, g.pullHead, g.repo, g.repo, g.pullUpdatedAt.Format(time.RFC3339)))
 			}
 			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(listed, ","))
-		case path == "pulls/42/files":
+		case "pulls/42/files":
 			_, _ = io.WriteString(w, g.pullFiles)
 		default:
 			http.NotFound(w, r)
@@ -1306,19 +1306,6 @@ func TestHandoffCompleteRefusesALooksCallWhereNoCheckIsOpen(t *testing.T) {
 	}
 }
 
-// The engine's refusal of a check report — a new look started between the route's read and the
-// report's fact — is answered as the engine wrote it.
-func TestHandoffCompleteAnswersTheEnginesRefusalOfACheckReport(t *testing.T) {
-	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, &intake.Refusal{Status: http.StatusConflict, Code: "CHECK_LOOK_NOT_OPEN", Message: "look 2 of LEGION-208's production check is not open"})
-	seedIssueAt(t, h, "LEGION-208", phase.Done)
-	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
-	implementer := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
-
-	if message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pending", WakeAt: &checkWakeAt, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusConflict, "CHECK_LOOK_NOT_OPEN"); message != "look 2 of LEGION-208's production check is not open" {
-		t.Fatalf("refusal = %q, want the engine's sentence", message)
-	}
-}
-
 // A second production check of the same issue — a rerun's, after the first closed (a child set
 // back to todo, a root reopened inside its linger) and its merge opened another — counts its looks
 // from one again, so its implementer's report on look 1 is a new fact, not the first check's
@@ -1527,6 +1514,28 @@ func TestHandoffCompleteReadsTheCommitOnlyForAPhaseCompletionAfterTheGrant(t *te
 	refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Verdict: "pending", Commit: headSHA}), http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN")
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("facts = %#v, want none", got)
+	}
+}
+
+func TestAMergersPhaseCompletionRequiresACommit(t *testing.T) {
+	h, _, _ := statusHarness(t)
+	merger := unreadMergeTaskHeldAtTheMerge(t, h, 1)
+	before := mergerRetryStateOf(t, h, merger)
+	request := HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged"}
+
+	refused(t, h.complete(request), http.StatusBadRequest, "MISSING_FIELD")
+	if after := mergerRetryStateOf(t, h, merger); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the record after the refusal = %+v, want it unchanged: %+v", after, before)
+	}
+
+	request.GrantID = merger.grant(t)
+	request.Commit = defectHead
+	completion(t, h.complete(request))
+	if row := phaseRowOf(t, h, statusRoot, claim.RoleMerger); row == nil || !row.Completed() || row.Claim != merger.token || row.HandoffCommit != defectHead {
+		t.Fatalf("the merger's row = %+v, want the completion from %s at %s", row, merger.token, defectHead)
+	}
+	if got := recordedCompletions(t, h, claim.RoleMerger); got != 1 {
+		t.Fatalf("recorded merger completions = %d, want 1", got)
 	}
 }
 

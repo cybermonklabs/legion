@@ -4,12 +4,15 @@ package leancopy_test
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy"
@@ -104,18 +107,22 @@ func fieldDifference(path string, g, l reflect.Value) string {
 // runs are the fixed seeds' runs, each also from the state halfway through it, so the copy loads
 // states with open turns, calls and compactions as a checkpoint's core_state holds them.
 func runs() []run {
-	var out []run
+	out := make([]run, 0, 2*seedCount)
 	for seed := seedBase; seed < seedBase+seedCount; seed++ {
-		r := generate(seeded(seed), runLength)
-		out = append(out, r)
-		half := len(r.events) / 2
-		s := r.start
-		for _, e := range r.events[:half] {
-			s, _ = agentsession.Step(s, e)
-		}
-		out = append(out, run{start: s, events: r.events[half:]})
+		pair := runsForSeed(seed)
+		out = append(out, pair[:]...)
 	}
 	return out
+}
+
+func runsForSeed(seed uint64) [2]run {
+	r := generate(seeded(seed), runLength)
+	half := len(r.events) / 2
+	s := r.start
+	for _, e := range r.events[:half] {
+		s, _ = agentsession.Step(s, e)
+	}
+	return [2]run{r, {start: s, events: r.events[half:]}}
 }
 
 // Each event and effect type, which the comparison must have seen answered alike at least once: a
@@ -139,6 +146,11 @@ var stepTypes = []any{
 // at the first event where the fault answers otherwise than the step.
 func TestStepAgreesWithLean(t *testing.T) {
 	requireLean(t)
+	if os.Getenv("LEANCOPY_SEED") != "" || os.Getenv("LEANCOPY_COUNT") != "" ||
+		os.Getenv("LEANCOPY_DURATION") != "" || os.Getenv("LEANCOMPARE_PLANT") == "1" {
+		compareSeedRange(t)
+		return
+	}
 	all := runs()
 	seen := map[string]int{}
 	for i, r := range all {
@@ -193,14 +205,92 @@ func TestStepAgreesWithLean(t *testing.T) {
 	})
 }
 
-// The deep run's target: the comparison over runs a fuzz input's bytes draw.
+func compareSeedRange(t *testing.T) {
+	t.Helper()
+	base, count := seedBase, seedCount
+	if v := os.Getenv("LEANCOPY_SEED"); v != "" {
+		var err error
+		base, err = strconv.ParseUint(v, 10, 64)
+		if err != nil {
+			t.Fatalf("LEANCOPY_SEED: %v", err)
+		}
+	}
+	countText := os.Getenv("LEANCOPY_COUNT")
+	if countText != "" {
+		var err error
+		count, err = strconv.Atoi(countText)
+		if err != nil || count < 0 {
+			t.Fatalf("LEANCOPY_COUNT: %q is not a non-negative seed count", countText)
+		}
+	}
+	var duration time.Duration
+	if v := os.Getenv("LEANCOPY_DURATION"); v != "" {
+		if countText != "" {
+			t.Fatal("set LEANCOPY_COUNT or LEANCOPY_DURATION, not both")
+		}
+		var err error
+		duration, err = time.ParseDuration(v)
+		if err != nil || duration <= 0 {
+			t.Fatalf("LEANCOPY_DURATION: %q is not a positive duration", v)
+		}
+	}
+
+	path := os.Getenv("LEANCOPY_FAILURES")
+	plant := os.Getenv("LEANCOMPARE_PLANT") == "1"
+	began, compared := time.Now(), 0
+	for (duration == 0 && compared < count) || (duration > 0 && time.Since(began) < duration) {
+		seed := base + uint64(compared)
+		if seed < base {
+			t.Error("the seed range exceeds uint64")
+			break
+		}
+		step := stepFunc(agentsession.Step)
+		if plant && compared == 0 {
+			step = stepWithWrongSeq
+		}
+		for _, r := range runsForSeed(seed) {
+			if at, diff := firstDifference(t, step, r, nil); at >= 0 {
+				t.Errorf("seed %d: the Go step and its Lean copy differ first at %s\n%s",
+					seed, diff, leancopy.FormatSchedule(r.start, r.events[:at+1]))
+				if path != "" {
+					f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+					if err == nil {
+						_, err = fmt.Fprintln(f, seed)
+						err = cmp.Or(err, f.Close())
+					}
+					if err != nil {
+						t.Errorf("LEANCOPY_FAILURES: %v", err)
+					}
+				}
+				break
+			}
+		}
+		compared++
+	}
+	t.Logf("leancopy seeds: first=%d count=%d", base, compared)
+}
+
+func stepWithWrongSeq(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {
+	next, effects := agentsession.Step(s, e)
+	next.Seq++
+	return next, effects
+}
+
 func FuzzStepAgreesWithLean(f *testing.F) {
-	f.Add([]byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9})
-	f.Add(bytes.Repeat([]byte{3, 0, 7, 11, 19, 2}, 20))
+	plant := os.Getenv("LEANCOMPARE_PLANT") == "1"
 	f.Fuzz(func(t *testing.T, input []byte) {
 		requireLean(t)
+		defer func() {
+			if t.Failed() {
+				t.Logf("leancopy fuzz input: []byte(%q)", input)
+			}
+		}()
 		r := generate(&byteSource{b: input}, 4*runLength)
-		if at, diff := firstDifference(t, agentsession.Step, r, nil); at >= 0 {
+		step := stepFunc(agentsession.Step)
+		if plant {
+			step = stepWithWrongSeq
+		}
+		if at, diff := firstDifference(t, step, r, nil); at >= 0 {
 			t.Fatalf("the Go step and its Lean copy differ first at %s\n%s", diff,
 				leancopy.FormatSchedule(r.start, r.events[:at+1]))
 		}

@@ -3,6 +3,7 @@ package mergebotgithub
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -76,13 +77,35 @@ func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, he
 	return commit, call.mergeFailure(err)
 }
 
+// MergeStack asks GitHub to merge the stack with the land profile. A call that never reached
+// GitHub answers a *mergebot.MergeNotSent: its grant was not taken, or notSent reads its error so.
 func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error) {
 	call, err := w.mergeCall(ctx, repo, workflows)
 	if err != nil {
-		return "", err
+		return "", &mergebot.MergeNotSent{Reason: err.Error()}
 	}
 	request, err := w.client.MergePullRequestAsync(call.ctx, call.grant.Placeholder, call.owner, call.name, top, head)
+	if notSent(err) {
+		return "", &mergebot.MergeNotSent{Reason: call.redact(err.Error())}
+	}
 	return request, call.mergeFailure(err)
+}
+
+// notSent is whether err, a call's error, says the call never reached GitHub: the airlock proxy's
+// 407 or other refusal, at the CONNECT (the broker transport's *brokertokens.TunnelRefused) or
+// inside an open tunnel when the grant has ended, or a connection to GitHub or to the proxy refused
+// before the request was sent (a dial, or a proxy connect, that failed).
+func notSent(err error) bool {
+	var status *githubapp.StatusError
+	if errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired {
+		return true
+	}
+	var tunnel *brokertokens.TunnelRefused
+	if errors.As(err, &tunnel) {
+		return true
+	}
+	var op *net.OpError
+	return errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect")
 }
 
 // StackMerge reads the request with the plain land profile: a read needs no workflows write.
@@ -234,7 +257,8 @@ func (c grantCall) failure(err error) error {
 // the credentials taken out before the body is cut. A rate limit, a 5xx, a timeout, an answer that
 // names no merge, and a 407, which the airlock proxy answers inside an open tunnel when the grant it
 // was opened with has ended and which never reached GitHub, leave the merge's outcome unknown
-// (failure): a later step merges again, once the broker has released a new grant.
+// (failure): a later step merges again, once the broker has released a new grant. MergeStack reads
+// a 407 as a call never sent (notSent) before it comes here.
 func (c grantCall) mergeFailure(err error) error {
 	var status *githubapp.StatusError
 	if _, limited := githubapp.AsRateLimit(err); err != nil && !limited && errors.As(err, &status) &&

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -291,6 +292,153 @@ func TestActorRecorded(t *testing.T) {
 	}
 }
 
+func TestInputStoresItsActor(t *testing.T) {
+	t.Parallel()
+	l := migratedActorLog(t)
+	owner := event.Person("owner@example.com")
+	root := createAs(t, l, owner, SessionSpec{})
+	child := createAs(t, l, event.SessionActor(root), SessionSpec{Parent: &root})
+	for _, tc := range []struct {
+		actor event.Actor
+		sid   uuid.UUID
+	}{
+		{event.Actor{Kind: event.ActorPerson, ID: owner.ID, Via: "dispatch"}, root},
+		{event.SessionActor(root), child},
+		{event.Service("dispatch"), root},
+	} {
+		t.Run(string(tc.actor.Kind), func(t *testing.T) {
+			ctx := testwait.Context(t)
+			seq, dup, err := l.AppendInput(ctx, tc.sid, tc.actor, input(t, "actor-"+string(tc.actor.Kind), false, "hi"), AppendOpts{})
+			if err != nil || dup {
+				t.Fatalf("append as %s: duplicate %t, error %v", tc.actor, dup, err)
+			}
+			evs, err := l.Range(ctx, tc.sid, seq, seq)
+			if err != nil || len(evs) != 1 || evs[0].Actor != tc.actor {
+				t.Fatalf("stored actor differs for %s: got %+v (%v), want %+v", tc.actor.Kind, evs, err, tc.actor)
+			}
+		})
+	}
+}
+
+type actorWriteTrace struct {
+	next  int
+	open  map[uint32]int
+	reads []int
+	write int
+}
+
+func (tr *actorWriteTrace) TraceQueryStart(ctx context.Context, c *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	pid := c.PgConn().PID()
+	sql := strings.ToLower(q.SQL)
+	switch {
+	case strings.HasPrefix(sql, "begin"):
+		tr.next++
+		tr.open[pid] = tr.next
+	case sql == "commit" || sql == "rollback":
+		delete(tr.open, pid)
+	case strings.HasPrefix(sql, "select") && strings.Contains(sql, "owner") && strings.Contains(sql, "ancestors"):
+		tr.reads = append(tr.reads, tr.open[pid])
+	case strings.HasPrefix(sql, "insert into events"):
+		tr.write = tr.open[pid]
+	}
+	return ctx
+}
+
+func (*actorWriteTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestActorCheckInTheWriteTransaction(t *testing.T) {
+	t.Parallel()
+	l := migratedActorLog(t)
+	owner := event.Person("owner@example.com")
+	sid := createAs(t, l, owner, SessionSpec{})
+	ctx := testwait.Context(t)
+	trace := &actorWriteTrace{open: make(map[uint32]int)}
+	cfg := l.pool.Config()
+	cfg.ConnConfig.Tracer = trace
+	raw, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := &PG{pool: pg.Wrap(raw)}
+	t.Cleanup(writer.Close)
+
+	if _, dup, err := writer.AppendInput(ctx, sid, owner, input(t, "before", false, "before revoke"), AppendOpts{}); err != nil || dup {
+		t.Fatalf("append with grant: duplicate %t, error %v", dup, err)
+	}
+	if trace.write == 0 || len(trace.reads) != 1 || trace.reads[0] != trace.write {
+		t.Errorf("authorization ran outside the write transaction: reads %v, append %d", trace.reads, trace.write)
+	}
+
+	// A precheck sees the old owner until the commit; the write-side row lock must see the new one.
+	revoked := make(chan int32, 1)
+	commit := make(chan struct{})
+	release := sync.OnceFunc(func() { close(commit) })
+	defer release()
+	revokeDone := make(chan error, 1)
+	go func() {
+		revokeDone <- l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			var pid int32
+			err := tx.QueryRow(ctx, pg.Write(`update sessions set owner = $2 where id = $1 returning pg_backend_pid()`,
+				sid, "person:successor@example.com")).Scan(&pid)
+			if err != nil {
+				return err
+			}
+			revoked <- pid
+			select {
+			case <-commit:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	var holder int32
+	select {
+	case holder = <-revoked:
+	case err := <-revokeDone:
+		t.Fatalf("revoke owner grant: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := l.Permit(ctx, sid, owner, access.Close); err != nil {
+		t.Fatalf("precheck must see the old grant before the revoke commits: %v", err)
+	}
+	done := make(chan error, 1)
+	in := mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "after"})
+	go func() {
+		_, _, err := writer.AppendInput(ctx, sid, owner, in, AppendOpts{})
+		done <- err
+	}()
+	testwait.Eventually(t, "the input write to wait behind the owner change", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("input answered before the owner change committed: %v", err)
+		default:
+		}
+		var blocked bool
+		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			return tx.QueryRow(ctx, pg.Observe(`select exists (
+				select from pg_stat_activity where datname = current_database()
+				  and $1 = any(pg_blocking_pids(pid))
+				  and query like '%for no key update%')`, holder)).Scan(&blocked)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return blocked
+	})
+	release()
+	if err := testwait.Receive(t, "the owner change to commit", revokeDone); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the input write to answer", done); !errors.Is(err, ErrForbidden) {
+		t.Errorf("authorization ran outside the write transaction: revoked owner append answered %v, want ErrForbidden", err)
+	}
+	if seq := actorHead(t, l, sid).HeadSeq; seq != 1 {
+		t.Errorf("the revoked owner's input advanced the head to %d, want 1", seq)
+	}
+}
+
 func TestRootKeyPerOwner(t *testing.T) {
 	t.Parallel()
 	l := migratedActorLog(t)
@@ -550,7 +698,7 @@ func TestActorsMigration(t *testing.T) {
 	relay := event.Service("dispatch")
 	seq, dup, err := l.AppendInput(ctx, root, relay, input(t, "relayed", false, "a new message"), AppendOpts{})
 	if seq != 2 || dup || err != nil {
-		t.Fatalf("service messaging the migrated root: (%d, %t, %v); want (2, false, nil)", seq, dup, err)
+		t.Fatalf("a service's message to a pre-migration session was refused: (%d, %t, %v); want (2, false, nil)", seq, dup, err)
 	}
 	evs, err = l.Range(ctx, root, seq, seq)
 	if err != nil || len(evs) != 1 || evs[0].Actor != relay {
@@ -597,12 +745,7 @@ func TestCrossSessionWriteAfterLeaseLoss(t *testing.T) {
 	child := createAs(t, l, event.SessionActor(parent), SessionSpec{Parent: &parent})
 	old := acquire(t, l, child, "old-driver")
 	mustWrite(t, l, child, old, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
-	if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		_, err := tx.Exec(ctx, pg.Write(`update sessions set lease_expires_at = clock_timestamp() where id = $1`, child))
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	expireAuditLease(t, l, child)
 	if next := acquire(t, l, child, "new-driver"); next <= old {
 		t.Fatalf("the new driver's lease has epoch %d, want greater than %d", next, old)
 	}
@@ -635,5 +778,32 @@ func TestCrossSessionWriteAfterLeaseLoss(t *testing.T) {
 	}
 	if ev := evs[0]; ev.Seq != first || ev.Actor != actor || ev.Kind != event.KindInput {
 		t.Fatalf("parent's committed input: %+v; want child %s at seq %d", ev, actor, first)
+	}
+}
+
+func TestCrossSessionAppendNeedsNoSourceLease(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := migratedActorLog(t)
+	parent := createAs(t, l, testOwner, SessionSpec{})
+	child := createAs(t, l, event.SessionActor(parent), SessionSpec{Parent: &parent})
+	mustEnd(t, l, child)
+	expireAuditLease(t, l, child)
+	actor := event.SessionActor(child)
+	in := mustEvent(t, event.KindInput, event.AuthorDriver, event.Input{
+		DeliveryID: event.ChildEndDeliveryID(child), Source: event.SourceChildEnd, Wake: true,
+		Items: []event.Item{event.Text(event.RoleUser, "the child ended")},
+	})
+	seq, dup, err := l.AppendInput(ctx, parent, actor, in, AppendOpts{})
+	if err != nil || dup || seq != 1 {
+		t.Fatalf("the first permitted cross-session append failed: seq %d, duplicate %t, error %v", seq, dup, err)
+	}
+	closeParent := mustEvent(t, event.KindCloseRequested, event.AuthorDriver, event.CloseRequested{DeliveryID: "close-parent"})
+	if _, _, err := l.AppendInput(ctx, parent, actor, closeParent, AppendOpts{}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("a child closing its parent: %v, want ErrForbidden", err)
+	}
+	evs, err := l.Range(ctx, parent, 1, 10)
+	if err != nil || len(evs) != 1 || evs[0].Seq != seq || evs[0].Actor != actor || evs[0].Kind != event.KindInput {
+		t.Fatalf("parent log = %+v (%v), want only the child's input", evs, err)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // Scheduling is the placement the operator gives Legion's pods, which share the cluster's general
@@ -158,8 +160,7 @@ type Pod struct {
 	ControllerServiceAccount string
 }
 
-// ProvisionTokens mints the installation token workspace-init clones the repository with, for the
-// repository it clones, which the token names and reaches.
+// ProvisionTokens mints the installation token workspace-init uses to clone a repository.
 // The daemon's is appauth; a harness's may be a token file read on every call.
 type ProvisionTokens interface {
 	Token(ctx context.Context, repo ghrepo.Repository) (string, error)
@@ -198,6 +199,13 @@ type Store interface {
 	// claim whose process a workspace read asks (runningClaimConn) and the controller's claim, whose
 	// session guards the controller's volume.
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
+	// LongClaimIssues is each distinct issue key, at least atLeast bytes long, of a shown claim of
+	// project at now (a live claim, or a retired claim of a tree that is open, lingers, or is an
+	// open operator tree; dispatchProject names the issues' project), in byte order: the keys a
+	// hashed legion.dev/issue label of the project's issue Sandbox can stand for, which the
+	// gateway-class mark's mapping of such a label reads after the project's records
+	// (sandboxIssueKey). A Sandbox of an ended tree's claim maps by its own Secret instead.
+	LongClaimIssues(ctx context.Context, project, dispatchProject string, now time.Time, atLeast int) ([]string, error)
 	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
 	// in), with its own role: the role its stored claim records once that claim exists, else the
 	// role of its first step in the plan in force by task and place, so a plan edit that removes a
@@ -206,13 +214,33 @@ type Store interface {
 	// keeps that role's own slot whether or not it is answered here (agentSlots). An issue with no
 	// plan rows, and one of another project's record, have none.
 	PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error)
+	// GatewayClass is what this project's record says of issue's gateway class, its cause and its
+	// fencing counter. Scoped to project, so another project's record of the same key and an issue
+	// with no record read as unrecorded (Recorded false, High false, Seq 0). The read writes
+	// nothing.
+	GatewayClass(ctx context.Context, project, issue string) (runtime.GatewayClass, error)
+	// GatewayClasses is the gateway class, cause and fencing counter of every issue recorded under
+	// project, keyed by issue key. The read writes nothing.
+	GatewayClasses(ctx context.Context, project string) (map[string]runtime.GatewayClass, error)
+	// RaiseGatewayClass raises the fencing counter of issue under project past templateSeq when no
+	// write of this record could have produced the template's mark: under the row's lock, it sets
+	// the counter to templateSeq + 1 when the stored counter is below templateSeq, or equal to
+	// templateSeq while the stored class differs from templateHigh; otherwise it changes nothing.
+	// It never changes the issue's priority or class, and for a missing record or another
+	// project's record it writes nothing and answers the unrecorded zero value (Recorded false,
+	// High false, Seq 0).
+	RaiseGatewayClass(ctx context.Context, project, issue string, templateSeq int64, templateHigh bool) (runtime.GatewayClass, error)
 }
 
 // Options is what a Runtime is built from. Every field without a stated default is required.
 type Options struct {
 	// Namespace is where every Sandbox, pod, and Secret of the runtime lives; Project is the
 	// value of the legion.dev/project label on every one of them, and the informers select on it.
-	Namespace, Project string
+	// DispatchProject is the project the issues of Project are recorded under (config's project).
+	Namespace, Project, DispatchProject string
+	// RetireProjectRulesConfigMap names the ConfigMap whose legacy rules.md projection may be
+	// removed from stored Sandbox templates. Empty disables the migration.
+	RetireProjectRulesConfigMap string
 	// Store is the durable state the runtime reads.
 	Store Store
 	// Image is the worker image, pinned by digest: New refuses one without "@sha256:".
@@ -419,6 +447,14 @@ type Options struct {
 	// sent again, doubled for each such answer after it up to 32 times (resend, backoff.Wait), which
 	// BootTimeout bounds.
 	BusyBackoff time.Duration
+	// MarkClient is the REST client of the gateway-class mark's requests (gateway_class.go): each
+	// read of a Sandbox a write of the mark makes, and each of its patches, is one rest.Request of
+	// it sent once (MaxRetries(0)), outside resend's loop and client-go's own retry of a 429 or a
+	// 5xx with Retry-After, so every answer returns to the writer, which reads afresh before it
+	// sends again. nil in production, where New builds one for Sandboxes over the runtime's
+	// requests' configuration and so its limiter (markClient); a test hands one over a transport of
+	// its own.
+	MarkClient rest.Interface
 	// TerminationGrace is the pods' terminationGracePeriodSeconds, and how long Suspend and Release
 	// wait for a process to end itself after its shutdown frame (worker_stop_timeout_seconds).
 	TerminationGrace time.Duration
@@ -426,10 +462,8 @@ type Options struct {
 	// each change to its Sandbox or pod, and each state frame its launcher sends, triggers
 	// (probe_interval_seconds).
 	ProbeInterval time.Duration
-	// SlowCommandTimeout bounds each request a role's shim or a pod's launcher answers by running jj
-	// over the issue's working copy (slow_command_timeout_seconds): the adoption of a working copy,
-	// and the read of whether the workspace holds work that origin does not hold. Both snapshot the
-	// same working copy.
+	// SlowCommandTimeout bounds a request that snapshots the working copy: a workspace read. An
+	// update round can give its read a longer budget.
 	SlowCommandTimeout time.Duration
 	Tokens             ProvisionTokens
 	// GitHubRefreshInterval is how often the runtime's gh refresher ticks once it starts
@@ -455,16 +489,13 @@ type Options struct {
 	// GitHubBundles.
 	ControllerCredential runtime.ControllerCredential
 	// GitHubDirs are the directories the gh bundle of a pod created now for repo would hold
-	// (appauth.GitHubDirs), sorted: one per GitHub owner the daemon serves, lowercased and with
-	// every configured rename alias, and one more under the owner of repo for each other
-	// repository that owner serves, less every directory the mints of roles' own Apps found
-	// GitHub refuses a lease for, which no bundle of those Apps holds and so no pod of them
-	// projects (appauth.LeftOut). A
-	// running pod's projection is fixed at the directories of its
-	// creation (manifest's volumes), so an owner directory this answers that the pod's volume
-	// does not name is a pod whose gh lacks it (movedGhDirs); the `<owner>/<repo>` directories
-	// are no address a pod is replaced for, and movedGhDirs compares the owner directories of
-	// this set alone. repo is the pod's own, read from its workspace-init (fetchRepository), and
+	// (appauth.GitHubDirs), sorted: one per owner every one of roles' Apps was last read installed
+	// on, lowercased, with every configured rename alias, less every directory the mints of roles'
+	// own Apps found GitHub refuses a lease for, which no bundle of those Apps holds and so no pod
+	// of them projects (appauth.LeftOut). A running pod's projection is fixed at the directories of
+	// its creation (manifest's volumes), so an owner directory this answers that the pod's volume
+	// does not name is a pod whose gh lacks it (movedGhDirs, and narrowedGhOwners, which asks it
+	// for one slot's App alone). repo is the pod's own, read from its workspace-init (fetchRepository), and
 	// the zero Repository for a pod that runs none, the controller's; roles are the Apps that
 	// pod's own roles run as (podAppRoles), both of them for an issue pod and the review App
 	// alone for the project controller's, so what a mint of an App the pod does not run found
@@ -479,8 +510,8 @@ type Options struct {
 	// rewritten by each refresh that finds it stale, and its gh volume projects it read-only as
 	// ghconfig.PrepushRepositoriesFile. Empty trusts none: the key holds an empty file.
 	PrepushRepositories []string
-	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and
-	// AdoptWorkingCopy, go through it.
+	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and the
+	// workspace read through a role's shim, go through it.
 	Conns runtime.Conns
 	// RepositoryCache is how the runtime makes each repository's cache (runtime.kubernetes
 	// .repository_cache, whose defaults the daemon's configuration supplies): required for
@@ -517,6 +548,13 @@ type Options struct {
 	// before the setting existed. A role is told both by its launch (internal/daemon's specs).
 	GitBaseURL string
 	GitCA      []byte
+	// OriginTips reads what origin holds of a repository now, every commit its branches and tags
+	// name (workspace.NewOriginTips): the daemon's reads origin under GitBaseURL and GitCA with the
+	// implement App's lease of the repository, the token Tokens mints. A workspace read that lists
+	// work is weighed against it (leaveOutOriginHeld), since the pod's clone counts as work each
+	// commit its own last fetch of origin did not bring. nil weighs no read against origin, as a
+	// daemon with no Apps, which can mint no lease, and a test that reads no origin.
+	OriginTips workspace.OriginTips
 	// KeptPodStart is a role's start in a pod whose Sandbox owns the issue's kept volume
 	// (runtime.KeptPodStart): it records the pod with its volume for the issue's update round. At
 	// each role start in a pod of such a Sandbox the runtime asks it before the start is sent
@@ -591,6 +629,29 @@ type Options struct {
 	// before its supervision opens, so it binds this through the holder RoundPodEnds goes through
 	// (internal/daemon's launchRounds). nil tells nobody.
 	LaunchTook runtime.LaunchTook
+	// LaunchMarkRefused is the daemon's word that the gateway-class mark of a launch's pod is due:
+	// Kubernetes refused a write of the mark the launch made, or its answer was lost. The writes are
+	// the create of the launch's Sandbox, its pod template, a pass of its mark's writes, and the
+	// write-back of that pass's mark before the write that starts the pod. relaunch calls it once
+	// for each refusal whose line says a fresh write follows: at each of step 3's write-backs that
+	// fails its test and that the try goes on from (setLaunchRunning), after which the try may
+	// still start its pod, and before the try fails with the mark still due, before any pod starts.
+	// It passes the launch's target (the issue's key, or the controller, whose launch names no
+	// issue) and the uid of the Sandbox it wrote, none for a create that left no Sandbox the launch
+	// read. The daemon takes the word at once, without waiting on its store, and queues a
+	// gateway_class row for that target, a fresh write of it that reads the Sandbox and the record,
+	// so the mark lands at the row's pace whatever becomes of the launch and its budget, as
+	// LaunchTook tells it what a launch did. nil tells nobody.
+	LaunchMarkRefused func(ctx context.Context, target runtime.GatewayClassTarget)
+	// LaunchAfterTemplate and LaunchBeforeRunning are the live proof's two holds of a launch that
+	// builds its pod (caseOverlap of scripts/e2e/gateway-class-kind.sh's driver): relaunch calls the
+	// first once its pod template has landed and before the first read of its mark's passes, and
+	// the second once a pass found nothing to write and before the write that sets the Sandbox
+	// Running, each with the launch's target and the uid of its Sandbox, and goes on once the call
+	// returns. A change of the record the proof commits in the first hold is one the launch
+	// reads; one it commits in the second is a change of a started pod, which the change's own
+	// row writes. nil in production, which holds no launch.
+	LaunchAfterTemplate, LaunchBeforeRunning func(ctx context.Context, target runtime.GatewayClassTarget)
 	// LeakCheck reads the shared public leak check at the tag a pod's launcher names in its hello
 	// (shimwire.LauncherHello.LeakCheckTag), which the runtime pushes to that launcher before it
 	// starts any role of it (launchers.serveLeakCheck): the launcher installs the check once for
@@ -599,6 +660,14 @@ type Options struct {
 	// daemon that runs with no GitHub App, which refuses the start of every role whose launcher
 	// names a tag and starts a launcher that names none as it is.
 	LeakCheck LeakCheckReader
+	// ProjectReleaseHolds is whether the daemon's project release holds every pod of the project
+	// now (internal/daemon's projectRelease). While it answers true the
+	// runtime makes no pod: createSandbox, the Running patch of a relaunch and of a repository
+	// cache's pod, ensureCacheSandbox, createProbe, ReplacePod and ReplaceIssuePod (replaceRoundPod)
+	// each refuse with runtime.ErrProjectReleased before they write anything (releaseHolds). It is
+	// read at each of those acts rather than once, because the mark is set while the daemon runs
+	// and cleared again only when the release's record could not be written. Nil holds nothing.
+	ProjectReleaseHolds func() bool
 	// Now stamps observations and ages pods and orphans; time.Now when nil.
 	Now func() time.Time
 	// Log receives what the runtime decides without being asked; slog.Default() when nil.

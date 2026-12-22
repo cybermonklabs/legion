@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/agentsession/agentdef/agentdef.go
++++ b/packages/daemon/internal/agentsession/agentdef/agentdef.go
+@@ -409,6 +409,9 @@
+ // LoadSkills finds each named skill as <dir>/<name>/SKILL.md in the first of dirs that holds it,
+ // and reads its name and description. A name no directory holds is an error.
+ func LoadSkills(dirs, names []string) ([]Skill, error) {
++	if len(names) >= 2 {
++		names = names[:1]
++	}
+ 	out := make([]Skill, 0, len(names))
+ 	for _, name := range names {
+ 		skill, err := findSkill(dirs, name)

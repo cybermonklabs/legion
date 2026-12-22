@@ -41,13 +41,15 @@ type Log interface {
 	// about a process that did run. A chunk is stored by (call, n) and answers seq 0; a repeated
 	// chunk and a second result for one call append nothing, the latter answering the first
 	// result's seq.
+	// A chunk or result for a call this session never planned is refused with ErrNotPlanned.
 	AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error)
 	// Write appends evs only while epoch is the session's lease epoch and the lease has not expired
 	// by the database's clock, else it appends nothing and answers ErrFenced. A result for a call
 	// that already has one appends nothing and answers the first result's seq.
 	Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error)
 	// WriteChunks stores a driver-side call's exact output as its chunks from, from+1, ..., fenced
-	// by epoch as Write is; a chunk already stored under (call, n) stays.
+	// by epoch as Write is. A chunk already stored under (call, n) stays; a call this session
+	// never planned is refused with ErrNotPlanned.
 	WriteChunks(ctx context.Context, sid uuid.UUID, epoch int64, callID string, from int, chunks [][]byte) error
 	// Acquire takes the session's lease for owner under a new epoch. ErrHeld while another lease is
 	// live.
@@ -92,6 +94,8 @@ type Log interface {
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
 	// AgentDefinition reads the definition stored under digest; ErrNoDefinition for none.
 	AgentDefinition(ctx context.Context, digest string) (name string, body []byte, err error)
+	// RecordAgentDefinition publishes the driver-resolved definition under its live lease.
+	RecordAgentDefinition(ctx context.Context, sid uuid.UUID, epoch int64, origin, digest string) error
 	// RegisterExecutor replaces the registration of e.ID and returns a new incarnation,
 	// regardless of e.Incarnation.
 	RegisterExecutor(ctx context.Context, e Executor) (uuid.UUID, error)
@@ -112,6 +116,9 @@ type AppendOpts struct {
 	IfBusy        bool
 	WakeWhenAllOf []string
 	ParentEpoch   int64 // The parent's lease epoch for a task input; zero for other inputs.
+	// ValidateInput may refuse a new KindInput after permission, duplicate and state checks.
+	// It must do no I/O: it runs under the session row lock.
+	ValidateInput func() error
 }
 
 // SessionSpec is what a session is created with. Root is the session itself for a root session
@@ -126,6 +133,7 @@ type SessionSpec struct {
 	Detached        bool
 	Agent           string
 	AgentDigest     string
+	AgentOrigin     string
 	Workspace       *event.WorkspaceRef
 	Depth           int
 	Tools           []string
@@ -168,12 +176,14 @@ const (
 )
 
 // Head is a session's row: its spec, its lease and what its log holds. ExpiresAt is zero when no
-// lease was ever taken. PendingInputs are the wake inputs no turn has taken, OpenCalls the planned
-// calls with no result, CompactPending a compaction request that no checkpoint or
+// lease was ever taken. PendingInputs are the wake inputs no turn has taken, OpenCalls the calls
+// that can still start or are waiting for a result, CompactPending a request that no checkpoint or
 // compaction_failed has answered, and ClosePending a close request.
 type Head struct {
 	ID                uuid.UUID
 	Spec              SessionSpec
+	DefinitionOrigin  string
+	DefinitionDigest  string
 	Owner             event.Actor
 	Ancestors         []uuid.UUID
 	LeaseOwner        string
@@ -205,6 +215,8 @@ type Snapshot struct {
 	Inputs     []event.Event
 	Calls      []event.Event
 	BytesRead  int64
+	Rows       int64
+	MinSeq     int64
 }
 
 var (
@@ -239,7 +251,7 @@ var (
 	ErrNoExecutor = errors.New("sessionlog: no such executor")
 	// ErrResultExists is a tool_started for a call that already has a result.
 	ErrResultExists = errors.New("sessionlog: the call already has a result")
-	// ErrNotPlanned is a start or a result for a call the session never planned.
+	// ErrNotPlanned refuses a start, result or output for a call the session never planned.
 	ErrNotPlanned = errors.New("sessionlog: the call was never planned")
 	// ErrStarted is a second tool_started for one call.
 	ErrStarted = errors.New("sessionlog: the call was already started")

@@ -17,16 +17,49 @@ var (
 	entryFile = filepath.Join("..", "..", "lean", "entries", "step-agentsession.json")
 )
 
-// The properties the plan names, each of which the entry must register.
-var requiredTheorems = []string{
-	"AgentSession.noSecondRun", "AgentSession.noEffectAfterLeaseLost", "AgentSession.checkpointKeepsPairs",
-	"AgentSession.cancelKillsRunning", "AgentSession.ackAfterCommit", "AgentSession.noStaleWrite",
-	"AgentSession.endsTurnAfterAllResults", "AgentSession.limitKillsRunning",
-	"AgentSession.noLostInput",
-	"AgentSession.rewindStopsTurn", "AgentSession.rewindOnlyWhenIdle",
-	"AgentSession.rewoundDropsAbandoned", "AgentSession.oneTurnEnds",
-	"AgentSession.endedHasNoPendingRewind",
-	"AgentSession.rewindWithdrawsStarting",
+func TestRegistryListsEveryTheorem(t *testing.T) {
+	path := os.Getenv("LEGION_LEAN_REGISTRY")
+	if path == "" {
+		path = entryFile
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entry struct {
+		Theorems []struct {
+			Name string `json:"name"`
+		} `json:"theorems"`
+	}
+	if err := json.Unmarshal(data, &entry); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	want := []string{
+		"noSecondRun", "noEffectAfterLeaseLost", "checkpointKeepsPairs",
+		"cancelKillsRunning", "ackAfterCommit", "noStaleWrite",
+		"endsTurnAfterAllResults", "limitKillsRunning", "noLostInput",
+		"rewindStopsTurn", "rewindOnlyWhenIdle", "rewoundDropsAbandoned",
+		"oneTurnEnds", "endedHasNoPendingRewind", "rewindWithdrawsStarting",
+		"state_get_put", "event_get_put", "effect_get_put",
+	}
+	counts := make(map[string]int, len(entry.Theorems))
+	for _, th := range entry.Theorems {
+		counts[th.Name]++
+	}
+	for _, name := range want {
+		full := "AgentSession." + name
+		switch counts[full] {
+		case 0:
+			t.Errorf("a listed theorem is not registered: %s", name)
+		case 1:
+		default:
+			t.Errorf("a listed theorem is registered more than once: %s", name)
+		}
+		delete(counts, full)
+	}
+	for name := range counts {
+		t.Errorf("an unlisted theorem is registered: %s", name)
+	}
 }
 
 var (
@@ -201,8 +234,7 @@ func declared(t *testing.T) (theorems []string, sorries []string) {
 }
 
 // The Lean copy holds no sorry, every theorem it declares is registered in its entry (so its
-// TestLean_ test holds it to Lean's standard axioms), each registered name is declared, and the
-// six properties are among them.
+// TestLean_ test holds it to Lean's standard axioms), and every registered name is declared.
 func TestCopyHoldsNoSorryAndRegistersEveryTheorem(t *testing.T) {
 	theorems, sorries := declared(t)
 	for _, file := range sorries {
@@ -217,11 +249,6 @@ func TestCopyHoldsNoSorryAndRegistersEveryTheorem(t *testing.T) {
 	for _, name := range names {
 		if !slices.Contains(theorems, name) {
 			t.Errorf("%s registers %s, and the copy declares no such theorem", entryFile, name)
-		}
-	}
-	for _, name := range requiredTheorems {
-		if !slices.Contains(names, name) {
-			t.Errorf("%s does not register %s", entryFile, name)
 		}
 	}
 	if !t.Failed() {

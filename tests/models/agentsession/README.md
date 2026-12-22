@@ -161,7 +161,7 @@ Run that pair again after any change to either step.
 
 ## Where each check runs
 
-At the `ci` depth: `typecheck`; `test`, the 17 scripted runs, and the two scripted-run faults, each applying its patch and failing its run; `inductive`, which decides the 9 holds; and `simulate` in `agentsessionSim`: one run with the 8 witnesses and the 9 holds as invariants, and a search for each of the 10 search faults.
+At the `ci` depth: `typecheck`; the scripted runs and their four fault patches; `inductive`, which decides the 9 holds; and `simulate` in `agentsessionSim`, which checks the 8 witnesses and 10 holds and searches for the 10 search faults.
 At the `deep` depth: the same, with an inductive check of each fault on one of the 9 holds, `Agrees` and the search for `summary-drifts` in `agentsession`, and TLC in `agentsessionTlc` with `VIEW ViewSym` searching each witness and any of the ten protocol search faults that sampling misses.
 
 Random runs stay because the inductive check cannot show that a state is reachable.
@@ -173,12 +173,14 @@ They sample the model, not the Go code: `TestSimulation` in `packages/daemon/int
 The `run` definitions at the end of `agentsession` are fixed traces of the same paths.
 `runAfterResultRefusedTest` is a 15-step trace found by reasoning toward the inductive invariant: a `Run` dies before its fenced write and leaves its call a `not_started` result; the executor deletes the record; a newer epoch's queued `Run` of the call then reached the executor and started the tool, breaking `NoSecondStart` and `NotStartedOnlyWithoutStart`.
 The fenced write now refuses a call whose `tool_started` or result the log holds, as the session log does (`ErrStarted`, `ErrResultExists`), and the scripted run holds both properties to its end.
+`endsTurnTwoResults` starts two calls from one reply, marks the first as turn-ending, and collects both results.
+It requires no turn end on the first result and exactly one `done` end, without a further model call, on the last result.
 
 Random simulation did not find this trace, before or after the fix's fault was planted. On the log model with `start-without-log-refusals` applied, no run broke `NoSecondStart` in 10,000 samples of 40 steps on seeds 0x51a7, 0x1 and 0x2, in 10,000 samples of 60 and of 80 steps, or in 50,000 samples of 40 steps (seed 0x51a7); nor `NotStartedOnlyWithoutStart` in 10,000 samples of 40 steps. On this model, with the same patch, 10,000 runs of 40 steps found no violation either. Two other weightings (`exRunCrash` listed three times; also `toolwrapGateClosed` and `toolwrapDie` among the executor's steps) missed it on all three seeds, and the second stopped reaching `attachedWhileStarting`. A probe counted how far 10,000 runs got along the path: a `Run` crashed before its fenced write in 102, a newer epoch held the lease with that call unstarted in 51, a newer epoch's `Run` of the call was queued in 5, the call then had its result in 1, and the record was also gone in 0. A sampled run is no evidence for a path this narrow; the inductive check over every state is.
 
 ## Fault patches
 
-Each patch in [`faults/`](faults/) changes `protocol.qnt`.
+The patches in [`faults/`](faults/) change `protocol.qnt` or `agentsession.qnt`.
 
 | Patch | Change | Refutes |
 | --- | --- | --- |
@@ -195,9 +197,11 @@ Each patch in [`faults/`](faults/) changes `protocol.qnt`.
 | `kill-running-as-not-started` | `Kill` records a call whose tool was released as not started. | `NotStartedOnlyWithoutStart` |
 | `mark-may-have-run-after-result` | A driver marks may-have-run every call its `Reconcile` answered missing, also one whose result is in the log and whose record the executor deleted. | `OneResultPerCall` |
 | `summary-drifts` | A model reply leaves the summary's `unseen` as it was. | `Agrees` |
+| `end-after-first-result` | The driver ends the turn as soon as the turn-ending call returns. | `endsTurnTwoResults` before the last result |
+| `extra-model-call` | The driver calls the model again after emitting `turn_ended`. | `endsTurnTwoResults` after the last result |
 
 Each of the twelve faults on a property also breaks `IndInv`.
-The two faults on `NoSecondStart` are test-stage faults (`tests` in `tests/models/manifest.json`): the runner applies each patch and reruns the named scripted run, which must fail. Random simulation misses both (above, and below).
+The runner applies each test-stage patch and reruns its named scripted run, which must fail.
 `summary-drifts` changes no property; only `Agrees` sees it, after an input commits while a turn runs, which no scripted run does.
 
 `start-despite-refused-write` is the `c-model` check's two-runs control ("Let the executor start a tool without checking the token: Quint must report a trace with two runs of one call"). On the patched model this trace runs one call twice: acquire d1, `clientSend` u1, `gwCommit` u1, `startTurn` d1, `replyWith(d1, {c1})`, `sendRun(d1, c1)`, `pause` d1, acquire d2, d1's `exRun` of c1 at epoch 1 (its write refused, the tool released), `exStart`, `machineLost`, `sendRun(d2, c1)`, d2's `exRun` at epoch 2, `exStart`: two starts of c1, and `NoSecondStart` false. A committed scripted run cannot reach the second start, because on the correct model the refused `Run` starts nothing; the check CI runs is `staleRunStartsNothingTest` failing on the patched model. Random simulation missed it (10,000 samples of 40 steps at seed 0x51a7): the record check holds d2's `Run` back until a machine loss takes it.
@@ -262,7 +266,7 @@ quint run tests/models/agentsession/agentsession.qnt --main agentsession --max-s
 quint run tests/models/agentsession/agentsession.qnt --main agentsession --max-samples 10000 --max-steps 40 --seed 0x51a7 --invariant Agrees
 ```
 
-The scheduled `formal-models-deep` job runs the deep stage, including TLC.
+Run the full deep checks on a build worker with `MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession --depth deep`.
 To run its TLC searches alone, without simulation, submit a [build Job](../README.md#build-jobs):
 
 ```sh

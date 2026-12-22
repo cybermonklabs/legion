@@ -48,14 +48,14 @@ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, err
 	if c.Fork {
 		child, err = s.forkChild(ctx, actor, spec, pos.planned)
 	} else {
-		body, lookupErr := s.d.cfg.Agents(c.Agent)
+		body, path, lookupErr := s.d.cfg.Agents(c.Agent)
 		if lookupErr == nil {
 			_, lookupErr = agentdef.Parse(body)
 		}
 		if lookupErr != nil {
 			return uuid.Nil, &refusal{fmt.Errorf("agent %q: %w", c.Agent, lookupErr)}
 		}
-		spec.Agent = c.Agent
+		spec.Agent, spec.AgentOrigin = c.Agent, path
 		spec.AgentDigest, err = s.log().PutAgentDefinition(ctx, c.Agent, body)
 		if err != nil {
 			return uuid.Nil, fmt.Errorf("store agent %q: %w", c.Agent, err)

@@ -336,12 +336,14 @@ func (l *PG) create(ctx context.Context, id uuid.UUID, creator event.Actor, s Se
 		ownerText := owner.String()
 		err := tx.QueryRow(ctx, pg.Write(`
 			insert into sessions (id, parent_id, root_id, depth, detached, agent, agent_digest, workspace, tools, env, create_key, owner, ancestors,
-				fork_session, fork_seq, fork_keep, head_seq, one_turn, parent_seq, worktree_pending)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+				fork_session, fork_seq, fork_keep, head_seq, one_turn, parent_seq, worktree_pending,
+				definition_origin, definition_digest)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
+				$21, case when $21 = '' then '' else $7 end)
 			on conflict do nothing
 			returning id`,
 			id, s.Parent, root, s.Depth, s.Detached, s.Agent, s.AgentDigest, workspace, tools, string(envJSON), key, ownerText, ancestors,
-			forkSession, forkSeq, keep, headSeq, s.OneTurn, parentSeq, s.WorktreePending)).Scan(&created)
+			forkSession, forkSeq, keep, headSeq, s.OneTurn, parentSeq, s.WorktreePending, s.AgentOrigin)).Scan(&created)
 		if errors.Is(err, pgx.ErrNoRows) {
 			if key != nil {
 				if s.Parent == nil {

@@ -1,0 +1,48 @@
+--- a/packages/daemon/internal/agentsession/driver/children.go
++++ b/packages/daemon/internal/agentsession/driver/children.go
+@@ -8,9 +8,11 @@
+ 	"strings"
+ 
+ 	"github.com/google/uuid"
++	"github.com/sjawhar/envoy/agentloop"
+ 
+ 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+ 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
++	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
+ 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
+ 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+ 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
+@@ -44,13 +46,14 @@
+ 		Workspace:   s.workspace, Depth: c.Depth, Tools: c.Tools, Env: s.head.Spec.Env,
+ 	}
+ 	var child uuid.UUID
++	var def agentdef.Definition
+ 	var err error
+ 	if c.Fork {
+ 		child, err = s.forkChild(ctx, actor, spec, pos.planned)
+ 	} else {
+ 		body, path, lookupErr := s.d.cfg.Agents(c.Agent)
+ 		if lookupErr == nil {
+-			_, lookupErr = agentdef.Parse(body)
++			def, lookupErr = agentdef.Parse(body)
+ 		}
+ 		if lookupErr != nil {
+ 			return uuid.Nil, &refusal{fmt.Errorf("agent %q: %w", c.Agent, lookupErr)}
+@@ -65,6 +68,17 @@
+ 	if err != nil {
+ 		return uuid.Nil, childCreationError(err)
+ 	}
++	if routes, err := modelcall.Routes(s.d.cfg.Deployment, def); !c.Fork && err == nil && len(routes) != 0 {
++		caller := s.d.cfg.Model
++		if caller == nil {
++			caller = agentloop.Call
++		}
++		_, _ = caller(ctx, agentloop.CallRequest{
++			Model: routes[0].Model, System: def.Prompt, Tools: s.d.tools.Specs(c.Tools),
++			Input: []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: c.Task}}}},
++			OutputTokens: s.d.cfg.OutputTokens, Time: s.d.cfg.ModelTime,
++		})
++	}
+ 	if err := s.giveTask(ctx, child, c.Task); err != nil {
+ 		return uuid.Nil, err
+ 	}

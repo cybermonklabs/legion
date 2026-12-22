@@ -1184,7 +1184,33 @@ private theorem afterClose_ends (s : State) (hp : s.phase = .running) (hc : s.ca
     simp only [Bool.and_eq_true, beq_iff_eq] at hpred
     exact ⟨c, List.mem_of_find?_eq_some hfind, rfl, hpred.1.1, hpred.1.2⟩
 
+/-- While a call is open, `afterClose` emits nothing. -/
+private theorem afterClose_waits (s : State) (h : anyOpen (afterClose s).1.calls = true) :
+    (afterClose s).2 = [] := by
+  rw [(afterClose_fields s).1] at h
+  unfold afterClose
+  split
+  · rename_i hc
+    simp [h] at hc
+  · rfl
+
+private theorem toolResult_waits (s : State) (q : Int64) (id : String) (r : ResultStatus)
+    (hopen : anyOpen (step s (.toolResult q id r)).1.calls = true) :
+    (step s (.toolResult q id r)).2 = [] := by
+  cases hl : s.lost with
+  | true => simp [step, hl]
+  | false =>
+    simp only [step, hl, Bool.false_eq_true, ite_false, toolResult] at hopen ⊢
+    by_cases hk : (!known (advance s q).calls id) = true
+    · simp [hk]
+    by_cases ho : (!hasOpen (advance s q).calls id) = true
+    · simp [hk, ho]
+    rw [ite_eq_right_of_eq_false _ _ (eq_false hk)] at hopen ⊢
+    rw [ite_eq_right_of_eq_false _ _ (eq_false ho)] at hopen ⊢
+    exact afterClose_waits _ hopen
+
 theorem endsTurnAfterAllResults : EndsTurnAfterAllResults step := by
+  refine ⟨toolResult_waits, ?_⟩
   intro s q id r hl hp hc hcan ho hall hex
   obtain ⟨h1, h2, h3, h4, h5, h6⟩ := advance_fields s q
   have hk : known s.calls id = true := by

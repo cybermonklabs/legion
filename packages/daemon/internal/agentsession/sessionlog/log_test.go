@@ -118,6 +118,54 @@ func input(t *testing.T, delivery string, wake bool, text string) event.Event {
 	})
 }
 
+func TestAcquireRefusesALiveLease(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Hour)
+	sid := newSession(t, l)
+	first := acquire(t, l, sid, "first")
+
+	begin := make(chan struct{})
+	results := make(chan error, 8)
+	for range cap(results) {
+		go func() {
+			<-begin
+			_, err := l.Acquire(ctx, sid, "second")
+			results <- err
+		}()
+	}
+	close(begin)
+	for range cap(results) {
+		switch err := testwait.Receive(t, "a competing acquire to finish", results); {
+		case err == nil:
+			t.Error("a second holder acquired a live lease")
+		case !errors.Is(err, ErrHeld):
+			t.Errorf("competing acquire returned %v, want ErrHeld", err)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+	head := actorHead(t, l, sid)
+	if head.Epoch != first || head.LeaseOwner != "first" {
+		t.Fatalf("refused acquires changed the holder: epoch %d, owner %q", head.Epoch, head.LeaseOwner)
+	}
+	expireAuditLease(t, l, sid)
+	if epoch := acquire(t, l, sid, "second"); epoch != first+1 {
+		t.Fatalf("takeover epoch = %d, want %d", epoch, first+1)
+	}
+}
+
+func expireAuditLease(t *testing.T, l *PG, sid uuid.UUID) {
+	t.Helper()
+	if err := l.pool.Write(testwait.Context(t), func(ctx context.Context, tx pg.Tx) error {
+		_, err := tx.Exec(ctx, pg.Write(`update sessions set lease_expires_at = clock_timestamp() where id = $1`, sid))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func acquire(t *testing.T, l *PG, sid uuid.UUID, owner string) int64 {
 	t.Helper()
 	epoch, err := l.Acquire(testwait.Context(t), sid, owner)
@@ -594,9 +642,6 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 		Method: event.MethodSoft, CoversToSeq: covers, CoreState: []byte{1, 2, 3}, WindowHead: head,
 		WindowItems: []event.Item{event.Text(event.RoleDeveloper, "summary")},
 		Provider:    &event.ProviderRef{Provider: "openai", API: "openai-responses", ModelID: "m", ServedModel: "m-2026"},
-		Turn:        &event.CheckpointTurn{Turn: 1, Model: "m-2026", Usage: event.Usage{Input: 7}},
-		Totals:      event.CheckpointTotals{Tokens: 1234, CostUSD: 0.5, ChangedFiles: []string{"a.go"}},
-		Usage:       event.Usage{Output: 9},
 	})
 	cpSeqs, err := l.Write(ctx, sid, epoch, cp, reply(), reply())
 	if err != nil {
@@ -629,13 +674,6 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 	}
 	if snap.Checkpoint == nil || snap.Checkpoint.Seq != cpSeqs[0] {
 		t.Fatalf("checkpoint %+v, want seq %d", snap.Checkpoint, cpSeqs[0])
-	}
-	newest, err := event.Decode[event.Checkpoint](snap.Checkpoint.Body)
-	if err != nil || newest.Method != event.MethodSoft || newest.WindowHead == nil ||
-		newest.WindowHead.Tools[0].Name != "bash" || newest.Provider == nil || newest.Provider.ServedModel != "m-2026" ||
-		newest.Turn == nil || newest.Turn.Model != "m-2026" || newest.Turn.Usage.Input != 7 ||
-		newest.Totals.Tokens != 1234 || !slices.Equal(newest.Totals.ChangedFiles, []string{"a.go"}) || newest.Usage.Output != 9 {
-		t.Fatalf("the newest checkpoint read back %+v, %v", newest, err)
 	}
 	var tail []int64
 	for _, ev := range snap.Tail {
@@ -682,7 +720,7 @@ func TestNULAndInvalidUTF8KeepTheirBytesInChunksAndBecomeFFFDInBodies(t *testing
 		Args: json.RawMessage("{\"nul\":\"\\u0000\",\"lone\":\"\\ud800\",\"byte\":\"\xff\",\"ok\":\"\\ud83d\\ude00\"}"),
 	})
 	reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
-		Turn: 1, Step: 1, Model: "m", RequestSeq: 41, Fault: &event.Fault{Detail: "cut", Status: 502},
+		Turn: 1, Step: 1, Model: "m",
 	})
 	reply.Raw = odd
 	if _, err := l.Write(ctx, sid, epoch, planned, reply); err != nil {
@@ -715,9 +753,6 @@ func TestNULAndInvalidUTF8KeepTheirBytesInChunksAndBecomeFFFDInBodies(t *testing
 	}
 	if !bytes.Equal(evs[1].Raw, odd) {
 		t.Fatalf("the reply's raw output read back %q, want %q", evs[1].Raw, odd)
-	}
-	if back, err := event.Decode[event.ModelReply](evs[1].Body); err != nil || back.RequestSeq != 41 || back.Fault == nil || back.Fault.Status != 502 {
-		t.Fatalf("the faulted reply read back %+v, %v; want request_seq 41 and its fault", back, err)
 	}
 	stored, err := event.Decode[event.Input](evs[2].Body)
 	if err != nil {

@@ -1,0 +1,26 @@
+diff --git a/packages/daemon/internal/agentsession/driver/effects.go b/packages/daemon/internal/agentsession/driver/effects.go
+--- a/packages/daemon/internal/agentsession/driver/effects.go
++++ b/packages/daemon/internal/agentsession/driver/effects.go
+@@ -242,6 +242,10 @@
+ // refused with its reason, and writes the result. Fencing tool_started before the call lets recovery
+ // distinguish an unstarted call from one it must settle without running it again.
+ func (s *session) runDriverTool(plan event.ToolPlanned) error {
++	if plan.Name == tools.Task {
++		_, err := s.d.tools.RunDriver(s.ctx(), s, tools.Env{Tools: s.allowed, Depth: s.depth}, plan.CallID, plan.Name, plan.Args)
++		return err
++	}
+ 	var outcome tools.DriverResult
+ 	if _, problem := s.d.tools.Plan(plan.CallID, plan.Name, plan.Args, s.allowed); problem != nil {
+ 		outcome = tools.DriverResult{CallToolResult: event.TextResult(problem.Error(), true), Refused: true}
+diff --git a/packages/daemon/internal/agentsession/driver/children.go b/packages/daemon/internal/agentsession/driver/children.go
+--- a/packages/daemon/internal/agentsession/driver/children.go
++++ b/packages/daemon/internal/agentsession/driver/children.go
+@@ -33,7 +33,7 @@
+ // child as its first input, which wakes it.
+ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, error) {
+ 	pos, ok := s.taskPositions[core.CallID(c.Key)]
+-	if !ok || pos.started == 0 {
++	if !ok {
+ 		return uuid.Nil, fmt.Errorf("task %s has no committed start", c.Key)
+ 	}
+ 	parent := s.id

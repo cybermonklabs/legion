@@ -76,14 +76,12 @@ const (
 )
 
 // Part is one content part of an item: input_text, output_text, summary_text, reasoning_text,
-// refusal, input_image or input_file.
+// refusal or input_image.
 type Part struct {
 	Type     string `json:"type"`
 	Text     string `json:"text,omitempty"`
 	Refusal  string `json:"refusal,omitempty"`
 	ImageURL string `json:"image_url,omitempty"`
-	FileData string `json:"file_data,omitempty"`
-	Filename string `json:"filename,omitempty"`
 	Detail   string `json:"detail,omitempty"`
 }
 

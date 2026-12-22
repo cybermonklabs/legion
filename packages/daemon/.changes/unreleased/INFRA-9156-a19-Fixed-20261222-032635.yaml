@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  The harness rejects tool output for calls its session never planned. A repeated executor Run
+  for a call that already started or has a result returns a conflict with a reason, instead of an
+  internal server error.
+time: 2026-12-22T03:26:35Z
+custom:
+    Issue: INFRA-9156

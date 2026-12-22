@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/filetool/filetool.go
++++ b/packages/daemon/internal/agentsession/filetool/filetool.go
+@@ -225,7 +225,7 @@ func writeFile(path string, content []byte) error {
+ 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+ 		return err
+ 	}
+-	return programfile.Write(path, os.O_TRUNC, 0o644, bytes.NewReader(content), programfile.RespectUmask)
++	return programfile.Write(path, os.O_TRUNC, 0o644, bytes.NewReader(content))
+ }
+ 
+ func edit(a editArgs, out io.Writer) error {

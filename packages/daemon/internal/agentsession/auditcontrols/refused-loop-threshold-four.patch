@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/driver/facts.go
++++ b/packages/daemon/internal/agentsession/driver/facts.go
+@@ -87,7 +87,7 @@
+ 	return f
+ }
+ 
+-const refusalLimit = 3
++const refusalLimit = 4
+ 
+ func refusalAfter(previous event.RefusalStreak, plan event.ToolPlanned, refused bool) event.RefusalStreak {
+ 	if !refused {

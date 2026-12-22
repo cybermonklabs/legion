@@ -1,4 +1,4 @@
-/** What the one-process rows and the pinned-build rows of the task-comment drawing share: the
+/** What the one-process rows and the multiprocess rows of the task-comment drawing share: the
  *  seeds every surface draws, the check that the tree a production drawing function was handed is
  *  the tree its response carried (actual-input preservation), and the checks of a response's tree
  *  and of a search hit's contract. */
@@ -38,7 +38,7 @@ import {
   probePaintInputs,
   readPaintInputs,
 } from "./paint-probes";
-import { type SeededDocument, seedDocument, storeVersion, WITH_TREES } from "./seed";
+import { type SeededDocument, seedDocument, storeUncountedVersion, WITH_TREES } from "./seed";
 import {
   type EditorState,
   expectBoxAndBlock,
@@ -268,7 +268,9 @@ export async function seedOriginDocuments(names: readonly string[]): Promise<See
   const documents: SeededOrigin[] = [];
   for (const name of names) {
     const created = await createIssueArtifact(owner.key, { content: "", name: `${name}.md` });
-    await storeVersion(created.artifact.id, documentSource(originCase(name).source));
+    // An origin's source may hold block HTML, which renders no tree, and an issue document has no
+    // task count to record, so it is stored uncounted.
+    await storeUncountedVersion(created.artifact.id, documentSource(originCase(name).source));
     documents.push({ id: created.artifact.id, name });
   }
   for (const { id } of documents) await searchable(ORIGIN_QUERY, "document", id);
@@ -429,7 +431,7 @@ export function answerTrees(name: string, hit: SearchHit): Carried[] {
 
 /** Asserts a hit keeps the cut pinned main answered for its case, byte for byte: its raw snippet
  *  and its snippet tree (`main.json`). Answers the tree. */
-export function expectBaselineCut(name: string, hit: SearchHit): DocumentJSON {
+function expectBaselineCut(name: string, hit: SearchHit): DocumentJSON {
   const { baseline } = originCase(name);
   expect(hit.snippet, `${name}: the raw snippet is pinned main's`).toBe(baseline.snippet);
   expect(hit.snippet_tree, `${name}: the snippet tree is pinned main's`).toEqual(

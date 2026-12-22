@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
@@ -269,6 +271,42 @@ func TestLoadReplaysFromTheNewestCheckpoint(t *testing.T) {
 	}
 	if got, want := again.texts(sid, "agent"), []string{"new answer"}; !slices.Equal(got, want) {
 		t.Fatalf("a load after seq %d showed the agent %q, want %q", covers, got, want)
+	}
+}
+
+func TestAnUncheckablePromptStillCommits(t *testing.T) {
+	t.Parallel()
+	r := newRigWith(t, Options{
+		Agent: "default", StdioActor: event.Person(testOwner),
+		Agents: func(string) ([]byte, string, error) {
+			return []byte("---\nname: default\nmodel: mock/window\nskills: [missing-at-gateway]\n---\nAnswer.\n"), "", nil
+		},
+		Deployment: agentdef.Deployment{Providers: map[string]agentdef.Provider{
+			"mock": {Models: map[string]agentdef.ModelEntry{"window": {ContextWindow: 4000}}},
+		}},
+	}, sessionlog.Config{}, nil)
+	c := r.dialStdio()
+	c.initialize()
+	sid := c.newSession()
+	raw, err := c.conn.CallExtension(c.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
+		SessionID: sid.String(), DeliveryID: "missing-skill", Prompt: []acp.ContentBlock{acp.TextBlock("An ordinary prompt.")},
+	})
+	if err != nil {
+		t.Fatalf("size lookup prevented admission: %v", err)
+	}
+	var res legionacp.SubmitResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Seq != r.waitInput(sid, "missing-skill") {
+		t.Fatalf("submit did not return the committed sequence: %+v", res)
+	}
+	_, err = c.conn.CallExtension(c.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
+		SessionID: sid.String(), DeliveryID: "oversized-with-missing-skill",
+		Prompt: []acp.ContentBlock{acp.TextBlock(strings.Repeat("text", 4001))},
+	})
+	if code, data := errorData(t, err); code != -32602 || data.Code != legionacp.ErrPromptTooLarge {
+		t.Fatalf("the oversized prompt answered %v despite exceeding the window without any skills", err)
 	}
 }
 
@@ -773,6 +811,69 @@ func TestAListenerServesOnlyAClientWithItsToken(t *testing.T) {
 	if evs, err := r.log.Range(r.ctx, sid, 1, 100); err != nil || len(evs) != 0 {
 		t.Fatalf("the session's log holds %d events (%v); the cancel before authenticate should commit none", len(evs), err)
 	}
+}
+
+func TestStateNamesDefinitionOrigin(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	c := r.dialStdio()
+	c.initialize()
+	state := func(sid uuid.UUID) *struct{ Origin, Digest string } {
+		t.Helper()
+		raw, err := c.conn.CallExtension(c.ctx, legionacp.MethodState, legionacp.SessionParams{SessionID: sid.String()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire struct {
+			Definition *struct{ Origin, Digest string } `json:"agentDefinition"`
+		}
+		if err := json.Unmarshal(raw, &wire); err != nil {
+			t.Fatal(err)
+		}
+		return wire.Definition
+	}
+	check := func(sid uuid.UUID, origin, digest string) {
+		t.Helper()
+		got := state(sid)
+		if got == nil || got.Origin != origin {
+			t.Fatalf("state did not name the definition origin: got %+v, want %q", got, origin)
+		}
+		if got.Digest != digest {
+			t.Fatalf("state definition digest = %q, want %q", got.Digest, digest)
+		}
+	}
+	sid := c.newSession()
+	if got := state(sid); got != nil {
+		t.Fatalf("a session whose definition has not been resolved reported %+v", got)
+	}
+	const path = "/driver/agents/default.md"
+	const body = "---\nmodel: test\n---\nDefinition fixture.\n"
+	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body)))
+	epoch, err := r.log.Acquire(r.ctx, sid, "test-driver")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.log.RecordAgentDefinition(r.ctx, sid, epoch, path, digest); err != nil {
+		t.Fatal(err)
+	}
+	check(sid, path, digest)
+
+	want := legionacp.AgentDefinition{Name: "carried", Body: body}
+	resp, err := c.conn.NewSession(c.ctx, acp.NewSessionRequest{
+		Cwd: "/work", McpServers: []acp.McpServer{},
+		Meta: requestMeta(t, map[string]any{legionacp.KeyAgentDefinition: want}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	embedded := uuid.MustParse(string(resp.SessionId))
+	check(embedded, "embedded:carried", digest)
+	openForkSource(r, embedded, 1)
+	fork, err := c.conn.UnstableForkSession(c.ctx, forkRequest(t, embedded, "", "embedded-origin", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(uuid.MustParse(string(fork.SessionId)), "embedded:carried", digest)
 }
 
 // session/new takes an agent by name or by its text, never both; a workspace, where null means

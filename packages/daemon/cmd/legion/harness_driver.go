@@ -38,29 +38,40 @@ func init() {
 	registerHarnessCommand(newHarnessMigrateCommand)
 }
 
-// driverFlags are the flags of every harness command that drives sessions.
-type driverFlags struct {
-	modelsFile         string
-	agentsDir          string
-	skillDirs          []string
-	owner              string
-	lease, renew, stop time.Duration
-	toolEnv            []string
-	compactAt          int
-	outputTokens       int
-	costLimit          float64
+// routeFlags are shared by the driver and the separate gateway.
+type routeFlags struct {
+	modelsFile string
+	agentsDir  string
+	skillDirs  []string
 	// models is harness.models of --config, which --models-file overrides.
 	models *agentdef.ModelTable
 }
 
-func (f *driverFlags) register(cmd *cobra.Command) {
+// driverFlags are the flags of every harness command that drives sessions.
+type driverFlags struct {
+	routeFlags
+	owner               string
+	lease, renew, stop  time.Duration
+	executorCallTimeout time.Duration
+	toolEnv             []string
+	compactAt           int
+	outputTokens        int
+	costLimit           float64
+}
+
+func (f *routeFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.modelsFile, "models-file", "", "the YAML model table: providers (api, base_url, token_file, account, api_version, models with price, vision, image_limit, remote_compaction, context_window, tool_changes) and roles")
 	cmd.Flags().StringVar(&f.agentsDir, "agents-dir", "", "the directory of agent definitions, one <name>.md each")
 	cmd.Flags().StringArrayVar(&f.skillDirs, "skills-dir", nil, "a directory of skills, one <name>/SKILL.md each; repeatable, and the first that holds a skill wins")
+}
+
+func (f *driverFlags) register(cmd *cobra.Command) {
+	f.routeFlags.register(cmd)
 	cmd.Flags().StringVar(&f.owner, "owner", "", "the name this driver takes leases under; <host>-<pid> when empty")
 	cmd.Flags().DurationVar(&f.lease, "lease", sessionlog.DefaultLease, "how long a lease lasts, by the database's clock")
 	cmd.Flags().DurationVar(&f.renew, "renew", driver.DefaultRenew, "how often the driver renews each lease it holds")
 	cmd.Flags().DurationVar(&f.stop, "stop", driver.DefaultStop, "how long without a renewal the driver keeps a session before it gives the lease up")
+	cmd.Flags().DurationVar(&f.executorCallTimeout, "executor-call-timeout", driver.DefaultExecutorCallTimeout, "the maximum time for one HTTP request to an executor, including its response")
 	cmd.Flags().StringArrayVar(&f.toolEnv, "tool-env", []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, "KEY=VALUE in every tool process's environment; repeatable, and nothing else of this process's environment reaches a tool")
 	cmd.Flags().IntVar(&f.compactAt, "compact-at", driver.CompactAtWindow, "the request size, in estimated tokens, above which the driver compacts before a model call; -1 is 85% of the serving model's context_window, 0 compacts only when a client asks or a reply is cut by the context window")
 	cmd.Flags().IntVar(&f.outputTokens, "output-tokens", driver.DefaultOutputTokens, "the most tokens one model reply may hold")
@@ -70,6 +81,10 @@ func (f *driverFlags) register(cmd *cobra.Command) {
 func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, logger *slog.Logger) (driver.Config, error) {
 	if f.agentsDir == "" {
 		return driver.Config{}, errors.New("--agents-dir names no directory")
+	}
+	agentsDir, err := filepath.Abs(f.agentsDir)
+	if err != nil {
+		return driver.Config{}, fmt.Errorf("--agents-dir: %w", err)
 	}
 	deployment, err := f.deployment()
 	if err != nil {
@@ -89,7 +104,7 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 		owner = fmt.Sprintf("%s-%d", host, os.Getpid())
 	}
 	return driver.Config{
-		Log: log, Executor: cached, CurrentExecutor: current, Owner: owner, Agents: definitionsIn(f.agentsDir),
+		Log: log, Executor: cached, CurrentExecutor: current, Owner: owner, Agents: definitionsIn(agentsDir),
 		Deployment: deployment, SkillDirs: f.skillDirs, ToolEnv: env,
 		Renew: f.renew, Stop: f.stop, CompactAt: f.compactAt, OutputTokens: f.outputTokens, CostLimit: f.costLimit, Logger: logger,
 	}, nil
@@ -99,17 +114,19 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 var agentName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // definitionsIn reads the definition named name as <dir>/<name>.md.
-func definitionsIn(dir string) func(string) ([]byte, error) {
-	return func(name string) ([]byte, error) {
+func definitionsIn(dir string) func(string) ([]byte, string, error) {
+	return func(name string) ([]byte, string, error) {
 		if !agentName.MatchString(name) {
-			return nil, fmt.Errorf("%q names no agent definition file", name)
+			return nil, "", fmt.Errorf("%q names no agent definition file", name)
 		}
-		return os.ReadFile(filepath.Join(dir, name+".md"))
+		path := filepath.Join(dir, name+".md")
+		body, err := os.ReadFile(path)
+		return body, path, err
 	}
 }
 
 // deployment is the model table of --models-file, else the one under harness.models of --config.
-func (f driverFlags) deployment() (agentdef.Deployment, error) {
+func (f routeFlags) deployment() (agentdef.Deployment, error) {
 	if f.modelsFile != "" {
 		t, err := agentdef.ReadModelTable(f.modelsFile)
 		if err != nil {
@@ -125,8 +142,8 @@ func (f driverFlags) deployment() (agentdef.Deployment, error) {
 
 type executorLookup func(context.Context, string) (executor.Commander, error)
 
-func executors(log *sessionlog.PG, local executor.Commander, localID string) (cached, current executorLookup) {
-	dir := executor.NewDirectory(log.ResolveExecutor, nil)
+func executors(log *sessionlog.PG, local executor.Commander, localID string, timeout time.Duration) (cached, current executorLookup) {
+	dir := driver.NewExecutorDirectory(log, timeout)
 	if local == nil {
 		return dir.Cached, dir.Current
 	}
@@ -157,15 +174,11 @@ func (f *executorFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.outputDir, "output-dir", "", "the executor's exclusive tool-output directory, on disk because output may exceed memory; "+cachePath+"/output when empty, whatever --record-dir names")
 	cmd.Flags().StringVar(&f.workdir, "workdir", "", "the directory each tool process starts in; the current directory when empty")
 	cmd.Flags().StringVar(&f.toolwrap, "toolwrap", "", "the legion-toolwrap binary each tool runs under; the one beside this executable when empty")
-	cmd.Flags().StringVar(&f.toolUser, "tool-user", "", "the Unix user that tools and stdio MCP servers run as, which must not be able to read this process's credential files (the DSN file, the gateway's token files, the model key files); empty runs them as this process's user")
+	cmd.Flags().StringVar(&f.toolUser, "tool-user", "", "the non-root Unix user that tools and stdio MCP servers run as, which must not be able to read this process's credential files (the DSN file, the gateway's token files, the model key files); empty runs them as this process's user")
 }
 
 // open starts an executor that writes to log as id.
-func (f executorFlags) open(log *sessionlog.PG, id string, logger *slog.Logger) (*executor.Executor, error) {
-	identity, err := f.toolIdentity()
-	if err != nil {
-		return nil, err
-	}
+func (f executorFlags) open(log *sessionlog.PG, id string, identity *toolwrap.Identity, logger *slog.Logger) (*executor.Executor, error) {
 	// The executor runs only the built-in workspace tools: a compiled-in tool is driver-placed.
 	registry, err := tools.NewRegistry()
 	if err != nil {
@@ -179,24 +192,40 @@ func (f executorFlags) open(log *sessionlog.PG, id string, logger *slog.Logger) 
 	})
 }
 
-func (f executorFlags) toolIdentity() (*toolwrap.Identity, error) {
-	if f.toolUser == "" {
-		return nil, nil
+var lookupHarnessToolUser = user.Lookup
+
+func harnessToolAccount(name string) (*user.User, uint32, error) {
+	if name == "" {
+		return nil, 0, nil
 	}
-	const setting = "--tool-user (harness.executor.tool_user)"
-	fail := func(err error) (*toolwrap.Identity, error) {
-		return nil, fmt.Errorf("%s %q: %w", setting, f.toolUser, err)
-	}
-	account, err := user.Lookup(f.toolUser)
+	account, err := lookupHarnessToolUser(name)
 	if err != nil {
-		return fail(err)
-	}
-	if err := requireToolUserCapabilities(); err != nil {
-		return fail(err)
+		return nil, 0, toolUserError(name, err)
 	}
 	uid, err := strconv.ParseUint(account.Uid, 10, 32)
 	if err != nil {
-		return fail(fmt.Errorf("read UID: %w", err))
+		return nil, 0, toolUserError(name, fmt.Errorf("read UID: %w", err))
+	}
+	if uid == 0 {
+		return nil, 0, toolUserError(name, errors.New("uid 0 is not allowed"))
+	}
+	return account, uint32(uid), nil
+}
+
+func toolUserError(name string, err error) error {
+	return fmt.Errorf("--tool-user (harness.executor.tool_user) %q: %w", name, err)
+}
+
+func (f executorFlags) toolIdentity() (*toolwrap.Identity, error) {
+	account, uid, err := harnessToolAccount(f.toolUser)
+	if account == nil {
+		return nil, err
+	}
+	fail := func(err error) (*toolwrap.Identity, error) {
+		return nil, toolUserError(f.toolUser, err)
+	}
+	if err := requireToolUserCapabilities(); err != nil {
+		return fail(err)
 	}
 	gid, err := strconv.ParseUint(account.Gid, 10, 32)
 	if err != nil {
@@ -214,7 +243,7 @@ func (f executorFlags) toolIdentity() (*toolwrap.Identity, error) {
 		}
 		groups = append(groups, uint32(id))
 	}
-	return &toolwrap.Identity{UID: uint32(uid), GID: uint32(gid), Groups: groups}, nil
+	return &toolwrap.Identity{UID: uid, GID: uint32(gid), Groups: groups}, nil
 }
 
 func requireToolUserCapabilities() error {
@@ -348,6 +377,10 @@ func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
 }
 
 func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executorFlags, stdin io.Reader, stdout io.Writer, logger *slog.Logger) error {
+	identity, err := ef.toolIdentity()
+	if err != nil {
+		return err
+	}
 	endpoint, err := hf.check()
 	if err != nil {
 		return err
@@ -379,7 +412,7 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	defer idLock.Close()
 	hf.executorID = id
 	ef.directories(cache, id)
-	ex, err := ef.open(log, hf.executorID, logger)
+	ex, err := ef.open(log, hf.executorID, identity, logger)
 	if err != nil {
 		return err
 	}
@@ -393,14 +426,15 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 		case <-ctx.Done():
 		}
 	}()
-	g, err := gateway.New(ctx, log, gateway.Options{
-		Agent: hf.agent, Executor: hf.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
-	})
+	cached, current := executors(log, ex, hf.executorID, df.executorCallTimeout)
+	cfg, err := df.config(log, cached, current, logger)
 	if err != nil {
 		return err
 	}
-	cached, current := executors(log, ex, hf.executorID)
-	cfg, err := df.config(log, cached, current, logger)
+	g, err := gateway.New(ctx, log, gateway.Options{
+		Agent: hf.agent, Executor: hf.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
+		Agents: cfg.Agents, Deployment: cfg.Deployment, Rules: cfg.Rules, SkillDirs: cfg.SkillDirs,
+	})
 	if err != nil {
 		return err
 	}
@@ -431,14 +465,15 @@ func newHarnessDriverCommand(_, stderr io.Writer) *cobra.Command {
 		Short: "drive the harness's sessions, with the gateway and the executors in other processes",
 		Args:  noArguments,
 	}
-	var dsnFile string
+	var dsnFile, toolUser string
 	var df driverFlags
 	cmd.Flags().StringVar(&dsnFile, "postgres-dsn-file", "", "the file holding the DSN of the harness's own Postgres database, reached directly, not through a transaction pooler, since the driver LISTENs")
+	cmd.Flags().StringVar(&toolUser, "tool-user", "", "validate the configured non-root Unix tool user at startup; in split mode the executor runs workspace tools")
 	df.register(cmd)
 	registerHarnessConfig(cmd, &df.models, nil)
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
-		if err := runHarnessDriver(ctx, dsnFile, df, logger); err != nil && ctx.Err() == nil {
+		if err := runHarnessDriver(ctx, dsnFile, df, toolUser, logger); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(stderr, "legion harness driver: %v\n", err)
 			return 1
 		}
@@ -447,7 +482,10 @@ func newHarnessDriverCommand(_, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-func runHarnessDriver(ctx context.Context, dsnFile string, df driverFlags, logger *slog.Logger) error {
+func runHarnessDriver(ctx context.Context, dsnFile string, df driverFlags, toolUser string, logger *slog.Logger) error {
+	if _, _, err := harnessToolAccount(toolUser); err != nil {
+		return err
+	}
 	if dsnFile == "" {
 		return errors.New("--postgres-dsn-file names no file")
 	}
@@ -461,7 +499,7 @@ func runHarnessDriver(ctx context.Context, dsnFile string, df driverFlags, logge
 		return err
 	}
 	defer log.Close()
-	cached, current := executors(log, nil, "")
+	cached, current := executors(log, nil, "", df.executorCallTimeout)
 	cfg, err := df.config(log, cached, current, logger)
 	if err != nil {
 		return err
@@ -503,6 +541,10 @@ func newHarnessExecutorCommand(_, stderr io.Writer) *cobra.Command {
 }
 
 func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url string, ef executorFlags, logger *slog.Logger) error {
+	identity, err := ef.toolIdentity()
+	if err != nil {
+		return err
+	}
 	stopTracing, err := startTracing(ctx, "executor")
 	if err != nil {
 		return err
@@ -540,7 +582,7 @@ func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url
 		}
 		ef.directories(cache, id)
 	}
-	ex, err := ef.open(log, id, logger)
+	ex, err := ef.open(log, id, identity, logger)
 	if err != nil {
 		return err
 	}

@@ -8,10 +8,18 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/filetool",
     visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/agentsession/toolargs",
+        "//packages/envoy/programfile",
+    ],
 )
 
 go_test(
     name = "filetool_test",
     srcs = ["filetool_test.go"],
-    embed = [":filetool"],
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
+    deps = [
+        ":filetool",
+        "//packages/daemon/internal/agentsession/tools",
+    ],
 )

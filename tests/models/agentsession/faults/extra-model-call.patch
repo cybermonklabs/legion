@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession/agentsession.qnt
++++ b/tests/models/agentsession/agentsession.qnt
+@@ -382,7 +382,7 @@
+     all {
+       ends implies P::leaseLive,
+       P::exCollectEnding(c, ends),
+-      log' = log.append(result).concat(ending),
++      log' = log.append(result).concat(ending).concat(if (ends) [{ ...NO_ENTRY, kind: "model_call", turn: t }] else []),
+       startList' = startList,
+     }
+   }

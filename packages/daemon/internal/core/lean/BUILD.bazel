@@ -18,6 +18,11 @@ label_flag(
 
 cc_library(name = "no_link")
 
+exports_files(
+    ["entries/step-agentsession.json"],
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+)
+
 # What leancores reads to write modules.bzl: the Lean files and the entries, and the file, which
 # leancores_test holds to what leancores writes.
 filegroup(
@@ -29,11 +34,18 @@ filegroup(
     visibility = ["//packages/daemon/internal/core/lean/leancores:__pkg__"],
 )
 
+# The Go comparison checks that these tables match Go's unicode package.
+exports_files(
+    ["Cores/Close/UnicodeTables.lean"],
+    visibility = ["//packages/daemon/internal/record/leancopy:__pkg__"],
+)
+
 # A target for each module (modules.bzl), and each entry's archive, link and tests, the harness's,
 # and the model entries' (cores.bzl). go_tests holds, for each step entry and for the harness, the
 # go_test target of each package of its go.packages, which its test holds to them.
 lean_cores(
     go_tests = {
+        "close-wait": ["//packages/daemon/internal/record/leancopy:leancopy_test"],
         "harness": [
             "//packages/daemon/internal/core/leancodec:leancodec_test",
             "//packages/daemon/internal/core/leancopy:leancopy_test",
@@ -48,11 +60,32 @@ lean_cores(
         ],
         "step-workflow": ["//packages/daemon/internal/core/workflow/leancopy:leancopy_test"],
     },
+    sizes = {
+        "close-wait": "medium",
+        "harness": "small",
+        "models": "small",
+        "step-agentsession": "medium",
+        "step-daemon": "medium",
+        "step-workflow": "small",
+    },
 )
 
-# entry-test.sh's deep fuzz runs four workers whatever CPU count the box reports.
+# Check replay verdicts, the comparison commands' summaries and the fuzzer's worker limit.
 harness_test(
     name = "entry_test_test",
+    size = "small",
     src = "entry-test.test.sh",
     data = ["entry-test.sh"],
+)
+
+# compare.sh, the run targets' launcher: the variables `bazel run` does not set, the outputs
+# directory, the exit status and last line passed on, and its scratch directory removed.
+harness_test(
+    name = "compare_test",
+    size = "small",
+    src = "compare.test.sh",
+    data = [
+        "compare.sh",
+        "//bazel/sh:deadline.sh",
+    ],
 )

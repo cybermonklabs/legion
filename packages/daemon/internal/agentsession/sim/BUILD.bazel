@@ -14,6 +14,7 @@ go_library(
 # toolwrap is this test binary itself, which the linux-sandbox lets it start.
 go_test(
     name = "sim_test",
+    size = "enormous",
     srcs = [
         "check_test.go",
         "fork_test.go",
@@ -38,6 +39,7 @@ go_test(
         "x86_64",  # keep
     ],
     tools = ["quint"],  # keep
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/driver",

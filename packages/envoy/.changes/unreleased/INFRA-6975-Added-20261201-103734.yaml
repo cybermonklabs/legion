@@ -10,7 +10,7 @@ body: |-
   The Legion daemon may ship first. The listener change reaches production only once every
   listener sharing the interest bucket runs it, including the cluster, Dispatch and hub listeners.
   Earlier listeners do not report followed-topic wakes and do not preserve stopped interests.
-  To roll back the project's daemon, run the followed-topic rollback SQL in `docs/kubernetes.md`
+  To roll back the project's daemon, run the followed-topic rollback SQL in `docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-role-on-a-followed-topic.md`
   before starting the earlier version. It rewrites only that project's unfinished `followed_topic`
   starts as `agent_message` wakes.
 time: 2026-12-01T10:37:34Z

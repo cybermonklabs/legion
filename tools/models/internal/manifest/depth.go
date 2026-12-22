@@ -288,15 +288,11 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 	var err error
 	var ints []string
 	if stage == "simulate" {
-		required, optional := "samples steps", "main module trace_module timeout"
-		switch depth {
-		case "ci":
+		required := "samples steps"
+		if depth == "ci" {
 			required = "seed " + required
-		case "deep":
-			// The fit rule (Fit) takes each deep check at its bound, so each quint run needs one.
-			required, optional = required+" timeout", "main module trace_module"
 		}
-		bounds, err = v.fields(value, field, required, optional)
+		bounds, err = v.fields(value, field, required, "main module trace_module timeout")
 		if err != nil {
 			return err
 		}

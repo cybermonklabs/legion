@@ -43,6 +43,8 @@ const (
 	codeFenced        = "fenced"
 	codeStale         = "stale"
 	codeHasRecord     = "has_record"
+	codeStarted       = "started"
+	codeResultExists  = "result_exists"
 	codeCancelled     = "cancelled"
 	codeUnauthorized  = "unauthorized"
 	codeRecordDirLost = "record_dir_lost"
@@ -56,7 +58,8 @@ type failure struct {
 // Handler serves c over HTTP: POST /run, /kill and /reconcile, each taking its command as JSON and
 // each refused with 401 unless it carries `Authorization: Bearer <token>`. A Run whose call's turn
 // was cancelled answers 410; any other refusal answers 409; each carries the code a Client reads.
-// Any other failure answers 500. An empty token is refused: it would let every caller in.
+// If a call's record is gone but its start or result is in the log, the refusal carries the log's
+// error. Any other failure answers 500. An empty token is refused: it would let every caller in.
 func Handler(c Commander, token string) (http.Handler, error) {
 	if token == "" {
 		return nil, errors.New("executor: the HTTP handler needs a bearer token")
@@ -100,6 +103,10 @@ func serve[T any](do func(context.Context, T) (any, error)) http.HandlerFunc {
 			f.Code = codeStale
 		case errors.Is(err, ErrHasRecord):
 			f.Code = codeHasRecord
+		case errors.Is(err, sessionlog.ErrStarted):
+			f.Code = codeStarted
+		case errors.Is(err, sessionlog.ErrResultExists):
+			f.Code = codeResultExists
 		case errors.Is(err, sessionlog.ErrCancelled):
 			f.Code = codeCancelled
 		case errors.Is(err, ErrRecordDirLost):
@@ -192,6 +199,10 @@ func (c *Client) call(ctx context.Context, path string, cmd, out any) error {
 		return fmt.Errorf("%w: %s", ErrStale, f.Error)
 	case codeHasRecord:
 		return fmt.Errorf("%w: %s", ErrHasRecord, f.Error)
+	case codeStarted:
+		return fmt.Errorf("%w: %s", sessionlog.ErrStarted, f.Error)
+	case codeResultExists:
+		return fmt.Errorf("%w: %s", sessionlog.ErrResultExists, f.Error)
 	case codeCancelled:
 		return fmt.Errorf("%w: %s", sessionlog.ErrCancelled, f.Error)
 	case codeRecordDirLost:

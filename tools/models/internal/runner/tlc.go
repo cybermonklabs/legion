@@ -25,7 +25,10 @@ import (
 // (quint/src/cliHelpers.ts:143), which lets each run's wrapper module define the operator its
 // config names, as quint would have transpiled it.
 const (
-	tlcStackSize  = "-Xss515m"
+	tlcStackSize = "-Xss515m"
+	// TLC asks for Java's throughput collector at startup; the default collector left a ci search
+	// unfinished at its time limit.
+	tlcCollector  = "-XX:+UseParallelGC"
 	tlaProperties = "INIT q_init\nNEXT q_step\n"
 )
 
@@ -148,9 +151,9 @@ func (s *session) removeTree(tree string) {
 	os.RemoveAll(tree)
 }
 
-// transpile runs `quint compile --target=tlaplus` against the run's one Apalache server, which it
-// starts first where none runs, on the port the server's own process listens on. The transpile
-// holds one slot of the --jobs pool throughout, and its one deadline, limit from when it holds that
+// transpile runs `quint compile --target=tlaplus` against an Apalache server. A model whose TLC
+// heap needs exclusive Java use gets a server for this transpile alone.
+// It holds one slot of the --jobs pool throughout. Its deadline, limit from when it holds that
 // slot, covers all that follows: the wait for the server's lock, the server's start and its looks
 // at the server's own sockets and connections, the command, which ends at the deadline, and after
 // a failed command the wait for the lock and the looks that tell whether the server still serves.
@@ -165,13 +168,19 @@ func (q *search) transpile(ctx context.Context, dir, file, module string, limit 
 	if ctx.Err() != nil {
 		return "", checker.Output{}, fmt.Errorf("%s", limitDetail(ctx, "interrupted"))
 	}
-	release, out := q.session.holdSlots(ctx, 1)
+	release, out := q.session.holdSlots(ctx, 1, true)
 	if release == nil {
 		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, out.Problem)
 	}
 	defer release()
 	deadline := time.Now().Add(limit)
 	server := q.session.apalacheServer()
+	if q.session.isolateJava {
+		log := server.log
+		server = newApalacheServer()
+		server.log = log
+		defer server.stop()
+	}
 	proc, err := server.endpoint(ctx, q, deadline, limit)
 	if err != nil {
 		out := checker.Output{Code: -1, Problem: manifest.OneLine(err.Error())}
@@ -255,8 +264,13 @@ func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcC
 	// TLC reads <module>.cfg beside its main file, so the config is not an argument
 	// (quint/src/tlc.ts:139-152 runs the same command line).
 	args := []string{filepath.Join(q.env["JAVA_HOME"], "bin", "java"),
-		"-Xmx" + cmp.Or(q.bounds.Heap, "1G"), tlcStackSize, "-XX:+UseParallelGC", "-Djava.io.tmpdir=" + meta,
+		"-Xmx" + cmp.Or(q.bounds.Heap, "1G"), tlcStackSize, tlcCollector, "-Djava.io.tmpdir=" + meta,
 		"-cp", q.jar(), "tlc2.TLC", "-deadlock", "-workers", cmp.Or(q.bounds.Workers.String(), "1"),
 		"-metadir", meta, main}
-	return q.session.captureSlots(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: limit}, q.workers)
+	release, out := q.session.holdSlots(ctx, q.workers, true)
+	if release == nil {
+		return out
+	}
+	defer release()
+	return q.session.captureHeld(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: limit})
 }

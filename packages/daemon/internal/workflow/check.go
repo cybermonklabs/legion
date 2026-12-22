@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -389,7 +388,7 @@ func (e *Engine) lookChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err != nil {
 			return nil, "", "", err
 		}
-		if read.ReadAt.After(stored.Entered) {
+		if readCounted(read, stored, issue.Generation) {
 			facts, err := record.CloseCheckFacts(ctx, e.store, tx, issue, e.cfg.RepositoryRenames, answer.Results.Checks)
 			if err != nil {
 				return nil, "", "", err
@@ -412,7 +411,8 @@ func lookChecksOf(read *record.CheckRead) (checks []dispatch.CheckBlock, unread 
 	case read.Failure != "":
 		return nil, readFailedCause(read.Failure), answer
 	}
-	if err := json.Unmarshal(read.Answer, &answer); err != nil {
+	var ok bool
+	if answer, ok = record.DecodeCheckAnswer(read.Answer); !ok {
 		return nil, undecodedReadCause, record.CheckReadAnswer{}
 	}
 	for _, block := range answer.Results.Checks {
@@ -766,7 +766,7 @@ func (e *Engine) judgeCheckIssue(ctx context.Context, tx pgx.Tx, key string) err
 		return err
 	}
 	if record.OnNextChange(*issue) {
-		return e.judgeOpenChange(ctx, tx, *issue, nil)
+		return e.judgeOpenChange(ctx, tx, *issue, nil, false)
 	}
 	if issue.Phase != phase.Verifying {
 		return nil
@@ -1010,6 +1010,16 @@ func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.Produc
 // closes it owes, with the entry into verifying it was made in, so a further look that reopens
 // the check before that read leaves the judgement owed. A tree past its linger can close after its
 // last blocking check ends.
+//
+// A verifying member of a tree inside its linger also has its Sandbox suspended here, where this
+// close stops the last claim that works in its pod: no production check of it is still open, whose
+// close does it, and no retro of it is open, whose end does it (finishRetroAfterClose). The linger
+// stopped every claim of the member but the ones it spared, this check's worker among them, and
+// queued no suspension of a pod it spared a claim in (beginLinger). In a running tree the member's
+// own close takes the pod, or the idle passes do, but in a lingering tree a member that stays in
+// verifying, after a fail, a check closed as not run, or a pass beside a check that has none,
+// closes no further, and no idle pass lists a member of a lingering tree whose claims have all
+// stopped. Past the linger the tree's close, which the check's close re-arms below, takes the pod.
 func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome) error {
 	issue, root, err := e.checkIssue(ctx, tx, *check)
 	if err != nil {
@@ -1054,6 +1064,17 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 		}
 		if err := e.askCloseRead(ctx, tx, issue); err != nil {
 			return err
+		}
+		if record.Lingering(root, e.now()) && !claim.IsTreeRoot(issue.Key, issue.Tree) && len(openChecks) == 0 {
+			retro, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
+			if err != nil {
+				return err
+			}
+			if retro == nil {
+				if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun()}); err != nil {
+					return err
+				}
+			}
 		}
 	} else if len(openChecks) == 0 {
 		if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun()}); err != nil {

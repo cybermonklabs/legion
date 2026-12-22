@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -281,6 +282,8 @@ func (s *session) resume() error {
 			return err
 		}
 	}
+	// A holder that lost its lease before recording the cancellation left only its spend.
+	s.stopAtCostLimit()
 	if s.head.State == sessionlog.StateEnded {
 		// A holder that died between session_ended and the children's close requests left them
 		// running; the requests are kept once each.
@@ -337,16 +340,28 @@ func (s *session) setup() {
 // the driver's definitions hold under name.
 func (s *session) definition(name, digest string) (agentdef.Definition, error) {
 	var body []byte
+	var path string
 	var err error
 	if digest != "" {
 		_, body, err = s.log().AgentDefinition(s.ctx(), digest)
 	} else {
-		body, err = s.d.cfg.Agents(name)
+		body, path, err = s.d.cfg.Agents(name)
 	}
 	if err != nil {
 		return agentdef.Definition{}, err
 	}
-	return agentdef.Parse(body)
+	def, err := agentdef.Parse(body)
+	if err != nil || path == "" {
+		return def, err
+	}
+	digest = fmt.Sprintf("sha256:%x", sha256.Sum256(body))
+	if path != s.head.DefinitionOrigin || digest != s.head.DefinitionDigest {
+		if err := s.log().RecordAgentDefinition(s.ctx(), s.id, s.lease.epoch, path, digest); err != nil {
+			return agentdef.Definition{}, err
+		}
+		s.head.DefinitionOrigin, s.head.DefinitionDigest = path, digest
+	}
+	return def, nil
 }
 
 // refreshAllowed sets the tools the session may call now, after its window or workspace changed.
@@ -394,9 +409,9 @@ func (s *session) newWindowHead() event.WindowHead {
 // reconcile asks each executor that holds an unfinished call where it stands: the one that
 // started it, else the workspace's. The workspace's executor is asked with no calls too: its
 // answer tells it the new epoch, after which it refuses every command of an older one. A started
-// call whose executor the log no longer knows is missing. The registry snapshot must succeed
-// before retrying executor requests. A driver call that started without a result is marked
-// missing here; task recovery can still settle it from its durable child and input.
+// call whose executor the log no longer knows is missing. If the executor registry read fails,
+// resume returns its error without retrying any executor request. A driver call that started
+// without a result is missing too; task recovery can settle it from its durable child and input.
 func (s *session) reconcile() (executor.Reconciliation, error) {
 	byExecutor := map[string][]string{}
 	if s.workspace != nil {
@@ -476,12 +491,10 @@ func (s *session) reconcileOnce(id string, calls []string) (executor.Reconciliat
 	return ex.Reconcile(s.ctx(), executor.Reconcile{Session: s.id, Epoch: s.lease.epoch, Calls: calls})
 }
 
-// apply is the one call of Step: it moves the state and answers the effects. A cost limit takes
-// effect in the core only when it reads the cancel_applied record (LimitReached is no log record,
-// and a replay recomputes it), so from the moment the driver owes a cancel_applied it holds the
-// turn's model calls; the record itself releases the hold. Other stops set the core's state at
-// once, and the hold changes nothing for them. No model call runs when a stop is decided: the
-// loop feeds nothing while one runs, and a cancel, close or rewind request stops the call in catchUp.
+// apply steps the core. A cost limit takes effect only when the core reads cancel_applied,
+// so the driver holds model calls from the moment it owes that record until it reads it back.
+// The loop does not feed new events while a model call runs; catchUp aborts the call if it
+// sees a cancel, close or rewind request in the meantime.
 func (s *session) apply(e core.Event) []core.Effect {
 	if s.d.cfg.Stepped != nil {
 		s.d.cfg.Stepped(s.id, s.state, e)
@@ -552,13 +565,8 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	s.facts = s.facts.add(ev, s.planned)
 	switch ce.(type) {
 	case core.Reply, core.Checkpoint:
-		// The limit is judged after each reply and each compaction, on what the log records the
-		// turn spent. A resume does not judge it again: the cancel_applied the limit wrote
-		// replays its end.
-		t := s.facts.turn
-		if act && s.d.cfg.CostLimit > 0 && s.state.Phase == core.Running && s.state.Cancel == core.CancelNone &&
-			int64(t.Turn) == s.state.Turn && t.Usage.CostUSD >= s.d.cfg.CostLimit {
-			s.queue = append(s.queue, s.apply(core.LimitReached{Turn: s.state.Turn})...)
+		if act {
+			s.stopAtCostLimit()
 		}
 	}
 	switch cp := ce.(type) {
@@ -568,6 +576,16 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 		s.rebase(cp.CoversTo)
 	}
 	return nil
+}
+
+// stopAtCostLimit puts the cancellation ahead of queued work, including compaction's model call.
+// The stopping flag keeps another cost check from queuing the same cancellation before it commits.
+func (s *session) stopAtCostLimit() {
+	t := s.facts.turn
+	if !s.stopping && s.d.cfg.CostLimit > 0 && s.state.Phase == core.Running && s.state.Cancel == core.CancelNone &&
+		int64(t.Turn) == s.state.Turn && t.Usage.CostUSD >= s.d.cfg.CostLimit {
+		s.queue = slices.Insert(s.queue, 0, s.apply(core.LimitReached{Turn: s.state.Turn})...)
+	}
 }
 
 // liveOwn says whether the loop hands ev to the live sink when it reads it back: an event this

@@ -1,19 +1,3 @@
-// Package intake turns durable Envoy notifications and Go API observations into one transactional fact path.
-//
-// Hand-offs. The Envoy listener hands the Legion daemon every message for one of its agents that is
-// not running, in place of refusing or dropping it: a direct send to the agent's session, a publish
-// to its role, and a bus message on its agent topic that no listener delivers. It publishes each
-// one, wrapped as a Handoff, to the retained subject notifications.legion.<P>.agents.<session>
-// (listenerwire.LegionHandoffSubject), P the Legion project token role tokens carry
-// (claim.ProjectToken, not the Dispatch project key) and session the agent session the message is
-// for, with a JetStream message id derived from the envelope's dedupe key, so the copies two
-// listeners publish for one bus message collapse. The notification stream retains
-// notifications.legion.> (packages/envoy/internal/bus/stream.go), and the daemon reads every
-// hand-off of its project through one durable consumer on notifications.legion.<P>.agents.>
-// (OpenHandoffs), which hands each to the answer loop and acknowledges it only once the loop has
-// recorded it; one the loop keeps failing on is delivered again, given up and kept as an intake
-// message is (consumeHandoff). The same shape is the TypeScript contract's LegionAgentHandoffSchema
-// (packages/contracts/src/legion-handoff.ts).
 package intake
 
 import (
@@ -41,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // Fact is a closed vocabulary of observations that can change Legion's workflow record. Each fact
@@ -1697,6 +1682,65 @@ func (PullRequestDequeued) namedIssue() (string, bool) { return "", false }
 // (PullRequestDequeued.Reason).
 const DequeuedByMerge = "MERGE"
 
+// PullRequestConflictSeen is GitHub Event Streams' `merge_conflict` event of pull request Number of
+// Repo, as cipher's Event Streams subscriber publishes it on
+// notifications.github.<owner>.<name>.stream.<number>.merge_conflict (decodeStream): GitHub found
+// that the pull request has a merge conflict. GitHub's event names the pull request by its API URL
+// alone, and names no head and no base, so the subject names the pull request and the fact is of no
+// head. EventID is the event's id in GitHub's stream, the envelope's source_event_id, and At the
+// time its CloudEvent gives, zero where the payload gives none that reads. The workflow applies
+// none of it yet (workflow's Engine.Apply passes it by): the daemon decodes it so that it gives up
+// no message cipher publishes.
+type PullRequestConflictSeen struct {
+	Repo    string
+	Number  int
+	EventID string
+	At      time.Time
+}
+
+func (PullRequestConflictSeen) namedIssue() (string, bool) { return "", false }
+
+// PullRequestUnwatched is cipher's notice, on notifications.github.<owner>.<name>.stream.<number>.unwatched
+// (decodeStream), that it no longer watches pull request Number of Repo in GitHub Event Streams:
+// Reason is cipher's word for why, as it gives it (until_reached, subscription_ended, no_access,
+// not_enabled or cap_reached), and At the time it gives, zero where it gives none. The workflow
+// applies none of it yet.
+type PullRequestUnwatched struct {
+	Repo   string
+	Number int
+	Reason string
+	At     time.Time
+}
+
+func (PullRequestUnwatched) namedIssue() (string, bool) { return "", false }
+
+// PullRequestStreamRead is cipher's read of pull request Number of Repo, on
+// notifications.github.<owner>.<name>.stream.<number>.read (decodeStream): GitHub's answer to the
+// GET of the pull request cipher made at ReadAt, by cipher's clock, and Why, cipher's word for why
+// it read (`subscribed` once it subscribed to the pull request's events, `resubscribed` after a
+// dropped stream, `head_changed` after GitHub's event of a new head). Each other field is the
+// answer's own: the head and base it names, its state, whether the pull request is merged and
+// whether it is a draft, GitHub's nullable `mergeable` (nil for null), its `mergeable_state`, and
+// the count of review requests it holds open, nil where the read names none.
+//
+// It is a fact of its own, never a PullRequestMergeability: the engine applies a mergeability fact
+// as the whole of the record's evidence of its head (workflow's mergeability), and this read
+// carries no HeadChecks, so it would replace a fuller read's with none. The workflow applies none of
+// it yet.
+type PullRequestStreamRead struct {
+	Repo                             string
+	Number                           int
+	Why                              string
+	ReadAt                           time.Time
+	HeadSHA, BaseRef, BaseSHA, State string
+	Merged, Draft                    bool
+	Mergeable                        *bool
+	MergeableState                   string
+	ReviewsRequested                 *int
+}
+
+func (PullRequestStreamRead) namedIssue() (string, bool) { return "", false }
+
 // MergeQueueReadDone is the outbox's merge-queue read (record.MergeQueueRead) finishing with no
 // merge: never decoded from an event. GitHub answered that pull request Number of Repo, a pull
 // request of Issue, is open, or closed unmerged, or, with Unread, no read of it succeeded, so the
@@ -1725,14 +1769,17 @@ func (f MergeQueueReadDone) namedIssue() (string, bool) { return f.Issue, true }
 // layout the close's stored read keeps (record.CheckReadAnswer): the results, the results at the
 // recorded merge's final head where the close needs them, the issue's children, the Verification
 // document's approval, and the directed ancestry GitHub showed for a different selected
-// after_merge basis. It is nil where the read failed, and Failure then says why. The workflow
-// stores it as the issue's newest read (record.CheckRead) and judges the close on it.
+// after_merge basis. It is nil where the read failed, and Failure then says why. A read that
+// failed after Dispatch's results answered names the Verification document those results named
+// (VerificationArtifactID), which a failed read's stored record keeps no answer to name. The
+// workflow stores it as the issue's newest read (record.CheckRead) and judges the close on it.
 type CloseChecksRead struct {
-	Issue      string
-	Generation uint64
-	ReadAt     time.Time
-	Failure    string
-	Answer     *record.CheckReadAnswer
+	Issue                  string
+	Generation             uint64
+	ReadAt                 time.Time
+	Failure                string
+	Answer                 *record.CheckReadAnswer
+	VerificationArtifactID string
 }
 
 func (f CloseChecksRead) namedIssue() (string, bool) { return f.Issue, true }
@@ -1843,13 +1890,15 @@ func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true 
 // records what GitHub shows, save two. A read of a link marked read with nothing recorded
 // (record.PullRequestLink.ClearedRead) records the pull request only where GitHub shows it open
 // too. A read of a pull request that GitHub merged or closed before the issue's run began records
-// nothing of it: MergedAt or ClosedAt says when, and where the fact carries neither, UpdatedAt,
+// nothing of it unless the record holds it open as the own pull request of a task standing at its
+// merge, whose merge or close is that task's whatever its date (workflow's earlierRunCause):
+// MergedAt or ClosedAt says when, and where the fact carries neither, UpdatedAt,
 // which no merge or close is later than, says it only where it is before the run began. The
 // workflow's handler applies it (workflow's pullRequestLinkRead): it records the linked pull
 // request, or holds the link refused, and moves no phase of its own. The outbox's executor of
 // record.PullRequestLinkRead applies it for a link read after the link came, and the boot's fact
-// carries the reads the boot made (DaemonBooted.Links). Like every fact, it applies under the one
-// fact lock (ApplyFact, SerializeFacts).
+// carries the reads the boot made (DaemonBooted.Links). Like every fact, it applies under the
+// project barrier held exclusive (ApplyFact).
 type PullRequestLinkReadDone struct {
 	Issue     string
 	Repo      string
@@ -1941,8 +1990,8 @@ func LinkNotFound(project, issue, repo string, number int) (PullRequestLinkReadD
 // Unread is why the read of a branch failed at its last attempt, "" where each branch was read; the
 // pull requests the other branches showed open are in Open all the same. The workflow's handler
 // records each of Open as its opened would record it and then decides the close (workflow's
-// pullRequestBranchRead). Like every fact, it applies under the one fact lock (ApplyFact,
-// SerializeFacts).
+// pullRequestBranchRead). Like every fact, it applies under the one project barrier held exclusive
+// (ApplyFact).
 type PullRequestBranchReadDone struct {
 	Issue      string
 	Generation uint64
@@ -1956,6 +2005,33 @@ type PullRequestBranchReadDone struct {
 }
 
 func (f PullRequestBranchReadDone) namedIssue() (string, bool) { return f.Issue, true }
+
+// StackedCarryReadDone is the daemon's read of whether a merge into an issue's default branch
+// holds the change a done issue's production check waits for (record.StackedCarryRead) ending:
+// never decoded from an event. Issue is the issue whose check waits; Branch, Base and After its
+// wait as the read was queued (the branch of Issue's pull request that holds it, the branch it is
+// on, and the time after which a merge of that branch carries it); Commit the merge commit at
+// which the change stands on Base; Repo, Number and Head the pull request that merged into the
+// default branch and its head at that merge. Status is GitHub's compare of Commit with Head (ahead,
+// behind, identical or diverged), "" where the read failed at its last attempt, and Unread why it
+// failed, "" where it was read. The workflow's handler opens the check on that merge where Status
+// is ahead or identical, and otherwise leaves the wait for a later merge of Base and tells the
+// issue's architect that this merge is not shown to hold the change (workflow's stackedCarryRead). Like
+// every fact, it applies under the one fact lock (ApplyFact, SerializeFacts).
+type StackedCarryReadDone struct {
+	Issue  string
+	Repo   string
+	Branch string
+	Base   string
+	After  time.Time
+	Commit string
+	Number int
+	Head   string
+	Status string
+	Unread string
+}
+
+func (f StackedCarryReadDone) namedIssue() (string, bool) { return f.Issue, true }
 
 // PullRequestMissing is the daemon's per-issue read of GitHub finding no open pull request on
 // Branch, the branch of Issue, whose implementer recorded its handoff at HandoffCommit while Issue
@@ -1984,7 +2060,8 @@ type Push struct {
 	// runs under it (workflow's push). Empty where it is Repo.
 	BaseRepo string
 	// Before is the head the push replaced, After the head it left. A push that deleted the branch
-	// leaves no head: its After is record.NoCommit, which decodePush makes no fact.
+	// leaves no head: its After is GitHub's zero commit (commitid.Zero), which decodePush makes no
+	// fact.
 	Before string
 	After  string
 	// Pusher is the push's pusher login (the listener's `pusher`, GitHub's pusher.name).
@@ -2029,12 +2106,18 @@ type HandoffComplete struct {
 	Issue string
 	Role  claim.Role
 	Claim claim.Token
-	// Task is the task of the issue's plan the completion is of: the task of the run of the issue
-	// the claim runs (record.Store.RunOfClaim: its open run at the issue's generation, else its
-	// latest run there), else the task that merges (api's completingTask); "" for an issue with no
-	// plan rows, whose completion is of the issue itself. The workflow reads the completion on the
-	// scope of that task (workflow's completionScope).
+	// Task is the task of the issue's plan the completion is of: the task of the run whose start
+	// raised the entry the claim serves (record.Store.RunOfEntry), where that run is of another task
+	// or step than the run the claim runs, else the task of the run of the issue the claim runs
+	// (record.Store.RunOfClaim: its open run at the issue's generation, else its latest run there),
+	// else the task that merges (api's completionStanding); "" for an issue with no plan rows, whose
+	// completion is of the issue itself. The workflow reads the completion on the scope of that task
+	// (workflow's completionScope).
 	Task string
+	// Place is the step of Task whose run the completion reports, the run Task was read from; 0
+	// where that run is no step of Task or the claim runs none. The workflow core holds an ancestry
+	// read behind its step's run to that step.
+	Place int
 	// Generation is the run whose task the worker took, which the daemon reads from the claim —
 	// the delivery whose turn is running, or the run the claim is left serving once that turn
 	// ends. A child taken back to todo can leave the prior run's worker live: its completion names
@@ -2289,8 +2372,20 @@ type GateRegistered struct {
 	RequestAsk              string
 	RequestWaitsOnAgent     bool
 	ReviewedBy              dispatch.Actor
-	Basis                   *record.GateBasis
-	ViewOf                  string
+	// OlderApproval is the person's approval of a version below the latest that a version-mode
+	// read found as the document's newest review (api's olderReview), or nil. Only a version-mode
+	// registration of a deployment that gates a step carries one, on a basis or with none,
+	// including a basis the workflow drops for a root out of the workflow; a hash-mode read
+	// carries its approval through ApprovedVersion (ReadApproval) instead. It is what the read
+	// found, not what the step keeps, which classify.KeptOlderApproval decides, also before the
+	// approval's live event arrives.
+	OlderApproval *record.PersonApproval
+	// OlderChanges is the mark of a person's changes request on a version below the latest,
+	// found as the newest review by that same read, or nil. A stored approval placed before it
+	// was answered by that request, so the step keeps none of it (classify.KeptOlderApproval).
+	OlderChanges *record.EventMark
+	Basis        *record.GateBasis
+	ViewOf       string
 	// DigestOwed, Verdict, VerdictMark and CurrentSHA256 are what the read found of Dispatch's
 	// hash-gate verdict, as DispatchArtifact's fields of the same names say: each nil or zero where
 	// the read found none.
@@ -2315,6 +2410,16 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // issue's first step takes the newest plan its owner gave, or, where the issue's experiment's
 // group runs the project's default steps, passes it over. GivenBy is the claim of the architect
 // whose grant gave it, which is how the first step tells its owner's plan from an earlier owner's.
+//
+// Adopting is the giver's tree where the record holds the issue in another tree and Dispatch's
+// parent chain of the issue reaches the giver's tree, as the route read it: an issue the giver's
+// release_children would adopt (workflow's AdoptionRefusal), such as a member of a parked tree a
+// person moved under the giver's tree. Its plan is given at generation 0 too, where it waits for
+// the first step of the issue's run in the giver's tree, which the release starts, so the plan is
+// given before that release as it is for an issue the daemon has not recorded. The workflow takes
+// it only while that release would adopt the issue and the plan would wait (workflow's
+// requestRefusal and waitsAtZero), and refuses it ISSUE_OUTSIDE_TREE otherwise. Adopting is ""
+// for every other give.
 //
 // The workflow judges the giver and the generation again in the fact's own transaction, since
 // the route read them before the fact lock: a giver that owns the issue no longer is refused
@@ -2345,14 +2450,15 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // refuses a give whose plan in force is no longer the version Held read (HeldPlan.Reads).
 //
 // No release encodes a PlanGiven or reads one another release made: the route makes it and
-// applies it at once, in its own process (ApplyFact records its id alone), so Held changes
-// no fact a release before reads.
+// applies it at once, in its own process (ApplyFact records its id alone), so Held and Adopting
+// change no fact a release before reads.
 type PlanGiven struct {
 	Issue      string
 	Generation uint64
 	Plan       plan.Plan
 	GivenBy    claim.Token
 	Held       HeldPlan
+	Adopting   string
 }
 
 func (f PlanGiven) namedIssue() (string, bool) { return f.Issue, true }
@@ -2453,7 +2559,9 @@ type TaskJoined struct {
 
 func (f TaskJoined) namedIssue() (string, bool) { return f.Issue, true }
 
-// AttestationRead is a route-time GitHub comparison fenced again under the fact lock.
+// AttestationRead is a route-time GitHub comparison fenced again under the fact lock. Entry is the
+// entry of the completing role's run where its task stands, as the route read it, not the entry the
+// claim serves (HandoffComplete.Entry).
 type AttestationRead struct {
 	Task     string
 	Position int
@@ -2492,20 +2600,24 @@ type EnteredRequest interface {
 
 // Request is one architect's request on one issue as its route read it: Issue the issue the
 // request names, By the claim of the architect that made it, and Generation the issue's
-// generation the route read, 0 where it read no record of the issue, which only register_plan
-// takes (that plan waits at generation 0 for the issue's first step). Owners is the rule of who
-// owns the issue for the request, the one its route judges, and Operation the request's name, which
-// a refusal names.
+// generation the route read. Generation is 0 where the route read no record of the issue, or read
+// it recorded in another tree, which a release by the architect's tree (Adopting) would adopt.
+// Only register_plan takes 0: that plan waits at generation 0 for the issue's first step. Owners is
+// the rule of who owns the issue for the request, the one its route judges. Operation is the
+// request's name, which a refusal names. Adopting is that architect's tree, up to which the route
+// read the issue's Dispatch parent chain (PlanGiven.Adopting), and "" for every other request.
 type Request struct {
 	Issue      string
 	By         claim.Token
 	Generation uint64
 	Owners     record.OwnerRule
 	Operation  string
+	Adopting   string
 }
 
 func (f PlanGiven) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.GivenBy, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "register_plan"}, true
+	return Request{Issue: f.Issue, By: f.GivenBy, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "register_plan",
+		Adopting: f.Adopting}, true
 }
 
 func (f PlanGiven) StaleGeneration(now uint64) *Refusal {
@@ -2582,22 +2694,52 @@ func (f GateRegistered) StaleGeneration(now uint64) *Refusal {
 	return staleGeneration("GATE_STALE_GENERATION", "the registration", f.Issue, f.Generation, now, "Register the document again for the run that stands. This registration changed nothing.")
 }
 
-// CloseRoot is a tree root's architect ending its tree before the tree's first phase starts, with
-// the reason it gives: a human decided no change at the design gate, or the issue is moot. By and
-// Generation are the architect's claim and the root's generation its route read (api's
-// closeRoot), which the workflow judges again under the fact lock (ArchitectRequest).
+// CloseRoot is a tree root's architect ending its tree before any of its work ran, with the reason
+// it gives: a human decided no change at the design gate, the issue is moot, or a person decided to
+// end a root held before its first worker's turn. By and Generation are the architect's claim and
+// the root's generation its route read (api's closeRoot), which the workflow judges again under the
+// fact lock (ArchitectRequest). Held is what the route read on GitHub of the branches of a root it
+// found held (api's heldRootRead), which the workflow's judgement of a held root reads (workflow's
+// heldCloseRefusal); nil for a root the route did not find held.
 type CloseRoot struct {
 	Issue      string
 	Reason     string
 	By         claim.Token
 	Generation uint64
+	Held       *HeldRead
 }
+
+// HeldRead is GitHub's answer on each branch of a held root (record.IssueBranches), in that order,
+// as the close_root route read it before it wrote anything.
+type HeldRead struct {
+	Branches []BranchRead
+}
+
+// BranchRead is one branch as GitHub showed it: the commits it holds that the issue's default
+// branch lacks (githubrest.Comparison.AheadBy, 0 for a branch GitHub does not hold), and the number
+// of each open pull request on it (githubrest.Client.OpenPullRequestsOn).
+type BranchRead struct {
+	Branch           string
+	Ahead            int
+	OpenPullRequests []int
+}
+
+// CloseBranchesUnread is the code of the close of a held root that no read of its branches
+// decides: the workflow refuses with it a close whose HeldRead is nil or misses a branch, and the
+// route answers it where GitHub does not answer. The route's judgement of a held root before it
+// reads GitHub (api's refusedBeforeRead) passes over it, since that judgement carries no read.
+const CloseBranchesUnread = "CLOSE_BRANCHES_UNREAD"
 
 func (f CloseRoot) namedIssue() (string, bool) { return f.Issue, true }
 
 // Message is what the close posts on the issue: that its architect closed it before its first
-// phase, and the reason it gave.
+// phase, or, for a held root (Held), before its work ran, and the reason it gave. The held words
+// are the shorter of the two, so the route's measure of the post, made before it reads whether the
+// root is held (api's closeRoot), holds for both.
 func (f CloseRoot) Message() string {
+	if f.Held != nil {
+		return "Closed by its architect before its work ran: " + f.Reason
+	}
 	return "Closed by its architect before its first phase: " + f.Reason
 }
 
@@ -3179,17 +3321,18 @@ type WorkerSilent struct {
 func (f WorkerSilent) namedIssue() (string, bool) { return f.Issue, true }
 
 // WorkerBackgroundStalled is one claim the daemon's minute sweep read as a phase worker waiting
-// on background work of its own (Kinds) whose session's report, at ReportedAt, is older than
-// Bound (config.Config.WorkerBackground). The sweep applies it from the live claims, never from
-// an event, and its handler tells the architect and sends nothing (internal/daemon's
-// workerBackgroundEventID says what its id is). Claim is the claim the sweep read, as
-// WorkerSilent's is.
+// on background work of its own (Kinds, as its newest report named them) whose session first
+// reported that work running at Since, in the stretch of reports that have each said it runs
+// since then, more than Bound ago (config.Config.WorkerBackground, supervise.Claim's
+// ActivityBackgroundSince). The sweep applies it from the live claims, never from an event, and
+// its handler tells the architect and sends nothing (internal/daemon's workerBackgroundEventID
+// says what its id is). Claim is the claim the sweep read, as WorkerSilent's is.
 type WorkerBackgroundStalled struct {
 	Issue      string
 	Role       claim.Role
 	Claim      claim.Token
 	Generation uint64
-	ReportedAt time.Time
+	Since      time.Time
 	Kinds      []string
 	Bound      time.Duration
 }
@@ -3251,10 +3394,12 @@ type Refusal struct {
 // PlanRefused is the 409 PLAN_REFUSED refusal of a plan the owner gave, with its reasons:
 // register_plan answers it for a plan that plan.FromBlocks cannot read, or that plan.Supported or
 // plan.Validate refuses, each naming the first plan.MostReasons causes of each kind and counting
-// the rest, and the workflow for a version that removes a running task or changes more of it than
-// its text (plan.RunningChange), or one that moves the merge away from a running task
-// (MergeMovedFromRunningTask). The message holds every reason given, in its order, so a reader of
-// the sentence alone reads every reason the list holds.
+// the rest, and the workflow for a version that removes a task with implementation work
+// (TaskWorkRemoved), removes a running task or changes more of it than its text
+// (plan.RunningChange), moves the merge away from a running task (MergeMovedFromRunningTask), or
+// holds a task no step attests that is new or newly so (plan.Unattested, plan.UnattestedSince).
+// The message holds every reason given, in its order, so a reader of the sentence alone reads
+// every reason the list holds.
 func PlanRefused(reasons []plan.Refusal) *Refusal {
 	texts := make([]string, len(reasons))
 	for i, reason := range reasons {
@@ -3283,6 +3428,17 @@ func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
 func MergeMovedToPassedTask(task string) plan.Refusal {
 	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s passed its own steps as a task that does not merge, and this version makes it the task that merges, "+
 		"since no task needs it, so its work would never merge. Keep a task that needs it.", task)}
+}
+
+// TaskWorkRemoved is the reason a later version of the plan, or a run's first plan, is refused when
+// it removes task, which has implementation work (work, each piece the record holds, among them
+// what an earlier run of the issue left under the task's id and did not merge). Such work leaves a
+// plan only with the owner's recorded disposition of it, a cancellation with its reason and an
+// archival tag of its head or a transfer of the work, and this release takes none, so a removal
+// would keep nothing of what became of the work.
+func TaskWorkRemoved(task string, work []string) plan.Refusal {
+	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s has implementation work (%s), and removing implementation work needs a recorded disposition of it, "+
+		"which this release of Legion cannot take yet. Keep task %s in the plan.", task, strings.Join(work, ", "), task)}
 }
 
 // PlanVersionOld is the 409 PLAN_VERSION_OLD refusal of version given of issue's plan document,
@@ -3522,6 +3678,19 @@ func RetryOfStoppedTask(issue, task, reason string) *Refusal {
 		"%s; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing.", stoppedSentence(issue, task, reason))}
 }
 
+// RetryOfPlanSinksHold is the refusal of the operator's restart of a role (RestartPhase, which
+// api's claim retry sends where it read the issue unheld) once the issue is held for its plan's
+// unrecorded needs (record.HoldPlanSinks): code is record.PlanSinksHeldCode and words
+// are the hold's own (record.PlanSinksWords), the words its architect was told and its agents'
+// completions are refused with, which name the version that ends the hold, and then that the call
+// changed nothing and that only that version ends the hold (record.PlanSinksArchitectCallInstruction).
+// A retry or escalation, the architect's or the operator's `legion claims retry` of an issue it
+// read held (a RetryOrEscalate), is refused with the same words before its handler runs (workflow's
+// sinksHeldCall), and a person's todo on the root keeps the hold too (workflow's releaseHeldRoot).
+func RetryOfPlanSinksHold(code, words string) *Refusal {
+	return &Refusal{Status: 409, Code: code, Message: words + " " + record.PlanSinksArchitectCallInstruction}
+}
+
 // stoppedSentence is the sentence that says why task of issue was stopped, from reason, the stop
 // reason the task stores: the reason itself where it names the task already, as an owner's stop
 // does, and otherwise that the task was stopped for it, as a failed step's stop does.
@@ -3711,36 +3880,23 @@ func LookIDLine(id string) string {
 // applies (withReplayClose) closes the give-up it was stored in, in the same transaction too, as
 // applied or, for a duplicate, as already applied (closeReplayed). A fact the boot's catch-up
 // applies with a Dispatch mark (WithDispatchMark) marks that event's Dispatch id in the same
-// transaction, after its own. The fact commits through store.Transact, so a fact whose commit's
-// reply is lost is reported by what the store says of it.
+// transaction, after its own. The fact commits through store.TransactScoped, so a fact whose
+// commit's reply is lost is reported by what the store says of it.
 //
-// Facts apply one at a time. Handlers read and rewrite whole records, and admission's slots span
-// every tree, so two facts in flight together would each act on what the other is about to change;
-// the transaction-scoped advisory lock makes the second wait for the first to commit.
-//
-// The lock is deliberately one lock for every fact, not one per tree. A per-tree lock does not
-// hold: admission's promotion writes the issue record, admission slot and outbox rows of a tree
-// other than the fact's — the candidate it promotes off the waiting line — so it would mutate a
-// tree whose lock nobody holds, racing that tree's own handler on the same read-modify-write.
-// Making per-tree locking correct means promotion taking the candidate tree's lock as well, which
-// is cross-tree lock ordering, which is a deadlock a daemon supervising long-lived agents would
-// hold until a human noticed. Serial facts are a throughput cost; that is the trade being made.
-//
-// A fact takes its pool's turn (factTurns, store.Pool.FactTurn) before it asks the pool for a
-// connection, and hands it on at its COMMIT, as the first of its commit hooks (pg.OnCommit), so
-// the turn is held exactly as long as the fact lock plus the wait for a connection, and no later
-// hook holds it; a fact that does not commit hands it on when store.Transact returns. The facts of
-// one process then wait for each other outside the pool rather than each on a connection of its
-// own, so a burst of facts leaves the rest of the pool to every other read. A fact whose ctx ends
-// while it waits for the turn leaves the line holding nothing. A fact applied inside a transaction
-// already open on ctx joins that transaction (pg.TransactRaw) and needs no connection, so it
-// takes no turn: taking one there could wait on the very fact whose transaction it joins. The hooks
-// a handler asks to run before the next fact (OnCommitBeforeNextFact) run within that release,
-// before the turn is handed on. A fact whose commit's outcome the store cannot say hands the turn
-// on when store.Transact returns, without waiting for the store's answer, and its commit hooks,
-// that release's among them, wait for that answer; the hooks a handler registered for that outcome
-// (pg.OnCommitOutcomeUnknown), which store.Transact runs before it returns, run while the fact
-// still holds the turn.
+// A fact runs under the project barrier held exclusive (treelock.Exclusive), so the facts of a
+// project apply one at a time: handlers read and rewrite whole records, and admission's slots span
+// every tree, so two facts in flight together would each act on what the other is about to change.
+// The runner takes the pool's fact gate (store.Pool.FactGate) before it asks the pool for a
+// connection, and releases it at the fact's COMMIT, as the first of its commit hooks, so the facts
+// of one process wait for each other outside the pool rather than each on a connection of its own,
+// and a fact whose ctx ends while it waits for the gate leaves the line holding nothing. A fact
+// applied inside a transaction already open on ctx joins that transaction and takes no gate:
+// taking one there could wait on the very fact whose transaction it joins. The hooks a handler asks
+// to run before the next fact (OnCommitBeforeNextFact) run within that release, before the gate is
+// released. A fact whose commit's outcome the store cannot say releases the gate when the runner
+// returns, without waiting for the store's answer, and its commit hooks, those among them, wait for
+// that answer; the hooks a handler registered for that outcome (pg.OnCommitOutcomeUnknown), which
+// the runner's transaction runs before it returns, run while the fact still holds the gate.
 //
 // Before anything else, source, eventID and every string fact carries are given through the
 // store's own rule (storetext.Text, storetext.Strings), so MarkProcessed, settleObserved and every
@@ -3754,11 +3910,11 @@ func LookIDLine(id string) string {
 // Reconcile.
 //
 // The handlers that read before the fact's transaction (Reader) read next, on the fact as the store
-// keeps it. They read before the fact takes its pool's turn, so a read that waits holds no turn,
-// no connection and no fact lock. The context they answer carries what they read into the turn
+// keeps it. They read before the fact takes its pool's gate, so a read that waits holds no gate,
+// no connection and no barrier. The context they answer carries what they read into the gate
 // and the transaction. A fact that joins a transaction already open on ctx is read by none.
 //
-// Right after the fact lock, the fact takes the identity lock of each pull request it can keep a
+// Right after the barrier, the fact takes the identity lock of each pull request it can keep a
 // fact of or record (pullRequestNumbers, legion_take_pull_request_keys), in ascending order and
 // before any handler, so a fact of a pull request the daemon does not record and every path that
 // records that pull request run in series (kept.go). A synchronize, a close, a merge, a dequeue, a
@@ -3823,12 +3979,30 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 }
 
 // applyFactAttempt is one attempt of ApplyFact: a recorder's reads of the reviews kept for the pull
-// requests it can record, made before its turn and its transaction (resolveKeptReviews), and then
+// requests it can record, made before its gate and its transaction (resolveKeptReviews), and then
 // the fact's transaction. unnamed is the pull requests an earlier attempt of the fact recorded
 // without naming them, which this attempt takes the keys of with its own (ErrPullRequestKeyNotHeld).
+// A test may run the fact in a transaction of its own (TestHooks.Transact); the one that takes away
+// the barrier and the gate (testpg.TransactUnserialized) takes neither anywhere in the fact's
+// transaction, its handlers included, so only the identity lock puts the fact in series with
+// another: a handler that took the barrier after the identity lock would take the two in the
+// reverse of a normal fact's order.
 func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, unnamed []PullRequestLink, handlers []Handler,
 	hooks *TestHooks, joins bool, resolver ReviewResolver, attempt int) (Result, error) {
-	serial := hooks == nil || !hooks.Unserialized
+	// The fact's transaction names read committed rather than taking the database's default level:
+	// a fact's writes that wait on another transaction's write of their row read that row again once
+	// it commits, the claim's message mark of a listener's report among them
+	// (store.MarkClaimMessageTx), and at repeatable read such a write fails to serialize instead. The
+	// runner's own transaction names it (store.TransactScoped), and so does testpg's unserialized one. A join
+	// is unchanged by it: an open transaction that names no level is read committed already.
+	transact := func(write func(context.Context, pgx.Tx) error) error {
+		return store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), treelock.Exclusive(), write)
+	}
+	if hooks != nil && hooks.Transact != nil {
+		transact = func(write func(context.Context, pgx.Tx) error) error {
+			return hooks.Transact(ctx, pool, write)
+		}
+	}
 	var writes *store.InFlight
 	if local, ok := pool.(inFlightWrites); ok {
 		writes = local.InFlight()
@@ -3852,35 +4026,12 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 			hooks.AfterKeptReviewsResolved(ctx, source, eventID, fact, attempt)
 		}
 	}
-	turn := func() {}
-	if turns, ok := pool.(factTurns); ok && !joins && serial {
-		release, err := turns.FactTurn(ctx)
-		if err != nil {
-			return Result{}, fmt.Errorf("wait for the pool's turn to apply fact %s/%s: %w", source, eventID, err)
-		}
-		turn = release
-	}
-	defer turn()
 	var result Result
 	all := handlers
-	// The fact's transaction names read committed rather than taking the database's default level:
-	// a fact's writes that wait on another transaction's write of their row read that row again once
-	// it commits, the claim's message mark of a listener's report among them
-	// (store.MarkClaimMessageTx), and at repeatable read such a write fails to serialize instead. A
-	// join is unchanged by it: an open transaction that names no level is read committed already.
-	if err := store.TransactWith(pg.InClass(ctx, pg.ClassFacts), pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, tx pgx.Tx) error {
-		// The turn's release is the fact's first commit hook, so the next fact's turn starts at
-		// this one's COMMIT, as its wait on the fact lock does, and no later hook holds it. The
-		// hooks that must run before the next fact (OnCommitBeforeNextFact) run first within it.
-		ctx, handOn := beforeNextFact(ctx, joins, turn)
-		pg.OnCommit(ctx, handOn)
-		if serial {
-			if err := SerializeFacts(ctx, tx); err != nil {
-				return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
-			}
-		}
+	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
+		result = Result{}
 		// The identity locks of the pull requests the fact can keep a fact of or record come
-		// right after the fact lock and before anything the fact reads (kept.go).
+		// right after the barrier and before anything the fact reads (kept.go).
 		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution}
 		ctx = withRecording(ctx, rec)
 		if err := takePullRequestKeys(ctx, tx, rec, numbers); err != nil {
@@ -3935,14 +4086,15 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 		if err != nil {
 			return err
 		}
+		applying := handlers
 		if !apply {
-			handlers = nil
+			applying = nil
 		} else if settled, err = takeOwnWriteAsker(ctx, tx, writes, fact, settled); err != nil {
 			return err
 		}
 		fact := settled
-		ctx, settle := OpenSettlers(ctx, handlers...)
-		applied, err := ApplyHandlers(ctx, tx, fact, handlers)
+		ctx, settle := OpenSettlers(ctx, applying...)
+		applied, err := ApplyHandlers(ctx, tx, fact, applying)
 		if err != nil {
 			return err
 		}
@@ -3980,47 +4132,18 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	return result, nil
 }
 
-// beforeNextFactKey is the context key of the hooks that a fact ApplyFact runs in its own
-// transaction runs at its commit, before it hands its turn on (OnCommitBeforeNextFact).
-type beforeNextFactKey struct{}
-
-// nextFactHooks is those hooks, in the order they were registered.
-type nextFactHooks struct{ hooks []func() }
-
-// beforeNextFact is ctx carrying the hooks of the fact ApplyFact runs in its own transaction, and
-// turn's release with those hooks run first. A fact that joins a transaction already open on ctx
-// hands on no turn of its own and keeps no hooks of its own: its ctx carries none, which also hides
-// the hooks of the fact whose transaction it joins, so its hooks are that transaction's commit
-// hooks (pg.OnCommit), and a savepoint its join rolls back cuts them (pg.TransactRaw).
-func beforeNextFact(ctx context.Context, joins bool, turn func()) (context.Context, func()) {
-	if joins {
-		return context.WithValue(ctx, beforeNextFactKey{}, (*nextFactHooks)(nil)), turn
-	}
-	next := &nextFactHooks{}
-	return context.WithValue(ctx, beforeNextFactKey{}, next), func() {
-		for _, hook := range next.hooks {
-			hook()
-		}
-		turn()
-	}
-}
-
 // OnCommitBeforeNextFact runs fn once ctx's fact has committed and before the next fact of the
-// process can take its turn: ApplyFact runs it within the release of the fact's turn, its first
-// commit hook, while every hook of pg.OnCommit runs after that release, when the next fact may
-// already hold the turn and the fact lock. So what fn records in memory is there for the next fact
-// to read under the lock. A fact that joins a transaction already open on ctx, and a transaction
-// no ApplyFact opened, run fn as a hook of pg.OnCommit. A commit whose outcome was unknown runs
-// it late, with the rest of its hooks (pg.OnCommit), after the next fact may have taken the turn,
-// so fn must be safe to run late as every commit hook must; what the next fact must read in that
-// case is registered with pg.OnCommitOutcomeUnknown, which runs before ApplyFact hands the turn
-// on. It holds the turn while it runs, so it does no I/O and waits on nothing.
+// process can take the pool's gate: ApplyFact runs it within the release of the fact's gate, its
+// first commit hook (pg.OnCommitBeforeRelease), while every hook of pg.OnCommit runs after that
+// release, when the next fact may already hold the gate and the barrier. So what fn records in
+// memory is there for the next fact to read under the barrier. A transaction that holds no gate
+// runs fn as a hook of pg.OnCommit. A commit whose outcome was unknown runs it late, with the rest
+// of its hooks, after the next fact may have taken the gate, so fn must be safe to run late as
+// every commit hook must; what the next fact must read in that case is registered with
+// pg.OnCommitOutcomeUnknown, which runs before ApplyFact releases the gate. It holds the gate while
+// it runs, so it does no I/O and waits on nothing.
 func OnCommitBeforeNextFact(ctx context.Context, fn func()) {
-	if next, _ := ctx.Value(beforeNextFactKey{}).(*nextFactHooks); next != nil {
-		next.hooks = append(next.hooks, fn)
-		return
-	}
-	pg.OnCommit(ctx, fn)
+	pg.OnCommitBeforeRelease(ctx, fn)
 }
 
 // ApplyHandlers runs handlers on fact in order, inside the caller's transaction, and combines what
@@ -4069,13 +4192,6 @@ func factApplies(fact Fact, firstSeen bool) bool {
 	return firstSeen
 }
 
-// factTurns is a pool that gives one fact at a time its turn to apply (store.Pool.FactTurn): a
-// release that is safe to call more than once, or ctx's error once ctx ends first. A pool without
-// it, such as a test's own pgx pool, gives every fact its turn at once.
-type factTurns interface {
-	FactTurn(ctx context.Context) (release func(), err error)
-}
-
 // inFlightWrites exposes this daemon's own-write registry through its pool. A wrapper embedding
 // *store.Pool retains it. A pool that exposes only store.TxPool hides the registry, so ApplyFact
 // reads it as nil and treats no writer as active; that says nothing of whether a writer of the
@@ -4104,11 +4220,8 @@ func Applied(ctx context.Context, pool store.TxPool, source string, eventIDs []s
 	stored := storetext.Strings(eventIDs)
 	var ids []string
 	err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select event_id from processed_events where source = $1 and event_id = any($2::text[])`, storetext.Text(source), stored)
-		if err != nil {
-			return err
-		}
-		ids, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		var err error
+		ids, err = record.NewStore().ProcessedOf(ctx, tx, storetext.Text(source), stored)
 		return err
 	})
 	if err != nil {
@@ -4131,31 +4244,17 @@ var errFoundUnmarked = errors.New("the fact's id was found unmarked")
 
 // recordDuplicate does for a fact of source's eventID that Applied read as applied what ApplyFact
 // does for a duplicate, and runs no handler: no Reader reads the fact and no Apply applies it, so
-// a delivered Dispatch fact already recorded is not read back (readDispatchFact). It takes the
-// pool's turn as ApplyFact does and, in one transaction under
-// the fact lock (SerializeFacts), finds the id marked (MarkProcessed answers it not first seen),
-// records the stream position ctx carries (recordStreamPosition) and closes the replay ctx carries
-// as already applied (closeReplayed). It answers whether it found the id marked. A committed
-// processed_events row goes away only inside the transaction of the fact that marked it
-// (ApplyFact, ForgetProcessed), so an id Applied read is still marked here; one found unmarked all
-// the same rolls the transaction back, its mark with it, and answers false, for the caller to
-// handle the fact as one not applied.
+// a delivered Dispatch fact already recorded is not read back (readDispatchFact). It runs, as
+// ApplyFact does, through store.TransactScoped under the exclusive barrier, and in that one
+// transaction finds the id marked (MarkProcessed answers it not first seen), records the stream
+// position ctx carries (recordStreamPosition) and closes the replay ctx carries as already applied
+// (closeReplayed). It answers whether it found the id marked. A committed processed_events row goes
+// away only inside the transaction of the fact that marked it (ApplyFact, ForgetProcessed), so an
+// id Applied read is still marked here; one found unmarked all the same rolls the transaction back,
+// its mark with it, and answers false, for the caller to handle the fact as one not applied.
 func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID string) (bool, error) {
 	source, eventID = storetext.Text(source), storetext.Text(eventID)
-	turn := func() {}
-	if turns, ok := pool.(factTurns); ok {
-		release, err := turns.FactTurn(ctx)
-		if err != nil {
-			return false, fmt.Errorf("wait for the pool's turn to record fact %s/%s as applied already: %w", source, eventID, err)
-		}
-		turn = release
-	}
-	defer turn()
-	err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
-		pg.OnCommit(ctx, turn)
-		if err := SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
-		}
+	err := store.TransactScoped(ctx, pool, "record duplicate fact "+source+"/"+eventID, treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
 			return err
@@ -4381,19 +4480,3 @@ func takeOwnWriteAsker(ctx context.Context, tx pgx.Tx, writes *store.InFlight, a
 // ownWriteSettleWait is how long an event whose write is still in flight waits before it is applied
 // again (takeOwnWriteAsker): the writer answers within its Dispatch client's own bound on a request.
 const ownWriteSettleWait = time.Second
-
-// SerializeFacts takes, for tx's life, the lock every fact applies under (ApplyFact): until tx
-// commits or rolls back, no fact resolves a repository and commits an issue recorded on it. The
-// boot's reconcile, which records issues in its own transaction, takes it, as do the daemon's
-// read of the live records for its repository caches, across that read and its publication, and
-// its backfill of a record's repository columns (internal/daemon's refreshLive and
-// backfillLater), so no read of the records is published over an issue an admission recorded
-// meanwhile. The subscription update itself is outside this lock and outside any transaction of
-// that pool: a stream call made under either left every connection of the pool idle in a
-// transaction waiting on JetStream (cybermonklabs/legion#3786), so the daemon's publication of the
-// whole heard set reads the records in a transaction of its own and calls JetStream after it, and a
-// recording's own update runs in the commit hook, after the transaction returned its connection and
-// Postgres released this lock (internal/daemon's hearRecorded).
-func SerializeFacts(ctx context.Context, tx pgx.Tx) error {
-	return pg.TakeLock(ctx, tx, pg.KeyApplyFact)
-}

@@ -34,7 +34,5 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/envoy/testcheckout",
         "@com_google_cloud_go_storage//:storage",
-        "@org_golang_google_api//googleapi",
-        "@org_golang_google_api//iterator",
     ],
 )

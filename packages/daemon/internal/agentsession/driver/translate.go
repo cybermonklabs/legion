@@ -277,7 +277,6 @@ var turnCodes = []struct {
 }{
 	{event.CodeDone, core.CodeDone},
 	{event.CodeCancelled, core.CodeCancelled},
-	{event.CodeBusy, core.CodeBusy},
 	{event.CodeCostLimit, core.CodeCostLimit},
 	{event.CodeContextOverflow, core.CodeContextOverflow},
 	{event.CodeModelRefused, core.CodeModelRefused},
@@ -307,8 +306,6 @@ func logCode(c core.TurnCode) event.TurnCode {
 // faultOf is the core's fault for the code a failed model call ends its turn with.
 func faultOf(c event.TurnCode) core.Fault {
 	switch c {
-	case event.CodeBusy:
-		return core.FaultBusy
 	case event.CodeCostLimit:
 		return core.FaultCostLimit
 	case event.CodeContextOverflow:

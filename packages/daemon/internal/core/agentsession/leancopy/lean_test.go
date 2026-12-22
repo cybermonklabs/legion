@@ -67,6 +67,8 @@ var (
 	ackNextSeq           = fault("AckNextSeq", "breaks_ackAfterCommit")
 	openedAtPlanned      = fault("OpenedAtPlanned", "breaks_checkpointKeepsPairs")
 	endsTurnIgnored      = fault("EndsTurnIgnored", "breaks_endsTurnAfterAllResults")
+	endsTurnEarly        = fault("EndsTurnEarly", "breaks_endsTurnAfterAllResults")
+	modelCallAfterEnd    = fault("ModelCallAfterEnd", "breaks_endsTurnAfterAllResults")
 	limitKillsNothing    = fault("LimitKillsNothing", "breaks_limitKillsRunning")
 	compactFailedAtOnce  = fault("CompactFailedEndsAtOnce", "breaks_limitKillsRunning")
 	listsUnseenInput     = fault("ListsUnseenInput", "breaks_noLostInput")
@@ -128,6 +130,18 @@ func TestLean_Faults_EndsTurnIgnored_breaks(t *testing.T) {
 }
 func TestLean_Faults_EndsTurnIgnored_valid(t *testing.T) {
 	endsTurnIgnored.Check(t, "AgentSession.Faults.EndsTurnIgnored.valid")
+}
+func TestLean_Faults_EndsTurnEarly_breaks(t *testing.T) {
+	endsTurnEarly.Check(t, "AgentSession.Faults.EndsTurnEarly.breaks_endsTurnAfterAllResults")
+}
+func TestLean_Faults_EndsTurnEarly_valid(t *testing.T) {
+	endsTurnEarly.Check(t, "AgentSession.Faults.EndsTurnEarly.valid")
+}
+func TestLean_Faults_ModelCallAfterEnd_breaks(t *testing.T) {
+	modelCallAfterEnd.Check(t, "AgentSession.Faults.ModelCallAfterEnd.breaks_endsTurnAfterAllResults")
+}
+func TestLean_Faults_ModelCallAfterEnd_valid(t *testing.T) {
+	modelCallAfterEnd.Check(t, "AgentSession.Faults.ModelCallAfterEnd.valid")
 }
 func TestLean_Faults_LimitKillsNothing_breaks(t *testing.T) {
 	limitKillsNothing.Check(t, "AgentSession.Faults.LimitKillsNothing.breaks_limitKillsRunning")

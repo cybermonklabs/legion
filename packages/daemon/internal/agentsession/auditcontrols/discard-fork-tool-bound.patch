@@ -1,0 +1,13 @@
+--- a/packages/daemon/internal/agentsession/gateway/fork.go
++++ b/packages/daemon/internal/agentsession/gateway/fork.go
+@@ -143,9 +143,9 @@
+ 	if source.Spec.AgentDigest != "" {
+ 		origin = source.DefinitionOrigin
+ 	}
+ 	forkID, err := c.g.log.CreateFork(ctx, id, actor, sessionlog.SessionSpec{
+-		Fork: &sessionlog.ForkPoint{Session: sid, Seq: point, Keep: keep}, OneTurn: oneTurn, Key: key,
++		Fork: &sessionlog.ForkPoint{Session: sid, Seq: point, Keep: nil}, OneTurn: oneTurn, Key: key,
+ 		Agent: source.Spec.Agent, AgentDigest: source.Spec.AgentDigest, AgentOrigin: origin,
+ 		Env: source.Spec.Env, Workspace: workspace,
+ 		Tools: source.Spec.Tools, Depth: source.Spec.Depth,
+ 	}, open)

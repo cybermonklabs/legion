@@ -61,7 +61,7 @@
   },
   {
     "Package": "cmd/listener",
-    "Function": "edgeStreamPresent",
+    "Function": "streamReader.present",
     "Helper": "bus.namedRequests",
     "Calls": 1,
     "RecoversIn": "bus.credentialStart/newClient; ends the failed start so the runtime can relaunch it",
@@ -172,7 +172,7 @@
     "Function": "startRoleForward",
     "Helper": "Client.StartRequestStoredWithin",
     "Calls": 2,
-    "RecoversIn": "sendToRole retries with the same message ID; finishRoleForward releases its slot and answers delivery_failed",
+    "RecoversIn": "sendToRole retries with the same message ID; finishRoleForward releases its slot and answers delivery_failed; a kept lane's walk, whose forward carries the role's guard mark, ends with the loss unsent and releases the copy for the role's next walk, which its handover makes once the connection is back (keptRoleGuard.awaitReconnect)",
     "Kind": "write-twice-safe",
     "OnLoss": "sends-again",
     "Holds": "none",

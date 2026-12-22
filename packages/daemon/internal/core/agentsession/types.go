@@ -94,7 +94,7 @@ type TurnCode uint8
 const (
 	CodeDone TurnCode = iota
 	CodeCancelled
-	CodeBusy
+	reservedTurnCode // Checkpoints already store the numbers that follow.
 	CodeCostLimit
 	CodeContextOverflow
 	CodeModelRefused
@@ -110,7 +110,7 @@ type Fault uint8
 
 const (
 	FaultNone Fault = iota
-	FaultBusy
+	_               // The Lean wire codec uses the numbers that follow.
 	FaultCostLimit
 	FaultContextOverflow
 	FaultModelRefused
@@ -121,8 +121,6 @@ const (
 // Code is the turn code a failed model call ends its turn with.
 func (f Fault) Code() TurnCode {
 	switch f {
-	case FaultBusy:
-		return CodeBusy
 	case FaultCostLimit:
 		return CodeCostLimit
 	case FaultContextOverflow:
@@ -139,14 +137,14 @@ func (f Fault) Code() TurnCode {
 var (
 	placementWords = [...]string{"executor", "driver"}
 	resultWords    = [...]string{"ok", "error", "cancelled", "timeout", "may_have_run", "not_started"}
-	codeWords      = [...]string{"done", "cancelled", "busy", "cost_limit", "context_overflow", "model_refused",
+	codeWords      = [...]string{"done", "cancelled", "", "cost_limit", "context_overflow", "model_refused",
 		"provider_error", "refused_loop", "closed"}
-	faultWords = [...]string{"none", "busy", "cost_limit", "context_overflow", "model_refused", "provider_error",
+	faultWords = [...]string{"none", "", "cost_limit", "context_overflow", "model_refused", "provider_error",
 		"refused_loop"}
 )
 
 func word(words []string, v uint8) string {
-	if int(v) < len(words) {
+	if int(v) < len(words) && words[v] != "" {
 		return words[v]
 	}
 	return "unknown"

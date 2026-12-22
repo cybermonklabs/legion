@@ -24,7 +24,7 @@ import (
 // The fix is a guard on the two words that speak of the root's own record,
 // `root_awaiting_person` and `design_gate`, and not a clause that answers `unclassified` for
 // every issue whose tree root the record does not hold: C1's words are an order, and
-// `dispatch_blocker`, `children_first` and `accepted_ancestor` all stand above `unclassified`
+// `dispatch_blocker` and `children_first` both stand above `unclassified`
 // in it, so an issue with an unrecorded root that a Dispatch link holds reads
 // `dispatch_blocker`. C2's own opening says the same: the reason is `unclassified` "where the
 // record holds an issue in the workflow that no word above is true of". Every reachable case

@@ -495,7 +495,7 @@ func TestSoftSummarisesTheCoveredRangeAndCarriesTheNotes(t *testing.T) {
 		return "The parser is half done.", nil
 	}
 	prev := &event.Checkpoint{Method: event.MethodSoft, WindowItems: []event.Item{SummaryItem("Earlier: the lexer works.")}}
-	items, err := Soft(context.Background(), Window{Checkpoint: prev, Events: s.events}, coversTo, summarise)
+	items, err := Soft(context.Background(), Window{Checkpoint: prev, Events: s.events}, coversTo, 0, summarise)
 	if err != nil {
 		t.Fatal(err)
 	}
