@@ -2957,16 +2957,15 @@ theorem WaitsEntered.whole {a b : Stepping} (h : WaitsEntered s e a) (hW : Settl
   · rw [he] at hr
     exact absurd hr (by dsimp only; decide)
 
-/-- The rejoin of the task at `ti` leaves it as it was, or waiting for its join. -/
-theorem rejoin_cases (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.length) :
-    rejoinAttester st ti = st ∨ ((rejoinAttester st ti).s.tasks.getD ti default).wait = WaitJoin := by
-  unfold Workflow.rejoinAttester
-  simp only [Id.run_pure, Id.run_bind, id_pure, id_run, clearRejoinedRound_eq]
-  split
-  · exact Or.inl rfl
-  · right
-    simp only [emit_eq, mootOwed_eq, putTask]
-    rw [SettleFrame.getD_set_self hi]
+/-- A rejoin either keeps the stepping or leaves the task in one of the two rejoin waits. -/
+private theorem rejoin_wait_cases (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.length) (carried : Bool) :
+    rejoinAttester st ti carried = st ∨
+      ((rejoinAttester st ti carried).s.tasks.getD ti default).wait = WaitJoin ∨
+      ((rejoinAttester st ti carried).s.tasks.getD ti default).wait = WaitVerifying := by
+  rcases (SettleFrame.rejoin_frame st ti carried).2 with he | ⟨-, -, -, -, he⟩ | ⟨-, -, hw, -⟩
+  · exact Or.inl he
+  · exact Or.inr (Or.inr (by rw [he]))
+  · exact Or.inr (Or.inl (hw hi))
 
 /-- The attestation pass keeps `WaitsEntered`: the finish makes tasks done, a rejoin leaves its task waiting for its
 join, and a move leaves its task waiting for its attestation only at the place it stood at
@@ -2975,12 +2974,15 @@ theorem WaitsEntered.settlePass {st : Stepping} (h : WaitsEntered s e st)
     (hN : (st.s.tasks.map (·.id)).Nodup) : WaitsEntered s e (settlePass st) :=
   SignOffRest.settlePass_of (WaitsEntered s e)
     (fun x hx => hx.whole (SettleFrame.whole_finishAttested x))
-    (fun x ti hx hti => by
-      rcases rejoin_cases x ti hti with he | hw
+    (fun x ti carried hx hti => by
+      rcases rejoin_wait_cases x ti hti carried with he | hw | hw
       · rw [he]; exact hx
-      · refine hx.frame (SettleFrame.rejoin_frame x ti).1 fun _ _ _ hw' => ?_
-        rw [hw] at hw'
-        exact absurd hw' (by decide))
+      · exact hx.frame (SettleFrame.rejoin_frame x ti carried).1 fun _ _ _ hw' => by
+          rw [hw] at hw'
+          exact absurd hw' (by decide)
+      · exact hx.frame (SettleFrame.rejoin_frame x ti carried).1 fun _ _ _ hw' => by
+          rw [hw] at hw'
+          exact absurd hw' (by decide))
     (fun x ti c n w hx hti hNx hr hw _ => by
       have hF := (SettleFrame.moveOn_frame x ti c n w hti hNx).1
       refine hx.frame hF fun ha hl hr' hw' => ?_
@@ -3017,7 +3019,7 @@ theorem signOff_entered {st : Stepping} {ti : Nat} (h : Ok s e A st)
   rcases hev with ⟨he, hT⟩ | he | he
   · exact Or.inl ⟨he, hT, Or.inr (Or.inr (Or.inr hentry))⟩
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inr (Or.inr (Or.inr hentry))⟩))))
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inr hentry⟩))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inr hentry⟩))))))
 
 /-- The sign-off pass (`settleSignOffs`): each task signed off at its owner's acceptance moves on to the place after
 it, an entry of the event (`C5Frames.SignOffEntry`), on a plan whose tree does not linger; the pass keeps every task's
@@ -4071,10 +4073,9 @@ rounds moves the sign-offs' tasks on, the runs over end, the held tasks are rele
 tasks whose own head's read lacks an input return (`doc.go`, "A Settle at time t"). -/
 theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (settle s t).2 := by
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t (by rw [he]; decide)
-  have hW0 : WaitsEntered s e (releaseVerifying { s, effects := [], «at» := t }) := fun ha hl i hi hr hw =>
-    Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, hl, _, WaitsFrame.getD_mem hi, rfl, hr, hw, rfl⟩⟩))))
-  have h1 := Ok.settleAttestations (Ok.releaseVerifying h0) (Or.inr (Or.inl he))
-    fun _ => ⟨releaseVerifying_ids _, hW0⟩
+  have h1 := Ok.settleAttestations (Ok.releaseVerifying h0) (Or.inr (Or.inl he)) fun hd =>
+    ⟨releaseVerifying_ids _, fun ha hl i hi hr hw =>
+      (settleOK_released (t := t) he hd).2 ha hl _ (WaitsFrame.getD_mem hi) hr hw⟩
   have h2 := Ok.endOverRuns (starting := none) h1.1 (Or.inl he)
   have h3 := Ok.releaseHeldRetro h2 he fun hd => by
     rw [endOverRuns_tasks]
@@ -4099,7 +4100,8 @@ theorem good_signOff {t : Core.Time} {task : String} (he : e.kind = EventSignOff
     have hW0 : WaitsEntered s e
         { s := { s with rows := putRow s.rows (signedOffRow s (s.tasks.getD ti default) t) }, effects := [], «at» := t } :=
       fun ha hl i hi hr hw =>
-        Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl ⟨ha, hl, _, WaitsFrame.getD_mem hi, rfl, hr, hw, rfl⟩⟩))))
+        Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
+          ⟨he, Or.inl ⟨ha, hl, _, WaitsFrame.getD_mem hi, rfl, hr, Or.inl hw, rfl⟩⟩))))))
     exact (Ok.settleAttestations hr (Or.inr (Or.inr he)) (fun _ => ⟨rfl, hW0⟩)).1.good
 
 /-! ### A run's end, on the pass -/
@@ -4329,8 +4331,8 @@ theorem good_retry {t : Core.Time} (he : e.kind = EventRetry) : Good s e (retry 
       (fun o hmo => by simp only [Bool.and_eq_true, beq_iff_eq] at hmo; exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩)
       ?_ ?_ (keeps_forgetRunningAgent _ _)).good
     · intro _
-      exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
-        ⟨he, _, getD_mem_of_lt hr.index, rfl, rfl, hr.running, Or.inl hr.waits⟩)))))
+      exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
+        ⟨he, _, getD_mem_of_lt hr.index, rfl, rfl, hr.running, Or.inl hr.waits⟩))))))
     · exact C5Frames.role_named (C5Frames.linked_getD (C5Frames.lines_refl s) ti) _
   | reowe o lost =>
     rw [S6Judge.restartOut_reowe_eq]
@@ -4341,8 +4343,8 @@ theorem good_retry {t : Core.Time} (he : e.kind = EventRetry) : Good s e (retry 
     rw [S6Judge.restartOut_enter_eq]
     refine (Ok.enter h0 (C5Frames.linked_getD (C5Frames.lines_refl s) ti) ?_ ?_).good
     · intro hd
-      exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
-        ⟨he, _, getD_mem_of_lt hr.index, rfl, rfl, hr.running, Or.inr (hr.wait hd)⟩)))))
+      exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
+        ⟨he, _, getD_mem_of_lt hr.index, rfl, rfl, hr.running, Or.inr (hr.wait hd)⟩))))))
     · intro hd
       exact ⟨ti, C5Frames.taskIndex_nodup hd hr.index, rfl⟩
   | stopped o lost limit =>
