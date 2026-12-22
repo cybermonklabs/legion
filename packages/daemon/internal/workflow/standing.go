@@ -200,7 +200,7 @@ func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository) str
 	name := keptWorkingCopy(task, key)
 	line := workingCopyAt(name, repo, e.cfg.WorkspaceDir)
 	start, end, ok := workingCopyLine(task, name)
-	if !ok || task[start:end] == line || start != 0 && strings.Contains(line, ". ") {
+	if !ok || task[start:end] == line {
 		return task
 	}
 	return task[:start] + line + task[end:]
@@ -213,13 +213,17 @@ func WithTaskPreface(task, key, preface string) string {
 		return task
 	}
 	before, _, _, _ := ownersPart(task)
-	start, end, ok := workingCopyLine(before, keptWorkingCopy(before, key))
-	if !ok {
-		return preface + task
-	}
-	if start == 0 {
+	key = keptWorkingCopy(before, key)
+	start, end, ok := workingCopyLine(before, key)
+	if ok && start == 0 {
 		at := end + len(workingCopyEnd)
 		return task[:at] + preface + task[at:]
+	}
+	if !ok {
+		// An inline line whose directory end is not unique still opens the task after the continue line.
+		if start, ok = earlierWorkingCopy(before, key, workingCopyOpening(key)); !ok {
+			return preface + task
+		}
 	}
 	line, _, hasBreak := strings.Cut(before[start:], workingCopyEnd)
 	if !hasBreak {

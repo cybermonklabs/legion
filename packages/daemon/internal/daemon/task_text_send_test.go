@@ -175,6 +175,8 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 		const dottedRoot = "/srv/legion v2. state/workspaces/"
 		const earlierDotted = opening + " Working copy: branch legion/LEGION-208, directory " +
 			dottedRoot + "acme/widgets/LEGION-208. Resume the existing phase work."
+		const earlierDottedMoved = opening + " Working copy: branch legion/LEGION-208, directory " +
+			dottedRoot + "zeta/tools/LEGION-208. Resume the existing phase work."
 		for _, tc := range []struct{ name, root, repo, kept, want string }{
 			{"first_line", dottedRoot, "zeta/tools",
 				"Working copy: branch legion/LEGION-208.b, directory " + dottedRoot + "acme/widgets/LEGION-208.b.\n" + held,
@@ -184,13 +186,13 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 				opening + " Working copy: branch legion/LEGION-208, directory /work/zeta/tools/LEGION-208.\n" + report + strings.TrimPrefix(sent, opening)},
 			{"earlier_inline_copy_with_full_stop_changed_repository", dottedRoot, "zeta/tools",
 				earlierDotted + strings.TrimPrefix(held, opening),
-				earlierDotted + "\n" + report + strings.TrimPrefix(sent, opening)},
+				earlierDottedMoved + "\n" + report + strings.TrimPrefix(sent, opening)},
 			{"earlier_inline_copy_with_full_stop_same_repository", dottedRoot, "acme/widgets",
 				earlierDotted + strings.TrimPrefix(held, opening),
 				earlierDotted + "\n" + report + strings.TrimPrefix(sent, opening)},
 			{"earlier_inline_copy_with_full_stop_and_line_break", dottedRoot, "zeta/tools",
 				earlierDotted + "\n" + strings.TrimPrefix(held, opening),
-				earlierDotted + "\n" + report + strings.TrimPrefix(sent, opening)},
+				earlierDottedMoved + "\n" + report + strings.TrimPrefix(sent, opening)},
 			{"no_working_copy", "/work/", "zeta/tools", held, report + sent},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
