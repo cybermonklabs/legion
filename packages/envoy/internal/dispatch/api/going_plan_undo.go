@@ -8,12 +8,14 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -242,11 +244,35 @@ func (s *server) keepUnchangedGoingUndo(ctx context.Context, mutation *goingRout
 
 func goingEffectVisible(ctx context.Context, reader *planBackend, effect *goingplan.Effect) error {
 	_, err := reader.issue(ctx, effect.Item)
+	if err == nil && effect.Kind == "suggestion" {
+		_, _, err = reader.document(ctx, effect.Item, effect.Artifact)
+	}
 	return err
 }
 
 func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run string, effect *goingplan.Effect, line *goingplan.UndoLine, targets *[]string) (goingplan.Call, *goingRouteMutation, error) {
 	m := &goingRouteMutation{item: effect.Item, fields: effect.Fields}
+	if effect.Kind == "suggestion" {
+		tool, ok := goingtools.Lookup("dispatch_suggest")
+		if !ok || effect.Comment == "" {
+			return goingplan.Call{}, nil, errGoingMutation
+		}
+		for _, route := range tool.Routes {
+			if len(route.UndoRoutes) == 0 {
+				continue
+			}
+			method, path, ok := strings.Cut(route.UndoRoutes[0], " ")
+			if !ok {
+				return goingplan.Call{}, nil, errGoingMutation
+			}
+			m.reject = effect
+			m.keptRejection = func() { line.Fields = []goingplan.UndoField{keptGoingField("suggestion", nil)} }
+			line.Fields = append(line.Fields, undoneGoingField("suggestion"))
+			return goingplan.Call{Method: method, Path: strings.ReplaceAll(path, "{id}", url.PathEscape(effect.Comment)),
+				Body: json.RawMessage(`{"state":"rejected"}`)}, m, nil
+		}
+		return goingplan.Call{}, nil, errGoingMutation
+	}
 	issue, err := reader.issue(ctx, effect.Item)
 	if err != nil {
 		return goingplan.Call{}, nil, err

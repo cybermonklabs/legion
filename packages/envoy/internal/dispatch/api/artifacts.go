@@ -2423,6 +2423,12 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
+	mutation := goingMutation(r.Context())
+	documentCtx, err = mutation.guardDocument(documentCtx, artifact)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
@@ -2499,19 +2505,10 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 			r.Context(), tx, routeName(r.Context()), *artifact.IssueKey, actor, adviceAsks{}, *status, "", len(edit.AddedAskBlocks) > 0,
 		)
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	release()
 	var version *model.Version
 	if written != nil {
 		version = &written.Version
 	}
-	if edit.Applied > 0 {
-		s.deps.Docs.ScheduleSettlement(artifact.ID)
-	}
-	s.publish(r.Context(), appendedEvents(published...)...)
 	unchanged := edit.Unchanged
 	if unchanged == nil {
 		unchanged = []int{}
@@ -2519,13 +2516,35 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	responsePayload := editArtifactResponse{
 		Applied:         edit.Applied,
 		Changed:         edit.Changed,
-		LostOps:         lostOps(ledger, artifact.ID),
 		Token:           edit.Token,
 		UnchangedOps:    unchanged,
 		Version:         version,
 		Written:         edit.Written,
 		UnguardedBlocks: edit.UnguardedBlocks,
 	}
+	var keep func(context.Context, pgx.Tx) error
+	if mutation != nil {
+		if version == nil || version.Number != mutation.document.Version+1 {
+			s.writeHandlerError(w, r, goingDocumentChanged())
+			return
+		}
+		keep = func(ctx context.Context, tx pgx.Tx) error {
+			// LostOps is known only after publication. The receipt describes
+			// the version that commits, not the state of the later live room.
+			mutation.answerBody = goingValue(responsePayload)
+			return mutation.keep(ctx, tx, nil, http.StatusOK)
+		}
+	}
+	if err := ledger.CommitReading(r.Context(), keep); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	release()
+	if edit.Applied > 0 {
+		s.deps.Docs.ScheduleSettlement(artifact.ID)
+	}
+	s.publish(r.Context(), appendedEvents(published...)...)
+	responsePayload.LostOps = lostOps(ledger, artifact.ID)
 	// The ask blocks the edit added, read from the documents the batch was applied to: whether an
 	// operation's markdown makes a block depends on where it lands and on the parser's reading of
 	// code and containers, which a caller's own reading of that markdown would only approximate.
