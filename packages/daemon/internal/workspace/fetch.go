@@ -611,8 +611,7 @@ func (l remoteListing) objectFormatArgs() []string {
 }
 
 // objectHashArgs is the --object-hash jj git clone takes for the listing's format, for a format
-// other than SHA-1 alone: SHA-1 is jj's default (commitid.SHA1), and a jj older than 0.44, which
-// has no --object-hash, still clones a SHA-1 repository.
+// other than SHA-1 alone: SHA-1 is jj's default (commitid.SHA1).
 func (l remoteListing) objectHashArgs() []string {
 	format, ok := l.Format()
 	if !ok || format == commitid.SHA1 {

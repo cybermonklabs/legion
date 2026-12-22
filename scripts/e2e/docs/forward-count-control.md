@@ -13,7 +13,7 @@ The script tests the count of returns from the retro and the merge (check `c-for
 Nine issues in three projects (`ACME`, `DECOY`, `CLEAR`) walk through three real daemons over one real Dispatch.
 Each return is the role's own `request_backward_move` through `POST /legion/v1/phase/backward`.
 The count's `collect` then reads Dispatch, the run's GitHub stand-in and the DECOY mergers' transcripts.
-Run it on a Linux host with `go`, `git`, `jj` 0.38 or later, `awk`, `bun` (after `bun install` at the checkout's root) and `python3`.
+Run it on a Linux host with `go`, `git`, `jj` 0.44 or later, `awk`, `bun` (after `bun install` at the checkout's root) and `python3`.
 Set `LEGION_TEST_PG_DSN` to a loopback server, as for [`step-records.sh`](step-records.md#step-recordssh).
 The driver creates Dispatch's database on that server and drops it on exit.
 A run takes ten to twenty-five minutes: three daemons boot, and nine issues walk their plans.

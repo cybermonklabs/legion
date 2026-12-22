@@ -23,7 +23,7 @@ The drivers are `packages/daemon/internal/daemon/tasks_live_test.go` and `tasks_
 
 ## Prerequisites
 
-- A Linux host with `go`, `git`, `jj` 0.38 or later, `bun`, `awk` and `python3`.
+- A Linux host with `go`, `git`, `jj` 0.44 or later, `bun`, `awk` and `python3`.
   The daemon's boot refuses to start without `go`, `git` and `jj`.
 
 - `node_modules` at the checkout's root, from `bun install`.
