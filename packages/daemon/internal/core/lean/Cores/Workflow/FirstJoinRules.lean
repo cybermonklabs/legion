@@ -37,8 +37,7 @@ open Workflow Workflow.SettleAttest
 
 /-! ## The rule over a pass -/
 
-/-- LEGION's ruling of 2026-12-19 11:30:16Z over a pass `p`: where the tasks' ids are distinct, on a plan that attests
-and a tree that does not linger, each task waiting for attestation before its first join whose join is ready
+/-- On an attesting plan with distinct task ids, each task waiting for attestation before its first join whose join is ready
 (`RejoinsUnjoined`), its first attesting place on its line, is rejoined by `p` (back at that place, running, waiting for
 its join at the next attempt, its Pass raised) and its join is asked, where no task of the stepping its step begins with
 (`settleAt st j`) verifies; where one does, nothing re-attests (LEGION's rule, `aTaskVerifies`), and `p` holds it for

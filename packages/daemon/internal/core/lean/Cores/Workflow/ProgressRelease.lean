@@ -486,7 +486,7 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
   have hstepT : (stepAt t t.«at»).2 = true := hstep
   have hhead' : (rowAt s.rows (s.tasks.getD i default).id (s.tasks.getD i default).«at»
       (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).1.role).commit = pr.head := hhead
-  obtain ⟨⟨⟨hN, -, -⟩, -⟩, ⟨hl, -⟩, -, -⟩ := hI
+  have hN := hI.1.1.1
   have hmem : t ∈ s.tasks := getD_mem_of_lt hi
   have hti : taskIndex s.tasks t.id = (i, true) := by
     obtain ⟨hf, hlt, hid⟩ := Workflow.taskIndex_found (List.mem_map_of_mem (f := (·.id)) hmem)
@@ -521,7 +521,7 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
       rw [hown]
       simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, ownEvent, hti, hstand', bne_self_eq_false, hsp',
         Bool.and_false, Bool.false_or, hcl, hmg, Bool.or_false, stepRow, hhead', hc, Bool.false_and, beq_self_eq_true,
-        hl, Bool.not_false, hlets, Bool.and_self, Id.run_pure, Id.run_bind]
+        hlets, Id.run_pure, Id.run_bind]
       rfl
     case wtask => exact endingOf_task _ _ _ _ _
     case frame =>

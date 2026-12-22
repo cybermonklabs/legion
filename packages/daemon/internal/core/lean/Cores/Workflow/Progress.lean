@@ -386,14 +386,13 @@ def Contract (s : State) : Prop :=
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
-/-! ## No hold: the holds R29, R41 and R42 forbid (#10082) -/
+/-! ## Holds forbidden by R29 and R42 -/
 
-/-- No hold the spec forbids stands, and none can start: the tree does not linger (R41), no issue beneath, resting root
-or open Dispatch child holds a retro or a start (R5, R29, R37), and no task or held start is held: `held` (R42),
-`held_for_children` and `awaiting_children` (R29), an agent held by children (R29). The copy still has each of these
-holds. `ProgressHolds.lean` gives, for the linger, each retro hold (beneath, resting root, open child),
-`awaiting_children` and an agent held by children, a state and a fact that leave an open task with no next move, each
-with its control. The task states `held`, `held_for_children` and `awaiting_children` are already outside `Ledger []`
+/-- No issue beneath, resting root or open Dispatch child holds a retro or a start, and no task or held start is
+held (`held`, `held_for_children`, `awaiting_children`, or an agent held by children). `ProgressHolds.lean`
+gives a state and a fact that leave an open task with no next move for each retro hold, `awaiting_children`,
+and an agent held by children, with controls.
+The task states `held`, `held_for_children` and `awaiting_children` are already outside `Ledger []`
 (`ledger_unheld`), and no write makes them but the engine's holds of a ready task's start, which the split below takes.
 An agent held by children leaves its held start unreleased with nothing holding its agent, which M2 does not read as a
 move (`Blocked`; `agent_held_cx`). A held start held by children

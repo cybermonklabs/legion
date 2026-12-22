@@ -15,8 +15,7 @@ open Workflow
 /-! ## The move back -/
 
 /-- What a move back that nothing refuses reads of the task at `ti` it moves to `target`: a task of the input that runs
-at a step of its line, of the requester's role, whose work is not on main, in a tree that does not linger, moved to an
-earlier place of its line. -/
+at a step of its line, of the requester's role, whose work is not on main, moved to an earlier place of its line. -/
 structure Moves (s : State) (b : Backward) (ti : Nat) (target : Int64) : Prop where
   index : ti < s.tasks.length
   onLine : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).2 = true
@@ -138,7 +137,7 @@ theorem returnFits_bounds {t : Task} {n : Int64} (h : backwardReturnFits t n = t
   exact h.2
 
 /-- A move back nothing refuses moves a task of the input at a step of its line, of the requester's role, not on main,
-in a tree that does not linger, to an earlier place of its line. -/
+to an earlier place of its line. -/
 theorem backwardJudge_applied {s : State} {b : Backward} {ti : Nat} {target : Int64}
     (h : backwardJudge s b = .applied ti target) : Moves s b ti target := by
   have fin : ∀ tg two, backwardGuard s b (backwardScope s b).1 tg two = .applied ti target →

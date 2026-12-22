@@ -166,7 +166,7 @@ theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLa
 
 /-! ## Every other case is as it was -/
 
-/-- The case of the pass before the decisions (the copy at 953bf344): the plan attests, the tree does not linger, the
+/-- The case of the earlier pass, projected onto the current state: the plan attests, the
 task's own head's read stands and lacks an input, its own pull request did not merge to main, and it passed or waits
 for attestation at the merge's gate (LEGION's decisions of 2026-12-16 22:36Z and 22:53Z; "to main", the spec's v105). -/
 def lackingCase (s : State) (t : Task) : Bool :=

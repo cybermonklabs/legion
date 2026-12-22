@@ -22,8 +22,8 @@ gate read, then the wait (`HeldMove`); any other task is left (`chain_determines
 
 ## The relation before the restatement, kept as a record
 
-Before INFRA-6532 restated it, the relation did not fix its output: on an attesting plan whose tree does not linger
-it admitted outputs the copy never gives. That relation is kept here under `Old` names (`OldMovesBody`, `OldSettled`,
+Before INFRA-6532 restated it, the relation admitted outputs the copy never gives on an attesting plan.
+That relation is kept here under `Old` names (`OldMovesBody`, `OldSettled`,
 and the parts they read: `OldMovesFrom`, `OldMovedOn`, `OldHeldMove`, `OldMovedStep`, `OldSettleStep`,
 `OldAttestRule`, `OldSettleChain`). The new relation is at least as strong (`oldMovesBody_of`, `oldSettled_of`), and
 each kernel-checked pair that showed a part free is restated: the old relation admits the copy's output and that

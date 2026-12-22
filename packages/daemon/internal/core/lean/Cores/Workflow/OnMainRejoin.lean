@@ -49,7 +49,7 @@ def KeepsMergedWork (T T' : Task) : Prop :=
 instance (T T' : Task) : Decidable (KeepsMergedWork T T') := by unfold KeepsMergedWork; infer_instance
 
 /-- The rule over a settle of the attestations `pass` (LEGION 2026-12-18 20:16Z): from every stepping with distinct task
-ids, on a plan that attests and a tree that does not linger, each task on main that the stale-join rejoin takes
+ids, on a plan that attests, each task on main that the stale-join rejoin takes
 (`RejoinsIdle`), its first attesting place on its line, is rejoined, its merged work kept, where no task of the stepping
 its own pass of the settle begins with verifies (`aTaskVerifies`: while a task verifies, nothing re-attests, LEGION's
 rule; `SettleAttest.AttestRule` holds it waiting for that verifying instead). -/
@@ -70,7 +70,7 @@ theorem rejoins_on_main : RejoinsOnMain settlePass := by
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- The rule over a settle of the attestations `pass` (LEGION 2026-12-19 02:28:59Z): from every stepping with distinct
-task ids, on a plan that attests and a tree that does not linger, each task on main that waits for its attestation at a
+task ids, on a plan that attests, each task on main that waits for its attestation at a
 step whose work stands and that the waiting rejoin takes (`RejoinsWaiting`: it implements nothing, and its work failed
 or requested changes or its join is stale), its first attesting place on its line, is rejoined, its merged work kept,
 where no task of the stepping its own pass begins with verifies (`aTaskVerifies`). -/

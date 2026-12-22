@@ -199,8 +199,7 @@ event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.a
 
 A held start (doc.go "A held start", INFRA-6532 R7) is started by its own work point (`start_point`)
 or by an agent-available fact of the state's generation (`agent_available`), which first withdraws
-each stale held start (`staleWait`, `reconciled`). Where the issue does not
-linger, the step is the starting pass (`StartPass`): in turn, each held start the event names whose
+each stale held start (`staleWait`, `reconciled`). In the starting pass (`StartPass`), each held start the event names whose
 agent is free (`StartReady`, read through `AgentWaitRules`' `staleWait` and `WaitReady`, as the busy case
 reads `AgentBusy`) is closed `started`, its wait dropped and its task's wait cleared, and
 then (`StartFrom`) either the retro's hold holds the task (held for children, the retro-held notice

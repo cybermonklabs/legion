@@ -27,8 +27,8 @@ each hand-off, then the hand-on. A start handed in the settle still waits behind
 (`startBusy` reads every wait of the current generation that is not stale, `Step.lean`'s `agentBusyUnder`), so it
 overtakes none of them.
 
-- `agent_available_none_ready`: an agent-available fact of the state's generation, over an issue that does not linger
-  and a state that keeps the loader's contracts (`LoadContract`), leaves no held start that may start (`StartReady`):
+- `agent_available_none_ready`: an agent-available fact of the state's generation, over a state that keeps the
+  loader's contracts (`LoadContract`), leaves no held start that may start (`StartReady`):
   no held start waits for an agent that no running step holds while no earlier held start waits for it.
 - `close_releases_held` (`ReleasesHeld closeFact`): at the close of every fact whose hand-offs leave such a record, no
   held start is left that may start.
@@ -598,7 +598,7 @@ theorem fixed_starts_a :
 
 /-- The same case by the theorem: no held start is left that may start. -/
 theorem fixed_releases : ∀ j, ¬ StartReady (closeFact before 300 startU [uStart]).1 j :=
-  close_releases_held before 300 startU [uStart] (by decide +kernel) (by decide +kernel)
+  close_releases_held before 300 startU [uStart] (by decide +kernel)
 
 /-! ## The axioms check -/
 

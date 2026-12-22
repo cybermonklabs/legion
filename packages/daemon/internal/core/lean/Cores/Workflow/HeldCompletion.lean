@@ -39,7 +39,7 @@ holds. The copy's one source of HANDOFF_NO_PULL_REQUEST is rule 14c (`attestatio
   14a pass, while its task's pull request is settled against it, is refused 409 HANDOFF_NO_PULL_REQUEST, and the state
   changes in nothing but the effect allocator. `settled_refused_rule` proves it of the copy.
 - `HoldEndsRule` states the end of every hold at a merge or a close over a step function: where an own pull request
-  event names a held task, the tree not lingering, and the pull request is merged or closed, the task is refused where
+  event names a held task and the pull request is merged or closed, the task is refused where
   the pull request is settled against the held completion's commit (`PullRequestRules.SettledAt`: closed, or merged
   at another head; `PullRequestRules.refused`) and moves on otherwise (`PullRequestRules.moved`). `hold_ends_rule`
   proves it of the copy. `refused_entry` states that refusal whole as an entry of the task's place (`Entry`, from
@@ -206,7 +206,7 @@ theorem merged_head_passing {s : State} {t : Core.Time} {r : Report} (hI : Case.
 /-- The held completion applies once a pull request stands at its own head, over a step function: where `T`, the
 task an own pull request event names (`PullRequestRules.Own`: its pull request is the one the state holds, INFRA-6532's
 slice S1), is judged (`PullRequestRules.Judged`: it stands at implementing, its steps not passed, and its step's row
-holds a completion) at the event's head, the tree does not linger and the pull request applies it (open, or
+holds a completion) at the event's head, and the pull request applies it (open, or
 merged, into any branch), `T` moves on as a report's move does, carrying that row's report, telling the owner
 phase-finished and ending the row's run (`PullRequestRules.moved`). -/
 def AppliesAtOwnHead (stepFn : State → Event → State × List Effect) : Prop :=
@@ -264,7 +264,7 @@ theorem passed_holds : PassedHolds step := by
 /-- LEGION's rulings of 2026-12-18 16:29Z, 17:48Z and 20:12Z over a step function: a pull request that can change no
 more ends every hold. Where an own pull request event names `T`, which is held (`PullRequestRules.Judged`: it stands at
 implementing, its steps not passed, and its step's row holds a completion; a passed task holds none,
-`PassedHolds`), the tree does not linger, and the pull request is merged (into any branch) or closed without merging:
+`PassedHolds`) and the pull request is merged (into any branch) or closed without merging:
 where it is settled against the row's commit (`SettledAt`: closed, or merged at another head) and `T`'s work is on main
 (`WorkOnMain`: `T` on main, or the pull request merged to main), the hold ends by applying `T`'s step as work on main
 (`PullRequestRules.onMainApplied`: `T` moves on, its passed head the head on main, the held commit kept in the row);
@@ -500,8 +500,8 @@ theorem refused_next_move (s : State) (t : Core.Time) (p : PullRequestEvent) (ti
 
 /-- LEGION's rulings of 2026-12-18 16:29Z and 17:48Z over a step function: a held task whose hold a merge or a close ends
 as a refusal has a next move. Where an own pull request event names `T`, which is held (`PullRequestRules.Judged`: it
-stands at implementing, its steps not passed, since a passed task holds no completion, `PassedHolds`), the tree not
-lingering, the pull request settled against the held completion's commit (closed without merging, or merged, into any
+stands at implementing, its steps not passed, since a passed task holds no completion, `PassedHolds`), with the pull
+request settled against the held completion's commit (closed without merging, or merged, into any
 branch, at another head), and `T`'s work not on main (LEGION 20:12Z: a task whose work is on main moves on instead),
 `T`'s start at its place is owed after the event, or held for its agent. -/
 def NextMoveAfterEnd (stepFn : State → Event → State × List Effect) : Prop :=

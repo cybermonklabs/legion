@@ -12,8 +12,8 @@ doc.go:768-788:
 > p.Task names, is judged where it stands in implementing, its steps not passed (a passed task holds no completion, on
 > main or not, and its event moves nothing), and row, the row of the step T stands at (that step's role's row at T's
 > place, as the settle reads it), holds a completion (a Commit or a Record): where PullRequest is closed without
-> merging (a reopen is a new pull request), or merged (into any branch) at another head than row's Commit, and the
-> tree does not linger, the event ends the hold: where T's work is on main (T on main, or PullRequest merged to main),
+> merging (a reopen is a new pull request), or merged (into any branch) at another head than row's Commit,
+> the event ends the hold: where T's work is on main (T on main, or PullRequest merged to main),
 > T moves on as a report's move does, carrying row's report at the head on main, and its PassedHead is that head,
 > PassedHeadOnMain kept only where that head was already its PassedHead (the loader computes the fact at the passed
 > head), the held Commit staying in row and in the run's end for the close's unmerged heads (no more work is asked of a
@@ -147,7 +147,7 @@ instance (pr : PullRequest) (commit : String) : Decidable (SettledAt pr commit) 
   unfold SettledAt; infer_instance
 
 /-- LEGION's rulings of 2026-12-18 16:29Z and 17:48Z (INFRA-3570), which doc.go:667-674 does not hold yet: where
-PullRequest is settled against row's Commit (`SettledAt`) and the tree does not linger, the event ends the hold as the
+PullRequest is settled against row's Commit (`SettledAt`), the event ends the hold as the
 refusal the completion would have had at its own time (`settledPullRequestWords`: closed without merging, or naming
 the merged head). From the state where PullRequest is p's, T, its wait cleared and its pass count raised, enters its
 place again moved back, carrying no report, since the refusal is of the one row holds, with those words as the reason
@@ -167,7 +167,7 @@ def WorkOnMain (T : Task) (p : PullRequestEvent) : Prop :=
 instance (T : Task) (p : PullRequestEvent) : Decidable (WorkOnMain T p) := by unfold WorkOnMain; infer_instance
 
 /-- LEGION's ruling of 2026-12-18 20:12Z (INFRA-3570), which doc.go:667-674 does not hold yet: where the pull request
-is settled against row's Commit, the tree does not linger and T's work is on main (`WorkOnMain`), the hold ends by
+is settled against row's Commit and T's work is on main (`WorkOnMain`), the hold ends by
 applying T's step as work on main (R7: no more work is asked of a merged task): from the state where PullRequest is
 p's and MovedAt is t, T moves on as a report's move does, carrying row's report as the record holds it, under the
 implement word (so the runner finds its row), telling Owner phase-finished and ending row's run, and its passed head is

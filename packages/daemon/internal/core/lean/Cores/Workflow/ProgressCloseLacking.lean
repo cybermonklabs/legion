@@ -126,8 +126,6 @@ theorem joinCarried_ids (st : Stepping) : (joinCarried st).s.tasks.map (·.id) =
   let P : Stepping → Prop := fun b => b.s.tasks.map (·.id) = st.s.tasks.map (·.id)
   unfold Workflow.joinCarried
   dsimp only [Id.run, pure, bind]
-  split
-  · rfl
   refine forIn_range_inv P rfl fun ti b hb => ?_
   dsimp only [Id.run, pure, bind]
   generalize stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» = q

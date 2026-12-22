@@ -219,24 +219,22 @@ theorem releaseHeldRetro_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (r
 theorem joinCarried_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (joinCarried st).s := by
   unfold joinCarried
   dsimp only [Id.run, pure, bind]
+  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  refine (forIn_inv (fun x : Stepping => AgentInv x.s ∧ x.s.tasks.map (·.id) = st.s.tasks.map (·.id))
+    ⟨h, rfl⟩ ?_).1
+  intro ti hti x hx
+  try dsimp only
   split
-  · exact h
-  · rw [Std.Legacy.Range.forIn_eq_forIn_range']
-    refine (forIn_inv (fun x : Stepping => AgentInv x.s ∧ x.s.tasks.map (·.id) = st.s.tasks.map (·.id))
-      ⟨h, rfl⟩ ?_).1
-    intro ti hti x hx
-    try dsimp only
-    split
-    · exact hx
-    · -- the join is marked queued: the task keeps every field its start is read from
-      dsimp only [Id.run, ForInStep.value]
-      refine ⟨calm_keeps (calm_set (X := x.s) (i := ti)
-        (T := { x.s.tasks.getD ti default with joinUnqueued := false })
-        rfl rfl rfl rfl rfl (fun _ h => h) ?_) hx.1,
-        (SettleFrame.map_id_set (l := x.s.tasks) (i := ti)
-          (x := { x.s.tasks.getD ti default with joinUnqueued := false }) rfl).trans hx.2⟩
-      intro hi hl _
-      exact ⟨_, getD_mem hi, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl (fun _ h => h) hl⟩
+  · exact hx
+  · -- the join is marked queued: the task keeps every field its start is read from
+    dsimp only [Id.run, ForInStep.value]
+    refine ⟨calm_keeps (calm_set (X := x.s) (i := ti)
+      (T := { x.s.tasks.getD ti default with joinUnqueued := false })
+      rfl rfl rfl rfl rfl (fun _ h => h) ?_) hx.1,
+      (SettleFrame.map_id_set (l := x.s.tasks) (i := ti)
+        (x := { x.s.tasks.getD ti default with joinUnqueued := false }) rfl).trans hx.2⟩
+    intro hi hl _
+    exact ⟨_, getD_mem hi, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl (fun _ h => h) hl⟩
 
 /-! ## The settle of the attestations -/
 

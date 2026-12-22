@@ -302,12 +302,8 @@ theorem agentAvailable_keeps_of {P : List (String × Int64)} {s : State} {at_ : 
   split
   · exact ⟨_, rfl, h0⟩
   · split
-    · split
-      · exact ⟨_, rfl, hmoot _ h0⟩
-      · exact ⟨_, rfl, hstart _ _ (hmoot _ h0)⟩
-    · split
-      · exact ⟨_, rfl, h0⟩
-      · exact ⟨_, rfl, hstart _ _ h0⟩
+    · exact ⟨_, rfl, hstart _ _ (hmoot _ h0)⟩
+    · exact ⟨_, rfl, hstart _ _ h0⟩
 
 /-! ## `AgentAvailable` and a `WorkPoint` -/
 

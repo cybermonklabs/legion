@@ -557,11 +557,8 @@ theorem pullRequest_keeps_of
   · exact hc _ rfl rfl rfl rfl rfl
   split
   · split
-    · split
-      · exact hmain _ _ _ _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl)
-      · -- `endHold`'s state does not read the run it ends, so any one stands for it.
-        exact hend _ _ _ default hti (hc _ rfl rfl rfl rfl rfl)
-    · exact hc _ rfl rfl rfl rfl rfl
+    · exact hmain _ _ _ _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl)
+    · exact hend _ _ _ default hti (hc _ rfl rfl rfl rfl rfl)
   · split
     · split
       · exact hmove _ _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl)
@@ -621,21 +618,15 @@ theorem agentAvailable_keeps (s : State) (at_ : Core.Time) (generation : Int64) 
   · exact h
   · simp only [Id.run_bind, id_bind, id_pure, id_run]
     split
-    · split
-      · refine forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s) h ?_
-        intro _ _ b hb
+    · refine forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s)
+        (forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s) h ?_) ?_
+      · intro _ _ b hb
         moot_pass
-      · refine forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s)
-          (forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s) h ?_) ?_
-        · intro _ _ b hb
-          moot_pass
-        · intro _ _ b hb
-          release_pass
-    · split
-      · exact h
-      · refine forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s) h ?_
-        intro _ _ b hb
+      · intro _ _ b hb
         release_pass
+    · refine forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s) h ?_
+      intro _ _ b hb
+      release_pass
 
 /-- A pull request event keeps the invariant: it changes only the pull request and the time of the move, tells the
 owner, moves the implementing task on (`moveOn_keeps`), enters it again at its place (`endHold_keeps`), or moves it on

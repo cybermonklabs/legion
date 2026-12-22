@@ -923,7 +923,7 @@ theorem mem_withTask {s : State} {i : Nat} {t : Task} (hi : i < s.tasks.length) 
 theorem not_noHolds_of_mem {s : State} {t : Task} (ht : t ∈ s.tasks)
     (h : t.state = TaskHeld ∨ t.state = TaskHeldForChildren ∨ t.state = TaskAwaitingChildren) : ¬ NoHolds s := by
   intro hn
-  obtain ⟨h1, h2, h3, -⟩ := hn.2.2.2.2.1 t ht
+  obtain ⟨h1, h2, h3, -⟩ := hn.2.2.2.1 t ht
   rcases h with h | h | h
   · exact h1 h
   · exact h2 h

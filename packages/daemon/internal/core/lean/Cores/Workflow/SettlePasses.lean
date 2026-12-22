@@ -77,8 +77,8 @@ def ReleaseOne (k : Nat) (X Y : Stepping) : Prop :=
         (lastStepReport X.s { X.s.tasks.getD k default with state := TaskRunning, retroHeldMovedBack := false })
         "" default [] Y.s Y.effects)
 
-/-- doc.go's third pass from the stepping `B`: where OutOfWorkflow, Lingers or TreeWaits holds, nothing; else each
-task, in task order, released by `ReleaseOne` from the stepping the task before it left. -/
+/-- The release pass does nothing under `OutOfWorkflow` or `TreeWaits`. Otherwise it releases each
+task in order, applying `ReleaseOne` to the stepping the previous task left. -/
 def HeldReleased (B C : Stepping) : Prop :=
   SettleKeeps.Kept B C ∧
   (B.s.outOfWorkflow = true ∨ B.s.treeWaits = true → C = B) ∧
@@ -347,7 +347,7 @@ theorem heldReleased_releaseHeldRetro (B : Stepping) (hN : (B.s.tasks.map (·.id
         have hc2' : (!(heldBefore (b.s.tasks.getD k default)).2) = false := by rw [hc2]; rfl
         cases hr : (retroHoldOf b.s (b.s.tasks.getD k default)).2
         · simp only [hc1, hc2', hr, Bool.false_eq_true, ↓reduceIte]
-          have hKX : SettleKeeps.Kept b (releasedFrom b k) := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+          have hKX : SettleKeeps.Kept b (releasedFrom b k) := ⟨rfl, rfl, rfl, rfl, rfl⟩
           have hids2 : (releasedFrom b k).s.tasks.map (·.id) = b.s.tasks.map (·.id) := SettleFrame.map_id_set rfl
           have hti : taskIndex b.s.tasks (runningAt b k).id = (k, true) := SettleFrame.taskIndex_nodup hbN hbl
           have hti2 : taskIndex (releasedFrom b k).s.tasks (runningAt b k).id = (k, true) := by
@@ -560,8 +560,8 @@ the hold (`VerifyingReleased`); then the attestations settle (`AttestationsRepea
 states, keeping the event's time, `OpenRuns` and the settings, repeated until a pass changes nothing); then each open
 run that is over ends, in `OpenRuns`' order
 (`RunsEnded`); then each task held for its children at its retro, or at its merge on the line of the retro beside
-the merge, is released where OutOfWorkflow, Lingers and TreeWaits are false (`HeldReleased`); then each carried join
-is made again where Lingers is false (`JoinedAgain`); then each task whose own head's read lacks an input, and each
+the merge, is released where `OutOfWorkflow` and `TreeWaits` are false (`HeldReleased`); then each carried join
+is made again (`JoinedAgain`); then each task whose own head's read lacks an input, and each
 task that implements, passed or at the merge's gate, no run of which stands at its place in the current generation
 (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), returns to its last implementation step, and each such passed
 task that implements nothing is rejoined (08:05Z) (`returnLacking`, whose rule `LackingRules.returnLacking_spec`

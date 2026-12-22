@@ -242,7 +242,7 @@ theorem refutes_ii : ¬ ApprovalAfterRejoin oldRejoin oldSettle := by
   intro h
   have h1 := h before 1 (by decide +kernel) (by decide +kernel) (by decide +kernel)
   dsimp only at h1
-  have h2 := h1.2 (reviewed approval oldRejoined) 1 (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  have h2 := h1.2 (reviewed approval oldRejoined) 1 (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
   exact absurd (congrArg Task.state h2) (by decide +kernel)
@@ -269,7 +269,7 @@ nothing, waits for its attestation at a step whose work stands, its join ready, 
 completion; the stalled settle leaves it waiting. -/
 theorem refutes_stall : ¬ UnreportedRejoins stalledSettle := by
   intro h
-  have h2 := h (reviewed approval rejoined) 1 (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  have h2 := h (reviewed approval rejoined) 1 (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
   exact absurd (congrArg Task.wait h2) (by decide +kernel)

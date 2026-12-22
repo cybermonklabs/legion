@@ -3,8 +3,8 @@ import Cores.Workflow.SettleRules
 /-!
 # What the passes of a `Settle` keep, and the join of the carried joins
 
-No pass of a `Settle` writes the event's time, `OpenRuns`, `Generation`, `Lingers`, `MergeCannotLand`,
-`OutOfWorkflow` or `TreeWaits` (`Kept`). `Kept.settleAttestations` (through each pass, `Kept.settlePass`) and
+The attestation settle and release keep the event's time, `OpenRuns`, `Generation`, `OutOfWorkflow` and
+`TreeWaits` (`Kept`). `Kept.settleAttestations` (through each pass, `Kept.settlePass`) and
 `Kept.releaseHeldRetro` prove it of the
 attestation settle and of the release, so the run end reads the input's `OpenRuns` and the release writes the event's
 time; the proofs follow `Al` of Proofs.lean, one lemma per function, chosen by the head of the term (`kept_step`).

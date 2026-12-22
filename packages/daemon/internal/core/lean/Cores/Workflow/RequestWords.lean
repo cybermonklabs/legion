@@ -6,7 +6,7 @@ import Cores.Workflow.Tree
 The words of the three requests between cores and from people that the workflow core takes: the move back
 (`request_backward_move`), the retry of a step's worker
 (`legion claims retry`) and the scope of an owner's act. Each is today's sentence of the engine, word for word: the
-engine's `backwardRefusal`, `backwardReturn`, `returnStep`, `staleBackwardMove`, `backward`'s merged and lingering
+engine's `backwardRefusal`, `backwardReturn`, `returnStep`, `staleBackwardMove`, `backward`'s merged
 refusals and `backwardMoveReason` (`workflow/engine_backward.go`, `line.go`, `effects_notices.go`), its
 `restartPhase` and `stepMovedRefusal` (`workflow/engine_retry.go`), its `waitingRefusal` (`awaiting_children.go`), the
 held parent's refusal (`intake.RetryOfHeldParent`, `RetryOfHeldParentUntilTreeRuns`), and the scope's refusals and the

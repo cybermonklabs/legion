@@ -4,7 +4,7 @@ import Cores.Workflow.Proofs
 /-!
 # The settle of the attestations, read from doc.go: `settle_moves`
 
-In one pass of doc.go's "To settle the attestations", where the plan attests and the tree does not linger, each
+In one pass of doc.go's "To settle the attestations", where the plan attests, each
 task whose attestation is complete is made done (`AttestationComplete`). Then each task whose join is ready is
 settled: one that implements nothing goes back to its first attesting place (`Rejoins`: `RejoinsIdle`,
 `RejoinsWaiting`, and `RejoinsUnjoined`, which carries the join); another awaiting attestation moves on where its
@@ -2917,8 +2917,7 @@ theorem chain_determines {st A A' : Stepping} (h : SettleChain st A) (h' : Settl
       exact settleStep_unique h1 (hs' k (by omega))
   rw [← hend, ← hend', key _ (Nat.le_refl _)]
 
-/-- Where the tasks' ids are distinct, a chain from an attesting input whose tree does not linger is the copy's pass
-of the settle (`settlePass`). -/
+/-- Where the tasks' ids are distinct, a chain from an attesting input is the copy's pass of the settle. -/
 theorem chain_is_the_copy {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (h : SettleChain st A) : A = settlePass st :=
   chain_determines h (settle_chain st hN ha)

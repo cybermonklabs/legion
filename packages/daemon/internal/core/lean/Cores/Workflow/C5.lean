@@ -3412,22 +3412,16 @@ theorem good_agentAvailable {at_ : Core.Time} {generation : Int64} {point : Opti
     split
     · next hnone =>
       have hrec' := hrec (Option.isNone_iff_eq_none.mp hnone) hg'
-      split
-      · refine (forIn_inv (ReconcileInv s e) hinit ?_).1.good
-        intro _ _ b hb
-        reconcile_pass
-      · refine (forIn_inv (StartInv s e) ?_ ?_).1.good
-        · refine ⟨(forIn_inv (ReconcileInv s e) hinit ?_).1, (forIn_inv (ReconcileInv s e) hinit ?_).2.1⟩
-          all_goals
-            intro _ _ b hb
-            reconcile_pass
-        · intro _ _ b hb
-          start_pass
-    · split
-      · exact (ok_initAt at_ he).good
-      · refine (forIn_inv (StartInv s e) ⟨ok_initAt at_ he, fun _ h => h⟩ ?_).1.good
-        intro _ _ b hb
+      refine (forIn_inv (StartInv s e) ?_ ?_).1.good
+      · refine ⟨(forIn_inv (ReconcileInv s e) hinit ?_).1, (forIn_inv (ReconcileInv s e) hinit ?_).2.1⟩
+        all_goals
+          intro _ _ b hb
+          reconcile_pass
+      · intro _ _ b hb
         start_pass
+    · refine (forIn_inv (StartInv s e) ⟨ok_initAt at_ he, fun _ h => h⟩ ?_).1.good
+      intro _ _ b hb
+      start_pass
 
 /-! ## The settles and the hand-off of a busy agent's start -/
 
@@ -3810,8 +3804,6 @@ theorem Ok.releaseHeldRetro {st : Stepping} (h : Ok s e A st) (he : e.kind = Eve
 theorem Ok.joinCarried {st : Stepping} (h : Ok s e A st) : Ok s e A (joinCarried st) := by
   unfold Workflow.joinCarried
   dsimp only [Id.run, pure, bind]
-  split
-  · exact h
   refine forIn_range_inv (Ok s e A) h fun ti b hb => ?_
   dsimp only [Id.run, pure, bind]
   generalize stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» = q
