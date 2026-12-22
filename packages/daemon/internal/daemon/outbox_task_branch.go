@@ -429,7 +429,7 @@ func (r *outbox) startTaskRef(ctx context.Context, row record.OutboxRow, github 
 		switch {
 		case source.registered.Unread && !join:
 			var err error
-			merged, err = r.unverifiedTaskRefMerges(ctx, github, repo, *issue, branch)
+			merged, err = r.unverifiedTaskRefMerges(ctx, github, repo, *issue, allocation, branch)
 			if err != nil {
 				return err
 			}
@@ -495,7 +495,7 @@ func (r *outbox) startTaskRef(ctx context.Context, row record.OutboxRow, github 
 	})
 }
 
-func (r *outbox) unverifiedTaskRefMerges(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, issue record.Issue, branch string) ([]string, error) {
+func (r *outbox) unverifiedTaskRefMerges(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, issue record.Issue, allocation int64, branch string) ([]string, error) {
 	pulls, err := github.PullRequestsOn(ctx, repo.Owner(), branch)
 	if err != nil {
 		return nil, err
@@ -512,7 +512,13 @@ func (r *outbox) unverifiedTaskRefMerges(ctx context.Context, github githubrest.
 		}
 	}
 	if len(open) != 0 {
-		return nil, wait.Errorf("earlier pull requests %v are still open on %s", open, branch)
+		numbers := make([]string, len(open))
+		for i, number := range open {
+			numbers[i] = fmt.Sprintf("#%d", number)
+		}
+		// Its own mark, so the notice about unkept commits still goes once the pull request closes.
+		return nil, r.holdUnverifiedTaskRef(ctx, issue.Key, taskRefKey(allocation, branch)+" open-pull", branch,
+			fmt.Sprintf("earlier pull requests %s are still open on %s", strings.Join(numbers, ", "), branch))
 	}
 	if len(retired) != 0 {
 		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -524,13 +530,13 @@ func (r *outbox) unverifiedTaskRefMerges(ctx context.Context, github githubrest.
 	return ghbranch.TaskMergedHeads(issue, pulls), nil
 }
 
-func (r *outbox) holdUnverifiedTaskRef(ctx context.Context, issue string, allocation int64, branch, reason string) error {
+func (r *outbox) holdUnverifiedTaskRef(ctx context.Context, issue, mark, branch, reason string) error {
 	notice := record.Notice{Kind: record.TaskJoinFailedNotice, Role: claim.RoleArchitect, Reason: "The re-added task cannot start: " + reason +
 		". Preserve the earlier work: push refs/tags/legion-cancelled/<work-id>/<head> as an archival tag for a cancellation, or record a transfer to another task."}
 	var fresh bool
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		fresh, err = r.records.MarkProcessed(ctx, tx, "task-ref-retention", taskRefKey(allocation, branch))
+		fresh, err = r.records.MarkProcessed(ctx, tx, "task-ref-retention", mark)
 		if err != nil || !fresh {
 			return err
 		}
@@ -632,7 +638,7 @@ func (r *outbox) moveTaskRefToStart(ctx context.Context, github githubrest.Clien
 		return result, err
 	}
 	if source.registered.Unread {
-		return result, r.holdUnverifiedTaskRef(ctx, issue.Key, allocation, branch,
+		return result, r.holdUnverifiedTaskRef(ctx, issue.Key, taskRefKey(allocation, branch), branch,
 			fmt.Sprintf("%s at %s holds commits not kept by the new start, a recorded Legion merge or a need: %s", branch, result.Tip, strings.Join(unkept, ", ")))
 	}
 	// Only a registration that proved retention may hand a later push to the new task.

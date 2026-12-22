@@ -171,8 +171,10 @@ func TestRegisterPlanStartsAReaddedTaskAfterGitHubRecovers(t *testing.T) {
 			}
 			pullKnown.Store(true)
 			pullOpen.Store(true)
-			if err := rig.execute(a); err == nil || !strings.Contains(err.Error(), "43") {
-				t.Fatalf("branch preparation with an earlier open pull request = %v, want a retry naming #43", err)
+			for range 2 {
+				if err := rig.execute(a); err == nil || !strings.Contains(err.Error(), "#43") {
+					t.Fatalf("branch preparation with an earlier open pull request = %v, want a retry naming #43", err)
+				}
 			}
 			if err := rig.execute(b); err != nil {
 				t.Fatalf("start unrelated task b during a's outage: %v", err)
@@ -182,6 +184,7 @@ func TestRegisterPlanStartsAReaddedTaskAfterGitHubRecovers(t *testing.T) {
 				notices := queuedPayloadsOf[record.Notice](t, rig, record.OutboxKindNotice)
 				return slices.DeleteFunc(notices, func(n record.Notice) bool { return n.Kind != record.TaskJoinFailedNotice })
 			}
+			aboutOpenPull := func(n record.Notice) bool { return strings.Contains(n.Reason, "#43") }
 			check := func(task string, starts int, waiting bool) {
 				t.Helper()
 				if got := rig.task(t, task); (got.StepWait == record.StepWaitJoin) != waiting || got.State != record.TaskRunning {
@@ -199,8 +202,9 @@ func TestRegisterPlanStartsAReaddedTaskAfterGitHubRecovers(t *testing.T) {
 				t.Fatalf("while unread: tip %s (wanted %s), %d resets, %d closes, pull open %v",
 					got, old, updates.Load(), closes.Load(), pullOpen.Load())
 			}
-			if notices := retentionNotices(); len(notices) != 0 {
-				t.Fatalf("unread ref sent notices before GitHub showed its history: %+v", notices)
+			if notices := retentionNotices(); len(notices) != 1 || !aboutOpenPull(notices[0]) || notices[0].Role != claim.RoleArchitect ||
+				!strings.Contains(notices[0].Reason, branch) || !strings.Contains(notices[0].Reason, "archival tag") || !strings.Contains(notices[0].Reason, "transfer") {
+				t.Fatalf("notices while #43 is open = %+v, want one architect notice naming #43, the ref and both remedies", notices)
 			}
 
 			pullOpen.Store(false)
@@ -213,7 +217,7 @@ func TestRegisterPlanStartsAReaddedTaskAfterGitHubRecovers(t *testing.T) {
 				if got := rig.github.Head(t, branch); got != start || updates.Load() != 1 || closes.Load() != 0 {
 					t.Fatalf("retained ref = %s, want %s; resets %d, closes %d", got, start, updates.Load(), closes.Load())
 				}
-				if notices := retentionNotices(); len(notices) != 0 {
+				if notices := slices.DeleteFunc(retentionNotices(), aboutOpenPull); len(notices) != 0 {
 					t.Fatalf("the retained ref sent a notice about unkept work: %+v", notices)
 				}
 				retired, err := store.ReadOnly(ctx, rig.pool, "read the status of the earlier pull request",
@@ -235,7 +239,7 @@ func TestRegisterPlanStartsAReaddedTaskAfterGitHubRecovers(t *testing.T) {
 			if got := rig.github.Head(t, branch); got != old || updates.Load() != 0 || closes.Load() != 0 {
 				t.Fatalf("unkept ref = %s, want %s; resets %d, closes %d", got, old, updates.Load(), closes.Load())
 			}
-			notices := retentionNotices()
+			notices := slices.DeleteFunc(retentionNotices(), aboutOpenPull)
 			if len(notices) != 1 || notices[0].Role != claim.RoleArchitect ||
 				!strings.Contains(notices[0].Reason, branch) || strings.Count(notices[0].Reason, old) < 2 ||
 				!strings.Contains(notices[0].Reason, "archival tag") || !strings.Contains(notices[0].Reason, "transfer") {
