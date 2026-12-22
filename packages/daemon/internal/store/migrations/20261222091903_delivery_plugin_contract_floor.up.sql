@@ -9,6 +9,6 @@
 -- alter table pending_task_deliveries drop column if exists plugin_contract_floor;
 -- update claims set start_obligation = start_obligation - 'minPluginContract'
 -- where start_obligation ? 'minPluginContract';
--- delete from schema_version where version=20261221114404;
+-- delete from schema_version where version=20261222091903;
 -- commit;
 alter table pending_task_deliveries add column plugin_contract_floor jsonb;
