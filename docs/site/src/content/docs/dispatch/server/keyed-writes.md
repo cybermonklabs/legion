@@ -125,11 +125,12 @@ Each item below names a status and code, then its meaning.
 
 A 5xx but `503 CHECK_STATES_UNSETTLED`, a 401, a 408 and a 429 are not stored:
 the key is released and the next attempt runs the request again, unless the request had already committed a write.
-Define is another exception, for a 5xx it answers once it has called its model: that 5xx is stored as its key's answer and replayed, so a repeat does not call the model again ([Define completion and recovery](/legion/dispatch/server/rewrite-and-define/#define-completion-and-recovery)).
+Define is another exception: a 5xx it answers once it has called its model is stored as its key's answer ([Define completion and recovery](/legion/dispatch/server/rewrite-and-define/#define-completion-and-recovery)).
+A repeat is answered that 5xx, or the definition where the run committed one, so a repeat does not call the model again.
 A repeat of a write that committed can answer from its recovery point; if the key holds neither a recovery point nor an answer, the repeat answers `409 KEY_COMMITTED`.
 `503 CHECK_STATES_UNSETTLED` is also stored by the layer (`storedAnswer` in `api/request_keys.go`): a `test` handoff whose wait for its issue's check states ran out, which recorded nothing (`POST /api/v1/issues/{key}/handoffs/{phase}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)), is Dispatch's verdict rather than an outage, so a repeat under the key, such as the one a client sends after its attempt fell silent, is answered that refusal again and never writes the handoff once the states settle later; the caller writes the handoff again under a new key.
 `dispatch handoff-write` reports `CHECK_STATES_UNSETTLED` and exits 1 rather than retrying into a later settle.
-This build's `test` handoff waits for nothing (the check states settler); the layer keeps the rule for a release whose handoff waits.
+This build's `test` handoff does not wait for its issue's check states, so it never answers `503 CHECK_STATES_UNSETTLED` (`recordHandoff` in `api/handoffs.go`); the layer keeps the rule for a release whose `test` handoff waits.
 Four kinds of write that deliver to sessions keep their own recovery point beside the key, so a repeat of `POST /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST /api/v1/issues/{key}/messages`, or a comment (`POST /api/v1/issues/{key}/comments`, `POST /api/v1/artifacts/{id}/comments`), and of the same paths under `/api/v2`, answers what it made as it stands now, under the first's `201`, however the first request ended, and puts on its way whatever delivery a dead process left owed;
 a broadcast's repeat answers at once and sends what it owes behind the answer.
 A comment's or an issue message's replay reads every member fresh and keeps from the first answer only its `advice` and `ask_waiting_on`, and only when that answer was a 2xx.
@@ -150,9 +151,11 @@ Every write that delivers to sessions claims each attempt before its send and se
 The maintenance loop's pass, once a minute, first settles `failed`, with its receipt, every owed attempt nothing can send:
 a mention attempt whose comment no longer holds the mention (`not sent: the comment no longer mentions this target`) or whose document is no longer a project's (`not sent: the document is gone`), each checked again under its owner's lock so a comment that holds its mention again keeps its attempt owed.
 A closed issue is not one of them: a message and a comment on a closed issue are delivered like any other, so an attempt stranded on an issue that closed under it is sent, not settled.
-A document that is no longer a project's owns no receipt, so that settle fails and each pass logs one `level=ERROR msg="dispatch: settle an owed delivery nothing can send"` per such attempt, which stays pending and out of every send batch until an operator restores its document or deletes its rows.
-It then sends each attempt that is still pending under a claim that has lapsed, is its message's or mention's latest, and was opened over a minute ago and inside the 72-hour duplicate window (`DELIVERY_DUPLICATE_WINDOW_MS`), the exact attempt it found under its own attempt number, so the listener drops a frame that did land;
-and the first attempt of a keyed send whose process died between committing its message and opening that attempt.
+A document that is no longer a project's owns no receipt, so that settle fails: the pass logs `level=ERROR msg="dispatch: settle an owed delivery nothing can send"` for the attempt, and the attempt stays pending and out of every send batch until an operator restores its document or deletes its rows.
+The pass reads the attempts nothing can send oldest first, one batch (`deliverySweepBatch`) at a time, so where a read fills its batch, a pass can log one attempt more than once, or not reach it.
+It then sends each owed attempt: one that is still pending, that no sender holds (never claimed, or its claim lapsed), that is its message's latest attempt or its mention's with no later attempt but failed ones, and that was opened over a minute ago and inside the 72-hour duplicate window (`DELIVERY_DUPLICATE_WINDOW_MS`).
+It sends the exact attempt it found, under that attempt's own number and the idempotency key its write gives it, so the listener drops a frame that did land.
+It also sends the first attempt of a keyed send whose process died between committing its message and opening that attempt; only a process of an earlier release leaves such a send, since this release opens attempt 1 in the transaction that stores the message.
 An attempt that cannot be sent never takes a place in a send batch.
 A session send records a delivery attempt for its stored message; the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) and [`message_delivery.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/message_delivery.go) define when it answers and how delivery continues.
 A broadcast answers once its messages are committed, with its deliveries behind the answer.
@@ -163,9 +166,9 @@ The layer reads a keyed body before its handler runs, spooling at most the route
 
 - 1,576,960 bytes for the handoff write (`POST /api/v1/issues/{key}/handoffs/{phase}`, `POST /api/v2/issues/{key}/handoffs`): six times the 256 KiB handoff body cap, plus 4 KiB.
 
-- 6,292,480 bytes for the inline markdown round trip (`POST /api/v1/markdown/round-trip`): six times the 1 MiB document cap plus 1 KiB.
+- 6,292,480 bytes for the inline markdown round trip (`POST /api/v1/markdown/round-trip`, `POST /api/v2/markdown-round-trips`): six times the 1 MiB document cap plus 1 KiB.
 
-- 1,399,128 bytes for the file round trip (`POST /api/v1/markdown/file-round-trip`): the 1 MiB document cap encoded as base64 plus 1 KiB.
+- 1,399,128 bytes for the file round trip (`POST /api/v1/markdown/file-round-trip`, `POST /api/v2/markdown-file-round-trips`): the 1 MiB document cap encoded as base64 plus 1 KiB.
 
 - 1 MiB for every other keyed route.
 
@@ -174,11 +177,14 @@ A first attempt whose body cannot be read is answered `400 REQUEST_BODY_UNREADAB
 A repeat whose body cannot be read while its key's first request is still running is answered `409 KEY_IN_FLIGHT`.
 A body Dispatch cannot spool to its temporary directory is Dispatch's own failure, a 5xx with the key echoed, which the client asks again.
 
-Every answer the layer judged echoes the key back (`Idempotency-Key: <key>`) - not the `400 KEY_INVALID`, the refusal of a caller it could not resolve, or the `413` of a body past its route's limit, each of which it answers before it judges the key, nor, on any route, the `400 REQUEST_BODY_UNREADABLE` it answers itself for a body it could not read; none of these four runs the handler - and `/healthz` answers `idempotency_keys: true` on every build that judges the header - a fact of the binary, so it is true whatever the database or NATS answer, on a `503` too.
-A check tells a Dispatch that runs this layer from one that ignores the header, and would run a retried write a second time, by one or the other: the deploy check reads `/healthz` (`scripts/e2e/lib/dispatch-keyed-comment.ts`).
+Every answer the layer judged echoes the key back (`Idempotency-Key: <key>`).
+The layer echoes no key on four answers, none of which runs the handler: the `400 KEY_INVALID`, the refusal of a caller it could not resolve and the `413` of a body past its route's limit, which it answers before it judges the key, and the `400 REQUEST_BODY_UNREADABLE` it answers itself, on any route, for a body it could not read.
+`/healthz` answers `idempotency_keys: true` on every build that judges the header.
+That member is a fact of the binary, so it is true whatever the database or NATS answer, on a `503` too.
+A check tells a Dispatch that runs this layer from one that ignores the header, and would run a retried write a second time, by the echo or by that member: the deploy check reads `/healthz` (`scripts/e2e/lib/dispatch-keyed-comment.ts`).
 The agents' client reads no `/healthz`: every Dispatch at or above the rollback floor (`91be99d7ce57`, [Running more than one process](/legion/dispatch/server/processes/)) runs this layer on keyed routes, so it sends a failed keyed write again under its key and asks nothing first, whatever the echo says.
 [`answerEvent`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy-client/src/dispatch-http.ts) decides which refusals are final, and each needs the exact key echo.
 An echoed 401 is not final, 408 and 429 are retried, and `409 KEY_IN_FLIGHT` leaves the outcome unsettled.
-Dropping or changing the echo turns an otherwise final refusal back into an unsettled write.
+Once an attempt may have landed, dropping or changing the echo turns an otherwise final refusal into an unsettled write; before that, the write ends with the refusal itself, echo or not ([`write-outcome.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy-client/src/write-outcome.ts)).
 It also reads the echo to judge a 2xx: a 2xx without exactly the write's key is something in Dispatch's place, so a change that drops the echo from a 2xx turns every write's success into an unsettled write.
 

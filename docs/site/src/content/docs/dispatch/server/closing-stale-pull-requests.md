@@ -17,7 +17,8 @@ For other statuses, the issue must advance a live priority, its own or inherited
 An active Legion phase or an admission entry of the issue or its nearest ancestor labelled `legion` keeps the pull request open, as does a live or unresponsive session's claim on the issue.
 Without an Envoy client the step skips idle priority closes; if the listener cannot answer a session lookup, it skips the remaining idle priority closes in that pass.
 
-The step tries unfinished attempts with no refusal, then new `done` and `backlog` entries before new idle priority entries, newest entry first within each group.
+The step first tries unfinished attempts that have no refusal, then new entries.
+Within each of the two groups, `done` and `backlog` entries come before idle priority entries, newest entry first.
 Refused writes, locked or archived pull requests and pull requests whose commit list GitHub refuses for good use the remaining reads, oldest refusal first.
 An unlock or unarchive lets the attempt proceed again.
 A pull request whose commit list GitHub fails to return now, as on an outage status, a timeout or a broken connection, keeps its attempt and is read again on the next pass.

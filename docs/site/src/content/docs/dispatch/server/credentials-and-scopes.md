@@ -57,11 +57,13 @@ The live socket (`GET /ws/live`) re-resolves its caller while it is open, from t
 the upgrade's proof authenticated it and cannot be presented a second time.
 Without `DISPATCH_AGENT_SECRETS_URL` there is no such credential, and a `DPoP` presentation is the `401 UNAUTHORIZED` `invalid bearer token` any Authorization header that is not a bearer has always been.
 
-A broker-issued token acting for its person holds `person`, plus `approve` for a confirmed box sign-in (`brokerTokenActor`).
+A broker-issued token acting for its person holds `person` alone, except a confirmed box sign-in, an approve-only token and a Dispatch sign-in (`brokerTokenActor`).
+A confirmed box sign-in and an [approve-only token](#approve-only-tokens) hold `person` and `approve`.
 A Dispatch sign-in holds the scopes its person approved: `person`, `p0` and `issue-create`, each only if requested and approved, possibly none.
 Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0`; it may also hold `issue-create`, and may request either without `person`.
 A [Legion daemon token](#legion-status-scope) holds `legion-status` alone.
-With it, and only for its own project, the daemon opens and ends that project's one outage issue through `POST /api/v2/projects/{key}/legion-outages`; that route is not a form of issue creation, so `DISPATCH_ISSUE_CREATE_SCOPE` does not govern it and grants nothing else.
+With it, and only for its own project, the daemon opens and ends that project's one outage issue through `POST /api/v2/projects/{key}/legion-outages`.
+That route creates the outage issue without the issue-creation scope check (`refuseIssueCreateWithoutScope`), so `DISPATCH_ISSUE_CREATE_SCOPE` does not govern it.
 The pod the broker's `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names for its account, such as a project's controller pod, gets `issue-create` alone when its trade proves the key bound to its live registration and does not ask for `read`.
 With `DISPATCH_ISSUE_CREATE_SCOPE` on, it creates issues only in the one project it names.
 See [read-only tokens](#read-only-tokens), [results tokens](#results-tokens), [approve-only tokens](#approve-only-tokens) and [delegated tokens](#delegated-tokens) for credentials limited to specific operations.
@@ -135,7 +137,10 @@ The broker mints it from a read entry (`BROKER_EXCHANGE_READ_ACCOUNTS`):
 that token holds the OAuth scope `read` alone and the project scope `none`, names a service and a fixed session, and names no person and no project.
 The broker refuses a result entry's request for `read` with `invalid_scope`; it never narrows a [results token](#results-tokens).
 It refuses `read` with `invalid_request` on an exchange for a job entry's token, which it mints whole, with no scope, and on one for a Dispatch sign-in's token, which it mints whole with its approved scopes (`Provider.decide`), and on a trade for the approve capability's proxy placeholder, since a trade narrowed to reading approves nothing, before it reads the trade's holder proof (`Provider.exchangeGrant`, `placeholderReadRefused`), all in `internal/cipher/oauth/exchange.go`.
-A trade for a registered session's [delegated token](#delegated-tokens) takes no `scope` and no `as_of`: the exchange hands it to the delegation grant before it decides anything else (`Provider.exchangeGrant`), which reads the actor token and then refuses any form field but that trade's own with `400 invalid_request`, `DELEGATION_REQUEST_INVALID` (`delegationGrant` and `delegationProfile` in `internal/cipher/oauth/delegation.go`); where that actor token is live and the request's DPoP proof fails, the proof's refusal, `invalid_dpop_proof`, answers in its place (`writeDelegationError`).
+A trade for a registered session's [delegated token](#delegated-tokens) takes no `scope` and no `as_of`.
+The exchange hands such a trade to the delegation grant before it decides anything else (`Provider.exchangeGrant`).
+The delegation grant reads the actor token and then refuses any form field but that trade's own with `400 invalid_request`, `DELEGATION_REQUEST_INVALID` (`delegationGrant` and `delegationProfile` in `internal/cipher/oauth/delegation.go`).
+Where that actor token is live and the request's DPoP proof fails, the broker answers the proof's refusal, `invalid_dpop_proof`, instead of `DELEGATION_REQUEST_INVALID` (`writeDelegationError`).
 For every other exchange requesting `read`, the broker keeps the session, person or service, and projects the original exchange would have named.
 It uses the narrowed project scope `read-named`, `read-person` or `read-none` and can include a cut (`as_of`), the past time the token reads at.
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesReadOnly` set, so Dispatch accepts such a token and marks its credential read-only (`model.Credential.ReadOnly`), with its cut (`model.Credential.Cut`).
@@ -149,7 +154,8 @@ Every other route of the table but a caller-introspection route, a read that set
 A read-only token that carries a cut [reads at that past time](/legion/dispatch/server/reads-at-a-past-time/#read-only-tokens-with-a-cut).
 A `/api/v1` read that answers `as_of` answers it as of its cut, and `GET /api/v1/whoami` and its `/api/v2` successor `GET /api/v2/me` name the cut.
 Caller-introspection routes answer it with no cut.
-Every other read and `GET /ws/live` answer it `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) instead, naming the cut, rather than answer it with the present.
+Every other read but the read of several records, and `GET /ws/live`, answer it `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) instead, naming the cut, rather than answer it with the present.
+The two mounts of the read of several records (`GET /api/v1/reference-reads` and `GET /api/v2/reference-reads`) admit the token, and each single read they run answers it as its own route does: at the cut where that route answers `as_of`, and otherwise with `403 AS_OF_TOKEN_NOT_SERVED` in that member's body.
 No `/api/v2` route answers `as_of`.
 Both refusals come before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler, so a refused request claims no key and writes nothing but the record of the token's use:
 a broker token's spent DPoP proof, which the token's verification records before the refusal, or a personal token's last use.
@@ -192,7 +198,9 @@ While it holds, a results read cannot read the repository or a commit's pull req
 each check it could change reads `unknown` for `read_failed`, never another commit (`GET /api/v1/issues/{key}/results`, described in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 A failed read of the repository holds no later read off GitHub, so the next read asks again, while a writer's failed ask of a commit's pull requests ends its claim failed, and until the claim's five minutes end (`delivery.CommitPullReadStaleAfter`) a read of that commit asks GitHub nothing and reads its discovery as failed;
 a check CI proves answers `unread` (`github_unreadable`); the CI reconcile's pass ends at the limit; and each step of the delivery reconcile is refused.
-No cap bounds a read-only caller's reads.
+No cap bounds how many reads a read-only caller makes.
+One Dispatch process runs at most `resultsComputationConcurrency` results reads that can ask GitHub at once, every caller's together, and a further read waits for one of them to end (`takeResultsRead`).
+That bound limits how many reads run at once, not how many a caller makes.
 The undo is to end the poll, or to end the read-only token, by its kind:
 
 - A personal token: `DELETE /api/v1/me/agent-tokens/{id}`, after which the server answers `401 TOKEN_REVOKED` (`revokeAgentToken` and `personalTokenActor`, `internal/dispatch/api/agent_tokens.go`).
@@ -233,7 +241,7 @@ It may call every semantic session read under the route's ordinary scopes, visib
 That includes the computations that store nothing which a session's token calls: the markdown and file round trips, the related search, a result's dry run (`POST /api/v1/issues/{key}/results/dry-run`, `POST /api/v2/issues/{key}/results/dry-run`), the delivery rank (`POST /api/v1/projects/{key}/delivery-rank`, `POST /api/v2/projects/{key}/delivery-rank`) and the delivery rank across projects (`POST /api/v1/delivery-rank`, `POST /api/v2/delivery-rank`).
 A dry run records no result and appends no event, and the delivery rank still answers only for the token's own project (`403 PROJECT_SCOPE` for another).
 The delivery rank across projects reads only the issues of the projects the subject may see, as it does for any caller.
-The write restriction does not narrow those reads to the delegated project.
+The write restriction does not narrow those reads to the delegated project: they read as the subject's token scoped to that project would, which reaches no other private project.
 State-writing GETs remain closed, because each writes a row a read may not: the going-request stream (`GET /api/v1/going/requests/{id}/stream`, `GET /api/v2/going-requests/{id}/stream`) and `GET /api/v1/delivery/{timeline,measures,pipeline}` with their `/api/v2` twins.
 The live socket and document-editing sockets remain closed too.
 It may make only these text answer writes:
@@ -312,7 +320,7 @@ A kind that Dispatch cannot read refuses the request, and the request does not r
 `gateApproveOnlyAskAnswer` in [`approve_policy.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/approve_policy.go) routes a read failure through `writeHandlerError` in [`handler_errors.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/handler_errors.go), and answers `503 DATABASE_UNAVAILABLE` when Dispatch has no database.
 A request with no key does no keyed lookup, so it keeps the refusals the engine gave it.
 On `/api/v2`, `PUT /api/v2/asks/{id}/state` holds a body that repeats the answer the person gave, which is a genuine no-op that answers `200` and writes nothing for the person's own credential, to the same `403`.
-On `/api/v1`, an answer that names no `expected_answer_at` to an answered ask is never a no-op: the engine's existing-answer conflict (`409 ASK_CLOSED`) comes before the kind is read.
+On `/api/v1`, an answer that names no `expected_answer_at` to an answered ask is never a no-op: the engine's existing-answer conflict (`409 ASK_CLOSED`) comes before its check of the ask's kind (`approveOnlyAnswerRefusal`).
 Both refuse the write, but not the same way.
 A service whose verifier does not set the switch answers such a token `401`, and the NATS auth service refuses it as `not_a_session`.
 
@@ -320,10 +328,12 @@ A service whose verifier does not set the switch answers such a token `401`, and
 
 A caller-introspection route tells a caller what its own credential may do, so every credential class reaches it: its row states `CallerIntrospection` (`routeRow.CallerIntrospection`, in its file under `internal/dispatch/api`).
 `refuseLimitedToken` resolves a personal token as on every route and then runs the route for every caller, so a delegated token, a results token, an approve-only token, a read-only token and one that carries a cut each reach its handler, which applies the credential's own limits inside its answer.
-Such a route answers a token that carries a cut with no cut, and refuses an `as_of` key `400 QUERY_KEY_UNKNOWN`, as every `/api/v2` route that declares none does.
+Such a route answers a token that carries a cut with no cut, and refuses an `as_of` key `400 QUERY_KEY_UNKNOWN`, as every route whose query the decoder reads does (`apiRoute.decoded`).
+A `/api/v2` route whose query the decoder does not read refuses `as_of` with `400 AS_OF_NOT_SERVED` instead (`apicode.AsOfNotServed`).
 The mark changes neither the route's authentication requirement nor its resource kind, so such a route that is not public still answers a request with no credential `401`.
 [`callerIntrospectionRoutes`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/read_classes.go) defines which routes may state it, and `readClassRefusals` refuses any such route that also declares `CreatesCredential` or `CreatesCredentialStates`.
-The mounted routes and their refusal codes are generated in the [HTTP API reference](/legion/dispatch/reference/api/).
+The mounted routes are generated in the [HTTP API reference](/legion/dispatch/reference/api/).
+The refusal codes of each `/api/v2` operation are in its `x-refusal-codes` member in the OpenAPI document (`GET /api/v2/openapi`), not in that reference.
 The `/api/v2` document lists none of the limited-token codes on such a route's operation (`openAPIOperationCodes`).
 
 ## Job tokens
@@ -350,7 +360,8 @@ A Legion daemon's own broker token holds the OAuth scope `legion-status` and no 
 The broker grants that scope only to the token of an account entry whose fixed session is `legion-daemon:<PROJECT>` of the entry's own project, and Dispatch reads it only on a token scoped to one project.
 No other credential holds it: a personal token cannot (`400 TOKEN_SCOPES_INPUT`), and no credential holds it beside `person`.
 Dispatch reads it as the proof of the daemon's own token on each write of an issue's records that asks [`isIssueDaemon`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/issue_role_holders.go), itself or through `requireIssueDaemon`, such as its step records, their ratings and experiments, its plans, its attestation records, its role holders and its handoffs' `step_session`.
-`isIssueDaemon` is the check each of those writes makes of its writer, and two writes ask more: a handoff's `step_session` takes only the issue's own daemon on its own broker token, which proves its session (`handoffStepSession` in `internal/dispatch/api/handoffs.go`, `403 HANDOFF_FORBIDDEN`), and where the project's `proven_sessions` is on, a write of role holders takes only a proven session (`403 ROLE_HOLDER_NOT_PROVEN`, `internal/dispatch/api/issue_role_holders.go`).
+A handoff's `step_session` takes only the issue's own daemon on its own broker token, which proves its session (`handoffStepSession` in `internal/dispatch/api/handoffs.go`, `403 HANDOFF_FORBIDDEN`).
+Where the project's `proven_sessions` is on, a write of role holders takes only a proven session (`403 ROLE_HOLDER_NOT_PROVEN`, `internal/dispatch/api/issue_role_holders.go`).
 A step record and its commits, for a run of role `acceptance` alone, may also be written by the issue's assignee on a credential that holds the `person` scope (`requireStepWriter`, `refuseAllButTheAssignee` in `internal/dispatch/api/steps.go`).
 A broker token that proves the daemon's session but holds no `legion-status` writes none of those records as the daemon.
 A Legion issue's status, its `legion` label and its parent are written by every credential that may write the project, as any other issue's are.
@@ -360,7 +371,8 @@ A Legion issue's status, its `legion` label and its parent are written by every 
 Under the general access test, an ordinary credential that names one project may write every project's objects that a credential naming no project may write, except the objects of a private project that the credential does not name.
 Results and delegated tokens are narrower: their writes stay in their own project, with the delegated message-delivery exception described [above](#delegated-tokens).
 One function holds that test: `access.CredentialCovers` (`internal/dispatch/access/credential.go`).
-Each caller passes it the visibility of the target's project (`projects.visibility`), which it reads in the statement or the transaction that reads that project, before the route writes anything.
+Each write check passes it the visibility of the target's project (`projects.visibility`), which it reads in the statement or the transaction that reads that project, before the route writes anything.
+The project's delivery rank (`POST /api/v2/projects/{key}/delivery-rank` and its `/api/v1` mount), which is a read, passes `true` instead: it asks whether the credential's list covers its own project as if that project were private, the strictest case (`postDeliveryRank`).
 A write to a private project that the credential does not name writes nothing.
 The caller gets exactly the answer, in status, code and message, that it gets at the same check for a target that does not exist, so it cannot tell the two apart.
 Issue creation adds a check that the general access test does not make (`refuseIssueCreateWithoutScope` in [`issue_create_scope.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/issue_create_scope.go)).
@@ -373,24 +385,25 @@ a `GET` route declares nothing), in one of the classes of `writeScope`, whose co
 *the calling session's* — a write that belongs to the calling session rather than to any project, which the [session check](#session-scope) or the route itself holds to its caller (a reply to a delivery is the reply of the session it went to, of the live holder the listener's role lookup names for a delivery sent for a `role:` route, or of a successor the listener names for one sent to a `session:` route);
 *the deployment's* — a write that belongs to the deployment rather than to any project, such as a project's creation or a change to a deployment-wide setting;
 and *none* — a route that writes nothing and reads no row, whose answer it computes from its body alone (`scopeNoWrite`).
-`Register` wraps every mutating route in three checks (`internal/dispatch/api/project_scope.go`), which run after the caller is resolved and before the handler, so no route is left to check any of them for itself.
+`Register` wraps every mutating route in three checks (`internal/dispatch/api/project_scope.go`), which run after the caller is resolved and before the handler.
+The sign-in check holds every such route, the project check the routes classed *a project's* and *the deployment's*, and the session check the routes classed *the calling session's* whose path names a session.
+A project or a session that a request's body names is checked further in, by the handler or by the `/api/v2` authority gate (`gateV2Authorities`), and a route classed *none* has no write to check.
 
-The project check resolves the project the addressed object belongs to
-— an issue key, a project key, an artifact id, an ask id, a comment id or a message id, each by one read
-— and lets through a target of every project that `access.CredentialCovers` covers.
+The project check resolves, by one read, the project of the object that the request's path names (`resolverOf` holds the resolver of each kind of object), and lets through a target of every project that `access.CredentialCovers` covers, except an ask that the path names by its id, or the issue of a comment's create, where its caller does not see it (`withinSeenTarget`).
 It fails closed, so a target that resolves to no project at all (an object belonging to none) or to nothing at all (no such row, or an id Postgres will not read as a uuid) is still refused: `403 PROJECT_SCOPE`, or, for a [delegated token](#delegated-tokens)'s write on a route not marked `DelegationRead`, `403 DELEGATION_ONLY_TOKEN` (`projectScopeRefusal` in `internal/dispatch/api/delegation_policy.go`).
 A `403 PROJECT_SCOPE` names the project the credential names, and nothing of the credential.
 An object of a private project that the credential does not name gets the same refusal, with the same message.
-A write whose path names a document by its id is the one write where the check also reads the caller's own projects: when the person that the credential acts for is not on the access list of a private project that the credential names, a document of that project gets `403 PROJECT_SCOPE` from every credential the project check judges, a delegated token's included.
+A write whose path names a document by its id is held to the caller's own projects too: when the person that the credential acts for is not on the access list of a private project that the credential names, a document of that project gets `403 PROJECT_SCOPE` from every credential that names one project and reaches the check (`callerProject`), a delegated token's included.
 Every such credential but a delegated token gets that same answer for an id no document has.
-Every other write that the credential's list covers passes the project check, whatever its person reads.
+Apart from those three writes, of a document or an ask named by its id and of a comment's create on an issue, every write that the credential's list covers passes the project check, whatever its person reads.
 A document that such a write names by its issue's or its project's key is then answered by the document check with the `404` of a document, an issue or a project that does not exist, while a key nobody holds is refused by the project check.
 So a scoped caller can tell an object that it may write from an id nobody holds: a write to the one reaches its handler, and a write to the other is refused.
 It cannot tell an id nobody holds from an object of a private project that it does not name.
 Failing closed does not close that existence oracle and does not claim to.
 Nothing is read out that way: no GET route is project-scoped.
-Each resolver sends the raw path value to Postgres, as the handler behind it does, so the check reads a path exactly as the handler then addresses its row by it
-— Postgres's uuid parser takes a hyphen after any group of four digits, and a check that parsed ids in Go admitted those spellings unjudged.
+Each resolver sends Postgres the path value as the prefix layer left it (`resolveIDPrefixes`), the value the handler behind it sends too, so the check reads a path exactly as the handler then addresses its row by it.
+That layer rewrites an id written as a unique prefix to the whole id, and an `{id}` that Go's `uuid.Parse` reads to its canonical spelling, and leaves any other value as written.
+Postgres's uuid parser also takes spellings that `uuid.Parse` refuses, such as a hyphen after any group of four digits, so a check that parsed ids in Go would resolve nothing where the handler resolves a row.
 A deployment-wide write is `403 PROJECT_SCOPE_DEPLOYMENT`, naming the credential's project and the route:
 a credential that names one project may not create another or change a setting that is not any project's.
 `POST /api/v1/issues` takes its project from the body rather than from its address, so its handler makes the same check the moment that project is settled
@@ -398,14 +411,15 @@ a credential that names one project may not create another or change a setting t
 The checks before it read no project, so a credential that names one project gets one answer for a private project that it does not name and for a project that does not exist, whatever else the body holds: at that check, `404 NOT_FOUND`, and a create with no title gets it too.
 A project key that is empty or is not a project key keeps its `400`, and a credential that names no project is answered as before.
 `POST /api/v1/going/requests` takes its project from the body too, and its handler makes the same check before it records the question.
-A credential that names one project may ask of any project, and of every project at once.
+A credential that names one project may ask of every project that `access.CredentialCovers` covers, and of every project at once.
 Such a credential gets `404 PROJECT_NOT_FOUND` for a private project that it does not name and for a project that does not exist, with one body for both.
 A credential that names no project is answered as before: its question of a project that does not exist is recorded.
 A dependency target (`needs` or `blocked_by`) and a parent may each be an issue of any project.
 The issue create and `PATCH /api/v1/issues/{key}` make the same check for the parent and for each dependency target, before any lock is taken (`foreignDependencyTargets`) and again under the locks (`writeBlockedBy` for a target, and `validateIssueParent` or the create's own read of its parent for the parent).
 For a credential that names one project, the first check reads every key in one statement and refuses the first key that no issue holds or that is of a private project the credential does not name, in the order that the reads under the locks ask: the parent, then the targets in key order.
 Such a parent is `400 PARENT_INPUT` and such a target uses the selected dependency member's refusal, each with the message of a key that does not exist.
-The check comes before a create's near-copy gate and its other checks of the body, and before a `PATCH` settles the documents of an issue it closes, so a key that does not exist and a private key get one answer whatever else the body holds.
+The check comes before a create's near-copy gate and before a `PATCH` settles the documents of an issue it closes.
+No check that comes before it reads an issue those keys name, so a key that does not exist and a private key get one answer whatever else the body holds.
 Issue creates and patches accept `needs` and `blocked_by` as names for the same dependency list.
 A non-null `needs` takes precedence unless both members carry identical JSON bytes.
 Identical bytes select `blocked_by`, retaining its input and JSON-decoder refusals; equal decoded lists with different whitespace or escape bytes select `needs`.
@@ -434,9 +448,9 @@ An acceptance write of `PATCH /api/v1/issues/{key}` (`refuse_open_foreign_childr
 
 ## Session scope
 
-The session check holds the rows classed *the calling session's* whose path names a session
-— the `agents/{session_id}` writes and `PUT /api/v1/me/agents/{session_id}/state` — to the session the caller's credential proved:
-addressing another session's conversation is `403 SESSION_SCOPE`, naming the route and the session addressed and pointing at `GET /api/v1/whoami` for the session the credential acts for.
+The session check holds the rows classed *the calling session's* whose path names a session and that declare no OAuth scope, such as `POST /api/v1/agents/{session_id}/artifacts`, to the session the caller's credential proved (`withinSessionScope`):
+addressing another session's conversation there is `403 SESSION_SCOPE`, naming the route and the session addressed and pointing at `GET /api/v1/whoami` for the session the credential acts for.
+A row of that class that declares an OAuth scope, such as `PUT /api/v1/me/agents/{session_id}/state`, passes whatever session the credential proved: a person writing there writes into a session that is not their own.
 Only a broker-issued token proves a session;
 a cookie, a personal token, a Kubernetes service-account token and the shared token prove none and are untouched, so a person still uploads into the conversation they name.
 
@@ -446,8 +460,11 @@ The sign-in check refuses writes by broker tokens that name a service but no per
 This exception admits both kinds of [job token](#job-tokens), the `named` exchange account token that names no person, and a [delegated token](#delegated-tokens) whose subject names a service and no person, since Dispatch reads every broker project scope as its base (`oauthwire.BaseProjectScope`), `delegated` and `read-named` as `named`.
 So it refuses an access token the broker issued to a machine nobody has signed in on, whose project scope is `person`, with `403 SIGN_IN_REQUIRED`, naming that service and `agent-secrets login`, the command that signs a person in on the machine.
 The rule names the project scopes that write (`writingServiceScopes` in `internal/dispatch/api/project_scope.go`) and refuses every other, so it fails closed: a project scope the broker answers later is refused until this rule names it or `oauthwire.BaseProjectScope` reads it as one this rule names.
+It never refuses a read-only token, whatever its project scope (`signInRequired`): the limited-token gate refuses such a token's writes before this check (below).
 It stands in front of every mutating route whatever its class, and outermost of the three, so such a caller is told it may make no write at all rather than which project the write it tried belongs to.
-Its reads are untouched: the machine reads everything its session may read, and what it may not do is write, because nobody signed in on that machine and no job entry lists it, so nobody stands behind the write.
+Its `GET` reads are untouched: the machine reads through every `GET` route its session may read.
+A read sent as a `POST`, such as the delivery rank across projects (`POST /api/v2/delivery-rank`), is refused as a write is, since the check stands in front of every route that is not a `GET`.
+What it may not do is write, because nobody signed in on that machine and no job entry lists it, so nobody stands behind the write.
 A broker token that names a person, a job's token and every other credential pass this check.
 The broker can mint a `named` token without a person or project from a `BROKER_EXCHANGE_ACCOUNTS` entry of the form `<service account>==`.
 That token passes the sign-in check, and each write records the token's session acting for its service account rather than a person.
@@ -460,11 +477,13 @@ Signing a person in does not change what that token can do.
 
 The project check is a no-op for a credential that carries no project
 — a browser cookie, a personal agent token, a Kubernetes service-account token, the shared token, an access token the broker scoped to a person rather than to one project, and a `named` token of an account entry that names no project.
-The session check is a no-op only for a credential that proves no session
-— a browser cookie, a personal agent token, a Kubernetes service-account token and the shared token; every broker-issued token proves its session, and the session check holds it to that session's own rows.
+The session check is a no-op for a credential that proves no session
+— a browser cookie, a personal agent token, a Kubernetes service-account token and the shared token — and on a row that declares an OAuth scope.
+Every broker-issued token proves its session, and the session check holds it to that session on every row it covers that declares no OAuth scope ([session scope](#session-scope)).
 That is the rule and not a transitional measure: every caller that exists today writes exactly what it wrote before.
 A read-only token may carry a project, as a token narrowed from one scoped to a project does.
 Only a caller-introspection `POST` can take it past the limited-token gate to the write layers.
-A job's `public` token carries no project either, so the project check is a no-op for it, and the session check holds it to the session it proved, as it holds every broker token.
+A job's `public` token names no one project either, so the project check is a no-op for it: the private projects of its list limit no write.
+It holds no OAuth scope, so it reaches no row that declares one, and the session check holds it to the session it proved on each row it reaches whose path names a session.
 A job's `named` token carries its one project, and the project check judges it as it judges a person's named token for that project.
 
