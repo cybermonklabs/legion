@@ -2,6 +2,7 @@ package bus
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -273,13 +274,14 @@ func TestPublishConfirmedReadsTheStateBeforeThePublish(t *testing.T) {
 
 // A forward publishConfirmed cannot confirm - the server reported another subject's violation
 // during it - still counts as delivered when the stream's acknowledgement arrives, since it
-// proves the forward reached the stream.
+// proves the forward reached the stream. The forward's window runs to the give-up, so only that
+// acknowledgement ends its wait.
 func TestAnUnconfirmedForwardTheStreamStoredIsDelivered(t *testing.T) {
 	t.Parallel()
 	conn := answeringServer(t, "notifications.other", storedAck)
 	client := &Client{Conn: conn}
 
-	forward, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), 2*time.Second, Keep{})
+	forward, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), testwait.UntilGiveUp(t), Keep{})
 	if err != nil {
 		t.Fatalf("an unconfirmed forward was refused outright: %v", err)
 	}
@@ -289,16 +291,23 @@ func TestAnUnconfirmedForwardTheStreamStoredIsDelivered(t *testing.T) {
 }
 
 // An unconfirmed forward the stream never acknowledged is not stored, and says why it is
-// unconfirmed: the listener reports it delivery_failed rather than delivered.
+// unconfirmed: the listener reports it delivery_failed rather than delivered. The forward's window
+// is a context of the row's own (StartRequestStoredWithin) with the give-up's deadline, so the
+// start's read of the connection and its flush wait for their answers, and the row ends that window
+// once the start has returned: the server sends no acknowledgement (answeringServer), so a Wait
+// left to the window's end would only take longer to read the same nothing.
 func TestAnUnconfirmedForwardWithoutTheStreamsAcknowledgementIsNotStored(t *testing.T) {
 	t.Parallel()
 	conn := answeringServer(t, "notifications.other", "")
 	client := &Client{Conn: conn}
 
-	forward, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), 300*time.Millisecond, Keep{})
+	window, endWindow := context.WithCancel(rowWait(t))
+	defer endWindow()
+	forward, err := client.StartRequestStoredWithin(window, "notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), Keep{})
 	if err != nil {
 		t.Fatalf("an unconfirmed forward was refused outright: %v", err)
 	}
+	endWindow()
 	_, err = forward.Wait()
 	if !errors.Is(err, ErrPublishUnconfirmed) || !errors.Is(err, ErrForwardNotStored) {
 		t.Fatalf("an unconfirmed forward with no acknowledgement returned %v, want the unconfirmed error wrapped by ErrForwardNotStored", err)
@@ -314,16 +323,14 @@ const storedAck = `{"stream":"ENVOY_NOTIFICATIONS","seq":1}`
 // ErrDuplicateWithoutSequence, rather than wait out the forward's window for an answer that does
 // not come; the check is that Wait returned before the forward's own deadline, which a wait for
 // the window's end cannot. A reply that names no stream is no acknowledgement, whatever else it
-// says, and Wait passes it over for the stream's acknowledgement after it.
+// says, and Wait passes it over for the stream's acknowledgement after it. Each forward's window
+// runs to the give-up, so only a wait that does not end on the answer reaches it.
 func TestAForwardsWaitReturnsTheStreamsVerdict(t *testing.T) {
 	t.Parallel()
-	// window is long beside any answer's time on a loaded runner, so only a wait that does not end
-	// on the answer reaches it.
-	const window = 30 * time.Second
 	forward := func(t *testing.T, ack string) (StoredAck, bool, error) {
 		t.Helper()
 		client := &Client{Conn: answeringServer(t, "", ack)}
-		pending, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), window, Keep{})
+		pending, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), testwait.UntilGiveUp(t), Keep{})
 		if err != nil {
 			t.Fatalf("the forward was refused outright: %v", err)
 		}
@@ -338,7 +345,7 @@ func TestAForwardsWaitReturnsTheStreamsVerdict(t *testing.T) {
 		t.Fatalf("a duplicate with no sequence = %+v (%v), want ErrForwardNotStored wrapping ErrDuplicateWithoutSequence", got, err)
 	}
 	if !beforeDeadline {
-		t.Fatalf("the wait for a duplicate with no sequence ended at its %s window's deadline, want it to end on that answer", window)
+		t.Fatal("the wait for a duplicate with no sequence ended at its window's deadline, the give-up, want it to end on that answer")
 	}
 	got, _, err = forward(t, `{"stream":"","seq":7,"duplicate":true}`+"\n"+`{"seq":0,"duplicate":true}`+"\n"+`{"stream":"ENVOY_NOTIFICATIONS","seq":7,"duplicate":true}`)
 	if err != nil || got != (StoredAck{Sequence: 7, Duplicate: true}) {

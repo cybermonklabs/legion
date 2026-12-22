@@ -75,6 +75,7 @@ type connectOpts struct {
 	signalledRecordRead         func(found error)
 	afterPublishTransport       func(topic string, jetStream bool)
 	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
+	closeSettleWaiting          func()
 	background                  bool
 	silentCutDetection          bool
 	silentCutPingInterval       time.Duration
@@ -229,8 +230,8 @@ func (wallClock) WithTimeout(parent context.Context, timeout time.Duration) (con
 	return context.WithTimeout(parent, timeout)
 }
 
-// WithPublishAcknowledgementClock overrides the clock that bounds stored publishes and the
-// waits for a stream acknowledgement in a publish window.
+// WithPublishAcknowledgementClock overrides the clock that bounds stored publishes, the waits for a
+// stream acknowledgement in a publish window and a window Request's timeout (window.Request).
 func WithPublishAcknowledgementClock(clock AcknowledgementClock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.publishAcknowledgementClock = clock })
 }
@@ -874,10 +875,14 @@ type Client struct {
 	// close sets off, so a caller that returned before that work ran is caught reading too early.
 	// closeSettleBound, when above zero, replaces failedStartCloseBound in closeSettled; it is zero
 	// outside tests (WithCloseSettleBound, export_test.go), so a test that holds a close can hold it
-	// longer than the production bound without the bound ending the wait first.
-	closedHook       func()
-	closeSettleBound time.Duration
-	mu               sync.Mutex
+	// longer than the production bound without the bound ending the wait first. closeSettleWaiting,
+	// when not nil, runs as closeSettled begins its wait for the close's handling, its bound armed;
+	// it is nil outside tests (WithCloseSettleWaiting, export_test.go), so a test sees the start
+	// waiting on the close it holds.
+	closedHook         func()
+	closeSettleBound   time.Duration
+	closeSettleWaiting func()
+	mu                 sync.Mutex
 
 	// eventWork counts the goroutines the client's connection events start, each recovery
 	// (recover, from onClosed and onReconnect) and the goroutine that works through the queued
@@ -1414,6 +1419,7 @@ func startClient(ctx context.Context, urls []string, ownsStream bool, opts conne
 		requestExpiry:               opts.requestExpiry,
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
+		closeSettleWaiting:          opts.closeSettleWaiting,
 		stopCh:                      make(chan struct{}),
 		logger:                      opts.logger,
 	}

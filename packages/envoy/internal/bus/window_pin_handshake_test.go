@@ -258,11 +258,13 @@ func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 // budget (outbox's probeTimeout, 2 s), as the batch's probe of a connection whose sends failed is,
 // on the client's window clock, which the row never moves, so only the lock decides when it answers.
 //
-// The controls: nats.go's lock is held while the send and the Probe wait (RequireLockHeld), and both
-// answer once the lock is let go. The negative control is a pin that reads nats.go's status within
-// 100 ms on every send: it takes the held write for a lost connection, and the send and the Probe
-// answer ErrUnavailable, which costs the outbox the publisher hold for a connection that never
-// dropped.
+// The controls: the send and the Probe are each inside a call to nats.go that takes its connection
+// lock (natsCallsOf), the send's PublishMsgAsync and the Probe's flush, before the row reads that
+// neither has answered, while nats.go's lock is held (RequireLockHeld), so neither can answer before
+// the lock is let go; and both answer once it is. The negative control is a pin that reads
+// nats.go's status within 100 ms on every send: it takes the held write for a lost connection, and
+// the send and the Probe answer ErrUnavailable, which costs the outbox the publisher hold for a
+// connection that never dropped.
 //
 //nolint:paralleltest // its negative control reads nats.go's status within 100 ms of the wall clock on every send, which parallel load pushed past (#5217).
 func TestAWindowDoesNotTakeAHeldWriteForALostConnection(t *testing.T) {
@@ -282,7 +284,17 @@ func TestAWindowDoesNotTakeAHeldWriteForALostConnection(t *testing.T) {
 	go func() { sent <- <-w.PublishAsync(item) }()
 	probed := make(chan error, 1)
 	go func() { probed <- w.Probe(2 * time.Second) }()
-	testwait.Span(t, 300*time.Millisecond, "a send or a probe kept waiting for nats.go's connection lock leaves no state to read: neither the window nor nats.go counts the callers the lock holds back, the client does real NATS I/O, which synctest cannot hold, and no later action of the row is ordered behind a call the lock holds")
+	testwait.Until(t, "the send and the Probe each to be inside a call to nats.go that waits for the lock the write holds (the last read is how many are)", func() (int64, bool) {
+		select {
+		case err := <-sent:
+			t.Fatalf("the send answered %v while the write held nats.go's lock, want it to wait for the link", err)
+		case err := <-probed:
+			t.Fatalf("the probe answered %v while the write held nats.go's lock, want it to wait for the link", err)
+		default:
+		}
+		calls := natsCallsOf(w)
+		return calls, calls == 2
+	})
 	testnats.RequireLockHeld(t, conn)
 	select {
 	case err := <-sent:

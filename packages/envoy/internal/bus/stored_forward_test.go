@@ -12,10 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A forward counts once the stream stores it: no session subscribes to its agent subject any more
-// (INFRA-771), so StartRequestStoredTo's wait returns nil on the stream's acknowledgement, well
-// inside the window, and stores the forward once however often it is sent (its Nats-Msg-Id). On a
-// subject no stream captures and nobody subscribes it returns ErrForwardNotStored.
+// A forward counts once the stream stores it: no session subscribes to its agent subject any more,
+// so StartRequestStoredTo's wait returns nil on the stream's acknowledgement, well inside the
+// window, and stores the forward once however often it is sent (its Nats-Msg-Id). On a
+// subject no stream captures and nobody subscribes it returns ErrForwardNotStored, wrapping the
+// server's no-responders answer. Each window runs to the give-up, so only the server's answer ends
+// a wait.
 func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) {
 	t.Parallel()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.Answered(t)...)
@@ -33,10 +35,10 @@ func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) 
 		PayloadSummary: "a stored forward to a session's agent subject",
 		TraceID:        "trace_stored_only",
 	}
-	const window = 2 * time.Second
 	subject := contracts.LegacyAgentSubject("ses_serving_port")
 	var acks []bus.StoredAck
 	for range 2 {
+		window := testwait.UntilGiveUp(t)
 		started := time.Now()
 		forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window, bus.Keep{})
 		if err != nil {
@@ -65,12 +67,12 @@ func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) 
 	}
 
 	const uncaptured = "test.uncaptured.serving-port"
-	forward, err := client.StartRequestStoredTo(uncaptured, item, bus.ForwardMsgID(item.DedupeKey, uncaptured), 300*time.Millisecond, bus.Keep{})
+	forward, err := client.StartRequestStoredTo(uncaptured, item, bus.ForwardMsgID(item.DedupeKey, uncaptured), testwait.UntilGiveUp(t), bus.Keep{})
 	if err != nil {
 		t.Fatalf("StartRequestStoredTo on %s: %v", uncaptured, err)
 	}
-	if _, err := forward.Wait(); !errors.Is(err, bus.ErrForwardNotStored) {
-		t.Fatalf("the wait of a forward no stream stores = %v, want ErrForwardNotStored", err)
+	if _, err := forward.Wait(); !errors.Is(err, bus.ErrForwardNotStored) || !errors.Is(err, natsgo.ErrNoResponders) {
+		t.Fatalf("the wait of a forward no stream stores = %v, want ErrForwardNotStored wrapping the server's no-responders answer", err)
 	}
 }
 
@@ -147,7 +149,7 @@ func TestAWindowRequestRefusesAForwardWithoutAMsgID(t *testing.T) {
 }
 
 // A forward whose flush times out is refused by StartRequestStoredTo itself, before any wait, and
-// within the window the caller gave rather than the client's default 10 s flush: the forward is
+// within the window the caller gave rather than the client's own bound: the forward is
 // still buffered on this side of a stalled connection and is not known to have reached anyone, so
 // the listener reports it delivery_failed at once rather than holding the role send open. Driven
 // for real: the server's traffic is frozen, so the client stays CONNECTED, buffers the publish,
@@ -173,7 +175,7 @@ func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing
 		TraceID:        "trace_stalled",
 	}
 	// Control: the same subject and envelope are stored while the server runs.
-	forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), 2*time.Second, bus.Keep{})
+	forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), testwait.UntilGiveUp(t), bus.Keep{})
 	if err != nil {
 		t.Fatalf("StartRequestStoredTo against a healthy server: %v", err)
 	}
@@ -202,7 +204,13 @@ func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing
 	if errors.Is(err, bus.ErrWindowEndedBeforePublish) {
 		t.Fatalf("StartRequestStoredTo error = %v, which is ErrWindowEndedBeforePublish, but the publish was made and only its flush timed out", err)
 	}
-	if elapsed < window || elapsed > 2*time.Second {
-		t.Fatalf("StartRequestStoredTo returned after %s; the flush must be bounded by the %s window, not the client's 10s default", elapsed, window)
+	if elapsed < window {
+		t.Fatalf("StartRequestStoredTo returned after %s, before its %s window ended", elapsed, window)
+	}
+	// The client's own bound (WithRequestWait, which bus.Answered sets to the time left to the
+	// give-up) is what a forward that ignored the window it was given would take, so such a forward
+	// would answer only once that much time had passed.
+	if own := client.RequestWait(); own > 0 && elapsed >= own {
+		t.Fatalf("StartRequestStoredTo returned after %s, its client's own bound of %s; the flush must be bounded by the %s window, not the client's own", elapsed, own, window)
 	}
 }

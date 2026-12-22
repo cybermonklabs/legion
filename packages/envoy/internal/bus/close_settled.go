@@ -65,12 +65,11 @@ func (c *Client) closeFailedStart() {
 // client's connection events started (eventWork), the recovery that close starts among them, which
 // logs that it was cancelled. nats.go runs a connection's callbacks on a goroutine of its own, in
 // order, after Close has returned, and the writer writes their lines on another, so without the
-// wait those lines can follow whatever the start's caller does next: cmd/listener's last line,
-// which names the credential and the refusal its start ended on, was once followed by "envoy nats
-// recovery cancelled". The client must be stopped already, or stop in closeIt, so the recovery
-// dials nothing and returns at once. A close that onClosed handled before the call is not waited
-// for again (lastClosed), and its lines are waited for on the channel kept with it
-// (lastClosedWritten).
+// wait those lines can follow whatever the start's caller does next, such as cmd/listener's last
+// line, which names the credential and the refusal its start ended on. The client must be stopped
+// already, or stop in closeIt, so the recovery dials nothing and returns at once. A close that
+// onClosed handled before the call is not waited for again (lastClosed), and its lines are waited
+// for on the channel kept with it (lastClosedWritten).
 //
 // The wait is bounded, by failedStartCloseBound (connectTimeout, 5 s) or by a test's own bound
 // (closeSettleBound): past it, closeSettled logs at WARN what it still waited for and returns, and
@@ -98,6 +97,9 @@ func (c *Client) closeSettled(nc *nats.Conn, closeIt func()) {
 	bound := time.NewTimer(limit)
 	defer bound.Stop()
 	if watch != nil {
+		if waiting := c.closeSettleWaiting; waiting != nil {
+			waiting()
+		}
 		select {
 		case <-watch.handled:
 		case <-bound.C:

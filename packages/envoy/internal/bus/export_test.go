@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
-// ReconnectRecheck is reconnectRecheck, the longest a send waiting for a reconnect
-// (ensureConnWithContext) goes without reading the connection's status again, for a test outside
-// the package that holds a span past the moment such a send is woken at the latest.
-const ReconnectRecheck = reconnectRecheck
-
 // PublishBound is publishBound, the bound of a publish that names no deadline of its own, and
 // RecoveryFirstBackoff and RecoveryMaxBackoff are recoveryFirstBackoff and recoveryMaxBackoff, the
 // initial back-off and cap of a recovery's retries (recoverUntilHealthy), for a test outside the
@@ -133,6 +128,19 @@ func (c *Client) ReconnectWorkDone() bool {
 // RequestOutcomeForTest gives the external window tests the production reply classifier.
 var RequestOutcomeForTest = requestOutcome
 
+// UnwrittenSends is how many messages of s's sends and Requests are past their pin and neither
+// handed to nats.go nor given up yet (window.unwritten), for a test outside the package that shows
+// no send of the window still holds a message. s is a Sender WindowUntil returned.
+func UnwrittenSends(s Sender) int64 {
+	return s.(*window).unwritten.Load()
+}
+
+// natsCallsOf is how many of w's callers are inside a call to nats.go that takes its connection
+// lock (window.natsCalls): a send's PublishMsgAsync and a Probe's flush.
+func natsCallsOf(w *window) int64 {
+	return w.natsCalls.Load()
+}
+
 // ExpectedStreamMismatch gives the external window tests the server refusal matched by the bus.
 var ExpectedStreamMismatch = expectedStreamMismatch
 
@@ -215,6 +223,14 @@ func WithRequestExpiry(expiry func(deadline time.Time) (expired <-chan time.Time
 // production connect can set it.
 func WithClosedHook(hook func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.closedHook = hook })
+}
+
+// WithCloseSettleWaiting runs waiting each time the close of a failed start begins its wait for
+// the close's handling (closeSettled), its bound armed, so a test that holds that handling
+// (WithClosedHook) sees the start waiting on it: past that point only the handling or the bound
+// ends the wait. It is compiled into the package's tests only; no production connect can set it.
+func WithCloseSettleWaiting(waiting func()) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.closeSettleWaiting = waiting })
 }
 
 // WithCloseSettleBound has the close of a failed start wait for its callbacks and its recovery for
