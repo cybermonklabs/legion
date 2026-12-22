@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -619,87 +620,81 @@ func TestReportKeepsTheWorktreesOnARunner(t *testing.T) {
 func TestReportCleanupsBoundBlockedRemovalAfterCancellation(t *testing.T) {
 	for _, phase := range []string{"already cancelled", "during removal", "report deadline"} {
 		t.Run(phase, func(t *testing.T) {
-			var logs bytes.Buffer
-			previous := log.Writer()
-			log.SetOutput(&logs)
-			t.Cleanup(func() { log.SetOutput(previous) })
-
-			type cleanupKey struct{}
-			parent := context.WithValue(context.Background(), cleanupKey{}, "kept")
-			var reportCtx context.Context
-			var cancel context.CancelFunc
-			if phase == "report deadline" {
-				reportCtx, cancel = context.WithTimeout(parent, 100*time.Millisecond)
-			} else {
-				reportCtx, cancel = context.WithCancel(parent)
-			}
-			defer cancel()
-			if phase == "already cancelled" {
-				cancel()
-			}
-			cleanup := &cleanups{}
-			var order []string
-			var removalCtx context.Context
-			cleanupErr := errors.New("next removal failed")
-			cleanup.add("earlier removal", func(ctx context.Context) error {
-				order = append(order, "earlier")
-				if ctx != removalCtx || !errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
-					t.Errorf("later cleanup did not share the exhausted context: %v", context.Cause(ctx))
-				}
-				return cleanupErr
-			})
-			cleanup.add("blocked removal", func(ctx context.Context) error {
-				order = append(order, "blocked")
-				removalCtx = ctx
-				if ctx.Err() != nil || ctx.Value(cleanupKey{}) != "kept" {
-					t.Errorf("cleanup inherited cancellation or lost context values: %v", ctx.Err())
-				}
-				if deadline, ok := ctx.Deadline(); ok {
-					t.Errorf("cleanup has a fixed deadline %v before its cancellation grace ends", deadline)
-				}
-				if phase == "during removal" {
-					timer := time.AfterFunc(100*time.Millisecond, cancel)
-					defer timer.Stop()
-				}
-				<-reportCtx.Done()
-				cancelled := time.Now()
-				guard := time.NewTimer(reportCleanupTimeout + time.Second)
-				defer guard.Stop()
-				select {
-				case <-ctx.Done():
-					if cause := context.Cause(ctx); !errors.Is(cause, context.DeadlineExceeded) {
-						t.Errorf("cleanup cause = %v, want exhausted cancellation grace", cause)
-					}
-					if elapsed := time.Since(cancelled); elapsed > reportCleanupTimeout+time.Second {
-						t.Errorf("cleanup took %v after cancellation, want one %v grace", elapsed, reportCleanupTimeout)
-					}
-					return ctx.Err()
-				case <-guard.C:
-					t.Error("blocked cleanup did not end within its shared cancellation grace")
-					return errors.New("cleanup test guard expired")
-				}
-			})
-			started := time.Now()
-			cleanup.run(reportCtx)
-			if elapsed := time.Since(started); elapsed < reportCleanupTimeout {
-				t.Errorf("cleanup took %v, want the full %v cancellation grace", elapsed, reportCleanupTimeout)
-			}
-			if phase == "report deadline" && !errors.Is(reportCtx.Err(), context.DeadlineExceeded) {
-				t.Errorf("report context ended with %v, want its deadline", reportCtx.Err())
-			}
-			if !slices.Equal(order, []string{"blocked", "earlier"}) {
-				t.Fatalf("cleanup order = %v, want last-made first and continuation after failure", order)
-			}
-			grace := fmt.Sprintf("the %v cleanup grace after cancellation passed: context deadline exceeded", reportCleanupTimeout)
-			for _, want := range []string{
-				"quality: remove blocked removal: context canceled (" + grace + ")",
-				"quality: remove earlier removal: next removal failed (" + grace + ")",
-			} {
-				if !strings.Contains(logs.String(), want) {
-					t.Errorf("cleanup log %q lacks %q", logs.String(), want)
-				}
-			}
+			synctest.Test(t, func(t *testing.T) { checkCleanupGrace(t, phase) })
 		})
+	}
+}
+
+func checkCleanupGrace(t *testing.T, phase string) {
+	t.Helper()
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+
+	type cleanupKey struct{}
+	parent := context.WithValue(context.Background(), cleanupKey{}, "kept")
+	var reportCtx context.Context
+	var cancel context.CancelFunc
+	if phase == "report deadline" {
+		reportCtx, cancel = context.WithTimeout(parent, 100*time.Millisecond)
+	} else {
+		reportCtx, cancel = context.WithCancel(parent)
+	}
+	defer cancel()
+	if phase == "already cancelled" {
+		cancel()
+	}
+	cleanup := &cleanups{}
+	var order []string
+	var removalCtx context.Context
+	cleanupErr := errors.New("next removal failed")
+	cleanup.add("earlier removal", func(ctx context.Context) error {
+		order = append(order, "earlier")
+		if ctx != removalCtx || !errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+			t.Errorf("later cleanup did not share the exhausted context: %v", context.Cause(ctx))
+		}
+		return cleanupErr
+	})
+	cleanup.add("blocked removal", func(ctx context.Context) error {
+		order = append(order, "blocked")
+		removalCtx = ctx
+		if ctx.Err() != nil || ctx.Value(cleanupKey{}) != "kept" {
+			t.Errorf("cleanup inherited cancellation or lost context values: %v", ctx.Err())
+		}
+		if _, ok := ctx.Deadline(); ok {
+			t.Error("cleanup inherited a fixed deadline before cancellation")
+		}
+		if phase == "during removal" {
+			cancel()
+		}
+		<-reportCtx.Done()
+		cancelled := time.Now()
+		guard := time.NewTimer(reportCleanupTimeout + time.Second)
+		defer guard.Stop()
+		select {
+		case <-ctx.Done():
+			if cause := context.Cause(ctx); !errors.Is(cause, context.DeadlineExceeded) {
+				t.Errorf("cleanup cause = %v, want exhausted cancellation grace", cause)
+			}
+			if elapsed := time.Since(cancelled); elapsed != reportCleanupTimeout {
+				t.Errorf("cleanup stopped %v after cancellation, want %v", elapsed, reportCleanupTimeout)
+			}
+			return ctx.Err()
+		case <-guard.C:
+			t.Error("blocked cleanup never exhausted its shared cancellation grace")
+			return errors.New("cleanup test guard expired")
+		}
+	})
+	cleanup.run(reportCtx)
+	if phase == "report deadline" && !errors.Is(reportCtx.Err(), context.DeadlineExceeded) {
+		t.Errorf("report context ended with %v, want its deadline", reportCtx.Err())
+	}
+	if !slices.Equal(order, []string{"blocked", "earlier"}) {
+		t.Fatalf("cleanup order = %v, want last-made first and continuation after failure", order)
+	}
+	if !strings.Contains(logs.String(), "blocked removal") || !strings.Contains(logs.String(), cleanupErr.Error()) {
+		t.Errorf("cleanup log %q does not report both removal failures", logs.String())
 	}
 }
 

@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -696,9 +697,24 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck bool) {
 		gate.Close()
 	}
 	// The disruption runs on its own goroutine, since the stand-in's drop is awaited meanwhile, and
-	// reports its outcome here: testing allows FailNow only on the test's goroutine.
+	// reports its outcome here: testing allows FailNow only on the test's goroutine. A failure
+	// below ends the test while the disruption may still run, so the test's end waits for done,
+	// which closes once the disruption has returned. A Stop reports a shutdown that has not ended
+	// when every wait for a fact gives up, and returns: waiting for it keeps that report on a test
+	// that has not ended, since testing panics at a failure reported to an ended one. A lame duck has
+	// no bound, so its wait is testwait's, and ends at that give-up; past it, the cluster's cleanup
+	// can still remove the store under a lame duck that has not returned.
 	disrupted := make(chan error, 1)
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		if !lameDuck {
+			<-done
+			return
+		}
+		testwait.Receive(t, fmt.Sprintf("the lame duck of %s to return", target), done)
+	})
 	go func() {
+		defer close(done)
 		if lameDuck {
 			disrupted <- server.LameDuck()
 			return

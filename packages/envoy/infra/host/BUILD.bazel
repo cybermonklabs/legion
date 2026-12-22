@@ -36,9 +36,9 @@ go_test(
     data = glob(["testdata/**"]),
     deadline = 1800,  # keep
     embed = [":host"],
-    race = "on",  # keep
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/heldport",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

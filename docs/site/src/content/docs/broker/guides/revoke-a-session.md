@@ -70,16 +70,13 @@ away, so unlike approving a secret request it needs no sign-in to the broker.)
 
 ## Revoke a grant from your shell
 
-From your own shell on a machine that is logged in (not from inside an agent session),
-`agent-secrets grant list` lists the same grants as **Live grants**, and `agent-secrets grant revoke`
-ends one as **Revoke** does, withholding included. Both call the broker under the machine's login:
-the helper signs each call with the machine's credential. It refuses that to a process inside a
-registered session's process tree (`IN_SESSION`), so an agent's own commands cannot act as you:
-`grant list` is refused there, and `grant revoke` run there is the session's own revoke instead,
-as `agent-secrets revoke` is, which ends only a grant given to the broker identity (enrollment)
-the session signs as. The check covers that process tree only. A process a session sends out of
-it, with `( cmd & )`, `setsid -f` or a tmux server the session started, passes it, and any
-process running as your user can stop the helper anyway.
+From your own shell on a logged-in machine, `agent-secrets grant list` lists the same grants as Dispatch's **Live grants**.
+`agent-secrets grant revoke` ends a grant as **Revoke** does, including withholding an automatic grant.
+The helper signs these operator calls with the machine's credential, and refuses them to a process inside a registered session's process tree.
+`grant revoke` takes the same route as `agent-secrets revoke` when a launcher key or the helper identifies a session, or when `OMP_SESSION_ID`, `ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` is nonempty.
+That route requires the grant's enrollment and, when known, its session.
+The helper's operator check covers only the registered process tree.
+A process that leaves the tree can pass it, and any process running as your user can stop the helper.
 Through these commands such a process can list and revoke your own machine logins, never a service's machine login.
 It can list your grants: every grant whose approver is you or a group the broker lists you in, on any session, a service's pod among them, the ones the model judge approved in your or the group's stead included, and every grant of a session that acts for you.
 It can also revoke each grant you may revoke by its id, a grant the judge approved in anyone's stead included, which your list shows only when a session that acts for you holds it.
@@ -160,15 +157,13 @@ source: the broker AGENT_SECRETS_URL names (AWS Secrets Manager)
 decided_by: session:2b8627f4-9a2a-4c12-85bf-910144bc0b5c
 ```
 
-The session that cancels need not be the one that asked: a request belongs to the principal that
-made it, so you cancel your own request from another box, the next pod of a Legion role cancels what
-the pod before it asked for, and a machine cancels its request after its helper restarted. Another
-person, another role of the same issue and another machine of the same fleet are refused
-`NOT_YOURS`. If the requesting enrollment records no owner, every other enrollment is refused
-`NOT_YOURS` ([Concepts](/legion/broker/concepts/#requests-and-grants)). A request of a private Dispatch project
-is the exception: a session other than the one that holds it cancels it only when its own
-credential names the project for a person still on its list, and any other session, yours
-included, gets `no such request (NOT_FOUND)`, as for an unknown id.
+Cancel from the session that made the request. If neither the caller nor its enrollment names
+a session, the CLI can cancel another request of the same owner. Calls without a body also keep
+the owner check. The owner is the person, Legion claim or machine that made the request
+([Concepts](/legion/broker/concepts/#requests-and-grants)). A mismatch is `NOT_YOURS`.
+A request of a private Dispatch project also requires project access when the caller uses a
+different enrollment. If the caller's credential does not name the project for a person still
+on its list, the broker returns `NOT_FOUND`, as it does for an unknown ID.
 
 ## End a session
 

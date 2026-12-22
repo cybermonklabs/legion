@@ -52,7 +52,7 @@ func TestLauncherExitBeforeStartResultStaysExited(t *testing.T) {
 	if err := writer.WriteFrame(shimwire.LauncherStartResult{ID: "start-7", OK: true, RunningGeneration: 7}); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-started; err != nil {
+	if err := testwait.Receive(t, "the start", started); err != nil {
 		t.Fatal(err)
 	}
 	state, connected := launchers.state(workerToken, "pod")
