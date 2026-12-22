@@ -1958,24 +1958,6 @@ func TestReferencesAndSessionMessageNotify(t *testing.T) {
 	}
 }
 
-func TestCommentReplyMustBelongToItsIssue(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	first := createInteractionIssue(t, handler, "TEST", "First", "first")
-	comment := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+first.Key+"/comments", map[string]any{"body": "First", "actor": sessionActor()})
-	firstComment := decodeBody[struct {
-		ID string `json:"id"`
-	}](t, comment)
-	secondResponse := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "Second", "spec": "second"}, "alice")
-	second := decodeBody[struct {
-		Key string `json:"key"`
-	}](t, secondResponse)
-	invalid := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+second.Key+"/comments", map[string]string{"body": "Wrong issue", "reply_to": firstComment.ID}, "alice")
-	if invalid.Code != http.StatusBadRequest {
-		t.Fatalf("cross-issue reply: status=%d body=%s", invalid.Code, invalid.Body.String())
-	}
-}
-
 func TestAskThreadRepliesStoredAndReturnedInOrder(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

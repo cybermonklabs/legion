@@ -375,27 +375,6 @@ func queueApprovalFacts(ctx context.Context, b *pgx.Batch, keys []string, review
 	return facts
 }
 
-// attachApprovals fills Approval for every document in place, sending queueApprovals's two
-// statements as a batch of their own on q (as loadArtifactDetails sends the whole detail batch),
-// so a read that wants the approval alone costs one round trip. A list holding no document
-// queues nothing and reads nothing.
-func (s *server) attachApprovals(ctx context.Context, q queryer, artifacts []*model.Artifact) error {
-	batch := &pgx.Batch{}
-	apply := queueApprovals(ctx, batch, artifacts, newestListedVersion)
-	if batch.Len() == 0 {
-		return nil
-	}
-	if err := q.SendBatch(ctx, batch).Close(); err != nil {
-		return err
-	}
-	apply()
-	return nil
-}
-
-func (s *server) attachApproval(ctx context.Context, q queryer, artifact *model.Artifact) error {
-	return s.attachApprovals(ctx, q, []*model.Artifact{artifact})
-}
-
 // reviewFromAnswer maps an approval ask's answer to a review state and reason.
 func reviewFromAnswer(selected []string, text *string) (string, *string, error) {
 	if len(selected) != 1 {
@@ -993,7 +972,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 }
 
 // approvalAfterRequest is the document's approval as this request's writes leave it: the approval
-// read before them (attachApprovals) with the request this route opened or handed back written
+// read before them (queueApprovals) with the request this route opened or handed back written
 // over it. Those writes are queued, so the rows hold none of it until Commit and no read of this
 // transaction can answer from them; the overlay applies the rule such a read would
 // (waitingOnExpression, approvalMoved). A request waits on its agent while a version it has not

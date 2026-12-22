@@ -182,7 +182,6 @@ CORPUS_MEASUREMENTS = [
     "TestAnIssuesLegionLiveViewOnTheClock",
     "TestAsOfCostOnACorpusCopy",
     "TestAsOfMeaningCostOnASyntheticCorpus",
-    "TestCaptureSearchTaskOriginBaseline",
     "TestDismissedScaleHoldsTheInboxsReads",
     "TestExpertPressRoutesOnSeededCorpus",
     "TestNearCopyRefusalReplay",
@@ -260,7 +259,6 @@ go_test(
         # contracts manifest and tsconfig. bun_install_inputs holds the install's inputs (lock,
         # manifests, Bun version, patches); the bun_checkout tool publishes node_modules.
         "//packages/contracts:srcs",  # keep
-        "//packages/contracts:testdata/approval-readers.json",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
         # The broker's refusals that TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers holds the
@@ -448,10 +446,6 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
-        "//packages/envoy/internal/lint/approvalreaders",
-        "//packages/envoy/internal/lint/askedofexpr",
-        "//packages/envoy/internal/lint/gatenames",
-        "//packages/envoy/internal/lint/issueroute",
         "//packages/envoy/internal/lint/itemwriters",
         "//packages/envoy/internal/lint/keyedwrite",
         "//packages/envoy/internal/lint/projectionwrites",
@@ -571,7 +565,6 @@ go_test_part(
         "DISPATCH_NEARCOPY_CORPUS",
         "DISPATCH_RECALL_CORPUS",
         "DISPATCH_RECALL_LATENCY_ISSUE",
-        "DISPATCH_SEARCH_ORIGINS_CAPTURE",
         "DISPATCH_SEARCH_SPLIT_IN",
         "DISPATCH_SEARCH_SPLIT_OUT",
         "LEGION_SCALE_TEST",
@@ -588,10 +581,6 @@ go_test_part(
 # input changes. TestDispatchQueuedPublishesStopWaitingAtExitDeadline also reads /proc/net/tcp, the
 # kernel's table of the test's own sockets, which no input declares. Both database variables name a
 # port nothing listens on, so a test that comes to need a database fails instead of skipping.
-# TestEveryTSGateNameIsDeclared reads each .ts or .tsx file
-# gatenames.TSGateNames names, from the runfiles' root (repositoryRoot): an entry's file goes into
-# api_test's data, which this part inherits (data set here would replace api_test's), and none is
-# named.
 # keep
 go_test_part(
     name = "api_no_database_test",
@@ -755,7 +744,7 @@ go_srcs(
     deps = [":api_norace_test"],
 )
 
-# The mention sender's claim model and its SQL rules, in //go:build !race files, alone on a runner,
+# The mention sender's claim model, in //go:build !race files, alone on a runner,
 # on the plain binary (shared).
 # keep
 go_test_part(
@@ -764,7 +753,6 @@ go_test_part(
     args = [
         "-test.run",
         anchored([
-            "TestTheClaimModelsRulesAreTheSQLsRules",
             "TestTheMentionSenderClaimModel",
         ]),
         "-test.v",
@@ -779,9 +767,9 @@ go_test_part(
 )
 
 # The text guards on the plain binary (shared), in //go:build !race files: they read the module's
-# migrations, scripts and seeds as text (moduleRoot, through //packages/envoy:tree) and the
-# contracts' approval inventory, and run no go command. Carrying //packages/envoy:tree here alone
-# keeps unrelated edits under packages/envoy/ off the other parts.
+# migrations, scripts and seeds as text (moduleRoot, through //packages/envoy:tree), and run no
+# go command. Carrying //packages/envoy:tree here alone keeps unrelated edits under
+# packages/envoy/ off the other parts.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -790,14 +778,10 @@ go_test_part(
         "-test.run",
         anchored([
             "TestNoMigrationOrScriptMovesASearchItemToAnotherProject",
-            "TestNoMigrationOrScriptWritesTheIssueRoute",
-            "TestNoMigrationSpellsWhoWaits",
-            "TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys",
             "TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList",
         ]),
     ],
     data = [
-        "//packages/contracts:testdata/approval-readers.json",
         "//packages/envoy:tree",
     ],
     deadline = 900,

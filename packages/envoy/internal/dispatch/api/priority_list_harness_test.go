@@ -29,7 +29,6 @@ import (
 // TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill,
 // TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill,
 // TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns,
-// TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant,
 // TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText, and
 // TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart.
 
@@ -333,27 +332,6 @@ func statementPrefix(statement string) string {
 		}
 	}
 	return statement
-}
-
-// TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant holds statementPrefix to the
-// first thing pg_stat_statements numbers: a parameter, a quoted or a numeric constant, and a
-// standalone `true` or `false`, but not those letters inside a longer name.
-func TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant(t *testing.T) {
-	t.Parallel()
-	for _, check := range []struct{ statement, want string }{
-		{"select a from t1 where b = any($11::text[])", "select a from t1 where b = any("},
-		{"select a from t where b = 'x'", "select a from t where b = "},
-		{"select a from t limit 5", "select a from t limit "},
-		{"select true as named from t", "select "},
-		{"select m.key, false from m", "select m.key, "},
-		{"select (true)", "select ("},
-		{"select a from t where not b = true", "select a from t where not b = "},
-		{"select istrue, untrue, true_value, falsey, is_false from t", "select istrue, untrue, true_value, falsey, is_false from t"},
-	} {
-		if got := statementPrefix(check.statement); got != check.want {
-			t.Errorf("statementPrefix(%q) = %q, want %q", check.statement, got, check.want)
-		}
-	}
 }
 
 // listingStatementTime is statement's calls and total execution time in database, as

@@ -754,35 +754,6 @@ func TestSearchTableFillHoldsItsLease(t *testing.T) {
 	}
 }
 
-// holdSearchItemsFillLease takes searchItemsFillLease from a second process of database and holds
-// it until release is called (or the test ends), answering a channel that receives whether that
-// process held it once it lets go.
-func holdSearchItemsFillLease(t *testing.T, database *store.Store, caller string) (<-chan bool, func()) {
-	t.Helper()
-	ctx := context.Background()
-	other := storetest.SecondProcess(t, database)
-	callers, err := other.Pool.Leases()
-	if err != nil {
-		t.Fatal(err)
-	}
-	holder, err := callers.For(caller)
-	if err != nil {
-		t.Fatal(err)
-	}
-	taken, release := make(chan struct{}), make(chan struct{})
-	releaseHolder := sync.OnceFunc(func() { close(release) })
-	testcleanup.Add(t, releaseHolder)
-	held := make(chan bool, 1)
-	go func() {
-		held <- duty.Exclusive(ctx, nil, holder, searchItemsFillLease, time.Time{}, 0, func(context.Context) {
-			close(taken)
-			<-release
-		})
-	}()
-	testwait.Receive(t, "other holder takes search items lease", taken)
-	return held, releaseHolder
-}
-
 // The fill's loop stops on the one row that says the fill is over (store.SearchItemsFillDone),
 // and a database without that row answers neither the pass nor the loop's own check: nothing in
 // this release deletes it - 20261201082431 creates the table and inserts the row - so such a

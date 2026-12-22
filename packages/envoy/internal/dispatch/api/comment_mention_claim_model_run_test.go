@@ -358,18 +358,6 @@ func (r *cmRun) sweepClaims(c int) {
 		by.EventID)
 }
 
-func (r *cmRun) lanes() map[laneKey][]mentionKey {
-	r.lock.Mutex.Lock()
-	defer r.lock.Mutex.Unlock()
-	lanes := map[laneKey][]mentionKey{}
-	for lane, sends := range r.sender.lanes {
-		for _, send := range sends {
-			lanes[lane] = append(lanes[lane], send.key())
-		}
-	}
-	return lanes
-}
-
 // start is the record of a goroutine the step being taken started: the refresh, or a lane
 // goroutine serving the one lane no other goroutine is on, none waits for one in ready, and none
 // is parked, its timer pending or about to start (queueLocked, unpark).
