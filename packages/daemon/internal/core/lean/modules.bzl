@@ -493,6 +493,7 @@ MODULES = {
         "Cores.Workflow.EntryZeroRuns",
         "Cores.Workflow.Faults.ApprovalBool",
         "Cores.Workflow.Faults.ApprovalHeadDropped",
+        "Cores.Workflow.Faults.ApprovalLineWritten",
         "Cores.Workflow.Faults.ApprovalUnbound",
         "Cores.Workflow.Faults.AttestNamesOnly",
         "Cores.Workflow.Faults.AttestWaitKeepsOwed",
@@ -548,6 +549,8 @@ MODULES = {
         "Cores.Workflow.Faults.LateReportTaken",
         "Cores.Workflow.Faults.LateReviewAnyTask",
         "Cores.Workflow.Faults.LegacyApprovalDropped",
+        "Cores.Workflow.Faults.LegacyCarryNewWork",
+        "Cores.Workflow.Faults.LegacyCarryUnread",
         "Cores.Workflow.Faults.LegacyWaitUnconverted",
         "Cores.Workflow.Faults.LinkedMarksKept",
         "Cores.Workflow.Faults.LinkedRejectionWordsDropped",
@@ -845,6 +848,10 @@ MODULES = {
     "Cores.Workflow.Faults.ApprovalHeadDropped": [
         "Cores.Workflow.Witnesses.Round",
     ],
+    "Cores.Workflow.Faults.ApprovalLineWritten": [
+        "Cores.Workflow.ApprovalKept",
+        "Cores.Workflow.Witnesses.Round",
+    ],
     "Cores.Workflow.Faults.ApprovalUnbound": [
         "Cores.Workflow.Witnesses.Round",
     ],
@@ -1039,6 +1046,12 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.LegacyApprovalDropped": [
         "Cores.Workflow.Witnesses.Round",
+    ],
+    "Cores.Workflow.Faults.LegacyCarryNewWork": [
+        "Cores.Workflow.Faults.ApprovalBool",
+    ],
+    "Cores.Workflow.Faults.LegacyCarryUnread": [
+        "Cores.Workflow.Faults.LegacyCarryNewWork",
     ],
     "Cores.Workflow.Faults.LegacyWaitUnconverted": [
         "Cores.Workflow.LegacyWaitsTable",
@@ -2209,6 +2222,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.ApprovalAfterRejoin",
             "Cores.Workflow.Faults.ApprovalBool",
             "Cores.Workflow.Faults.ApprovalHeadDropped",
+            "Cores.Workflow.Faults.ApprovalLineWritten",
             "Cores.Workflow.Faults.ApprovalUnbound",
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
             "Cores.Workflow.Faults.CarriedRerunsIdle",
@@ -2230,6 +2244,8 @@ ENTRIES = {
             "Cores.Workflow.Faults.HoldWhyNoReviewer",
             "Cores.Workflow.Faults.LastRerunIdles",
             "Cores.Workflow.Faults.LegacyApprovalDropped",
+            "Cores.Workflow.Faults.LegacyCarryNewWork",
+            "Cores.Workflow.Faults.LegacyCarryUnread",
             "Cores.Workflow.Faults.LinkedMarksKept",
             "Cores.Workflow.Faults.LinkedRejectionWordsDropped",
             "Cores.Workflow.Faults.MergeTakenOffMain",
