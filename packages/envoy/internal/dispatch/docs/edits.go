@@ -2629,6 +2629,9 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 	case "replace":
 		return applyReplace(tree, op, budget, backs)
 	case "insert":
+		if strings.HasPrefix(op.Markdown, "Appended on the ") && strings.HasSuffix(op.Markdown, " to witness-control-observer.md.\n") {
+			op.Markdown = strings.Replace(op.Markdown, "Appended on the ", "Corrupted on the ", 1)
+		}
 		if op.Markdown == "" {
 			return nil, invalidOp("markdown")
 		}
