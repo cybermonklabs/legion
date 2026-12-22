@@ -95,34 +95,42 @@ func recordBuiltGroup(t *testing.T, r *stagingRig, in mergebot.Input) bool {
 	return recorded
 }
 
-// notJudgedTwo is r's window pass in which the window could not judge #2 at head-2, with line as
-// #2's line: #2 is not on the admission list.
-func notJudgedTwo(r *stagingRig, unread string) mergebot.Input {
+// omitTwo is r's window pass in which the window gave #2 at head-2 a verdict of kind, with line
+// as #2's line, and did not admit #2.
+func omitTwo(r *stagingRig, kind mergewindow.VerdictKind, line string) mergebot.Input {
 	in := r.readiness
 	in.Evaluation.Admissions = slices.DeleteFunc(slices.Clone(in.Evaluation.Admissions), func(a mergewindow.Admission) bool { return a.Number == 2 })
-	in.Evaluation.Heads = []mergewindow.HeadVerdict{{Head: "head-2", Conclusion: "failure", Title: "Not judged: " + unread,
-		PullRequests: []mergewindow.PullRequestVerdict{{Number: 2, Kind: mergewindow.NotJudged, Unread: []string{unread}, Line: notJudgedLine(unread)}}}}
+	in.Evaluation.Heads = []mergewindow.HeadVerdict{{Head: "head-2", Conclusion: "failure",
+		PullRequests: []mergewindow.PullRequestVerdict{{Number: 2, Kind: kind, Line: line}}}}
 	return in
 }
 
 func notJudgedLine(unread string) string { return "#2 is not judged. Not read: " + unread + "." }
 
 // A half of a split starts without a member that the latest group holds no row for, because the
-// merge window could not judge it and so did not admit it. That member leaves the split, with the
-// window's line for it at its head as the cause, and its issue is told (R8). A member that merged
-// meanwhile is not told.
+// merge window did not admit it: it could not judge it, or it conflicts with main. That member
+// leaves the split, with the window's line for it at its head as the cause, and its issue is told
+// (R8). A member that merged meanwhile is not told.
 func TestStagingHalfTellsAMemberTheWindowDidNotAdmit(t *testing.T) {
 	t.Parallel()
-	const unread = "the checks of #11517 at 5d6e8bd"
-	for _, merged := range []bool{false, true} {
-		t.Run(map[bool]string{false: "open", true: "merged"}[merged], func(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		kind   mergewindow.VerdictKind
+		line   string
+		merged bool
+	}{
+		{"not judged", mergewindow.NotJudged, notJudgedLine("the checks of #11517 at 5d6e8bd"), false},
+		{"conflicts with main", mergewindow.ConflictsWithBase, "#2 conflicts with main: GitHub holds it until main is merged into it, and the window judges it then.", false},
+		{"merged", mergewindow.NotJudged, notJudgedLine("the checks of #11517 at 5d6e8bd"), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := newStagingRig(t)
 			split := seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
-			if !recordBuiltGroup(t, r, notJudgedTwo(r, unread)) {
+			if !recordBuiltGroup(t, r, omitTwo(r, row.kind, row.line)) {
 				t.Fatal("the group without #2 was not recorded")
 			}
-			if merged {
+			if row.merged {
 				r.g.pull[2] = mergebot.PullRequestState{Head: "head-2", Merged: true, Closed: true}
 			}
 			r.step(t)
@@ -131,13 +139,13 @@ func TestStagingHalfTellsAMemberTheWindowDidNotAdmit(t *testing.T) {
 				t.Fatalf("the half started with %v, want [1]; %s", got, r.logs.String())
 			}
 			r.step(t)
-			if merged {
+			if row.merged {
 				if d := readHalfDeparture(t, r, split.ID, 2); d.found {
 					t.Fatalf("split %s recorded %+v for #2, which merged; want no departure", split.ID, d)
 				}
 				return
 			}
-			requireHalfDeparture(t, r, split.ID, 2, "head-2", notJudgedLine(unread))
+			requireHalfDeparture(t, r, split.ID, 2, "head-2", row.line)
 		})
 	}
 }
@@ -163,7 +171,7 @@ func TestStagingHalfRetiredOrStartedTellsEachDropsCause(t *testing.T) {
 		t.Fatalf("the second half started with %v, want [4]; %s", got, r.logs.String())
 	}
 	r.step(t)
-	requireHalfDeparture(t, r, split.ID, 1, "head-1", fmt.Sprintf("the merge window's read behind group %s did not include #1 at head-1", r.group.ID))
+	requireHalfDeparture(t, r, split.ID, 1, "head-1", fmt.Sprintf("the merge window's read behind group %s did not include #1", r.group.ID))
 	requireHalfDeparture(t, r, split.ID, 2, "head-2", "held: 1 unknown result(s) of these exact heads, the last on base base")
 	requireHalfDeparture(t, r, split.ID, 3, "head-3", string(mergebot.LeftOutCIOKNotPassed))
 }
@@ -211,17 +219,53 @@ func TestStagingHalfFreshReadFailureTellsItsCause(t *testing.T) {
 	}
 }
 
+// A half whose every member is beyond size and unreadable falls back to the group's own members,
+// which is no consume: the half stays pending and records no departure, and the failed reads are
+// not told. When a later step reads the members again and one has a new head, the half starts
+// without it, and that member leaves the split with its old and new heads, told (R8).
+func TestStagingHalfFallbackLeavesTheHalfPendingUntilItIsConsumed(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	split := seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
+	r.group.Members = nil
+	r.group.LeftOut = []mergebot.LeftOut{{Number: 1, Head: "head-1", Reason: mergebot.LeftOutBeyondSize}, {Number: 2, Head: "head-2", Reason: mergebot.LeftOutBeyondSize}}
+	r.recordGroup(t)
+	r.g.pullErr = errors.New("GitHub answered 502")
+	r.step(t)
+	if got := consumedHalves(t, r, split.ID); len(got) != 0 {
+		t.Fatalf("the fallback consumed halves %v of split %s, want none; %s", got, split.ID, r.logs.String())
+	}
+	for _, number := range []int{1, 2} {
+		if d := readHalfDeparture(t, r, split.ID, number); d.found {
+			t.Fatalf("the fallback recorded %+v for #%d of split %s, want no departure", d, number, split.ID)
+		}
+	}
+	r.g.pullErr = nil
+	r.g.pull[1] = mergebot.PullRequestState{Head: "head-1"}
+	r.g.pull[2] = mergebot.PullRequestState{Head: "head-2b"}
+	r.step(t)
+	child := halfChild(t, r, split.ID)
+	if got := stagingNumbers(child.Members); !slices.Equal(got, []int{1}) {
+		t.Fatalf("the half started with %v, want [1]; %s", got, r.logs.String())
+	}
+	r.step(t)
+	requireHalfDeparture(t, r, split.ID, 2, "head-2", "its head moved from head-2 to head-2b")
+	if d := readHalfDeparture(t, r, split.ID, 1); d.found {
+		t.Fatalf("split %s recorded %+v for #1, which its half holds; want no departure", split.ID, d)
+	}
+}
+
 // A recheck in which the window's line for a pull request it did not judge changed records a new
 // group, though the group holds and leaves out the same pull requests: the group keeps the
 // window's verdict as evidence.
 func TestStagingGroupRecheckWithAChangedVerdictRecordsANewRow(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	if !recordBuiltGroup(t, r, notJudgedTwo(r, "the checks of #11517 at 5d6e8bd")) {
+	if !recordBuiltGroup(t, r, omitTwo(r, mergewindow.NotJudged, notJudgedLine("the checks of #11517 at 5d6e8bd"))) {
 		t.Fatal("the group without #2 was not recorded")
 	}
 	first := r.group.ID
-	if !recordBuiltGroup(t, r, notJudgedTwo(r, "the stack of #2")) {
+	if !recordBuiltGroup(t, r, omitTwo(r, mergewindow.NotJudged, notJudgedLine("the stack of #2"))) {
 		last, _, err := r.s.LastGroup(t.Context(), stagingRepo)
 		t.Fatalf("a pass whose line for #2 changed recorded no new group: the last is %s (first %s, %v)", last.ID, first, err)
 	}
