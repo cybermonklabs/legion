@@ -404,6 +404,8 @@ def tellEnded (st : Stepping) (ended : Notice) : Stepping :=
   if ended.kind != "" then (emit st { (default : Effect) with kind := EffectNotice, notice := ended }).2
   else st
 
+def TypeReview : String := "review"
+
 /-- A review can be a configured step, not just the built-in review phase. -/
 def reviewStep (step : LineStep) : Bool :=
   !step.owner && step.phase != Accepting && (step.phase == Reviewing || step.type == TypeReview)

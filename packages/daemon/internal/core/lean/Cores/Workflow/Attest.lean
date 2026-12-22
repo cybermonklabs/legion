@@ -322,12 +322,10 @@ def linkedUndecidedWords (pull head task : String) : String :=
   s!"A review of {pull} at head {head} requested changes in task {task}'s step, and task {task}'s own pull request holds no review decision of this round, so the request names no task that step fails. Nothing was recorded. " ++
     s!"Review task {task}'s own pull request: approve it, or request changes there and name the tasks that fail."
 
--- The step types of `review.go`. They stand here, before `Review.lean`, because rule 14a's words read
--- `TypeReview`.
+-- The non-review step types used by the attestation rules.
 def TypePlanning : String := "planning"
 def TypeImplementation : String := "implementation"
 def TypeTesting : String := "testing"
-def TypeReview : String := "review"
 
 /-- Go's `mergedForward`. `review` is whether the reporting step, the step the task stands at, is of the
 type review. -/
