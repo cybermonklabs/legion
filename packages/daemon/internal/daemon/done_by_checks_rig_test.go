@@ -95,8 +95,7 @@ type doneByChecksOptions struct {
 	// controllerWake is the controller tick's period (controller_wake_interval_seconds); zero is
 	// the configuration's default hour.
 	controllerWake time.Duration
-	// natsURL is the broker the daemon and Dispatch run on, the one a live proof's script starts
-	// (liveNATSURLEnv); empty takes a server of the package's pool (workflowNATS).
+	// natsURL names a live proof's broker. Otherwise the package rents one from its test pool.
 	natsURL string
 	// dispatchLog, when set, receives the scratch Dispatch's output of every start as well
 	// (scratchDispatchOptions.log).

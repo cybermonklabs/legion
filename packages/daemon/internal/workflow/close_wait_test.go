@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // The tree the tests of a merged issue's close drive: the root LEGION-208, its child LEGION-209,
@@ -293,6 +295,8 @@ func (r *waitRig) enteredVerifying(issue string, number int, merge, head string)
 	r.entryStands(issue, number, merge, head, "retro")
 }
 
+// entryStands checks the merge snapshot, stored wait, publication and first read while
+// verifying keeps the expected status without a done write or an entry notice.
 func (r *waitRig) entryStands(issue string, number int, merge, head, shown string) {
 	r.t.Helper()
 	r.stands(issue, phase.Verifying, shown)
@@ -314,8 +318,8 @@ func (r *waitRig) entryStands(issue string, number int, merge, head, shown strin
 			r.t.Fatalf("%s's %s rows = %d, want %d", issue, kind, got, want)
 		}
 	}
-	if got := noticesOfKind(r.t, r.pool, issue, "close-waits"); len(got) != 1 {
-		r.t.Fatalf("%s's close-waits notices = %+v, want one", issue, got)
+	if got := noticesOfKind(r.t, r.pool, issue, "close-waits"); len(got) != 0 {
+		r.t.Fatalf("%s's close-waits notices = %+v, want none on entry", issue, got)
 	}
 }
 
@@ -329,6 +333,8 @@ func recordMergeOf(issue record.Issue) recordMerge {
 	return recordMerge{issue.Merge.Number, issue.Merge.Head, issue.Merge.SHA, issue.Merge.Base, issue.Merge.Repo}
 }
 
+// A merge enters verifying without writing done. The counted read can put the issue in testing,
+// but a check with no result still holds the close.
 func TestAMergeInMergingDoesNotCloseWhileACheckHasNoPass(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -488,8 +494,8 @@ func TestAWithdrawalMadeBeforeAMergeIsSaidInTheVersionAfterIt(t *testing.T) {
 }
 
 // A merge in merging with an issue beneath it in the workflow enters verifying: the issue beneath
-// is a term of what the close waits for (F01), named in the stored wait and in the close-waits
-// notice. The child's leave judges the root again, and the read it queues closes it.
+// is a term of what the close waits for. The child's leave judges the root again, and the read it
+// queues closes it.
 func TestAMergeWithAnIssueBeneathWaitsInVerifying(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -499,9 +505,6 @@ func TestAMergeWithAnIssueBeneathWaitsInVerifying(t *testing.T) {
 	rig.enteredVerifying(waitRoot, waitRootNumber, waitRootMerge, headOne)
 	if stored := rig.stored(waitRoot); len(stored.Beneath) != 1 || stored.Beneath[0].Key != waitChild || stored.Beneath[0].Status != "in_progress" {
 		t.Fatalf("the stored wait's issues beneath = %+v, want %s in progress", stored.Beneath, waitChild)
-	}
-	if got := noticesOfKind(t, rig.pool, waitRoot, "close-waits"); !strings.Contains(got[0].Reason, waitChild) {
-		t.Fatalf("the close-waits notice = %q, want it to name %s", got[0].Reason, waitChild)
 	}
 	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "in_progress"}}, passing("c-after", waitRootMerge)))
 	rig.stands(waitRoot, phase.Verifying, "retro")
@@ -970,6 +973,107 @@ func TestAPassOfAnEarlierMergeDoesNotReplaceTheNewestCheck(t *testing.T) {
 	if stored := rig.stored(waitRoot); stored.Production == nil || stored.Production.State != record.ProductionOpening ||
 		stored.Production.MergeSHA != waitLaterMerge || len(stored.ProductionChecks) != 0 {
 		t.Fatalf("stored production wait = %+v, want a check of the newest merge to open, without relisting the earlier pass", stored)
+	}
+}
+
+func TestARepairedCloseDoesNotRestoreAnAnsweredProductionDefect(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	mergedRoot(t, rig)
+	rig.seedCheck(waitRoot, waitGeneration, waitRootMerge, record.CheckRecorded)
+	var defectID int64
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		var err error
+		defectID, err = record.NewStore().PutDefect(t.Context(), tx, record.Defect{Issue: waitRoot, Generation: waitGeneration,
+			Kind: record.DefectKindProduction, Text: "An earlier production look failed", Head: waitRootMerge, Role: claim.RoleTester, ReportedAt: rig.now})
+		return err
+	})
+	rig.read(waitRoot, answerOf(waitRoot, nil))
+	closedOnChecks(t, rig, waitRoot)
+	closed := rig.issue(waitRoot)
+	// Apply Dispatch's observation of the first close before its repair.
+	closed.DispatchStatus = record.DoneStatus
+	seedIssue(t, rig.pool, closed)
+	rig.fact(intake.DispatchIssue{Key: waitRoot, ResolvedRepo: waitRepo, Seq: closed.LastDispatchSeq + 1,
+		Type: "issue.updated", Status: "in_progress", Title: closed.Title, ParentReopened: true, StatusChanged: true})
+	rig.stands(waitRoot, phase.Done, "in_progress")
+
+	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: record.DoneStatus, SubtreeDone: 1, SubtreeTotal: 1}}))
+	after := rig.issue(waitRoot)
+	if after.Phase != phase.Done || after.Status != record.DoneStatus || after.Generation != closed.Generation {
+		t.Fatalf("repaired parent stands at %s/%s in generation %d with wait %s; want done in generation %d without the answered production defect %d",
+			after.Phase, after.Status, after.Generation, after.CloseWait, closed.Generation, defectID)
+	}
+	if got := rig.statusWrites(waitRoot, record.DoneStatus); got != 2 {
+		t.Fatalf("done writes = %d; want one for the first close and one for the repair", got)
+	}
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		defects, err := record.NewStore().OpenDefects(t.Context(), tx, waitRoot)
+		if err == nil && !slices.ContainsFunc(defects, func(d record.Defect) bool { return d.ID == defectID }) {
+			t.Fatalf("the repaired close rewrote the production defect %d; history must stand", defectID)
+		}
+		return err
+	})
+}
+
+func TestAStaleRepairFlagDoesNotHideTheNextChangesProductionWait(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	rig.seedRoot(phase.Done, record.DoneStatus)
+	closed := rig.issue(waitRoot)
+	// A person's close can end a repair without rewriting its stored wait.
+	if err := putStoredWait(&closed, record.StoredWait{ReopenedParent: true, Entered: rig.now, EnteredGeneration: closed.Generation}); err != nil {
+		t.Fatal(err)
+	}
+	seedIssue(t, rig.pool, closed)
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		started, err := rig.engine.StartNextChange(ctx, tx, closed, nil, ChangeInPlace(closed))
+		if err != nil {
+			return err
+		}
+		if started == nil || started.Generation == closed.Generation || started.Status != "todo" {
+			t.Fatalf("next change = %+v, want todo in a new generation", started)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("start the next change: %v", err)
+	}
+	wait := rig.stored(waitRoot)
+	if wait.Production == nil || wait.Production.State != record.ProductionAwaitingChange {
+		t.Fatalf("first next-change production wait = %+v; want awaiting_change despite the stale repair flag", wait.Production)
+	}
+}
+
+func TestARepairedCloseKeepsAnOpenVerificationCheckDefect(t *testing.T) {
+	t.Parallel()
+	const checkID = "c-after"
+	rig := newWaitRig(t, claim.RoleTester)
+	mergedRoot(t, rig)
+	rig.seedCheck(waitRoot, waitGeneration, waitRootMerge, record.CheckRecorded)
+	rig.read(waitRoot, answerOf(waitRoot, nil, passing(checkID, waitRootMerge)))
+	closedOnChecks(t, rig, waitRoot)
+	closed := rig.issue(waitRoot)
+	closed.DispatchStatus = record.DoneStatus
+	seedIssue(t, rig.pool, closed)
+	rig.fact(intake.DispatchIssue{Key: waitRoot, ResolvedRepo: waitRepo, Seq: closed.LastDispatchSeq + 1,
+		Type: "issue.updated", Status: "in_progress", Title: closed.Title, ParentReopened: true, StatusChanged: true})
+	rig.stands(waitRoot, phase.Done, "in_progress")
+
+	var defectID int64
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		var err error
+		defectID, err = record.NewStore().PutDefect(t.Context(), tx, record.Defect{Issue: waitRoot, Generation: waitGeneration,
+			Kind: record.DefectKindCheck, Check: checkID, Result: "result-" + checkID, Text: "The Verification check failed",
+			Head: waitRootMerge, ReportedAt: rig.now})
+		return err
+	})
+	children := []dispatch.IssueChild{{Key: waitChild, Status: record.DoneStatus, SubtreeDone: 1, SubtreeTotal: 1}}
+	rig.read(waitRoot, answerOf(waitRoot, children, check(checkID, waitRootMerge, dispatch.PassStandsNo, dispatch.PassStandsReasonFail)))
+	rig.stands(waitRoot, phase.Done, "in_progress")
+	if wait := rig.stored(waitRoot); !slices.ContainsFunc(wait.Defects, func(d record.WaitReason) bool {
+		return d.ID == defectID && d.Kind == record.DefectKindCheck
+	}) {
+		t.Fatalf("the repaired parent lost open Verification defect %d from its wait: %+v", defectID, wait.Defects)
 	}
 }
 

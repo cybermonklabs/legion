@@ -1635,12 +1635,13 @@ func (e *Engine) carryIfAlreadyMerged(ctx context.Context, tx pgx.Tx, issue reco
 	return e.readStackedCarry(ctx, tx, issue, wait, merged)
 }
 
-// carryStandingWaits carries the stacked waits issue still holds at a keep that returns it to done
-// (closedHistoryMove): no merge carried them while issue was not done (openStackedChecks reads only
-// issues closed as done), so each is carried from the first later merge of its base, or asks the
-// read where none is recorded. As at a live merge, only a wait on a pull request of issue's
-// repository, under its configured rename too, is read: a merge there holds nothing of a pull request
-// issue had in a repository it has since moved from.
+// carryStandingWaits carries the stacked waits issue still holds when it returns to done, either
+// by keeping its merged work (closedHistoryMove) or by closing after repair (closeReopenedParent).
+// openStackedChecks only carries waits for closed issues at done (StackedWaitsCanOpen). If the
+// issue was not done when the base merged, carry from its first later merge now or ask for a read
+// if no such merge is recorded. As at a live merge, only a wait on a pull request of issue's
+// repository, under its configured rename too, is read: a merge there holds nothing of a pull
+// request issue had in a repository it has since moved from.
 func (e *Engine) carryStandingWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	repos := []string{issue.GitHubRepo}
 	if other, ok := e.cfg.RepositoryRenames.Partner(issue.GitHubRepo); ok {
@@ -2690,9 +2691,9 @@ func (e *Engine) pullRequestBranchRead(ctx context.Context, tx pgx.Tx, fact inta
 // set that held its merge, closed without a merge, where no pull request that holds it is open
 // (dispatch://INFRA-5910 D5, decisions 9 and 12): the wait of the issue's merge is judged again
 // (judgeMergeWait), since another pull request merged may move the issue's merge on at this close,
-// into verifying, where the close waits for the checks of its goal and the issues beneath it, which
-// the move tells the architect (close-waits). Where no merge of the issue's task is in hand, the
-// architect gets `pr-closed-unmerged`. A merge in hand that waits for this process's boot
+// into verifying, where the close waits for the checks of its goal and the issues beneath it.
+// Without a merge of the issue's task the architect gets `pr-closed-unmerged`. A merge in hand
+// that waits for this process's boot
 // (judgedMerge.waits) is told nothing either: the boot's sweep moves the issue as this close would.
 // s names the closed pull request's task and its standing phase, which the notice names.
 func (e *Engine) lastClosed(ctx context.Context, tx pgx.Tx, s TaskScope, closed string) error {

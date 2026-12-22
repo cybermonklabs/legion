@@ -13,11 +13,17 @@ import (
 )
 
 func judgesIssueClose(issue record.Issue) bool {
-	if issue.Phase == phase.Verifying {
-		return true
-	}
+	return issue.Phase == phase.Verifying || isReopenedParentClose(issue, nil)
+}
+
+// isReopenedParentClose detects a Dispatch repair still waiting to close.
+// Pass the stored wait if already decoded. A stale repair mark alone does not qualify.
+func isReopenedParentClose(issue record.Issue, stored *record.StoredWait) bool {
 	if issue.Phase != phase.Done || issue.Status != "in_progress" || issue.DispatchStatus != "in_progress" {
 		return false
+	}
+	if stored != nil {
+		return stored.ReopenedParent
 	}
 	wait, err := storedWaitOf(issue)
 	return err == nil && wait.ReopenedParent
@@ -112,7 +118,10 @@ func (e *Engine) closeReopenedParent(ctx context.Context, tx pgx.Tx, issue recor
 		return err
 	}
 	issue.Status = record.DoneStatus
-	return e.WriteIssue(ctx, tx, issue)
+	if err := e.WriteIssue(ctx, tx, issue); err != nil {
+		return err
+	}
+	return e.carryStandingWaits(ctx, tx, issue)
 }
 
 func (e *Engine) storeReopenedParentWait(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView) error {
