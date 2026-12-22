@@ -22,7 +22,6 @@
 package daemon
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,12 +34,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go/jetstream"
-
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -48,8 +46,7 @@ import (
 // run, with how many closed issues it reopened and how many it could not.
 var parentRuleOnRepaired = regexp.MustCompile(`msg="dispatch: parent status repair finished" reopened=(\d+) failed=(\d+)`)
 
-// parentRuleOnAdmissions are the daemon's log lines of an admission of an issue: a slot taken, a
-// request on merged work starting its next change, and a person's handover queued.
+// parentRuleOnAdmissions are the daemon's log messages that admit an issue.
 var parentRuleOnAdmissions = []string{
 	"admission: slot taken",
 	"admission: a request on a merged issue starts its next change",
@@ -123,16 +120,9 @@ func newParentRuleOnRun(t *testing.T, natsURL, checkout, evidence, name string, 
 	if err := os.MkdirAll(evidence, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Each run starts on a broker with no stream, and leaves none: the scratch Dispatch provisions
-	// the stream with its own settings, which the next run's create of it would be refused over.
-	js := workflowJetStream(t, natsURL)
-	dropStream := func() {
-		if err := js.DeleteStream(context.Background(), "ENVOY_NOTIFICATIONS"); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
-			t.Errorf("delete the notification stream: %v", err)
-		}
-	}
-	dropStream()
-	t.Cleanup(dropStream)
+	// Each run starts on a broker with no stream: the scratch Dispatch provisions the stream with
+	// its own settings, which a create over the run before's would be refused.
+	testnats.Empty(t, natsURL)
 	t.Setenv(liveDaemonLogEnv, filepath.Join(evidence, "daemon.log"))
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{
 		natsURL:     natsURL,
@@ -171,7 +161,7 @@ func newParentRuleOnRun(t *testing.T, natsURL, checkout, evidence, name string, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if parent.Status != record.DoneStatus || child.Status != "backlog" || child.Parent == nil || *child.Parent != p.parent {
+	if parent.Status != record.DoneStatus || child.Status != "backlog" || parentRuleOnParentOf(child) != p.parent {
 		t.Fatalf("fixture: want %s done with its child %s open in backlog under it, got %+v and %+v", p.parent, p.child, parent, child)
 	}
 	// The reader of admission lines must find the parent's own admission before Dispatch starts
@@ -250,7 +240,7 @@ func (p *parentRuleOnRun) repairCounted() error {
 	if parent.Status != "in_progress" {
 		return fmt.Errorf("Dispatch shows %s %s after the repair, want in_progress", p.parent, parent.Status)
 	}
-	if child.Status != "backlog" || child.Parent == nil || *child.Parent != p.parent {
+	if child.Status != "backlog" || parentRuleOnParentOf(child) != p.parent {
 		return fmt.Errorf("the repair moved %s or its link: %+v, want backlog under %s", p.child, child, p.parent)
 	}
 	for _, key := range []string{p.top, p.middle, p.leaf} {
@@ -355,10 +345,7 @@ func (p *parentRuleOnRun) reopenReopensAncestors() error {
 		if err != nil {
 			return err
 		}
-		parent := ""
-		if got.Parent != nil {
-			parent = *got.Parent
-		}
+		parent := parentRuleOnParentOf(got)
 		if got.Status != want.status || parent != want.parent {
 			return fmt.Errorf("after the reopen of %s, Dispatch shows %s %s under %q, want %s under %q", p.leaf, want.key, got.Status, parent, want.status, want.parent)
 		}
@@ -481,10 +468,14 @@ func (p *parentRuleOnRun) daemonStatusWrites() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	daemonActor := scratchActor{Kind: "session", ID: dispatch.DaemonSession(p.parent)}
 	var writes []string
 	for _, event := range events {
-		if event.Actor.Kind == "session" && event.Actor.ID == dispatch.DaemonSession(p.parent) && parentRuleOnStatusChange(event) != "" {
-			writes = append(writes, parentRuleOnStatusChange(event))
+		if event.Actor != daemonActor {
+			continue
+		}
+		if status := parentRuleOnStatusChange(event); status != "" {
+			writes = append(writes, status)
 		}
 	}
 	return writes, nil
@@ -493,18 +484,26 @@ func (p *parentRuleOnRun) daemonStatusWrites() ([]string, error) {
 // parentRuleOnStatusChange is the status an event of an issue's log moved the issue to, "" for an
 // event that moved no status.
 func parentRuleOnStatusChange(event scratchEvent) string {
-	var payload struct {
-		Changed []string `json:"changed"`
-	}
 	switch event.Type {
 	case "issue.closed":
 		return event.status()
 	case "issue.updated":
+		var payload struct {
+			Changed []string `json:"changed"`
+		}
 		if json.Unmarshal(event.Payload, &payload) == nil && slices.Contains(payload.Changed, "status") {
 			return event.status()
 		}
 	}
 	return ""
+}
+
+// parentRuleOnParentOf is the key of issue's parent as Dispatch shows it, "" for none.
+func parentRuleOnParentOf(issue scratchIssue) string {
+	if issue.Parent == nil {
+		return ""
+	}
+	return *issue.Parent
 }
 
 // admissionLines is each line of the daemon's log that admits the parent (parentRuleOnAdmissions).
