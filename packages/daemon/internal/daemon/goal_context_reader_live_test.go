@@ -52,8 +52,6 @@ func TestGoalContextReaderLive(t *testing.T) {
 	defaults := readerTree{root: r.issues[1].key}
 	for _, tree := range []*readerTree{&planned, &defaults} {
 		tree.spec = r.specs[tree.root]
-		tree.child = readerChild(r, tree.root)
-		tree.childPlan = r.documentOf(tree.child, "plan.md", readerPlanBlock("child-work", "", readerServes(tree.root, 2, 3)))
 	}
 	for version := 2; version <= 3; version++ {
 		readerUpload(r, planned.root, "spec.md", planned.spec, readerSpec(version), version)
@@ -62,6 +60,10 @@ func TestGoalContextReaderLive(t *testing.T) {
 	readerUpload(r, planned.root, "spec.md", planned.spec, readerSpec(4), 4)
 	readerUpload(r, defaults.root, "spec.md", defaults.spec, readerSpec(2), 2)
 	approvals.approve(defaults.spec, 2)
+	for _, tree := range []*readerTree{&planned, &defaults} {
+		tree.child = readerChild(r, tree.root)
+		tree.childPlan = r.documentOf(tree.child, "plan.md", readerPlanBlock("child-work", "", readerServes(tree.root, 2, 3)))
+	}
 	for version := 1; version <= 7; version++ {
 		markdown := fmt.Sprintf("# Plan draft %d\n\n%s", version, readerPlanBlock("draft", "", ""))
 		if version == 7 {
