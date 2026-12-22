@@ -218,7 +218,7 @@ instance : Wire Task where
     Wire.put x.joinAttempt <| Wire.put x.wait <| Wire.put x.joinBlocked <| Wire.put x.joinUnqueued <|
     Wire.put x.pullState <| Wire.put x.pullHead <| Wire.put x.pullMergeForward <| Wire.put x.pullMergedIntoIssueBase <|
     Wire.put x.agentHeldByChildren <| Wire.put x.passedHeadOnMain <| Wire.put x.readCompared <|
-    Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber rest
+    Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber <| Wire.put x.endedUnmerged rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
     let (line, bs) ← Wire.get (α := List LineStep) bs
@@ -245,10 +245,11 @@ instance : Wire Task where
     let (readComparedKnown, bs) ← Wire.get (α := Bool) bs
     let (pullRepo, bs) ← Wire.get (α := String) bs
     let (pullNumber, bs) ← Wire.get (α := Int64) bs
+    let (endedUnmerged, bs) ← Wire.get (α := Bool) bs
     pure (⟨id, line, at_, state, pass, ownersRetro, retroHeldTold, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
-      pullMergedIntoIssueBase, agentHeldByChildren, passedHeadOnMain, readCompared, readComparedKnown, pullRepo,
-      pullNumber⟩, bs)
+      pullMergedIntoIssueBase, agentHeldByChildren, passedHeadOnMain, endedUnmerged, readCompared, readComparedKnown,
+      pullRepo, pullNumber⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Run where
@@ -917,7 +918,8 @@ instance : Mark Task where
     Mark.mark (p + 11) x.joinedInputs, Mark.mark (p + 12) x.joinAttempt, Mark.mark (p + 13) x.wait,
     Mark.mark (p + 14) x.joinBlocked, Mark.mark (p + 15) x.joinUnqueued, Mark.mark (p + 16) x.pullState,
     Mark.mark (p + 17) x.pullHead, Mark.mark (p + 18) x.pullMergeForward, Mark.mark (p + 19) x.pullMergedIntoIssueBase,
-    Mark.mark (p + 20) x.agentHeldByChildren, Mark.mark (p + 21) x.passedHeadOnMain, Mark.mark (p + 22) x.readCompared,
+    Mark.mark (p + 20) x.agentHeldByChildren, Mark.mark (p + 21) x.passedHeadOnMain,
+    Mark.mark (p + 26) x.endedUnmerged, Mark.mark (p + 22) x.readCompared,
     Mark.mark (p + 23) x.readComparedKnown, Mark.mark (p + 24) x.pullRepo, Mark.mark (p + 25) x.pullNumber⟩
 
 instance : Mark Run where

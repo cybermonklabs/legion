@@ -282,7 +282,8 @@ def returnAttestedMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) : Boo
       continue
     let why : FailedInput := { task := t.id, place := t.«at», input := id, head := input.passedHead,
                                reviewHead := row.decision.head, reviewBody := row.decision.body }
-    input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
+    input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1,
+                          endedUnmerged := false }
     st := { st with s.tasks := putTask st.s.tasks ii input }
     let owed := st.effects.length
     st := enterMovedBack st input true carried "" default

@@ -579,6 +579,11 @@ type Store interface {
 	// CarryRunRetro copies the run's start and its retro's start from generation fromGen to toGen
 	// of the same issue, in toTree, for an orphan carried into a tree of its own.
 	CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, fromGen, toGen uint64, toTree string) error
+	// CarryRunRules writes, on the plan of issue at generation to, the completion rules of the run
+	// at generation from (RunRetro.TaskAttestations, false for a run with no row), for a next change
+	// that carried that plan with its run state; the plan reads them until its own run starts, and
+	// that run's row takes them (MarkRunStarted).
+	CarryRunRules(ctx context.Context, tx pgx.Tx, issue string, from, to uint64) error
 	// SessionClaimsTree says whether the agent session holds a claim in the tree.
 	SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
 	// ArchitectIssueOfSession is the issue of the architect claim that the agent session holds in
@@ -1210,6 +1215,14 @@ type Store interface {
 	// and the generation retains every branch name it gave. Without carried, tasks wait at no act
 	// with cleared runtime state. It writes nothing where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
+	// MarkEndedUnmerged marks each of tasks of the plan of issue at generation as carried from an
+	// ended change whose work did not merge (PlanTask.EndedUnmerged), the write the next change a
+	// version starts makes on the plan it carried. A task the plan does not hold is refused, naming it.
+	MarkEndedUnmerged(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) error
+	// MarkVerifyingOver names task of the plan of issue at generation as the one task the issue's
+	// verifying stands over (PlanTask.VerifyingOver), the write of every entry into verifying. A task
+	// the plan does not hold is refused, naming it.
+	MarkVerifyingOver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error
 	// DeletePlan deletes the plan of issue at generation from its four tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// DeleteTasks deletes each of tasks, waiting or stopped, with its steps, and gives back the
