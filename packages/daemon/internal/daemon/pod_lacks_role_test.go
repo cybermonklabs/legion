@@ -265,13 +265,14 @@ func (r *lacksRoleRuntime) ReleaseIssue(ctx context.Context, issue, sandbox stri
 
 // SuspendIssue is the pause rig's teardown of a close, which takes the issue's pod once the store
 // authorized it.
-func (r *lacksRoleRuntime) SuspendIssue(ctx context.Context, issue, sandbox string, authorize func(context.Context) (bool, error)) error {
+func (r *lacksRoleRuntime) SuspendIssue(ctx context.Context, issue, sandbox string, authorize func(context.Context) (bool, error),
+	settle ...func(context.Context, runtime.ActRead) error) error {
 	authorized := false
 	err := r.pauseRuntime.SuspendIssue(ctx, issue, sandbox, func(ctx context.Context) (bool, error) {
 		act, err := authorize(ctx)
 		authorized = act && err == nil
 		return act, err
-	})
+	}, settle...)
 	if err == nil && authorized {
 		r.takeIssue(issue)
 	}
