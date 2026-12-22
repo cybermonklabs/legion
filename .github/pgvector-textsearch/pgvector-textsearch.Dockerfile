@@ -24,9 +24,11 @@ RUN apt-get update \
 
 WORKDIR /src/pg_textsearch
 # v1.5.1, the commit its annotated tag points to. Fetch the commit directly so a moved tag cannot
-# change the source.
+# change the source. git does not retry a dropped connection, so the fetch is made once more when
+# it fails, as packages/daemon/docker/retry-fetch.sh does for the worker image.
 RUN git init \
-    && git fetch --depth 1 https://github.com/timescale/pg_textsearch.git fa142d049d08eac45a263f5abc250c8877ae076e \
+    && fetch() { git fetch --depth 1 https://github.com/timescale/pg_textsearch.git fa142d049d08eac45a263f5abc250c8877ae076e; } \
+    && { fetch || { echo 'git fetch of pg_textsearch failed; the build fetches once more.' >&2; fetch; }; } \
     && git checkout --detach FETCH_HEAD \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config install with_llvm=no DESTDIR=/install

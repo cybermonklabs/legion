@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -47,14 +48,20 @@ const (
 	credentialBroker          = "broker"
 )
 
-// The warnings an admission on one of the credentials the shared token's removal waits on logs,
-// and how often each logs at most (admissionWarnings).
+// The warnings an admission on one of the credentials the shared token's removal waits on logs, the
+// warning a refusal for want of a broker token logs (brokerRequired), and how often each logs at
+// most for one caller address (admissionWarnings).
 const (
 	sharedTokenAdmittedMessage      = "listener: request admitted on the shared token"
 	openAdmittedMessage             = "listener: request admitted with no credential"
 	unverifiedBrokerAdmittedMessage = "listener: request admitted with a broker token this listener does not verify"
+	refusedWithoutBrokerMessage     = "listener: request refused without a broker token"
 	admissionWarnEvery              = time.Minute
 )
+
+// refusedWithoutBroker is the kind a refusal for want of a broker token is held under in
+// admissionWarnings, apart from each credential's admissions.
+const refusedWithoutBroker = "refused_without_broker_token"
 
 // newListenerRequests registers envoy_listener_requests_total, the census the removal of the
 // shared token and of the open /v1 is gated on: credential="shared_token" and credential="none"
@@ -81,6 +88,11 @@ type listenerAPIAuth struct {
 	google *googleIdentities
 	// brokers takes access tokens the secrets broker issued; nil on a listener that takes none.
 	brokers *brokerTokens
+	// brokerRequired closes /v1 to a caller that presents no broker token this listener verifies,
+	// on a listener whose only credential is the broker token and that would otherwise serve that
+	// caller as credential none (listenerRequiresBrokerToken). Such a caller gets 401, as one behind
+	// a trusted proxy does, and is counted in directRefusals and named by the warnings.
+	brokerRequired bool
 	// edgeProjects is ENVOY_EDGE_PROJECTS (config.Service.EdgeProjects): the projects an edge
 	// listener serves, empty on every other listener. Non-empty, /v1 admits a broker token alone,
 	// and only one EdgeAdmits admits (project_scope.go).
@@ -92,6 +104,9 @@ type listenerAPIAuth struct {
 	trustedProxies []netip.Prefix
 	// proxyRefusals is envoy_listener_proxy_refusals_total (newProxyRefusals); nil counts nothing.
 	proxyRefusals *metrics.Counter
+	// directRefusals is envoy_listener_direct_refusals_total (newDirectRefusals): the refusals
+	// brokerRequired makes; nil counts nothing.
+	directRefusals *metrics.Counter
 	// allowedHosts is ENVOY_ALLOWED_HOSTS, the names an open /v1 serves beside loopback.
 	allowedHosts []string
 	// logger takes every refusal and every warned admission; apiAuth refuses an auth without one.
@@ -121,10 +136,25 @@ func (a listenerAPIAuth) clk() clock.Clock {
 	return a.clock
 }
 
-// requiresBearer reports whether /v1 takes a bearer, which is what closes it to a caller that
-// presents none. An edge listener always does: it admits a broker token alone.
-func (a listenerAPIAuth) requiresBearer() bool {
-	return a.token != "" || a.verifier != nil || a.google != nil || len(a.edgeProjects) > 0
+// requiresCredential reports whether /v1 takes a credential, which is what closes it to a caller
+// that presents none: a bearer, or a broker token where brokerRequired says so. An edge listener
+// always does: it admits a broker token alone.
+func (a listenerAPIAuth) requiresCredential() bool {
+	return a.token != "" || a.verifier != nil || a.google != nil || len(a.edgeProjects) > 0 || a.brokerRequired
+}
+
+// listenerRequiresBrokerToken reports whether a listener whose only credential is the broker token
+// (auth takes brokers, no bearer and no edge projects) requires one on /v1. It does where it is
+// bound off loopback (cfg.ListenHost, the inherited socket's own address with ENVOY_LISTEN_FD) and
+// ENVOY_API_ALLOW_UNAUTHENTICATED is not 1. Every caller that reaches such a socket can call /v1,
+// and the broker token is the credential that names which session calls. The flag keeps such a
+// listener serving a caller that presents none, as credential none, for a deployment whose callers
+// do not all present a broker token yet. On loopback the listener serves its own machine's callers
+// as it did before it took broker tokens. A listener with a bearer, or an edge listener, already
+// requires a credential, and this changes nothing for it.
+func listenerRequiresBrokerToken(cfg config.Service, auth listenerAPIAuth, allowUnauthenticated string) bool {
+	brokerOnly := auth.brokers != nil && auth.token == "" && auth.verifier == nil && auth.google == nil && len(auth.edgeProjects) == 0
+	return brokerOnly && allowUnauthenticated != "1" && !isLoopbackHost(cfg.ListenHost)
 }
 
 // googleIdentities admits a caller by its own Google identity token, the credential of a caller
@@ -304,22 +334,76 @@ func verifiedPrincipal(r *http.Request) string {
 }
 
 // admissionWarnings logs an admission on the shared token, on no credential at all, or on a broker
-// token this listener serves unverified once a minute for each, naming the route and the caller's
-// address, so an operator can find the callers envoy_listener_requests_total counts there before
-// those credentials go. Each line says how many admissions of its credential it held back since
-// the last line. The other credentials stay out of the log: they are the ones a caller is meant to
-// hold.
+// token this listener serves unverified, and a refusal for want of a broker token (brokerRequired),
+// once a minute for each kind and caller address (listenerSourceAddress). Each line names the route,
+// the caller's address and its User-Agent, and a refusal what the request presented
+// (presentedClass), so an operator can name every caller envoy_listener_requests_total or
+// envoy_listener_direct_refusals_total counts there: one that calls once an hour is named beside
+// one that calls every second, and the log grows with the callers rather than with their requests.
+// Each line says how many requests of its kind from its address it held back since that address's
+// last line. The requests an address held after its last line are reported in a line marked idle,
+// which is no request itself, and the address is then forgotten. That line is written only when a
+// new line from any caller arrives at least two minutes after the address's last line and at least
+// a minute after the last walk for quiet addresses (swept, forgetPassed): two to three minutes
+// after the address's last line while other callers' lines keep arriving, and not before the next
+// new line while none does. The other credentials stay out of the log: they are the ones a caller
+// is meant to hold.
 type admissionWarnings struct {
 	now func() time.Time
 	mu  sync.Mutex
-	// last is when each credential last logged, and held how many admissions of it went unlogged
-	// since.
-	last map[string]time.Time
-	held map[string]int
+	// windows is each kind and address's last line and the requests held since it. A new line walks
+	// it, at most once a minute (swept): a window that holds none is dropped once its minute has
+	// passed, and one that holds some is reported and dropped once a second minute has passed
+	// (forgetPassed). So while lines arrive the map keeps only the addresses that logged in the last
+	// three minutes, however many called before them; while none arrives, it keeps what it held.
+	windows map[admissionKey]admissionWindow
+	// swept is when forgetPassed last walked windows: at most once a minute, so its walk costs one
+	// pass a minute rather than one for each line.
+	swept time.Time
 }
 
+// admissionKey is a window's kind, the credential admitted or refusedWithoutBroker, and its
+// caller's address.
+type admissionKey struct{ kind, caller string }
+
+type admissionWindow struct {
+	last time.Time
+	held int
+	// line is the line that opened the window, which the idle line that reports its held requests
+	// repeats.
+	line admissionLine
+}
+
+// admissionLine is what a warning names: its message, the credential an admission was on (empty
+// for a refusal), the route, the class of what a refused request presented (empty for an
+// admission), and the caller's address and User-Agent.
+type admissionLine struct {
+	message, credential, path, presented, remote, agent string
+}
+
+// log writes l with held, the requests held since the window's last line, and idle, which marks
+// the line that reports them as its window is forgotten.
+func (l admissionLine) log(logger *logging.Logger, held int, idle bool) {
+	attrs := make([]slog.Attr, 0, 7)
+	if l.credential != "" {
+		attrs = append(attrs, slog.String("credential", l.credential))
+	}
+	attrs = append(attrs, slog.String("path", l.path))
+	if l.presented != "" {
+		attrs = append(attrs, slog.String("presented", l.presented))
+	}
+	attrs = append(attrs, slog.String("remote", l.remote), slog.String("user_agent", l.agent), slog.Int("held", held))
+	if idle {
+		attrs = append(attrs, slog.Bool("idle", true))
+	}
+	logger.Warn(l.message, attrs...)
+}
+
+// admissionUserAgentBytes bounds the User-Agent a warning keeps: the caller writes it.
+const admissionUserAgentBytes = 256
+
 func newAdmissionWarnings(now func() time.Time) *admissionWarnings {
-	return &admissionWarnings{now: now, last: map[string]time.Time{}, held: map[string]int{}}
+	return &admissionWarnings{now: now, windows: map[admissionKey]admissionWindow{}}
 }
 
 func (w *admissionWarnings) admitted(logger *logging.Logger, credential, path string, r *http.Request) {
@@ -334,21 +418,63 @@ func (w *admissionWarnings) admitted(logger *logging.Logger, credential, path st
 	default:
 		return
 	}
+	w.warn(logger, credential, admissionLine{message: message, credential: credential, path: path}, r)
+}
+
+// refused warns of a request brokerRequired refused for want of a broker token.
+func (w *admissionWarnings) refused(logger *logging.Logger, path string, r *http.Request) {
+	w.warn(logger, refusedWithoutBroker, admissionLine{message: refusedWithoutBrokerMessage, path: path, presented: presentedClass(r)}, r)
+}
+
+// warn logs line for r's caller, unless that caller's window of kind logged in the last minute, in
+// which case it holds the request in that window's count. A line it logs walks the windows when a
+// minute has passed since the last walk, and reports what each window it drops still held.
+func (w *admissionWarnings) warn(logger *logging.Logger, kind string, line admissionLine, r *http.Request) {
+	key := admissionKey{kind: kind, caller: listenerSourceAddress(r)}
 	now := w.now()
 	w.mu.Lock()
-	if last, logged := w.last[credential]; logged && now.Sub(last) < admissionWarnEvery {
-		w.held[credential]++
+	window, logged := w.windows[key]
+	if logged && now.Sub(window.last) < admissionWarnEvery {
+		window.held++
+		w.windows[key] = window
 		w.mu.Unlock()
 		return
 	}
-	held := w.held[credential]
-	w.last[credential], w.held[credential] = now, 0
+	// This line reports the window's held requests, so the walk must not report them too.
+	delete(w.windows, key)
+	var passed []admissionWindow
+	if now.Sub(w.swept) >= admissionWarnEvery {
+		passed, w.swept = w.forgetPassed(now), now
+	}
+	line.remote, line.agent = callerPeer(r), r.UserAgent()
+	if len(line.agent) > admissionUserAgentBytes {
+		line.agent = strings.ToValidUTF8(line.agent[:admissionUserAgentBytes], "")
+	}
+	w.windows[key] = admissionWindow{last: now, line: line}
 	w.mu.Unlock()
-	logger.Warn(message,
-		slog.String("credential", credential),
-		slog.String("path", path),
-		slog.String("remote", callerPeer(r)),
-		slog.Int("held", held))
+	for _, gone := range passed {
+		gone.line.log(logger, gone.held, true)
+	}
+	line.log(logger, window.held, false)
+}
+
+// forgetPassed drops every window that holds no request once its minute has passed, and every
+// window that holds some once a second minute has passed with no request from its address to
+// report them on, and answers the latter, which warn reports once it lets go of w.mu: an address
+// that never calls again has its held requests logged rather than kept for it. w.mu is held.
+func (w *admissionWarnings) forgetPassed(now time.Time) []admissionWindow {
+	var passed []admissionWindow
+	for key, window := range w.windows {
+		age := now.Sub(window.last)
+		switch {
+		case window.held == 0 && age >= admissionWarnEvery:
+			delete(w.windows, key)
+		case window.held > 0 && age >= 2*admissionWarnEvery:
+			delete(w.windows, key)
+			passed = append(passed, window)
+		}
+	}
+	return passed
 }
 
 // apiAuth requires JSON bodies for /v1, then authenticates it with the shared ENVOY_API_TOKEN
@@ -356,15 +482,15 @@ func (w *admissionWarnings) admitted(logger *logging.Logger, credential, path st
 // scheme (brokers, brokerauth.go), when a verifier is configured with a projected service-account
 // token issued to its issuer and audience, of a subject ENVOY_OIDC_ACCOUNTS lists when it lists
 // any, and when Google identities are configured with a Google identity token of a listed account
-// (googleIdentities). Exempt paths pass in every configuration; /v1 is open only when no bearer
-// kind is configured, so an empty shared token beside a configured verifier requires a token
-// rather than opening the tree. An open /v1 serves only a request whose Host names this listener
-// (servesHost: a loopback name or address, or one of allowedHosts), so a page that rebinds its own
-// name to an address reaching the listener cannot use it; a listener that requires a bearer
-// checks no Host, since such a page holds no bearer. A bearer the verifier rejects is answered
-// 401 and never falls back to another authentication path; the failure class goes to the log and
-// never to the caller, since naming it would tell an unauthenticated client which credential the
-// listener is configured for.
+// (googleIdentities). Exempt paths pass in every configuration; /v1 is open only when it requires
+// no credential (requiresCredential), so an empty shared token beside a configured verifier
+// requires a token rather than opening the tree. An open /v1 serves only a request whose Host names
+// this listener (servesHost: a loopback name or address, or one of allowedHosts), so a page that
+// rebinds its own name to an address reaching the listener cannot use it; a listener that requires
+// a credential checks no Host, since such a page holds none. A bearer the verifier rejects is
+// answered 401 and never falls back to another authentication path; the failure class goes to the
+// log and never to the caller, since naming it would tell an unauthenticated client which
+// credential the listener is configured for.
 //
 // The two identity-token bearers are told apart by the token's own issuer
 // (oidc.LazyVerifier.Issues), including Google's scheme-less issuer spelling: a token
@@ -396,25 +522,26 @@ func (w *admissionWarnings) admitted(logger *logging.Logger, credential, path st
 // ENVOY_TRUSTED_PROXY_RANGES, as it read every Authorization header it did not know before this
 // credential existed: the open listener serves the request, and a listener that requires a bearer
 // answers it the same 401 it always did.
-// That is what keeps the no-bearer listeners the GCP VMs and the clustered hub run serving the
-// clients that hold a broker route of their own. A VM's listener is on loopback, and the clustered
-// hub's tailnet-only listener (a tailnet.listener with no clientNamespaces) serves off loopback
-// behind its NetworkPolicy; neither takes a bearer. A clustered hub listener that pods of the
-// cluster reach takes the ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE pair, so a caller that presents
-// only DPoP gets its 401. A client sends Authorization: DPoP whenever it has a broker and an
-// identity to trade and no Envoy bearer is set, whatever the listener it is calling takes. The
-// open listener counts such a request as none_broker_token rather than none, so the gate on the
-// open /v1 sees which of its callers already present a broker token it does not verify.
+// That is what keeps a no-bearer listener on a GCP VM, which is on loopback, serving the clients
+// that hold a broker route of their own. A clustered hub listener that pods of the cluster reach
+// takes the ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE pair, so a caller that presents only DPoP gets its
+// 401. A client sends Authorization: DPoP whenever it has a broker and an identity to trade and no
+// Envoy bearer is set, whatever the listener it is calling takes. The open listener counts such a
+// request as none_broker_token rather than none, so the gate on the open /v1 sees which of its
+// callers already present a broker token it does not verify.
 //
-// Configuring it opens nothing and closes nothing for a peer outside ENVOY_TRUSTED_PROXY_RANGES.
-// Such a request presenting no token is judged exactly as it was before this credential existed —
-// the open listener still serves it, the Host and Content-Type fences still apply, and
-// validateListenerAPIAuth still refuses a non-loopback listener with no bearer and no
-// ENVOY_API_ALLOW_UNAUTHENTICATED — because a broker token is a credential a caller may hold
-// rather than one this listener can require: every client of /v1 that holds none would be locked
-// out by a setting whose purpose is to tell callers apart. From a trusted proxy the broker token
-// is required, since that peer is a load balancer rather than one caller
-// (refuseProxiedWithoutBrokerToken).
+// On a listener whose only credential it is, configuring it closes /v1 to a caller that presents
+// no broker token where the listener is bound off loopback and ENVOY_API_ALLOW_UNAUTHENTICATED is
+// unset (brokerRequired, listenerRequiresBrokerToken): there such a request gets the 401 every
+// credential the listener does not take gets, whatever its Authorization header holds, as from a
+// trusted proxy, and is counted in envoy_listener_direct_refusals_total and warned of once a minute
+// for its caller (admissionWarnings), as a trusted proxy's refusal is counted and logged, so a
+// caller left without a broker token shows. Elsewhere a request from a peer outside
+// ENVOY_TRUSTED_PROXY_RANGES presenting no token is judged exactly as it was before this credential
+// existed: the open listener still serves it, as credential none, and the Host and Content-Type
+// fences still apply. On loopback the listener serves its own machine, and the flag says that not
+// every caller holds a broker token yet. From a trusted proxy the broker token is required in every
+// mode, since that peer is a load balancer rather than one caller (refuseProxiedWithoutBrokerToken).
 //
 // An auth without its logger, or with Google identities that carry no verifier, is a programming
 // error, refused here at construction rather than at the first request that would reach either:
@@ -427,7 +554,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 	if auth.google != nil && auth.google.verifier == nil {
 		panic("listener API auth built with Google identities but no verifier for them")
 	}
-	open := !auth.requiresBearer()
+	open := !auth.requiresCredential()
 	proxies := forwardingProxies(len(auth.edgeProjects) > 0, auth.trustedProxies)
 	warnings := newAdmissionWarnings(auth.clk().Now)
 	routeOf := func(r *http.Request) string {
@@ -456,6 +583,11 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		if isAPIAuthExemptPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
+		}
+		if isStopRequest(r) {
+			var release context.CancelFunc
+			r, release = stopOutlivesItsCaller(r, auth.clk())
+			defer release()
 		}
 		r, read := auth.readForwardedCaller(w, r, proxies)
 		if !read {
@@ -506,6 +638,14 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				return
 			case auth.brokers.lapsed(caller):
 				refuseLapsedBrokerToken(w, auth.logger, r)
+				return
+			}
+			if caller.Delegated && (r.Method != http.MethodPost || r.URL.EscapedPath() != sendRoute) {
+				auth.logger.Warn("listener: delegated token refused a route",
+					slog.String("session", caller.Session),
+					slog.String("method", r.Method),
+					slog.String("path", r.URL.Path))
+				writeJSON(w, http.StatusForbidden, delegationOnlyRefusal())
 				return
 			}
 			ctx := withBrokerCaller(r.Context(), caller)
@@ -572,8 +712,23 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			}
 		}
 
+		// A listener whose only credential is the broker token reaches here with a request that
+		// presents none, so it records the refusal as a trusted proxy's is recorded: a caller left
+		// without a broker token shows in the count and the log, not only in its own errors.
+		if auth.brokerRequired {
+			path := routeOf(r)
+			auth.directRefusals.Inc([2]string{"path", path})
+			warnings.refused(auth.logger, path, r)
+		}
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 	})
+}
+
+func delegationOnlyRefusal() listenerwire.APIError {
+	return listenerwire.APIError{
+		Code:  contracts.DispatchDelegationOnlyToken,
+		Error: "this delegated token permits only POST /v1/messages/send with a nonempty source_session equal to its subject session, a nonempty target_session and no role",
+	}
 }
 
 // readForwardedCaller is r as a listener behind a forwarding proxy reads it before anything else
@@ -662,6 +817,14 @@ func newProxyRefusals(met *metrics.Registry) *metrics.Counter {
 		"Requests /v1 refused because they came through a trusted proxy (ENVOY_TRUSTED_PROXY_RANGES) without a broker token, by route")
 }
 
+// newDirectRefusals registers envoy_listener_direct_refusals_total, the requests from a peer that is
+// no trusted proxy that a listener requiring a broker token (brokerRequired) refused 401 for
+// presenting none, by route.
+func newDirectRefusals(met *metrics.Registry) *metrics.Counter {
+	return met.NewCounter("envoy_listener_direct_refusals_total",
+		"Requests /v1 refused because they came from a peer outside ENVOY_TRUSTED_PROXY_RANGES without a broker token, on a listener whose only credential is a broker token it requires, by route")
+}
+
 // refuseBrokerToken answers a DPoP presentation this listener did not admit, and logs the one
 // line that says why: the class, as the service-account branch logs oidc.Reason's, the path, and
 // never the token or the proof.
@@ -726,14 +889,21 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 // under a Google rule or the Workspace Directory's next active answer under Identity-Aware Proxy.
 // The answer carries no rule and the listener knows none, so it is 401 MEMBERSHIP_HELD in words
 // true under both, naming the person; the token is still live, so a client keeps it and the same
-// token is served once the broker answers otherwise. It logs the rejection line every refused
-// presentation writes, under the class membership_held.
+// token is served once the broker answers otherwise. A token that names no person and is held
+// all the same is an agent box's, traded under its person's session name, which the broker holds
+// to that person's hold without naming them (oauth.ClaimHeldFor); its refusal names the session's
+// person by that role, not by a name the answer does not carry. It logs the rejection line every
+// refused presentation writes, under the class membership_held.
 func refuseHeldBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Request, caller ciphertoken.Caller) {
 	logger.Warn("listener: broker token rejected",
 		slog.String("reason", relaySocketReasonMembershipHeld),
 		slog.String("path", r.URL.Path))
+	held := caller.Person + "'s credentials"
+	if caller.Person == "" {
+		held = "the credentials of the person this session's name belongs to"
+	}
 	writeJSON(w, http.StatusUnauthorized, listenerwire.APIError{Code: "MEMBERSHIP_HELD", Error: fmt.Sprintf(
-		"Dispatch holds %s's credentials; they work again once Dispatch confirms them", caller.Person)})
+		"Dispatch holds %s; they work again once Dispatch confirms them", held)})
 }
 
 // refuseLapsedBrokerToken answers a broker token that passed every check of this listener whose
@@ -807,6 +977,44 @@ func servesHost(host string, allowedHosts []string) bool {
 
 func isAPIAuthExemptPath(path string) bool {
 	return path == "/healthz" || path == "/metrics" || strings.HasPrefix(path, "/webhook/")
+}
+
+// isStopRequest reports whether r is one of the two requests a plugin sends as its process exits:
+// the hand-back of its role claims, POST /v1/interests/unsubscribe naming its process, and its
+// deregistration, DELETE /v1/sessions/<session_id> (deleteSessionHandler). Every unsubscribe is
+// one, since the request does not say whether its process is exiting.
+func isStopRequest(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodPost:
+		return r.URL.Path == "/v1/interests/unsubscribe"
+	case http.MethodDelete:
+		session, found := strings.CutPrefix(r.URL.Path, "/v1/sessions/")
+		return found && session != "" && !strings.Contains(session, "/")
+	}
+	return false
+}
+
+// stopOutlivesItsCaller is a stop request (isStopRequest) on a context its caller's going does
+// not end, and the function that releases that context's deadline. A plugin sends both as its
+// process exits and waits a bounded moment for the answers; a caller gone before the credential's
+// check or the store's write answered used to cancel both, so the stop was refused 503
+// (check_failed or unavailable), the session read live for the whole live window with nothing
+// behind it, and its role claims stood until their last renewal was as old. Nothing in a stop
+// needs its caller once the listener holds it: each removes only what its own request names, a
+// hand-back frees only the claims of the process it names, and a delete conditioned on a client
+// instance or a moment still keeps another registration (deleteSessionHandler). Every other
+// request still ends with its caller. TestAStopWhoseCallerHungUpIsStillCarriedOut holds both.
+func stopOutlivesItsCaller(r *http.Request, clk clock.Timeouts) (*http.Request, context.CancelFunc) {
+	ctx, release := clock.WithShownTimeout(clk, context.WithoutCancel(r.Context()), stopRequestBound())
+	return r.WithContext(ctx), release
+}
+
+// stopRequestBound is how long a stop request may run once its caller has gone
+// (stopOutlivesItsCaller): its calls end to end, each within a bound of its own, so this ends none
+// of them early. They are the broker's introspection (ciphertoken.IntrospectTimeout), the
+// spent-proof create (spentProofCreateBound) and the route's own work (listenerSendRequestBudget).
+func stopRequestBound() time.Duration {
+	return ciphertoken.IntrospectTimeout + spentProofCreateBound() + listenerSendRequestBudget
 }
 
 // resolveListenerOIDCConfig binds the listener's two variable names to the
@@ -961,8 +1169,8 @@ func splitAccountList(setting, value string) ([]string, error) {
 // the projected-token issuer with the subjects ENVOY_OIDC_ACCOUNTS holds it to, the Google
 // audience with its accounts, and the broker. Broker tokens are named beside the bearers, and an
 // operator reading the line beside the `listener API hosts:` one below gets the whole picture: a
-// listener that accepts only broker tokens still serves /v1 with no credential, since that
-// credential says who is calling rather than whether they may.
+// listener that accepts only broker tokens serves /v1 with no credential on loopback and where
+// ENVOY_API_ALLOW_UNAUTHENTICATED=1, and requires one everywhere else (requiresCredential).
 func describeListenerAPIAuth(auth listenerAPIAuth, issuer string) string {
 	named := make([]string, 0, 4)
 	if auth.token != "" {
@@ -991,14 +1199,14 @@ func describeListenerAPIAuth(auth listenerAPIAuth, issuer string) string {
 }
 
 // describeListenerAPIHosts names the Hosts /v1 is served to, for the boot log: any Host when a
-// bearer is required, loopback and ENVOY_ALLOWED_HOSTS otherwise. A list set beside a bearer is
-// said to be unused rather than left to look as if it applied.
+// credential is required, loopback and ENVOY_ALLOWED_HOSTS otherwise. A list set beside a required
+// credential is said to be unused rather than left to look as if it applied.
 func describeListenerAPIHosts(auth listenerAPIAuth) string {
-	if auth.requiresBearer() {
+	if auth.requiresCredential() {
 		if len(auth.allowedHosts) > 0 {
-			return "any (a bearer is required, so ENVOY_ALLOWED_HOSTS is unused)"
+			return "any (a credential is required, so ENVOY_ALLOWED_HOSTS is unused)"
 		}
-		return "any (a bearer is required)"
+		return "any (a credential is required)"
 	}
 	if len(auth.allowedHosts) == 0 {
 		return "loopback"
@@ -1014,19 +1222,20 @@ func describeListenerAPIHosts(auth listenerAPIAuth) string {
 // something else fences the port. The clustered hub's tailnet-only session listener (a
 // tailnet.listener with no clientNamespaces) is the one deployment here that sets it: it binds
 // 0.0.0.0 in a pod of its own, and its NetworkPolicy admits TCP 9020 from the tailnet entry's pods
-// alone (infra/gcp/clusteredhub_listener.go). A hub listener that pods of the cluster reach sets
-// the ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE pair and ENVOY_OIDC_ACCOUNTS instead. The flag opens
-// nothing else: an open /v1 still serves only the Hosts servesHost admits, and answers 421 to the
-// rest.
+// alone (infra/gcp/clusteredhub_listener.go). A listener whose only credential is the broker token
+// passes without the flag, since there it requires one (listenerRequiresBrokerToken). A hub
+// listener that pods of the cluster reach sets the ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE pair and
+// ENVOY_OIDC_ACCOUNTS instead. The flag opens nothing else: an open /v1 still serves only the
+// Hosts servesHost admits, and answers 421 to the rest.
 func validateListenerAPIAuth(cfg config.Service, auth listenerAPIAuth, allowUnauthenticated string) error {
-	if auth.requiresBearer() || allowUnauthenticated == "1" || isLoopbackHost(cfg.ListenHost) {
+	if auth.requiresCredential() || allowUnauthenticated == "1" || isLoopbackHost(cfg.ListenHost) {
 		return nil
 	}
 	listen := fmt.Sprintf("ENVOY_LISTEN_HOST=%q is not loopback", cfg.ListenHost)
 	if cfg.ListenSocket != nil {
 		listen = cfg.ListenSocket.String() + ", is not on loopback"
 	}
-	return fmt.Errorf("ENVOY_API_TOKEN, the ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE pair or the ENVOY_OIDC_GOOGLE_AUDIENCE/ENVOY_OIDC_GOOGLE_ACCOUNTS pair is required when %s. Set ENVOY_API_ALLOW_UNAUTHENTICATED=1 only where something else fences the port. The clustered hub's tailnet-only session listener sets it, behind a NetworkPolicy that admits the tailnet entry's pods alone; one that pods of the cluster reach takes the ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE pair with ENVOY_OIDC_ACCOUNTS", listen)
+	return fmt.Errorf("ENVOY_API_TOKEN, the ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE pair, the ENVOY_OIDC_GOOGLE_AUDIENCE/ENVOY_OIDC_GOOGLE_ACCOUNTS pair or %s with the broker-token settings beside it is required when %s. Set ENVOY_API_ALLOW_UNAUTHENTICATED=1 only where something else fences the port. The clustered hub's tailnet-only session listener sets it, behind a NetworkPolicy that admits the tailnet entry's pods alone; one that pods of the cluster reach takes the ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE pair with ENVOY_OIDC_ACCOUNTS", EnvBrokerURL, listen)
 }
 
 func isLoopbackHost(host string) bool {

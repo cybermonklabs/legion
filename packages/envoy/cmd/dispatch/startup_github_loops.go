@@ -29,7 +29,7 @@ import (
 func (startup *startupState) startGitHubLoops() {
 	ctx, database, appCfg := startup.ctx, startup.database, startup.appCfg
 	boot, natsClient, gitHubCalls := startup.boot, startup.natsClient, startup.gitHubCalls
-	reconciler, ciReconcileInterval, windowRecords := startup.reconciler, startup.ciReconcileInterval, startup.windowRecords
+	reconciler, ciReconcileInterval := startup.reconciler, startup.ciReconcileInterval
 	appCtx, mergeWindow, attributor, broker := startup.appCtx, startup.mergeWindow, startup.attributor, startup.broker
 	approvalCheck := startup.approvalCheck
 	leases, wakes := startup.leases, startup.wakes
@@ -111,6 +111,22 @@ func (startup *startupState) startGitHubLoops() {
 	} else {
 		slog.Info("dispatch: CI reconcile off: it needs NATS and the GitHub App private key")
 	}
+	// GitHub sends no event when a push to the base makes a pull request's head conflict, so the
+	// webhook listener records which pull requests with a subscribed session owe a read of their
+	// merge state (internal/mergestate), and this loop reads them, five to a GraphQL query, and
+	// confirms each conflict with a second read a minute later for the listener to publish. It runs
+	// in every process with no lease, since each record is claimed for its read.
+	mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls)
+	if err != nil {
+		slog.Error("dispatch: open the merge-state reader", "error", err)
+		os.Exit(1)
+	}
+	if mergeReads != nil {
+		slog.Info("dispatch: reading the merge state of pull requests with a subscribed session", "client_id", appCfg.ClientID, "interval", mergeReads.MinGap)
+		go duty.RunWoken(ctx, *mergeReads)
+	} else {
+		slog.Info("dispatch: merge-state reads off: they need NATS and the GitHub App private key")
+	}
 	// mergeWindow holds no repository without the App's key, so a mode that writes is checked
 	// against the configured list, before the switch below would only log the window off.
 	if err := mergeBotNeedsAppKey(boot, appCfg); err != nil {
@@ -119,9 +135,9 @@ func (startup *startupState) startGitHubLoops() {
 	}
 	switch {
 	case len(mergeWindow) > 0:
-		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), windowRecords, mergeWindow, slog.Default()).
+		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), startup.windowReconcileRecords, mergeWindow, slog.Default()).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
-			WithEveryPullRequest(slices.DeleteFunc(slices.Clone(mergeWindow), func(repo string) bool { return boot.MergeBotModes.Of(repo) == mergebot.ModeOff }))
+			WithEveryPullRequest(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
 		// (mergewindow.MergeWindowChannel) and by Dispatch's events, never by a request for a read.
@@ -245,4 +261,8 @@ func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted 
 		return nil, nil
 	}
 	return githubapp.NewCancelClient(boot.CancelApp, boot.GitHubAPIBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted))
+}
+
+func mergeBotRepositories(modes mergebot.Modes, window []string) []string {
+	return slices.DeleteFunc(slices.Clone(window), func(repo string) bool { return modes.Of(repo) == mergebot.ModeOff })
 }

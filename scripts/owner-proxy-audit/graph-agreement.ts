@@ -2,9 +2,9 @@
 // Shadow agreement of the graph_items kind, measured against what later happened to each record.
 // `backtest` judges past outcomes of a clone of the graph repository with the kind's tool-less
 // judge, on packets holding only evidence dated at or before each outcome's cut; `outcome` scores
-// the shadow runner's verdicts against the outcome that showed within 7 days. The runner's verdicts
-// are read from its state directory (`--state <dir>`, its `entries.jsonl`), which stands in for
-// the proxy's daily record.
+// the kind's shadow verdicts against the outcome that showed within 7 days. The verdicts are read
+// from the state directory of the judge runs (`--state <dir>`, its `entries.jsonl`), which stands
+// in for the proxy's daily record.
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -102,7 +102,7 @@ function lowerText(score: ClassScore): string {
 /** Why a case was not judged: an unreadable packet, or evidence it cannot hold to the cut. */
 type Skip = "unreadable" | "refused";
 
-export interface CaseResult {
+interface CaseResult {
   event: OutcomeEvent;
   dir: string;
   /** Why the case was not judged, or the judge's answer. */
@@ -110,7 +110,7 @@ export interface CaseResult {
 }
 
 /** How many cases were not judged, of each kind. */
-export function skippedCounts(results: readonly CaseResult[]): Record<Skip, number> {
+function skippedCounts(results: readonly CaseResult[]): Record<Skip, number> {
   const counts = { unreadable: 0, refused: 0 };
   for (const { outcome } of results) if ("skipped" in outcome) counts[outcome.skipped] += 1;
   return counts;
@@ -238,7 +238,7 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
     const rows = Array.isArray(body) ? body : field(body, "projects");
     if (!Array.isArray(rows)) throw new Unreadable("/api/v1/projects answered no project list");
     projects = new Set(rows.map((row) => stringField(row, "key")).filter((key) => key !== ""));
-    // The live runner's map: each repository's first project by its `default_repo`.
+    // The owner proxy's map: each repository's first project by its `default_repo`.
     for (const row of rows) {
       const repo = stringField(row, "default_repo").toLowerCase();
       if (repo !== "" && !repoProjects.has(repo)) repoProjects.set(repo, stringField(row, "key"));
@@ -266,7 +266,7 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
   let named = 0;
   for (const event of cases) {
     const versions = versionsOf.get(event.path) ?? [];
-    // Each case's judge has a home of its own, and the packet is made in it, as the runner's are:
+    // Each case's judge has a home of its own, and the packet is made in it, as the live judge's are:
     // omp's walk up from the packet for a project's SYSTEM.md, RULES.md and .omp/AGENTS.md then
     // stops at that home's .omp, never at an operator's ~/.omp above --work.
     const judgeDir = await mkdtemp(join(work, "judges", "judge-"));
@@ -369,7 +369,7 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
     "",
     `Window ${o.since} to ${o.until}; ${cases.length} cases drawn (at most ${perClass} per outcome and 2 per record, seed ${seed}); judge model asked for ${o.model}; models that answered: ${answered}; runs that named no model ${answeredByNone}.`,
     `Left out before judging: undated outcomes ${undated.length}; unreadable records ${unreadableRecords.length}; outcomes that build the same packet as another ${distinct.dropped}; unreadable packets ${unreadable}; packets with evidence after their cut, or with no date ${refused}.`,
-    `Left out after judging, judge runs: that called or were offered a tool or ran an advisor ${score.excluded.contaminated}; whose stream showed no tool list ${score.excluded.toolsUnknown}; with a model call that carried no price ${score.excluded.unpriced}; that failed ${score.excluded.failed}; whose answer the runner would refuse ${score.excluded.refused}.`,
+    `Left out after judging, judge runs: that called or were offered a tool or ran an advisor ${score.excluded.contaminated}; whose stream showed no tool list ${score.excluded.toolsUnknown}; with a model call that carried no price ${score.excluded.unpriced}; that failed ${score.excluded.failed}; whose answer the judge's caller would refuse ${score.excluded.refused}.`,
     "",
     `| Outcome | Agreed | Total | ${PERCENT} lower bound |`,
     "| --- | --- | --- | --- |",

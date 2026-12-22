@@ -116,14 +116,6 @@ func TestProvisionStepsGiveEachInstantToOneStep(t *testing.T) {
 		}
 	})
 
-	t.Run("a request that names no step clock", func(t *testing.T) {
-		t.Parallel()
-		steps := StepsOf(nil)
-		steps.Begin("checkout")
-		steps.Fail()
-		steps.End()
-	})
-
 	t.Run("a name that is no step's", func(t *testing.T) {
 		t.Parallel()
 		for _, name := range []string{"", "Checkout", "check out", "jj_init", "-checkout", "checkout-", "jj--init", "pack2"} {

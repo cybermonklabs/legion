@@ -36,7 +36,7 @@ const (
 	inAccepting  = "LEGION-6" // waiting on its architect's acceptance: handed over
 	finished     = "LEGION-7" // done: stays
 	parked       = "LEGION-8" // parked by a person: stays
-	unstarted    = "LEGION-9" // still admitted, held there by its accepted root: handed over
+	unstarted    = "LEGION-9" // still admitted: handed over
 	lingerOfRoot = uint64(1)
 )
 
@@ -47,17 +47,9 @@ const (
 // label and the todo do when a person sets them. Before, the child stayed suspended, unlabelled
 // and with no architect, and nothing ran it again (LEGION-624). Every phase carries into the new
 // generation, since re-planning a child that is past its review would lose completed work. A
-// child that is finished or parked stays with the tree: what a person took out of the workflow
-// is what a closed tree keeps. The child still at admitted is handed over with the rest — its
-// tree closed and it never started, so nothing would start it where it stands — and this one was
-// the daemon's own to hold besides, since the root stands in merging, a phase the daemon has
-// already accepted (record.AcceptedAncestor). The linger hands it over whether the close followed
-// the merge or a person made it by hand (the workflow's unfinishedHandOvers). The close itself
-// hands nothing over, so
-// a root that comes back inside its linger resumes its children where they stood and hands none
-// over. The close here is a person's — parked, then closed — where a merged root's close waits
-// for the rest of its tree instead (the workflow's closeMerged) and leaves no child mid-run to
-// hand over.
+// child that is finished or parked stays with the tree.
+// The child still at admitted is handed over too. Its closed tree will not offer it a slot.
+// The close writes no hand-over itself: a reopen within the linger can still resume the members.
 func TestAFinishedRootSettlesItsUnfinishedChildrenWhenItsLingerEnds(t *testing.T) {
 	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
@@ -97,11 +89,7 @@ func TestAFinishedRootSettlesItsUnfinishedChildrenWhenItsLingerEnds(t *testing.T
 // then, so the linger's end hands no child over. A pull request opened from the root's branch
 // while it waits is new work and leaves the merge it waits on standing.
 //
-// The released child that has never started a phase holds the close too. A root in verifying is
-// not accepted (record.Accepted), so the daemon no longer holds the child at admitted beneath it:
-// the child is an issue beneath the root in the workflow, and the root waits for it (D10). Before
-// verifying, a root waiting in merging was accepted and left such a child out of its wait, the one
-// recorded departure from the spec of dispatch://INFRA-980.
+// The released child that has never started a phase holds the close too.
 func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) {
 	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
@@ -198,7 +186,8 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			const root, child, artifact = "LEGION-208", "LEGION-209", "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
-			until := fixedNow.Add(time.Hour)
+			// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+			until := fixedNow.Add(-time.Hour)
 			parent := root
 			var reviewedClaim claim.Token
 			inTx(t, pool, func(tx pgx.Tx) {
@@ -371,7 +360,8 @@ func TestAHandedOverLegacyReviewHistoryKeepsItsProvenTask(t *testing.T) {
 			const otherHead = "2222222222222222222222222222222222222222"
 			const role claim.Role = "critic"
 			ownerA, ownerB := agentToken(t, child, "p"), agentToken(t, child, "q")
-			until, parent := fixedNow.Add(time.Hour), root
+			// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+			until, parent := fixedNow.Add(-time.Hour), root
 			inTx(t, pool, func(tx pgx.Tx) {
 				version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "carried-plan",
 					Source: record.PlanSourceOwner, GivenBy: architectToken(t, root), GivenAt: fixedNow.Add(-time.Hour)}
@@ -543,7 +533,8 @@ func TestAHandedOverChildWithNoGateToCarryIsNotMarkedCarried(t *testing.T) {
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, child = "LEGION-208", "LEGION-209"
-	until := fixedNow.Add(time.Hour)
+	// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+	until := fixedNow.Add(-time.Hour)
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
@@ -602,7 +593,8 @@ func TestAHandedOverRootsCatchUpSaysHandedOverAndWhetherItCarriedAGate(t *testin
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			const root, child = "LEGION-208", "LEGION-209"
-			until := fixedNow.Add(time.Hour)
+			// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+			until := fixedNow.Add(-time.Hour)
 			parent := root
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
@@ -688,7 +680,8 @@ func TestACarriedRootResumesFromTheApprovedHeadAndTheHold(t *testing.T) {
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			const root, child = "LEGION-208", "LEGION-209"
-			until := fixedNow.Add(time.Hour)
+			// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+			until := fixedNow.Add(-time.Hour)
 			parent := root
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
@@ -772,7 +765,8 @@ func TestAStaleHandoverEventAfterTheRootReopensKeepsTheChild(t *testing.T) {
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, child = "LEGION-208", "LEGION-209"
 	parent := root
-	until := fixedNow.Add(time.Hour)
+	// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+	until := fixedNow.Add(-time.Hour)
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
 		for _, put := range []error{
@@ -838,8 +832,8 @@ func TestADaemonTodoWithoutTheLabelLeavesTheHandOverFence(t *testing.T) {
 	}
 }
 
-// A person labelling one child of a lingering tree todo admits that child as an ordinary orphan;
-// it is not the tree's root coming back, so its siblings' hand-over fences stand.
+// A person labelling todo one child of a tree whose linger has ended admits that child as an
+// ordinary orphan; it is not the tree's root coming back, so its siblings' hand-over fences stand.
 func TestAnOrphanAdmittedByAPersonLeavesItsSiblingsFences(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -859,7 +853,8 @@ func TestAnOrphanAdmittedByAPersonLeavesItsSiblingsFences(t *testing.T) {
 
 func seedLingeringHandovers(t *testing.T, pool *pgxpool.Pool, root string, children ...string) {
 	t.Helper()
-	until := fixedNow.Add(time.Hour)
+	// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+	until := fixedNow.Add(-time.Hour)
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
@@ -1164,12 +1159,13 @@ func TestAFreshOrphanAdmissionDeletesTheChildsFence(t *testing.T) {
 	}
 }
 
-// seedFinishedChildUnderLingeringRoot is a done root lingering with an approved gate, and a child it
-// finished that a person set back to todo during the linger, with the hand-over fence its expiry
-// wrote for it.
+// seedFinishedChildUnderLingeringRoot is a done root whose linger has ended, with an approved gate,
+// and a child it finished that a person set back to todo during the linger, with the hand-over
+// fence the linger's expiry wrote for it.
 func seedFinishedChildUnderLingeringRoot(t *testing.T, pool *pgxpool.Pool, root, child string) {
 	t.Helper()
-	until := fixedNow.Add(time.Hour)
+	// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+	until := fixedNow.Add(-time.Hour)
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {
 		records, ctx := record.NewStore(), context.Background()

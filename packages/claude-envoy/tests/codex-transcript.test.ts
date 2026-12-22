@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test"
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test"
 import {
   appendFileSync,
   closeSync,
@@ -13,6 +13,7 @@ import { type FileHandle, open } from "node:fs/promises"
 import { join } from "node:path"
 import type { AgentStreamFrame } from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -945,23 +946,44 @@ describe("the sender of a row this plugin delivered", () => {
   )
 })
 
+// The follower polls on a `setInterval` that the fake clock holds, so each poll runs when a row
+// moves the clock; the reads a poll starts, and the change notifications, run on real turns of the
+// event loop.
 describe("followTranscript", () => {
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
   test("waits for the file, reads it from the start, then each whole line appended", async () => {
     const path = join(directory, "rollout.jsonl")
     const lines: string[] = []
+    jest.useFakeTimers()
     const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
     try {
-      await Bun.sleep(60)
+      // Three polls find no file to read.
+      jest.advanceTimersByTime(60)
+      await turn()
       expect(lines).toEqual([])
       writeFileSync(path, '{"a":1}\n{"b":')
+      // A read asked for while a poll's pass still finds no file is answered by a later pass, so
+      // the row moves the clock until a poll reads the file rather than asking for one read.
+      await turnsUntil("the first whole line", () => lines.length === 1, {
+        each: () => jest.advanceTimersByTime(20),
+      })
+      // The line still being written waits for its newline, however many polls pass. The follower
+      // reads one pass at a time, and a read asked for settles only after a pass that started after
+      // it, so once it settles the passes the three polls started have ended too.
+      jest.advanceTimersByTime(60)
       await follower.read()
-      await Bun.sleep(60)
       expect(lines).toEqual(['{"a":1}'])
       appendFileSync(path, '2}\n{"c":3}\n')
-      await Bun.sleep(100)
+      await turnsUntil("the appended whole lines", () => lines.length === 3, {
+        each: () => jest.advanceTimersByTime(20),
+      })
       expect(lines).toEqual(['{"a":1}', '{"b":2}', '{"c":3}'])
     } finally {
       follower.stop()
+      jest.useRealTimers()
     }
   })
 

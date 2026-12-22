@@ -3,6 +3,7 @@ package admit
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -228,8 +229,7 @@ func (a *operation) wakeForOwedTodo(ctx context.Context, tx pgx.Tx, final func()
 // rolls back.
 func (a *operation) endFact(ctx context.Context) {
 	if a.fact.owes {
-		wrote := a.fact.wrote
-		afterCommitBeforeNextFact(ctx, func() { a.owe(wrote) })
+		a.oweOnce(ctx, a.fact.wrote)
 	}
 	if run := a.fact.pass; run != nil {
 		if reads, ok := ctx.Value(factReadsKey{}).(*int); ok {
@@ -242,6 +242,63 @@ func (a *operation) endFact(ctx context.Context) {
 			pg.OnCommitOutcomeUnknown(ctx, func() { a.unsettle(report) })
 		}
 	}
+}
+
+// factDebtKey is the context key of the pass one fact owes one admission (factDebt), which that
+// admission's OpenFact opens afresh for each fact.
+type factDebtKey struct{ admission *Admission }
+
+// factDebt is the pass one fact owes one admission: whether it owes one, whether it owes it for a
+// record admission reads (owe's wrote), and the transaction its one hook is registered on (on),
+// nil before. The fact's apply (endFact) and its settle (oweSettledStarts) each add to it, and the
+// end of its settle registers the hook (settleDebt), which raises the owed count once, at the
+// commit, with what both added: a fact owes one pass, however many of its parts owe it. A hook a
+// rollback cut goes with its transaction, so a settle on another transaction registers the hook
+// again. Facts apply one at a time (intake.SerializeFacts), so nothing else touches a debt.
+type factDebt struct {
+	owes, wrote bool
+	on          pgx.Tx
+}
+
+// addDebt adds an owe, for a record admission reads where wrote says so, to the debt of ctx's
+// fact (factDebt), and says whether ctx carries one.
+func (a *Admission) addDebt(ctx context.Context, wrote bool) bool {
+	debt, ok := ctx.Value(factDebtKey{a}).(*factDebt)
+	if ok {
+		debt.owes, debt.wrote = true, debt.wrote || wrote
+	}
+	return ok
+}
+
+// oweOnce adds the apply's owe to the debt of ctx's fact (addDebt), which its settle registers
+// (settleDebt). An operation whose ctx carries no debt, which no fact's OpenFact opened, registers
+// its owe itself, as every owe was registered before facts kept a debt.
+func (a *Admission) oweOnce(ctx context.Context, wrote bool) {
+	if !a.addDebt(ctx, wrote) {
+		afterCommitBeforeNextFact(ctx, func() { a.owe(wrote) })
+	}
+}
+
+// settleDebt registers, on tx, the one hook of the debt of ctx's fact where it owes a pass
+// (afterCommitBeforeNextFact), unless that hook is registered on tx already: the last act of the
+// fact's settle (SettleFact), once every part of the fact has added to the debt. A ctx that
+// carries no debt registers nothing here.
+func (a *Admission) settleDebt(ctx context.Context, tx pgx.Tx) {
+	debt, ok := ctx.Value(factDebtKey{a}).(*factDebt)
+	if !ok || !debt.owes || sameTx(debt.on, tx) {
+		return
+	}
+	debt.on = tx
+	wrote := debt.wrote
+	afterCommitBeforeNextFact(ctx, func() { a.owe(wrote) })
+}
+
+// sameTx says whether left and right are one transaction or savepoint, by identity. A transaction
+// that is no pointer is never the same as another, so its debt's hook is registered again.
+func sameTx(left, right pgx.Tx) bool {
+	l, r := reflect.ValueOf(left), reflect.ValueOf(right)
+	return l.IsValid() && r.IsValid() && l.Kind() == reflect.Pointer && r.Kind() == reflect.Pointer &&
+		l.Type() == r.Type() && l.Pointer() == r.Pointer()
 }
 
 // owe records one more owed pass, as the last owe of a fact that wrote a record admission reads
