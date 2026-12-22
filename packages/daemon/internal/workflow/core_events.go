@@ -56,11 +56,6 @@ type CoreEvents interface {
 	// own obligation: a start whose role or model the deployment defines or lists now starts, once,
 	// and any other stays refused, telling nothing again.
 	HandBack(ctx context.Context, tx pgx.Tx, issue string) error
-	// SendDeferredEntries sends, in the fact's transaction, each entry of issue the core owes again
-	// to a worker lost while the issue was held for its plan's unrecorded needs, whose send waited
-	// for the version that ends the hold (SendOwedEntryOfStep), with the owe's own obligation: the
-	// version's end of the hold calls it (endSinksHold).
-	SendDeferredEntries(ctx context.Context, tx pgx.Tx, issue string) error
 	// Refused says whether the start of task's step at place of issue is one the engine refused
 	// (refuseLostStart) that the core still owes: no release started it.
 	Refused(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error)

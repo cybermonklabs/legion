@@ -61,7 +61,7 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 // apply names it, and its caller answers it or reads it with errors.Is against
 // corerun.ErrSubjectHeld. No caller of an apply takes a held result for a taken one: the core
 // applied nothing and spent no key, so work finished on it is work lost. The delivery of an owe,
-// which the core alone holds, and a lost worker load through the hold instead (Core.Load).
+// which the core alone holds, loads through the hold instead (Core.Load).
 func heldApply(result corerun.Result[composed.WorkflowEffect], what string) error {
 	if result.Held == "" {
 		return nil
@@ -182,8 +182,9 @@ func (e Events) Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.
 // judges on the state the first left. Its source time is the engine's clock (Engine.Now). A record
 // key that is no issue key holds no state the core loads, so it answers nothing. A request the core
 // refused for the hold of its issue's plan is answered corerun.ErrSubjectHeld (heldApply), never
-// as taken: a lost worker loads through the hold (Core.Load), and the engine refuses a move back
-// and a retry of a held issue before it asks (its sinksHeldCall and restartPhase).
+// as taken: the engine keeps a lost worker of a held issue for the version that ends the hold (its
+// holdLostWorker), and refuses a move back and a retry of a held issue before it asks (its
+// sinksHeldCall and restartPhase).
 func (e Events) Request(ctx context.Context, tx pgx.Tx, issue, key string, r workflow.Event) (intake.Result, error) {
 	if !claim.IsIssueKey(issue) {
 		return intake.Result{}, nil

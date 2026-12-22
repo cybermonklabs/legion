@@ -88,6 +88,11 @@ const phaseHeldLine = "workflow: a phase is held"
 // as a report of pending would (endFailedLook): a done issue has no phase to hold, and the look's
 // next wake starts the claim again, a backoff out that doubles with each failed look in a row. A
 // failure of that role between looks counts the same (failedBetweenLooks), and either is told.
+//
+// A phase worker's failure on an issue held for its plan's unrecorded needs is kept for the version
+// that ends the hold (holdLostWorker), since the workflow core steps nothing of a held issue: the
+// architect is told it once, and the version gives it to the core (giveHeldLostWorkers), which
+// counts it and sends its entry again then.
 func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFailed) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -242,16 +247,24 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if s.at() == phase.Held {
 		return intake.Result{}, nil
 	}
-	// Key the event by claim and attempt so replaying a failure after boot does not tell the
-	// architect again.
 	worker, err := claimOf(*issue, fact.Role, fact.Claim)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	lost, err := e.coreEvents.Request(ctx, tx, issue.Key, workerLostKey(issue.Key, worker, fact.StartRow),
-		coreworkflow.NewWorkerLost(0, coreworkflow.WorkerLost{Claim: string(worker), Role: string(fact.Role), Limit: int64(e.launchFailureLimit())}))
-	if err != nil || lost.Duplicate {
+	// An issue held for its plan's unrecorded needs keeps the failure for the version that ends the
+	// hold, which gives it to the workflow core (holdLostWorker); a report again of it tells nothing.
+	held, fresh, err := e.holdLostWorker(ctx, tx, *issue, fact.Role, worker, fact.StartRow)
+	if err != nil || held && !fresh {
 		return intake.Result{}, err
+	}
+	if !held {
+		// Key the event by claim and attempt so replaying a failure after boot does not tell the
+		// architect again.
+		lost, err := e.coreEvents.Request(ctx, tx, issue.Key, workerLostKey(issue.Key, worker, fact.StartRow),
+			coreworkflow.NewWorkerLost(0, coreworkflow.WorkerLost{Claim: string(worker), Role: string(fact.Role), Limit: int64(e.launchFailureLimit())}))
+		if err != nil || lost.Duplicate {
+			return intake.Result{}, err
+		}
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(),
 		Failure: failure, Reason: deathReason(fact, failure != nil)})
