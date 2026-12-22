@@ -327,16 +327,12 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if err != nil {
 		return workflow.Task{}, err
 	}
-	counts := l.task.Counts
-	t := workflow.Task{ID: l.task.Task, Line: steps, At: l.at(issue), State: l.state(issue),
-		Pass: int64(counts.Pass)}
+	t := l.inputTask(issue)
+	t.Line = steps
 	if !l.planned {
 		return t, nil
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
-	t.Needs = slices.Clone(l.task.Needs)
-	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
-	t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
 	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {

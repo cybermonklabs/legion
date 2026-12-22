@@ -97,6 +97,27 @@ func (c Core) storedPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	return *stored, nil
 }
 
+func (e Events) ShareReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed record.Attestation, report record.PhaseRow, text string) error {
+	l, ok := lineOf(linesOf(stored), failed.Task)
+	if !ok {
+		return nil
+	}
+	task, err := e.core.task(ctx, tx, issue, l)
+	if err != nil {
+		return err
+	}
+	open, err := e.core.openRuns(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	target, shared := workflow.SharedReturnTarget(workflow.State{Generation: int64(issue.Generation), OpenRuns: open}, task, failed.SourceHead)
+	if !shared {
+		return nil
+	}
+	target.Reviewed = failed.Attester
+	return e.core.queueSharedReturn(ctx, tx, issue, target, report, text)
+}
+
 // Settle has the core settle what a fact of the engine left of issue's own objects, in the fact's
 // transaction: the core's settle (workflow.NewSettle: the attestation settle, the end of the
 // issue's own runs that are over, the release of its own retro held for its children, the join of

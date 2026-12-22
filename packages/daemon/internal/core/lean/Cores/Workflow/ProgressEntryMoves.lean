@@ -822,29 +822,33 @@ theorem returnInput_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Ke
 
 /-! ## `returnInputs` -/
 
-/-- `returnInputs` only adds effects. -/
-theorem grows_returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carried : Handoff) :
-    Grows st (returnInputs st ids base carried) := by
+private theorem grows_returnInputs_with (st : Stepping) (ids : List String) (base : FailedInput) (carried : Handoff)
+    (onKeep : Stepping → String → Stepping) (hk : ∀ p id, Grows p (onKeep p id)) :
+    Grows st (returnInputs st ids base carried onKeep) := by
   unfold returnInputs
   simp only [Id.run_bind, Id.run_pure]
   refine forIn_invariant _ _ _ (fun r => Grows st r) (Grows.refl _) ?_
   intro id r hr
   try dsimp only
   split
-  · exact hr
+  · exact hr.trans (hk r id)
   · exact hr.trans (grows_returnInput _ _ _ _ _)
 
-/-- `returnInputs` keeps the invariant: each input it returns has an implementation step at its last implementing
-place (`lastImplementation_spec`), so `returnInput_keeps` applies; exemptions stay. -/
-theorem returnInputs_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (ids : List String)
-    (base : FailedInput) (carried : Handoff) : Keeps P (returnInputs st ids base carried) := by
+/-- `returnInputs` only adds effects. -/
+theorem grows_returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carried : Handoff) :
+    Grows st (returnInputs st ids base carried) :=
+  grows_returnInputs_with st ids base carried _ fun p _ => Grows.refl p
+
+private theorem returnInputs_keeps_with {P : List (String × Int64)} {st : Stepping} (h : Keeps P st)
+    (ids : List String) (base : FailedInput) (carried : Handoff) (onKeep : Stepping → String → Stepping)
+    (hk : ∀ p id, Keeps P p → Keeps P (onKeep p id)) : Keeps P (returnInputs st ids base carried onKeep) := by
   unfold returnInputs
   simp only [Id.run_bind, Id.run_pure]
   refine forIn_invariant _ _ _ (Keeps P) h ?_
   intro id r hr
   try dsimp only
   split
-  · exact hr
+  · exact hk r id hr
   · rename_i hc
     rcases hr with hb | hI
     · exact Or.inl (hb.grows (grows_returnInput _ _ _ _ _))
@@ -860,6 +864,11 @@ theorem returnInputs_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
       hcon.parts.1.1.2.2 _ (getD_mem hlt)
     exact returnInput_keeps (Or.inr hI) id _ _ carried hlt ((Rows.lastImplementation_spec _ hN).1 hc.2).1
       (fun x hx _ => hx)
+
+/-- Every input that moves returns to an implementation step, and the other inputs stay. -/
+theorem returnInputs_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (ids : List String)
+    (base : FailedInput) (carried : Handoff) : Keeps P (returnInputs st ids base carried) :=
+  returnInputs_keeps_with h ids base carried _ fun _ _ hp => hp
 
 /-! ## `returnAttested` -/
 
@@ -878,12 +887,14 @@ theorem grows_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) : Grows st
   · split
     · exact Grows.refl _
     · split
-      -- while a task verifies the failed inputs are held, each hold adding no effect
+      -- while a task verifies the reports are shared and the failed inputs held, each hold adding no effect
       · refine holdInputs_inv (Grows st) (fun x _ hx => hx.trans (grows_waitVerifying x _)) _ _ ?_
+        refine shareFailedInputs_preserves (fun _ _ hp _ => hp.trans (grows_emit _ _)) _ _ ?_
         refine forIn_invariant _ _ _ (fun r => Grows st r) (grows_waitAttestation st ti) ?_
         intro id r hr
         exact hr.trans (fr_tellInputHead _ _ _ _ _).2
-      · refine Grows.trans ?_ (grows_returnInputs _ _ _ _)
+      · refine Grows.trans ?_ (grows_returnInputs_with _ _ _ _ _ (fun p _ =>
+          shareFailedInput_preserves (Grows.refl p) fun _ _ => grows_emit _ _))
         refine forIn_invariant _ _ _ (fun r => Grows st r) (grows_waitAttestation st ti) ?_
         intro id r hr
         exact hr.trans (fr_tellInputHead _ _ _ _ _).2
@@ -915,10 +926,12 @@ theorem returnAttested_true_keeps {P Q : List (String × Int64)} {st : Stepping}
       have hW : Keeps Q (waitAttestation st ti) := waitAttestation_keepsQ h hi hrun hstep hatt
         (fun hm => absurd (hm.symm.trans himp) (by decide)) hPQ
       split
-      -- while a task verifies the failed inputs are held (`waitVerifying_keeps`)
+      -- while a task verifies the reports are shared and the failed inputs held (`waitVerifying_keeps`)
       · refine holdInputs_inv (Keeps Q) (fun x ti' hx => waitVerifying_keeps hx ti') _ _ ?_
+        refine shareFailedInputs_preserves (P := Keeps Q) (fun p e hp _ => hp.fr (fr_emit p e)) _ _ ?_
         exact forIn_invariant _ _ _ (Keeps Q) hW (fun id r hr => hr.fr (fr_tellInputHead _ _ _ _ _))
-      · refine returnInputs_keeps ?_ _ _ _
+      · refine returnInputs_keeps_with ?_ _ _ _ _ (fun _ _ hp =>
+          shareFailedInput_preserves hp fun e _ => emit_keeps hp e)
         exact forIn_invariant _ _ _ (Keeps Q) hW (fun id r hr => hr.fr (fr_tellInputHead _ _ _ _ _))
 
 /-- `returnAttested` keeps the invariant: where it returns nothing the stepping stands; where it returns the failed

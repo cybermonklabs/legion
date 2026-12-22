@@ -199,11 +199,34 @@ const workingCopyEnd = "\n"
 func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository) string {
 	name := keptWorkingCopy(task, key)
 	line := workingCopyAt(name, repo, e.cfg.WorkspaceDir)
-	start, end, ok := workingCopyLine(task, name, line)
-	if !ok || task[start:end] == line {
+	start, end, ok := workingCopyLine(task, name)
+	if !ok || task[start:end] == line || start != 0 && strings.Contains(line, ". ") {
 		return task
 	}
 	return task[:start] + line + task[end:]
+}
+
+// WithTaskPreface keeps the working-copy line where WorkingCopyAtSend can find it.
+// The task must hold an owner's part, which marks where the label and fence must stay together.
+func WithTaskPreface(task, key, preface string) string {
+	if preface == "" {
+		return task
+	}
+	before, _, _, _ := ownersPart(task)
+	start, end, ok := workingCopyLine(before, keptWorkingCopy(before, key))
+	if !ok {
+		return preface + task
+	}
+	if start == 0 {
+		at := end + len(workingCopyEnd)
+		return task[:at] + preface + task[at:]
+	}
+	line, _, hasBreak := strings.Cut(before[start:], workingCopyEnd)
+	if !hasBreak {
+		return before + workingCopyEnd + preface + task[len(before):]
+	}
+	at := start + len(line) + len(workingCopyEnd)
+	return task[:at] + preface + task[at:]
 }
 
 // keptWorkingCopy is the name of the working copy (workingCopyName) whose line task, a task kept
@@ -236,8 +259,7 @@ func keptWorkingCopy(task, key string) string {
 
 // workingCopyLine returns the byte range of the working copy line of the working copy key in task
 // (workingCopyName: an issue key, or <KEY>.<part> for a task this release composed on a branch of
-// its own, keptWorkingCopy), including its full stop, for a send that writes line, the line of the
-// process the task goes to, in its place (WorkingCopyAtSend).
+// its own, keptWorkingCopy), including its full stop.
 //
 // This release's task and resumeText open every task with that line and end it with
 // workingCopyEnd (taskOpening), so the line runs from byte 0 up to the task's first
@@ -253,10 +275,10 @@ func keptWorkingCopy(task, key string) string {
 // the upgrade and its send still writes its line. The two shapes cannot be confused: one opens with
 // `Working copy:`, the other with `Continue `, and no title stands at byte 0 of either. A task that
 // opens with neither stays as it was composed, as one a release before the line existed holds none.
-func workingCopyLine(task, key, line string) (start, end int, ok bool) {
+func workingCopyLine(task, key string) (start, end int, ok bool) {
 	opening := workingCopyOpening(key)
 	if !strings.HasPrefix(task, opening) {
-		return earlierLine(task, key, opening, line)
+		return earlierLine(task, key, opening)
 	}
 	end = strings.Index(task, workingCopyEnd)
 	if end < 0 {
@@ -270,23 +292,12 @@ func workingCopyLine(task, key, line string) (start, end int, ok bool) {
 
 // earlierLine is workingCopyLine for a task an earlier release composed, which opened with the
 // continue line and held the working copy line of the issue key after it, with a space after the
-// line rather than a line break. The line starts where earlierWorkingCopy finds it, and nothing
-// but its words marks where it ends, so it ends at the full stop right after the branch, or, where
-// it names a directory, at the first full stop after `, directory ` that is followed by a space, a
-// line end or the end of the task.
-//
-// A directory that holds a full stop followed by a space breaks that rule: the line would end
-// inside the directory, and a send would write the new line in front of the rest of the kept
-// directory. So a task has no line here when the directory of line, the line the send would
-// write, holds a full stop followed by a space, and a send leaves it as it was kept. A kept line
-// whose own directory holds the two bytes, sent where the directory of line does not, is still cut
-// where they first stand: in this shape nothing marks where such a line ends but its directory.
-func earlierLine(task, key, opening, line string) (start, end int, ok bool) {
+// line rather than a line break. A directory can contain a full stop followed by a space, so
+// its end is the unique directory component on that line that names the issue. Runtime
+// workspace directories end in that key. Leave an inline directory without a unique end alone.
+func earlierLine(task, key, opening string) (start, end int, ok bool) {
 	start, ok = earlierWorkingCopy(task, key, opening)
 	if !ok {
-		return 0, 0, false
-	}
-	if strings.Contains(line[len(opening):], ". ") {
 		return 0, 0, false
 	}
 	rest := start + len(opening)
@@ -296,18 +307,20 @@ func earlierLine(task, key, opening, line string) (start, end int, ok bool) {
 	if !strings.HasPrefix(task[rest:], workingCopyDirectory) {
 		return 0, 0, false
 	}
-	for at := rest + len(workingCopyDirectory); at < len(task); at++ {
-		if task[at] == '.' && endsEarlierLine(task, at+1) {
-			return start, at + 1, true
+	pathStart := rest + len(workingCopyDirectory)
+	line, _, _ := strings.Cut(task[pathStart:], workingCopyEnd)
+	for at := len(key) + 1; at < len(line); at++ {
+		keyStart := at - len(key)
+		if line[at] != '.' || line[keyStart-1] != '/' || (at+1 < len(line) && line[at+1] != ' ') ||
+			!strings.EqualFold(line[keyStart:at], key) {
+			continue
 		}
+		if end != 0 {
+			return 0, 0, false
+		}
+		end = pathStart + at + 1
 	}
-	return 0, 0, false
-}
-
-// endsEarlierLine reports whether a working copy line of an earlier release's task (earlierLine)
-// can end right before byte at of task: at the end of the task, or before a space or a line end.
-func endsEarlierLine(task string, at int) bool {
-	return at == len(task) || task[at] == ' ' || task[at] == '\n'
+	return start, end, end != 0
 }
 
 // earlierWorkingCopy is where the working copy line of the issue key, which opens with opening

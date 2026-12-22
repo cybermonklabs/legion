@@ -112,9 +112,9 @@ theorem implementationInputs_view {a b : List Task} (h : a.map view = b.map view
 
 theorem joinInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
     joinInputs a t = joinInputs b t := by
-  unfold joinInputs
+  simp only [joinInputs, joinInputsForReport, reworkReady, Bool.false_and, Bool.not_false, Bool.and_true, Bool.true_or]
   rw [implementationInputs_view h t]
-  dsimp only
+  try dsimp only
   congr 1
   congr 1
   congr 1

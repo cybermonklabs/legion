@@ -913,7 +913,7 @@ theorem KeepsStarts.returnInputStep {a p : Stepping} {t : Task} {row : Row} {car
   unfold Workflow.returnInputStep
   dsimp only
   split
-  · exact h
+  · exact shareFailedInput_preserves h fun _ _ => KeepsStarts.emit h
   · exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter
       (KeepsStarts.mk (KeepsStarts.leftFrom h) rfl rfl rfl)))
 
@@ -972,9 +972,10 @@ theorem KeepsStarts.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h 
     unfold failedTells
     exact forIn_inv (KeepsStarts a) (KeepsStarts.waitAttestation h) fun _ _ p hp => KeepsStarts.tellInputHead hp
   rcases Bool.eq_false_or_eq_true (aTaskVerifies x.s.tasks) with hv | hv
-  -- while a task verifies the failed inputs are held, each hold writing one task's wait
+  -- while a task verifies the reports are shared and the failed inputs held, each hold writing one task's wait
   · rw [returnAttested_held_trace x ti c ha himp hins hf' hv]
-    exact holdInputs_inv (KeepsStarts a) (fun _ _ hp => KeepsStarts.waitVerifying hp) _ _ htells
+    exact holdInputs_inv (KeepsStarts a) (fun _ _ hp => KeepsStarts.waitVerifying hp) _ _
+      (shareFailedInputs_preserves (fun _ _ hp _ => KeepsStarts.emit hp) _ _ htells)
   · rw [returnAttested_input_trace x ti c ha himp hins hf' hv, returnInputTrace_loop]
     exact forIn_inv (KeepsStarts a) htells fun _ _ p hp => KeepsStarts.returnInputStep hp
 

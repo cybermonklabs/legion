@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -36,7 +37,8 @@ func (p completionPosition) attestationPlace() record.TaskPlace {
 // core holds it to, never the entry the claim serves: a claim still on the entry before, whose
 // completion at the recorded head the core takes, would otherwise send a read no core accepts
 // (INFRA-9239).
-func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, head string, role claim.Role) (*intake.AttestationRead, bool) {
+func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, req HandoffCompleteRequest, role claim.Role) (*intake.AttestationRead, bool) {
+	head := req.Commit
 	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
 		return nil, true
 	}
@@ -57,6 +59,9 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		return nil, false
 	}
 	inputs, ready := p.plan.CompletionInputs(p.task, place.Position)
+	if !ready {
+		inputs, ready = workflowcore.SharedReturnReadInputs(*p.issue, p.plan, p.task, place.Position, row, role, req.Verdict, req.FailedTasks)
+	}
 	if !ready {
 		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_INPUT_RUNNING", "An input has no usable recorded pass. Nothing was recorded.")
 		return nil, false

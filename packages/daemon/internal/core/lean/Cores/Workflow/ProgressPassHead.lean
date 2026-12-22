@@ -483,22 +483,29 @@ theorem ph_forIn_put {l : List Attestation} {x : Stepping} {f : Attestation → 
   rw [hf a b]
   exact good_put hb (hl a ha)
 
-/-- Every row `attestationsKept` builds records the report's commit as its read head (`Attest.lean:421-422`). -/
-theorem attestationsKept_readHead (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
-    ∀ a ∈ attestationsKept s t row entry r, a.readHead = r.commit := by
-  ok_unfold [attestationsKept]
+/-- Every row built from the report's checked inputs records its commit as the read head. -/
+theorem attestationsForInputs_readHead {s : State} {t : Task} {entry : Run} {r : Report} {inputs failed : List String}
+    {fails : Bool} {expected : List Input} :
+    ∀ a ∈ attestationsForInputs s t entry r inputs failed fails expected, a.readHead = r.commit := by
+  ok_unfold [attestationsForInputs]
   refine forIn_inv (fun kept : List Attestation => ∀ a ∈ kept, a.readHead = r.commit) (by simp) ?_
   intro id _ b hb
-  dsimp only [Id.run, pure, ForInStep.value]
-  intro a ha
-  rcases List.mem_append.mp ha with ha | ha
-  · exact hb a ha
-  · rw [List.mem_singleton.mp ha]
+  by_cases hskip : (!(failed.contains id) && fails && reworkReady t (taskOf s.tasks id).1 true) = true
+  · simpa only [hskip, ↓reduceIte, Id.run, pure, ForInStep.value] using hb
+  · simp only [hskip, ↓reduceIte, Id.run, pure, ForInStep.value]
+    intro a ha
+    rcases List.mem_append.mp ha with ha | ha
+    · exact hb a ha
+    · rw [List.mem_singleton.mp ha]
+
+theorem attestationsKept_readHead (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
+    ∀ a ∈ attestationsKept s t row entry r, a.readHead = r.commit :=
+  attestationsForInputs_readHead
 
 /-- Where the step attests no input, `attestationsKept` builds no row (`Attest.lean:409, 420`). -/
 theorem attestationsKept_nil {s : State} {t : Task} {row : Row} {entry : Run} {r : Report}
     (h : attestedInputs s t t.«at» = []) : attestationsKept s t row entry r = [] := by
-  unfold attestationsKept
+  unfold attestationsKept attestationsForInputs
   simp only [h]
   rfl
 
@@ -536,11 +543,13 @@ theorem putLoop {l : List String} (hl : l ≠ []) {acc : List Input}
 
 /-- Where `completionInputs` is ready and the step attests some input, its expected inputs are not empty: it put each
 attested input (`Attest.lean:158-163`). -/
-theorem completionInputs_ne {s : State} {t : Task} {p : Int64} (hr : (completionInputs s t p).2 = true)
-    (hn : attestedInputs s t p ≠ []) : (completionInputs s t p).1 ≠ [] := by
+theorem completionInputs_ne {s : State} {t : Task} {p : Int64} {fails : Bool}
+    (hr : (completionInputs s t p fails).2 = true) (hn : attestedInputs s t p ≠ []) :
+    (completionInputs s t p fails).1 ≠ [] := by
   have tail : ∀ acc : List Input,
       let res := Id.run (forIn (attestedInputs s t p) ((none : Option (List Input × Bool)), acc) fun id __s =>
-        if ((taskOf s.tasks id).fst.passedHead == "" || id != t.id && !stepsPassed (taskOf s.tasks id).fst) = true then
+        if ((taskOf s.tasks id).fst.passedHead == "" || id != t.id && !stepsPassed (taskOf s.tasks id).fst &&
+            !reworkReady t (taskOf s.tasks id).fst fails) = true then
           pure (ForInStep.done (some ([], false), __s.snd))
         else pure (ForInStep.yield (none, putInput __s.snd { key := id, head := (taskOf s.tasks id).fst.passedHead })))
       (res.1 = none ∨ res.1 = some ([], false)) ∧ (res.1 = none → res.2 ≠ []) := by
@@ -569,7 +578,7 @@ theorem completionInputs_ne {s : State} {t : Task} {p : Int64} (hr : (completion
     · exact absurd hr (by decide)
     · rename_i hj
       simp only [hj, Bool.false_eq_true, ↓reduceIte, Id.run_bind] at hr ⊢
-      obtain ⟨h1, h2⟩ := tail (joinInputs s.tasks t).1
+      obtain ⟨h1, h2⟩ := tail (joinInputsForReport s.tasks t fails).1
       rcases h1 with h1 | h1
       · simp only [h1, Id.run_pure] at hr ⊢
         exact h2 h1
@@ -617,7 +626,7 @@ theorem mem_ite_nil {α : Type} {c : Prop} [Decidable c] {a : α} {X : List α} 
   · exact ⟨‹_›, h⟩
 
 /-- **Every row a report keeps records a read head where it is a pass**, whatever the state and the report: each early
-return of `attestationOf` keeps no row, and its rows (`attestationsKept`) come after its check of every expected input,
+return of `attestationOf` keeps no row, and its rows (`attestationsForInputs`) come after its check of every expected input,
 which refuses a report with no commit; where the step attests some input, that input is expected
 (`completionInputs_ne`), so the check ran and the commit, each row's read head, is not empty. -/
 theorem attestationOf_good (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
@@ -654,14 +663,14 @@ theorem attestationOf_good (s : State) (t : Task) (row : Row) (entry : Run) (r :
         refine Or.inr ⟨fun he => hc ?_, rfl⟩
         simp [he])).2 hv
     simp only [Id.run_pure] at ha
-    have hk := attestationsKept_readHead s t row entry r a ha
+    have hk := attestationsForInputs_readHead a ha
     refine good_of_head ?_
     rw [hk]
     refine h2 ?_
     have hn : attestedInputs s t t.«at» ≠ [] := by
       intro hnil
-      rw [attestationsKept_nil hnil] at ha
-      exact List.not_mem_nil ha
+      rw [hnil] at ha
+      exact List.not_mem_nil (show a ∈ ([] : List Attestation) from ha)
     exact completionInputs_ne (by simpa using hready) hn
 
 /-! ## Every function of the step keeps the frame -/
@@ -949,6 +958,14 @@ theorem Ph.returnInputs {st : Stepping} {ids : List String} {base : FailedInput}
   ok_unfold [Workflow.returnInputs]
   repeat' ph_step
 
+theorem Ph.shareFailedInput {st : Stepping} {t : Task} {row : Row} {c : Handoff} {id : String}
+    (h : Ph st) : Ph (Workflow.shareFailedInput st t row c id) :=
+  shareFailedInput_preserves h fun _ _ => ph_emit h
+
+theorem Ph.shareFailedInputs {st : Stepping} {t : Task} {row : Row} {c : Handoff} {ids : List String}
+    (h : Ph st) : Ph (Workflow.shareFailedInputs st t row c ids) :=
+  shareFailedInputs_preserves (fun _ _ hp _ => ph_emit hp) ids st h
+
 /-- The hold of the inputs while a task verifies holds one task at a time (`waitVerifying`). -/
 theorem Ph.holdInputs {st : Stepping} {ids : List String} (h : Ph st) : Ph (Workflow.holdInputs st ids) := by
   induction ids generalizing st with
@@ -956,11 +973,10 @@ theorem Ph.holdInputs {st : Stepping} {ids : List String} (h : Ph st) : Ph (Work
   | cons id ids ih =>
     unfold Workflow.holdInputs
     exact ih (by split <;> first | exact h | exact Ph.waitVerifying h)
-
 theorem Ph.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ph st) :
     Ph (returnAttested st ti c).2 := by
   show PhP _
-  ok_unfold [Workflow.returnAttested]
+  ok_unfold [Workflow.returnAttested, Workflow.returnInputs]
   repeat' ph_step
 
 theorem Ph.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}

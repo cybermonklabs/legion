@@ -194,7 +194,7 @@ theorem implementationInputs_needs {ts : List Task} {t u : Task} (h : t.needs = 
 
 theorem joinInputs_needs {ts : List Task} {t u : Task} (h : t.needs = u.needs) :
     joinInputs ts t = joinInputs ts u := by
-  unfold joinInputs
+  simp only [joinInputs, joinInputsForReport, reworkReady, Bool.false_and, Bool.not_false, Bool.and_true, Bool.true_or]
   rw [implementationInputs_needs h, h]
 
 theorem visitReads_view {a b : List Task} (h : a.map view = b.map view) («to» : String) :

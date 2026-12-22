@@ -1074,7 +1074,7 @@ theorem KeepsMerged.returnInputStep {a p : Stepping} {t : Task} {row : Row} {car
   unfold Workflow.returnInputStep
   dsimp only
   split
-  · exact h
+  · exact shareFailedInput_preserves h fun _ _ => KeepsMerged.emit h
   · rename_i hc
     simp only [Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq, not_or] at hc
     obtain ⟨hput, hst⟩ := KeepsMerged.putReturned (id := id) h
@@ -1188,9 +1188,10 @@ theorem KeepsMerged.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h 
     unfold failedTells
     exact forIn_inv (KeepsMerged a) (KeepsMerged.waitAttestation h) fun _ _ p hp => KeepsMerged.tellInputHead hp
   rcases Bool.eq_false_or_eq_true (aTaskVerifies x.s.tasks) with hv | hv
-  -- while a task verifies the failed inputs are held, each hold writing one task's wait
+  -- while a task verifies the reports are shared and the failed inputs held, each hold writing one task's wait
   · rw [returnAttested_held_trace x ti c ha himp hins hf' hv]
-    exact holdInputs_inv (KeepsMerged a) (fun _ _ hp => KeepsMerged.waitVerifying hp) _ _ htells
+    exact holdInputs_inv (KeepsMerged a) (fun _ _ hp => KeepsMerged.waitVerifying hp) _ _
+      (shareFailedInputs_preserves (fun _ _ hp _ => KeepsMerged.emit hp) _ _ htells)
   · rw [returnAttested_input_trace x ti c ha himp hins hf' hv, returnInputTrace_loop]
     exact forIn_inv (KeepsMerged a) htells fun _ _ p hp => KeepsMerged.returnInputStep hp
 

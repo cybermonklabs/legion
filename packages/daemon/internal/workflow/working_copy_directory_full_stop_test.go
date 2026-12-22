@@ -69,3 +69,27 @@ func TestAWorkingCopyDirectoryThatHoldsAFullStopAndASpaceIsWrittenWhole(t *testi
 		})
 	}
 }
+
+func TestAnInlineWorkingCopyWithAFullStopIsReplacedWhole(t *testing.T) {
+	t.Parallel()
+	engine := stepEngine(nil)
+	engine.cfg.WorkspaceDir = func(key string, repo ghrepo.Repository) string {
+		return "/work/" + repo.String() + "/" + key
+	}
+	const (
+		branch = "Working copy: branch legion/LEGION-208, directory "
+		old    = "/srv/legion v2. state/workspaces/acme/widgets/legion-208."
+		now    = "/work/zeta/tools/LEGION-208."
+		resume = " Resume the existing phase work."
+	)
+	moved := ghrepo.MustParse("zeta/tools")
+	kept := earlierOpening + branch + old + resume
+	if got, want := engine.WorkingCopyAtSend(kept, "LEGION-208", moved), earlierOpening+branch+now+resume; got != want {
+		t.Fatalf("task sent to zeta/tools = %q, want the whole old directory replaced: %q", got, want)
+	}
+
+	ambiguous := kept + " Read /tmp/legion-208. Keep the rest of the task."
+	if got := engine.WorkingCopyAtSend(ambiguous, "LEGION-208", moved); got != ambiguous {
+		t.Fatalf("task with two possible inline directory ends = %q, want it unchanged: %q", got, ambiguous)
+	}
+}

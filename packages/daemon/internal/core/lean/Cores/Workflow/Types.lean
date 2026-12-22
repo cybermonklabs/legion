@@ -807,6 +807,8 @@ structure LateReview where
   report : Handoff
   reviewHead : String
   reviewBody : String
+  reworkHead : String := ""
+  reworkPlace : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ReadInputs` (`attest.go`). -/

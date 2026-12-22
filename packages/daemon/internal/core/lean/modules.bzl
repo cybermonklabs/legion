@@ -1351,6 +1351,7 @@ MODULES = {
         "Cores.Workflow.Types",
     ],
     "Cores.Workflow.Main9982Rules": [
+        "Cores.Workflow.ProgressRelease",
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.UnreadRules",
     ],
@@ -1669,6 +1670,10 @@ MODULES = {
     "Cores.Workflow.RejoinRound": [
         "Cores.Workflow.SettleAttest",
     ],
+    "Cores.Workflow.ReportEffects": [
+        "Cores.Workflow.Attest",
+        "Cores.Workflow.Tree",
+    ],
     "Cores.Workflow.ReportRuleSettle": [
         "Cores.Workflow.Proofs",
         "Cores.Workflow.SettlePasses",
@@ -1881,6 +1886,7 @@ MODULES = {
     ],
     "Cores.Workflow.Step": [
         "Cores.Workflow.Merger",
+        "Cores.Workflow.ReportEffects",
         "Cores.Workflow.RequestWords",
         "Cores.Workflow.Techread",
         "Cores.Workflow.Tree",
