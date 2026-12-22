@@ -40,10 +40,10 @@ func TransactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 	return transactScoped(ctx, pool, what, scope, "", write)
 }
 
-// TransactScopedReadOnly takes the same barrier as TransactScoped. It opens a standalone
+// ReadScoped takes the same barrier as TransactScoped. It opens a standalone
 // transaction read-only, without an epoch or transaction ID read. When called inside the runner,
 // it joins at the enclosing transaction's access mode.
-func TransactScopedReadOnly(ctx context.Context, pool TxPool, what string, scope treelock.Scope, read func(context.Context, pgx.Tx) error) error {
+func ReadScoped(ctx context.Context, pool TxPool, what string, scope treelock.Scope, read func(context.Context, pgx.Tx) error) error {
 	return transactScoped(ctx, pool, what, scope, pgx.ReadOnly, read)
 }
 

@@ -39,7 +39,7 @@ func TestAuditedReadJoinsAReadOnlyScopedTransaction(t *testing.T) {
 	sent := &sentStatements{}
 	s := statementTracedStore(t, migratedStore(t), sent)
 	s.Pool().UseProject(testProject)
-	err := TransactScopedReadOnly(t.Context(), s.Pool(), "audit nested read", treelock.Exclusive(), func(ctx context.Context, _ pgx.Tx) error {
+	err := ReadScoped(t.Context(), s.Pool(), "audit nested read", treelock.Exclusive(), func(ctx context.Context, _ pgx.Tx) error {
 		_, _, err := s.PodReleaseConfirmationNow(ctx, "legion", "LEGION-1", "pod-1")
 		return err
 	})
