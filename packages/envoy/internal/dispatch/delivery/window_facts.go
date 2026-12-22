@@ -72,7 +72,8 @@ type PullRequestReview struct {
 // worker checks against the current base.
 // SuccessfulChecks keeps strict GitHub successes separately from the window's PassedChecks,
 // which can also include neutral and skipped runs. StatusContexts are the contexts of the
-// commit statuses of that view, sorted, each once, nil where it holds none.
+// commit statuses of that view, sorted, each once, nil where it holds none. CheckRuns are the
+// view's check runs, each with its App (windowPullRequestCheckRuns).
 // approvalCheck is the reconcile's last read of the approval check, and approvalCheckAnswered
 // is the greatest run id of that check a read has answered. windowApprovalCheck reads them with
 // checkRuns, the check runs of the view ChecksHead's checks are read from. ReviewDecision is
@@ -89,6 +90,7 @@ type WindowFacts struct {
 	RunningChecks         []string
 	SuccessfulChecks      []string
 	StatusContexts        []string
+	CheckRuns             []mergewindow.CheckRun
 	ChecksHead            string
 	StackHead, StackBase  string
 	StackNumber           *int
@@ -1035,7 +1037,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			}
 			f.ChecksHead = *checksHead
 			f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view)
-			f.StatusContexts = windowStatusContexts(view)
+			f.StatusContexts, f.CheckRuns = windowStatusContexts(view), windowPullRequestCheckRuns(view)
 			f.checkRuns = view.CheckRuns
 		}
 		if checksUnread {
