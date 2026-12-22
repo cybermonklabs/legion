@@ -228,16 +228,22 @@ func (e *APIError) Error() string {
 }
 
 // Permanent is a refusal a retry cannot change: every 4xx but an outage (httpoutage.Is: a 408 or a
-// 429), POD_TOKEN_EXPIRED, and POD_REGISTRAR_NOT_LISTED and PANE_REGISTRAR_NOT_LISTED
-// (RegistrarNotListed). A client-side NO_MACHINE_CREDENTIAL
+// 429), POD_TOKEN_EXPIRED and MACHINE_TOKEN_EXPIRED, and POD_REGISTRAR_NOT_LISTED and
+// PANE_REGISTRAR_NOT_LISTED (RegistrarNotListed). A client-side NO_MACHINE_CREDENTIAL
 // (Status 0) is never permanent — the caller retries once the daemon's next token login wins a
 // credential — and neither is an expired pod token, which the pod's current token replaces under
-// the same key (TokenExpired), nor a registrar the broker does not yet list (RegistrarNotListed).
-// A 404 or a 405 is permanent here; RouteUnserved tells it apart for a caller that reads it
-// otherwise.
+// the same key (TokenExpired), an expired machine token, which the box's identity reads afresh at
+// the next write (MachineTokenExpired), nor a registrar the broker does not yet list
+// (RegistrarNotListed). A 404 or a 405 is permanent here; RouteUnserved tells it apart for a
+// caller that reads it otherwise.
 func (e *APIError) Permanent() bool {
-	return e.Status >= 400 && e.Status < 500 && !httpoutage.Is(e.Status) && !e.TokenExpired() && !e.RegistrarNotListed()
+	return e.Status >= 400 && e.Status < 500 && !httpoutage.Is(e.Status) && !e.TokenExpired() && !e.MachineTokenExpired() && !e.RegistrarNotListed()
 }
+
+// MachineTokenExpired is the broker refusing the box's machine subject token a pane route's
+// caller presented because it has expired (401 MACHINE_TOKEN_EXPIRED): the box's identity reads its
+// current token at the next write, so a renewal writes again rather than ending.
+func (e *APIError) MachineTokenExpired() bool { return e.Code == "MACHINE_TOKEN_EXPIRED" }
 
 // RouteUnserved is the broker answering 404 or 405: it serves no route of that path and method,
 // which a broker of a build before the route answers, and so does one with no OAuth provider,
