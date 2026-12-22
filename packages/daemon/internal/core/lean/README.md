@@ -57,8 +57,8 @@ So is a module of `Cores` that no step entry, model entry or the harness reaches
 
 `<id>_fuzz_compare` uses `<id>_fuzz_binary`, built with Go's coverage instrumentation (`-d=libfuzzer`), and four workers on every machine.
 
-The take-in and takeover rules (`workflow.Acquire`, `workflow.MayAcknowledge` and `workflow.TakenInMayStart`, `Cores/Workflow/Acquire.lean`) are compared as functions, not as event steps.
-Running workers keep their steps through a takeover. Only a live, started manager can acknowledge; its claim blocks until its session acknowledges the exact operation, issue, destination tree, parent and management revision. An operation acknowledged only at another revision is stale. A fresh take-in needs a named parent; a takeover can keep its parent.
+The take-in and takeover rules (`workflow.Acquire`, `workflow.AcknowledgeTakeover` and `workflow.TakenInMayStart`, `Cores/Workflow/Acquire.lean`) are compared as functions, not as event steps.
+Running workers keep their steps through a takeover. `AcknowledgeTakeover` returns `stale` for a revision mismatch before checking the session. At the current revision it returns `record` for the nonempty session of a live, started manager and `not_manager` otherwise. That manager's claim blocks the takeover until its session acknowledges the exact operation, issue, destination tree, parent and management revision. A fresh take-in needs a named parent; a takeover can keep its parent.
 `models_test` checks the proofs and refutes the planted rules (`Cores/Workflow/Faults/Acquire.lean`) through `entries/models/acquire.json`.
 `bazel test //packages/daemon/internal/core/workflow:acquire_compare_test` links `Cores.Workflow.Acquire.Link` and compares the functions with Go on table cases, a finite domain, and seeded random requests. It fails if any planted rule agrees with the copy on every input.
 `bazel run //packages/daemon/internal/core/workflow:acquire_compare` prints the comparison result; with `LEANCOMPARE_PLANT=1` it counts the planted differences too, so it fails.

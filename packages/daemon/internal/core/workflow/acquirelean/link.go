@@ -19,6 +19,6 @@ import "C"
 import "github.com/sjawhar/legion/daemon/internal/core/leanlink"
 
 // Copy answers type 0 with Acquire of an encoded request, type 1 with TakenInMayStart of two
-// Booleans, and type 2 with MayAcknowledge of an encoded request followed by a session string.
+// Booleans, and type 2 with the AcknowledgeTakeover outcome string for a request, session and revision.
 var Copy = leanlink.Module{Name: "Cores.Workflow.Acquire.Link", InitFn: C.acquire_init(),
 	RoundTripFn: C.acquire_roundtrip()}

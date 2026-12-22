@@ -1,6 +1,10 @@
 {
   "id": "acquire",
   "lean": {
-    "modules": ["Cores.Workflow.Acquire.Axioms", "Cores.Workflow.Acquire.Link"]
+    "modules": [
+      "Cores.Workflow.Acquire.Axioms",
+      "Cores.Workflow.Acquire.Link",
+      "Cores.Workflow.Faults.Acquire"
+    ]
   }
 }

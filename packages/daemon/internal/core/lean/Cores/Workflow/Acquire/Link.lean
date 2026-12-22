@@ -7,8 +7,8 @@ import Cores.Codec
 `cores_workflow_acquire` answers type number 0 with the decision `acquire` makes of an encoded
 `workflow.AcquireRequest`: its outcome's string and its holder, in the order `workflow.AcquireDecision`
 declares them. Type number 1 answers `takenInMayStart` of two Booleans. Type number 2 answers
-`mayAcknowledge` of a request followed by the session string. `acquire_leancopy_test.go` compares
-all three with Go.
+`acknowledgeTakeover` of a request followed by the session string and a UInt64 revision, and
+returns its outcome's string. `acquire_leancopy_test.go` compares all three with Go.
 -/
 
 namespace Workflow.Acquire.Link
@@ -109,8 +109,9 @@ def roundTrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   else if kind == 2 then do
     let (r, bs) ← Wire.get (α := Request) b.data.toList
     let (session, bs) ← Wire.get (α := String) bs
+    let (revision, bs) ← Wire.get (α := UInt64) bs
     guard bs.isEmpty
-    pure (encode (mayAcknowledge r session))
+    pure (encode (acknowledgeTakeover r session revision).text)
   else none
 
 end Workflow.Acquire.Link
