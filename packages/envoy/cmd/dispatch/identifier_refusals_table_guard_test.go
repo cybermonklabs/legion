@@ -3910,8 +3910,8 @@ type identifierCompactionDoc struct {
 // Its compaction queue holds only a room its own process noted: each append it commits whose head
 // is past 1 notes the room (noteStoredUpdates, compaction_queue.go:69-74; room_appends.go:204 at B
 // and H, :166 at W; ledger.go:1384 and :1389 at B and H, :1282 and :1287 at W; service.go:2380 at B
-// and H, :2300 at W), and so does each load of more than one row (persistence.go:226 at B and H,
-// :197 at W), which no table records. A restart or a Shutdown drops every room
+// and H, :2300 at W), and so does each load of more than one row (docs/persistence.go:226 at B
+// and H, :197 at W), which no table records. A restart or a Shutdown drops every room
 // (compaction_queue.go:449-455), so a row an earlier process wrote, before the serving one
 // registered, notes nothing for it. A Quiesce drops them too (:469-489), but only the test hook
 // artifacts.quiesce calls it (api/test_hooks_fanout.go:488-489 at B and H, :488-489 at W), which no
