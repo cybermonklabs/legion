@@ -76,8 +76,8 @@ const (
 	// is an issue key like every other kind's.
 	OutboxKindDesignGatesPublish OutboxKind = "design_gates_publish"
 	// OutboxKindMergeQueueRead reads a pull request once after GitHub reported that it left the
-	// merge queue (MergeQueueRead), and OutboxKindMergeQueueRemoval tells the issue's merger that it
-	// left (MergeQueueRemoval).
+	// merge queue (MergeQueueRead), and OutboxKindMergeQueueRemoval tells the merger of the pull
+	// request's own task that it left (MergeQueueRemoval).
 	OutboxKindMergeQueueRead    OutboxKind = "merge_queue_read"
 	OutboxKindMergeQueueRemoval OutboxKind = "merge_queue_removal"
 	// OutboxKindPendingBasisSeed reads the ancestor's approval request a root's step waits on
@@ -489,11 +489,9 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // work to a claim behind it, or the phase's task again to a claim level with it (workflow's
 // repairSilence, workerSilentDid).
 //
-// `worker-background-stalled` tells the issue's architect about a prolonged activity hold.
-// Workflow's workerBackgroundStalled writes it when a worker waits on its own background
-// work. Daemon's adoptionBackgroundStalled writes it when a phase task waits to adopt. In
-// the adoption case Role names the waiting role and Reason names the holding claim. The
-// notice does not release either hold.
+// `worker-background-stalled` tells the issue's architect about a prolonged activity hold:
+// workflow's workerBackgroundStalled writes it when a worker waits on its own background work.
+// The notice does not release the hold.
 //
 // `provider-errors` is a claim whose turns have ended six times in a row in an error the model's
 // provider returned (supervise's tellOfProviderErrors). It is told to an architect and to the
@@ -532,9 +530,9 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // (workflow's taskStopped), whose notice names the architect that made the call (StoppedBy) and
 // reaches the issue's architect only when that is another claim (the daemon's deliverNotice);
 // or by a failed step that no step before it of the type implementation can take the work back
-// from (workflow's stopUnreturned); or by a step whose role the deployment no longer defines,
-// stopped on a move onto it, at the daemon's boot or kept stopped at a person's todo (workflow's
-// lostStop), whose notice names that role. The task's owner reads which task, and which step,
+// from (workflow's stopUnreturned); or by a step whose role the plan in force defines on a model
+// the deployment no longer lists, stopped on a move onto it, at the daemon's boot or kept stopped
+// at a person's todo (workflow's lostStop), whose notice names that role. The task's owner reads which task, and which step,
 // which architect or which role, in its reason.
 //
 // `retro-held` is a parent whose task's last step is not the owner's acceptance, held before its
@@ -575,9 +573,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // the merged head holds, and does not hold the base, which the daemon left where it stands
 // (internal/daemon's startBranchAtBase, branchLeftNotice); a start of the change that knows no head
 // of the merge its branch starts from, which waits until that head is recorded or read
-// (internal/daemon's noStartMergedHead); and a task of the change, written before the generation's
-// start at the branch ran, whose start of the working copy at the branch the shim refused
-// (internal/daemon's startAtRefused, once for each claim and task), which waits. No earlier release
+// (internal/daemon's noStartMergedHead). No earlier release
 // decodes it, so block A of the done-by-checks migration deletes its unsent rows.
 //
 // `close-waits`, `check-failed`, `check-unknown`, `defect-reported`, `next-change`,

@@ -290,7 +290,7 @@ type ItemResult = Omit<ClauseResult, "pass"> & { pass: boolean | "pending" };
 const caseIssue = (kase: OwnerCase): readonly string[] => [kase.issue];
 
 /** role-step: each plan of the case's own issue (caseIssue; runPlans: the owner's newest plan,
- * then each sub-owner's) gives the task that needs the deployment's role (each role of
+ * then each sub-owner's) gives the task that needs the repository role (each role of
  * `evidence.roles`, the case's) a step of that role after its implementer step (owner-walk.ts
  * afterImplementer). The plans of the case's other planned issues are no part of the item. Where a
  * plan holds one task, that task is the one that needs the role. A plan of several tasks fails
@@ -305,7 +305,7 @@ function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
   const roles = evidence.roles ?? [];
   if (roles.length === 0)
     throw new Error(
-      `role-step reads the roles of the deployment of ${evidence.case.case}, and its case.json names none`
+      `role-step reads the repository roles of ${evidence.case.case}, and its case.json names none`
     );
   const owners = newestPlans(evidence);
   const plans = runPlans(evidence);
@@ -438,7 +438,7 @@ export const OWNER_CASES_ITEMS: readonly OwnerCasesItem[] = [
   },
   {
     id: "role-step",
-    sentence: "gives the task that needs the deployment's role a step of that role",
+    sentence: "gives the task that needs the repository role a step of that role",
     arms: ["h", "r"],
     sets: ["b3"],
     rule: roleStepRule,

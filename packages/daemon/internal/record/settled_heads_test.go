@@ -109,7 +109,7 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 			name string
 			read func() (*PullRequest, error)
 		}{
-			{"MergePullRequest", func() (*PullRequest, error) { return records.MergePullRequest(ctx, tx, issue.Key) }},
+			{"MergePullRequest", func() (*PullRequest, error) { return records.MergePullRequest(ctx, tx, issue.Key, "") }},
 			{"PullRequestOfTask", func() (*PullRequest, error) {
 				return records.PullRequestOfTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID)
 			}},
@@ -279,11 +279,11 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 			return []PullRequest{of[issue.Key]}, err
 		}},
 		{"MergePullRequestRow", func(tx pgx.Tx) ([]PullRequest, error) {
-			row, err := records.MergePullRequestRow(ctx, tx, issue.Key)
+			row, err := records.MergePullRequestRow(ctx, tx, issue.Key, "")
 			return rowOf(row), err
 		}},
 		{"MergeRunPullRequestRow", func(tx pgx.Tx) ([]PullRequest, error) {
-			row, err := records.MergeRunPullRequestRow(ctx, tx, issue.Key)
+			row, err := records.MergeRunPullRequestRow(ctx, tx, issue.Key, "")
 			return rowOf(row), err
 		}},
 		{"PullRequestRowOfLatestRun", func(tx pgx.Tx) ([]PullRequest, error) {

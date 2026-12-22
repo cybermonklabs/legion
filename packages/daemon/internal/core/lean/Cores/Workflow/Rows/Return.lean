@@ -9,8 +9,8 @@ import Cores.Workflow.Rows.Frame
 index keeps its place, count of returns and line as written, and the last effect is the run's
 `end_step`.
 
-`returnTarget_spec` reads `returnTarget` (`Stepping.lean`) as the rule's words: the first step place
-before the task's of the type implementation, by `ImplBefore`, else 0.
+`returnTarget_spec` reads the return rule: an attesting step returns to the last preceding
+implementation step, an ordinary step to the first, and both use 0 when no such step stands.
 -/
 
 namespace Workflow.Rows
@@ -27,45 +27,8 @@ def ImplBefore (t : Task) (j : Nat) : Prop :=
   j < t.line.length ∧ (j : Int) + 1 < t.«at».toInt ∧ (t.line.getD j default).implements = true ∧
     (t.line.getD j default).phase ≠ Retro ∧ (t.line.getD j default).phase ≠ Merging
 
-/-- `returnTarget`'s loop from place `p`, over the steps `l` from there on: the first place before
-`t`'s whose step is of the type implementation and is a step place. -/
-def firstImpl (t : Task) : List LineStep → Int64 → Option Int64
-  | [], _ => none
-  | step :: rest, p =>
-    if (!decide (p < t.«at»)) = true then none
-    else if (step.implements && isStepPlace t p) = true then some p
-    else firstImpl t rest (p + 1)
-
-/-- One pass of `returnTarget`'s loop, as Lean compiles it. -/
-def targetBody (t : Task) (step : LineStep) (s : Option Int64 × Int64) : Id (ForInStep (Option Int64 × Int64)) :=
-  if (!decide (s.2 < t.«at»)) = true then pure (ForInStep.done (none, s.2))
-  else if (step.implements && isStepPlace t s.2) = true then pure (ForInStep.done (some s.2, s.2))
-  else pure (ForInStep.yield (none, s.2 + 1))
-
-theorem targetLoop (t : Task) : ∀ (l : List LineStep) (p : Int64),
-    (forIn l ((none : Option Int64), p) (targetBody t) : Id (Option Int64 × Int64)).1 = firstImpl t l p
-  | [], _ => rfl
-  | step :: rest, p => by
-    rw [List.forIn_cons]
-    by_cases h1 : (!decide (p < t.«at»)) = true
-    · simp only [targetBody, firstImpl, h1, ↓reduceIte]
-      rfl
-    · by_cases h2 : (step.implements && isStepPlace t p) = true
-      · simp only [targetBody, firstImpl, h1, h2, ↓reduceIte, Bool.false_eq_true]
-        rfl
-      · simp only [targetBody, firstImpl, h1, h2, ↓reduceIte, Bool.false_eq_true]
-        exact targetLoop t rest (p + 1)
-
-theorem returnTarget_eq (t : Task) : returnTarget t = (firstImpl t t.line 1).getD 0 := by
-  have e : ∀ f, f = targetBody t →
-      (forIn t.line ((none : Option Int64), (1 : Int64)) f : Id (Option Int64 × Int64)).run.1 = firstImpl t t.line 1 := by
-    rintro f rfl
-    exact targetLoop t t.line 1
-  unfold returnTarget
-  simp only [Id.run_bind]
-  rw [e]
-  · cases firstImpl t t.line 1 <;> rfl
-  · rfl
+def PreferredImplementation (last : Bool) (i j : Nat) : Prop :=
+  if last then j < i else i < j
 
 /-! ## Places as numbers -/
 
@@ -125,86 +88,127 @@ theorem at_ne_zero_of_stepAt {t : Task} (h : (stepAt t t.«at»).2 = true) : t.�
   rw [h0] at h
   simp at h
 
-/-- What `firstImpl` finds from step `k` on, read as the rule: the first `ImplBefore` from `k` on,
-or none where no step from `k` on is one. -/
-theorem firstImpl_spec (t : Task) (hN : t.line.length < 2 ^ 62) : ∀ m k, t.line.length - k = m →
-    (∀ q, firstImpl t (t.line.drop k) (Int64.ofNat (k + 1)) = some q →
-      ∃ j, k ≤ j ∧ q = Int64.ofNat (j + 1) ∧ ImplBefore t j ∧ ∀ i, k ≤ i → i < j → ¬ ImplBefore t i) ∧
-    (firstImpl t (t.line.drop k) (Int64.ofNat (k + 1)) = none → ∀ j, k ≤ j → ¬ ImplBefore t j)
+/-- The selector finds the preferred implementation in the suffix, or finds none exactly when the
+suffix has no implementation before the reporting place. -/
+theorem implementationBefore_spec (t : Task) (last : Bool) (hN : t.line.length < 2 ^ 62) :
+    ∀ m k, t.line.length - k = m →
+    (∀ q, implementationBefore t last (t.line.drop k) (Int64.ofNat (k + 1)) = some q →
+      ∃ j, k ≤ j ∧ q = Int64.ofNat (j + 1) ∧ ImplBefore t j ∧
+        ∀ i, k ≤ i → PreferredImplementation last i j → ¬ ImplBefore t i) ∧
+    (implementationBefore t last (t.line.drop k) (Int64.ofNat (k + 1)) = none →
+      ∀ j, k ≤ j → ¬ ImplBefore t j)
   | m, k, hm => by
     by_cases hk : k < t.line.length
     · have hdrop : t.line.drop k = t.line.getD k default :: t.line.drop (k + 1) := by
         rw [List.drop_eq_getElem_cons hk]
         simp [List.getD_eq_getElem?_getD, hk]
       rw [hdrop]
-      have hp : (Int64.ofNat (k + 1)).toInt = (k : Int) + 1 := by rw [ofNat_toInt (by omega)]; push_cast; rfl
-      have hstep := stepAt_place t hk hN
+      have hp : (Int64.ofNat (k + 1)).toInt = (k : Int) + 1 := by
+        rw [ofNat_toInt (by omega)]
+        push_cast
+        rfl
       by_cases hP : Int64.ofNat (k + 1) < t.«at»
       · have hlt : (k : Int) + 1 < t.«at».toInt := by
-          rw [Int64.lt_iff_toInt_lt, hp] at hP
-          exact hP
-        by_cases h2 : ((t.line.getD k default).implements && isStepPlace t (Int64.ofNat (k + 1))) = true
-        · have hk' : ImplBefore t k := by
-            simp only [Bool.and_eq_true, isStepPlace, hstep, Bool.true_and, bne_iff_ne, ne_eq] at h2
-            exact ⟨hk, hlt, h2.1, h2.2.1, h2.2.2⟩
-          have hf : firstImpl t (t.line.getD k default :: t.line.drop (k + 1)) (Int64.ofNat (k + 1)) =
-              some (Int64.ofNat (k + 1)) := by
-            simp only [firstImpl, hP, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte, h2]
-          rw [hf]
-          refine ⟨fun q hq => ?_, fun hn => by cases hn⟩
+          simpa only [Int64.lt_iff_toInt_lt, hp] using hP
+        let tail := implementationBefore t last (t.line.drop (k + 1)) (Int64.ofNat (k + 1 + 1))
+        obtain ⟨ihSome, ihNone⟩ := implementationBefore_spec t last hN (m - 1) (k + 1) (by omega)
+        change (∀ q, tail = some q → _) at ihSome
+        change (tail = none → _) at ihNone
+        let good := (t.line.getD k default).implements && isStepPlace t (Int64.ofNat (k + 1))
+        have hg : good = true ↔ ImplBefore t k := by
+          simp only [good, ImplBefore, hk, hlt, isStepPlace, stepAt_place t hk hN,
+            Bool.and_eq_true, Bool.true_and, bne_iff_ne, ne_eq, true_and, and_assoc]
+        have hsel :
+            implementationBefore t last (t.line.getD k default :: t.line.drop (k + 1)) (Int64.ofNat (k + 1)) =
+              if last then tail.or (if good then some (Int64.ofNat (k + 1)) else none)
+              else (if good then some (Int64.ofNat (k + 1)) else none).or tail := by
+          simp only [implementationBefore, hP, ↓reduceIte, ofNat_succ, good, tail]
+        rw [hsel]
+        have skipHead : ∀ q, tail = some q → (last = true ∨ good = false) →
+            ∃ j, k ≤ j ∧ q = Int64.ofNat (j + 1) ∧ ImplBefore t j ∧
+              ∀ i, k ≤ i → PreferredImplementation last i j → ¬ ImplBefore t i := by
+          intro q hq hskip
+          obtain ⟨j, hj, eq, himpl, hbest⟩ := ihSome q hq
+          refine ⟨j, by omega, eq, himpl, fun i hi hpref => ?_⟩
+          by_cases he : i = k
+          · subst i
+            rcases hskip with hlast | hbad
+            · simp [PreferredImplementation, hlast] at hpref
+              omega
+            · exact fun h => Bool.noConfusion (hbad.symm.trans (hg.mpr h))
+          · exact hbest i (by omega) hpref
+        have takeHead : good = true → (last = false ∨ tail = none) →
+            ∀ q, some (Int64.ofNat (k + 1)) = some q →
+              ∃ j, k ≤ j ∧ q = Int64.ofNat (j + 1) ∧ ImplBefore t j ∧
+                ∀ i, k ≤ i → PreferredImplementation last i j → ¬ ImplBefore t i := by
+          intro hgood htake q hq
           cases hq
-          exact ⟨k, Nat.le_refl k, rfl, hk', fun i hi hij => absurd hij (by omega)⟩
-        · have hk' : ¬ ImplBefore t k := by
-            intro hb
-            apply h2
-            simp only [Bool.and_eq_true, isStepPlace, hstep, Bool.true_and, bne_iff_ne, ne_eq]
-            exact ⟨hb.2.2.1, hb.2.2.2.1, hb.2.2.2.2⟩
-          have hf : firstImpl t (t.line.getD k default :: t.line.drop (k + 1)) (Int64.ofNat (k + 1)) =
-              firstImpl t (t.line.drop (k + 1)) (Int64.ofNat (k + 1 + 1)) := by
-            simp only [firstImpl, hP, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte, h2]
-            rw [ofNat_succ]
-          rw [hf]
-          obtain ⟨ih1, ih2⟩ := firstImpl_spec t hN (m - 1) (k + 1) (by omega)
-          refine ⟨fun q hq => ?_, fun hn j hj => ?_⟩
-          · obtain ⟨j, hj, hq, hjb, hfirst⟩ := ih1 q hq
-            refine ⟨j, by omega, hq, hjb, fun i hi hij => ?_⟩
-            by_cases hik : i = k
-            · subst hik; exact hk'
-            · exact hfirst i (by omega) hij
-          · by_cases hjk : j = k
-            · subst hjk; exact hk'
-            · exact ih2 hn j (by omega)
-      · have hf : firstImpl t (t.line.getD k default :: t.line.drop (k + 1)) (Int64.ofNat (k + 1)) = none := by
-          simp only [firstImpl, hP, decide_false, Bool.not_false, ↓reduceIte]
-        rw [hf]
-        refine ⟨fun q hq => (by cases hq), fun _ j hj hb => ?_⟩
-        have hjb := hb.2.1
+          refine ⟨k, Nat.le_refl _, rfl, hg.mp hgood, fun i hi hpref => ?_⟩
+          rcases htake with hfirst | hnone
+          · simp [PreferredImplementation, hfirst] at hpref
+            omega
+          · apply ihNone hnone i
+            cases last <;> simp [PreferredImplementation] at hpref <;> omega
+        have noHead : good = false → tail = none → ∀ i, k ≤ i → ¬ ImplBefore t i := by
+          intro hbad hnone i hi hiImpl
+          by_cases he : i = k
+          · subst i
+            exact Bool.noConfusion (hbad.symm.trans (hg.mpr hiImpl))
+          · exact ihNone hnone i (by omega) hiImpl
+        cases last
+        · cases hg' : good
+          · simp only [hg', Bool.false_eq_true, ↓reduceIte, Option.none_or]
+            exact ⟨fun q hq => skipHead q hq (Or.inr hg'), noHead hg'⟩
+          · exact ⟨fun q hq => takeHead hg' (Or.inl rfl) q (by simpa [hg'] using hq),
+              fun h => by simp [hg'] at h⟩
+        · cases ht : tail with
+          | some v =>
+            exact ⟨fun q hq => skipHead q (by simpa [ht] using hq) (Or.inl rfl), fun h => by simp [ht] at h⟩
+          | none =>
+            cases hg' : good
+            · exact ⟨fun q hq => by simp [ht, hg'] at hq, fun _ => noHead hg' ht⟩
+            · exact ⟨fun q hq => takeHead hg' (Or.inr ht) q (by simpa [ht, hg'] using hq),
+                fun h => by simp [ht, hg'] at h⟩
+      · simp only [implementationBefore, hP, ↓reduceIte]
+        refine ⟨(fun _ h => by cases h), fun _ j hj hb => ?_⟩
         apply hP
         rw [Int64.lt_iff_toInt_lt, hp]
+        have := hb.2.1
         omega
-    · have : t.line.drop k = [] := List.drop_eq_nil_of_le (by omega)
-      rw [this]
-      refine ⟨fun q hq => (by simp [firstImpl] at hq), fun _ j hj hb => ?_⟩
+    · rw [List.drop_eq_nil_of_le (show t.line.length ≤ k by omega)]
+      refine ⟨(fun _ h => by cases h), fun _ j hj hb => ?_⟩
       have := hb.1
       omega
 
-/-- `returnTarget` read as the rule: the first step before the task's place of the type
-implementation, where one stands there, and 0 where none does. -/
+theorem returnTarget_eq (t : Task) :
+    returnTarget t = (implementationBefore t (stepAt t t.«at»).1.attests t.line 1).getD 0 := rfl
+
+/-- The destination is the last prior implementation for attesting work, and the first otherwise. -/
 theorem returnTarget_spec (t : Task) (hN : t.line.length < 2 ^ 62) :
     ((∃ j, ImplBefore t j) →
-      ∃ j, returnTarget t = Int64.ofNat (j + 1) ∧ ImplBefore t j ∧ ∀ i < j, ¬ ImplBefore t i) ∧
+      ∃ j, returnTarget t = Int64.ofNat (j + 1) ∧ ImplBefore t j ∧
+        ∀ i, PreferredImplementation (stepAt t t.«at»).1.attests i j → ¬ ImplBefore t i) ∧
     ((¬ ∃ j, ImplBefore t j) → returnTarget t = 0) := by
-  obtain ⟨h1, h2⟩ := firstImpl_spec t hN _ 0 rfl
+  obtain ⟨h1, h2⟩ := implementationBefore_spec t (stepAt t t.«at»).1.attests hN _ 0 rfl
   simp only [List.drop_zero, Nat.zero_add] at h1 h2
-  rw [returnTarget_eq]
   have hone : Int64.ofNat 1 = 1 := rfl
   rw [hone] at h1 h2
-  cases hf : firstImpl t t.line 1 with
+  unfold returnTarget
+  cases hf : implementationBefore t (stepAt t t.«at»).1.attests t.line 1 with
   | none =>
-    refine ⟨fun ⟨j, hj⟩ => absurd hj (h2 hf j (Nat.zero_le j)), fun _ => rfl⟩
+    exact ⟨fun ⟨j, hj⟩ => absurd hj (h2 hf j (Nat.zero_le j)), fun _ => rfl⟩
   | some q =>
-    obtain ⟨j, -, hq, hjb, hfirst⟩ := h1 q hf
-    exact ⟨fun _ => ⟨j, by simp [hq], hjb, fun i hij => hfirst i (Nat.zero_le i) hij⟩, fun h => absurd ⟨j, hjb⟩ h⟩
+    obtain ⟨j, -, hq, hjb, hbest⟩ := h1 q hf
+    exact ⟨fun _ => ⟨j, hq, hjb, fun i => hbest i (Nat.zero_le i)⟩, fun h => absurd ⟨j, hjb⟩ h⟩
+
+theorem returnTarget_zero_iff (t : Task) (hN : t.line.length < 2 ^ 62) :
+    returnTarget t = 0 ↔ ¬ ∃ j, ImplBefore t j := by
+  obtain ⟨hsome, hnone⟩ := returnTarget_spec t hN
+  refine ⟨?_, hnone⟩
+  intro hzero hex
+  obtain ⟨j, hj, hb, -⟩ := hsome hex
+  have hjBound : j + 1 < 2 ^ 63 := by have := hb.1; omega
+  exact ofNat_ne_zero hjBound (hj.symm.trans hzero)
 
 /-! ## The tail of a return -/
 

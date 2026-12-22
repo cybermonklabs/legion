@@ -921,6 +921,23 @@ const startFreshVersion = 20261222023602
 // that reads through record applies it first (applyVersion).
 const taskMergerDebtsVersion = 20261222043544
 
+// claimServingRetroTaskVersion names the migration that adds claims.serving_retro_task, which the
+// store's read and write of every claim name; it reads no other table, so a fixture below it that
+// reads or writes a claim applies it alone (applyVersion, claimReadVersions). taskRetrosVersion
+// names 20261222033750_task_retros, which fills that column and moves each retro to its task.
+const (
+	claimServingRetroTaskVersion = 20261222033749
+	taskRetrosVersion            = 20261222033750
+)
+
+// planNeedsRecordedVersion names the migration that adds issue_plans.needs_unrecorded, and
+// taskStartedBaseVersion the one that adds plan_tasks.started_base: record's reads of a plan name
+// both, so a fixture below them that reads through record applies them first (applyVersion).
+const (
+	planNeedsRecordedVersion = 20261222060122
+	taskStartedBaseVersion   = 20261222064132
+)
+
 // phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
 // now where no run raised an entry (record.RoleRowNowRun over no runs: the row with the highest entry,
 // which the releases these migrations meet raised on the row, of rows level on it the later step),

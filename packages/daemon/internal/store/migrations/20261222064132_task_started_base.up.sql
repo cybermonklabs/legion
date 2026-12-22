@@ -1,0 +1,24 @@
+-- 20261222064132_task_started_base.up.sql — a started task keeps the base it started on when a
+-- later version would give it another.
+--
+-- A task's pull request base is read from the plan (record.StoredPlan.BaseOf): the default branch
+-- for a task that merges by itself or needs nothing, a need's branch or the task's join branch
+-- otherwise. A version taken while a task works can change that answer, by changing whether that
+-- task or a task it needs merges, and the task's pull request was opened against the base it started
+-- on. plan_tasks.started_base is that base, '' for none: the version's write sets it on each started
+-- task whose base the version moves, where it holds none, and the implementer's completion is held
+-- to it in place of the plan's new answer (api's handoffPosition). The end of the task's attempt, a
+-- stop, a move to no act and its end done or left, clears it, so a new attempt takes the plan's base.
+-- No row holds one at the upgrade, so the column starts '' on every row.
+--
+-- Way back, with every daemon sharing this database stopped: the release before names no
+-- started_base, and judges every completion against the plan's base, so a task whose base a version
+-- moved has its completion refused for its pull request's base until its implementer sets the base
+-- the plan gives. The way back drops the column and deletes this migration's row; each statement runs
+-- again with no error where the column or the table is gone.
+--
+-- begin;
+-- alter table if exists plan_tasks drop column if exists started_base;
+-- delete from schema_version where version = 20261222064132;
+-- commit;
+alter table plan_tasks add column started_base text not null default '';

@@ -321,7 +321,11 @@ func agentWaitReady(s State, index int) bool {
 // role, the start the busy agent kept from being made, is withdrawn, the task's reservation of its
 // agent is forgotten, and the start waits for its agent (waitAgent), carrying start's MovedBack,
 // Report, Reason and Failed, from the Since of a wait the engine kept for that task and place
-// (Episode 0), so it keeps its place in the queue, and from the hand-off's time where none is.
+// (Episode 0), so it keeps its place in the queue, and from the hand-off's time where none is. A
+// free start that a task still owed at that place, role and claim already holds changes nothing,
+// except at a merge that starts no merger (startsNoMerger): an old owe of that merger, never
+// delivered, holds nothing there, and the start enters the merge, which takes the merge GitHub
+// already made (enterReady, takeMerge) and withdraws that owe.
 //
 // Obligations (C5): it opens the start obligation of the start it holds, or none where that
 // start's obligation is open already; it withdraws, as entry superseded, the step obligation of a
@@ -353,7 +357,7 @@ func awaitAgent(s State, at core.Time, start Owe) (State, []Effect) {
 	}
 	st := &stepping{s: s, at: at}
 	if !startBusy(s, t, step, start.Claim) {
-		if slices.ContainsFunc(s.Owed, func(o Owed) bool {
+		if !(step.Phase == Merging && startsNoMerger(s, t)) && slices.ContainsFunc(s.Owed, func(o Owed) bool {
 			return o.Task == t.ID && o.Place == t.At && o.Role == step.Role && o.Claim == start.Claim
 		}) {
 			return s, nil

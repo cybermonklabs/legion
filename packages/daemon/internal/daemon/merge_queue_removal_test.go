@@ -39,13 +39,13 @@ import (
 // is dequeueReadFinished.
 const (
 	dequeueReadLine     = "outbox merge-queue read:"
-	dequeueReadFinished = "outbox merge-queue read finished: the issue left merging at that head"
+	dequeueReadFinished = "outbox merge-queue read finished: the pull request's task left its merge at that head"
 	dequeueReadQueued   = "workflow: a pull request in merging left the merge queue; the daemon reads it from GitHub once"
 	dequeueByMerge      = "workflow: a pull request in merging left the merge queue by its merge; nothing is read, and its closed applies the merge"
 	dequeueMergeTaken   = "workflow: a pull request in merging left the merge queue by its merge, which the event reports; the merge is applied, and nothing is read"
-	dequeueReadDropped  = "workflow: a pull request left the merge queue where its issue does not merge at that head; nothing is read"
+	dequeueReadDropped  = "workflow: a pull request left the merge queue where its task does not merge at that head; nothing is read"
 	dequeueMessageOwed  = "workflow: the merger is owed word that its pull request left the merge queue"
-	dequeueLeftMerging  = "outbox merge-queue removal finished undelivered: the issue left merging at that head"
+	dequeueLeftMerging  = "outbox merge-queue removal finished undelivered: the pull request's task left its merge at that head"
 	dequeueMergerEnded  = "outbox merge-queue removal finished undelivered: the merger's claim has failed or retired"
 	dequeueDelivered    = "outbox merge-queue removal delivered to the merger"
 )
@@ -427,7 +427,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("replace %s's pull request with another: %v", issue.key, err)
 			}
-		}, "the record holds pull request")
+		}, "the record holds no pull request")
 	})
 
 	t.Run("a released merger owed news of the approved design is woken only once what changed is recorded", func(t *testing.T) {
@@ -600,12 +600,14 @@ func (r *dequeueRig) registerWoken(t *testing.T, issue dequeueIssue) {
 	}
 }
 
-// dequeueIssue is one case's issue: its key, its pull request's number and the head the record
-// holds it at, and its merger's claim and that claim's role topic.
+// dequeueIssue is one case's issue: its key, its pull request's number, the head the record holds
+// it at and the branch it is on (the issue's own, claim.IssueBranch, where empty), and its merger's
+// claim and that claim's role topic.
 type dequeueIssue struct {
 	key    string
 	number int
 	head   string
+	branch string
 	merger claim.Token
 	topic  string
 }

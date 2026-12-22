@@ -98,23 +98,6 @@ type Runtime interface {
 	// no controller Sandbox whose claim the store holds unretired when the delete is decided.
 	// Repository caches are maintained separately by RepositoryCacheSweeper.
 	ReconcileOrphans(ctx context.Context, known []Known, grace time.Duration) error
-	// AdoptWorkingCopy hands the working copy of the task whose branch is branch ("" for the
-	// issue's own) the git identity its commits are authored with, in the place the working copy
-	// actually lives (which under a sandbox is not a directory the daemon can see). The daemon
-	// sends the branch of the delivery's task (supervise.Delivery.Branch), and the shim adopts the
-	// issue's own working copy for "" and the issue's branch, makes or brings up to date the
-	// working copy of a task's own branch beside it and adopts there, and refuses a branch of
-	// another issue (internal/shim's adoptionDir, shimwire.AdoptWorkingCopy).
-	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity, branch string) error
-	// StartAtBranch has the shim of loc's process start the working copy every role of its issue
-	// shares at the issue's branch, for the issue's next change, and answers what the shim did. A
-	// refusal of the shim's own is ErrStartAtRefused. The shim runs the start's commands within the
-	// runtime's slow-command budget (slow_command_timeout_seconds), the adoption's: a snapshot of
-	// the working copy and a `jj new` that writes it (workspace.StartAtBranch) each read or write
-	// every file of the checkout, which for a large repository under a slow filesystem takes a
-	// minute or more. The stream waits that budget and the RPC timeout for the answer
-	// (stream.Conn.StartAtBranch).
-	StartAtBranch(ctx context.Context, loc Locator, at StartAt) (StartedAt, error)
 	// ProvisionsWorkspaces is whether the runtime provisions each claim's workspace where its
 	// process runs (a pod's init containers, on the issue's own volume). When it does, the daemon
 	// provisions and removes none on its own host.
@@ -288,8 +271,8 @@ var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a s
 var ErrResumeDirectoryUnknown = errors.New("the pod cannot show that its Oh My Pi takes --resume-in-cwd")
 
 // BreakingDrift is the mark a round's recorded reasons put at the start of each reason of a kind
-// that breaks the pod (DriftKind.Drains false: no role can keep working in it, R7 of #5285 and
-// dispatch://INFRA-4754's R1), and nowhere else. The kind decides it, not the text: PodDrift gives
+// that breaks the pod (DriftKind.Drains false: no role can keep working in it), and nowhere else.
+// The kind decides it, not the text: PodDrift gives
 // each reason with its kind (DriftReasons), and DriftReasons.String writes the mark where the round
 // records its reasons. A value a reason displays, an image name or an account among them, follows
 // the reason's own first words, so it can hold the mark's words without making the drift one that
@@ -305,8 +288,7 @@ var ErrResumeDirectoryUnknown = errors.New("the pod cannot show that its Oh My P
 // issue's record names one (DriftMergedHeads, which the daemon decides too: internal/daemon's
 // mergedHeadsDrift). The daemon opens an update round over a pod at once for such a kind, and for the
 // one kind a start waits on, a role the pod was built without whose start or claim waits for the
-// pod, or the task-branch adoption it was built without, for which a start on a task's own branch
-// waits (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
+// pod (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
 // records its reasons as one string at its open (DriftReasons.String, RoundReasons,
 // supervise.Claim.UpdateReasons), with every marked reason
 // first, so the string opens on the mark exactly where one of its reasons does (Breaks). A round
@@ -342,7 +324,7 @@ func RoundReasons(reasons []string) string {
 	return strings.Join(ordered, ", ")
 }
 
-// TakenPod is what a launch's own replacement of an issue pod takes (R7 of #5285):
+// TakenPod is what a launch's own replacement of an issue pod takes:
 // the claim whose launch makes it, the issue, the pod ("" where the issue's Sandbox runs no pod of
 // its own: a kept volume a launch deletes with its Sandbox), why the launch replaces the
 // pod rather than keep it — the pod is not live, a facet of it fixed for its life moved, its
@@ -516,11 +498,8 @@ type CallerPod struct {
 // nothing and answers this; the pod's update round, which asks each role in it to push first and
 // replaces the pod only once its read of the workspace finds nothing that origin does not hold, or
 // its release replaces it, and the claim starts in the new pod (IssuePodRoles). A runtime refuses
-// such a launch with AwaitsPodUpdate, which is also an AwaitingPodRound naming the pod. A start of
-// a step on a task's own branch whose issue's live pod was made by a daemon whose shim cannot adopt
-// that branch waits for the pod the same way, on its row (IssuePodTaskBranches, internal/daemon's
-// taskBranchWaitsForItsPod).
-var ErrAwaitsPodUpdate = errors.New("the issue's pod was built without a slot or role this launch needs, or before it could run this task's branch, and only its update round or its release replaces it")
+// such a launch with AwaitsPodUpdate, which is also an AwaitingPodRound naming the pod.
+var ErrAwaitsPodUpdate = errors.New("the issue's pod was built without a slot or role this launch needs, and only its update round or its release replaces it")
 
 // AwaitsPodUpdate is a runtime's refusal of a launch into the issue's live pod, which was built
 // without lacks, what runtime.PodLacks found it was made without (the slot of the claim's agent,
@@ -617,19 +596,11 @@ type PlanSlotsDrift interface {
 	PodSlotsDrift(ctx context.Context, issue, podUID string) (DriftReasons, error)
 }
 
-// IssuePodTaskBranches answers whether the issue's Sandbox holds a live pod whose shim cannot
-// adopt the working copy of a task's own branch, since the pod records a maker below the first
-// contract whose shim does, or records none, and that pod's uid; the image the pod runs decides
-// nothing. A runtime with no pods (tmux) does not implement it.
-type IssuePodTaskBranches interface {
-	PodLacksTaskBranch(issue string) (pod string, lacks bool)
-}
-
 // IssuePodReviewCommits answers whether the issue's Sandbox holds a live pod in which role would
 // wait for a role-init that prepares its recorded review commits, were role a review role on issue:
 // that pod's uid, the one reason role waits by there (the Sandbox runtime's
 // Contracts.ReviewRolesGap), and true. It reads no role's definition: whether role is a review role
-// on issue (a role of type review the deployment or the issue's plan defines) is the caller's to
+// on issue (a role of type review the issue's plan defines) is the caller's to
 // read, which internal/daemon's readPodPlanRoles reads only for a role this answers true for. The
 // pod's record of its maker decides it, as that rule reads the record: a missing, an unreadable or
 // a lower record; the image the pod runs decides nothing. A runtime with no pods (tmux) does not
@@ -689,7 +660,7 @@ type IssuePodDriftReader interface {
 // issue alone, and returns when the runtime no longer has that pod. It is ReplacePod for a round
 // with no claim left to name the pod through: every role of the pod is suspended or between
 // launches, so no claim records a locator in it, and ReplacePod has no process to act through
-// (internal/daemon's podlessRound and roundWithNoProcessInItsPod, dispatch://INFRA-4109 R7).
+// (internal/daemon's podlessRound and roundWithNoProcessInItsPod).
 // Without it such a round holds the pod, and the issue's next launch goes into a pod that the
 // round is about to replace.
 //
@@ -956,8 +927,8 @@ func WorkspaceReadBudget(ctx context.Context, defaultBudget time.Duration) time.
 // WorkspaceWorkReader asks one live claim's process whether the issue workspace every claim of the
 // issue shares holds work that no branch or tag on origin holds. A pod update round makes it before
 // each replacement it makes through a claim, and replaces the pod only over a read that found
-// nothing, unless the round is over a drift that breaks the pod (R7 of #5285; a kept volume is no
-// exception). The idle release and
+// nothing, unless the round is over a drift that breaks the pod (a kept volume is no exception).
+// The idle release and
 // the close of a left pod with a live claim make it before they take the pod, and take it only
 // when the read finds no work. The caller names the live claim by its token, not its role:
 // multiple claims of one role can run in the same issue pod.
@@ -1095,33 +1066,6 @@ type WorkspaceWork struct {
 	OriginHeld []string
 }
 
-// StartAt names where Runtime.StartAtBranch starts the working copy every role of an issue shares:
-// Bookmark, the issue's branch, Base, the branch the merge the next change starts from went into
-// (the newest merge of the run in the issue's own repository), and MergedHead, the final head of
-// that merge's pull request, not the merge or squash commit GitHub writes on the base. The start
-// subtracts MergedHead's ancestry from the work a move would leave behind, so the merged head, a
-// commit the branch no longer reaches once a fetch has moved the branch off it, is not named as
-// work left behind (workspace.StartAtBranch, leftBehindRevset). A start needs the merged head:
-// without it the start cannot tell that pull request's commits from work only the workspace holds,
-// so an empty MergedHead is refused, and a caller that holds no merged head sends no start.
-type StartAt struct {
-	Bookmark   string `json:"bookmark"`
-	Base       string `json:"base"`
-	MergedHead string `json:"mergedHead"`
-}
-
-// StartedAt is what the shim did with the working copy (Runtime.StartAtBranch): whether it started
-// a new working copy on the branch (Moved), the working copy's commit before (From), the branch's
-// commit the working copy stands on now (At), and whether origin's base holds a commit the branch
-// does not (BehindBase). From and At are commit ids: the shim's answer is held to that shape
-// (shimwire.StartAtBranchResult.Validate).
-type StartedAt struct {
-	Moved      bool   `json:"moved"`
-	From       string `json:"from"`
-	At         string `json:"at"`
-	BehindBase bool   `json:"behindBase"`
-}
-
 // HoldsWork is whether the read found work: a change in the working copy, or a commit origin does
 // not hold.
 func (w WorkspaceWork) HoldsWork() bool { return w.Changed || w.Count > 0 }
@@ -1132,7 +1076,7 @@ var ErrWorkspaceSideHeadsNotRead = errors.New("workspace reader did not affirm t
 
 // WorkspaceWorkOf is the read that a reader's answer to a `workspace-work` request carries, for
 // each caller that asks one: internal/stream's Conn.WorkspaceWork, through a role's shim, and
-// internal/runtime/sandbox's read through a pod's launcher (R6 of #5285). An answer
+// internal/runtime/sandbox's read through a pod's launcher. An answer
 // the wire refuses (shimwire.WorkspaceWorkResult.Validate) is err; a reader's refusal is refused,
 // its reason, which the wire requires to be set. A clean ordinary answer from a reader that did not
 // affirm side-head coverage is ErrWorkspaceSideHeadsNotRead, never an answer of no work. An older
@@ -1250,7 +1194,7 @@ type VolumeReported func(ctx context.Context, issue, podUID string, report shimw
 // RoundPodEnds is the daemon's reading of the pod update round over a live issue pod a launch
 // would keep: whether the round open over podUID, the live pod of token's issue, has ended by the
 // daemon's rule for a round with no role process in its pod (internal/daemon's
-// roundPodEndsAtLaunch, dispatch://INFRA-4109 R7). The runtime asks it under the pod's launch turn.
+// roundPodEndsAtLaunch). The runtime asks it under the pod's launch turn.
 // A yes has the launch replace the pod as the round's own replacement and start its role in a new
 // pod, so the role is launched once rather than into a pod the round is about to replace. An error
 // fails the launch as any of its steps does.
@@ -1343,8 +1287,7 @@ func (k Known) Validate() error {
 // neither. Backend is the harness the process runs (`worker_backends`, or Oh My Pi for a role
 // the plan of Issue defines; Backends); "" is Oh My Pi (Of). ReviewHead and ReviewBase are the
 // commits a review role's launch is given, the reviewer's or that of a role of type review the
-// deployment or the plan of Issue defines, the plan's definition deciding where both define the
-// name (plan.RoleCommits): the recorded head of the pull request internal/daemon's
+// plan of Issue defines (plan.RoleCommits): the recorded head of the pull request internal/daemon's
 // recordedReviewPR selects (the task pull request of the step the claim's agent runs as its role,
 // or the issue's pull request
 // where its agent runs no step) and that pull request's base tip read from the forge
@@ -1356,13 +1299,11 @@ func (k Known) Validate() error {
 // itself and puts the variables in Env before the launch (internal/daemon's reviewerEnvironment).
 // Neither moves the issue workspace's checkout. They are the commits of this launch alone: a
 // review role whose recorded head has moved since is started again, on its session, at the new
-// head (supervise's ReviewHeadMoved). Model is the model the harness runs, the `model` the
-// settings give a role of the deployment (`roles.<name>.model`), or the `model` a role of the plan
-// of Issue names; "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and no model
-// named to Claude Code. PlanRole is whether Role is a role the plan in force of Issue defines,
-// which the plan's definition decides even where the deployment defines a role of that name: such
-// a launch takes none of the settings the deployment keys by the role's name, so a runtime names
-// none of the overlays `role_config_files` names for it.
+// head (supervise's ReviewHeadMoved). Model is the model the harness runs, the `model` a role of
+// the plan of Issue names; "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and
+// no model named to Claude Code. PlanRole is whether Role is a role the plan in force of Issue
+// defines: such a launch takes none of the settings the deployment keys by a role's name, so a
+// runtime names none of the overlays `role_config_files` names.
 // MergedHeads are the final heads of the issue's merged pull requests at launch.
 // A runtime.PodWorkspaceReader receives them before replacing the issue pod, so its
 // workspace-taken notice does not count merged heads as work taken by the replacement.
@@ -1695,7 +1636,7 @@ const (
 // DeathCauseKind is which of the causes the daemon tells a role in plain words a runtime read of
 // the end of a process (DeathCause). Each is a death the role's own work can cause and can stop
 // causing, so the supervisor charges it and says what it was, with its numbers, in the role's next
-// task and in the notices of a claim it fails (supervise's deathCause, dispatch://INFRA-1117 R9).
+// task and in the notices of a claim it fails (supervise's deathCause).
 type DeathCauseKind string
 
 const (
@@ -1909,12 +1850,10 @@ func RoleIdentities(identities map[claim.Role]GitIdentity) string {
 // ReadRoleIdentities reads the table, value, as RoleIdentities writes it. It answers the table and
 // "", or why value cannot be used: empty, not one JSON object of identities (trailing data after
 // the object included), a key that is no role (claim.IsRole), or a name or an email that is empty
-// or holds a line break. A key of a role outside Legion's six is a key the reader takes: this
-// daemon's launch writes one for each role of `roles` beside Legion's six (internal/daemon's
-// specs.roleIdentities), each with the identity of its App. An identity may hold fields it does
-// not know, which it passes over: a role's image may run a `legion` of another release than the
-// daemon's, and a field a later daemon adds must not turn its step off. The reason names no
-// value, so the line it goes into stays one line.
+// or holds a line break. A key of the role grammar outside Legion's six is a key the reader takes,
+// and an identity may hold fields it does not know, which it passes over: a role's image may run a
+// `legion` of another release than the daemon's, and a key or a field another daemon writes must
+// not turn its step off. The reason names no value, so the line it goes into stays one line.
 func ReadRoleIdentities(value string) (map[claim.Role]GitIdentity, string) {
 	if value == "" {
 		return nil, "empty"
