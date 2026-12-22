@@ -3,6 +3,7 @@ package memoryguard
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -113,28 +114,35 @@ import (
 // Its fields: trigger, what started the scan (triggerHour and the rest, below); window, the start
 // of the hour the scan started in; at, reading and limit, the reading it started at; named, how
 // many processes its list names; rest_count and rest_bytes, the count and the sum of every other
-// process the scan read, below processesFloor or past processesMost; unread, the processes whose
-// smaps it could not read and that had not ended, and the pids whose stat it could not read;
-// left_out, the hour and band scans not started since the processesLine before it because a scan
-// was running (startScans, hour), where a kill or a stopped scan that comes then waits for the slot
-// instead and counts in none (wantScan). Its last three fields are JSON (encoding/json, compact, no
-// HTML character escaped): no_role, the `{"count":…,"bytes":…}` of every process of no role the
-// scan read; roles, an object from each role to the same over every process of that role the scan
-// read, named or not; processes, an array of `{"pid":…,"role":…,"size":…,"executable":…}`, the
-// scan's largest process first whatever its size, then each other of processesFloor or more, the
-// largest first and of equal sizes the lower pid first, processesMost in all at most. role is the
-// classifier's, JSON null for no role and never in roles, so a role named `none`, a valid role name,
-// and no role never share a total; the present lines keep their own `none` (roleName). executable
-// is processName's, at most shimwire.MemoryKillExecutableBytes, so it takes at most twice that in
-// the array and 64 of them keep the line under 40,000 bytes. The list is the line's last field, and
-// a reader parses each of those three fields as one JSON value, the list running to the line's end,
-// so a name's quotes, backslashes, commas and spaces, which processName leaves as they are, read
-// back as they are. An hourLine's processesLine is the last processesLine before it with its window
-// and trigger hour, whose first process is the hourLine's largest; where no hour scan of that hour
-// finished, it is the one after it, which names no process and gives the hour's high as its reading.
-// The fields after limit are processesTail, which the guest watch's guestProcessesLine writes after
-// its own prefix and its own trigger, window, at, reading and limit, from the same fields of its
-// processes (processesFieldsOf), so a reader reads either line by one rule.
+// process the scan read, below processesFloor, past processesMost or past the room the line has
+// (processesLineBytes); unread, the processes whose smaps it could not read and that had not
+// ended, and the pids whose stat it could not read; left_out, the hour and band scans not started
+// since the processesLine before it because a scan was running (startScans, hour), where a kill or
+// a stopped scan that comes then waits for the slot instead and counts in none (wantScan). Its
+// last three fields are JSON (encoding/json, compact, no HTML character escaped): no_role, the
+// `{"count":…,"bytes":…}` of every process of no role the scan read; roles, an object from each
+// role to the same over every process of that role the scan read, named or not; processes, an
+// array of `{"pid":…,"role":…,"size":…,"cpu_ms":…,"executable":…}`, the scan's largest process
+// first whatever its size, then each other of processesFloor or more, the largest first and of
+// equal sizes the lower pid first, processesMost in all at most, and none that would make the line
+// processesLineBytes long or longer. role is the classifier's, JSON null for no role and never in
+// roles, so a role named `none`, a valid role name, and no role never share a total; the present
+// lines keep their own `none` (roleName). cpu_ms is the process's CPU time in milliseconds since it
+// started, user and system over all its threads, from the stat the scan listed it by
+// (Process.cpuTicks), and JSON null where that stat's utime or stime did not parse, never 0.
+// executable is processName's, at most shimwire.MemoryKillExecutableBytes, so it takes at most
+// twice that in the array: 64 entries of names of 255 quotes, each with a role of 32 characters,
+// the longest a role name may be (claim.IsRoleName), come to more than 40,000 bytes, and such a
+// line names 63 and counts the 64th in the rest (processesLineOf). The list is the line's last
+// field, and a reader parses each of those three fields as one JSON value, the list running to the
+// line's end, so a name's quotes, backslashes, commas and spaces, which processName leaves as they
+// are, read back as they are. An hourLine's processesLine is the last processesLine before it with
+// its window and trigger hour, whose first process is the hourLine's largest; where no hour scan of
+// that hour finished, it is the one after it, which names no process and gives the hour's high as
+// its reading.
+// processesLineOf writes the fields after limit, processesTail, after the guard's processesLine and
+// after the guest watch's guestProcessesLine, each its own prefix and its own trigger, window, at,
+// reading and limit, so a reader reads either line by one rule.
 //
 // The scanLine follows each processesLine a finished scan wrote, the loop's next line after it
 // (takeScan), with that scan's trigger and at, so a reader joins the two by them: elapsed is how
@@ -159,7 +167,7 @@ const (
 	offLine        = linePrefix + "off reason=%s"
 	unreadLine     = linePrefix + "unread pid=%d reason=%v"
 	killFailedLine = linePrefix + "kill failed pid=%d reason=%v"
-	processesLine  = linePrefix + "processes trigger=%s window=%s at=%s reading=%d limit=%d" + processesTail
+	processesLine  = linePrefix + "processes trigger=%s window=%s at=%s reading=%d limit=%d"
 	processesTail  = " named=%d rest_count=%d rest_bytes=%d unread=%d left_out=%d no_role=%s roles=%s processes=%s"
 	scanLine       = linePrefix + "scan trigger=%s at=%s elapsed=%s"
 )
@@ -220,13 +228,20 @@ const (
 	processesMost  = 64
 )
 
+// processesLineBytes is the length every processes line stays under: the longest record Cloud
+// Logging was measured to give back whole as one entry ("The lines" in
+// docs/kubernetes/the-memory-guard-in-an-issue-pod.md).
+const processesLineBytes = 40000
+
 // processEntry is one process of the processesLine's list as its JSON gives it: Role nil for a
-// process of no role, which the JSON writes null.
+// process of no role, and CPUMilliseconds nil for a process whose stat gave no CPU time, each of
+// which the JSON writes null.
 type processEntry struct {
-	PID        int     `json:"pid"`
-	Role       *string `json:"role"`
-	Size       uint64  `json:"size"`
-	Executable string  `json:"executable"`
+	PID             int     `json:"pid"`
+	Role            *string `json:"role"`
+	Size            uint64  `json:"size"`
+	CPUMilliseconds *uint64 `json:"cpu_ms"`
+	Executable      string  `json:"executable"`
 }
 
 // roleTotal is how many processes of a role, or of no role, a processesLine counts, and the sum of
@@ -236,39 +251,21 @@ type roleTotal struct {
 	Bytes uint64 `json:"bytes"`
 }
 
-// processesFields are the fields of a processesLine that its scan's processes give: how many it
-// names, the count and the sum of the rest, and no_role, roles and processes, each as its JSON.
-type processesFields struct {
-	named, restCount    int
-	restBytes           uint64
-	noRole, roles, list string
-}
-
-// processesFieldsOf is the processesLine's fields of ps, the processes one scan read, in the order
-// rankScanned leaves them (scanLargest, and the guest watch's Guest.sizeAll): it names the first
-// whatever its size, then each other of processesFloor or more, processesMost in all at most, counts
-// every other in the rest, and sums each role over every process of ps, named or not, the processes
-// of no role apart. A scan that read none gives none named, an empty list and empty roles.
-func processesFieldsOf(ps []scannedProcess) processesFields {
-	var f processesFields
-	for f.named < len(ps) && f.named < processesMost && (f.named == 0 || ps[f.named].size >= processesFloor) {
-		f.named++
-	}
-	list := make([]processEntry, f.named)
-	for i := range list {
-		p := &ps[i]
-		list[i] = processEntry{PID: p.key.pid, Size: p.size, Executable: p.executable}
-		if p.class.Role != "" {
-			list[i].Role = &p.class.Role
-		}
-	}
+// processesLineOf is the processes line of ps, the processes one scan read, in the order
+// rankScanned leaves them (scanLargest, and the guest watch's Guest.sizeAll): head, the line's
+// prefix and its fields up to limit, then processesTail with unread and leftOut. Its list names the
+// first process whatever its size, then each other of processesFloor or more, processesMost in all
+// at most, and stops before an entry that would make the line processesLineBytes long or longer,
+// so long names and a long role cost the list its last entries and never the line its bound; each
+// process it does not name counts in rest_count and rest_bytes. no_role and roles sum each role
+// over every process of ps, named or not, the processes of no role apart. A scan that read none
+// gives none named, an empty list and empty roles.
+func processesLineOf(head string, ps []scannedProcess, unread, leftOut int) string {
 	var noRole roleTotal
 	roles := map[string]roleTotal{}
-	for i, p := range ps {
-		if i >= f.named {
-			f.restCount++
-			f.restBytes += p.size
-		}
+	var restBytes uint64
+	for _, p := range ps {
+		restBytes += p.size
 		if p.class.Role == "" {
 			noRole.Count++
 			noRole.Bytes += p.size
@@ -279,11 +276,36 @@ func processesFieldsOf(ps []scannedProcess) processesFields {
 		total.Bytes += p.size
 		roles[p.class.Role] = total
 	}
-	f.noRole, f.roles, f.list = jsonField(noRole), jsonField(roles), jsonField(list)
-	return f
+	noRoleField, rolesField := jsonField(noRole), jsonField(roles)
+	tail := func(named int, restBytes uint64, list string) string {
+		return fmt.Sprintf(processesTail, named, len(ps)-named, restBytes, unread, leftOut, noRoleField, rolesField, list)
+	}
+	var list []string
+	listBytes := len("[]")
+	for len(list) < len(ps) && len(list) < processesMost && (len(list) == 0 || ps[len(list)].size >= processesFloor) {
+		p := &ps[len(list)]
+		e := processEntry{PID: p.key.pid, Size: p.size, Executable: p.executable}
+		if p.class.Role != "" {
+			e.Role = &p.class.Role
+		}
+		if p.cpuRead {
+			ms := p.cpuTicks * uint64(clockTick/time.Millisecond)
+			e.CPUMilliseconds = &ms
+		}
+		entry := jsonField(e)
+		grown := listBytes + len(entry)
+		if len(list) > 0 {
+			grown += len(",")
+		}
+		if len(head)+len(tail(len(list)+1, restBytes-p.size, ""))+grown >= processesLineBytes {
+			break
+		}
+		list, listBytes, restBytes = append(list, entry), grown, restBytes-p.size
+	}
+	return head + tail(len(list), restBytes, "["+strings.Join(list, ",")+"]")
 }
 
-// rankScanned puts ps in the order a processes line lists them (processesFieldsOf): the largest
+// rankScanned puts ps in the order a processes line lists them (processesLineOf): the largest
 // first and of equal sizes the lower pid first, so the first is the scan's largest.
 func rankScanned(ps []scannedProcess) {
 	slices.SortFunc(ps, func(x, y scannedProcess) int {
@@ -293,7 +315,7 @@ func rankScanned(ps []scannedProcess) {
 
 // jsonField is v as one of a line's JSON fields: compact, with no HTML character escaped, so a `<`
 // in a name stays one byte, and no newline. encoding/json fails only on a value of a kind none of
-// processesFieldsOf's holds, a channel, a function or a NaN among them.
+// processesLineOf's holds, a channel, a function or a NaN among them.
 func jsonField(v any) string {
 	var b strings.Builder
 	enc := json.NewEncoder(&b)
@@ -431,7 +453,7 @@ const (
 // its guestScoreFailedLine once, with the score the write would have set.
 //
 // The guestProcessesLine is the guard's processesLine with the watch's prefix, its fields in the
-// same order (processesTail, processesFieldsOf), each from one read of every process the pod
+// same order (processesTail, processesLineOf), each from one read of every process the pod
 // shows, made as it is written (Guest.writeProcesses). One comes right after each
 // guestHourLine, trigger hour, and one after each process the guest kernel killed, trigger kill:
 // after the kill's endedLine where the watch named it, and after the guestKilledUnnamedLine where
@@ -456,7 +478,7 @@ const (
 	guestHourLine          = guestPrefix + "hour start=%s end=%s current=%s current_high=%s current_high_at=%s" +
 		" working_set=%s working_set_high=%s working_set_high_at=%s anon=%s file=%s inactive_file=%s shmem=%s limit=%s" +
 		" oom_kills=%s unnamed=%s raised=%s unraised=%s"
-	guestProcessesLine = guestPrefix + "processes trigger=%s window=%s at=%s reading=%s limit=%s" + processesTail
+	guestProcessesLine = guestPrefix + "processes trigger=%s window=%s at=%s reading=%s limit=%s"
 )
 
 // roleName is a class's role as a line names it: `none` outside every role.

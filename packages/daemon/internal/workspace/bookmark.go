@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
@@ -110,7 +111,7 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 			"Restore it: %s. "+
 			"Cancel the deletion, and the next provisioning adopts origin's branch: %s",
 			workspace.Bookmark, cloneDir, remote, origin.added[0], workspace.Dir,
-			wayOut(cloneDir, "bookmark", "set", jjString(workspace.Bookmark), "-r", originRow(workspace.Bookmark)),
+			wayOut(cloneDir, "bookmark", "set", jjString(workspace.Bookmark), "-r", jjrevset.Origin(workspace.Bookmark)),
 			wayOut(cloneDir, "bookmark", "forget", exactName(workspace.Bookmark)))
 		if !workspace.TaskCopy {
 			refusal += fmt.Sprintf(". Start from %s instead: delete the branch on GitHub (the pull request's Delete branch button, or %s), and the next provisioning starts at %s",
@@ -275,7 +276,7 @@ func baseCommit(ctx context.Context, run Runner, workspace Workspace) (string, e
 	switch base, origin := rows.local, rows.origin; {
 	case base.conflict:
 		return "", fmt.Errorf("Bookmark %s is conflicted %s; workspace %s was not created. Keep origin's: %s, and the next provisioning starts there",
-			branch, base.sides(), workspace.Dir, wayOut(workspace.Clone, "bookmark", "set", jjString(branch), "-r", originRow(branch), "--allow-backwards"))
+			branch, base.sides(), workspace.Dir, wayOut(workspace.Clone, "bookmark", "set", jjString(branch), "-r", jjrevset.Origin(branch), "--allow-backwards"))
 	case base.present:
 		return base.added[0], nil
 	case origin.conflict:
@@ -283,7 +284,7 @@ func baseCommit(ctx context.Context, run Runner, workspace Workspace) (string, e
 			remote, origin.sides(), branch, workspace.Clone, workspace.Dir, branch)
 	case origin.present && origin.tracked:
 		return "", fmt.Errorf("Bookmark %s was deleted in the shared clone %s while %s is tracked at %s; workspace %s was not created. Restore it: %s, and the next provisioning starts there",
-			branch, workspace.Clone, remote, origin.added[0], workspace.Dir, wayOut(workspace.Clone, "bookmark", "set", jjString(branch), "-r", originRow(branch)))
+			branch, workspace.Clone, remote, origin.added[0], workspace.Dir, wayOut(workspace.Clone, "bookmark", "set", jjString(branch), "-r", jjrevset.Origin(branch)))
 	case origin.present:
 		return "", fmt.Errorf("Bookmark %s is not tracked in the shared clone %s, where %s is at %s untracked; workspace %s was not created. Track it: %s, and the next provisioning starts there",
 			branch, workspace.Clone, remote, origin.added[0], workspace.Dir, wayOut(workspace.Clone, "bookmark", "track", originRow(branch)))
@@ -309,8 +310,7 @@ func wayOut(cloneDir string, args ...string) string {
 // holds: `jj bookmark list`, `delete` and `forget` take one, as does `jj git fetch --branch`.
 func exactName(name string) string { return "exact:" + jjString(name) }
 
-// originRow is the bookmark name's row on origin as jj reads it: `jj bookmark track`'s argument,
-// and a revset naming origin's commit of it.
+// originRow names a remote bookmark for `jj bookmark track`, which takes a bookmark pattern.
 func originRow(name string) string { return jjString(name) + "@origin" }
 
 // deleteOnGitHub is the printed command that deletes the issue's branch on GitHub.

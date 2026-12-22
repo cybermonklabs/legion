@@ -185,7 +185,7 @@
       "omp": false,
       "evidence_variable": "ISSUE_CREATE_EVIDENCE_DIR",
       "timeout_minutes": 120,
-      "why_hosted": "The hosted pgvector service supplies the loopback database server. The proof builds real Dispatch and broker binaries, uses local OIDC/Kubernetes issuers, runs the repository CLI, and repeats the same process check under five independent source patches. It needs no outside credential or container.",
+      "why_hosted": "The hosted pgvector service supplies the loopback database server. The proof builds real Dispatch and broker binaries, uses local OIDC/Kubernetes issuers, runs the repository CLI, and repeats the same process check under seven independent source patches. It needs no outside credential or container.",
       "jj": false
     },
     {
@@ -459,6 +459,18 @@
       "dispatch_only": true
     },
     {
+      "script": "missed-turn-end.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "MISSED_TURN_END_EVIDENCE_DIR",
+      "timeout_minutes": 35,
+      "why_hosted": "The driver starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs jj for the predecessor's real workspace.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
       "script": "first-message-pod-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -467,6 +479,19 @@
       "evidence_variable": "FIRST_MESSAGE_POD_EVIDENCE_DIR",
       "timeout_minutes": 120,
       "why_hosted": "The driver creates an isolated kind cluster with gVisor, PostgreSQL, a real listener, this head's worker image and lib/kind-broker.sh's fake secrets broker, which bun bundles and the cluster serves over https under a CA openssl makes; it needs no external credential.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
+      "script": "issue-create-production-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR",
+      "timeout_minutes": 200,
+      "why_hosted": "The driver creates an isolated kind cluster with gVisor, PostgreSQL, a real listener, this head's worker image and the real secrets broker, cmd/cipherd built here, which lib/kind-broker.sh runs in the cluster behind an https front under a CA openssl makes; it builds Dispatch from this checkout and from the commit before DISPATCH_ISSUE_CREATE_SCOPE, which it fetches from the public repository, and needs no external credential.",
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
@@ -757,7 +782,7 @@
       "omp": false,
       "evidence_variable": "SHARED_CLONE_EVIDENCE_DIR",
       "timeout_minutes": 75,
-      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, kubectl, curl, jq, zstd and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/shared-clone-kind.sh; it installs kind v0.33.0 by sha256, makes its own kind cluster with gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot (autogke-disallow-privilege refuses its privileged node container), and runs the worker image ghcr.io/cybermonklabs/legion-worker publishes for the checkout's own commit (sha-<12 hex of HEAD>), which needs no secret. It is dispatch_only: e2e.yaml's head-worker-image job waits on a worker-image.yaml run dispatched on the branch at its head (dispatching one when none is queued, running or succeeded), which publishes that image for the branch's head, and `gh workflow run e2e.yaml --ref <branch> -f script=shared-clone-kind` checks that head out, where the nightly checks out main's head, whose image release.yaml builds only for a push whose paths call it, so the nightly cannot rely on the tag existing yet",
+      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, kubectl, curl, jq, zstd and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/shared-clone-kind.sh; it installs kind v0.33.0 by sha256, makes its own kind cluster with gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot (autogke-disallow-privilege refuses its privileged node container), and runs the worker image ghcr.io/cybermonklabs/legion-worker publishes for the checkout's own commit (sha-<12 hex of HEAD>), which needs no secret. It is dispatch_only: e2e.yaml's head-worker-image job waits on a worker-image.yaml run dispatched on the branch at its head (dispatching one when none is queued, running or succeeded), which publishes that image for the branch's head. The nightly checks out main's head. release.yaml builds the worker image on every main push but pushes its sha- tag only for a tested tree, so the nightly cannot rely on that tag.",
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
@@ -821,7 +846,7 @@
       "omp": false,
       "evidence_variable": "ISSUE_POD_START_EVIDENCE_DIR",
       "timeout_minutes": 120,
-      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, git, kubectl, curl, jq, zstd and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/issue-pod-start-kind.sh; as shared-clone-kind.sh does, it installs kind v0.33.0 by sha256 and makes its kind clusters with gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot. It runs two arms in turn on the one runner, each a cluster of its own starting two issue pods of rust-lang/crates.io-index: the base, its merge base with main, which git reads from main's history, and the head, each on the worker image ghcr.io/cybermonklabs/legion-worker publishes for that commit (sha-<12 hex>), which needs no secret; the volumes go to /mnt/legion-e2e, the runner's disk with room for them. It is dispatch_only, as shared-clone-kind.sh is: e2e.yaml's head-worker-image job waits on a worker-image.yaml run dispatched on the branch at its head (dispatching one when none is queued, running or succeeded), which publishes the head's image, and `gh workflow run e2e.yaml --ref <branch> -f script=issue-pod-start-kind` checks that head out, where the nightly checks out main's head, whose image release.yaml builds only for a push whose paths call it",
+      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, git, kubectl, curl, jq, zstd and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/issue-pod-start-kind.sh; as shared-clone-kind.sh does, it installs kind v0.33.0 by sha256 and makes its kind clusters with gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot. It runs two arms in turn on the one runner, each a cluster of its own starting two issue pods of rust-lang/crates.io-index: the base, its merge base with main, which git reads from main's history, and the head, each on the worker image ghcr.io/cybermonklabs/legion-worker publishes for that commit (sha-<12 hex>), which needs no secret; the volumes go to /mnt/legion-e2e, the runner's disk with room for them. It is dispatch_only, as shared-clone-kind.sh is: e2e.yaml's head-worker-image job waits on a worker-image.yaml run dispatched on the branch at its head (dispatching one when none is queued, running or succeeded), which publishes the head's image. The nightly checks out main's head. release.yaml builds the worker image on every main push but pushes its sha- tag only for a tested tree, so the nightly cannot rely on that tag.",
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
@@ -847,7 +872,7 @@
       "evidence_variable": "FIRST_MESSAGE_SCOPE_EVIDENCE_DIR",
       "timeout_minutes": 25,
       "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
+      "jj": true,
       "dispatch_only": true
     },
     {
@@ -871,7 +896,7 @@
       "evidence_variable": "FIRST_MESSAGE_STOPPED_EVIDENCE_DIR",
       "timeout_minutes": 25,
       "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
+      "jj": true,
       "dispatch_only": true
     },
     {
@@ -895,7 +920,7 @@
       "evidence_variable": "FIRST_MESSAGE_SUSPENSION_EVIDENCE_DIR",
       "timeout_minutes": 35,
       "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
+      "jj": true,
       "dispatch_only": true
     },
     {
@@ -919,7 +944,7 @@
       "evidence_variable": "FIRST_MESSAGE_UNKEPT_EVIDENCE_DIR",
       "timeout_minutes": 25,
       "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
+      "jj": true,
       "dispatch_only": true
     },
     {
@@ -931,7 +956,7 @@
       "evidence_variable": "FIRST_MESSAGE_FAILED_KEEP_EVIDENCE_DIR",
       "timeout_minutes": 35,
       "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
+      "jj": true,
       "dispatch_only": true
     },
     {
@@ -1065,6 +1090,10 @@
       "needs": "an x86_64 Linux client with git holding the whole history and origin/main, jq, python3 (with PyYAML unless --no-nats), gcc, go, kubectl, gcloud, a manager kubeconfig, and the build bucket of LEGION_BUILD_JOB_SETTINGS with the prepush strace recorder of install-strace's inputs; it runs in a build Job, never on a hosted runner"
     },
     {
+      "script": "daemon-dispatch-skew.sh",
+      "needs": "two commits of this repository's own history, a daemon commit and a Dispatch commit, which a caller chooses and no job can pick, in a full checkout with git, go, python3, psql, curl and Docker: a local run starts CI's PostgreSQL image, downloads the daemon commit's pinned Oh My Pi, and the daemon's tests start their own NATS containers; --job also needs what daemon-go-job.sh needs (jq, kubectl, gcloud, a manager kubeconfig and the build bucket of LEGION_BUILD_JOB_SETTINGS); it runs by hand, never on a hosted runner"
+    },
+    {
       "script": "dispatch-two-builds.sh",
       "needs": "a commit of this repository's own history to build the base from, which it takes with `git archive` from `--base-commit`: a CI checkout is shallow and carries none but its own head, and which commit is `the build before the change` is a caller's choice no job can make. The property the script proves is covered in CI by the Go tests that write an older build's row by raw SQL and assert the drain re-indexes it (`store/refs_grammar_migrations_test.go` and `docs/refs_grammar_drain_test.go`); the script is the live proof of the same thing through two real `envoy-dispatch` binaries, run by hand from a full checkout with go, bun, curl, psql, git, tar, openssl and python3 (which the shared harness runs the loopback guard with) and a loopback PostgreSQL carrying pgvector (DATABASE_URL)"
     },
@@ -1126,7 +1155,11 @@
     },
     {
       "script": "envoy-session-delivery.sh",
-      "needs": "an issue pod and a model provider, so it is run by hand and never in CI: a loopback Postgres with pgvector (LEGION_TEST_PG_DSN), the model gateway key file (/var/run/model-gateway-key/key, or SESSION_DELIVERY_MODEL_KEY_FILE), go (only to build a Go part that no prebuilt input names), bun and the checkout's node_modules, jq, curl, socat 1.8.0 or later, setsid, psql, git, tar, mkfifo and python3"
+      "needs": "an issue pod and a model provider, so it is run by hand and never in CI: a loopback Postgres with pgvector (LEGION_TEST_PG_DSN), the model gateway key file (/var/run/model-gateway-key/key, or SESSION_DELIVERY_MODEL_KEY_FILE), go (only to build a Go part that no prebuilt input names), bun and the checkout's node_modules, jq, curl, socat 1.8.0 or later, setsid, psql, git, tar, mkfifo and python3; with --serve --sessions naming codex, also SESSION_DELIVERY_MODEL_KEY_FILE named, an OpenAI Responses-compatible endpoint (SESSION_DELIVERY_CODEX_BASE_URL) and model (SESSION_DELIVERY_CODEX_MODEL), npm (for the .codex-pin release) and tmux"
+    },
+    {
+      "script": "relay-too-large-sessions.sh",
+      "needs": "a builds Job or host with a model provider and a full checkout (clean tracked tree holding any --build-from or --plugins-from commit), so it is run by hand and never in CI: a loopback Postgres with pgvector (LEGION_TEST_PG_DSN), a readable non-empty model key file (SESSION_DELIVERY_MODEL_KEY_FILE), a model gateway (ANTHROPIC_BASE_URL) when --sessions names pi or cc, an OpenAI Responses-compatible endpoint (SESSION_DELIVERY_CODEX_BASE_URL) and model (SESSION_DELIVERY_CODEX_MODEL) with npm and tmux when it names codex (the default names all three), go (for natscli v0.5.2, the sizing helper and the Go parts the serving harness builds), git, jq, curl, base64, sha256sum, awk, find, od, sed, bun with node_modules, socat 1.8.0 or later, setsid, psql, tar, mkfifo and python3"
     },
     {
       "script": "envoy-session-states.sh",

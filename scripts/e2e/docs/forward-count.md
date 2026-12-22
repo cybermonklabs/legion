@@ -10,7 +10,16 @@ bash scripts/e2e/forward-count.sh --from 2026-11-10 --to 2026-11-23 [--readings 
 bash scripts/e2e/forward-count.sh --from <release day> --days 14 --readings <readings.jsonl>
 ```
 
-The script collects returns from the retro and the merge within a date window, across the projects a Legion daemon runs (checks `c-forward-count-history` and `v-forward-count`).
+The script collects returns from the retro and the merge within a date window across the projects a Legion daemon runs (`c-forward-count-history`).
+`v-forward-count` uses fixed loopback routes instead:
+
+```sh
+bun test --preload @legion/test-fixtures/row-deadline --timeout 70000 \
+  packages/pi-legion/scripts/forward-count/forward-count.test.ts -t 'v-forward-count: task returns'
+```
+
+The fixed-input test runs the three negative controls before its baseline and contacts no deployed service.
+
 `collect` reads Dispatch for the returns, GitHub for each pull request's timeline, and the roles' own transcripts in the transcript store through `tq`; with `--readings` it then runs `resolve`, which writes `resolved.jsonl`, `summary.txt` for the window and `summary-<PROJECT>.txt` for each project.
 Each collect reads its sources again, even when it reuses an output directory.
 Without `--readings` the run stops after `collect`, with `returns.jsonl` for the readers to read.

@@ -158,7 +158,7 @@ func takeScopeFrames(t *testing.T, client *relaySocketClient, n int, within time
 				t.Fatalf("the socket sent %s, want a msg frame", frame.raw)
 			}
 			read := scopeFrame{raw: frame.raw}
-			if subjects := frame.Headers[relayHeaderSubject]; len(subjects) > 0 {
+			if subjects := frame.Headers[bus.RelayHeaderSubject]; len(subjects) > 0 {
 				read.subject = subjects[0]
 			}
 			_ = json.Unmarshal(frame.data(t), &read.item)
@@ -226,8 +226,8 @@ func publishScopeFrame(t *testing.T, conn *natsgo.Conn, session, subject string)
 	t.Helper()
 	item := listenerTestEnvelope(subject, "edge-scope-forged-"+id.New())
 	header := natsgo.Header{}
-	header.Set(relayHeaderSubject, subject)
-	header.Set(relayHeaderStreamSeq, "1")
+	header.Set(bus.RelayHeaderSubject, subject)
+	header.Set(bus.RelayHeaderStreamSeq, "1")
 	msg := &natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Header: header, Data: marshalListenerEnvelope(t, item)}
 	if err := conn.PublishMsg(msg); err != nil {
 		t.Fatalf("publish a frame on %s: %v", msg.Subject, err)
@@ -292,10 +292,9 @@ func requireWithheld(t *testing.T, rig *scopeRig, want int64) {
 // each closed at the frame: a frame another NATS user publishes on the session's relay subject, a
 // role claim naming the session as the holder of another project's role, and another project's
 // subject added to the session's own consumer.
+//
+//nolint:paralleltest // it holds quiet windows: no further frame reaches the socket within 1 s (noScopeFrame), and the relay's own publishes are read until 200 ms pass with none (relayTopics).
 func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
-	// Not parallel: it holds quiet windows: no further frame reaches the socket within 1 s
-	// (noScopeFrame), and the relay's own publishes are read until 200 ms pass with none
-	// (relayTopics).
 	const ownIssue = "notifications.dispatch.issue." + scopeProject + ".PRIV-1.comment.created"
 	const otherIssue = "notifications.dispatch.issue." + scopeOtherProject + ".PUB-1.comment.created"
 
@@ -411,8 +410,8 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		// another project: both are what a publisher on the relay subject writes.
 		relabelled := listenerTestEnvelope(otherIssue, "edge-scope-relabelled-"+id.New())
 		header := natsgo.Header{}
-		header.Set(relayHeaderSubject, ownIssue)
-		header.Set(relayHeaderStreamSeq, "1")
+		header.Set(bus.RelayHeaderSubject, ownIssue)
+		header.Set(bus.RelayHeaderStreamSeq, "1")
 		if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Header: header, Data: marshalListenerEnvelope(t, relabelled)}); err != nil {
 			t.Fatalf("publish the relabelled frame: %v", err)
 		}

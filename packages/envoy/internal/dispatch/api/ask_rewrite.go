@@ -67,11 +67,20 @@ const rewriteRequestedRoute = "/api/v1/asks/{id}/rewrites"
 var reviewerActor = model.Actor{Kind: "system", ID: "dispatch-reviewer"}
 
 // askRewriteAnswer is what POST /asks/{id}/rewrites answers: the ask, whether this request started
-// a rewrite or found one running, and the ask's rewrite as a read now carries it.
+// a rewrite or found one running, and the ask's rewrite as a read now carries it, with the trees
+// of its original wording for a caller that sent `Dispatch-Trees: 1`.
 type askRewriteAnswer struct {
-	AskID   string            `json:"ask_id"`
-	Started bool              `json:"started"`
-	Rewrite model.TextRewrite `json:"rewrite"`
+	AskID   string         `json:"ask_id"`
+	Started bool           `json:"started"`
+	Rewrite askRewriteRead `json:"rewrite"`
+}
+
+// askRewriteStart is what a request of Rewrite found: the ask, whether the request started a
+// rewrite, and the ask's rewrite, which the route answers in its read shape (askRewriteAnswer).
+type askRewriteStart struct {
+	askID   string
+	started bool
+	rewrite model.TextRewrite
 }
 
 // askRewriteRun is one run of a person's Rewrite: the ask, the run's id, which the ask's
@@ -110,7 +119,7 @@ func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer, project, found, err := s.startAskRewrite(r.Context(), person, r.PathValue("id"), chosen)
+	start, project, found, err := s.startAskRewrite(r.Context(), person, r.PathValue("id"), chosen)
 	if found {
 		s.recordRewriteRequest(person, project)
 	}
@@ -118,6 +127,12 @@ func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The answer carries the original wording the request has just read, so its trees are read
+	// where it stands, as every write's own answer is (shapeBuilt), once the transaction has ended.
+	answer := askRewriteAnswer{AskID: start.askID, Started: start.started, Rewrite: askRewriteReadOf(start.rewrite)}
+	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
+		answer.Rewrite.register(reader, start.rewrite.Original)
+	})
 	WriteJSON(w, http.StatusAccepted, answer)
 }
 
@@ -129,19 +144,19 @@ func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 // wording it keeps as the run's original is the ask's then. It answers the ask's project and
 // whether the ask exists, for the request's record: once it has read the project, every refusal,
 // the 410 of a deleted document among them, is of an ask that exists.
-func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id string, chosen reviewer.Model) (askRewriteAnswer, string, bool, error) {
+func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id string, chosen reviewer.Model) (askRewriteStart, string, bool, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
-		return askRewriteAnswer{}, "", false, err
+		return askRewriteStart{}, "", false, err
 	}
 	defer tx.Rollback(ctx)
 	unlocked, err := s.loadAsk(ctx, tx, id)
 	if err != nil {
-		return askRewriteAnswer{}, "", false, err
+		return askRewriteStart{}, "", false, err
 	}
 	project, err := readAskProject(ctx, tx, id)
 	if err != nil {
-		return askRewriteAnswer{}, "", false, err
+		return askRewriteStart{}, "", false, err
 	}
 	// The owner first, as every write of an ask takes it, so the run's row and its event never
 	// wait on a writer that holds the owner and waits on the ask. The ask is read again under it,
@@ -149,36 +164,36 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 	// anchored to or owned by a deleted document is refused 410 ARTIFACT_DELETED before its state
 	// is read. The record's document check is shared with Define (refuseDeletedAskDocument).
 	if _, _, err := ownerStatus(ctx, ownerOf(unlocked.IssueKey, unlocked.ArtifactID), lockedOwnerRead(tx), refusesDeleted); err != nil {
-		return askRewriteAnswer{}, project, true, err
+		return askRewriteStart{}, project, true, err
 	}
 	ask, document, scope, err := s.readAskForTransition(ctx, tx, id)
 	if err != nil {
-		return askRewriteAnswer{}, project, true, err
+		return askRewriteStart{}, project, true, err
 	}
 	if err := document.deletedError(); err != nil {
-		return askRewriteAnswer{}, project, true, err
+		return askRewriteStart{}, project, true, err
 	}
 	if err := refuseDeletedAskDocument(ctx, tx, refs.AskScopeOf(ask, "")); err != nil {
-		return askRewriteAnswer{}, project, true, err
+		return askRewriteStart{}, project, true, err
 	}
 	switch {
 	case s.deps.RewriteDefine == nil:
-		return askRewriteAnswer{}, project, true, errorf(apicode.RewriteNoModel,
+		return askRewriteStart{}, project, true, errorf(apicode.RewriteNoModel,
 			"this deployment sets no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*)")
 	case ask.Kind == "approval":
-		return askRewriteAnswer{}, project, true, errorf(apicode.AskKindFixed,
+		return askRewriteStart{}, project, true, errorf(apicode.AskKindFixed,
 			"an approval request is not rewritten: its question is Dispatch's own, and the document under approval is what its reader reads")
 	case ask.State != "open":
-		return askRewriteAnswer{}, project, true, errorf(apicode.AskNotOpen, "only an open question is rewritten")
+		return askRewriteStart{}, project, true, errorf(apicode.AskNotOpen, "only an open question is rewritten")
 	}
 	original := askWordingRead(ask)
 	encodedOriginal, err := encodeJSON(original)
 	if err != nil {
-		return askRewriteAnswer{}, project, true, err
+		return askRewriteStart{}, project, true, err
 	}
 	encodedPerson, err := encodeJSON(person)
 	if err != nil {
-		return askRewriteAnswer{}, project, true, err
+		return askRewriteStart{}, project, true, err
 	}
 	run := askRewriteRun{askID: ask.ID, run: uuid.NewString(), person: person, model: chosen}
 	owner := ownerOf(ask.IssueKey, ask.ArtifactID)
@@ -187,12 +202,12 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 	// event goes out with this run's.
 	expired, stale, err := s.expireHeldAskRewriteTx(ctx, tx, owner, scope, ask.ID)
 	if err != nil {
-		return askRewriteAnswer{}, project, true, err
+		return askRewriteStart{}, project, true, err
 	}
 	// A press while the run before still waits for the asking session's answer sends the session
 	// no second question: this run waits for the answer to the one already out.
 	if run.waiting, err = s.waitingAskRewriteQuestion(ctx, tx, ask.ID); err != nil {
-		return askRewriteAnswer{}, project, true, err
+		return askRewriteStart{}, project, true, err
 	}
 	var questionMessage *string
 	if run.waiting != nil {
@@ -215,19 +230,19 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 		ask.ID, run.run, encodedPerson, encodedOriginal, questionMessage).Scan(&run.started)
 	if errors.Is(err, pgx.ErrNoRows) {
 		running, err := s.runningAskRewrite(ctx, tx, ask.ID)
-		return askRewriteAnswer{AskID: ask.ID, Rewrite: running}, project, true, err
+		return askRewriteStart{askID: ask.ID, rewrite: running}, project, true, err
 	}
 	if err != nil {
-		return askRewriteAnswer{}, project, true, err
+		return askRewriteStart{}, project, true, err
 	}
 	rewrite := model.TextRewrite{State: model.RewriteRewriting, By: model.RewriteByPerson, At: run.started.UTC(), Original: original}
 	event, err := s.appendEvent(ctx, tx, owner.event("ask.rewriting", person,
 		model.AskRewriteEventPayload{ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID, Rewrite: rewrite, ScopeArtifactID: scope}))
 	if err != nil {
-		return askRewriteAnswer{}, project, true, err
+		return askRewriteStart{}, project, true, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return askRewriteAnswer{}, project, true, err
+		return askRewriteStart{}, project, true, err
 	}
 	if expired != nil {
 		s.publish(ctx, *expired)
@@ -238,7 +253,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 	// this answer (runAskRewrite), so the answer cannot name who the write reaches.
 	partialWriteRecipients(ctx)
 	s.detached.Go(func() { s.runAskRewrite(s.postContext(), run) })
-	return askRewriteAnswer{AskID: ask.ID, Started: true, Rewrite: rewrite}, project, true, nil
+	return askRewriteStart{askID: ask.ID, started: true, rewrite: rewrite}, project, true, nil
 }
 
 // postContext is the context a Rewrite's run and a request's own record of it run on: the
