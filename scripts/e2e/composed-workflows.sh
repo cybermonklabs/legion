@@ -419,7 +419,10 @@ if [[ -n "$holds_case" ]]; then
   fi
   sha256sum "$tarball" >"$evidence/candidate-archive.sha256"
   tar -xf "$tarball" -C "$candidate"
-  ln -s "$root/node_modules" "$candidate/node_modules"
+  # The proof runs the dispatch command line client from this tree, so its workspace packages must
+  # resolve here; a link to the checkout's node_modules does not resolve them.
+  (cd "$candidate" && bun install --frozen-lockfile --ignore-scripts) >"$evidence/candidate-bun-install.log" 2>&1 ||
+    refuse_input "bun install in the candidate tree failed; see $evidence/candidate-bun-install.log"
   if [[ -n "$capture_early" ]]; then cp "$root/$chain_harness" "$candidate/$chain_harness"; fi
   if [[ -z "$capture_early" ]]; then
   revision_migrations "$predecessor" |
