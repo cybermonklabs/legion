@@ -250,7 +250,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 - `tmux` declares Ubuntu 24.04's tmux, the build the runner images install, with the libevent, libutempter and libtinfo it links: locked packages of `bazel/deb/packages.lock.json`, unpacked as `postgresql`'s are, with the same `host-runtime.json` of the host libraries it loads.
   The wrapper puts its `bin/tmux`, which names those libraries, first on `PATH` and in `LEGION_TEST_TMUX`, the variable pi-envoy's tmux place test reads its tmux from; tmux publishes no binary of its own.
 
-- `weed` declares SeaweedFS 3.97's `weed`, the release archive `MODULE.bazel` pins for each CPU type (`//bazel/seaweedfs:weed`); the Dispatch browser groups that start their own file store (`.github/scripts/dispatch-browser-shard-suite.sh`) name it.
+- `weed` declares SeaweedFS 3.97's `weed`, the release archive `MODULE.bazel` pins for each CPU type (`//bazel/seaweedfs:weed`); the Dispatch browser groups that start their own file store (`packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh`) name it.
 
 - `wget` declares Ubuntu 24.04's wget, with the libpsl, libidn2, libunistring, libpcre2 and OpenSSL it links, locked and unpacked as `tmux` is; `packages/envoy/internal/tests3/one-collection.sh` asks a SeaweedFS master with it, so the targets that run that script name it: the same browser groups and `//packages/envoy/internal/dispatch/files:files_test`.
 

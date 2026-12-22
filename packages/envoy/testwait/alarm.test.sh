@@ -43,7 +43,7 @@ hang=$root/${1:?expected the planted hang rootpath}
 shift
 hang_args=("$@")
 
-# The reporter of .github/scripts/test-lib.sh, as bazel/sh/deadline.test.sh holds it.
+# Match the pass and failure counts printed by bazel/sh/test-lib.sh.
 PASS=0
 FAIL=0
 check() {
