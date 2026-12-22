@@ -66,15 +66,22 @@ private theorem applyChangeKeepsStatus {d : DispatchFacts} {i : IssueId} {c : Di
     · simpa [DispatchFacts.applyChange, put, same] using present
   | _ => exact present
 
+private theorem answerKeepsStatus (d : DispatchFacts) (id : RequestId) (r : StatusRequest)
+    (reply : StatusReply) (i : IssueId) (present : d.status i ≠ none) :
+    (d.answer id r reply).status i ≠ none := by
+  cases reply with
+  | committed =>
+    change (d.applyChange (.status r.issue r.next)).status i ≠ none
+    exact applyChangeKeepsStatus present
+  | refused => exact present
+
 private theorem stepKeepsStatus {s t : State} {p : Part} {e : Action} {i : IssueId}
     (transition : Step s p e t) (present : s.dispatch.status i ≠ none) :
     t.dispatch.status i ≠ none := by
   cases transition <;> try exact present
   · exact applyChangeKeepsStatus present
-  · unfold DispatchFacts.answer
-    split
-    · exact applyChangeKeepsStatus present
-    · exact present
+  · apply answerKeepsStatus
+    exact present
 
 private theorem statusRemainsPresent (run : Run) {n m : Nat} {i : IssueId}
     (initial : (run.state n).dispatch.status i ≠ none) (later : n ≤ m) :

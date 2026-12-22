@@ -350,6 +350,10 @@ inductive Step : State → Part → Action → State → Prop where
       (running : s.daemon.sessions a = some ⟨i, role, .running⟩) (fresh : s.agent.reports a = none) :
       Step s .agent (.report a r) { s with agent :=
         { s.agent with reports := put s.agent.reports a (some r) } }
+  -- A new report may give the same judgement as the previous report.
+  | reportAgain (s : State) (a : SessionId) (i : IssueId) (role : Role) (r : Report)
+      (running : s.daemon.sessions a = some ⟨i, role, .running⟩)
+      (unchanged : s.agent.reports a = some r) : Step s .agent (.report a r) s
   | architectReceives (s : State) (a worker : SessionId) (i : IssueId)
       (workerState : SessionState) (r : Report)
       (architect : s.liveArchitect i a)
