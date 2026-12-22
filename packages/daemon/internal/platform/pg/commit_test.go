@@ -159,6 +159,7 @@ func TestACommitWhoseReplyNeverComesIsReadFromTheStore(t *testing.T) {
 func TestACommitCutBeforeItLandedRunsNoHookAndItsRetryDoes(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
+	log := captureLog(t, rig.pool)
 	ctx := poolguard.WithTransactionTracking(context.Background())
 
 	fired := rig.fault.Cut(commitMatch, testdb.CutBeforeCommit)
@@ -166,8 +167,17 @@ func TestACommitCutBeforeItLandedRunsNoHookAndItsRetryDoes(t *testing.T) {
 	testdb.Met(t, fired)
 
 	got := returned(t, done)
-	if got.err == nil || errors.Is(got.err, ErrCommitOutcomeUnknown) {
-		t.Fatalf("Transact = %v, want the error of a transaction the store says did not commit", got.err)
+	var unknown *outcomeUnknownError
+	var aborted *notCommittedError
+	switch {
+	case errors.As(got.err, &unknown):
+		// If the first status read timed out, the watcher can still confirm the abort.
+		transaction := "transaction=" + unknown.xid + " "
+		testwait.Eventually(t, "the watcher to confirm the abort and drop the hooks", func() bool {
+			return logged(log, unknownAborted, transaction) == 1
+		})
+	case !errors.As(got.err, &aborted):
+		t.Fatalf("Transact = %v, want an aborted or unknown commit outcome", got.err)
 	}
 	rig.wantHooks(t, 0)
 	if n := rig.rows(t); n != 0 {
