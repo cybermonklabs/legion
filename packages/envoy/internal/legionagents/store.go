@@ -158,6 +158,9 @@ func openHandle(ctx context.Context, conn *nats.Conn, wait time.Duration) (bus.K
 // a closed connection the registry reads and writes on the new one; its requests are made under
 // ctx, the hook's run. A failure leaves the store on the connection it had.
 func (s *Store) Reopen(ctx context.Context, conn *nats.Conn) error {
+	if _, err := conn.Request("$JS.API.STREAM.INFO."+bus.Stream, nil, s.readWait); err != nil {
+		return err
+	}
 	kv, err := openHandle(ctx, conn, s.readWait)
 	if err != nil {
 		return err
