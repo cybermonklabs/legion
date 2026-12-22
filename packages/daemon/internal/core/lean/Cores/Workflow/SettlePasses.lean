@@ -1498,7 +1498,7 @@ theorem releaseChain_verifying (D : Stepping) (hv : aTaskVerifies D.s.tasks = tr
   refine ⟨fun _ => D, rfl, rfl, fun k _ => ⟨fun _ => D, rfl, rfl, fun j _ => ⟨?_, fun _ => rfl⟩⟩⟩
   intro hf
   have hb := hf.1.2
-  obtain ⟨-, -, -, -, -, hi, -⟩ := hb
+  have hi : implements (D.s.tasks.getD j default) = false := hb.2.2.2.2.2.1
   have h := attesterRejoined_rejoin D j hi
   rw [blocking_rejoin_verifying hv hb] at h
   exact h

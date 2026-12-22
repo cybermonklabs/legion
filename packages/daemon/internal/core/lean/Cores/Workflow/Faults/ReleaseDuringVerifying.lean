@@ -89,9 +89,14 @@ def broken (s : State) (t : Core.Time) : State × List Effect :=
     (out.s, out.effects)
   else settle s t
 
-/-- The plant changes the real settle's answer at the verifier case. -/
+/-- The plant gives the blocker a join wait, which the real settle leaves empty. -/
 theorem broken_differs : broken verifying 200 ≠ settle verifying 200 := by
-  decide +kernel
+  have hb : ((broken verifying 200).1.tasks.getD 1 default).wait = WaitJoin := by decide +kernel
+  have hc : ((settle verifying 200).1.tasks.getD 1 default).wait = "" := by decide +kernel
+  intro h
+  have hw := congrArg (fun p : State × List Effect => (p.1.tasks.getD 1 default).wait) h
+  rw [hb, hc] at hw
+  exact absurd hw (by decide)
 
 /-- `settle_passes` rejects the plant, not just an isolated rejoin. -/
 theorem refutes : ¬ Acceptance.Settle.SettlePassesFor broken := by
