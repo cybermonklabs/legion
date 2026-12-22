@@ -622,7 +622,7 @@ for (const moved of [true, false]) {
       // A failed document read can replace the head with a card of the same request. Its
       // later surface reads the refusal's focus permission only after the head has gone.
       page.rerender(draw(false, !moved));
-      const replacement = renderHook(useRefusalSurface);
+      const replacement = renderHook(() => useRefusalSurface("request"));
       try {
         const root = screen.getByTestId("stand-in");
         const approve = within(root).getByRole("button", { name: "Approve" });

@@ -66,11 +66,13 @@ function FilesAndDocuments({
 /** One row of links, each a pull request or another link the issue carries: 10 then "+N", 3 on
  *  a phone, or "None". */
 function LinkList({
+  deferDetails,
   label,
   links,
   max,
   name,
 }: {
+  deferDetails: boolean;
   label: string;
   links: readonly ExternalLink[];
   max: number;
@@ -88,7 +90,7 @@ function LinkList({
         // Each link is words of its own line, not a control (the design's Part 5, 21.2 rule 3):
         // an inline link in a box that wraps it as words.
         <span className="min-w-0 max-w-full text-sm" key={link.url}>
-          <GitHubLink inline link={link} />
+          <GitHubLink deferDetails={deferDetails} inline link={link} />
         </span>
       ))}
     </CappedGroup>
@@ -101,12 +103,14 @@ function LinkList({
  * as one count one press from the list.
  */
 export function CodeGroup({
+  deferLinkDetails,
   isClosed,
   issue,
   listMax,
   saving,
   sayRepoFailure,
 }: {
+  deferLinkDetails: boolean;
   isClosed: boolean;
   issue: IssueDetails;
   /** How many links each list shows before its "+N": 10, and 3 on a phone. */
@@ -124,10 +128,22 @@ export function CodeGroup({
   return (
     <SidebarGroup id={CODE_GROUP_ID} title="Code">
       <SidebarRow label="Pull requests">
-        <LinkList label="pull requests" links={pullRequests} max={listMax} name="pull-requests" />
+        <LinkList
+          deferDetails={deferLinkDetails}
+          label="pull requests"
+          links={pullRequests}
+          max={listMax}
+          name="pull-requests"
+        />
       </SidebarRow>
       <SidebarRow label={SHARED_PROPERTY_LABELS.external_links}>
-        <LinkList label="links" links={otherLinks} max={listMax} name="links" />
+        <LinkList
+          deferDetails={deferLinkDetails}
+          label="links"
+          links={otherLinks}
+          max={listMax}
+          name="links"
+        />
       </SidebarRow>
       <SidebarRow label={SHARED_PROPERTY_LABELS.repository}>
         {/* The row draws the label, so each of these draws its value alone (`inRow`): the

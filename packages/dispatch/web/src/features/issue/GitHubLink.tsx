@@ -1,10 +1,11 @@
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
-import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useState } from "react";
 
 import { api, isFinalGitHubProxyError } from "../../api/client";
 import { GITHUB } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
+import { dsTextAction } from "../../components/design-controls";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { safeExternalHref } from "../../lib/external-href";
@@ -148,10 +149,14 @@ export function isPullRequestLink(link: ExternalLink): boolean {
  * cut at the cell and keep their whole address in the link's title.
  */
 export function GitHubLink({
+  deferDetails = false,
   inline = false,
+  knownState,
   link,
 }: {
+  deferDetails?: boolean;
   inline?: boolean;
+  knownState?: "open" | "merged" | "closed";
   link: ExternalLink;
 }): ReactNode {
   const tooltips = useTooltips();
@@ -160,9 +165,13 @@ export function GitHubLink({
   const href = safeExternalHref(link.url);
   const address = parseGitHubAddress(link.url);
   const isPullRequest = address?.kind === "pull";
+  const [requested, setRequested] = useState<string>();
+  const askedForDetails = requested === link.url;
+  const readDetails = !deferDetails || askedForDetails;
+  const client = useQueryClient();
   const githubReference = useQuery({
     ...GITHUB,
-    enabled: address !== undefined,
+    enabled: readDetails && address !== undefined,
     queryKey: ["github-link", link.url],
     queryFn: async () => {
       const response = await api.githubRest(
@@ -175,7 +184,7 @@ export function GitHubLink({
   const headSHA = isPullRequest ? githubReference.data?.head?.sha : undefined;
   const checks = useQuery({
     ...GITHUB,
-    enabled: headSHA !== undefined,
+    enabled: readDetails && headSHA !== undefined,
     queryKey: ["github-link-checks", link.url, headSHA],
     queryFn: async () => {
       const repositoryPath = `repos/${address?.owner}/${address?.name}`;
@@ -278,17 +287,23 @@ export function GitHubLink({
   // already loaded.
   const reference = githubReference.isError ? undefined : githubReference.data;
   const unavailable = reference === undefined && isFinalGitHubProxyError(githubReference.error);
-  const state =
-    reference === undefined
-      ? undefined
-      : isPullRequest && reference.merged
-        ? "merged"
-        : reference.state;
+  const liveState = isPullRequest && reference?.merged ? "merged" : reference?.state;
+  const state = readDetails ? (liveState ?? knownState) : (knownState ?? liveState);
   const linkTitle = unavailable
     ? "GitHub details are unavailable for this repository."
     : reference === undefined
       ? link.url
       : `${repository}${number}: ${reference.title}`;
+  const cachedDetails = reference !== undefined;
+  const detailsLabel = askedForDetails
+    ? githubReference.isFetching || checks.isFetching
+      ? "Loading GitHub details"
+      : githubReference.isError
+        ? "GitHub details unavailable"
+        : "GitHub details shown"
+    : cachedDetails
+      ? "Refresh GitHub details"
+      : "Show GitHub details";
   if (words) {
     const chip = `ml-2 rounded-full px-2 text-xs whitespace-nowrap ${badgeLow.bg} ${badgeLow.text}`;
     return (
@@ -307,6 +322,31 @@ export function GitHubLink({
         {state === undefined ? null : <span className={chip}>{state}</span>}
         {isPullRequest && (checks.isError || checks.data !== undefined) ? (
           <span className={chip}>checks: {checks.isError ? "unavailable" : checks.data}</span>
+        ) : null}
+        {deferDetails ? (
+          <button
+            aria-disabled={askedForDetails}
+            aria-label={`${detailsLabel} for ${repository}${number}`}
+            className={`${dsTextAction} ml-2 rounded-md px-1 underline`}
+            onClick={
+              askedForDetails
+                ? undefined
+                : () => {
+                    void client.invalidateQueries({
+                      queryKey: ["github-link", link.url],
+                      refetchType: "none",
+                    });
+                    void client.invalidateQueries({
+                      queryKey: ["github-link-checks", link.url],
+                      refetchType: "none",
+                    });
+                    setRequested(link.url);
+                  }
+            }
+            type="button"
+          >
+            {detailsLabel}
+          </button>
         ) : null}
       </>
     );
