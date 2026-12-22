@@ -1603,3 +1603,44 @@ func TestTheBrokerFleetActivatesAGenerationAtEveryAddress(t *testing.T) {
 		}
 	}
 }
+
+// TestTheBrokerFleetActivatesNoGenerationForAProcessThatCannotServe: A and B each run one process
+// at profile generation 1, and A's replacement at generation 2 waits for B, as in
+// TestTheBrokerFleetActivatesAGenerationAtEveryAddress. B's replacement then starts at generation 2
+// but cannot bind its API address, which B's old process holds, and exits. A process that never
+// served counts at no address, so the head stays at generation 1, B's old process goes on granting,
+// and A's replacement goes on waiting.
+func TestTheBrokerFleetActivatesNoGenerationForAProcessThatCannotServe(t *testing.T) {
+	t.Parallel()
+	f := newFleet(t, buildBroker(t), []fleetSecret{{name: "ROLL_AUTO", owner: ada, tier: policy.TierAgent, value: "roll-auto-value"}})
+	first, second := emptyProfilesAt(t, 1), emptyProfilesAt(t, 2)
+	oldA := f.serving(t, f.launchAt(t, fleetPublicURL, first), fleetPublicURL)
+	oldB := f.serving(t, f.launchAt(t, otherPublicURL, first), otherPublicURL)
+	loginA, loginB := f.login(t, oldA, ada), f.login(t, oldB, ada)
+	asks := 0
+	ask := func(p *fleetProcess, login fleetLogin) fleetAsk {
+		t.Helper()
+		asks++
+		return p.ask(t, login.session(t, p, fmt.Sprintf("unbound-%d", asks)), "ROLL_AUTO", nil)
+	}
+	booted := f.head(t).revision
+
+	newA := f.launchAt(t, fleetPublicURL, second)
+	newA.AwaitRecord(t, activationWaitMessage, nil)
+	unbound := f.launchAt(t, otherPublicURL, second, "BROKER_LISTEN_ADDR="+oldB.Addr)
+	if err := unbound.AwaitExit(t); err == nil {
+		t.Fatalf("B's replacement on the address B's old process holds exited 0; want its bind refused:\n%s", unbound.Log())
+	}
+	if head := f.head(t).revision; head != booted {
+		t.Errorf("the head moved from revision %d to %d for a replacement at B that never served; want it left at %d", booted, head, booted)
+	}
+	if answer := ask(oldB, loginB); answer.Status != http.StatusOK || answer.State != "granted" {
+		t.Fatalf("an ask at B's generation-1 process once its replacement failed to bind = %d %s; want 200 granted", answer.Status, answer.Body)
+	}
+	if answer := ask(oldA, loginA); answer.Status != http.StatusOK || answer.State != "granted" {
+		t.Fatalf("an ask at A's generation-1 process once B's replacement failed to bind = %d %s; want 200 granted", answer.Status, answer.Body)
+	}
+	if _, _, listening := listeningIn(newA.Log()); listening {
+		t.Errorf("A's replacement serves with B's replacement gone; want it still waiting")
+	}
+}
