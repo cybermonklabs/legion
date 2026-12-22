@@ -17,6 +17,7 @@ go_library(
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
