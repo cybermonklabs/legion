@@ -31,6 +31,7 @@ function input(over: Partial<Input>): Input {
     since: "2026-12-22T04:59:00Z",
     until: "2026-12-22T06:00:00Z",
     audit: observed,
+    reviews: [],
     github: [],
     steps: [],
     ...over,
@@ -43,6 +44,27 @@ const created = (ref: string, at: string, sha = "a".repeat(40)): GitHubWrite => 
   actor: "legion-implementer[bot]",
   ref,
   sha,
+});
+
+describe("the daemon's review route", () => {
+  test("a review the daemon posted is the daemon's write, even on a reviewer's pull request", () => {
+    const review: GitHubWrite = {
+      id: "review:77",
+      kind: "review",
+      at: "2026-12-22T05:30:01Z",
+      actor: "sjawhar-agent[bot]",
+      ref: `legion/${issue}.combine`,
+      pr: 7,
+    };
+    const steps = [
+      { task: "combine", role: "reviewer", session: "s", end_commit: "", pull_request: 7 },
+    ];
+    const posted = { issue, number: 7, reviewId: 77, attemptedAt: "2026-12-22T05:30:00Z" };
+    const v = judge(input({ github: [review], steps, reviews: [posted] }));
+    expect(v.verdict).toBe("COUNT");
+    expect(v.daemonWrites.map((w) => w.kind)).toEqual(["review_submit"]);
+    expect(v.agentWrites).toHaveLength(0);
+  });
 });
 
 describe("judge", () => {

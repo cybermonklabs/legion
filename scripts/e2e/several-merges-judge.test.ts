@@ -46,13 +46,36 @@ function run(): Evidence {
         paths: [`runs/${issue}/combine.txt`, `runs/${issue}/right.txt`],
       },
     ],
-    results: [],
+    results: [{ check: "files-on-main", result: "pass", at: "2026-12-22T06:55:00Z" }],
   };
 }
 
 describe("judge", () => {
   test("two merges, each its task's own, with combine after left's merge, pass", () => {
     expect(judge(run())).toHaveLength(3);
+  });
+
+  test("a run whose issue holds no check result is UNKNOWN", () => {
+    const e = run();
+    e.results = [];
+    expect(() => judge(e)).toThrow(Unknown);
+  });
+
+  test("a retro Legion opened at the close may end after it", () => {
+    const e = run();
+    e.steps.push({
+      ...e.steps[0],
+      kind: "retro",
+      role: "architect",
+      ended_at: "2026-12-22T07:05:00Z",
+    } as (typeof e.steps)[number]);
+    expect(judge(e)).toHaveLength(3);
+    e.steps.push({
+      ...e.steps[0],
+      role: "merger",
+      ended_at: "2026-12-22T07:05:00Z",
+    } as (typeof e.steps)[number]);
+    expect(() => judge(e)).toThrow("closed before left's merger ended");
   });
 
   test("the one-merge control: a run with left's merge alone removed fails", () => {

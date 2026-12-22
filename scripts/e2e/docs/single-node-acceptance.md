@@ -23,6 +23,7 @@ Each run makes a project key of its own, `SN<digits>`, and every branch it touch
 Its Postgres and NATS are docker containers of its own, named by the script's pid, with the limits [the overview](overview.md#running-the-proofs) gives.
 Its Envoy listener, Dispatch, daemon, tmux server, state directory and Oh My Pi profile are under its work directory, and every process carries its mark (`LEGION_E2E_RUN`).
 Nothing is shared with another run but the test repository and the secrets broker.
+The deployment's processes start without the operator's own Oh My Pi session, Envoy, Dispatch, Legion and GitHub routing variables (`PI_*`, `OMP_*`, `OMPCODE`, `ENVOY_*`, `DISPATCH_*`, `LEGION_*` but the run's own inputs, `GH_CONFIG_DIR`, `GH_TOKEN`, `GH_HOST`, `GIT_CONFIG_*`), which every pane would otherwise inherit; the driver keeps them, since its `gh` is the proof human.
 
 ## The scenarios
 
@@ -34,13 +35,15 @@ Nothing is shared with another run but the test repository and the secrets broke
 - `two-merges` (Feature 3's case): three tasks, each with an implementer and a reviewer.
   `left` is marked `merges="true"`, so it merges by itself; `right` merges with `combine`; and `combine` needs both and, as a task that does not attest `left`, starts only once `left`'s merge is on the default branch.
   The plan so gives two merging tasks.
-  `--expect refused` passes when the architect's `register_plan` answer is a refusal: the run on `main`, whose one-merge cap refuses it.
+  `--expect refused` passes when the architect's `register_plan` answer is a refusal for the plan's merges ("tasks that merge"): the run on `main`, whose one-merge cap refuses it.
   `--expect two-merges` passes when the plan registers, the issue reaches `done`, [`several-merges-judge.ts`](several-merges-judge.md) passes the run's records, and the same judge fails them with `left`'s merge taken out (the one-merge control): the run on Feature 3's heads.
+  The issue carries a Verification document with one check after the merges, so its close waits for that check's pass.
 
 - `counter-control`: the counter's own controls on the live rig ([daemon-writes.md](daemon-writes.md#controls)), on one issue whose architect is told to register nothing.
 
 The plan is the issue's document `plan-md`, version 1, and the deployment's `instructions` tell the architect to register it unchanged and to stop on a refusal.
 The design gate is off, so the architect's `register_gate` opens the issue's work at once.
+A run fails at once when the daemon gives up the architect's claim before it answers, and a run whose plan registers fails when the issue does not reach `done` within 90 minutes, when the relay stopped, or when the listener took none of its deliveries.
 
 ## Inputs
 

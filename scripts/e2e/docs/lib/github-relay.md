@@ -16,7 +16,7 @@ Every `--interval` seconds (15 by default) it lists the repository's pull reques
 
 - `pull_request` `closed` when it closed, with `merged` as GitHub reports it;
 
-- `check_run` `completed` for each check run on its open head once GitHub shows that run completed.
+- `check_run` `created` for each check run on its open head when it first reads it still running, so the listener knows the head has a run going and settles nothing before it ends, and `check_run` `completed` once GitHub shows that run completed.
 
 Each delivery carries the objects GitHub's REST API returns for the pull request, the check run and the repository, and is signed with the listener's `ENVOY_GITHUB_WEBHOOK_SECRET` from `--secret-file`, as GitHub signs one.
 It reads GitHub with the driver's `gh` and writes nothing there.

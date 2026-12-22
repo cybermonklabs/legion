@@ -10,7 +10,7 @@ and `combine`, which needs both and has an implementation step, so it starts onl
 bun scripts/e2e/several-merges-judge.ts --repo OWNER/REPO --capture <runner capture directory> [--drop-merge TASK]
 ```
 
-It reads the shared runner's capture ([`staging-run.ts`](staging-run.md)): `steps.json`, `issue.json`, `events.json`, `results.json` and `prs.json`, and the files of each merged pull request from GitHub.
+It reads the shared runner's capture ([`staging-run.ts`](staging-run.md)): `steps.json`, `issue.json` (its status and `closed_at`), `results.json` (each check's results) and `prs.json`, and the files of each merged pull request from GitHub.
 A pull request is a task's when that task's step records name it.
 
 A run passes when:
@@ -21,7 +21,7 @@ A run passes when:
 
 - `combine`'s first step started after `left`'s merge;
 
-- the issue is `done`, and it closed after both merges, after every step ended and after every check result, each of which passed.
+- the issue is `done`, and it closed after both merges, after every step but a retro ended (Legion opens a retro at the close of a run that had none), and after at least one check result, each of which passed.
 
 The last line is `PASS: …`, `FAIL: <the first rule the run broke>` (exit 1), or `UNKNOWN: <the record it could not read>` (exit 2).
 `--drop-merge TASK` takes that task's merge out of what it read: the one-merge control, which must fail on the same run's records.

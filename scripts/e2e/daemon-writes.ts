@@ -7,10 +7,10 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { SQL } from "bun";
 
-// The outbox kinds whose action writes to GitHub or runs a git or jj write on the host, on main at
-// the time of writing: ghbranch's writes are called from these actions alone, and the close of task
-// pull requests posts its comment before each close (outbox_close_comment.go). A kind a later
-// release adds is a row of no kind here, which the verdict names rather than counts (otherKinds).
+// The outbox kinds whose action writes to GitHub or runs a git or jj write on the host: ghbranch's
+// writes are called from these actions alone, and the close of task pull requests posts its comment
+// before each close (outbox_close_comment.go). A kind a later release adds is a row of no kind
+// here, which the verdict names rather than counts (otherKinds).
 export const writeKinds: Record<string, "github" | "local"> = {
   issue_branch: "github",
   task_branch: "github",
@@ -53,12 +53,22 @@ export type Step = {
   pull_request: number | null;
 };
 
+// A review the daemon posted on GitHub itself, from its review route (submitted_reviews): the
+// one daemon write no outbox row makes.
+export type SubmittedReview = {
+  issue: string;
+  number: number;
+  reviewId: number | null;
+  attemptedAt: string;
+};
+
 export type Input = {
   repo: string;
   issues: string[];
   since: string;
   until: string;
   audit: AuditRow[];
+  reviews: SubmittedReview[];
   github: GitHubWrite[];
   githubError?: string;
   steps: Step[];
@@ -249,6 +259,30 @@ export function judge(input: Input): Verdict {
       verdict.count += made.length;
     } else verdict.unconfirmed.push(record);
   }
+  for (const review of input.reviews) {
+    if (!input.issues.includes(review.issue)) continue;
+    if (ms(review.attemptedAt) < from || ms(review.attemptedAt) > to) continue;
+    const made = [...unclaimed].filter(
+      (write) =>
+        write.kind === "review" &&
+        review.reviewId !== null &&
+        write.id === `review:${review.reviewId}`
+    );
+    for (const write of made) unclaimed.delete(write);
+    const record: DaemonWrite = {
+      row: review.reviewId ?? 0,
+      kind: "review_submit",
+      issue: review.issue,
+      queuedAt: review.attemptedAt,
+      finishedAt: review.attemptedAt,
+      payload: { pullRequest: review.number },
+      github: made,
+    };
+    if (made.length) {
+      verdict.daemonWrites.push(record);
+      verdict.count += made.length;
+    } else verdict.unconfirmed.push(record);
+  }
   const known = new Set([...Object.keys(writeKinds), ...exemptKinds, ...knownReadKinds]);
   verdict.otherKinds = [...kinds].filter((kind) => !known.has(kind)).sort();
   for (const write of unclaimed) {
@@ -390,8 +424,35 @@ async function readAudit(dsnFile: string, issues: string[]): Promise<AuditRow[]>
   }
 }
 
-async function gh<T>(path: string): Promise<T> {
-  const proc = Bun.spawn(["gh", "api", "--hostname", "github.com", path], {
+// readReviews reads the reviews the daemon's review route posted for the issues. A store with no
+// submitted_reviews table is a build with no such route, and answers none; any other failure stops
+// the count.
+async function readReviews(dsnFile: string, issues: string[]): Promise<SubmittedReview[]> {
+  const db = await store(dsnFile);
+  try {
+    const [{ present }] = await db`select to_regclass('submitted_reviews') is not null as present`;
+    if (!present) return [];
+    const rows = await db`
+      select issue, number, review_id,
+        to_char(coalesce(attempted_at, recorded_at) at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as at
+      from submitted_reviews where issue in ${db(issues)} order by recorded_at`;
+    return rows.map(
+      (r: { issue: string; number: number; review_id: string | number | null; at: string }) => ({
+        issue: r.issue,
+        number: r.number,
+        reviewId: r.review_id === null ? null : Number(r.review_id),
+        attemptedAt: r.at,
+      })
+    );
+  } finally {
+    await db.close();
+  }
+}
+
+// gh answers PATH's body and, from the Link header its --include prints, the path of the next page,
+// or "" on the last.
+async function ghPage<T>(path: string): Promise<{ body: T; next: string }> {
+  const proc = Bun.spawn(["gh", "api", "--include", "--hostname", "github.com", path], {
     stdout: "pipe",
     stderr: "pipe",
     timeout: 60_000,
@@ -402,7 +463,14 @@ async function gh<T>(path: string): Promise<T> {
     new Response(proc.stderr).text(),
   ]);
   if (status !== 0) throw new Error(`gh api ${path} exited ${status}: ${stderr.trim()}`);
-  return JSON.parse(stdout) as T;
+  const split = stdout.search(/\r?\n\r?\n/);
+  const link = /^link:\s*(.*)$/im.exec(stdout.slice(0, split))?.[1] ?? "";
+  const next = /<https:\/\/api\.github\.com\/([^>]+)>;\s*rel="next"/.exec(link)?.[1] ?? "";
+  return { body: JSON.parse(stdout.slice(split).trim()) as T, next };
+}
+
+async function gh<T>(path: string): Promise<T> {
+  return (await ghPage<T>(path)).body;
 }
 
 type Activity = {
@@ -438,7 +506,8 @@ type Comment = { id: number; created_at: string; user: { login: string } | null 
 // repository's activity on each branch of the issues (creations, pushes, force pushes, deletions),
 // and of each pull request whose head is one of them its opening, its closes, reopens, merges and
 // head deletions, its reviews and its comments. Pages are read newest first until one ends before
-// since, so a page cut short never reads as the whole.
+// since, so a page cut short never reads as the whole. The activity API pages by a cursor in its
+// Link header alone, and answers a `page=` with its first page again.
 async function readGitHub(
   repo: string,
   issues: string[],
@@ -451,12 +520,14 @@ async function readGitHub(
   const inWindow = (at: string) => ms(at) >= from && ms(at) <= to;
   const writes: GitHubWrite[] = [];
   const activity: Activity[] = [];
-  for (let page = 1; ; page++) {
-    const rows = await gh<Activity[]>(
-      `repos/${repo}/activity?direction=desc&per_page=100&page=${page}`
-    );
-    activity.push(...rows);
-    if (rows.length < 100 || rows.some((row) => ms(row.timestamp) < from)) break;
+  let path = `repos/${repo}/activity?direction=desc&per_page=100`;
+  for (let pages = 0; ; pages++) {
+    if (pages === 100)
+      throw new Error(`the activity of ${repo} since ${since} runs past 100 pages`);
+    const page = await ghPage<Activity[]>(path);
+    activity.push(...page.body);
+    if (!page.next || page.body.some((row) => ms(row.timestamp) < from)) break;
+    path = page.next;
   }
   raw.activity = activity;
   for (const row of activity) {
@@ -624,6 +695,7 @@ async function main() {
     since: v.since,
     until,
     audit: await readAudit(v["dsn-file"], issues),
+    reviews: await readReviews(v["dsn-file"], issues),
     github,
     githubError,
     steps: await readSteps(v["steps-file"]),

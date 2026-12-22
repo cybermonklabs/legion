@@ -99,6 +99,18 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 # shellcheck source-path=SCRIPTDIR source=../../packages/envoy/scripts/lib/nats-host.sh
 . "$root/packages/envoy/scripts/lib/nats-host.sh"
 unset DISPATCH_TOKEN
+# The operator's own Oh My Pi session, Envoy, Dispatch and GitHub routing are in this shell's
+# environment, and the deployment would pass them to every pane: an agent would then take the
+# operator's session file, settings, Envoy identity or GitHub credential for its own. The driver
+# keeps them, since its gh is the proof human; the deployment's processes start without them.
+session_unsets=()
+for name in $(compgen -e); do
+  case $name in
+    LEGION_E2E_* | LEGION_OMP_PATH) ;;
+    PI_* | OMP_* | OMPCODE | ENVOY_* | DISPATCH_* | LEGION_* | GH_CONFIG_DIR | GH_TOKEN | GH_HOST | GIT_CONFIG_COUNT | GIT_CONFIG_KEY_* | GIT_CONFIG_VALUE_*)
+      session_unsets+=(-u "$name") ;;
+  esac
+done
 
 # ---- teardown ------------------------------------------------------------------------------------
 # GitHub first among the slow parts, while the proof human's gh still answers: each issue's runner
@@ -195,7 +207,7 @@ start_listener() {
     ENVOY_MACHINE_ID="legion-sna-$$" NATS_URLS="nats://$nats_host:$port_nats" \
     ENVOY_WEBHOOKS=github ENVOY_GITHUB_WEBHOOK_SECRET="$(cat "$work/webhook-secret")" ENVOY_VERDICT_APP_ID="$review_app_id" \
     start_held listener port_listener ENVOY_LISTEN_FD --env 'PORT={port}' -- \
-    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
+    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "${session_unsets[@]}" \
     PATH="$rig_path" "${dispatch_identity_listener_env[@]}" "$kit/envoy-listener"
   await_start listener "$listener_pid" 60 "the Envoy listener to answer /v1/sessions" \
     curl -fsS -H "@$work/envoy-auth-header" "http://127.0.0.1:$port_listener/v1/sessions"
@@ -211,7 +223,7 @@ start_dispatch() {
     ENVOY_URL="http://127.0.0.1:$port_listener" \
     start_held dispatch port_dispatch DISPATCH_LISTEN_FD \
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
-    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
+    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "${session_unsets[@]}" \
     HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" PATH="$rig_path" "${dispatch_identity_dispatch_env[@]}" \
     "${dispatch_broker_dispatch_env[@]}" "$kit/envoy-dispatch"
   await_start dispatch "$dispatch_pid" 60 "the scratch Dispatch server" curl -fsS "http://127.0.0.1:$port_dispatch/api/v1"
@@ -275,7 +287,7 @@ start_daemon() {
   write_legion_config
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
-    -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" -u ANTHROPIC_API_KEY \
+    -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "${session_unsets[@]}" -u ANTHROPIC_API_KEY \
     HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$rig_path")" \
     "${dispatch_broker_daemon_env[@]}" "$kit/legion" start --config "$work/legion.yaml"
   await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
@@ -294,12 +306,14 @@ runner_in() {
 }
 runner() { runner_in "$run_dir" "$@"; }
 
-# new_run CASE SPEC [PLAN] creates one issue through the runner and sets issue and run_dir.
+# new_run CASE SPEC [PLAN [VERIFICATION]] creates one issue through the runner and sets issue and
+# run_dir.
 new_run() {
-  local case=$1 spec=$2 plan=${3:-}
+  local case=$1 spec=$2 plan=${3:-} verification=${4:-}
   run_dir=$evidence/runs/$case
   run_dirs+=("$run_dir")
-  issue=$(runner create --case "$case" --spec-file "$spec" ${plan:+--plan-file "$plan"} | jq -er .issue) ||
+  issue=$(runner create --case "$case" --spec-file "$spec" ${plan:+--plan-file "$plan"} \
+    ${verification:+--verification-file "$verification"} | jq -er .issue) ||
     fail "the runner created no issue for $case"
   note "issue $issue ($case), runner directory $run_dir"
 }
@@ -329,6 +343,16 @@ architect_plan_answer() {
     | [$m[] | select(.role == "assistant") | .content[]? | select(.type == "toolCall" and .name == "legion" and (.arguments.op // "") == "register_plan") | .id] as $ids
     | [$m[] | select(.role == "toolResult" and .toolName == "legion" and ([.toolCallId] | inside($ids))) | [.content[]? | select(.type == "text") | .text] | join("\n")]
     | last | select(. != null)' "$file"
+}
+
+# plan_answer_while_architect_lives succeeds once the architect's register_plan answer is in its
+# session, and fails the run at once when the daemon has given up the architect's claim, which then
+# answers nothing.
+plan_answer_while_architect_lives() {
+  architect_plan_answer >/dev/null && return 0
+  ! claims_list | jq -e --arg issue "$issue" 'any(.claims[]; .issue == $issue and .role == "architect" and .state == "failed")' >/dev/null ||
+    fail "the daemon gave up $issue's architect, whose agent died before it answered (logs/daemon.log, \"supervise: process died\")"
+  return 1
 }
 
 # agent_turns prints, for each Oh My Pi session of the run, its role's claim and the number of
@@ -370,7 +394,7 @@ EOF
 
 joined_spec() {
   printf '%s\n' "# Fixture work" "" \
-    "Add two one-line files under \`runs/{{ISSUE}}/\` in \`$repo\`: \`left.txt\` holding the line \`left {{ISSUE}}\`, and \`right.txt\` holding the line \`right {{ISSUE}}\`." \
+    "Add two one-line files under \`runs/<this issue's key>/\` in \`$repo\`: \`left.txt\` holding the line \`left <this issue's key>\`, and \`right.txt\` holding the line \`right <this issue's key>\`." \
     "Then test that both files hold their lines on one branch that carries both, and review that branch, before it merges." \
     "Change nothing else in the repository." >"$work/spec.md"
 }
@@ -396,7 +420,7 @@ EOF
 # needs a task that merges by itself, and does not attest it, starts when that merge is on main).
 two_merges_spec() {
   printf '%s\n' "# Fixture work in two merges" "" \
-    "Add three one-line files under \`runs/{{ISSUE}}/\` in \`$repo\`, each holding its own name and \`{{ISSUE}}\`: \`left.txt\`, \`right.txt\` and \`combine.txt\`." \
+    "Add three one-line files under \`runs/<this issue's key>/\` in \`$repo\`, each holding its own name and the issue's key: \`left.txt\`, \`right.txt\` and \`combine.txt\`." \
     "\`left.txt\` merges by itself first; \`right.txt\` and \`combine.txt\` merge together after it, from a branch that starts from the default branch with \`left.txt\` on it." \
     "Review each change before it merges, and change nothing else in the repository." >"$work/spec.md"
 }
@@ -413,6 +437,17 @@ Add `runs/{{ISSUE}}/right.txt` holding the one line `right {{ISSUE}}`, push it a
 
 :::plan_task{#combine needs="dispatch://{{ISSUE}}/artifact/plan-md#b-left dispatch://{{ISSUE}}/artifact/plan-md#b-right" steps="implementer reviewer"}
 On the task's branch, which carries right's work and starts from the default branch with left's merged work, add `runs/{{ISSUE}}/combine.txt` holding the one line `combine {{ISSUE}}`, push it and open the task's pull request.
+:::
+EOF
+}
+
+# The check whose standing pass the issue's close waits for, after both merges.
+two_merges_verification() {
+  cat >"$work/verification.md" <<'EOF'
+# Verification
+
+:::check{#files-on-main run="Read runs/{{ISSUE}}/left.txt, right.txt and combine.txt on the default branch of the issue's repository." when="after_merge"}
+Each of the three files is on the default branch, and each holds its one line: its own name and {{ISSUE}}.
 :::
 EOF
 }
@@ -518,15 +553,19 @@ pass
 
 # ---- the scenarios -------------------------------------------------------------------------------
 run_work() {
-  local started verdict answer judged control
+  local started verdict answer judged control verification='' run_open=''
   "${scenario//-/_}_spec"
   "${scenario//-/_}_plan"
-  new_run "$scenario" "$work/spec.md" "$work/plan.md"
+  if declare -F "${scenario//-/_}_verification" >/dev/null; then
+    "${scenario//-/_}_verification"
+    verification=$work/verification.md
+  fi
+  new_run "$scenario" "$work/spec.md" "$work/plan.md" "$verification"
   started=$(now)
   runner start >/dev/null
   printf '%s\n' "$started" >"$run_dir/started-at"
   runner watch --until-role architect --timeout 600 >/dev/null
-  until_true 1200 "the architect's register_plan answer" architect_plan_answer
+  until_true 1200 "the architect's register_plan answer" plan_answer_while_architect_lives
   answer=$(architect_plan_answer)
   printf '%s\n' "$answer" >"$run_dir/register-plan-answer.txt"
   note "register_plan answered: ${answer:0:400}"
@@ -534,7 +573,7 @@ run_work() {
     plan_refused=1
   else
     plan_refused=
-    runner watch --until 'done' --timeout 5400 >"$run_dir/done.json" || note "$issue did not reach done within 90 minutes"
+    runner watch --until 'done' --timeout 5400 >"$run_dir/done.json" || run_open=1
   fi
   printf '%s\n' "$(now)" >"$run_dir/ended-at"
   note "started $started, ended $(<"$run_dir/ended-at"), Dispatch status $(dispatch_get "issues/$issue" | jq -r .status)"
@@ -542,10 +581,19 @@ run_work() {
   agent_turns | tee "$run_dir/agent-turns.txt" | while IFS= read -r line; do note "$line"; done
   verdict=$(count_writes "$scenario" --repo "$repo" --issue "$issue" --since "$started" --until "$(<"$run_dir/ended-at")" \
     --steps-file "$run_dir/snapshots/end/steps.json")
+  if [ -z "$plan_refused" ]; then
+    [ -z "$run_open" ] || fail "$issue did not reach done within 90 minutes (the run's records are captured above)"
+    kill -0 "$relay_pid" 2>/dev/null || fail "the GitHub relay stopped during the run; see $evidence/relay.jsonl"
+    jq -e -s 'any(.[]; .delivered != null and .status == 200)' "$evidence/relay.jsonl" >/dev/null ||
+      fail "the GitHub relay delivered nothing the listener took; see $evidence/relay.jsonl"
+  fi
   case $expect in
     writes) [[ $verdict == "daemon writes: COUNT "* ]] || fail "the counter says '$verdict', and this run expects daemon writes" ;;
     no-writes) [ "$verdict" = "daemon writes: ZERO 0" ] || fail "the counter says '$verdict', and this run expects none" ;;
-    refused) [ -n "$plan_refused" ] || fail "register_plan took the plan of two merging tasks: $answer" ;;
+    refused)
+      [ -n "$plan_refused" ] || fail "register_plan took the plan of two merging tasks: $answer"
+      [[ $answer == *"tasks that merge"* ]] || fail "register_plan refused the plan for another reason than its merges: $answer"
+      ;;
     two-merges)
       [ -z "$plan_refused" ] || fail "register_plan refused the plan of two merging tasks: $answer"
       judged=$(bun "$root/scripts/e2e/several-merges-judge.ts" --repo "$repo" --capture "$run_dir/snapshots/end") || true

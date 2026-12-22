@@ -97,9 +97,11 @@ async function deliver(
 }
 
 const seen = new Map<number, { state: string; sha: string }>();
-// Each check run is posted once, when GitHub first shows it completed: a completed run of a head
-// never changes, so a head whose runs are all posted is read no more.
-const posted = new Set<number>();
+// Each check run is posted when GitHub first shows it, as `created`, so the listener knows the head
+// has a run still going and settles nothing before it ends, and again once it completed. A
+// completed run of a head never changes, so a head whose runs are all completed is read no more.
+const created = new Set<number>();
+const completed = new Set<number>();
 const settled = new Set<string>();
 
 async function pass(repository: Record<string, unknown>) {
@@ -169,18 +171,21 @@ async function checks(repository: Record<string, unknown>, pull: Pull) {
     )
   ).body.check_runs;
   for (const run of runs) {
-    if (run.status !== "completed" || posted.has(run.id)) continue;
+    const action = run.status === "completed" ? "completed" : "created";
+    if ((action === "completed" ? completed : created).has(run.id)) continue;
     await deliver(
       "check_run",
-      { action: "completed", check_run: run, repository, sender: { login: "" } },
+      { action, check_run: run, repository, sender: { login: "" } },
       {
         number: pull.number,
         sha: pull.head.sha,
         check: run.name,
+        action,
         conclusion: run.conclusion,
       }
     );
-    posted.add(run.id);
+    created.add(run.id);
+    if (action === "completed") completed.add(run.id);
   }
   if (runs.length > 0 && runs.every((run) => run.status === "completed"))
     settled.add(pull.head.sha);

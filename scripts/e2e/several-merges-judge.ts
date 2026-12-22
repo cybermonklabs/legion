@@ -84,11 +84,14 @@ export function judge(e: Evidence): string[] {
   const done = at(e.doneAt, "the issue's close");
   for (const m of merged)
     check(at(m.mergedAt, `#${m.number}`) <= done, `the issue closed before #${m.number} merged`);
-  for (const s of e.steps)
+  // Legion opens a retro at the close of a run that had none, so a retro may end after it.
+  for (const s of e.steps.filter((step) => step.kind !== "retro"))
     check(
       at(s.ended_at, `${s.task} ${s.role}`) <= done,
       `the issue closed before ${s.task}'s ${s.role} ended`
     );
+  if (!e.results.length)
+    throw new Unknown("the issue's Verification document holds no check result");
   for (const r of e.results) {
     check(r.result === "pass", `check ${r.check} recorded ${r.result}`);
     check(
@@ -99,7 +102,7 @@ export function judge(e: Evidence): string[] {
   return [
     `left merged #${left.number} at ${left.mergedAt} holding only its own work`,
     `combine started ${new Date(firstCombine).toISOString()}, after left's merge, and merged #${combine.number} at ${combine.mergedAt} with right's work`,
-    `the issue closed at ${e.doneAt}, after both merges, every step and ${e.results.length} check result(s)`,
+    `the issue closed at ${e.doneAt}, after both merges, every step and ${e.results.length} passing check result(s)`,
   ];
 }
 
@@ -120,9 +123,9 @@ async function gh<T>(path: string): Promise<T> {
 
 type Pull = { number: number; merged_at: string | null; base: { ref: string } };
 
-// evidence reads the runner's capture: steps.json, issue.json, events.json, results.json and
-// prs.json, and each merged pull request's files from GitHub. A pull request is a task's by the
-// step records that name it.
+// evidence reads the runner's capture: steps.json, issue.json (its status and closed_at),
+// results.json (each check's results, `checks[].results[]`) and prs.json, and each merged pull
+// request's files from GitHub. A pull request is a task's by the step records that name it.
 async function evidence(repo: string, capture: string): Promise<Evidence> {
   const read = async <T>(name: string): Promise<T> => {
     try {
@@ -135,18 +138,12 @@ async function evidence(repo: string, capture: string): Promise<Evidence> {
     issue: string;
     tasks: { task: string; steps: Omit<Step, "task">[] }[];
   }>("steps.json");
-  const issue = await read<{ key: string; status: string; default_branch?: string }>("issue.json");
-  const events =
-    await read<{ type: string; created_at?: string; at?: string; payload?: unknown }[]>(
-      "events.json"
-    );
+  const issue = await read<{ status: string; closed_at: string | null }>("issue.json");
   const results = await read<{
-    results?: {
+    checks?: {
+      id?: string;
       check_id?: string;
-      check?: string;
-      result: string;
-      recorded_at?: string;
-      created_at?: string;
+      results?: { verdict: string; created_at: string }[];
     }[];
   }>("results.json");
   const pulls = await read<Pull[]>("prs.json");
@@ -168,19 +165,20 @@ async function evidence(repo: string, capture: string): Promise<Evidence> {
       paths: files.map((f) => f.filename).sort(),
     });
   }
-  const done = events.filter((ev) => JSON.stringify(ev.payload ?? ev).includes('"done"')).at(-1);
   return {
     issue: stepsRead.issue,
     defaultBranch: default_branch,
     status: issue.status,
-    doneAt: done?.created_at ?? done?.at ?? "",
+    doneAt: issue.closed_at ?? "",
     steps,
     merges,
-    results: (results.results ?? []).map((r) => ({
-      check: r.check_id ?? r.check ?? "",
-      result: r.result,
-      at: r.recorded_at ?? r.created_at ?? "",
-    })),
+    results: (results.checks ?? []).flatMap((c) =>
+      (c.results ?? []).map((r) => ({
+        check: c.id ?? c.check_id ?? "",
+        result: r.verdict,
+        at: r.created_at,
+      }))
+    ),
   };
 }
 
