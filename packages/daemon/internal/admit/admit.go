@@ -3978,7 +3978,8 @@ func (a *Admission) ReleaseCatchUp(key string) {
 }
 
 // TreeCleanupConfirmed is intake.CleanupWaiter's: it owes the pass that admits a root waiting for
-// its tree's cleanup (record.PassedTreeCleanup), as ReleaseCatchUp owes the pass that decides a
+// its tree's cleanup (record.PassedTreeCleanup) or for the operator's close of a tree the operator
+// opened under its key (record.PassedOperatorTree), as ReleaseCatchUp owes the pass that decides a
 // released root. The cleanup confirms outside any fact (store.CleanupReservedTree, at the outbox's
 // tree close or the operator's), so no fact's pass rule owes a pass for it, and without this owe
 // the root would wait for whatever pass came next, a controller tick or an entry sweep up to a

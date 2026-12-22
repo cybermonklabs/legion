@@ -20,41 +20,41 @@ import (
 // Its caller selects a normally eligible candidate and judges capacity. Lifecycle
 // authority remains here, shared with Force start. A force permit is granted
 // before grantSlot, whose store otherwise supplies an admission permit.
-func (a *Admission) startNewCandidate(ctx context.Context, tx pgx.Tx, candidate record.LineEntry, slots []record.Slot, issues []record.Issue, rows map[string]blockers.Row, facts record.LineFacts, permit *record.RunPermit) (*record.Slot, *intake.Refusal, error) {
+func (a *Admission) startNewCandidate(ctx context.Context, tx pgx.Tx, candidate record.LineEntry, slots []record.Slot, issues []record.Issue, rows map[string]blockers.Row, facts record.LineFacts, permit *record.RunPermit) (promotion, error) {
 	issue := candidate.Issue
 	if candidate.Kind != record.LineQueuedRoot && candidate.Kind != record.LineFirstPhase {
-		return nil, nil, fmt.Errorf("%s is not a new-run candidate", issue.Key)
+		return promotion{}, fmt.Errorf("%s is not a new-run candidate", issue.Key)
 	}
 	if candidate.Kind == record.LineQueuedRoot {
 		project, err := claim.ProjectToken(a.project)
 		if err != nil {
-			return nil, nil, fmt.Errorf("open admission lifecycle of %s: %w", issue.Key, err)
+			return promotion{}, fmt.Errorf("open admission lifecycle of %s: %w", issue.Key, err)
 		}
 		lifecycle, err := a.store.OpenTreeLifecycle(ctx, tx, project, issue.Tree, treelifecycle.AuthorityWorkflow)
 		if err != nil {
 			if errors.Is(err, treelifecycle.ErrCleanupReserved) {
 				a.log.Info("admission waits for tree cleanup", "issue", issue.Key, "tree", issue.Tree)
-				return nil, intake.ForceStartRefusal("FORCE_START_TREE_CLEANUP", "tree cleanup holds this issue"), nil
+				return promotion{passed: record.PassedTreeCleanup, refusal: intake.ForceStartRefusal("FORCE_START_TREE_CLEANUP", "tree cleanup holds this issue")}, nil
 			}
 			if errors.Is(err, treelifecycle.ErrAuthorityHeld) {
 				a.log.Warn("admission waits for its tree's other authority", "issue", issue.Key, "tree", issue.Tree, "error", err)
-				return nil, intake.ForceStartRefusal("FORCE_START_TREE_CLEANUP", "another lifecycle authority holds this issue"), nil
+				return promotion{passed: record.PassedOperatorTree, refusal: intake.ForceStartRefusal("FORCE_START_TREE_CLEANUP", "another lifecycle authority holds this issue")}, nil
 			}
-			return nil, nil, fmt.Errorf("open admission lifecycle of %s: %w", issue.Key, err)
+			return promotion{}, fmt.Errorf("open admission lifecycle of %s: %w", issue.Key, err)
 		}
 		if lifecycle.Created {
 			if err := a.drawExperiments(ctx, tx, issue.Tree, config.ExperimentTree); err != nil {
-				return nil, nil, err
+				return promotion{}, err
 			}
 		}
 	}
 	if permit != nil {
 		granted, err := a.store.GrantRunPermit(ctx, tx, issue.Key, *permit)
 		if err != nil {
-			return nil, nil, err
+			return promotion{}, err
 		}
 		if !granted {
-			return nil, nil, fmt.Errorf("force start of %s did not grant permission to generation %d", issue.Key, issue.Generation)
+			return promotion{}, fmt.Errorf("force start of %s did not grant permission to generation %d", issue.Key, issue.Generation)
 		}
 	}
 	now := a.now()
@@ -62,7 +62,7 @@ func (a *Admission) startNewCandidate(ctx context.Context, tx pgx.Tx, candidate 
 	if slotFor(candidate, facts) {
 		granted, err := a.grantSlot(ctx, tx, issue, slots, now)
 		if err != nil {
-			return nil, nil, err
+			return promotion{}, err
 		}
 		slot = &granted
 	} else if permit == nil && !record.Continues(issue) {
@@ -70,11 +70,14 @@ func (a *Admission) startNewCandidate(ctx context.Context, tx pgx.Tx, candidate 
 		// Promotion still grants permission for its later starts.
 		if _, err := a.store.GrantRunPermit(ctx, tx, issue.Key, record.RunPermit{Generation: issue.Generation,
 			GrantedAt: now, Source: record.RunPermitAdmission}); err != nil {
-			return nil, nil, err
+			return promotion{}, err
 		}
 	}
 	if candidate.Kind == record.LineFirstPhase {
-		return slot, nil, a.engine.StartFirstPhase(ctx, tx, issue, rows[issue.Key].Blockers)
+		if err := a.engine.StartFirstPhase(ctx, tx, issue, rows[issue.Key].Blockers); err != nil {
+			return promotion{}, err
+		}
+		return promotion{slot: slot}, nil
 	}
 	// A hand-over this release makes raises the root's generation and gives its row back, so no
 	// root it hands over holds one here. A hand-over an earlier release made kept the row across the
@@ -83,33 +86,33 @@ func (a *Admission) startNewCandidate(ctx context.Context, tx pgx.Tx, candidate 
 	carriedSlot := candidate.Holds && issue.HandedOverFrom != "" && issue.Phase == phase.Implementing
 	issue.Status, issue.Ancestry, issue.HandedOverFrom = "in_progress", nil, ""
 	if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
-		return nil, nil, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
+		return promotion{}, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
 	}
 	if err := a.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
-		return nil, nil, err
+		return promotion{}, err
 	}
 	if err := a.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite("in_progress", "todo", ""), now); err != nil {
-		return nil, nil, err
+		return promotion{}, err
 	}
 	// A next change of the root hands nothing out: its architect's run stands, and the start below
 	// resumes it.
 	if !record.OnNextChange(issue) {
 		if err := a.store.StartHandout(ctx, tx, issue.Key); err != nil {
-			return nil, nil, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
+			return promotion{}, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
 		}
 	}
 	if err := a.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue), now); err != nil {
-		return nil, nil, err
+		return promotion{}, err
 	}
 	if err := a.engine.StartPromotedArchitect(ctx, tx, issue); err != nil {
-		return nil, nil, fmt.Errorf("start the architect of %s: %w", issue.Key, err)
+		return promotion{}, fmt.Errorf("start the architect of %s: %w", issue.Key, err)
 	}
 	// The first run of a re-admitted tree brings back the members its re-admission left, whether
 	// the ceiling promoted the root or a person force-started it.
 	if err := a.returnOwedMembers(ctx, tx, issue, issues, facts.OwedRows, carriedSlot, now); err != nil {
-		return nil, nil, err
+		return promotion{}, err
 	}
-	return slot, nil, nil
+	return promotion{slot: slot, opened: facts.Gates[issue.Tree].Open()}, nil
 }
 
 // promotion is what promoteOne did for one entry of the line.
@@ -142,14 +145,7 @@ func (a *Admission) promoteOne(ctx context.Context, tx pgx.Tx, candidate record.
 ) (promotion, error) {
 	issue := candidate.Issue
 	if candidate.Kind == record.LineQueuedRoot || candidate.Kind == record.LineFirstPhase {
-		slot, refusal, err := a.startNewCandidate(ctx, tx, candidate, slots, issues, rows, facts, permit)
-		if err != nil {
-			return promotion{}, err
-		}
-		if refusal != nil {
-			return promotion{passed: record.PassedTreeCleanup, refusal: refusal}, nil
-		}
-		return promotion{slot: slot, opened: candidate.Kind == record.LineQueuedRoot && facts.Gates[issue.Tree].Open()}, nil
+		return a.startNewCandidate(ctx, tx, candidate, slots, issues, rows, facts, permit)
 	}
 	if candidate.Kind == record.LineAnswered {
 		// The root's tree already runs: only a reason it may not resume in its own session holds

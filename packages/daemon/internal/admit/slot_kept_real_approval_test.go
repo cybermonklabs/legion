@@ -351,7 +351,7 @@ func TestTaskTransitionsClearOnlyObsoleteApprovalBindings(t *testing.T) {
 				}
 				applyOwnersCall(t, pool, admission, "new-plan", intake.PlanGiven{Issue: work, Generation: 1,
 					GivenBy: architectClaim(t, work), Plan: plan.Plan{ArtifactID: pathsArtifact, Version: 2,
-						Tasks: []plan.Task{{ID: task, Text: "Build the replacement widget.", Steps: []plan.Step{{Role: "implementer"}}}}}})
+						Tasks: []plan.Task{{ID: task, Text: "Build the replacement widget.", Steps: []plan.Step{{Role: "implementer"}, {Role: "tester"}}}}}})
 				if got := taskOf(t, pool, work); got.Task != task || got.PlanVersion != 2 || got.Place.Position != 1 {
 					t.Fatalf("new plan left task %+v", got)
 				}
