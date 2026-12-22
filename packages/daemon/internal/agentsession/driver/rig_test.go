@@ -45,7 +45,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	toolwrapBin = path
-	code := m.Run()
+	code := testwait.Run(m)
 	cleanup()
 	os.Exit(code)
 }

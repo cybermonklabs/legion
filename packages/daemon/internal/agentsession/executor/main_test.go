@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // toolwrapBinEnv names the legion-toolwrap binary: a Bazel runfile path relative to TEST_SRCDIR,
@@ -24,7 +25,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	toolwrapBin = path
-	code := m.Run()
+	code := testwait.Run(m)
 	cleanup()
 	os.Exit(code)
 }

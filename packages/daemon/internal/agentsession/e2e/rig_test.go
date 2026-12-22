@@ -48,7 +48,7 @@ var builds struct {
 }
 
 func TestMain(m *testing.M) {
-	code := m.Run()
+	code := testwait.Run(m)
 	if builds.dir != "" {
 		if err := os.RemoveAll(builds.dir); err != nil {
 			fmt.Fprintln(os.Stderr, "remove the built binaries:", err)
