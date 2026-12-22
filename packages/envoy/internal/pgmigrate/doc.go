@@ -161,28 +161,42 @@
 // [ReadStatements] does, its do and function bodies included, and the body of each function or
 // procedure it calls that an earlier migration of the head defines ([FollowCalls] over
 // [DefinedBelow]), as the calling migration's own. It keeps one map of table names as the guard
-// does: the base's tables, then each table the change creates, drops or renames, in order; a name
-// the map does not hold, and a placeholder, counts as a table of the base. It refuses, with no
-// waiver, each kind [RefusedAtAnySize] names (a statement the reader does not know, dynamic SQL
-// the reader cannot read, a composite type's attribute change, a rename of a function or a
-// schema), a text the reader refuses and a call it cannot follow; and, on a table of the base, an
-// index build without concurrently but on only a partitioned table, a unique constraint or an
-// inline unique, a reindex table, and a reindex index of any index but one the change built by
-// that name on a table it creates. Each of these has a marked build as its route, and no comment
-// changes them, a -- squawk-ignore line among them. On a table of the base, a rewrite (set
-// expression, set logged or unlogged, set access method), a column type change, an added column
-// that is a primary key, stored generated, identity, of a serial type or with a default calling a
-// function other than now, statement_timestamp and transaction_timestamp, cluster, a primary-key
-// or exclusion constraint, an attach partition of a table of the base, and an alter index other
-// than set, reset or rename of an index the change did not build on a table it creates have no
-// cheap route. Each of them passes only where a -- pgmigrate:large-table-reviewed <reason> comment
-// stands between the end of the statement before it and its first token, or before the do block,
-// create function or call that holds it; its reason says that the table stays below the guard's
-// bound in production or that the release accepts the guard's refusal, and the guard judges the
-// statement at the step either way. An added column of a domain type is left to the guard: text
-// cannot tell a domain from a base type. An alter table subcommand the reader does not classify
-// (UnclassifiedAlter) is the store's TestEveryAlterTableSubcommandOfTheEmbeddedSetIsClassified's to
-// refuse, in any migration of the embedded set.
+// does, by last name: the base's tables, then each table the change creates, drops or renames, in
+// order, and a table the change creates becomes the base's once the change attaches a table of the
+// base to it or makes one its inheritance child; a name is a table the change creates only where
+// every table of its last name, in any schema, is one, so a temporary table or a table of another
+// schema that takes the name of a table of the base leaves the name the base's, whatever the
+// search_path; a name the map does not hold, and a placeholder, counts as a table of the base. It
+// reads an index's name the same way, against each index a base statement builds, names by its
+// constraint, renames to or renames a constraint to, and each name PostgreSQL gives a base table's
+// key (<table>_pkey, <table>_…_key, <table>_…_excl). It refuses, with no waiver, each kind
+// [RefusedAtAnySize] names (a statement the reader does not know, dynamic SQL the reader cannot
+// read, a composite type's attribute change, a rename of a function or a schema), a text the reader
+// refuses, a call it cannot follow, and a definition of a function or a procedure whose body runs a
+// statement other than a data statement (a row write, a read or a truncate) ([DefinitionRefusals]),
+// on any table and whether or not anything calls it. A do body's statement other than a data
+// statement is judged where it stands and then not followed: each name it touches is a table of the
+// base for each later statement, and from a loop's first statement for a statement of the loop,
+// until a plain create table of the name with its schema written holds in the same statement list,
+// never in its block's exception handler ([NameEffect], [KnownNames]). On a table of the base it
+// refuses an index build without concurrently but on only a partitioned table, a unique constraint
+// or an inline unique, a reindex table, and a reindex index of any index but one the change alone
+// built by that name on a table it creates.
+// Each of these has a marked build as its route, and no comment changes them, a -- squawk-ignore
+// line among them. On a table of the base, a rewrite (set expression, set logged or unlogged, set
+// access method), a column type change, an added column that is a primary key, stored generated,
+// identity, of a serial type or with a default calling a function other than now,
+// statement_timestamp and transaction_timestamp, cluster, a primary-key or exclusion constraint, an
+// attach partition of a table of the base, and an alter index other than set, reset or rename of an
+// index the change did not build on a table it creates have no cheap route. Each of them passes
+// only where a -- pgmigrate:large-table-reviewed <reason> comment stands between the end of the
+// statement before it and its first token, or before the do block, create function or call that
+// holds it; its reason says that the table stays below the guard's bound in production or that the
+// release accepts the guard's refusal, and the guard judges the statement at the step either way.
+// An added column of a domain type is left to the guard: text cannot tell a domain from a base
+// type. An alter table subcommand the reader does not classify (UnclassifiedAlter) is the store's
+// TestEveryAlterTableSubcommandOfTheEmbeddedSetIsClassified's to refuse, in any migration of the
+// embedded set.
 //
 // The same target then runs Dispatch's store's release-order command
 // (./internal/dispatch/store/cmd/release-order) with --previous-release <commit>, the newest

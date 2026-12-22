@@ -182,6 +182,11 @@ func (w *libpgQueryWalk) rangeVar(rv *pg_query.RangeVar) RelationName {
 	return w.name(rv.GetSchemaname(), rv.GetRelname())
 }
 
+// temporary says whether rv names a temporary table: TEMP written, or a name in pg_temp.
+func temporary(rv *pg_query.RangeVar) bool {
+	return rv.GetRelpersistence() == "t" || rv.GetSchemaname() == "pg_temp"
+}
+
 func rangeVarParts(rv *pg_query.RangeVar) []string {
 	return []string{rv.GetSchemaname(), rv.GetRelname()}
 }
@@ -256,14 +261,14 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 		w.emit(DML{}, whole)
 	case *pg_query.Node_CreateStmt:
 		s := n.CreateStmt
-		w.emit(CreateTable{Table: w.rangeVar(s.Relation), Partitioned: s.Partspec != nil, IfNotExists: s.IfNotExists}, whole, rangeVarParts(s.Relation)...)
+		w.emit(CreateTable{Table: w.rangeVar(s.Relation), Partitioned: s.Partspec != nil, IfNotExists: s.IfNotExists, Temporary: temporary(s.Relation)}, whole, rangeVarParts(s.Relation)...)
 	case *pg_query.Node_CreateTableAsStmt:
 		s := n.CreateTableAsStmt
 		if s.Objtype == pg_query.ObjectType_OBJECT_MATVIEW {
 			w.emit(NoTable{}, whole)
 			break
 		}
-		w.emit(CreateTable{Table: w.rangeVar(s.Into.Rel), IfNotExists: s.IfNotExists}, whole, rangeVarParts(s.Into.Rel)...)
+		w.emit(CreateTable{Table: w.rangeVar(s.Into.Rel), IfNotExists: s.IfNotExists, Temporary: temporary(s.Into.Rel)}, whole, rangeVarParts(s.Into.Rel)...)
 	case *pg_query.Node_IndexStmt:
 		s := n.IndexStmt
 		w.emit(IndexBuildStatement{
@@ -498,7 +503,7 @@ func (w *libpgQueryWalk) rename(s *pg_query.RenameStmt, whole []protoreflect.Mes
 	case pg_query.ObjectType_OBJECT_COLUMN:
 		w.emit(RenameColumn{Table: w.rangeVar(s.Relation), From: s.Subname, To: s.Newname}, whole)
 	case pg_query.ObjectType_OBJECT_TABCONSTRAINT:
-		w.emit(TableStatement{Kind: TableRename, Table: w.rangeVar(s.Relation), Constraint: s.Subname}, whole)
+		w.emit(TableStatement{Kind: TableRename, Table: w.rangeVar(s.Relation), Constraint: s.Subname, RenamedTo: s.Newname}, whole)
 	case pg_query.ObjectType_OBJECT_TRIGGER:
 		w.emit(TableStatement{Kind: TableRename, Table: w.rangeVar(s.Relation)}, whole)
 	case pg_query.ObjectType_OBJECT_POLICY:
@@ -579,7 +584,9 @@ func (w *libpgQueryWalk) alterTable(s *pg_query.AlterTableStmt, whole []protoref
 			}
 		case pg_query.AlterTableType_AT_DropConstraint:
 			w.emit(DropConstraint{Table: table, Name: cmd.Name}, scope)
-		case pg_query.AlterTableType_AT_DropColumn, pg_query.AlterTableType_AT_ColumnDefault,
+		case pg_query.AlterTableType_AT_DropColumn:
+			w.emit(TableStatement{Kind: TableSafeAlter, Table: table, Column: cmd.Name, DropsColumn: true}, scope)
+		case pg_query.AlterTableType_AT_ColumnDefault,
 			pg_query.AlterTableType_AT_SetNotNull, pg_query.AlterTableType_AT_DropNotNull,
 			pg_query.AlterTableType_AT_SetStatistics, pg_query.AlterTableType_AT_SetStorage,
 			pg_query.AlterTableType_AT_SetCompression, pg_query.AlterTableType_AT_AddIdentity,
@@ -609,9 +616,10 @@ func (w *libpgQueryWalk) alterTable(s *pg_query.AlterTableStmt, whole []protoref
 			pg_query.AlterTableType_AT_EnableReplicaRule, pg_query.AlterTableType_AT_DisableRule,
 			pg_query.AlterTableType_AT_EnableRowSecurity, pg_query.AlterTableType_AT_DisableRowSecurity,
 			pg_query.AlterTableType_AT_ForceRowSecurity, pg_query.AlterTableType_AT_NoForceRowSecurity,
-			pg_query.AlterTableType_AT_ChangeOwner, pg_query.AlterTableType_AT_ReplicaIdentity,
-			pg_query.AlterTableType_AT_DetachPartition, pg_query.AlterTableType_AT_DetachPartitionFinalize:
+			pg_query.AlterTableType_AT_ChangeOwner, pg_query.AlterTableType_AT_ReplicaIdentity:
 			safe("", "")
+		case pg_query.AlterTableType_AT_DetachPartition, pg_query.AlterTableType_AT_DetachPartitionFinalize:
+			w.emit(TableStatement{Kind: TableSafeAlter, Table: table, Detached: w.rangeVar(cmd.Def.GetPartitionCmd().Name)}, scope)
 		case pg_query.AlterTableType_AT_AlterColumnType:
 			def := cmd.Def.GetColumnDef()
 			st := AlterColumnType{Table: table, Column: cmd.Name, Type: lastTypeName(def.TypeName, true), Using: def.RawDefault != nil}
@@ -628,6 +636,8 @@ func (w *libpgQueryWalk) alterTable(s *pg_query.AlterTableStmt, whole []protoref
 			w.emit(TableRewrite{Table: table, Kind: RewriteSetAccessMethod}, scope, tableParts...)
 		case pg_query.AlterTableType_AT_AttachPartition:
 			w.emit(AttachPartition{Table: table, Partition: w.rangeVar(cmd.Def.GetPartitionCmd().Name)}, scope, tableParts...)
+		case pg_query.AlterTableType_AT_AddInherit:
+			w.emit(UnclassifiedAlter{Table: table, Inherits: w.rangeVar(cmd.Def.GetRangeVar())}, scope, tableParts...)
 		default:
 			w.emit(UnclassifiedAlter{Table: table}, scope, tableParts...)
 		}

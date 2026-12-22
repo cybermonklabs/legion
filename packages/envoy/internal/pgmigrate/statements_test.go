@@ -128,6 +128,8 @@ func TestReadStatementsReadsEachGuardFormAsLibpgQueryDoes(t *testing.T) {
 		want []Statement
 	}{
 		{"create table t (c int)", []Statement{CreateTable{Table: tbl}}},
+		{"create temp table t (c int)", []Statement{CreateTable{Table: tbl, Temporary: true}}},
+		{"create table pg_temp.t (c int)", []Statement{CreateTable{Table: RelationName{Schema: "pg_temp", Name: "t"}, Temporary: true}}},
 		{"create table p (c int) partition by list (c)", []Statement{CreateTable{Table: RelationName{Name: "p"}, Partitioned: true}}},
 		{"create table t as select 1", []Statement{CreateTable{Table: tbl}}},
 		{"create index x on t (c)", []Statement{IndexBuildStatement{Table: tbl, Index: RelationName{Name: "x"}}}},
@@ -191,6 +193,13 @@ func TestReadStatementsReadsEachGuardFormAsLibpgQueryDoes(t *testing.T) {
 		{"alter table t rename column c to d", []Statement{RenameColumn{Table: tbl, From: "c", To: "d"}}},
 		{"alter table t drop constraint k", []Statement{DropConstraint{Table: tbl, Name: "k"}}},
 		{"alter table p attach partition c for values in (1)", []Statement{AttachPartition{Table: RelationName{Name: "p"}, Partition: RelationName{Name: "c"}}}},
+		{"alter table p detach partition c", []Statement{TableStatement{Kind: TableSafeAlter, Table: RelationName{Name: "p"}, Detached: RelationName{Name: "c"}}}},
+		{"alter table p detach partition s.c finalize", []Statement{TableStatement{Kind: TableSafeAlter, Table: RelationName{Name: "p"}, Detached: RelationName{Schema: "s", Name: "c"}}}},
+		{"alter table t rename constraint k to k2", []Statement{TableStatement{Kind: TableRename, Table: tbl, Constraint: "k", RenamedTo: "k2"}}},
+		{"alter table t no inherit u", []Statement{UnclassifiedAlter{Table: tbl}}},
+		{"alter table t inherit u", []Statement{UnclassifiedAlter{Table: tbl, Inherits: RelationName{Name: "u"}}}},
+		{"alter table t inherit s.u", []Statement{UnclassifiedAlter{Table: tbl, Inherits: RelationName{Schema: "s", Name: "u"}}}},
+		{"alter table t drop column if exists c", []Statement{TableStatement{Kind: TableSafeAlter, Table: tbl, Column: "c", DropsColumn: true}}},
 		{"alter table t set tablespace pg_default", []Statement{UnclassifiedAlter{Table: tbl}}},
 		{"alter table t add column a int, alter column b type text", []Statement{added(AddedColumn{Name: "a", Type: "int4"}), AlterColumnType{Table: tbl, Column: "b", Type: "text"}}},
 		{"select 'create index x on t (c)' -- alter table t set logged\n", []Statement{DML{}}},
@@ -399,6 +408,62 @@ func TestEveryLandedStatementIsClassified(t *testing.T) {
 			t.Fatalf("entries %q, want one naming 99999999999999_refresh.up.sql", entries)
 		}
 	})
+	t.Run("no landed function body runs a statement other than a data statement", func(t *testing.T) {
+		t.Parallel()
+		definitions, truncates, doBlocks, unfollowed := 0, 0, 0, 0
+		var refused []string
+		for _, name := range sortedNames(texts) {
+			statements, _, effects, err := ReadWithEffects(texts[name])
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			for i, st := range statements {
+				if effects[i].Unfollowed {
+					unfollowed++
+				}
+				f, ok := st.(CreateFunction)
+				if !ok {
+					continue
+				}
+				definitions++
+				forms, err := DefinitionRefusals(f)
+				if err != nil || len(forms) > 0 {
+					refused = append(refused, fmt.Sprintf("%s: %s: %q %v", name, qualifiedName(f.Name), forms, err))
+				}
+				body, _, _ := ReadFunctionBody(f)
+				for _, st := range body {
+					if _, ok := st.(Truncate); ok {
+						truncates++
+					}
+				}
+			}
+			for _, text := range Statements(texts[name]) {
+				if tokens, err := significantTokens(text); err == nil && wordAt(text, tokens, 0) == "do" {
+					doBlocks++
+				}
+			}
+		}
+		t.Logf("read %d definitions of a function or a procedure, whose bodies hold %d truncates, and %d do blocks, whose bodies hold %d statements other than a data statement", definitions, truncates, doBlocks, unfollowed)
+		if definitions == 0 || doBlocks == 0 || len(refused) != 0 {
+			t.Fatalf("read %d definitions; these bodies run a form CI and the guard refuse in a body at any size:\n%s", definitions, strings.Join(refused, "\n"))
+		}
+		for body, want := range map[string]int{
+			"begin create index x on t (c); end":                                                                   1,
+			"begin if false then alter table t rename to t2; end if; end":                                          1,
+			"begin drop table if exists t; drop index i; end":                                                      2,
+			"begin alter table p detach partition c; end":                                                          1,
+			"begin alter table c no inherit p; end":                                                                1,
+			"begin alter table t drop column c, drop constraint if exists k; end":                                  2,
+			"begin alter table l inherit p; end":                                                                   1,
+			"begin alter table t add column z int; create table u (c int); end":                                    2,
+			"begin update t set c = 1; insert into t values (1); perform 1; truncate t; end":                       0,
+			"begin if true then raise notice 'n'; end if; for i in 1..2 loop delete from t; end loop; return; end": 0,
+		} {
+			if forms, err := DefinitionRefusals(CreateFunction{Name: RelationName{Name: "f"}, Language: "plpgsql", Body: body}); err != nil || len(forms) != want {
+				t.Errorf("the body %q reads as %q, %v; want %d forms", body, forms, err, want)
+			}
+		}
+	})
 	tbl := RelationName{Name: "t"}
 	comp := RelationName{Name: "ib_comp"}
 	v := RelationName{Name: "v"}
@@ -494,6 +559,58 @@ func TestEveryLandedStatementIsClassified(t *testing.T) {
 		got := readsAsLibpgQueryDoes(t, sql)
 		requireStatements(t, sql, got[1:], nil)
 	})
+}
+
+// A do body's statement other than a data statement leaves each name it touches unknown once it is
+// judged, and a loop's such statement from the loop's first statement, each until a plain create
+// of the name with its schema written, outside a loop, holds: for later statements of its arm and
+// the arms inside it, never past the end of that arm, and never from inside a loop; a placeholder
+// leaves every name unknown, and a statement outside a do body leaves none.
+func TestADoBodyLeavesTheNamesItTouchesUnknown(t *testing.T) {
+	t.Parallel()
+	tbl, u := RelationName{Name: "t"}, RelationName{Name: "u"}
+	for _, row := range []struct {
+		name    string
+		sql     string
+		unknown []RelationName // at the text's last statement
+		known   []RelationName
+	}{
+		{name: "a rename in a branch that never runs", sql: "do $$ begin if false then alter table t rename to u; end if; end $$;\nselect 1;\n", unknown: []RelationName{tbl, u}},
+		{name: "an addition in a branch", sql: "do $$ begin if false then alter table t add constraint t_a primary key using index t_a; end if; end $$;\nselect 1;\n", unknown: []RelationName{tbl}, known: []RelationName{u}},
+		{name: "a data statement", sql: "do $$ begin update t set c = 1; end $$;\nselect 1;\n", known: []RelationName{tbl}},
+		{name: "the same statements at top level", sql: "alter table t rename to u;\nalter table u add column z int;\nselect 1;\n", known: []RelationName{tbl, u}},
+		{name: "a placeholder in a loop", sql: "do $$ declare n text; begin for n in select 'x' loop execute format('drop table public.%I', n); end loop; end $$;\nselect 1;\n", unknown: []RelationName{tbl, u}},
+		{name: "a plain create in the same arm", sql: "do $$ begin if true then drop table public.t; create table public.t (c int); perform 1; end if; end $$;\n",
+			known: []RelationName{tbl}},
+		{name: "a plain create past its arm", sql: "do $$ begin if true then drop table public.t; create table public.t (c int); end if; perform 1; end $$;\n", unknown: []RelationName{tbl}},
+		{name: "an unqualified create", sql: "do $$ begin drop table t; create table t (c int); perform 1; end $$;\n", unknown: []RelationName{tbl}},
+		{name: "a plain create in a loop", sql: "do $$ begin for i in 1..2 loop drop table if exists public.t; create table public.t (c int); perform 1; end loop; end $$;\n", unknown: []RelationName{tbl}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			statements, _, effects, err := ReadWithEffects(row.sql)
+			if err != nil || len(effects) != len(statements) || len(statements) == 0 {
+				t.Fatalf("ReadWithEffects: %d statements, %d effects, %v", len(statements), len(effects), err)
+			}
+			var known KnownNames
+			for _, effect := range effects[:len(effects)-1] {
+				known.Apply(effect)
+				known.Settle(effect)
+			}
+			last := effects[len(effects)-1]
+			known.Apply(last)
+			for _, name := range row.unknown {
+				if !known.Unknown(name, last.Arms) {
+					t.Errorf("%s is known at the last statement; want it unknown (effects %+v)", qualifiedName(name), effects)
+				}
+			}
+			for _, name := range row.known {
+				if known.Unknown(name, last.Arms) {
+					t.Errorf("%s is unknown at the last statement; want it known (effects %+v)", qualifiedName(name), effects)
+				}
+			}
+		})
+	}
 }
 
 func TestReadStatementsReadsACreateFunctionAndTheNamesItsCallersCall(t *testing.T) {

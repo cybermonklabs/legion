@@ -508,6 +508,7 @@ func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *test
 		{name: "a composite type's attribute change", added: one("alter type ib_comp add attribute b int;\n"), refused: []string{refusedAt + "runs alter type ib_comp", noWaiver}},
 		{name: "a waived composite type's attribute change", added: one(waiver + "alter type ib_comp add attribute b int;\n"), refused: []string{refusedAt + "runs alter type ib_comp", noWaiver}},
 		{name: "a statement the reader does not know", added: one("refresh materialized view m;\n"), refused: []string{refusedAt + `runs "refresh materialized", a statement the reader does not know`, noWaiver, "classify the head in pgmigrate's statement reader, with its libpg_query row"}},
+		{name: "an event trigger", added: one("create event trigger ib_et on ddl_command_start execute function f();\n"), refused: []string{refusedAt + "runs ", "a statement the reader does not know", noWaiver}},
 		{name: "a waived statement the reader does not know", added: one(waiver + "refresh materialized view m;\n"), refused: []string{refusedAt + `runs "refresh materialized", a statement the reader does not know`, noWaiver}},
 		{name: "an index alter of a base table's index", added: one("alter index t_c set tablespace pg_default;\n"), refused: []string{refusedAt + "runs alter index t_c", waiverRoute}},
 		{name: "a plain build", added: one("create index t_c on t (c);\n"), refused: []string{refusedAt + "runs create index t_c on t,", buildRoute}},
@@ -530,10 +531,10 @@ func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *test
 		{name: "an attach of a base table to a new parent", added: one("create table p2 (id int primary key) partition by list (id);\nalter table p2 attach partition t for values in (1);\n"), refused: []string{refusedAt + "attaches to p2 the partition t, a table of its base", waiverRoute}},
 		{name: "a template's volatile default", added: one("do $$ begin execute format('alter table t add column u uuid default %s', 'gen_random_uuid()'); end $$;\n"), refused: []string{refusedAt + "runs through a dynamic execute SQL the reader cannot read", dynamicRoute}},
 		{name: "a template's new table name", added: one("do $$ begin execute format('alter table t rename to %I', 't2'); end $$;\n"), refused: []string{refusedAt + "runs through a dynamic execute", dynamicRoute}},
-		{name: "a template's %s call of an added function", added: withIbF("do $$ begin execute format('select %s', 'ib_f()'); end $$;\n"), count: 2, refused: []string{"REFUSED 0002_f.up.sql runs create index t_f on t,", "REFUSED 0003_call.up.sql runs through a dynamic execute", dynamicRoute}},
-		{name: "a for loop over a template's %s call", added: withIbF("do $$ declare r record; begin for r in execute format('select %s', 'ib_f()') loop end loop; end $$;\n"), count: 2, refused: []string{"REFUSED 0003_call.up.sql runs through a dynamic execute", dynamicRoute}},
-		{name: "a cursor opened for an execute that calls an added function", added: withIbF("do $$ declare c refcursor; x text; begin open c no scroll for execute 'select ib_f()'; fetch c into x; end $$;\n"), count: 2, refused: []string{"REFUSED 0003_call.up.sql calls ib_f, whose body runs create index t_f on t,", buildRoute}},
-		{name: "a for loop over an execute that calls an added function", added: withIbF("do $$ declare a text; b int; begin for a, b in execute 'select ib_f(), 1' loop end loop; end $$;\n"), count: 2, refused: []string{"REFUSED 0003_call.up.sql calls ib_f, whose body runs create index t_f on t,", buildRoute}},
+		{name: "a template's %s call of an added function", added: withIbF("do $$ begin execute format('select %s', 'ib_f()'); end $$;\n"), count: 3, refused: []string{"REFUSED 0002_f.up.sql runs create index t_f on t,", "REFUSED 0002_f.up.sql defines the function ib_f, whose body runs create index t_f on t,", "REFUSED 0003_call.up.sql runs through a dynamic execute", dynamicRoute}},
+		{name: "a for loop over a template's %s call", added: withIbF("do $$ declare r record; begin for r in execute format('select %s', 'ib_f()') loop end loop; end $$;\n"), count: 3, refused: []string{"REFUSED 0003_call.up.sql runs through a dynamic execute", dynamicRoute}},
+		{name: "a cursor opened for an execute that calls an added function", added: withIbF("do $$ declare c refcursor; x text; begin open c no scroll for execute 'select ib_f()'; fetch c into x; end $$;\n"), count: 3, refused: []string{"REFUSED 0003_call.up.sql calls ib_f, whose body runs create index t_f on t,", buildRoute}},
+		{name: "a for loop over an execute that calls an added function", added: withIbF("do $$ declare a text; b int; begin for a, b in execute 'select ib_f(), 1' loop end loop; end $$;\n"), count: 3, refused: []string{"REFUSED 0003_call.up.sql calls ib_f, whose body runs create index t_f on t,", buildRoute}},
 		{name: "a positional placeholder", added: one("do $$ begin execute format('create index t_n on %1$I (c)', 't'); end $$;\n"), refused: []string{refusedAt + "runs through a dynamic execute", dynamicRoute}},
 		{name: "an escaped literal", added: one("do $$ begin execute E'\\x63reate index t_n on t (c)'; end $$;\n"), refused: []string{refusedAt + "runs through a dynamic execute", dynamicRoute}},
 		{name: "a do block of a quoted body", added: one("do 'begin create index t_n on t (c); end';\n"), refused: []string{refusedAt + "runs create index t_n on t,", buildRoute}},
@@ -542,7 +543,7 @@ func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *test
 		{name: "a template whose placeholder makes a build unique", added: one("do $$ begin execute format('create %s index t_c on t (c)', 'unique'); end $$;\n"), refused: []string{refusedAt + "runs through a dynamic execute", dynamicRoute}},
 		{name: "a template whose placeholder picks a reindex's kind", added: one("do $$ begin execute format('reindex %s t', 'table'); end $$;\n"), refused: []string{refusedAt + "runs through a dynamic execute", dynamicRoute}},
 		{name: "a function that executes SQL that is not a literal", added: one("create function f() returns void language plpgsql as $f$ declare q text; begin q := 'select 1'; execute q; end $f$;\n"), refused: []string{refusedAt + "runs through a dynamic execute", dynamicRoute}},
-		{name: "a function whose body builds an index of a base table", added: one("create function ib_b() returns void language plpgsql as $f$ begin create index t_c on t (c); end $f$;\n"), refused: []string{refusedAt + "runs create index t_c on t,", buildRoute}},
+		{name: "a function whose body builds an index of a base table", added: one("create function ib_b() returns void language plpgsql as $f$ begin create index t_c on t (c); end $f$;\n"), count: 2, refused: []string{refusedAt + "runs create index t_c on t,", buildRoute, refusedAt + "defines the function ib_b, whose body runs create index t_c on t,", definitionRoute}},
 		{name: "a cluster", added: one("cluster t using t_pkey;\n"), refused: []string{refusedAt + "runs cluster on t,", waiverRoute}},
 		{name: "a set logged", added: one("alter table t set logged;\n"), refused: []string{refusedAt + "runs set logged on t,", waiverRoute}},
 		{name: "a volatile default", added: one("alter table t add column w timestamptz default clock_timestamp();\n"), refused: []string{refusedAt + "runs add column w with a default that calls clock_timestamp on t,", waiverRoute}},
@@ -574,21 +575,60 @@ func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *test
 	}
 }
 
-// A reindex index passes only where its index is known and the change builds an index of that name
-// on a table it creates: an unnamed build matches no name, so a template's reindex of the base's
-// things_pkey after it is refused, naming the placeholder. The control builds u_c_idx by name.
+// A reindex index passes only where its index is known, the change builds an index of that name on
+// a table it creates, and the base holds no index of that last name, in any schema: an unnamed
+// build matches no name, so a template's reindex of the base's things_pkey after it is refused,
+// naming the placeholder; and a temporary table's index that takes the name of an index of the base
+// (one a base statement builds or renames to, or renames a constraint to, or the name PostgreSQL
+// gives a base table's primary key) leaves that name the base's, so its reindex, qualified or not,
+// is refused, and so is an alter index of it with no waiver. The control builds u_c_idx by name, a
+// temporary table's index of a new name, and an index of the change's own table named as a
+// constraint of the base is renamed to, against a base without that rename.
 func TestCheckAddedMatchesNoUnknownIndex(t *testing.T) {
 	t.Parallel()
-	base := map[string]string{"0001_t.up.sql": "create table things (c int primary key);\n"}
-	t.Run("a template's reindex after an unnamed build", func(t *testing.T) {
-		t.Parallel()
-		requireAdded(t, base, map[string]string{"0002_u.up.sql": "create table u (c int);\ncreate index on u (c);\ndo $$ begin execute format('reindex index %I', 'things_pkey'); end $$;\n"}, 1,
-			"REFUSED 0002_u.up.sql runs reindex index %I,", reindexRoute)
-	})
-	t.Run("a reindex of the index built by name", func(t *testing.T) {
-		t.Parallel()
-		requireAdded(t, base, map[string]string{"0002_u.up.sql": "create table u (c int);\ncreate index u_c_idx on u (c);\nreindex index u_c_idx;\n"}, 0)
-	})
+	const things = "create table things (c int primary key);\ncreate index things_c on things (c);\nalter index things_c rename to things_c2;\ncreate index things_d on things (c);\n"
+	base := map[string]string{"0001_t.up.sql": things}
+	withRename := map[string]string{"0001_t.up.sql": things, "0002_k.up.sql": "alter table things add constraint things_c_k unique (c);\nalter table things rename constraint things_c_k to things_c_uniq;\n"}
+	withoutRename := map[string]string{"0001_t.up.sql": things, "0002_k.up.sql": "alter table things add constraint things_c_k unique (c);\n"}
+	shadow := func(index, then string) map[string]string {
+		return map[string]string{"0003_u.up.sql": "create temp table x (c int);\ncreate index " + index + " on x (c);\n" + then}
+	}
+	ownIndex := map[string]string{"0003_u.up.sql": "create table u (c int);\ncreate index things_c_uniq on u (c);\nreindex index things_c_uniq;\n"}
+	for _, row := range []struct {
+		name    string
+		base    map[string]string
+		added   map[string]string
+		refused []string
+	}{
+		{name: "a template's reindex after an unnamed build", added: map[string]string{"0003_u.up.sql": "create table u (c int);\ncreate index on u (c);\ndo $$ begin execute format('reindex index %I', 'things_pkey'); end $$;\n"},
+			refused: []string{"REFUSED 0003_u.up.sql runs reindex index %I,", reindexRoute}},
+		{name: "a reindex of the index built by name", added: map[string]string{"0003_u.up.sql": "create table u (c int);\ncreate index u_c_idx on u (c);\nreindex index u_c_idx;\n"}},
+		{name: "a reindex of a temporary table's index named like a base build", added: shadow("things_d", "reindex index things_d;\n"),
+			refused: []string{"REFUSED 0003_u.up.sql runs reindex index things_d,", reindexRoute}},
+		{name: "a reindex of public's name of it", added: shadow("things_d", "reindex index public.things_d;\n"),
+			refused: []string{"REFUSED 0003_u.up.sql runs reindex index things_d,", reindexRoute}},
+		{name: "a reindex of a temporary table's index named like a base index's new name", added: shadow("things_c2", "reindex index things_c2;\n"),
+			refused: []string{"REFUSED 0003_u.up.sql runs reindex index things_c2,", reindexRoute}},
+		{name: "a reindex of a temporary table's index named like a base primary key's", added: shadow("things_pkey", "reindex index things_pkey;\n"),
+			refused: []string{"REFUSED 0003_u.up.sql runs reindex index things_pkey,", reindexRoute}},
+		{name: "an alter index of a temporary table's index named like a base build", added: shadow("things_d", "alter index things_d set tablespace pg_default;\n"),
+			refused: []string{"REFUSED 0003_u.up.sql runs alter index things_d,", waiverRoute}},
+		{name: "the same, unqualified under public first", added: shadow("things_d", "set local search_path = public, pg_temp;\nreindex index things_d;\n"),
+			refused: []string{"REFUSED 0003_u.up.sql runs reindex index things_d,", reindexRoute}},
+		{name: "a reindex of a temporary table's index of a new name", added: shadow("x_c", "reindex index x_c;\n")},
+		{name: "a reindex of the change's own index named as a base constraint is renamed to", base: withRename, added: ownIndex,
+			refused: []string{"REFUSED 0003_u.up.sql runs reindex index things_c_uniq,", reindexRoute}},
+		{name: "the same against a base without the rename", base: withoutRename, added: ownIndex},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rowBase := row.base
+			if rowBase == nil {
+				rowBase = base
+			}
+			requireAdded(t, rowBase, row.added, 0, row.refused...)
+		})
+	}
 }
 
 // A call of a function or procedure an earlier migration defines is judged as its body's
@@ -634,6 +674,197 @@ func TestCheckAddedFollowsACallOfAnEarlierFunction(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			requireAdded(t, row.base, row.added, 0, row.refused...)
+		})
+	}
+}
+
+// CheckAdded reads a name as every table of its last name the base and the change hold, in any
+// schema: a temporary table, or a table the change creates in another schema or through its
+// search_path (set local, set_config, a do body's set_config of a search_path it computes, or a
+// session's search_path an earlier added migration set), that takes the name of a table of the base
+// leaves that name the base's, so a plain build on it is refused, qualified or not, in the same
+// migration or a later one; and a table the change creates beside a base table of its name in
+// another schema is the base's too. A temporary table of a name the base lacks is the change's.
+func TestCheckAddedReadsANameAsEveryTableOfItsLastName(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{"0001_t.up.sql": "create table t (c int);\ncreate schema ib_x;\ncreate table ib_x.big (n int);\n"}
+	const name, next = "0002_added.up.sql", "0003_next.up.sql"
+	refusedAt, refusedNext := "REFUSED "+name+" ", "REFUSED "+next+" "
+	for _, row := range []struct {
+		name        string
+		added, then string
+		refused     []string
+	}{
+		{name: "a temporary table shadows a base table, then a plain build on public.t", added: "create temp table t (c int) on commit drop;\ncreate index t_c on public.t (c);\n",
+			refused: []string{refusedAt + "runs create index t_c on t,", buildRoute}},
+		{name: "a temporary table shadows a base table, then an unqualified build", added: "create temp table t (c int) on commit drop;\ncreate index t_c on t (c);\n",
+			refused: []string{refusedAt + "runs create index t_c on t,", buildRoute}},
+		{name: "a temporary table under public first, then an unqualified build", added: "set local search_path = public, pg_temp;\ncreate temp table t (c int);\ncreate index t_c on t (c);\n",
+			refused: []string{refusedAt + "runs create index t_c on t,", buildRoute}},
+		{name: "a table created through search_path shadows a base table", added: "create schema ib_y;\nset local search_path = ib_y, public;\ncreate table t (c int);\ncreate index t_c on public.t (c);\n",
+			refused: []string{refusedAt + "runs create index t_c on t,", buildRoute}},
+		{name: "a table created through set_config's search_path shadows a base table", added: "create schema ib_y;\nselect set_config('search_path', 'ib_y, public', true);\ncreate table t (c int);\ncreate index t_c on public.t (c);\n",
+			refused: []string{refusedAt + "runs create index t_c on t,", buildRoute}},
+		{name: "a table created through a do body's set_config of a computed search_path shadows a base table", added: "create schema ib_y;\ndo $$ begin perform set_config('search_path', 'ib_y' || ', public', true); end $$;\ncreate table t (c int);\ncreate index t_c on public.t (c);\n",
+			refused: []string{refusedAt + "runs create index t_c on t,", buildRoute}},
+		{name: "a temporary table one added migration makes, then an unqualified build in the next", added: "create temp table t (c int);\n", then: "create index t_c on t (c);\n",
+			refused: []string{refusedNext + "runs create index t_c on t,", buildRoute}},
+		{name: "a table one added migration makes under a session search_path, then an unqualified build in the next", added: "create schema ib_y;\nset search_path = ib_y, public;\ncreate table t (c int);\n", then: "create index t_c on t (c);\n",
+			refused: []string{refusedNext + "runs create index t_c on t,", buildRoute}},
+		{name: "a table the change creates in public beside a base table of its name in another schema", added: "create table big (n int);\nset local search_path = ib_x, public;\ncreate index big_n on big (n);\n",
+			refused: []string{refusedAt + "runs create index big_n on big,", buildRoute}},
+		{name: "a temporary table of a new name", added: "create temp table u (c int) on commit drop;\ncreate index u_c on u (c);\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			added := map[string]string{name: row.added}
+			if row.then != "" {
+				added[next] = row.then
+			}
+			requireAdded(t, base, added, 0, row.refused...)
+		})
+	}
+}
+
+// A table the change creates counts as a table of the base once the change attaches a table of the
+// base to it as a partition (under a waiver) or makes one its inheritance child, so a plain build
+// on it, which reaches the base table's rows, is refused with a marked build as its route. A plain
+// build on a partitioned or inheritance parent the change creates whose children the change
+// creates too passes.
+func TestCheckAddedCountsACreatedTableAsTheBasesOnceABaseTableJoinsItsTree(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{"0001_l.up.sql": "create table l (c int);\n"}
+	const name = "0002_added.up.sql"
+	refusedAt := "REFUSED " + name + " "
+	for _, row := range []struct {
+		name    string
+		added   string
+		refused []string
+	}{
+		{name: "a base table attached to a partitioned table the change creates", added: "create table p (c int) partition by range (c);\n" + waiver + "alter table p attach partition l for values from (0) to (10);\ncreate index p_c on p (c);\n",
+			refused: []string{refusedAt + "runs create index p_c on p,", buildRoute}},
+		{name: "a base table made the child of a table the change creates", added: "create table ip (c int);\nalter table l inherit ip;\ncreate index ip_c on ip (c);\n",
+			refused: []string{refusedAt + "runs create index ip_c on ip,", buildRoute}},
+		{name: "a partitioned table the change creates with a partition it creates", added: "create table p (c int) partition by range (c);\ncreate table p0 partition of p for values from (0) to (10);\ncreate index p_c on p (c);\n"},
+		{name: "a table the change creates attached to a partitioned table it creates", added: "create table p (c int) partition by range (c);\ncreate table q (c int);\nalter table p attach partition q for values from (0) to (10);\ncreate index p_c on p (c);\n"},
+		{name: "an inheritance parent the change creates with a child it creates", added: "create table ip (c int);\ncreate table ic () inherits (ip);\ncreate index ip_c on ip (c);\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requireAdded(t, base, map[string]string{name: row.added}, 0, row.refused...)
+		})
+	}
+}
+
+// A definition of a function or a procedure whose body runs a statement other than a data
+// statement (a row write, a read or a truncate) is refused with no waiver, on any table, a table
+// the change creates included, whether or not anything calls it: one that builds an index, runs
+// reindex or cluster, changes a table, takes a relation away from its name or its tree, drops a
+// column or a constraint, or adds an inheritance parent or a nullable column; so is a body of a
+// language the reader does not read. A body of data statements passes.
+func TestCheckAddedRefusesABodyThatRebuildsOrMovesARelation(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{"0001_t.up.sql": "create table t (c int, k int);\n"}
+	const name, u = "0002_added.up.sql", "create table u (c int);\n"
+	refusedAt := "REFUSED " + name + " "
+	for _, row := range []struct {
+		name    string
+		added   string
+		refused []string
+	}{
+		{name: "a build of a table the change creates", added: u + "create function ib_u() returns void language plpgsql as $f$ begin create index u_c on u (c); end $f$;\n",
+			refused: []string{refusedAt + "defines the function ib_u, whose body runs create index u_c on u,", noWaiver}},
+		{name: "a waived reindex", added: u + waiver + "create procedure ib_r() language plpgsql as $p$ begin reindex table u; end $p$;\n",
+			refused: []string{refusedAt + "defines the function ib_r, whose body runs reindex table u,", noWaiver}},
+		{name: "a cluster", added: u + "create function ib_c() returns void language sql as $f$ cluster u using u_c $f$;\n",
+			refused: []string{refusedAt + "defines the function ib_c, whose body runs cluster u,"}},
+		{name: "a type change", added: u + "create function ib_y() returns void language plpgsql as $f$ begin alter table u alter column c type bigint; end $f$;\n",
+			refused: []string{refusedAt + "defines the function ib_y, whose body runs alter column c type int8 on u,"}},
+		{name: "a volatile default", added: u + "create function ib_v() returns void language plpgsql as $f$ begin alter table u add column z uuid default gen_random_uuid(); end $f$;\n",
+			refused: []string{refusedAt + "defines the function ib_v, whose body runs add column z with a default that calls gen_random_uuid on u,"}},
+		{name: "a trigger function that builds", added: u + "create function ib_t() returns trigger language plpgsql as $f$ begin create index if not exists u_t on u (c); return new; end $f$;\n",
+			refused: []string{refusedAt + "defines the function ib_t, whose body runs create index u_t on u,"}},
+		{name: "a body of a language the reader does not read", added: "create function ib_py() returns int language plpython3u as $py$ return 1 $py$;\n",
+			refused: []string{refusedAt + "defines the function ib_py, whose body runs a body of language plpython3u, which the reader does not read,"}},
+		{name: "a function's rename of a table", added: u + "create function ib_m() returns void language plpgsql as $f$ begin alter table u rename to u2; end $f$;\n",
+			refused: []string{refusedAt + "defines the function ib_m, whose body runs a rename or schema move of u to u2,", noWaiver}},
+		{name: "a procedure's schema move of a table", added: u + "create procedure ib_s() language plpgsql as $p$ begin alter table u set schema s; end $p$;\n",
+			refused: []string{refusedAt + "defines the function ib_s, whose body runs a rename or schema move of u to s.u,"}},
+		{name: "a function's drop of a table", added: u + "create function ib_d() returns void language sql as $f$ drop table u $f$;\n",
+			refused: []string{refusedAt + "defines the function ib_d, whose body runs drop table u,"}},
+		{name: "a function's drop of an index", added: u + "create function ib_i() returns void language plpgsql as $f$ begin drop index if exists u_c; end $f$;\n",
+			refused: []string{refusedAt + "defines the function ib_i, whose body runs drop index u_c,"}},
+		{name: "a function's detach of a partition", added: "create function ib_dp() returns void language plpgsql as $f$ begin alter table p detach partition t; end $f$;\n",
+			refused: []string{refusedAt + "defines the function ib_dp, whose body runs detach partition t from p,", noWaiver}},
+		{name: "a function's drop of a constraint", added: "create function ib_dc() returns void language plpgsql as $f$ begin alter table t drop constraint if exists t_k; end $f$;\n",
+			refused: []string{refusedAt + "defines the function ib_dc, whose body runs drop constraint t_k on t,", noWaiver}},
+		{name: "a function's inherit", added: u + "create function ib_in() returns void language plpgsql as $f$ begin alter table t inherit u; end $f$;\n",
+			refused: []string{refusedAt + "defines the function ib_in, whose body runs alter table t inherit u,", noWaiver}},
+		{name: "a function's nullable added column", added: "create function ib_ok() returns void language plpgsql as $f$ begin update t set c = c; alter table t add column if not exists z int; end $f$;\n",
+			refused: []string{refusedAt + "defines the function ib_ok, whose body runs add column z on t,", noWaiver}},
+		{name: "a function's create table", added: "create function ib_ct() returns void language plpgsql as $f$ begin create table ib_x (c int); end $f$;\n",
+			refused: []string{refusedAt + "defines the function ib_ct, whose body runs create table ib_x,", noWaiver}},
+		{name: "a body of data statements", added: "create function ib_ok() returns void language plpgsql as $f$ begin update t set c = c; insert into t values (1, 1); perform 1; truncate t; raise notice 'n'; end $f$;\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requireAdded(t, base, map[string]string{name: row.added}, 0, row.refused...)
+		})
+	}
+}
+
+// A do body's statement other than a data statement is judged where it stands, and then each name
+// it touches is unknown, and so a table of the base, for each later statement; inside a loop, from
+// the loop's first statement. A plain create of the name with its schema written makes it the
+// change's again for later statements of its arm, not past the arm's end, not in its block's
+// exception handler, which runs once the rollback restores the old table, and never from inside
+// a loop. So a build or a column change on a name that a do body renamed, detached from, dropped a
+// constraint or a column of, or gave a primary key, in a branch that may never run, is refused, and
+// so is a loop's volatile default on a table the change creates, and a loop's build on a table the
+// change creates that the loop attaches a base table to; a build in the same arm as the
+// plain create passes, and so does a do body of data statements, in a loop too. A detach at top
+// level is not refused, though a build after it on a parent that held a table of the base still
+// is: CI does not follow the detach back.
+func TestCheckAddedCountsADoBodysNamesAsTheBases(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{"0001_t.up.sql": "create table t (c int, k int);\n"}
+	const name = "0002_added.up.sql"
+	refusedAt := "REFUSED " + name + " "
+	for _, row := range []struct {
+		name    string
+		added   string
+		refused []string
+	}{
+		{name: "a rename in a branch that never runs, then a build on the name", added: "create table u (c int);\ndo $$ begin if false then alter table u rename to u_old; alter table t rename to u; end if; end $$;\ncreate index u_c on u (c);\n",
+			refused: []string{refusedAt + "runs create index u_c on u, a table of its base:", buildRoute}},
+		{name: "a detach in a branch, then a build on the parent", added: "create table p (c int) partition by list (c);\ncreate table q (c int);\nalter table p attach partition q for values in (1);\ndo $$ begin if false then alter table p detach partition q; end if; end $$;\ncreate index on p (c);\n",
+			refused: []string{refusedAt + "runs create index on p, a table of its base:", buildRoute}},
+		{name: "a drop of a constraint in a branch, then a type change", added: "create table u (c int unique);\ndo $$ begin if false then alter table u drop constraint u_c_key; end if; end $$;\nalter table u alter column c type bigint;\n",
+			refused: []string{refusedAt + "runs alter column c type int8 on u, a table of its base:", waiverRoute}},
+		{name: "a drop of a column in a branch, then a build", added: "create table u (c int, k int);\ndo $$ begin if false then alter table u drop column k; end if; end $$;\ncreate index u_c on u (c);\n",
+			refused: []string{refusedAt + "runs create index u_c on u, a table of its base:", buildRoute}},
+		{name: "a primary key using an index in a branch, then an attach to a keyed parent", added: "create table l (id int not null);\ncreate unique index l_a on l (id);\ndo $$ begin if false then alter table l add constraint l_a primary key using index l_a; end if; end $$;\ncreate table p (id int not null, primary key (id)) partition by range (id);\nalter table p attach partition l for values from (0) to (10);\n",
+			refused: []string{refusedAt + "attaches to p the partition l, a table of its base:", waiverRoute}},
+		{name: "a body's rename of another table to the partition's name, then an attach", added: "create table l (id int not null);\ncreate index l_id on l (id);\ncreate table m (id int not null);\ndo $$ begin alter table public.l rename to l_old; alter table public.m rename to l; end $$;\ncreate table p (id int not null) partition by range (id);\ncreate index p_id on p (id);\nalter table p attach partition l for values from (0) to (10);\n",
+			refused: []string{refusedAt + "attaches to p the partition l, a table of its base:", waiverRoute}},
+		{name: "a loop's volatile default on a table the change creates", added: "create table u (c int);\ndo $$ begin for i in 1..2 loop alter table u add column if not exists z uuid default gen_random_uuid(); end loop; end $$;\n",
+			refused: []string{refusedAt + "runs add column z with a default that calls gen_random_uuid on u, a table of its base:", waiverRoute}},
+		{name: "a loop's build on a table the change creates and waived attach of a base table to it", added: "create table p (c int) partition by list (c);\n" + waiver + "do $$ begin for i in 1..2 loop create index if not exists p_c on p (c); alter table p attach partition t for values in (1); end loop; end $$;\n",
+			refused: []string{refusedAt + "runs create index p_c on p, a table of its base:", buildRoute}},
+		{name: "a plain create past its arm", added: "do $$ begin if false then drop table public.t; create table public.t (c int); end if; create index t_c on public.t (c); end $$;\n",
+			refused: []string{refusedAt + "runs create index t_c on t, a table of its base:", buildRoute}},
+		{name: "a plain create in a loop", added: "do $$ begin for i in 1..2 loop drop table if exists public.u2; create table public.u2 (c int); create index u2_c on public.u2 (c); end loop; end $$;\n",
+			refused: []string{refusedAt + "runs create index u2_c on u2, a table of its base:", buildRoute}},
+		{name: "a plain create in a block, then a build in its exception handler", added: "do $$ begin begin drop table public.t; create table public.t (c int); raise exception 'x'; exception when others then create index t_c on public.t (c); end; end $$;\n",
+			refused: []string{refusedAt + "runs create index t_c on t, a table of its base:", buildRoute}},
+		{name: "a build in the same arm as a plain create", added: "do $$ begin if true then drop table public.t; create table public.t (c int); create index t_c on public.t (c); end if; end $$;\n"},
+		{name: "a do body of data statements", added: "do $$ begin update t set c = c; for i in 1..2 loop delete from t where c = i; end loop; end $$;\n"},
+		{name: "a detach at top level, which CI does not follow back, before a build on the parent", added: "create table p (c int) partition by list (c);\n" + waiver + "alter table p attach partition t for values in (1);\nalter table p detach partition t;\ncreate index on p (c);\n",
+			refused: []string{refusedAt + "runs create index on p, a table of its base:", buildRoute}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requireAdded(t, base, map[string]string{name: row.added}, 0, row.refused...)
 		})
 	}
 }

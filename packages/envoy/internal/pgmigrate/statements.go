@@ -1,6 +1,7 @@
 package pgmigrate
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -37,10 +38,13 @@ type DML struct{}
 // TableStatement row): admitted whatever its tables. A statement naming several tables gives one
 // for each.
 type TableStatement struct {
-	Kind       TableKind
-	Table      RelationName // the table it acts on, for Touches alone
-	Column     string       // the column a column subcommand changes (drop column, set default, …), for Touches alone
-	Constraint string       // the constraint a constraint subcommand adds, validates or renames, for Touches alone
+	Kind        TableKind
+	Table       RelationName // the table it acts on, for Touches alone
+	Column      string       // the column a column subcommand changes (drop column, set default, …), for Touches and bodyMove
+	Constraint  string       // the constraint a constraint subcommand adds, validates or renames, for Touches alone
+	RenamedTo   string       // the name a rename constraint gives the constraint, and so its index
+	Detached    RelationName // the partition a detach partition subcommand takes out of Table's tree
+	DropsColumn bool         // a drop column of Column
 }
 
 // NoTable is a statement that names no existing table's storage (the allow-list's NoTable row).
@@ -92,6 +96,7 @@ type CreateTable struct {
 	Table       RelationName
 	Partitioned bool // PARTITION BY
 	IfNotExists bool // IF NOT EXISTS: where the name already names a table, the guard's and CheckAdded's maps leave that table as it is (not created in the run)
+	Temporary   bool // TEMP or TEMPORARY, or a name written in pg_temp: the session's table, beside any other of its name
 }
 
 // RenameRelation is ALTER TABLE | INDEX | VIEW | MATERIALIZED VIEW | FOREIGN TABLE | SEQUENCE …
@@ -158,8 +163,9 @@ type AttachPartition struct{ Table, Partition RelationName }
 
 // UnclassifiedAlter is an ALTER TABLE subcommand not known to build no index and rewrite no table.
 type UnclassifiedAlter struct {
-	Table RelationName
-	Words string // the subcommand's first words, for an error
+	Table    RelationName
+	Words    string       // the subcommand's first three words, lower case, for an error and for bodyMove's no inherit
+	Inherits RelationName // the parent an inherit subcommand makes Table a child of
 }
 
 // RenameFunction is ALTER FUNCTION | PROCEDURE | ROUTINE … RENAME TO or SET SCHEMA: a call by the
@@ -424,6 +430,401 @@ func RefusedAtAnySize(st Statement) bool {
 		return true
 	}
 	return false
+}
+
+// DefinitionRefusals is the form of each statement of f's body (ReadFunctionBody) that is not a data
+// statement (dataStatement), whose form bodyForm gives; a body of a language the reader does not
+// read is one such form. The guard and CheckAdded refuse, at any size, a migration that defines a
+// function or procedure with such a body, whether or not anything calls it: neither follows a
+// trigger's or a default's run of it, so it could run on a table neither judged, and each reads a
+// body's branches and loops as one straight line, so a change of a name, a tree, a column or a
+// constraint it follows may never run, or run after a statement it judged. SQL of an execute the
+// reader cannot read is no form here: a plpgsql or sql body's own statements already hold it as
+// DynamicSQL, which both refuse at any size.
+func DefinitionRefusals(f CreateFunction) ([]string, error) {
+	if f.Language != "plpgsql" && f.Language != "sql" {
+		return []string{"a body of language " + cmp.Or(f.Language, "none written") + ", which the reader does not read"}, nil
+	}
+	statements, _, err := ReadFunctionBody(f)
+	if err != nil {
+		return nil, err
+	}
+	var forms []string
+	for _, st := range statements {
+		if _, dynamic := st.(DynamicSQL); !dynamic && !dataStatement(st) {
+			forms = append(forms, bodyForm(st))
+		}
+	}
+	return forms, nil
+}
+
+// NameEffect is what a statement of a text does to the names the guard and CheckAdded know
+// (store/README.md, "Migration guardrails"). Neither refuses a do body for what it changes: a
+// branch, an exception block or an early return can keep a statement of it from running, and a
+// loop can run a later statement before an earlier one, so each judges a do body's statement at
+// its point with the facts known there and then counts the names it touches as unknown
+// (KnownNames), judging a later statement on an unknown name as on a table above the bound.
+type NameEffect struct {
+	// Before is each name unknown from before this statement is judged: each name a statement inside
+	// a do body's loop that is not a data statement touches, at the loop's first statement.
+	Before []RelationName
+	// After is each name unknown once this statement is judged: each name a do body's statement
+	// that is not a data statement touches, but a plain create table's (no if not exists), which
+	// takes nothing away. A placeholder among Before and After stands for every name.
+	After []RelationName
+	// Unfollowed says the statement is one of After's, which neither check follows as done.
+	Unfollowed bool
+	// Recreates is the table of a plain create table (no if not exists, not temporary, its schema
+	// written, its name no placeholder) outside a do body's loop: PostgreSQL refuses it while that
+	// schema holds the name, so for later statements within Arms (its statement list and the arms
+	// inside it, never its block's exception handlers, which run once it is rolled back) the name
+	// is a table the run creates again. One inside a loop recreates nothing: a later iteration runs
+	// the loop's earlier statements after it.
+	Recreates *RelationName
+	// Arms is the do body, block, exception handler and if or case arm that hold the statement,
+	// outermost first, each a number no other arm of the text has; nil outside a do body.
+	Arms []int
+}
+
+// ReadWithEffects reads sql as ReadStatementsAndCalls does, with the NameEffect of each statement.
+func ReadWithEffects(sql string) ([]Statement, []RelationName, []NameEffect, error) {
+	r := effectsReader()
+	if err := r.readSQL(sql); err != nil {
+		return nil, nil, nil, err
+	}
+	return r.statements, r.calls, r.nameEffects(), nil
+}
+
+// effectsReader is a statementReader that keeps the places nameEffects reads.
+func effectsReader() statementReader {
+	return statementReader{places: map[int]bodyPlace{}, loop: -1, qualified: map[int]bool{}}
+}
+
+// bodyPlace is where a statement of a do body stands: the arms that hold it, outermost first, and
+// the index of the first statement of the outermost loop that holds it, or -1.
+type bodyPlace struct {
+	arms []int
+	loop int
+}
+
+// place gives each statement the reader read since the last place its bodyPlace: the reader's arms
+// and loop where a do body holds it, none outside one. Each arm and loop boundary calls it.
+func (r *statementReader) place() {
+	if r.places == nil {
+		return
+	}
+	for ; r.placed < len(r.statements); r.placed++ {
+		if r.inDo > 0 {
+			r.places[r.placed] = bodyPlace{arms: slices.Clone(r.arms), loop: r.loop}
+		}
+	}
+}
+
+// enterArm places what the reader read before an arm and opens it; the func it returns places the
+// arm's statements and closes it.
+func (r *statementReader) enterArm() (leave func()) {
+	r.place()
+	r.lastArm++
+	r.arms = append(r.arms, r.lastArm)
+	return func() {
+		r.place()
+		r.arms = r.arms[:len(r.arms)-1]
+	}
+}
+
+// nameEffects is the NameEffect of each of the reader's statements, from the places it kept.
+func (r *statementReader) nameEffects() []NameEffect {
+	effects := make([]NameEffect, len(r.statements))
+	for i, st := range r.statements {
+		place, inDo := r.places[i]
+		created, plain := st.(CreateTable)
+		plain = plain && !created.IfNotExists
+		if plain && !created.Temporary && r.qualified[i] && (!inDo || place.loop < 0) {
+			effects[i].Recreates = &created.Table
+		}
+		_, dynamic := st.(DynamicSQL)
+		if !inDo || dynamic || dataStatement(st) {
+			continue
+		}
+		if place.loop >= 0 {
+			effects[place.loop].Before = append(effects[place.loop].Before, bodyNames(st)...)
+		}
+		if !plain {
+			effects[i].After = bodyNames(st)
+			effects[i].Unfollowed = true
+		}
+	}
+	for i, place := range r.places {
+		effects[i].Arms = place.arms
+	}
+	return effects
+}
+
+// bodyNames is each relation name st touches: a table's, an index's, a partition's or a parent's.
+// A drop of a schema gives a placeholder, which stands for every name.
+func bodyNames(st Statement) []RelationName {
+	var names []RelationName
+	for _, touch := range Touches(st) {
+		switch {
+		case touch.Kind == TouchType, touch.Kind == TouchFunction:
+		case touch.Index != (RelationName{}):
+			names = append(names, touch.Index)
+		default:
+			names = append(names, touch.Relation)
+		}
+	}
+	switch s := st.(type) {
+	case NoTable:
+		if s.DropKind == DropSchema {
+			return append(names, RelationName{Placeholder: "a dropped schema's relations"})
+		}
+		if s.DropKind != DropType && s.DropKind != DropFunction && s.DropKind != DropProcedure && s.DropKind != DropRoutine {
+			names = append(names, s.Dropped...)
+		}
+	case TableStatement:
+		if s.Detached != (RelationName{}) {
+			names = append(names, s.Table, s.Detached)
+		}
+	case AttachPartition:
+		names = append(names, s.Partition)
+	case IndexBuildStatement:
+		names = append(names, s.Index)
+	case UnclassifiedAlter:
+		if s.Inherits != (RelationName{}) {
+			names = append(names, s.Inherits)
+		}
+	}
+	return slices.DeleteFunc(names, func(name RelationName) bool { return name == (RelationName{}) })
+}
+
+// KnownNames follows, over a run's statements in order, the names its do bodies leave unknown
+// (NameEffect), by last name, as the guard and CheckAdded judge a name against every relation of
+// its last name.
+type KnownNames struct {
+	seq       int
+	marked    map[string]int // a last name's latest mark, by statement number
+	all       int            // the latest mark of every name, by a placeholder
+	latest    int            // the latest mark of any name
+	recreated []recreation
+}
+
+// recreation is a plain create table's table, the arms within which it holds, and its statement
+// number.
+type recreation struct {
+	table RelationName
+	arms  []int
+	seq   int
+}
+
+// NextText starts a text whose arms are numbered afresh: a recreation within a do body's arms holds
+// no further than that do block.
+func (k *KnownNames) NextText() {
+	k.recreated = slices.DeleteFunc(k.recreated, func(r recreation) bool { return len(r.arms) > 0 })
+}
+
+// Apply moves k to a statement whose effect is e, before the statement is judged: its Before
+// names are unknown from here.
+func (k *KnownNames) Apply(e NameEffect) {
+	k.seq++
+	k.mark(e.Before)
+}
+
+// Settle moves k past the statement Apply moved it to, once it is judged: its After names are
+// unknown from here, and its recreation holds.
+func (k *KnownNames) Settle(e NameEffect) {
+	k.mark(e.After)
+	if e.Recreates != nil {
+		k.recreated = append(k.recreated, recreation{table: *e.Recreates, arms: e.Arms, seq: k.seq})
+	}
+}
+
+func (k *KnownNames) mark(names []RelationName) {
+	for _, name := range names {
+		k.latest = k.seq
+		if name.Placeholder != "" {
+			k.all = k.seq
+			continue
+		}
+		if k.marked == nil {
+			k.marked = map[string]int{}
+		}
+		k.marked[name.Name] = k.seq
+	}
+}
+
+// Seq is the number of the statement k was last moved to.
+func (k *KnownNames) Seq() int { return k.seq }
+
+// Carry makes to unknown where from is unknown for a statement within arms: a rename either check
+// follows moves the relation a do body left unknown to its new name.
+func (k *KnownNames) Carry(from, to RelationName, arms []int) {
+	if to.Known() && k.Unknown(from, arms) {
+		k.mark([]RelationName{to})
+	}
+}
+
+// Mark is the number of the statement that last made name unknown, 0 for none; a placeholder
+// counts every mark.
+func (k *KnownNames) Mark(name RelationName) int {
+	if name.Placeholder != "" {
+		return k.latest
+	}
+	return max(k.all, k.marked[name.Name])
+}
+
+// Recreated is the number of the latest plain create table of name's schema and name that holds
+// for a statement within arms (the create's arms a prefix of arms), and whether one does.
+func (k *KnownNames) Recreated(name RelationName, arms []int) (int, bool) {
+	for i := len(k.recreated) - 1; i >= 0; i-- {
+		r := k.recreated[i]
+		if name.Known() && r.table.Name == name.Name && r.table.Schema == name.Schema && len(r.arms) <= len(arms) && slices.Equal(r.arms, arms[:len(r.arms)]) {
+			return r.seq, true
+		}
+	}
+	return 0, false
+}
+
+// Unknown says whether name is unknown for a statement within arms: a do body made it, or every
+// name, unknown, and no plain create of it since holds there.
+func (k *KnownNames) Unknown(name RelationName, arms []int) bool {
+	mark := k.Mark(name)
+	if mark == 0 {
+		return false
+	}
+	seq, ok := k.Recreated(name, arms)
+	return !ok || seq < mark
+}
+
+// dataStatement says whether st is a statement a body may run at any size: a row write or a read
+// (DML, a call and a perform among them) or a truncate. PL/pgSQL's control, assignments and
+// messages (if, case, loop, return, raise, exit, continue, null, get diagnostics) give the reader no
+// statement.
+func dataStatement(st Statement) bool {
+	switch st.(type) {
+	case DML, Truncate:
+		return true
+	}
+	return false
+}
+
+// bodyForm is st's form as a body refusal names it: bodyRebuild's or bodyMove's where either names
+// one, else the statement's kind and table.
+func bodyForm(st Statement) string {
+	if form := cmp.Or(bodyRebuild(st), bodyMove(st)); form != "" {
+		return form
+	}
+	switch s := st.(type) {
+	case AddColumn:
+		return "add column " + s.Column.Name + " on " + qualifiedName(s.Table)
+	case CreateTable:
+		return "create table " + qualifiedName(s.Table)
+	case TableStatement:
+		return s.Kind.String() + " on " + qualifiedName(s.Table)
+	case NoTable:
+		return s.Head
+	case Unclassified:
+		return cmp.Or(s.Head, "a statement the reader does not know")
+	}
+	return strings.TrimPrefix(fmt.Sprintf("%T", st), "pgmigrate.")
+}
+
+// bodyMove is st's form where it takes a relation away from its name or its tree, or drops a
+// column or a constraint, else "": a rename or a schema move, a drop (a schema's among them), a
+// detach partition, a no inherit, a drop column and a drop constraint.
+func bodyMove(st Statement) string {
+	names := func(relations []RelationName) string {
+		written := make([]string, len(relations))
+		for i, relation := range relations {
+			written[i] = qualifiedName(relation)
+		}
+		return strings.Join(written, ", ")
+	}
+	switch s := st.(type) {
+	case RenameRelation:
+		return "a rename or schema move of " + qualifiedName(s.Relation) + " to " + qualifiedName(s.To)
+	case IndexDropStatement:
+		return "drop index " + names(s.Indexes)
+	case NoTable:
+		switch s.DropKind {
+		case DropTable, DropView, DropMaterializedView, DropForeignTable, DropSequence, DropSchema:
+			return "drop " + s.DropKind.String() + " " + names(s.Dropped)
+		}
+	case TableStatement:
+		switch {
+		case s.Detached != (RelationName{}):
+			return "detach partition " + qualifiedName(s.Detached) + " from " + qualifiedName(s.Table)
+		case s.DropsColumn:
+			return "drop column " + s.Column + " on " + qualifiedName(s.Table)
+		}
+	case DropConstraint:
+		return "drop constraint " + s.Name + " on " + qualifiedName(s.Table)
+	case UnclassifiedAlter:
+		if strings.HasPrefix(s.Words, "no inherit ") {
+			return "alter table " + qualifiedName(s.Table) + " " + s.Words
+		}
+	}
+	return ""
+}
+
+// bodyRebuild is st's form where it builds an index, runs reindex or cluster, or changes a table or
+// an index by a form the guard refuses on a large table, else "": an index build, a reindex, a
+// cluster, an alter index other than of its storage parameters, and each alter table subcommand
+// the guard's allow-list does not admit outright, an added column only where it builds an index or
+// its own text says it rewrites the table (columnRewrite).
+func bodyRebuild(st Statement) string {
+	switch s := st.(type) {
+	case IndexBuildStatement:
+		return buildForm(s)
+	case ReindexTable:
+		return "reindex table " + qualifiedName(s.Table)
+	case ReindexIndex:
+		return "reindex index " + qualifiedName(s.Index)
+	case ClusterTable:
+		return "cluster " + qualifiedName(s.Table)
+	case AlterIndexOther:
+		return "alter index " + qualifiedName(s.Index)
+	case AddIndexConstraint:
+		return "add " + s.Kind.String() + " constraint on " + qualifiedName(s.Table)
+	case TableRewrite:
+		return s.Kind.String() + " on " + qualifiedName(s.Table)
+	case AlterColumnType:
+		return "alter column " + s.Column + " type " + s.Type + " on " + qualifiedName(s.Table)
+	case AttachPartition:
+		return "attach partition " + qualifiedName(s.Partition)
+	case UnclassifiedAlter:
+		return "alter table " + qualifiedName(s.Table) + " " + s.Words
+	case AddColumn:
+		switch form := columnRewrite(s.Column); {
+		case s.Column.Unique:
+			return "add column " + s.Column.Name + " with an inline unique on " + qualifiedName(s.Table)
+		case form != "":
+			return "add column " + s.Column.Name + " " + form + " on " + qualifiedName(s.Table)
+		}
+	}
+	return ""
+}
+
+// columnRewrite is why the text of an added column says it rewrites its table, or builds a
+// primary key's index, else "": it is a primary key, stored generated, identity, of a serial type,
+// or has a default calling a function other than now, statement_timestamp and
+// transaction_timestamp. A domain type is no such form here: text cannot tell one from a base type.
+func columnRewrite(column AddedColumn) string {
+	switch {
+	case column.PrimaryKey:
+		return "a primary key"
+	case column.StoredGenerated:
+		return "stored generated"
+	case column.Identity:
+		return "an identity"
+	case slices.Contains([]string{"serial", "serial4", "bigserial", "serial8", "smallserial", "serial2"}, column.Type):
+		return "of the serial type " + column.Type
+	}
+	for _, call := range column.DefaultCalls {
+		if !slices.Contains([]string{"now", "statement_timestamp", "transaction_timestamp"}, call) {
+			return "with a default that calls " + call
+		}
+	}
+	return ""
 }
 
 // noBuildSubcommands is the closed list of ALTER TABLE subcommands the reader reads as
@@ -773,6 +1174,18 @@ type statementReader struct {
 	// template is set while the reader reads the SQL of a format template, whose placeholders it
 	// wrote as quoted names (templatePlaceholder).
 	template bool
+	// places, where set (ReadWithEffects), holds the bodyPlace of each statement a do body holds, by
+	// index; placed is how many statements place has seen, inDo how many do bodies enclose the
+	// reader, arms the arms that do (enterArm), lastArm the last arm number given, loop the index of
+	// the first statement of the outermost loop enclosing the reader, or -1, and qualified the index
+	// of each create table that writes its table's schema.
+	places    map[int]bodyPlace
+	placed    int
+	inDo      int
+	arms      []int
+	lastArm   int
+	loop      int
+	qualified map[int]bool
 }
 
 // significantTokens is text's tokens but space and comments, as Postgres reads it with
@@ -1399,12 +1812,14 @@ func (s *stmt) create() error {
 	if s.is(i, "or", "replace") {
 		i += 2
 	}
+	temporary := false
 	for s.is(i, "global") || s.is(i, "local") || s.is(i, "temp") || s.is(i, "temporary") || s.is(i, "unlogged") {
+		temporary = temporary || s.is(i, "temp") || s.is(i, "temporary")
 		i++
 	}
 	switch {
 	case s.is(i, "table"):
-		s.createTable(i + 1)
+		s.createTable(i+1, temporary)
 	case s.is(i, "unique"), s.is(i, "index"):
 		s.createIndex(i)
 	case s.is(i, "function"), s.is(i, "procedure"):
@@ -1452,7 +1867,7 @@ func (s *stmt) onTable(kind TableKind, i int) {
 	s.emit(TableStatement{Kind: kind, Table: s.name(on + 1).name}, s.all())
 }
 
-func (s *stmt) createTable(i int) {
+func (s *stmt) createTable(i int, temporary bool) {
 	ifNotExists := s.is(i, "if", "not", "exists")
 	if ifNotExists {
 		i += 3
@@ -1462,7 +1877,10 @@ func (s *stmt) createTable(i int) {
 		s.unclassified()
 		return
 	}
-	st := CreateTable{Table: table.name, IfNotExists: ifNotExists}
+	st := CreateTable{Table: table.name, IfNotExists: ifNotExists, Temporary: temporary || table.name.Schema == "pg_temp"}
+	if s.r.places != nil && len(table.parts) > 1 {
+		s.r.qualified[len(s.r.statements)] = true
+	}
 	if s.find(table.to, "as") < 0 {
 		st.Partitioned = s.find(table.to, "partition", "by") >= 0
 	}
@@ -1935,7 +2353,11 @@ func (s *stmt) alterTable() {
 	case s.is(next, "rename", "to"):
 		s.emit(RenameRelation{Relation: table.name, To: s.renamedTo(table, next+2)}, s.all())
 	case s.is(next, "rename", "constraint"):
-		s.emit(TableStatement{Kind: TableRename, Table: table.name, Constraint: s.single(next + 2)}, s.all())
+		renamed := TableStatement{Kind: TableRename, Table: table.name, Constraint: s.single(next + 2)}
+		if s.is(next+3, "to") {
+			renamed.RenamedTo = s.single(next + 4)
+		}
+		s.emit(renamed, s.all())
 	case s.is(next, "rename"):
 		s.renameColumn(table, next+1)
 	case s.is(next, "set", "schema"):
@@ -1998,7 +2420,7 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 		if s.is(i, "if", "exists") {
 			i += 2
 		}
-		safe("drop column", s.single(i), "")
+		s.emit(TableStatement{Kind: TableSafeAlter, Table: t, Column: s.single(i), DropsColumn: true}, scope)
 	case "alter":
 		s.alterColumn(table, a, b, safe, unclassified)
 	case "validate":
@@ -2038,17 +2460,29 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 		default:
 			unclassified()
 		}
-	case "force", "no", "owner", "replica", "detach":
-		for _, form := range []string{"force row level security", "no force row level security", "owner to", "replica identity", "detach partition"} {
+	case "force", "no", "owner", "replica":
+		for _, form := range []string{"force row level security", "no force row level security", "owner to", "replica identity"} {
 			if s.is(a, strings.Fields(form)...) {
 				safe(form, "", "")
 				return
 			}
 		}
 		unclassified()
+	case "detach":
+		if partition := s.name(a + 2); s.is(a+1, "partition") && partition.ok {
+			s.emit(TableStatement{Kind: TableSafeAlter, Table: t, Detached: partition.name}, scope)
+			return
+		}
+		unclassified()
 	case "attach":
 		if s.is(a+1, "partition") {
 			s.emit(AttachPartition{Table: t, Partition: s.name(a + 2).name}, scope, table.span())
+			return
+		}
+		unclassified()
+	case "inherit":
+		if parent := s.name(a + 1); parent.ok {
+			s.emit(UnclassifiedAlter{Table: t, Words: s.words(a, b), Inherits: parent.name}, scope, table.span())
 			return
 		}
 		unclassified()
@@ -2407,6 +2841,12 @@ func (s *stmt) do() error {
 		return nil
 	}
 	value, ok := literalValue(s.sql, s.toks[body])
+	if ok && (language == "plpgsql" || language == "sql") && s.r.places != nil {
+		s.r.place()
+		s.r.inDo++
+		defer func() { s.r.inDo-- }()
+		defer s.r.enterArm()()
+	}
 	switch {
 	case ok && language == "plpgsql":
 		return s.r.readPlpgsql(value)
@@ -2784,13 +3224,13 @@ func (p *plBody) declarations() map[string]bool {
 }
 
 // block reads a begin … [exception when … then …] end [label]; with the names its declare section
-// declared in scope.
+// declared in scope, its statements and each handler's an arm.
 func (p *plBody) block(declared map[string]bool) error {
 	if err := p.expect("begin"); err != nil {
 		return err
 	}
 	defer p.enter(declared)()
-	if err := p.statements(); err != nil {
+	if err := p.arm(); err != nil {
 		return err
 	}
 	if p.is(p.at, "exception") {
@@ -2801,12 +3241,21 @@ func (p *plBody) block(declared map[string]bool) error {
 				return err
 			}
 			p.at++
-			if err := p.statements(); err != nil {
+			if err := p.arm(); err != nil {
 				return err
 			}
 		}
 	}
 	return p.end()
+}
+
+// arm reads statements up to one of plTerminators as an arm of their own: a branch, a block or an
+// exception handler, which may not run, or not to its end (statementReader.enterArm).
+func (p *plBody) arm() error {
+	if p.r.places != nil {
+		defer p.r.enterArm()()
+	}
+	return p.statements()
 }
 
 // enter makes declared the innermost scope until the func it returns runs.
@@ -2852,13 +3301,13 @@ func (p *plBody) ifStatement() error {
 			return err
 		}
 		p.at++
-		if err := p.statements(); err != nil {
+		if err := p.arm(); err != nil {
 			return err
 		}
 	}
 	if p.is(p.at, "else") {
 		p.at++
-		if err := p.statements(); err != nil {
+		if err := p.arm(); err != nil {
 			return err
 		}
 	}
@@ -2878,21 +3327,30 @@ func (p *plBody) caseStatement() error {
 			return err
 		}
 		p.at++
-		if err := p.statements(); err != nil {
+		if err := p.arm(); err != nil {
 			return err
 		}
 	}
 	if p.is(p.at, "else") {
 		p.at++
-		if err := p.statements(); err != nil {
+		if err := p.arm(); err != nil {
 			return err
 		}
 	}
 	return p.end("case")
 }
 
-// loopBody reads a loop's statements and its end loop [label];
+// loopBody reads a loop's statements and its end loop [label]; where the reader keeps places and
+// no loop encloses this one, its statements' loop is the index of its first statement.
 func (p *plBody) loopBody() error {
+	if r := p.r; r.places != nil && r.loop < 0 {
+		r.place()
+		r.loop = len(r.statements)
+		defer func() {
+			r.place()
+			r.loop = -1
+		}()
+	}
 	if err := p.statements(); err != nil {
 		return err
 	}
