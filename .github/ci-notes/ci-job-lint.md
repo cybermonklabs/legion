@@ -12,7 +12,7 @@ Each lint check is a Bazel test selected by the build graph.
 On a pull request the legs run the reached checks that are sandboxed and whose timeout is short or moderate, and `pr-title` runs Biome and ShellCheck itself ([lint that decides](#lint-that-decides)); a merge group requests every check, and Bazel's cache answers each one whose inputs did not change.
 The Gazelle diff (`//:gazelle_test`), daemon API contract (`//.github/scripts:check_daemon_api_contract`), changed-file ShellCheck (`//.github/scripts:shellcheck_changed`), whole-tree Biome (`//.github/scripts:check_biome_tree`), the TypeScript tests' sleep rule (`//.github/scripts:check_biome_sleeps`) and release notices (`//.github/scripts:go_release_notices`) run as targets.
 Go formatting runs through the `gofmt` targets named in `.github/scripts/gofmt-check.sh`, which check the daemon, tools, skill-scenario and e2e-library Go files.
-The code rules of `packages/envoy/internal/lint` run as `//packages/envoy:code_rules_vet` ([the code-rule vet](#the-code-rule-vet)), and the sleep rule of every Go module's tests as `//.github/scripts:check_test_sleeps` ([the sleep rule of the Go tests](#the-sleep-rule-of-the-go-tests)).
+The code rules of `packages/envoy/internal/lint` run as `//packages/envoy:code_rules_vet` ([the code-rule vet](#the-code-rule-vet)).
 The test inventory is a whole-graph check in the `targets` job or a test leg.
 
 ## Lint that decides
@@ -78,7 +78,7 @@ A clean run's last line is `check-biome-sleeps: sleep policy clean:`, with the c
 
 ## The code-rule vet
 
-The code rules under `packages/envoy/internal/lint` are `go/analysis` analyzers, except the sleep rule of the Go tests ([below](#the-sleep-rule-of-the-go-tests)), and `packages/envoy/cmd/code-rules` is the multichecker of all of them.
+The code rules under `packages/envoy/internal/lint` are `go/analysis` analyzers, and `packages/envoy/cmd/code-rules` is the multichecker of all of them.
 `//packages/envoy:code_rules_vet`, a test-arm64 target, builds that command and runs `go vet -vettool` with it over every package of the module, with `GOOS=linux`, once for each tag set that `.github/scripts/go_build_tags.py . linux <arch>` prints, so it reads every file that linux builds under some tags (`go_code_rules_vet` in `bazel/go/defs.bzl`).
 Its log starts with `code-rules help`, which names every analyzer, and names each tag set before its vet; a finding is a line `<file>:<line>:<column>: <analyzer>: <detail>`, and it fails the target once every set is vetted.
 The target reads the tag sets from the script at run time, so a new tag needs no edit of a BUILD file.
@@ -92,30 +92,6 @@ The tag sets share that one cache within the run, and `code-rules` runs through 
 
 The target is tagged `exclusive`: its go vet compiles several of the module's packages at once, the dispatch API's among them, as the darwin vet does, whose compiles held 11.5 GB at once in a test-x86_64 leg (`packages/envoy/BUILD.bazel`, `go_vet_darwin`).
 So Bazel runs it alone, after the leg's other tests.
-
-## The sleep rule of the Go tests
-
-`packages/envoy/internal/lint/testsleep` holds the rule that a Go test takes no new real-clock sleep: a call of `time.Sleep` or envoy's `testwait.Pause`, either one taken as a value, or a statement that only receives from `time.After` or `time.Tick` (an expression statement, or an assignment or declaration of blanks alone), outside a function literal passed to `synctest.Test` or `testwait.Bubble`.
-It reads every `_test.go` file of the modules of `go.work` (`packages/daemon`, `packages/envoy`, `packages/envoy/infra`, `tools`, and the root module once `go.work` names it) and the Dispatch server's test helper files (under `packages/envoy/internal/dispatch`, `packages/envoy/cmd/dispatch` and `dispatch`), each by its syntax alone, whatever its build constraint, so it compiles nothing and needs no tag set.
-It is no analyzer of `cmd/code-rules`: a typed vet of the four modules took 448 s from an empty build cache on four cores, and the same matcher over the same files' syntax reported the same 859 sleeps at the same lines.
-
-`//.github/scripts:check_test_sleeps`, a test-arm64 target, runs `.github/scripts/check-test-sleeps.sh` through `with-legion-base.sh`, with the `sleeplist` command Bazel built.
-It fails naming the module when `go.work` drops one of the four modules the rule was widened to, or when a module root of `go.work` gave the rule no test file to read or is missing from the target's data.
-A sleep that stays is a line of `packages/envoy/internal/lint/testsleep/sleeps.txt`, `<path> <count> <category> <reason>`; a finding is a line `<file>:<line>[:<column>]: testsleep: <detail>`.
-The target refuses each sleep past its file's allowance, each allowance above the file's sleeps (a change that converts a sleep lowers or deletes its line), and, against the list at `LEGION_BASE_SHA`, a file the base does not list or an allowance above the base's.
-The rule follows the structural moves of `tools/moves/registry` (`tools/moves/README.md`), in the order `main`'s first-parent history applies them, which `sleeplist` reads with git: a file a map put where it is from a file the rule reads is read wherever the map put it, back through every map and whatever its new directory is named, so a moved helper stays a helper.
-Against the base, the target composes the relation from the base to `HEAD` per file: the maps the base did not hold, replayed in order on the paths each step has, and the renames git reports (`git diff -M`).
-Each file the rule read at the base is counted wherever the relation puts it, and the target fails at each such place the head does not read (under `testdata`, a directory go ignores, a module of its own or none, or a neutral name a git rename alone gave a helper, since a git rename leaves no map in the tree for later changes to follow).
-A line keyed by a file's old path counts for the paths the head's maps moved it to, until a change writes the new path into the list; a file git alone renamed must have its lines in `sleeps.txt` and `seed.txt` renamed in the same change, and a file that only takes a listed file's name elsewhere is a new file.
-A split puts every file under its destinations in the shared file's group, and makes each of them read where the shared file was.
-A move group is the files the rule read at the base that a map since the base or git's rename moved, or that the head holds nowhere, with every path the relation takes them to, joined where they share a path; `sleeplist` reads their sleeps at the base with git.
-A change in which a move group holds fewer real-clock sleeps at the head than at the base, while a new file that no file of the base reaches and that the rule does not read holds one, fails at that file, which names the group and the sleeps it lost and asks to record the move (a map in `tools/moves/registry`, or a rename git detects) or to split the change.
-The cost is known: a change that converts a sleep in a moved file and adds unrelated new non-test code that sleeps fails too, and goes in as two changes.
-So a map's pull request, which holds only the map and the trees `legion-carry apply` makes, needs no edit to the list or the rule: the rule's modules come from `go.work`, its server tree includes `dispatch` from the start, a helper stays a helper where a map moves it, and the target's data are the whole tree.
-The categories are `outside-process-or-server` and `timing-as-subject`, the two reasons a sleep may stay for, and two that end: `convertible`, a sleep that waits on something the test can wait for instead, whose reason begins with the issue that carries its conversion (`<carrier>: <what it waits on>: <what to wait for>`) and which leaves only as that sleep is converted, and `pending`, a sleep whose reason is not yet written.
-A `pending` or `convertible` line is allowed only for a file of `seed.txt`, the census at the widening, at most its count there; against the base, a file's `pending` count never rises, a `convertible` sleep comes only from a `pending` one, and a `convertible` sleep leaves only as it is converted, never to a reason.
-The list's first expansion, against a base that holds #6934's list and no seed, also bounds the seed by the census of the base's tree: each file `seed.txt` names holds sleeps at the base, at least as many as its seed count.
-With the no-base fact `CI_COMPARISON_KIND=none` the target judges the list against the seed alone, which proves no shrink-only result; it exits 2 for a base that holds no list, a base that holds #6934's list and a seed, and an unreadable base list, seed, file or rename.
 
 ## Why every buildx step skips the builder's teardown
 

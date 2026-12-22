@@ -1,0 +1,104 @@
+package testsleep_test
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/lint/testsleep"
+)
+
+// baseName names the change base in findings: the test holds the base's bytes and not its commit
+// id, which LEGION_BASE_SHA gives.
+const baseName = "LEGION_BASE_SHA"
+
+// TestList judges the list and the seed alone (testsleep.JudgeList): their form, and their lines
+// against the list and the seed at the change base, which TESTSLEEP_BASE_STATE names as the state
+// file of @testsleep_base (bazel/change_base.bzl) in the runfiles, through the maps since the base in
+// the order they apply, which TESTSLEEP_MOVES names (@moves_since_base's moves.json, moves.bzl).
+// Each package's go_sleep_test judges its files against its lines (defs.bzl). Under state base it
+// compares the list with the base's; under none, the no-base fact of a run that has no base, and
+// under unset, a run that named none, it judges the list against the seed alone, which proves no
+// shrink-only result, but where LEGION_BASE_REQUIRED is 1 (.bazelrc's ci configuration) unset
+// fails, naming LEGION_BASE_SHA. It prints the state it compared under and, last, its result.
+func TestList(t *testing.T) {
+	srcdir := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
+	workspace := os.Getenv("TEST_WORKSPACE")
+	if srcdir == "" || workspace == "" {
+		t.Fatal("TEST_SRCDIR or TEST_WORKSPACE is unset: run bazel test //packages/envoy/internal/lint/testsleep:testsleep_test, or, in a checkout, sleeplist check")
+	}
+	base, compared := changeBase(t, srcdir)
+	fmt.Println("testsleep:", compared)
+	moves, err := os.ReadFile(filepath.Join(srcdir, filepath.FromSlash(os.Getenv("TESTSLEEP_MOVES"))))
+	if err != nil {
+		t.Fatalf("read @moves_since_base's moves.json, which TESTSLEEP_MOVES names: %v", err)
+	}
+	report, err := testsleep.JudgeList(filepath.Join(srcdir, workspace), base, string(moves))
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := ""
+	if len(report.Notes) > 0 {
+		notes = "; " + strings.Join(report.Notes, "; ")
+	}
+	for _, finding := range report.Findings {
+		fmt.Println(finding)
+	}
+	if len(report.Findings) > 0 {
+		t.Fatalf("%d findings, each a line above%s", len(report.Findings), notes)
+	}
+	fmt.Printf("testsleep: the list and the seed pass%s\n", notes)
+}
+
+// changeBase reads @testsleep_base: the list and the seed at the change base under state base,
+// nil for a run with no base, and a line that says which state the test compares under.
+func changeBase(t *testing.T, srcdir string) (*testsleep.Base, string) {
+	t.Helper()
+	rel := os.Getenv("TESTSLEEP_BASE_STATE")
+	if rel == "" || !filepath.IsLocal(filepath.FromSlash(rel)) {
+		t.Fatalf("TESTSLEEP_BASE_STATE must name @testsleep_base's state file as a relative path inside the test's runfiles, got %q", rel)
+	}
+	stateFile := filepath.Join(srcdir, filepath.FromSlash(rel))
+	text, err := os.ReadFile(stateFile)
+	if err != nil {
+		t.Fatalf("read @testsleep_base's state: %v", err)
+	}
+	switch state := strings.TrimSpace(string(text)); state {
+	case "base":
+	case "none":
+		return nil, "@testsleep_base's state is none, the no-base fact CI_COMPARISON_KIND=none"
+	case "unset":
+		if os.Getenv("LEGION_BASE_REQUIRED") == "1" {
+			t.Fatal("no change base: LEGION_BASE_SHA is unset in Bazel's environment, which @testsleep_base reads, and LEGION_BASE_REQUIRED=1 requires one: pass --repo_env=LEGION_BASE_SHA=<commit>, the commit the change lands onto (in a checkout, git merge-base HEAD origin/main)")
+		}
+		return nil, "@testsleep_base's state is unset, as LEGION_BASE_SHA is unset in Bazel's environment: pass --repo_env=LEGION_BASE_SHA=<commit> to compare with a change base"
+	default:
+		t.Fatalf("@testsleep_base's state file %s holds %q, not base, none or unset", stateFile, state)
+	}
+	dir := filepath.Dir(stateFile)
+	want := testsleep.SeedPath + "\n" + testsleep.ListPath + "\n"
+	if paths, err := os.ReadFile(filepath.Join(dir, "paths")); err != nil || string(paths) != want {
+		t.Fatalf("@testsleep_base reads %q at the base (%v), and the test compares %q: name those paths in MODULE.bazel's testsleep_base", paths, err, want)
+	}
+	at := &testsleep.Base{Commit: baseName}
+	for _, each := range []struct {
+		file string
+		text *string
+		has  *bool
+	}{{testsleep.ListPath, &at.List, &at.HasList}, {testsleep.SeedPath, &at.Seed, &at.HasSeed}} {
+		content, err := os.ReadFile(filepath.Join(dir, "files", filepath.FromSlash(each.file)))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			t.Fatalf("read %s at the change base: %v", each.file, err)
+		default:
+			*each.text, *each.has = string(content), true
+		}
+	}
+	return at, "@testsleep_base's state is base: the list and the seed are compared with those at " + baseName
+}

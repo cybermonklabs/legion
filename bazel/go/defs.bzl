@@ -101,6 +101,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "JOB_SERVICE_TAG", "JOB_URLS", "SERVICES", "job_service_urls", "service_data", "service_env", "service_test_tags", "with_job_urls", _job_services_error = "job_services_error")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
+load("//packages/envoy/internal/lint/testsleep:defs.bzl", "go_sleep_test")
 
 # The services a go_test may name (bazel/go/services.bzl, which harness_test and deadline_test
 # read too).
@@ -231,6 +232,9 @@ def all_files():
             srcs = native.glob(["**"], exclude = TEST_EXCLUDED, allow_empty = True),
             visibility = ["//visibility:public"],
         )
+    # The package's Go sleep test (packages/envoy/internal/lint/testsleep/defs.bzl).
+    if not native.existing_rule("go_sleep_test"):
+        go_sleep_test()
     if not native.existing_rule("go_files"):
         # Empty where the package holds only tests, or no Go at all.
         native.filegroup(

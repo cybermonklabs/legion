@@ -26,7 +26,7 @@ Each name is then answered by the real program elsewhere on `PATH`, such as an i
 `//packages/envoy:go_vet_linux` runs the full untagged `go vet ./...` with the declared Go SDK on Linux.
 It keeps the analysis that native `go test` ran before each package's tests; rules_go's `go_test` runs no vet.
 `//packages/envoy:code_rules_vet` runs the module's code-rule analyzers (`packages/envoy/internal/lint`, through `cmd/code-rules`) as `go vet -vettool` on Linux, once for each tag set `.github/scripts/go_build_tags.py . linux <arch>` prints, from an empty Go build cache ([the lint notes](../../.github/ci-notes/ci-job-lint.md#the-code-rule-vet)).
-`//.github/scripts:check_test_sleeps` runs the sleep rule of every Go module's tests (`packages/envoy/internal/lint/testsleep`) over each test file's syntax, against the list `sleeps.txt` and the list at `LEGION_BASE_SHA` ([the lint notes](../../.github/ci-notes/ci-job-lint.md#the-sleep-rule-of-the-go-tests)).
+Each package that holds a Go file has a `small` test `:go_sleep_test` (`packages/envoy/internal/lint/testsleep/defs.bzl`), which runs the sleep rule of the Go tests over the package's test files, whatever their build tags, against its lines of `sleeps.txt`; `//packages/envoy/internal/lint/testsleep:testsleep_test` holds `sleeps.txt` and `seed.txt` to their form and to the list and seed at `LEGION_BASE_SHA` (pass `--repo_env=LEGION_BASE_SHA=<commit>`), and with no base judges the list against the seed alone.
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
 the target `//:gazelle_test` fails on drift, and `.github/scripts/graph-checks.sh` runs `bazel/test-inventory.sh` once in each run that selects tests.

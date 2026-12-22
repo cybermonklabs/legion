@@ -13,13 +13,18 @@
 // testdata directory, a directory go ignores (a name that starts with . or _), node_modules or a
 // module of its own, and no file go ignores. It reads each file on its syntax alone, whatever its
 // build constraint, so a file no tag set of CI compiles (a //go:build race file, an odatrace one)
-// is read too. It follows the structural moves of tools/moves/registry (Scope.Reads): a file a map
-// put where it is from a file the rule reads is read wherever the map put it, back through every
-// map, so a moved helper stays a helper whatever its new name. Against a change's base it composes
-// the relation from the base to the head per file, the maps the base did not hold in apply order
-// and git's renames (Scope.CarryFrom): each file the rule read at the base is counted, and must be
-// read, wherever the relation puts it (Scope.Unread), and a list line follows its file through the
-// relation (Groups).
+// is read too. A package's test reads its files by their path (Scope.Reads, with no map): a helper
+// that a move puts in a directory whose path makes no helper of it is a helper again only once
+// HelperPackages names its new directory. The list follows the maps of tools/moves/registry since
+// the change's base, in the order main's first-parent history applies them, which
+// @moves_since_base reads at fetch time (moves.bzl): a line of the base keyed by a file's old path
+// counts for each path the maps took it to (Groups) when the list is compared with the base's, so a
+// change that records a move renames the lines of each file it moves. Only a map
+// records a move: a file git alone renamed is a new file, which the list at the change's base does
+// not name, so a rename of a file that holds a sleep fails until a map in tools/moves/registry
+// records it. The rule does not see a sleep that a change moves out of a file it reads into a new
+// non-test file of a package that is no test helper package, since it reads no such file at the
+// base or the head.
 //
 // A real-clock sleep is a call of time.Sleep or of envoy's internal/testwait.Pause; each other
 // reference that takes either function as a value (f := time.Sleep, Sleep: time.Sleep,
@@ -39,9 +44,15 @@
 // shadows an import is read as the import.
 //
 // The sleeps that stay are listed in sleeps.txt, beside this file, each file with its count and its
-// reason (ParseList says the form); the command sleeplist judges the tree against it (Check) and the
-// list against the list of the change's base (Compare), and the Bazel test
-// //.github/scripts:check_test_sleeps runs it.
+// reason (ParseList says the form). Each package that holds a Go file has its own small Bazel test,
+// go_sleep_test (defs.bzl, which bazel/go/defs.bzl's all_files() calls): it judges the package's
+// files that the rule reads, whatever their build constraint, against the package's lines of the
+// list (JudgePackage), and its data are those files, those lines and go.work, so an edit reruns only
+// the tests of the packages whose files or lines it changed, and an edit of go.work reruns them all.
+// A line of a package that no longer holds a Go file is judged by no test. The list's own test,
+// :testsleep_test (list_test.go), judges the list and the seed by their form and against those at
+// the change's base (JudgeList, Compare), which @testsleep_base holds, keyed on LEGION_BASE_SHA
+// (bazel/change_base.bzl). The command sleeplist makes both judgments over a whole checkout.
 package testsleep
 
 import (

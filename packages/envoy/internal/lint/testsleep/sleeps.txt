@@ -2,10 +2,10 @@
 # packages/envoy, packages/envoy/infra, tools) and the Dispatch server's test helpers: one line for
 # each file and category, "<path> <count> <category> <reason>", sorted by path and then by category.
 # A file's allowance is the sum of its lines' counts. testsleep (internal/lint/testsleep) says the
-# form, and the Bazel test //.github/scripts:check_test_sleeps refuses each sleep past a file's
-# allowance, each allowance above the file's sleeps, and any line or count the list at the change's
-# base does not hold. The list only gets shorter: a pull request that converts a sleep lowers or
-# deletes its line.
+# form; each package's Bazel test :go_sleep_test refuses each sleep past a file's allowance and each
+# allowance above the file's sleeps, and :testsleep_test here any line or count the list at the
+# change's base does not hold. The list only gets shorter: a pull request that converts a sleep
+# lowers or deletes its line.
 #
 # outside-process-or-server: a wait for an outside process or server. timing-as-subject: a span of
 # time that is the test's subject. Two categories last only until their work is done: convertible,

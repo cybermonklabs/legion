@@ -2,7 +2,6 @@ package testsleep
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"go/parser"
 	"go/token"
@@ -11,8 +10,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 // WorkPath is go.work and RegistryDir the directory of the structural moves' maps
@@ -26,11 +28,10 @@ const (
 // widened to, so that a go.work that dropped one would leave its tests unread.
 var requiredModules = []string{"packages/daemon", "packages/envoy", "packages/envoy/infra", "tools"}
 
-// The rule's scope is go.work's modules (Scope), the Dispatch server tree below, the helper
-// packages below and the moves of RegistryDir. A move of the Dispatch server's files, which a map
-// of RegistryDir records, needs no change here or in the list: a file a map took from a file the
-// rule reads is read wherever the map put it (Scope.Reads), and a list line follows a file through
-// the maps (Groups).
+// The rule's scope is go.work's modules (Scope), the Dispatch server tree below and the helper
+// packages below. A list line follows its file through the moves of RegistryDir since a change's
+// base (WithMoves, Groups), so a change that records a move renames the lines of each file it
+// moves, and the list's comparison with the base's joins the two names.
 var (
 	// serverTree is the Dispatch server tree, relative to the repository root, where the rule
 	// reads test helper packages' non-test files too: the trees of packages/envoy, and dispatch,
@@ -56,18 +57,14 @@ const member = "\x00.go"
 
 // Scope is one tree as the rule reads it: its .go and go.mod files, each by its path relative to
 // the tree's root with slashes; the Go modules its go.work uses, each by its directory ("." for
-// the root module, which counts once go.work names it) with its line; and the maps of RegistryDir,
-// in the order main's first-parent history applies them. It remembers each file it judged
-// (Reads).
+// the root module, which counts once go.work names it) with its line; and the maps of RegistryDir
+// that a list line follows, in the order they apply (WithMoves).
 type Scope struct {
 	root    string
 	files   map[string]bool
 	sorted  []string
 	modules map[string]int
 	maps    []move
-	read    map[string]bool
-	asking  map[string]bool
-	held    map[string]bool
 }
 
 // move is one map of RegistryDir, as far as the rule follows it: its id, kind, sources and
@@ -81,11 +78,9 @@ type move struct {
 }
 
 // ReadScope reads the tree whose root is root: its .go and go.mod files (a walk that skips .git and
-// node_modules), go.work's use directives, and each map of RegistryDir in the order order gives
-// their ids, the order main's first-parent history adds them (tools/moves/README.md, "The map"). A
-// go.work it cannot read, a map it cannot read, of a kind it does not follow or whose id order does
-// not hold, are errors.
-func ReadScope(root string, order []string) (Scope, error) {
+// node_modules) and go.work's use directives. It follows no map (WithMoves). A go.work it cannot
+// read is an error.
+func ReadScope(root string) (Scope, error) {
 	files := map[string]bool{}
 	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -107,19 +102,7 @@ func ReadScope(root string, order []string) (Scope, error) {
 	if err != nil {
 		return Scope{}, err
 	}
-	return newScope(root, files, order)
-}
-
-// ReadBaseScope reads a base: its files are paths, one a line as git ls-tree -r --name-only prints
-// them, and dir holds the base's go.work and the manifests of its registry; order is ReadScope's.
-func ReadBaseScope(dir, paths string, order []string) (Scope, error) {
-	files := map[string]bool{}
-	for line := range strings.SplitSeq(paths, "\n") {
-		if line != "" && tracked(line) {
-			files[line] = true
-		}
-	}
-	return newScope(dir, files, order)
+	return newScope(root, files)
 }
 
 // tracked is whether the rule keeps the path of file in a Scope: a .go file or a go.mod file.
@@ -127,7 +110,7 @@ func tracked(file string) bool {
 	return strings.HasSuffix(file, ".go") || path.Base(filepath.ToSlash(file)) == "go.mod"
 }
 
-func newScope(root string, files map[string]bool, order []string) (Scope, error) {
+func newScope(root string, files map[string]bool) (Scope, error) {
 	work, err := os.ReadFile(filepath.Join(root, WorkPath))
 	if err != nil {
 		return Scope{}, err
@@ -136,60 +119,31 @@ func newScope(root string, files map[string]bool, order []string) (Scope, error)
 	if err != nil {
 		return Scope{}, err
 	}
-	manifests, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(RegistryDir), "*", "manifest.json"))
-	if err != nil {
-		return Scope{}, err
+	return Scope{root: root, files: files, sorted: slices.Sorted(maps.Keys(files)), modules: modules}, nil
+}
+
+// WithMoves answers the scope following the maps of RegistryDir that moves holds, in the order they
+// apply: a JSON array of their manifests, as moves.bzl writes the maps since a change's base in the
+// order main's first-parent history applies them. A list line follows its file through them
+// (Groups). A map of a kind the rule does not follow, or whose sources and destinations do not
+// pair, is an error.
+func (s Scope) WithMoves(moves string) (Scope, error) {
+	if err := json.Unmarshal([]byte(moves), &s.maps); err != nil {
+		return s, fmt.Errorf("the maps since the base: %w", err)
 	}
-	byID := map[string]move{}
-	for _, manifest := range manifests {
-		content, err := os.ReadFile(manifest)
-		if err != nil {
-			return Scope{}, err
-		}
-		var each move
-		if err := json.Unmarshal(content, &each); err != nil {
-			return Scope{}, fmt.Errorf("%s: %w", manifest, err)
-		}
+	for i, each := range s.maps {
+		each.manifest = path.Join(RegistryDir, each.ID, "manifest.json")
 		switch each.Kind {
 		case "file_rename", "file_split", "go_decl_extract":
 		default:
-			return Scope{}, fmt.Errorf("%s: the map's kind %q is none that the rule follows", manifest, each.Kind)
+			return s, fmt.Errorf("%s: the map's kind %q is none that the rule follows", each.manifest, each.Kind)
 		}
 		if len(each.Sources) == 0 || len(each.Sources) != len(each.Destinations) && each.Kind != "file_split" {
-			return Scope{}, fmt.Errorf("%s: the map pairs %d sources with %d destinations", manifest, len(each.Sources), len(each.Destinations))
+			return s, fmt.Errorf("%s: the map pairs %d sources with %d destinations", each.manifest, len(each.Sources), len(each.Destinations))
 		}
-		relative, err := filepath.Rel(root, manifest)
-		if err != nil {
-			return Scope{}, err
-		}
-		each.manifest = filepath.ToSlash(relative)
-		byID[path.Base(path.Dir(each.manifest))] = each
+		s.maps[i] = each
 	}
-	var moves []move
-	for _, id := range order {
-		if each, ok := byID[id]; ok {
-			moves = append(moves, each)
-			delete(byID, id)
-		}
-	}
-	if len(byID) > 0 {
-		return Scope{}, fmt.Errorf("main's first-parent history gives no order to the maps %s, so their order among the moves is unknown", strings.Join(slices.Sorted(maps.Keys(byID)), ", "))
-	}
-	return Scope{root: root, files: files, sorted: slices.Sorted(maps.Keys(files)), modules: modules, maps: moves, read: map[string]bool{}, asking: map[string]bool{}, held: map[string]bool{}}, nil
-}
-
-// RegistryIDs answers the ids of the maps of RegistryDir that the tree at root holds, each the name
-// of a directory that holds a manifest.json.
-func RegistryIDs(root string) ([]string, error) {
-	manifests, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(RegistryDir), "*", "manifest.json"))
-	if err != nil {
-		return nil, err
-	}
-	var ids []string
-	for _, manifest := range manifests {
-		ids = append(ids, filepath.Base(filepath.Dir(manifest)))
-	}
-	return ids, nil
+	return s, nil
 }
 
 // parseWork reads the module directories of go.work's use directives, a single one or a block,
@@ -219,103 +173,10 @@ func parseWork(work string) (map[string]int, error) {
 }
 
 // Reads is whether the rule reads the file at file (relative to the repository root) in this tree:
-// a file it can read where it is (eligible), of the class the rule reads (class).
+// a file it can read where it is (eligible), of the class the rule reads by its path (pathClass).
+// No map gives a class: a moved helper is one by its new path, or by a line of HelperPackages.
 func (s Scope) Reads(file string) bool {
-	return s.eligible(file) && s.class(file)
-}
-
-// class is whether file is of the class the rule reads, by its path (pathClass), or because a map
-// of the tree's registry put it where it is from a file of that class, which the rule judges the
-// same way, back through every map, wherever the earlier path was: a class travels with the file. A
-// rename takes each path at or below its source to the same place at or below its destination; a
-// split takes its shared file to each file under its destinations; a declaration extract takes
-// each test file it names to its own destination, and the non-test files of its source package to
-// the file that receives the declarations, so that file is of the class when the package held a
-// non-test file of it then (packageHeldHelper). The tree keeps no record of a rename git alone
-// made, so a git rename gives no class.
-func (s Scope) class(file string) bool {
-	if known, ok := s.read[file]; ok {
-		return known
-	}
-	if s.asking[file] {
-		return false
-	}
-	s.asking[file] = true
-	class := s.pathClass(file) || s.classByMaps(file)
-	delete(s.asking, file)
-	s.read[file] = class
-	return class
-}
-
-func (s Scope) classByMaps(file string) bool {
-	for index, m := range s.maps {
-		switch m.Kind {
-		case "file_rename":
-			for i, destination := range m.Destinations {
-				if rest, ok := under(file, destination); ok && s.class(m.Sources[i]+rest) {
-					return true
-				}
-			}
-		case "file_split":
-			for _, destination := range m.Destinations {
-				if _, ok := under(file, destination); ok && s.class(m.Sources[0]) {
-					return true
-				}
-			}
-		case "go_decl_extract":
-			for i := 1; i < len(m.Sources); i++ {
-				if file == m.Destinations[i] && s.class(m.Sources[i]) {
-					return true
-				}
-			}
-			if file == m.Destinations[0] && s.packageHeldHelper(m.Sources[0], index) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// packageHeldHelper is whether the package of the directory dir held a non-test file of the class
-// when the map at index took declarations out of it: a file the directory's own path gives the
-// class, a non-test file an earlier map put directly in it, or a non-test file of the tree still
-// directly in it. Test files do not count: nearly every package holds one, and a declaration moves
-// from a non-test file.
-func (s Scope) packageHeldHelper(dir string, index int) bool {
-	key := fmt.Sprintf("%d %s", index, dir)
-	if known, ok := s.held[key]; ok {
-		return known
-	}
-	s.held[key] = false
-	held := s.class(dir + "/" + member)
-	for _, m := range s.maps[:index] {
-		if held {
-			break
-		}
-		for i, destination := range m.Destinations {
-			switch {
-			case m.Kind == "file_rename" && destination == dir:
-				held = s.class(m.Sources[i] + "/" + member)
-			case m.Kind == "file_rename" && path.Dir(destination) == dir && strings.HasSuffix(destination, ".go") && !strings.HasSuffix(destination, "_test.go"):
-				held = s.class(destination)
-			case m.Kind == "file_split" && destination == dir:
-				held = s.class(m.Sources[0])
-			case m.Kind == "go_decl_extract" && i == 0 && path.Dir(destination) == dir:
-				held = s.class(destination)
-			}
-			if held {
-				break
-			}
-		}
-	}
-	for _, file := range s.sorted {
-		if held {
-			break
-		}
-		held = path.Dir(file) == dir && strings.HasSuffix(file, ".go") && !strings.HasSuffix(file, "_test.go") && s.class(file)
-	}
-	s.held[key] = held
-	return held
+	return s.eligible(file) && s.pathClass(file)
 }
 
 // eligible is whether a file at file is one the rule can read where it is: a .go file of a module
@@ -423,26 +284,34 @@ func (s Scope) ReadFiles() []string {
 	return out
 }
 
-// Census parses each file of files that the tree's root holds (relative to it), and answers each
-// one that holds a real-clock sleep, with its sleeps in the order they are written, and each
-// module's directory with the count of the test files of files the rule reads there. A file it
-// cannot parse is an error that names it.
+// Census parses each file of files, relative to the tree's root, and answers each one that holds a
+// real-clock sleep, with its sleeps in the order they are written, and each module's directory
+// with the count of the test files of files the rule reads there. It parses on every processor:
+// the four modules hold some ten thousand test files, and the Bazel test that reads them is small.
+// A file it cannot parse is an error that names it.
 func (s Scope) Census(files []string) (map[string][]Sleep, map[string]int, error) {
+	found := make([][]Sleep, len(files))
+	failed := make([]error, len(files))
+	var next atomic.Int64
+	var workers sync.WaitGroup
+	for range runtime.GOMAXPROCS(0) {
+		workers.Go(func() {
+			for i := int(next.Add(1) - 1); i < len(files); i = int(next.Add(1) - 1) {
+				found[i], failed[i] = s.sleepsOf(files[i])
+			}
+		})
+	}
+	workers.Wait()
 	census, tests := map[string][]Sleep{}, map[string]int{}
-	for _, file := range files {
-		name := filepath.Join(s.root, filepath.FromSlash(file))
-		if _, err := os.Stat(name); errors.Is(err, fs.ErrNotExist) {
-			continue
+	for i, file := range files {
+		if failed[i] != nil {
+			return nil, nil, failed[i]
 		}
 		if strings.HasSuffix(file, "_test.go") && s.Reads(file) {
 			tests[s.moduleOf(file)]++
 		}
-		found, err := s.sleepsOf(file)
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(found) > 0 {
-			census[file] = found
+		if len(found[i]) > 0 {
+			census[file] = found[i]
 		}
 	}
 	return census, tests, nil
@@ -475,28 +344,43 @@ func parseSleeps(name string, src any) ([]Sleep, error) {
 	return out, nil
 }
 
-// Coverage judges the rule's reach: go.work uses each of requiredModules, each module it uses gave
-// the rule at least one test file, as tests (Census) counts them, and, where data is not "", the
-// directory of a Bazel test's data, each module's go.mod is there, since a target runs again only
-// for a change to its data. Each finding names the module root, at its line of go.work.
-func (s Scope) Coverage(tests map[string]int, data string) []string {
+// Required judges go.work: it uses each of requiredModules. The finding names go.work.
+func (s Scope) Required() []string {
 	var findings []string
 	for _, dir := range requiredModules {
 		if _, used := s.modules[dir]; !used {
 			findings = append(findings, fmt.Sprintf("%s:1: testsleep: go.work uses no module root %s, whose tests the rule must read", WorkPath, dir))
 		}
 	}
+	return findings
+}
+
+// Coverage judges a whole tree's reach: go.work uses each of requiredModules (Required), and each
+// module it uses gave the rule at least one test file, as tests (Census) counts them. Each finding
+// about a module names its root, at its line of go.work.
+func (s Scope) Coverage(tests map[string]int) []string {
+	findings := s.Required()
 	for _, dir := range slices.Sorted(maps.Keys(s.modules)) {
-		at := fmt.Sprintf("%s:%d: testsleep: the module root %s", WorkPath, s.modules[dir], dir)
 		if tests[dir] == 0 {
-			findings = append(findings, at+" gave the rule no test file to read: the run's tree lacks its directory or its tests")
-		}
-		if data == "" {
-			continue
-		}
-		if _, err := os.Stat(filepath.Join(data, filepath.FromSlash(dir), "go.mod")); err != nil {
-			findings = append(findings, at+" is missing from the target's data, so a change to its tests would not run the target again")
+			findings = append(findings, fmt.Sprintf("%s:%d: testsleep: the module root %s gave the rule no test file to read: the run's tree lacks its directory or its tests", WorkPath, s.modules[dir], dir))
 		}
 	}
 	return findings
+}
+
+// Helper is whether the rule reads the non-test Go files of the directory dir by its path alone
+// (pathClass): a test helper package of the Dispatch server tree.
+func (s Scope) Helper(dir string) bool {
+	return s.pathClass(dir + "/" + member)
+}
+
+// naming answers the scope with paths as its files: the tree as a list sees it, which holds the
+// files that its lines name.
+func (s Scope) naming(paths []string) Scope {
+	s.files = map[string]bool{}
+	for _, file := range paths {
+		s.files[file] = true
+	}
+	s.sorted = slices.Sorted(maps.Keys(s.files))
+	return s
 }

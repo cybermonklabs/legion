@@ -4,7 +4,7 @@
 // //packages/envoy:code_rules_vet, once for each linux build tag set, so a change that breaks a
 // rule fails there with the file, the line and the analyzer's name. The sleep rule of the tests of
 // every Go module, internal/lint/testsleep, is no analyzer: it reads files by their syntax alone,
-// and the Bazel test //.github/scripts:check_test_sleeps runs it over the modules of go.work.
+// and each package's Bazel test go_sleep_test (internal/lint/testsleep/defs.bzl) runs it there.
 package lint
 
 import (

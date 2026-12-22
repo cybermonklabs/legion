@@ -1,0 +1,187 @@
+package testsleep
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+)
+
+// NoBase is the note of a run with no base: what it judged in place of the list at the base.
+const NoBase = "no base: the list is judged against the seed alone, which proves no shrink-only result"
+
+// Report is what a judgment found: each finding, one line in the form
+// "<file>[:<line>[:<column>]]: testsleep: <detail>"; the notes, what it did not judge and why; and
+// the census, the files the rule read that hold a real-clock sleep and their sleeps.
+type Report struct {
+	Findings      []string
+	Notes         []string
+	Files, Sleeps int
+}
+
+// Run is a judgment of a whole tree, a checkout, by the rule: what each directory's sleep test
+// (JudgePackage) and the list's test (JudgeList) judge, in one run.
+type Run struct {
+	// Root is the checkout's root.
+	Root string
+	// Base is the list and the seed at the change's base, nil for a run with no base.
+	Base *Base
+	// Moves is the maps since the base in the order they apply (Scope.WithMoves), "" for none.
+	Moves string
+}
+
+// Judge reads the tree at Root (ReadScope), the list and the seed there, and judges each file
+// against its lines (Check), the rule's reach (Scope.Coverage), and the list as JudgeList does. A
+// list or seed it cannot parse is a finding. A tree, a map or a base list or seed it cannot read is
+// an error.
+func (r Run) Judge() (Report, error) {
+	var report Report
+	tree, err := ReadScope(r.Root)
+	if err != nil {
+		return report, fmt.Errorf("cannot read the tree %s: %w", r.Root, err)
+	}
+	census, tests, err := tree.Census(tree.ReadFiles())
+	if err != nil {
+		return report, fmt.Errorf("cannot read the tree %s: %w", r.Root, err)
+	}
+	report.count(census)
+	list, seed, ok := readLists(tree, r.Root, &report)
+	if !ok {
+		return report, nil
+	}
+	report.Findings = append(Check(census, list, tree.Groups()), tree.Coverage(tests)...)
+	return report, judgeList(tree, list, seed, r.Base, r.Moves, &report)
+}
+
+// JudgeList judges the list and the seed alone, as the files at root hold them with go.work: their
+// form (ParseList, ParseSeed), go.work's modules (Scope.Required), the list's Pending and
+// Convertible lines against the seed (SeedLines), and the list and the seed against those at base
+// (Compare), following moves, the maps since the base in the order they apply (Scope.WithMoves), or,
+// with no base, the list against the seed alone (SeedBound). A list or seed it cannot parse is a
+// finding; go.work, a map or a base list or seed it cannot read is an error.
+func JudgeList(root string, base *Base, moves string) (Report, error) {
+	var report Report
+	tree, err := ReadScope(root)
+	if err != nil {
+		return report, fmt.Errorf("cannot read go.work under %s: %w", root, err)
+	}
+	list, seed, ok := readLists(tree, root, &report)
+	if !ok {
+		return report, nil
+	}
+	report.Findings = tree.Required()
+	return report, judgeList(tree, list, seed, base, moves, &report)
+}
+
+// JudgePackage judges the files of the directory dir (relative to root, the repository's root or the
+// directory of a Bazel test's data) that the rule reads, against rows, the list's lines for dir
+// (Rows): each sleep past its file's allowance and each allowance above its file's sleeps (Check),
+// so a line whose file the directory no longer holds, or holds where the rule does not read it,
+// fails. helper is whether the test took the directory's non-test Go files, which must be whether
+// the rule reads them (Scope.Helper). Rows it cannot parse are a finding; a file it cannot read is
+// an error.
+func JudgePackage(root, dir, rows string, helper bool) (Report, error) {
+	var report Report
+	tree, err := ReadScope(root)
+	if err != nil {
+		return report, fmt.Errorf("cannot read the package %s: %w", dir, err)
+	}
+	if reads := tree.Helper(dir); reads != helper {
+		took := map[bool]string{true: "its test files and its non-test Go files", false: "its test files alone"}
+		report.Findings = append(report.Findings, fmt.Sprintf("%s/defs.bzl: testsleep: the rule reads %s of %s, and its go_sleep_test takes %s: make the package's entry of _HELPERS agree with HelperPackages", path.Dir(ListPath), took[reads], dir, took[helper]))
+	}
+	var files []string
+	for _, file := range tree.ReadFiles() {
+		if path.Dir(file) == dir {
+			files = append(files, file)
+		}
+	}
+	census, _, err := tree.Census(files)
+	if err != nil {
+		return report, err
+	}
+	report.count(census)
+	list, err := tree.ParseList(rows)
+	if err != nil {
+		report.Findings = append(report.Findings, fmt.Sprintf("%s: testsleep: the lines of %s: %v", ListPath, dir, err))
+		return report, nil
+	}
+	report.Findings = append(report.Findings, Check(census, list, tree.Groups())...)
+	return report, nil
+}
+
+// judgeList judges list and seed by their form and against base (JudgeList), into report. The tree
+// it follows moves through holds the files the list and the seed name.
+func judgeList(tree Scope, list []Line, seed Seed, base *Base, moves string, report *Report) error {
+	named := map[string]bool{}
+	for _, line := range list {
+		named[line.Path] = true
+	}
+	for file := range seed {
+		named[file] = true
+	}
+	tree, err := tree.naming(slices.Collect(maps.Keys(named))).WithMoves(cmp.Or(moves, "[]"))
+	if err != nil {
+		return err
+	}
+	groups := tree.Groups()
+	report.Findings = append(report.Findings, SeedLines(list, seed)...)
+	if base == nil {
+		report.Notes = append(report.Notes, NoBase)
+		if seed != nil {
+			report.Findings = append(report.Findings, SeedBound(list, seed, groups)...)
+		}
+		return nil
+	}
+	compared, note, err := Compare(list, seed, *base, groups)
+	if err != nil {
+		return err
+	}
+	report.Findings = append(report.Findings, compared...)
+	if note != "" {
+		report.Notes = append(report.Notes, note)
+	}
+	return nil
+}
+
+// readLists reads and parses the list and the seed at root; where either does not parse, it puts the
+// reason in report's findings and answers false.
+func readLists(tree Scope, root string, report *Report) ([]Line, Seed, bool) {
+	list, listErr := readList(root, ListPath, tree.ParseList)
+	seed, seedErr := readList(root, SeedPath, tree.ParseSeed)
+	for _, each := range []struct {
+		file string
+		err  error
+	}{{ListPath, listErr}, {SeedPath, seedErr}} {
+		if each.err != nil {
+			report.Findings = append(report.Findings, fmt.Sprintf("%s: testsleep: %v", each.file, each.err))
+		}
+	}
+	return list, seed, listErr == nil && seedErr == nil
+}
+
+// count puts the census's files and sleeps in the report.
+func (report *Report) count(census map[string][]Sleep) {
+	for _, found := range census {
+		report.Files++
+		report.Sleeps += len(found)
+	}
+}
+
+// readList reads and parses the file at file, relative to root; a missing file is (zero, nil).
+func readList[T any](root, file string, parse func(string) (T, error)) (T, error) {
+	var zero T
+	content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return zero, nil
+	}
+	if err != nil {
+		return zero, err
+	}
+	return parse(string(content))
+}

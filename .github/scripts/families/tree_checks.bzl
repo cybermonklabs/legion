@@ -614,40 +614,6 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-arm64: testsleep's rule over the tests of every Go module (check-test-sleeps.sh says
-    # how): no real-clock sleep past packages/envoy/internal/lint/testsleep/sleeps.txt, whose
-    # allowances only shrink against the list at the base, LEGION_BASE_SHA, which with-legion-base.sh
-    # hands it; git fetches a file of the base that the blobless checkout lacks as it reads it
-    # (requires-network). It runs the sleeplist Bazel built, which reads each test file of go.work's
-    # modules by its syntax and compiles none, and follows the moves of tools/moves/registry. Its data
-    # are the whole tree, so that a move of files or a new module needs no change here. It
-    # passed in 4.2 s on 4 cores of a c4a-standard-8 (builds Job legion-rt-fkdfj, run
-    # 20261218T212659Z-4f9b3813709c-1792): the short timeout holds it.
-    harness_test(
-        name = "check_test_sleeps",
-        timeout = "short",
-        src = "with-legion-base.sh",
-        args = [
-            "TEST_SLEEPS_BASE",
-            ".github/scripts/check-test-sleeps.sh",
-        ],
-        checkout = True,
-        data = [
-            "check-test-sleeps.sh",
-            "//:tree",
-            "//packages/envoy/internal/lint/testsleep/sleeplist",
-        ],
-        env = {"TEST_SLEEPS_CHECK": "$(rootpath //packages/envoy/internal/lint/testsleep/sleeplist)"},
-        env_inherit = [
-            "CI_COMPARISON_KIND",
-            "LEGION_BASE_SHA",
-        ],
-        tags = [
-            "no-sandbox",
-            "requires-network",
-        ],
-    )
-
     # Job test-arm64: "Dispatch reaches Envoy through public packages" (dispatch-boundary.sh says
     # how), in packages/envoy. The host go installs golangci-lint and fetches the modules the job's
     # module cache lacks: no-sandbox, requires-network. It chooses check or check --exact from the

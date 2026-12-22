@@ -180,17 +180,21 @@ that linux builds under some tags. It starts from an empty `GOCACHE` under its o
 root).
 
 The sleep rule of the tests, `internal/lint/testsleep`, is no analyzer: it reads every test file
-of the repository's four Go modules by its syntax, and `.github/scripts/check-test-sleeps.sh`
-runs it (the Bazel test `//.github/scripts:check_test_sleeps`). A sleep that stays is a line of
-`internal/lint/testsleep/sleeps.txt` with its reason; a change that removes one lowers or deletes
-its line. Run it from the repository root with `CI_COMPARISON_KIND=none
-.github/scripts/check-test-sleeps.sh`, or with `TEST_SLEEPS_BASE=<commit>` to compare the list
-with that commit's.
+of the repository's four Go modules by its syntax. Each package that holds a Go file has a Bazel
+test `:go_sleep_test` that judges the package's files against its lines of
+`internal/lint/testsleep/sleeps.txt`, and `//packages/envoy/internal/lint/testsleep:testsleep_test`
+judges the list itself. A sleep that stays is a line of the list with its reason; a change that
+removes one lowers or deletes its line. Run the list's test with
+`--repo_env=LEGION_BASE_SHA=<commit>` to compare the list with that commit's; without a base it
+judges the list against `seed.txt` alone. `sleeplist check -root <checkout>` makes both judgments
+over a whole checkout outside Bazel, and `sleeplist census -root <checkout>` prints the census
+`seed.txt` is held to.
 
 When first widening the Dispatch-only list, `seed.txt` must equal the census of the exact
 base commit, and `sleeps.txt` must equal the merged tree's census.
 Recount after merging that base, keep existing reasons, and give each new or increased entry
-a reason grounded in its source before running the check against that same base.
+a reason grounded in its source; the test does not read the base's census, so compare
+`sleeplist census` over a checkout of that base with `seed.txt`.
 After the first expansion, both inventories keep their shrink-only rules.
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
