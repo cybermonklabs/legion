@@ -725,7 +725,7 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *record.PullRequest, now time.Time) (*record.WaitChangeEnd, error) {
 	issue := s.issue
 	if ownMergeTakes(issue, pr) {
-		if err := e.store.KeepOwnMerge(ctx, tx, pr.Repo, pr.Number, issue.Generation); err != nil {
+		if err := e.store.KeepOwnMerge(ctx, tx, issue.Key, pr.Repo, pr.Number, issue.Generation); err != nil {
 			return nil, err
 		}
 	}

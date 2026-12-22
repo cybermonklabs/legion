@@ -154,7 +154,7 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	if pr.State == PullRequestMerged {
-		if err := keepPullRequestMerge(ctx, tx, pr.Repo, pr.Number, nil); err != nil {
+		if err := keepPullRequestMerge(ctx, tx, issue, pr.Repo, pr.Number, nil); err != nil {
 			return err
 		}
 	}

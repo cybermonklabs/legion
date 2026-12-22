@@ -608,11 +608,11 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if err != nil {
 			return err
 		}
-		holds, stays, err := e.closeMerged(ctx, tx, s, pr, nil)
+		outcome, err := e.closeMerged(ctx, tx, s, pr, nil)
 		if err != nil {
 			return err
 		}
-		if len(holds) > 0 || stays != "" {
+		if !outcome.moved {
 			continue
 		}
 		e.logOnCommit(ctx, "workflow: the boot takes the merge of an issue whose pull request merged before the upgrade", "issue", issue.Key,

@@ -20,11 +20,11 @@ type PullRequestMerge struct {
 
 // keepPullRequestMerge is the only writer of observed edges and actual takes. Both read the
 // written row, so they use its owner and its recorded base classification, not the incoming copy.
-func keepPullRequestMerge(ctx context.Context, tx pgx.Tx, repo string, number int, takenIn *uint64) error {
+func keepPullRequestMerge(ctx context.Context, tx pgx.Tx, issue, repo string, number int, takenIn *uint64) error {
 	tag, err := tx.Exec(ctx, `insert into pull_request_merges as prior
 		(repo, number, issue, branch, base, head_sha, merge_sha, merged_at, merged_into_issue_base, taken_in)
 		select repo, number, issue, branch, base, head_sha, merge_sha, merged_at, merged_into_issue_base, $3
-		from pull_requests where lower(repo) = lower($1) and number = $2 and state = 'merged'
+		from pull_requests where lower(repo) = lower($1) and number = $2 and state = 'merged' and issue = $4
 		on conflict ((lower(repo)), number) do update set
 			branch = coalesce(nullif(prior.branch, ''), excluded.branch),
 			base = coalesce(nullif(prior.base, ''), excluded.base),
@@ -32,18 +32,19 @@ func keepPullRequestMerge(ctx context.Context, tx pgx.Tx, repo string, number in
 			merge_sha = coalesce(nullif(prior.merge_sha, ''), excluded.merge_sha),
 			merged_at = coalesce(prior.merged_at, excluded.merged_at),
 			merged_into_issue_base = case when prior.base = '' then excluded.merged_into_issue_base else prior.merged_into_issue_base end,
-			taken_in = greatest(prior.taken_in, excluded.taken_in)`, repo, number, takenIn)
+			taken_in = greatest(prior.taken_in, excluded.taken_in)
+		where prior.issue = excluded.issue`, repo, number, takenIn, issue)
 	if err != nil {
 		return fmt.Errorf("keep the merge of %s#%d: %w", repo, number, err)
 	}
 	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("keep the merge of %s#%d: no recorded merged pull request", repo, number)
+		return fmt.Errorf("keep the merge of %s#%d: no recorded merged pull request of %s", repo, number, issue)
 	}
 	return nil
 }
 
-func (s *Postgres) KeepOwnMerge(ctx context.Context, tx pgx.Tx, repo string, number int, generation uint64) error {
-	return keepPullRequestMerge(ctx, tx, repo, number, &generation)
+func (s *Postgres) KeepOwnMerge(ctx context.Context, tx pgx.Tx, issue, repo string, number int, generation uint64) error {
+	return keepPullRequestMerge(ctx, tx, issue, repo, number, &generation)
 }
 
 const pullRequestMergeColumns = `repo, number, issue, branch, base, head_sha, merge_sha, merged_at, merged_into_issue_base`

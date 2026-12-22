@@ -1079,7 +1079,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 		// A carrier recorded before this merge's own event (out of order) carries it now; a later
 		// carrier's merge finds it (closeOtherTasksCarriedBy, from openStackedChecks).
-		if err := e.closeOtherTasksOnceCarried(ctx, tx, *issue, pr.Branch, path); err != nil {
+		if err := e.closeOtherTasksOnceCarried(ctx, tx, *issue, *pr, path); err != nil {
 			return intake.Result{}, err
 		}
 		if !takes {
@@ -1156,7 +1156,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	// The task that merges awaits its merge where it stands in merging, held from it included
 	// (TaskScope.awaitsMerge), or where its owner stopped the child. The core sees the merged
 	// row and the snapshot before either path tries to close, so it can record any owed reruns.
-	canTake := s.awaitsMerge() || s.walk.Merges && stoppedChild(*issue)
+	canTake := s.canTakeMerge()
 	if !canTake {
 		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect,
 			Reason: fmt.Sprintf("pull request %s of %s merged while its task %q was in %s, not merging", prName(pr.Repo, pr.Number), issue.Key, s.Task(), s.at())}); err != nil {
@@ -1167,17 +1167,22 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		return intake.Result{}, err
 	}
 	if canTake {
-		if _, batched := ctx.Value(heldRaisesKey{}).(*heldRaises); !batched {
-			s, err = e.scopeAgain(ctx, tx, s)
+		takeAndTell := func(ctx context.Context) error {
+			current, err := e.scopeAgain(ctx, tx, s)
 			if err != nil {
-				return intake.Result{}, err
+				return err
 			}
+			outcome, err := e.closeMerged(ctx, tx, current, pr, pr)
+			if err != nil || outcome.stays == "" {
+				return err
+			}
+			return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect,
+				Reason: fmt.Sprintf("Pull request %s of %s merged while its task %q stood stopped in %s. %s stays held: %s. Its merge stands it in verifying once that no longer holds, or a person closes it.",
+					prName(pr.Repo, pr.Number), issue.Key, current.Task(), current.at(), issue.Key, outcome.stays)})
 		}
-		_, stays, err := e.closeMerged(ctx, tx, s, pr, pr)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		if err := e.tellStoppedMergeWait(ctx, tx, s, pr, stays); err != nil {
+		if held, batched := ctx.Value(heldRaisesKey{}).(*heldRaises); batched {
+			held.after = append(held.after, takeAndTell)
+		} else if err := takeAndTell(ctx); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -1225,37 +1230,27 @@ func (e *Engine) closeOtherTaskPullRequests(ctx context.Context, tx pgx.Tx, merg
 	return e.queueOtherTaskCloses(ctx, tx, merged, issue)
 }
 
-// stackedMergeOfRun is the own pull request of the task that merges of issue
-// (record.Store.MergeRunPullRequestRow), where it merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase) from branch: the stacked merge whose carrier closes the
-// other tasks' pull requests (closeOtherTasksOnceCarried). nil for any other.
-func (e *Engine) stackedMergeOfRun(ctx context.Context, tx pgx.Tx, issue, branch string) (*record.PullRequest, error) {
-	own, err := e.store.MergeRunPullRequestRow(ctx, tx, issue)
-	if err != nil {
-		return nil, fmt.Errorf("read the merge pull request of %s: %w", issue, err)
-	}
-	if own == nil || own.State != record.PullRequestMerged || !own.MergedIntoIssueBase || own.Branch != branch {
-		return nil, nil
-	}
-	return own, nil
+// isCarriedTaskMerge guards GitHub writes with the current run's merge, not an archived edge.
+func (e *Engine) isCarriedTaskMerge(issue record.Issue, live *record.PullRequest, repo string, number int) bool {
+	return live != nil && live.State == record.PullRequestMerged && live.MergedIntoIssueBase &&
+		live.Number == number && e.sameRepository(live.Repo, repo) && !e.followedMerge(issue, live)
 }
 
 // closeOtherTasksOnceCarried queues the close of the other tasks' open pull requests of issue, as
-// closeOtherTaskPullRequests does at a merge into the issue's base, where the stacked merge of its
-// task that merges, from branch (stackedMergeOfRun), has a carrier (stackedCheckPath.carrier): a
-// later merge took the change to a branch that is not another issue's. merged (closed's
+// closeOtherTaskPullRequests does at a merge into the issue's base, when the current run's stacked
+// merge is the merge the path's carrier carries on. The close event handler (closed's
 // closingMerge) then reads the close GitHub reports as Legion's own. A path with no carrier yet, or
 // a stranded one, queues none. It runs where a carrier is found, none of them by a stacked check
 // wait: at the carrier's merge (closeOtherTasksCarriedBy), at the stacked merge itself where its
 // carrier's merge was recorded first (merged), and at the issue's close (openChecksIfMerged), so a
 // row may be queued twice; the row closes only the pull requests GitHub still shows open (the
 // daemon's closeTaskPullRequests).
-func (e *Engine) closeOtherTasksOnceCarried(ctx context.Context, tx pgx.Tx, issue record.Issue, branch string, path stackedCheckPath) error {
+func (e *Engine) closeOtherTasksOnceCarried(ctx context.Context, tx pgx.Tx, issue record.Issue, merged record.PullRequest, path stackedCheckPath) error {
 	if path.carrier == nil {
 		return nil
 	}
-	own, err := e.stackedMergeOfRun(ctx, tx, issue.Key, branch)
-	if err != nil || own == nil {
+	own, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
+	if err != nil || !e.isCarriedTaskMerge(issue, own, merged.Repo, merged.Number) {
 		return err
 	}
 	return e.queueOtherTaskCloses(ctx, tx, *own, issue)
@@ -1536,8 +1531,7 @@ func (e *Engine) closeOtherTasksCarriedBy(ctx context.Context, tx pgx.Tx, merged
 			c.wait = nil
 			candidates[hop.Issue] = c
 		}
-		if c.live == nil || c.live.Number != hop.Number || !e.sameRepository(c.live.Repo, hop.Repo) ||
-			c.live.State != record.PullRequestMerged || !c.live.MergedIntoIssueBase || e.followedMerge(*c.issue, c.live) {
+		if c.issue == nil || !e.isCarriedTaskMerge(*c.issue, c.live, hop.Repo, hop.Number) {
 			continue
 		}
 		path, err := e.stackedMergePath(ctx, tx, c.live)
@@ -1782,15 +1776,12 @@ func (e *Engine) strandedNotice(ctx context.Context, tx pgx.Tx, issue record.Iss
 // It takes only a merge that takes (ownMergeTakes): a root's merge into another issue's branch is
 // no merge of the root, which stays where it stands. A child held with its task stopped before its
 // merge takes its merge where it stands (takeStoppedMerge): no worker brings that task to its merge,
-// and no actor's done stands merged work in verifying. It answers the holds of the issue's set that
-// hold the take, and why such a child stays held where it does ("" where nothing holds it).
-func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, string, error) {
-	if !ownMergeTakes(s.issue, pr) {
-		return nil, "", nil
-	}
-	awaits := s.awaitsMerge()
-	if !awaits && (!s.walk.Merges || !stoppedChild(s.issue)) {
-		return nil, "", nil
+// and no actor's done stands merged work in verifying. The result distinguishes an actual
+// move, holds of the issue's set and a reason a stopped child stays held. The zero result
+// includes a deferred or rerun-owed merge. Only merged tells that a child stayed held.
+func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) (mergeTakeOutcome, error) {
+	if !s.canTakeMerge() || !ownMergeTakes(s.issue, pr) {
+		return mergeTakeOutcome{}, nil
 	}
 	if held, ok := ctx.Value(heldRaisesKey{}).(*heldRaises); ok {
 		// A merge in the batch can owe reruns. Wait until the core has seen the batch.
@@ -1799,34 +1790,32 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 			if err != nil {
 				return err
 			}
-			_, stays, err := e.closeMerged(ctx, tx, current, pr, applied)
-			if err != nil {
-				return err
-			}
-			return e.tellStoppedMergeWait(ctx, tx, current, pr, stays)
+			_, err = e.closeMerged(ctx, tx, current, pr, applied)
+			return err
 		})
-		return nil, "", nil
+		return mergeTakeOutcome{}, nil
 	}
 	if s.plan != nil {
 		if task, ok := s.plan.TaskOf(s.walk.Task); ok && len(task.Reruns) != 0 {
-			return nil, "", nil
+			return mergeTakeOutcome{}, nil
 		}
 	}
-	if awaits {
-		holds, err := e.takeMerge(ctx, tx, s, pr, applied)
-		return holds, "", err
+	if !s.awaitsMerge() {
+		holds, stays, err := e.takeStoppedMerge(ctx, tx, s, pr, applied)
+		return mergeTakeOutcome{holds: holds, stays: stays, moved: err == nil && len(holds) == 0 && stays == ""}, err
 	}
-	return e.takeStoppedMerge(ctx, tx, s, pr, applied)
+	holds, err := e.takeMerge(ctx, tx, s, pr, applied)
+	if err != nil || len(holds) != 0 {
+		return mergeTakeOutcome{holds: holds}, err
+	}
+	current, err := e.store.Issue(ctx, tx, s.issue.Key)
+	return mergeTakeOutcome{moved: current != nil && !takesMergeInHand(*current)}, err
 }
 
-func (e *Engine) tellStoppedMergeWait(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, stays string) error {
-	if stays == "" {
-		return nil
-	}
-	issue := s.issue.Key
-	return e.notice(ctx, tx, issue, record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("Pull request %s of %s merged while its task %q stood stopped in %s. %s stays held: %s. Its merge stands it in verifying once that no longer holds, or a person closes it.",
-			prName(pr.Repo, pr.Number), issue, s.Task(), s.at(), issue, stays)})
+type mergeTakeOutcome struct {
+	holds []heldLink
+	stays string
+	moved bool
 }
 
 // stoppedChild says whether issue is a child of its tree held with its task stopped

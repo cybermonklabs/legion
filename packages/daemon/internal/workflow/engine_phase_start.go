@@ -197,7 +197,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	if !mergeClosesAtMove(issue, pr, move.into) {
 		return nil
 	}
-	_, _, err = e.closeMerged(ctx, tx, s, pr, nil)
+	_, err = e.closeMerged(ctx, tx, s, pr, nil)
 	return err
 }
 

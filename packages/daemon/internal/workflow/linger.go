@@ -912,7 +912,7 @@ func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record
 			}
 		case path.carrier != nil:
 			if pr.MergedIntoIssueBase {
-				if err := e.closeOtherTasksOnceCarried(ctx, tx, issue, pr.Branch, path); err != nil {
+				if err := e.closeOtherTasksOnceCarried(ctx, tx, issue, pr, path); err != nil {
 					return err
 				}
 			}
@@ -1109,15 +1109,11 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 	if err != nil {
 		return judgedMerge{}, err
 	}
-	holds, _, err := e.closeMerged(ctx, tx, s, pr, applied)
-	if err != nil || len(holds) > 0 {
-		return judgedMerge{holds: holds}, err
+	outcome, err := e.closeMerged(ctx, tx, s, pr, applied)
+	if err != nil || len(outcome.holds) > 0 {
+		return judgedMerge{holds: outcome.holds}, err
 	}
-	now, err := e.store.Issue(ctx, tx, merged.Key)
-	if err != nil {
-		return judgedMerge{}, err
-	}
-	if now == nil || !takesMergeInHand(*now) {
+	if outcome.moved {
 		e.logOnCommit(ctx, "workflow: a merge in hand moves its issue on where the wait of its merge is judged again",
 			"issue", merged.Key, "pullRequest", prName(pr.Repo, pr.Number), "why", why)
 		return judgedMerge{moved: true}, nil
@@ -1149,6 +1145,11 @@ func takesMergeInHand(issue record.Issue) bool {
 // awaitsMerge reads the same merge wait for one task, rather than the aggregate issue.
 func (s TaskScope) awaitsMerge() bool {
 	return s.standsAt() == phase.Merging
+}
+
+// canTakeMerge includes the stopped child whose designated merging task cannot advance itself.
+func (s TaskScope) canTakeMerge() bool {
+	return s.awaitsMerge() || s.walk.Merges && stoppedChild(s.issue)
 }
 
 // InWorkflow says whether an issue is in the workflow: its status is one the workflow runs in and

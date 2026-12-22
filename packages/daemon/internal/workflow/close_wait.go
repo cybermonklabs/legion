@@ -140,6 +140,9 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 // linked merge can replace. The durable own take outlives a generation clear, and the proof
 // outlives the carrier's live row.
 func stackedCarryOf(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, stored record.StoredWait, answer *record.CheckReadAnswer) (stackedCarry, error) {
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return stackedCarry{}, nil
+	}
 	row, err := records.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
 		return stackedCarry{}, err

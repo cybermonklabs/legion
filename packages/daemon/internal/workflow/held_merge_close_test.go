@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -566,6 +567,34 @@ func TestAMergeLeavesAStoppedChildHeldWhileAnotherTaskAwaitsItsAttestation(t *te
 	tasks := tasksOf(t, rig.pool, rig.engine, waitChild)
 	assertTask(t, tasks, "a", record.TaskStopped, stepPlace(1))
 	assertTask(t, tasks, "b", record.TaskPassed, stepPlace(1))
+}
+
+// A link read can recheck an already recorded merge during a batch. It is not a new
+// merge observation and must not tell the architect that the merge just landed.
+func TestALinkBatchDoesNotRepeatAStoppedMergeNotice(t *testing.T) {
+	t.Parallel()
+	rig := heldChildAwaitingAttestation(t, false)
+	rig.mergeChild()
+	stoppedMergeNotice(t, rig, "its plan holds tasks that are not done: b")
+	rig.ranOut(waitChild, "notice")
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		ctx := t.Context()
+		issue, err := rig.engine.store.Issue(ctx, tx, waitChild)
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			t.Fatal("premise: the stopped child has no issue record")
+		}
+		return rig.engine.settleRoundsAfter(ctx, tx, func(ctx context.Context) error {
+			_, err := rig.engine.closeAwaitingMerge(ctx, tx, *issue, nil, "a link read")
+			return err
+		})
+	})
+	staysHeld(rig, phase.Implementing, PhaseStatus(phase.Implementing), "the link batch")
+	if notices := noticesOfKind(t, rig.pool, waitChild, "pr-merged"); len(notices) != 0 {
+		t.Errorf("the link batch repeated the stopped merge notice: %+v", notices)
+	}
 }
 
 // heldChildAwaitingAttestation is the held child whose run takes task attestations: task b's own
