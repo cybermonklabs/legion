@@ -94,3 +94,47 @@ func TestTheBaseOfATaskOrANeedThePlanDoesNotHoldIsAnError(t *testing.T) {
 		}
 	}
 }
+
+// The base of a task that needs a task that merges by itself. A merges by itself; B does not; C
+// needs A, E needs A and B, F needs B, and Z, the task that merges, needs C, E and F. Before A's
+// merge, C is based on A's branch, E on its join branch and F on B's branch. Once A's merge was
+// taken, which leaves A done, C is based on the default branch, which holds that merge, E still on
+// its join branch, where B's work joins the default branch, and F on B's branch. A need done that
+// does not merge by itself keeps C on its branch. A need carried done from an ended change whose
+// work did not merge is no merge: C, which joins nothing then, is based on the default branch, and
+// E on B's branch alone.
+//
+// The fault it catches is C based on the branch of a need whose merge was taken, which GitHub may
+// have deleted with that merge and which lacks main's work since (its control: BaseOf counting a
+// merged need as one whose branch the join reads, under which C's base after A's merge is A's
+// branch).
+func TestTheBaseOfATaskThatNeedsATaskThatMergesByItself(t *testing.T) {
+	t.Parallel()
+	issue := Issue{Key: planIssue, DefaultBranch: "main"}
+	const aBranch, bBranch, eJoin = "legion/LEGION-208.a", "legion/LEGION-208.b", "legion/LEGION-208.e.join"
+	for _, tc := range []struct {
+		name            string
+		state           TaskState
+		merges, carried bool
+		c, e, f         string
+	}{
+		{"before the merge", TaskRunning, true, false, aBranch, eJoin, bBranch},
+		{"merged", TaskDone, true, false, "main", eJoin, bBranch},
+		{"control: done, merging nothing by itself", TaskDone, false, false, aBranch, eJoin, bBranch},
+		{"carried from a change that did not merge it", TaskDone, true, true, "main", bBranch, bBranch},
+	} {
+		stored := basePlan(
+			baseTask{"a", nil, aBranch, []string{"implementer"}},
+			baseTask{"b", nil, bBranch, []string{"implementer"}},
+			baseTask{"c", []string{"a"}, "legion/LEGION-208.c", []string{"implementer"}},
+			baseTask{"e", []string{"a", "b"}, "legion/LEGION-208.e", []string{"implementer"}},
+			baseTask{"f", []string{"b"}, "legion/LEGION-208.f", []string{"implementer"}},
+			baseTask{"z", []string{"c", "e", "f"}, "legion/LEGION-208.z", []string{"implementer"}})
+		stored.Tasks[0].State, stored.Tasks[0].Merges, stored.Tasks[0].EndedUnmerged = tc.state, tc.merges, tc.carried
+		for task, want := range map[string]string{"a": "main", "c": tc.c, "e": tc.e, "f": tc.f, "z": "main"} {
+			if got, err := stored.BaseOf(issue, task); err != nil || got != want {
+				t.Errorf("%s: BaseOf(%s) = %q, %v; want %q", tc.name, task, got, err, want)
+			}
+		}
+	}
+}

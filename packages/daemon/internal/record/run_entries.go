@@ -31,8 +31,9 @@ func (s *Postgres) EntryRuns(ctx context.Context, tx pgx.Tx, issues []string) ([
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	runs, err := queryRuns(ctx, tx, `select distinct on (issue, `+string(runRole)+`, task, kind, place) `+string(runColumns)+`
-		from step_starts where issue = any($1) and entry > 0 order by issue, `+string(runRole)+`, task, kind, place, entry desc, starts desc`, issues)
+	runs, err := queryRuns(ctx, tx, `select distinct on (issue, `+string(runRole)+`, task, kind, place, (auxiliary_read is not null)) `+string(runColumns)+`
+		from step_starts where issue = any($1) and entry > 0
+		order by issue, `+string(runRole)+`, task, kind, place, (auxiliary_read is not null), entry desc, starts desc`, issues)
 	if err != nil {
 		return nil, fmt.Errorf("read the entry runs of %v: %w", issues, err)
 	}
@@ -68,10 +69,14 @@ func (s *Postgres) GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task
 // prefer the later task in byte order, then the later place, as rowNowOrder does. The role that
 // works a run is the one the run stores (Run.Role).
 func RoleEntryRun(runs []Run, issue string, role claim.Role) (Run, bool) {
+	return roleEntryRun(runs, issue, role, true)
+}
+
+func roleEntryRun(runs []Run, issue string, role claim.Role, auxiliary bool) (Run, bool) {
 	var now Run
 	found := false
 	for _, run := range runs {
-		if run.Ref.Issue() == issue && run.Role == role && (!found || run.Entry.Entry > now.Entry.Entry ||
+		if (auxiliary || run.AuxiliaryRead == nil) && run.Ref.Issue() == issue && run.Role == role && (!found || run.Entry.Entry > now.Entry.Entry ||
 			run.Entry.Entry == now.Entry.Entry && (run.Ref.Task().String() > now.Ref.Task().String() ||
 				run.Ref.Task().String() == now.Ref.Task().String() && run.Ref.Position() > now.Ref.Position())) {
 			now, found = run, true
@@ -92,7 +97,7 @@ func EntryRunAt(runs []Run, issue string, generation uint64, role claim.Role, pl
 	var at Run
 	raised := false
 	for _, run := range runs {
-		if run.Ref.Issue() != issue || run.Role != role || run.Ref.Generation() != generation {
+		if run.AuxiliaryRead != nil || run.Ref.Issue() != issue || run.Role != role || run.Ref.Generation() != generation {
 			continue
 		}
 		raised = true
@@ -101,7 +106,7 @@ func EntryRunAt(runs []Run, issue string, generation uint64, role claim.Role, pl
 		}
 	}
 	if !placed || !raised {
-		now, _ := RoleEntryRun(runs, issue, role)
+		now, _ := roleEntryRun(runs, issue, role, false)
 		return now
 	}
 	return at
@@ -148,7 +153,7 @@ func TaskRowNow(rows []PhaseRow, runs []Run, issue, task string, role claim.Role
 	var run Run
 	ran := false
 	for _, r := range runs {
-		if r.Ref.Issue() == issue && r.Role == role && r.Ref.Task().String() == task &&
+		if r.AuxiliaryRead == nil && r.Ref.Issue() == issue && r.Role == role && r.Ref.Task().String() == task &&
 			(!ran || r.Entry.Entry > run.Entry.Entry || r.Entry.Entry == run.Entry.Entry && r.Ref.Position() > run.Ref.Position()) {
 			run, ran = r, true
 		}

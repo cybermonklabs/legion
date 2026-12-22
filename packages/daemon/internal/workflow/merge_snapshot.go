@@ -71,8 +71,14 @@ func (e *Engine) completeSnapshotFromRow(ctx context.Context, tx pgx.Tx, issue *
 // It queues nothing: the close read that carried the fact reads the checks right after it.
 func (e *Engine) mergeSnapshotRead(ctx context.Context, tx pgx.Tx, fact intake.MergeSnapshotRead) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil || issue.Generation != fact.Generation || issue.Merge.Complete() {
+	if err != nil || issue == nil || issue.Generation != fact.Generation {
 		return intake.Result{}, err
+	}
+	if fact.EarlierTask {
+		return intake.Result{}, e.completeEarlierTaskMerge(ctx, tx, *issue, fact)
+	}
+	if issue.Merge.Complete() {
+		return intake.Result{}, nil
 	}
 	number := fact.Merge.Number
 	if !e.snapshotNames(*issue, fact.Merge.Repo, number) {
@@ -117,4 +123,40 @@ func (e *Engine) mergeSnapshotRead(ctx context.Context, tx pgx.Tx, fact intake.M
 	e.logOnCommit(ctx, "workflow: an incomplete merge snapshot is completed from GitHub's answer for its pull request", "issue", issue.Key,
 		"pullRequest", merge.Number, "head", merge.Head, "mergeCommit", merge.SHA, "base", merge.Base, "repo", merge.Repo)
 	return intake.Result{}, nil
+}
+
+// completeEarlierTaskMerge fills the recorded pull row only while it is still an earlier
+// actual merge of this run. The issue's newest snapshot remains the close's primary basis.
+func (e *Engine) completeEarlierTaskMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.MergeSnapshotRead) error {
+	if !fact.Merged {
+		return nil
+	}
+	earlier, err := record.EarlierTaskMergesOfRun(ctx, e.store, tx, issue, e.cfg.RepositoryRenames)
+	if err != nil {
+		return err
+	}
+	for _, merge := range earlier {
+		if merge.Number != fact.Merge.Number || !e.sameRepository(merge.Repo, fact.Merge.Repo) || merge.Complete() {
+			continue
+		}
+		pr, err := e.store.PullRequestByNumber(ctx, tx, merge.Repo, merge.Number)
+		if err != nil {
+			return err
+		}
+		if pr == nil || pr.Branch != fact.Branch || merge.SHA != "" && fact.Merge.SHA != "" && merge.SHA != fact.Merge.SHA {
+			return nil
+		}
+		pr.HeadSHA = cmp.Or(pr.HeadSHA, fact.Merge.Head)
+		pr.MergeSHA = cmp.Or(pr.MergeSHA, fact.Merge.SHA)
+		pr.Base = cmp.Or(pr.Base, fact.Merge.Base)
+		if pr.MergedAt.IsZero() {
+			pr.MergedAt = fact.Merge.MergedAt
+		}
+		base, err := e.OtherIssueBase(ctx, tx, issue.DefaultBranch, pr)
+		if err != nil || base != nil || pr.MergeSnapshot() == merge {
+			return err
+		}
+		return e.putPullRequest(ctx, tx, *pr)
+	}
+	return nil
 }
