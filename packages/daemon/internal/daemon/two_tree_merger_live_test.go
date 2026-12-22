@@ -214,7 +214,7 @@ func (r *lateCompletionLive) mergerReceipt(commit string) (uint64, int64) {
 	var entry int64
 	err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		generation, entry, err = record.ReadMergerCompletion(ctx, tx, r.key, r.token(claim.RoleMerger), commit)
+		generation, entry, _, err = record.ReadMergerCompletion(ctx, tx, r.key, r.token(claim.RoleMerger), commit)
 		return err
 	})
 	if err != nil {
