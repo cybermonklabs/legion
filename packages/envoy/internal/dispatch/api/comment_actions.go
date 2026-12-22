@@ -555,6 +555,7 @@ func (s *server) queueOrphanedAnchorEvent(ctx context.Context, tx pgx.Tx, ledger
 // as that person. A path id that is no id is refused 400 COMMENT_ID_INPUT before the body is read
 // (requireUUIDPath).
 func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action string) {
+	r = s.withCallerDecided(r)
 	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}

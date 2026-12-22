@@ -76,6 +76,7 @@ type createIssueInput struct {
 }
 
 func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
+	r = s.withCallerDecided(r)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}

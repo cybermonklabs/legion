@@ -103,8 +103,9 @@ func (s *server) writeCreationHeld(w http.ResponseWriter, r *http.Request, err e
 // creationHoldViewer is the projects the caller of r reads, for a hold that refused its write:
 // as callerViewer reads them, or, where that read fails because the request still holds its
 // connection of the pool in the refused writer's transaction (a second is refused), as that
-// transaction reads them (docs.CreationHeldError). A caller whose projects neither can read is
-// shown no daemon's project.
+// transaction reads them (docs.CreationHeldError). The caller itself is the one r carries
+// (withCallerDecided), since a sign-in's caller is read from the store too. A caller whose projects
+// neither can read is shown no daemon's project.
 func (s *server) creationHoldViewer(r *http.Request, err error) model.Viewer {
 	viewer, viewerErr := s.callerViewer(r)
 	var refused *docs.CreationHeldError
@@ -118,6 +119,20 @@ func (s *server) creationHoldViewer(r *http.Request, err error) model.Viewer {
 		return model.Viewer{}
 	}
 	return viewer
+}
+
+// withCallerDecided is r carrying its caller as optionalActor resolves it (withResolvedCaller),
+// unless a layer before the handler decided it already. A handler whose document write can meet
+// the creation hold, and whose caller no layer before it decides, calls it first, before anything
+// resolves its caller: the hold's refusal is written while the write's transaction holds the
+// request's connection of the pool, and names the hold as that caller is shown it
+// (creationHoldViewer), which a caller that only the store can resolve, a person's sign-in among
+// them, could no longer be resolved for then.
+func (s *server) withCallerDecided(r *http.Request) *http.Request {
+	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); decided {
+		return r
+	}
+	return s.withResolvedCaller(r)
 }
 
 // getCreationHold answers GET /api/v2/block-schema/creation: one read of the creation hold, as the

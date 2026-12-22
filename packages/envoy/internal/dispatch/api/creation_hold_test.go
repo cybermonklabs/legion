@@ -171,3 +171,93 @@ func TestTheConflictAndTheReadRouteWithholdAHiddenDaemon(t *testing.T) {
 		}
 	}
 }
+
+// Each server writer a person can reach refuses a write that would give its document its first
+// widened content naming the hold as that person is shown it, the daemon of a project they see
+// named: the edits route, a suggestion's accept on either version, a new document of an issue, a new
+// issue whose spec holds a list on either version, and a rebuild on either version. Each refusal is
+// written while its writer's transaction still holds the request's connection of the pool, so a
+// handler that had not decided its caller before that transaction would show the person no project.
+func TestEveryWriterAPersonReachesNamesTheHoldAsThatPersonSeesIt(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{settle: time.Hour})
+	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": "Held"}); created.Code != http.StatusCreated {
+		t.Fatalf("create project: %d %s", created.Code, created.Body.String())
+	}
+	issue := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": brokerTestProject, "title": "A held suggestion", "spec": creationHoldSpec})
+	if issue.Code != http.StatusCreated {
+		t.Fatalf("create issue: %d %s", issue.Code, issue.Body.String())
+	}
+	created := decodeBody[struct {
+		Key               string `json:"key"`
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}](t, issue)
+	broken := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": brokerTestProject, "title": "A history to rebuild", "spec": creationHoldSpec})
+	if broken.Code != http.StatusCreated {
+		t.Fatalf("create the issue to rebuild: %d %s", broken.Code, broken.Body.String())
+	}
+	rebuilt := decodeBody[struct {
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}](t, broken).PrimaryArtifactID
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee, visibility) values ('D1', 'D1', 'alice', 'private')`,
+		`insert into project_access (project_key, principal_kind, principal, added_by) values ('D1', 'person', 'alice', '{"kind":"user","id":"alice"}')`,
+		`insert into legion_settings (project, state_url, created_by) values ('D1', 'https://daemon.example', '{"kind":"user","id":"alice"}')`,
+		// A rebuild takes only a history that cannot load: one update that does not decode, past
+		// the head.
+		`insert into doc_updates (artifact_id, version, update, content_changed)
+			select '` + rebuilt + `', coalesce(max(version), 0) + 1, '\xff'::bytea, true from doc_updates where artifact_id = '` + rebuilt + `'`,
+	} {
+		if _, err := rig.database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	suggested := rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+created.Key+"/comments", map[string]any{
+		"body":       "List what it names.",
+		"anchor":     map[string]any{"artifact": "spec", "quote": "The read succeeds."},
+		"suggestion": map[string]string{"replace_with": "The read succeeds.\n\n- Suggested in the requirement."},
+	})
+	if suggested.Code != http.StatusCreated {
+		t.Fatalf("create the suggestion: %d %s", suggested.Code, suggested.Body.String())
+	}
+	suggestion := decodeBody[struct {
+		ID string `json:"id"`
+	}](t, suggested).ID
+	const listed = ":::requirement{#r1}\nThe read succeeds.\n\n- Listed.\n:::\n"
+	const want = `{"state":"held","roll":false,"daemons":[{"project":"D1","cause":"none"}],"hidden":false}`
+	for _, writer := range []struct {
+		name  string
+		write func() *httptest.ResponseRecorder
+	}{
+		{"the edits route", func() *httptest.ResponseRecorder {
+			return rig.asPerson(t, http.MethodPost, "/api/v1/artifacts/"+created.PrimaryArtifactID+"/edits", map[string]any{"ops": widenRequirement})
+		}},
+		{"a suggestion's accept", func() *httptest.ResponseRecorder {
+			return rig.asPerson(t, http.MethodPost, "/api/v1/comments/"+suggestion+"/accept", map[string]any{})
+		}},
+		{"a suggestion's accept on version 2", func() *httptest.ResponseRecorder {
+			return rig.asPerson(t, http.MethodPut, "/api/v2/comments/"+suggestion+"/state", map[string]any{"state": "accepted"})
+		}},
+		{"a new document of an issue", func() *httptest.ResponseRecorder {
+			return rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts", map[string]any{"content": listed, "name": "listed.md"})
+		}},
+		{"a new issue whose spec holds a list", func() *httptest.ResponseRecorder {
+			return rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": brokerTestProject, "title": "Seeded with a list", "spec": listed, "force": true})
+		}},
+		{"a new issue whose spec holds a list on version 2", func() *httptest.ResponseRecorder {
+			return rig.asPerson(t, http.MethodPost, "/api/v2/issues", map[string]any{"project": brokerTestProject, "title": "Seeded with a list", "spec": listed, "force": true})
+		}},
+		{"a rebuild from supplied markdown", func() *httptest.ResponseRecorder {
+			return rig.asPerson(t, http.MethodPost, "/api/v1/artifacts/"+rebuilt+"/rebuild", map[string]any{"markdown": listed})
+		}},
+		{"a rebuild from supplied markdown on version 2", func() *httptest.ResponseRecorder {
+			return rig.asPerson(t, http.MethodPost, "/api/v2/artifacts/"+rebuilt+"/rebuilds", map[string]any{"markdown": listed})
+		}},
+	} {
+		written := writer.write()
+		held := decodeBody[creationHeldBody](t, written)
+		if written.Code != http.StatusConflict || held.Code != "CREATION_HELD" || string(held.Held) != want {
+			t.Errorf("%s answers %d %s, want 409 CREATION_HELD holding %s", writer.name, written.Code, written.Body.String(), want)
+		}
+	}
+}

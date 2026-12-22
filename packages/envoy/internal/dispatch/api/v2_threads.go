@@ -570,6 +570,7 @@ func commentStateSetter(comment model.Comment) putSetter {
 // else 409 ALREADY_ACTIONED, as an accept or a reject of it is: a resolve would record somebody
 // else as the one who decided it.
 func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
+	r = s.withCallerDecided(r)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}

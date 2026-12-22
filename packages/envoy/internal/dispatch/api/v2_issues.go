@@ -772,6 +772,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 // createIssueV2 answers POST /api/v2/issues: the create POST /api/v1/issues makes
 // (createIssueFrom).
 func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
+	r = s.withCallerDecided(r)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
