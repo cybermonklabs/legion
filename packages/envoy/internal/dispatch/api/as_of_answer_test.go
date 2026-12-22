@@ -171,8 +171,9 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 
 // TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode drives serveAtCut with its real
 // reporter in server mode. A misnamed member must refuse the whole handler answer, not panic.
+//
+//nolint:paralleltest // it saves, sets and restores misnamedAbsentPanics, which the whole test binary shares.
 func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T) {
-	// Not parallel: it saves, sets and restores misnamedAbsentPanics, which the whole test binary shares.
 	saved := misnamedAbsentPanics
 	misnamedAbsentPanics = false
 	defer func() { misnamedAbsentPanics = saved }()
