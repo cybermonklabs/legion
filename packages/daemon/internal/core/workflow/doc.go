@@ -206,8 +206,8 @@
 //     (plan_tasks held with hold reason children, record.HoldForChildren), or "awaiting_children",
 //     the owner of ChildrenWait at its start's place (record.Issue.WaitHolds); OwnersRetro, no step
 //     of the task implements, so its owner does its retro (record.OwnersRetro of a stored walk's
-//     steps); and RetroHeldTold, the codes of the holds its owner was told of in the latest run of
-//     its retro (processed_events of kind retro-held-told), sorted.
+//     steps); RetroHeldTold, the codes of the holds told its owner in its retro's latest run
+//     (retro-held-told), sorted; and RetroHeldMovedBack, a move back out of merging entered its hold.
 //   - Of each run: BeforeWait, it started before ChildrenWaitedAt (step_starts.started_at before
 //     issues.children_waited_at), which the runner derives at each load and writes nowhere.
 //
@@ -751,11 +751,12 @@
 //     no retro place (the engine's retroHeld at Walk.afterSteps), and one of the three holds on the
 //     issue's acceptance holds it, the first in this order: Beneath (SIGNOFF_CHILD_IN_WORKFLOW),
 //     Resting (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), OpenChildren (SIGNOFF_CHILD_OPEN). T is
-//     held_for_children there; notice (phase-finished) tells Owner; and where RetroHeldTold lacks
-//     the hold's code, it gains it and notice (retro-held) tells Owner, naming what the hold holds
-//     T before: its retro, or its merge and its retro. A sign-off is refused while a hold holds,
-//     which exempts a task whose last step is the owner's acceptance; no report moves a task out of
-//     that step.
+//     held_for_children there, RetroHeldMovedBack the move's movedBack; notice (phase-finished) tells
+//     Owner; and where RetroHeldTold lacks the hold's code, it gains it and notice (retro-held) tells
+//     Owner, naming the move that entered the hold (moved back from merging where RetroHeldMovedBack,
+//     else passed its last step) and what it holds T before: its retro, or its merge and its retro.
+//     A sign-off is refused while a hold holds, which exempts a task whose last step is the owner's
+//     acceptance; no report moves a task out of that step.
 //   - from and the place's phase are each one of planning, implementing, testing, reviewing, step
 //     and accepting, PullRequest has not merged as the issue's own (merged, not
 //     MergedIntoIssueBase), ChildrenWait holds no start, Tasks holds one task, and OpenChildren is
@@ -844,8 +845,9 @@
 //   - Where OutOfWorkflow, Lingers and TreeWaits are false, each task held_for_children at its
 //     retro, or at its merge on the line of the retro beside the merge, is released. Where one of
 //     the three holds on the acceptance still holds it, the first in their order, that hold is told
-//     as a move tells it, with no phase-finished notice before it. Where none holds it, the task
-//     runs again where it stands, MovedAt is t, and its place is entered as a move enters it, not
+//     as a move tells it, in the words of the move RetroHeldMovedBack keeps, with no phase-finished
+//     notice before it. Where none holds it, the task runs again where it stands, its
+//     RetroHeldMovedBack false, MovedAt is t, and its place is entered as a move enters it, not
 //     moved back, with no reason and no notice of the move, carrying the report of its last step:
 //     that step's row's Version, Role, Session, Commit as Head, Verdict, Summary, Report as Body and
 //     Record, under its phase's handoff word where the step's role writes that record.

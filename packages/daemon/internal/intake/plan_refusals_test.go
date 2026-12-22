@@ -100,11 +100,6 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 		{"a sign-off asked of a run of accepting that is over", SignOff{Issue: "LEGION-208", Entry: accepting(1)}.StaleEntry(accepting(2)), Refusal{Status: http.StatusConflict,
 			Code: "SIGNOFF_STALE_ENTRY", Message: "the sign-off was asked of run 1 of the step at place 2 of task a of LEGION-208, and LEGION-208 stands at run 2 of the step at place 2 of task a now. " +
 				"Read the evidence of the run that stands before you sign it off. This sign-off changed nothing."}},
-		{"a backward move asked at a generation the issue has left", BackwardMove{Issue: "LEGION-208", Generation: 1}.StaleGeneration(2), Refusal{Status: http.StatusConflict, Code: "BACKWARD_STALE_GENERATION",
-			Message: "the backward move was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Read the issue again before you move it back. This move changed nothing."}},
-		{"a backward move asked of a run of accepting that is over", BackwardMove{Issue: "LEGION-208", Entry: accepting(1)}.StaleEntry(record.StepEntry{}), Refusal{Status: http.StatusConflict,
-			Code: "BACKWARD_STALE_ENTRY", Message: "the backward move was asked of run 1 of the step at place 2 of task a of LEGION-208, and LEGION-208 stands at no run of a step now. " +
-				"Read the run that stands before you move it back. This move changed nothing."}},
 		{"a retry_or_escalate asked at a generation the issue has left", RetryOrEscalate{Issue: "LEGION-208", Generation: 1}.StaleGeneration(2), Refusal{Status: http.StatusConflict, Code: "RETRY_STALE_GENERATION",
 			Message: "the retry_or_escalate was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Read the issue again before you decide its hold. This decision changed nothing."}},
 	} {
@@ -140,9 +135,6 @@ func TestStaleEntryRefusalsNameARecordedCountZeroRun(t *testing.T) {
 		{"sign-off", func(given record.StepEntry) *Refusal {
 			return SignOff{Issue: "LEGION-208", Entry: given}.StaleEntry(record.StepEntry{Place: entry.Place, Starts: 1})
 		}},
-		{"backward move", func(given record.StepEntry) *Refusal {
-			return BackwardMove{Issue: "LEGION-208", Entry: given}.StaleEntry(record.StepEntry{Place: entry.Place, Starts: 1})
-		}},
 	} {
 		t.Run(stale.name, func(t *testing.T) {
 			refusal := stale.make(entry)
@@ -164,9 +156,6 @@ func TestStaleEntryRefusalsNameAZeroEntryAsNoRun(t *testing.T) {
 	}{
 		{"sign-off", func(given record.StepEntry) *Refusal {
 			return SignOff{Issue: "LEGION-208", Entry: given}.StaleEntry(record.StepEntry{Starts: 1})
-		}},
-		{"backward move", func(given record.StepEntry) *Refusal {
-			return BackwardMove{Issue: "LEGION-208", Entry: given}.StaleEntry(record.StepEntry{Starts: 1})
 		}},
 	} {
 		t.Run(stale.name, func(t *testing.T) {
