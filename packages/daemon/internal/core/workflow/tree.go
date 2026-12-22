@@ -152,7 +152,7 @@ func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
 		} else if place := lastImplementation(t); place != 0 && t.Line[place-1].Role != "" {
 			role = t.Line[place-1].Role
 		}
-		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeRetroHeld, Task: t.ID, Place: t.At,
+		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: ownerOfTask(st.s, t), Kind: NoticeRetroHeld, Task: t.ID, Place: t.At,
 			Role: role, Phase: Retro, Why: retroHeldWords(st.s.Issue, hold, t.RetroHeldMovedBack)}})
 	}
 }
@@ -207,7 +207,7 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 	}
 	st.emit(Effect{Kind: EffectAwaitChildren, Owe: Owe{Claim: claimOf(st.s, t, t.At), Role: step.Role, Task: t.ID, Place: t.At,
 		Phase: step.Phase, MovedBack: movedBack, Report: carried, Reason: reason}, Notice: Notice{Why: cause}})
-	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeAwaitingChildren, Task: t.ID, Place: t.At,
+	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: ownerOfTask(s, t), Kind: NoticeAwaitingChildren, Task: t.ID, Place: t.At,
 		Role: Architect, Phase: from, Summary: carried.Summary, Verdict: carried.Verdict,
 		Why: awaitingChildrenWords(s.Issue, t, cause, s.OpenChildren)}})
 }
@@ -229,11 +229,13 @@ func childrenReturnPlace(t Task) int64 {
 	return implementing + 2
 }
 
-// claimOf is the claim a start of t's step at place runs on: the line step's, but at the retro of a
-// task whose owner does it, since no step of the task implements, the issue's own architect's.
+// claimOf reads the claim of the step, or the task's owner at an owner-run retro.
 func claimOf(s State, t Task, place int64) string {
 	step, _ := stepAt(t, place)
 	if step.Phase == Retro && t.OwnersRetro {
+		if t.OwnerClaim != "" {
+			return t.OwnerClaim
+		}
 		return s.OwnArchitect
 	}
 	return step.Claim

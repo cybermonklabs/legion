@@ -210,7 +210,7 @@ func (s *server) redeem(w http.ResponseWriter, r *http.Request, id string) (cred
 	if s.refuseIfStaleClaimFailure(w, r, machine.Claim()) {
 		return credential.Grant{}, false
 	}
-	if session := grant.ClaimSession(); session != "" && claim.OwnsPlan(grant.Role) {
+	if session := grant.ClaimSession(); session != "" && (claim.OwnsPlan(grant.Role) || grant.Role == claim.RoleSubOwner) {
 		*r = *r.WithContext(intake.WithArchitectSession(r.Context(), grant.Claim, session))
 	}
 	noteRequester(r.Context(), grant.Claim)

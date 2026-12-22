@@ -970,14 +970,15 @@ type IssueClaim struct {
 // the root ([] for a root), read in the write's own transaction as IssueEventPayload's is, and
 // absent from an event written before it existed.
 type IssueClaimEventPayload struct {
-	Key          string      `json:"key"`
-	Status       string      `json:"status"`
-	Repo         *string     `json:"repo"`
-	ResolvedRepo *string     `json:"resolved_repo"`
-	Claim        *IssueClaim `json:"claim"`
-	Previous     *IssueClaim `json:"previous_claim,omitempty"`
-	Reason       string      `json:"reason"`
-	Ancestors    []string    `json:"ancestors,omitzero"`
+	Key             string      `json:"key"`
+	Status          string      `json:"status"`
+	Repo            *string     `json:"repo"`
+	ResolvedRepo    *string     `json:"resolved_repo"`
+	Claim           *IssueClaim `json:"claim"`
+	Previous        *IssueClaim `json:"previous_claim,omitempty"`
+	Reason          string      `json:"reason"`
+	Ancestors       []string    `json:"ancestors,omitzero"`
+	SubWorkflowView bool        `json:"sub_workflow_view,omitempty"`
 }
 
 // ProgressCount is done of total: the task items of a spec, or the direct children of an issue.
@@ -1059,6 +1060,7 @@ type Issue struct {
 	CreatedAt         time.Time  `json:"created_at"`
 	UpdatedAt         time.Time  `json:"updated_at"`
 	ClosedAt          *time.Time `json:"closed_at"`
+	SubWorkflowView   bool       `json:"sub_workflow_view,omitempty"`
 	PrimaryArtifactID string     `json:"primary_artifact_id"`
 	// VerificationArtifactID and PlanArtifactID are the issue's documents by role
 	// (Artifact.Role): the one created as verification.md and the one created as plan.md, each ""
@@ -1184,6 +1186,7 @@ type IssueSummary struct {
 	PrimaryArtifactID string        `json:"primary_artifact_id"`
 	OpenAsks          int           `json:"open_asks"`
 	Progress          IssueProgress `json:"progress"`
+	SubWorkflowView   bool          `json:"sub_workflow_view,omitempty"`
 }
 
 // IssueSummaryPage is one page of GET /api/v1/issues?limit=&offset=: the issues at [offset,
@@ -1521,16 +1524,17 @@ type NearCopyChecksPage struct {
 // the elements of Issue's blocked_by, and Claim the claim holding it, in Issue's shape.
 // Blockers describes those issues in key order, or [] when there are none.
 type IssueChild struct {
-	Key           string         `json:"key"`
-	Title         string         `json:"title"`
-	Status        string         `json:"status"`
-	SubtreeDone   int            `json:"subtree_done"`
-	SubtreeTotal  int            `json:"subtree_total"`
-	ActiveAt      time.Time      `json:"active_at"`
-	ExternalLinks []ExternalLink `json:"external_links"`
-	Needs         []string       `json:"needs,omitempty"`
-	Blockers      []IssueBlocker `json:"blockers" nullable:"false"`
-	Claim         *IssueClaim    `json:"claim,omitempty"`
+	Key             string         `json:"key"`
+	Title           string         `json:"title"`
+	Status          string         `json:"status"`
+	SubtreeDone     int            `json:"subtree_done"`
+	SubtreeTotal    int            `json:"subtree_total"`
+	ActiveAt        time.Time      `json:"active_at"`
+	ExternalLinks   []ExternalLink `json:"external_links"`
+	Needs           []string       `json:"needs,omitempty"`
+	Blockers        []IssueBlocker `json:"blockers" nullable:"false"`
+	Claim           *IssueClaim    `json:"claim,omitempty"`
+	SubWorkflowView bool           `json:"sub_workflow_view,omitempty"`
 }
 
 // IssueBlocker is an issue that a child waits on, as it stood at the time of the read.
@@ -3058,18 +3062,45 @@ type IssueEventPayload struct {
 }
 
 const (
-	TakeInKindTakeIn   = "take_in"
-	TakeInKindTakeover = "takeover"
+	TakeInKindTakeIn      = "take_in"
+	TakeInKindTakeover    = "takeover"
+	TakeInKindSubWorkflow = "sub_workflow"
 )
 
 type TakeInReceipt struct {
-	Operation string   `json:"operation" format:"uuid"`
-	Session   string   `json:"session"`
-	BlockID   string   `json:"block_id"`
-	Tree      string   `json:"tree"`
-	Kind      string   `json:"kind" enum:"take_in,takeover"`
-	Revision  int64    `json:"revision" minimum:"0"`
-	Issues    []string `json:"issues,omitempty"`
+	Operation string                    `json:"operation" format:"uuid"`
+	Session   string                    `json:"session,omitempty"`
+	BlockID   string                    `json:"block_id,omitempty"`
+	Tree      string                    `json:"tree,omitempty"`
+	Kind      string                    `json:"kind" enum:"take_in,takeover,sub_workflow"`
+	Revision  int64                     `json:"revision,omitempty" minimum:"0"`
+	Issues    []string                  `json:"issues,omitempty"`
+	Children  []SubWorkflowChildReceipt `json:"children,omitempty"`
+}
+
+type SubWorkflowChildReceipt struct {
+	Child              string `json:"child"`
+	ManagementRevision int64  `json:"management_revision" minimum:"1"`
+}
+
+// A batch carries revisions per child; its parent did not itself move.
+func (r TakeInReceipt) MarshalJSON() ([]byte, error) {
+	if r.Kind == TakeInKindSubWorkflow {
+		return json.Marshal(struct {
+			Operation string                    `json:"operation"`
+			Kind      string                    `json:"kind"`
+			Children  []SubWorkflowChildReceipt `json:"children"`
+		}{r.Operation, r.Kind, r.Children})
+	}
+	return json.Marshal(struct {
+		Operation string   `json:"operation"`
+		Session   string   `json:"session"`
+		BlockID   string   `json:"block_id"`
+		Tree      string   `json:"tree"`
+		Kind      string   `json:"kind"`
+		Revision  int64    `json:"revision"`
+		Issues    []string `json:"issues,omitempty"`
+	}{r.Operation, r.Session, r.BlockID, r.Tree, r.Kind, r.Revision, r.Issues})
 }
 
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between

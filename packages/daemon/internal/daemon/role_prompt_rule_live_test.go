@@ -48,15 +48,12 @@
 // its own instead. No child has a planner's claim or a phases row, so that repair starts no other
 // pane.
 //
-// The other six compositions have no launch of the daemon's. The controller an operator starts in
+// The proof reads the other compositions from processes it starts itself.
 // a terminal is `legion controller start`'s (ControllerPromptPaths(false)): the daemon boots again
 // under `controller: operator`, and the checkout's `legion controller start` runs at a
 // pseudo-terminal of the proof's own, as an operator runs it, and the proof reads the Oh My Pi it
-// starts. The sub-owner of each of the five roles a task's `owner` can name has no launch path at
-// this head (prompts.Composer.ComposeSubOwner, which no launch path calls; claim.RoleSubOwner builds
-// no claim token): for each the proof starts an Oh My Pi process the way the launches start one,
-// `omp --mode rpc --append-system-prompt <file>`, with the file holding the composition the
-// composer gives, reads it back from that process alike, and the last step names that departure.
+// starts. For each built-in sub-owner composition the proof runs `omp --mode rpc
+// --append-system-prompt <file>` and reads the result from that process.
 //
 // This proof writes no role prompt file of its own. An operator's prompt file below the state
 // directory is a launch's whole role prompt (specs.rolePromptPaths), so a seed that wrote one would
@@ -685,6 +682,7 @@ func subOwnerCompositions() []subOwnerComposition {
 		{claim.RoleImplementer, "sub-owner of an implementer's task"},
 		{claim.RoleTester, "sub-owner of a tester's task"},
 		{claim.RoleReviewer, "sub-owner of a reviewer's task"},
+		{claim.RoleMerger, "sub-owner of a merger's task"},
 	}
 }
 
@@ -899,7 +897,7 @@ func (r *rolePromptRuleLive) everyCompositionPrintsItsSize() {
 		r.note("composed size: %-40s process %-7d prompt file %6d bytes, composed %6d bytes, started by %s",
 			strconv.Quote(name), size.pid, size.file, size.composed, size.by)
 		if size.by == startedByProof {
-			r.note("departure: the %s has no launch path at this head (prompts.Composer.ComposeSubOwner has no caller outside tests, and claim.RoleSubOwner builds no claim token), so this proof started its Oh My Pi itself", name)
+			r.note("the proof starts Oh My Pi directly to read the %s composition", name)
 		}
 	}
 	r.note("all %d compositions ran in a process of their own", len(names))

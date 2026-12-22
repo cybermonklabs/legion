@@ -44,12 +44,32 @@ import (
 // longer is refused ISSUE_OUTSIDE_TREE there, and a plan of a run the issue has left
 // PLAN_STALE_GENERATION.
 func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven) (intake.Result, error) {
+	own, err := e.store.StagedPlanVersion(ctx, tx, intake.StagedPlanOperation(fact.Issue, fact.Plan.ArtifactID, fact.Plan.Version))
+	if err != nil || own != nil {
+		return intake.Result{}, err
+	}
+	pending, err := e.store.PendingStagedPlanVersion(ctx, tx, fact.Issue)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if pending != nil {
+		return intake.Result{Unspent: true, Refusal: intake.PlanStagingPending(fact.Issue, pending.Version, pending.Operation)}, nil
+	}
 	given, refusal, err := e.versionRefusal(ctx, tx, fact)
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
+	if !given.taken {
+		staged, refused, err := e.stageSubWorkflow(ctx, tx, fact, given)
+		if staged || refused != nil || err != nil {
+			return intake.Result{Refusal: refused, Unspent: refused != nil}, err
+		}
+	}
+	return e.applyGivenVersion(ctx, tx, fact, given, nil)
+}
+
+func (e *Engine) applyGivenVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, bindings []record.SubWorkflow) (intake.Result, error) {
 	if given.taken {
-		e.warnUnattested(ctx, fact, given.warned)
 		return intake.Result{}, e.addGiver(ctx, tx, fact, given.stored.Version)
 	}
 	if earlier := given.passedOver; earlier != nil {
@@ -71,7 +91,9 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 	if err != nil {
 		return intake.Result{}, err
 	}
-	e.warnUnattested(ctx, fact, given.warned)
+	if err := e.writeSubWorkflowDefinitions(ctx, tx, fact, bindings); err != nil {
+		return intake.Result{}, err
+	}
 	if !given.recorded {
 		return intake.Result{}, nil
 	}
@@ -82,10 +104,16 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if changed, err := e.versionChange(ctx, tx, fact, given, verifies); err != nil || changed {
+	changed, err := e.versionChange(ctx, tx, fact, given, verifies)
+	if err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.afterVersion(ctx, tx, fact, given, written, verifies)
+	if !changed {
+		if err := e.afterVersion(ctx, tx, fact, given, written, verifies); err != nil {
+			return intake.Result{}, err
+		}
+	}
+	return intake.Result{}, e.subWorkflowChanged(ctx, tx, fact.Issue)
 }
 
 // versionChange is what a version that adds a task does while a task of the recorded issue
@@ -237,16 +265,17 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 // released says the version waits at generation 0 for a release by the giver's tree
 // (intake.PlanGiven.Adopting, releasedToFirstStep), whose first step judges its givers in that
 // tree (compareVersion).
-// unattested is each task compareVersion refuses because no step attests its work, and warned each
-// such task the version in force holds unchanged, which planGiven logs once the version is taken
-// (warnUnattested).
 type givenVersion struct {
-	issue      *record.Issue
-	recorded   bool
-	released   bool
-	stored     *record.StoredPlan
-	changed    []string
-	textOnly   []string
+	issue    *record.Issue
+	recorded bool
+	released bool
+	stored   *record.StoredPlan
+	changed  []string
+	textOnly []string
+
+	stagedRemovals     []string
+	stagedReplacements []string
+
 	taskDiff   plan.TaskChanges
 	source     string
 	taken      bool
@@ -255,8 +284,6 @@ type givenVersion struct {
 	version    record.PlanVersion
 	tasks      []record.PlanTask
 	steps      []record.PlanStep
-	unattested []plan.Refusal
-	warned     []plan.Refusal
 	partsOnly  bool
 }
 
@@ -414,7 +441,6 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		}
 	}
 	if refusal != nil {
-		e.refusedUnattested(ctx, fact, given.unattested)
 		return givenVersion{}, refusal, nil
 	}
 	if issue != nil {
@@ -534,10 +560,10 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	if given.stored != nil {
 		for _, task := range given.stored.Tasks {
 			written.started = written.started || task.Place.Started()
-			if given.taskDiff.Removes(task.Task) {
+			if given.taskDiff.Removes(task.Task) || slices.Contains(given.stagedRemovals, task.Task) {
 				removed = append(removed, task.Task)
 			}
-			if !given.taskDiff.Replaces(task.Task) && task.State == record.TaskStopped && slices.Contains(given.changed, task.Task) {
+			if !given.replaces(task.Task) && task.State == record.TaskStopped && slices.Contains(given.changed, task.Task) {
 				written.stopped = append(written.stopped, task.Task)
 			}
 		}
@@ -625,8 +651,8 @@ func (e *Engine) subWorkflowRefusals(ctx context.Context, tx pgx.Tx, issue strin
 			}
 			if ok && (b.Issue != issue || b.Task != task.ID || b.Generation != generation || b.View) {
 				reason = fmt.Sprintf("%s is already bound by task %s of %s", child, b.Task, b.Issue)
-			} else if !ok {
-				holder, err := e.subWorkflowLiveHolder(ctx, tx, child)
+			} else if !ok || b.Owner != task.SubOwnerRole() {
+				holder, err := e.SubWorkflowLiveHolder(ctx, tx, child, false)
 				if err != nil {
 					return nil, err
 				}
@@ -644,7 +670,7 @@ func (e *Engine) subWorkflowRefusals(ctx context.Context, tx pgx.Tx, issue strin
 	return refused, nil
 }
 
-func (e *Engine) subWorkflowLiveHolder(ctx context.Context, tx pgx.Tx, child string) (string, error) {
+func (e *Engine) SubWorkflowLiveHolder(ctx context.Context, tx pgx.Tx, child string, pending bool) (string, error) {
 	project, err := claim.ProjectToken(claim.ProjectOfKey(child))
 	if err != nil {
 		return "", err
@@ -659,14 +685,20 @@ func (e *Engine) subWorkflowLiveHolder(ctx context.Context, tx pgx.Tx, child str
 		issue = *stored
 	}
 	census := newTakeInCensus(shown, stored)
+	census.managers = map[string]record.Manager{}
+	census.binding, census.ignoreLeases = true, pending
 	// Unlike a take-in, binding C does not move its tree or any of its neighbours.
 	census.seen[issue.Tree], census.cleaning[issue.Tree] = true, false
 	acquire := core.AcquireRequest{Issue: child}
 	if err := e.takeInHolders(ctx, tx, project, issue, shown, census, &acquire); err != nil {
 		return "", err
 	}
-	// A plan alone holds no live work; the binding uses the child's canonical plan.
-	acquire.PlannedBy = nil
+	for i := range acquire.Claims {
+		acquire.Claims[i].Kind = core.AcquireHolds
+	}
+	for i := range acquire.Starts {
+		acquire.Starts[i].Kind = core.AcquireHolds
+	}
 	if decision := core.Acquire(acquire); decision.Outcome == core.AcquireHeld {
 		return decision.Holder, nil
 	}
@@ -1017,11 +1049,15 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 func addedTasks(given givenVersion, next plan.Plan) []string {
 	added := []string{}
 	for _, task := range next.Tasks {
-		if _, held := given.stored.TaskOf(task.ID); !held || given.taskDiff.Replaces(task.ID) {
+		if _, held := given.stored.TaskOf(task.ID); !held || given.replaces(task.ID) {
 			added = append(added, task.ID)
 		}
 	}
 	return added
+}
+
+func (g givenVersion) replaces(task string) bool {
+	return g.taskDiff.Replaces(task) || slices.Contains(g.stagedReplacements, task)
 }
 
 // roleRows is the rows of the roles fact's version defines (plan_roles), one for each role block,

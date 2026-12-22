@@ -176,12 +176,21 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if code != "" {
 		return st.refuse(409, code, words)
 	}
+	partsReport := current && place == 1 && r.Role == SubOwner && subOwnerTask(t)
+	if partsReport {
+		if refusal := checkPartsReport(s, t, r); refusal != nil {
+			return st.refuse(refusal.Status, refusal.Code, refusal.Words)
+		}
+	}
 	word, writer := handoffOf(reported)
 	takes := word != "" && writer == r.Role
+	if partsReport && r.Record != "" {
+		word = SubOwner
+	}
 	if takes && r.Body == "" {
 		return st.refuse(400, "HANDOFF_REPORT_REQUIRED", reportRequiredWords(r.Role, reported, s.Issue, word))
 	}
-	if !takes && r.Body != "" {
+	if !takes && !partsReport && r.Body != "" {
 		return st.refuse(400, "HANDOFF_REPORT_UNEXPECTED", reportUnexpectedWords(r.Role, reported, s.Issue))
 	}
 	endsRetro := current && stands == Retro
@@ -213,6 +222,9 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if current && s.Attests {
 		st.keepAttestations(ti, r, kept)
 	}
+	if partsReport {
+		st.keepPartsReport(ti, r)
+	}
 	if !current {
 		if r.Role == Merger && stands == Verifying && s.MergerOwed {
 			st.s.MergerOwed = false
@@ -225,7 +237,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		st.settleAttestations()
 		return st.s, st.effects
 	}
-	if !takes {
+	if !takes && (!partsReport || r.Record == "") {
 		word = ""
 	}
 	carried := Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
@@ -281,7 +293,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 // the step's completion.
 func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRecord) {
 	ending, _ := stepAt(t, t.At)
-	ended := Notice{To: s.Owner, Kind: NoticePhaseFinished, Task: t.ID, Place: t.At, Role: ending.Role, Phase: stands,
+	ended := Notice{To: ownerOfTask(s, t), Kind: NoticePhaseFinished, Task: t.ID, Place: t.At, Role: ending.Role, Phase: stands,
 		Summary: row.Summary, Verdict: row.Verdict}
 	// A review decision ends its step at the head the decision names, over the commit the completion
 	// reported and over the pull request's head then (the engine's reviewedCommitOf).
@@ -640,8 +652,7 @@ func implementationCompletion(t Task, stands Phase, verdict string) bool {
 	if stands != StepPhase || verdict != VerdictPass {
 		return false
 	}
-	step, _ := stepAt(t, t.At)
-	return step.Implements
+	return t.At != 0 && t.At == lastImplementation(t)
 }
 
 // stepRow is the row of the step t stands at: its role's row at t's place, or the zero row rowAt

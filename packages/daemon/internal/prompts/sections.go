@@ -34,7 +34,7 @@ var roleSections = [...]string{"Principles", "Workflow", "Working with Legion"}
 const workingWithLegion = 2
 
 func (c *Composer) assemblePrompts(source map[string][]byte) error {
-	c.assembled = make(map[rolePromptKey]string, 2*len(compositions)+len(subOwnerRoles)+2)
+	c.assembled = make(map[rolePromptKey]string, 3*len(compositions)+2)
 	c.legion = make(map[rolePromptKey]string, len(compositions)+3)
 	write := func(role claim.Role, variant roleVariant, body []byte) error {
 		file := filepath.Join(c.dir, "composed", string(role)+"-"+strconv.Itoa(int(variant))+".md")
@@ -84,7 +84,7 @@ func (c *Composer) assemblePrompts(source map[string][]byte) error {
 			c.assembled[rolePromptKey{role, configuredStep}] = c.Part(string(role) + ".md")
 		}
 	}
-	for _, role := range subOwnerRoles {
+	for _, role := range ComposedRoles() {
 		if err := put(role, subOwnerRole, subOwnerParts(role)); err != nil {
 			return err
 		}

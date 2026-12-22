@@ -230,11 +230,31 @@ func (n Notice) RequiresFixedArchitectRecipient() bool {
 	return n.Kind == TakeInRefusedNotice || n.Kind == "child-status" && n.Claim != ""
 }
 
+func (n Notice) RequiresFixedSubOwnerRecipient() bool {
+	_, agent, ok := n.Claim.Cut()
+	if !ok || !claim.IsSubOwnerAgent(agent) {
+		return false
+	}
+	switch n.Kind {
+	case PartsDoneNotice, "phase-finished", "retro-held", "awaiting-children", "pull-request-missing", "review-stuck", "worker-restarts-stopped":
+		return true
+	}
+	return false
+}
+
 // validateObligation keeps fixed recipients on the notice kinds that must not walk the tree
 // to another architect.
 func (n Notice) validateObligation(issue string) error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
+	}
+	if n.RequiresFixedSubOwnerRecipient() {
+		key, ok := n.Claim.IssueKey()
+		project, hasProject := n.Claim.Project()
+		if !ok || !hasProject || key != issue || !claim.KeyOfProject(project, issue) || n.Obligation != nil {
+			return fmt.Errorf("a %s notice to a sub-owner requires a claim of %s and no obligation", n.Kind, issue)
+		}
+		return nil
 	}
 	if n.RequiresFixedArchitectRecipient() {
 		project, hasProject := n.Claim.Project()

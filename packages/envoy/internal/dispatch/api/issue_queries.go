@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // issueStatusOrderSQL derives the SQL ordering from Dispatch's canonical lifecycle, over column, a
@@ -996,7 +997,7 @@ func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) 
 	       ` + issueComponentsColumns + `,
 	       ` + values.repoColumns + `,
 	       to_char(i.due_date, 'YYYY-MM-DD'),
-	       i.closed_at`
+	       i.closed_at, ` + workflowstore.InlineViewExists("i.key")
 }
 
 // issueMovedColumns are the two cells `?moved=true` answers on a listing row, in
@@ -1976,7 +1977,11 @@ func writeIssueSummaryJSON(w *entryJSON, issue *model.IssueSummary) {
 	w.out = appendProgressCountJSON(w.out, issue.Progress.Tasks)
 	w.out = append(w.out, `,"children":`...)
 	w.out = appendProgressCountJSON(w.out, issue.Progress.Children)
-	w.out = append(w.out, "}}"...)
+	w.out = append(w.out, '}')
+	if issue.SubWorkflowView {
+		w.out = append(w.out, `,"sub_workflow_view":true`...)
+	}
+	w.out = append(w.out, '}')
 }
 
 // issueSummaryRow holds one listing row as the statement answers it. Scanning and resolving are
@@ -2005,7 +2010,7 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 	targets = append(targets, r.progress.targets()...)
 	targets = append(targets, r.components.targets()...)
 	targets = append(targets, r.repo.targets()...)
-	return append(targets, &r.issue.DueDate, &r.issue.ClosedAt)
+	return append(targets, &r.issue.DueDate, &r.issue.ClosedAt, &r.issue.SubWorkflowView)
 }
 
 // resolveWith turns the scanned row into the summary the response carries, refusing an issue whose
@@ -2727,7 +2732,7 @@ func issueRowSelect(subjects, links, where, advances, components, progress strin
 		       i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + issueClaimColumns + `,
 		       ` + progressColumns + `,
 		       ` + issueComponentsColumns + `,
-		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD')` + links + `
+		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD'), ` + workflowstore.InlineViewExists("i.key") + links + `
 		from issues i
 		` + progress + `
 		` + issueAdvancesJoin + `
@@ -2843,7 +2848,7 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	targets = append(targets, progress.targets()...)
 	targets = append(targets, components.targets()...)
 	targets = append(targets, repo.targets()...)
-	targets = append(targets, &issue.DueDate)
+	targets = append(targets, &issue.DueDate, &issue.SubWorkflowView)
 	if err := row.Scan(append(targets, extra...)...); err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
 	}
@@ -3008,7 +3013,7 @@ func issueChildrenSelect(children, step, answers, answered string) string {
 		select i.key, i.title, i.status, r.done, r.total, r.active_at,
 		       ` + issueRowLinksColumn + `,
 		       blockers.keys, blockers.details,
-		       ` + issueClaimColumns + `
+		       ` + issueClaimColumns + `, ` + workflowstore.InlineViewExists("i.key") + `
 		from ` + answers + `
 		left join lateral (
 			select array_agg(l.target_key order by l.target_key) as keys,
@@ -3037,7 +3042,8 @@ func scanIssueChildren(rows pgx.Rows) ([]model.IssueChild, error) {
 		var claim claimScan
 		targets := []any{&child.Key, &child.Title, &child.Status,
 			&child.SubtreeDone, &child.SubtreeTotal, &child.ActiveAt, &links, &child.Needs, &blockers}
-		if err := rows.Scan(append(targets, claim.targets()...)...); err != nil {
+		targets = append(targets, claim.targets()...)
+		if err := rows.Scan(append(targets, &child.SubWorkflowView)...); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(links, &child.ExternalLinks); err != nil {

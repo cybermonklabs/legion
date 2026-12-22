@@ -69,7 +69,10 @@
 //     stands at, 0 before its first; State, "running", "passed" (its steps passed and it waits for
 //     attestation), "held" (held for another cause than its children, its worker's claim failed
 //     for one), "verifying" or "done"; Pass, the count of its
-//     returns; and, from plan_tasks, what attestation reads: Needs, the tasks it needs; PassedHead,
+//     returns; Needs, the tasks it needs; PartOf, its enclosing task; OwnerClaim, the task's own
+//     notice recipient and owner-run retro claim where set; Branch, the branch named in the
+//     parts-done notice; Bound, the bound child's key and report revision; BoundHeads, its heads
+//     by repository; BoundReady, the child's work ready, including any required merges; PassedHead,
 //     the head of its last own pass; JoinedHead and JoinedInputs (joined_head and joined_inputs,
 //     each key of that map with its head), the join its work stands on and the heads a read proved
 //     it holds; JoinAttempt, the join it waits for; Wait, what its step waits for ("" nothing,
@@ -247,7 +250,8 @@
 //     holds, as the route reads it (api's heldTaskNotCurrent); and Read, the route's ancestry read
 //     of the commit an attesting completion names (intake.AttestationRead: its Task, Position,
 //     Entry, join Attempt, the Head it read and the Inputs it proved that head holds, by key), Head
-//     "" no read.
+//     "" no read. Parts holds the read of a sub-owner's submitted commit, the part sinks it
+//     compared, the bound parts' report revisions, and the part names it found missing.
 //   - Delivered (NewDelivered): the task an owe effect owed was delivered; Effect names it.
 //   - WorkPoint (NewWorkPoint): the composed step reached the work point of an obligation this core
 //     opened; Point names its Kind, Subject and Episode.
@@ -568,6 +572,12 @@
 //     Else the evidence is one attestation of each input at entry's Entry and T's join attempt,
 //     from the input's passed head to r.Commit: fail where failed names it, read where r.Role is
 //     the reviewer and does not fail, else pass.
+//     14d. A current report of the sub-owner's first step is refused, 409 and unspent, with
+//     TASK_HAS_NO_PARTS if the task has no parts, PARTS_NOT_DONE if any descendant part is not
+//     done (inputDone, or full bound readiness), PARTS_NOT_JOINED if the read answers at another
+//     commit or names missing parts, and REPORT_STALE if its inputs or bound revisions are from
+//     an older snapshot. A taken report records the submitted commit as both passed and joined,
+//     and the heads of direct part sinks as joined inputs. Its part fence is kept for this visit.
 //  15. reported ends with a handoff record its writer is r.Role: no r.Body, refuse 400
 //     HANDOFF_REPORT_REQUIRED; otherwise r.Body, refuse 400 HANDOFF_REPORT_UNEXPECTED. Unspent.
 //  16. r ends the retro (current at retro) with no Rating while MustRate: refuse 400
@@ -804,6 +814,10 @@
 //   - Where no task verifies, each task that waits for a verifying waits again as it did before the
 //     hold: a running one for its attestation, a passed one for nothing. So the passes below do what
 //     the verifying held back, where the task still is in their case.
+//   - Each settle round first checks group reports against the current parts. An unfinished or
+//     changed part returns the group to its sub-owner unless its work reached main or a task
+//     verifies. A group waiting at its sub-owner hears parts-done once per visit and part fence
+//     when every descendant part is done; a return changes the fence even at the same head.
 //   - The attestations settle (To settle the attestations, above). Each of its rounds begins with the
 //     owner's sign-off pass: where Lingers is false and none of the three holds on the acceptance
 //     holds it (Beneath, Resting and OpenChildren all empty), each task signed off at its owner's

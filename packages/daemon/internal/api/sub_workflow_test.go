@@ -1,0 +1,133 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+// An old client must not activate a binding it cannot read. The ordinary plan is the control:
+// the same caller and document must still be able to register without a staged result.
+func TestRegisterPlanRefusesBindingForAnOlderContract(t *testing.T) {
+	t.Parallel()
+	w := newPlanWorld(t, true)
+	binding := taskBlock("reference", "")
+	binding.Attributes["issue"] = "dispatch://LEGION-211"
+	w.h.handoffs.givePlan(childDoc, 1, binding)
+	send := func(version int) (int, string) {
+		answer := w.h.request(http.MethodPost, "/legion/v1/plans/register", PlanRegisterRequest{
+			GrantID: w.root.grant(t), Issue: "LEGION-209", ArtifactID: childDoc, Version: version,
+		}, stating(275))
+		return answer.Code, answer.Body.String()
+	}
+	if status, body := send(1); status != 409 || !strings.Contains(body, `"code":"PLAN_STAGING_UNSUPPORTED"`) {
+		t.Errorf("old client registering a binding: %d %s; want PLAN_STAGING_UNSUPPORTED", status, body)
+	}
+	if err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if pending, err := records.PendingStagedPlanVersion(ctx, tx, "LEGION-209"); err != nil || pending != nil {
+			t.Errorf("refused registration left a staged row: %+v, %v", pending, err)
+		}
+		if stored, err := records.Plan(ctx, tx, "LEGION-209", 1); err != nil || stored != nil {
+			t.Errorf("refused registration selected a version: %+v, %v", stored, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w.h.handoffs.givePlan(childDoc, 2, taskBlock("ordinary", "tester"))
+	if status, body := send(2); status != http.StatusOK || strings.Contains(body, `"staged"`) {
+		t.Errorf("old client registering an ordinary plan: %d %s; want 200 without staged", status, body)
+	}
+}
+
+// The report door refuses an issue that is not a bound workflow; the routine register_plan
+// call checks the same issue and grant are otherwise live.
+func TestAnUnboundIssueCannotReportASubWorkflow(t *testing.T) {
+	t.Parallel()
+	w := newPlanWorld(t, true)
+	w.h.handoffs.documents[planDoc] = "LEGION-208"
+	w.h.handoffs.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 1}
+	w.h.handoffs.givePlan(planDoc, 1, taskBlock("ordinary", "tester"))
+	if ans := registerPlan(w.h, w.root.grant(t), "LEGION-208", planDoc, 1); ans.Code != http.StatusOK {
+		t.Fatalf("register control plan: %d %s", ans.Code, ans.Body)
+	}
+	ans := w.h.request(http.MethodPost, "/legion/v1/sub-workflows/report", map[string]any{
+		"grantId": w.root.grant(t), "issue": "LEGION-208", "generation": issueGeneration(t, w.h, "LEGION-208"), "version": 1,
+		"heads": []map[string]string{{"repo": "acme/widgets", "head": strings.Repeat("a", 40)}},
+		"tasks": []map[string]any{{"task": "ordinary", "kind": "step", "place": 1, "starts": 1, "head": strings.Repeat("a", 40)}},
+	}, nil)
+	if ans.Code != http.StatusConflict || !strings.Contains(ans.Body.String(), `"code":"REPORT_STALE"`) {
+		t.Errorf("report from an unbound issue = %d %s; want REPORT_STALE", ans.Code, ans.Body)
+	}
+}
+
+// The issue's owner cannot write the first parts on behalf of a sub-owner. The same plan
+// without the unauthorized part checks that the declaration itself is not refused.
+func TestRegisterPlanRefusesTheIssueOwnerWritingAnInlinePart(t *testing.T) {
+	t.Parallel()
+	w := newPlanWorld(t, true)
+	group := taskBlock("group", "")
+	group.Attributes["owner"] = string(claim.RoleArchitect)
+	part := taskBlock("part", "tester")
+	part.Attributes["parent"] = "dispatch://LEGION-209/spec#b-group"
+	w.h.handoffs.givePlan(childDoc, 1, group, part)
+	got := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
+	var refusal PlanRefusal
+	decodeInto(t, got, &refusal)
+	if got.Code != http.StatusConflict || refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 || refusal.Reasons[0].Task != "part" {
+		t.Errorf("issue owner adding part: %d %s; want PLAN_REFUSED naming part", got.Code, got.Body)
+	}
+	w.h.handoffs.givePlan(childDoc, 2, group)
+	if control := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 2); control.Code != http.StatusOK {
+		t.Errorf("issue owner declaring the group: %d %s; want 200", control.Code, control.Body)
+	}
+}
+
+// Two live grants on one issue can register different parts of the same document.
+// The same sub-owner's attempt to change the parent task is the negative control.
+func TestASubOwnerRegistersItsOwnPartsAndSteps(t *testing.T) {
+	t.Parallel()
+	w := newPlanWorld(t, true)
+	const issue = "LEGION-208"
+	w.h.handoffs.documents[planDoc] = issue
+	w.h.handoffs.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 3}
+	group := taskBlock("group", "")
+	group.Attributes["owner"] = string(claim.RoleArchitect)
+	w.h.handoffs.givePlan(planDoc, 1, group)
+	if answer := registerPlan(w.h, w.root.grant(t), issue, planDoc, 1); answer.Code != http.StatusOK {
+		t.Fatalf("register the group: %d %s", answer.Code, answer.Body)
+	}
+	token, err := claim.AgentToken(testProject, issue, claim.Agent(claim.RoleSubOwner))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, boot := w.h.launchAs(issue, issue, claim.RoleSubOwner, token)
+	const session = "ses_sub_owner_group"
+	registered := w.h.registered(boot, session)
+	owner := liveClaim{h: w.h, token: token, session: session, secret: registered.Secret, tree: issue, issue: issue}
+	working(t, w.h, token, issue)
+	part := taskBlock("part", "tester")
+	part.Attributes["parent"] = "dispatch://LEGION-208/spec#b-group"
+	groupWithSteps := taskBlock("group", "acceptance:owner")
+	groupWithSteps.Attributes["owner"] = string(claim.RoleArchitect)
+	w.h.handoffs.givePlan(planDoc, 2, groupWithSteps, part)
+	if answer := registerPlan(w.h, owner.grant(t), issue, planDoc, 2); answer.Code != http.StatusOK {
+		t.Errorf("sub-owner registering its parts and steps: %d %s; want 200", answer.Code, answer.Body)
+	}
+	groupWithSteps.Text = "The group has different requirements."
+	w.h.handoffs.givePlan(planDoc, 3, groupWithSteps, part)
+	answer := registerPlan(w.h, owner.grant(t), issue, planDoc, 3)
+	var refusal PlanRefusal
+	decodeInto(t, answer, &refusal)
+	if answer.Code != http.StatusConflict || refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 || refusal.Reasons[0].Task != "group" {
+		t.Errorf("sub-owner changing the parent task text: %d %s; want PLAN_REFUSED naming group", answer.Code, answer.Body)
+	}
+}

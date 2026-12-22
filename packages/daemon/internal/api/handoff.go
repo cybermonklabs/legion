@@ -364,7 +364,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// (doneNotServed). It reads the issue's own record (completionPosition.issue), never where
 	// the completing task stands: a done task of an issue that runs its other tasks is refused
 	// below.
-	if issue.Phase == phase.Done {
+	if issue.Phase == phase.Done && grant.Role != claim.RoleSubOwner {
 		message := doneNotServed(grant.Issue, position.newestOpenCheck, position.openRetros, position.retro, unratedAfterReport)
 		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", message)
 		return
@@ -396,7 +396,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	role := position.stepRole(grant.Role)
 	planRole := claim.IsPlanRoleName(role)
 	customStep := planRole && of != phase.Retro
-	if (role == claim.RoleImplementer || role == claim.RoleMerger || planRole) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
+	if (role == claim.RoleImplementer || role == claim.RoleMerger || role == claim.RoleSubOwner || planRole) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
 		return
 	}
 	passOrFail := req.Verdict == "pass" || req.Verdict == "fail"
@@ -491,6 +491,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		of = stands
 	}
 	word, writer, handoffPhase := phase.Handoff(of)
+	if role == claim.RoleSubOwner {
+		word, writer, handoffPhase = string(claim.RoleSubOwner), claim.RoleSubOwner, true
+	}
 	recordBacked := works && handoffPhase && writer == role && req.Report != ""
 	if recordBacked {
 		if refusal := reportInvalid(req.Report); refusal != nil {
@@ -557,6 +560,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), of, counted,
 		entry, req.Commit, req.Verdict)
+	if role == claim.RoleSubOwner {
+		eventID = fmt.Sprintf("sub-owner-handoff:%s:%s:%d:%d:%d:%s", grant.Issue, position.task,
+			issue.Generation, completing.Ref.Starts(), completing.Entry.Entry, req.Commit)
+	}
 	returnTo := 0
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
@@ -592,8 +599,16 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	var proof *intake.AttestationRead
+	var parts *intake.PartsRead
 	githubUnread := false
 	if works {
+		if role == claim.RoleSubOwner {
+			var ok bool
+			parts, ok = s.readSubOwnerParts(w, r, position, req.Commit)
+			if !ok {
+				return
+			}
+		}
 		var goesOn bool
 		if proof, goesOn = s.readAttestation(w, r, position, req.Commit, role); !goesOn {
 			return
@@ -630,7 +645,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread,
 		HandoffRecord: wrote.ID, HandoffVersion: wrote.Version, Report: req.Report, Session: recordedSession(wrote, c.Session),
 		PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
-		ReturnTo: returnTo, Entry: entry, FailedTasks: req.FailedTasks, AttestationRead: proof, Received: receivedAt}
+		ReturnTo: returnTo, Entry: entry, FailedTasks: req.FailedTasks, AttestationRead: proof, Parts: parts, Received: receivedAt}
 	var result intake.Result
 	if s.completions != nil {
 		result, err = s.apply(r.Context(), "api", eventID, fact, workflowcore.Completion(s.completions, eventID))

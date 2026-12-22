@@ -83,6 +83,11 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(runningStepContract)"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(severalTasksContract)"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(stepRunWaitsContract)"),
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(planStagedContract)"),
+	}},
+	{row: "Staged plan and child report contracts", compares: []comparisonSite{
+		comparedIn("internal/api/plan_staged.go", "server.planStagingSupported", "contract >= entryNumber(planStagedContract)"),
+		comparedIn("internal/api/sub_workflow.go", "server.reportSubWorkflow", "contract < entryNumber(subWorkflowReportContract)"),
 	}},
 	// The replaces entry's two rows of shapeAnswer (contract_20261125170509_replaces.go), which take
 	// `replaces` off both registration answers; the Design's table predates the entry.
@@ -103,6 +108,9 @@ var contractComparisonRows = []contractComparisonRow{
 	}},
 	{row: "The take-in answer's transfer kind", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(takeoverContract)"),
+	}},
+	{row: "Stop_task's message", compares: []comparisonSite{
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(taskStopResultContract)"),
 	}},
 	{row: "A caller's recorded contract", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "recordedContractAtOrBelow", "n >= DaemonAPIVersion()"),

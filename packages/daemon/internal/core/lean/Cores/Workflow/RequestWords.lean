@@ -120,7 +120,7 @@ def waitingRefusalWords (s : State) (t : Task) (requester : String) : String :=
   else
     let ending :=
       if requester == Architect then
-        s!"Act on the children: release one that should run, or move one out from under {s.issue} to an issue outside its tree or to no parent. {otherProjectChild} {endChildWords}"
+        s!"Release a child that should run, or ask a person or the project controller to move it out from under {s.issue}. {otherProjectChild} {endChildWords}"
       else s!"The architect of {s.issue} acts on its children; tell it what you found."
     s!"{s.issue} waits in awaiting_children on these open Dispatch children of it: {openChildNames s.openChildren}. " ++
       s!"It stands in no phase that {requestBackwardMove} acts on, so this {requestBackwardMove} changed nothing; once no child under it is open, {s.issue} {goesBackWords t}. {ending}"

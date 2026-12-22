@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -66,6 +67,34 @@ func seedTaskRetro(t *testing.T, h *harness, key, task string, agent claim.Token
 	return run
 }
 
+// A no-phase retro keeps its step run even when its task is no longer in the active plan.
+func seedRetroStepRun(t *testing.T, h *harness, key string, run uint64, task string, agent claim.Token) {
+	t.Helper()
+	at := record.TaskPlace{Kind: record.PlaceRetro}.StepPlace(task)
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var starts int64
+		if err := tx.QueryRow(ctx, `select coalesce(max(starts), 0) + 1 from step_starts
+			where issue = $1 and task = $2 and kind = 'retro' and place = 0`, key, task).Scan(&starts); err != nil {
+			return err
+		}
+		kept, err := json.Marshal(record.StepRecord{
+			ID: workflow.StepID(key, run, at, starts), Task: task, Kind: record.PlaceRetro,
+			Role: string(claim.RoleImplementer), Type: string(plan.TypeImplementation), Agent: string(agent),
+			Generation: run, StartedAt: &retroStepStartedAt,
+		})
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `insert into step_starts
+			(issue, generation, task, kind, place, starts, claim, started_at, run, record, role, entry, branch)
+			values ($1, $2, $3, 'retro', 0, $4, $5, $6, 'open', $7, 'implementer', 0, $8)`,
+			key, int64(run), task, starts, agent, retroStepStartedAt, kept, claim.IssueBranch(key))
+		return err
+	}); err != nil {
+		t.Fatalf("seed the retro step run of %s task %s: %v", key, task, err)
+	}
+}
+
 // worksRetro hands c's claim the task of the retro after its issue's close of run and starts its
 // turn, as the retro's own start row does (a task of no phase carrying the run,
 // record.SuperviseRequest.RetroRun), by worksTask.
@@ -104,6 +133,7 @@ func newRetroAfterCloseClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	run := seedRetroAfterClose(t, h, "LEGION-208", implementer.token, 0)
+	seedRetroStepRun(t, h, implementer.issue, run, plan.DefaultTask, implementer.token)
 	implementer.worksRetro(t, run)
 	return implementer, run
 }

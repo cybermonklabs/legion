@@ -1521,6 +1521,10 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.status(ctx, row, value)
 	case record.TakeInWrite:
 		return r.takeIn(ctx, row, value)
+	case record.SubWorkflowBindRequest:
+		return r.subWorkflowView(ctx, value)
+	case record.SubWorkflowInclusionRequest:
+		return r.subWorkflowInclusion(ctx, row, value)
 	case record.MessagePost:
 		return r.message(ctx, row, value)
 	case record.ClaimRelease:
@@ -1852,6 +1856,9 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
 	if err != nil {
 		return fmt.Errorf("read Dispatch issue %s before status write: %w", row.Issue, err)
+	}
+	if issue.SubWorkflowView {
+		return r.closeSubWorkflowView(ctx, issue, payload)
 	}
 	if issue, err = r.fenceUnlanded(ctx, row, payload, issue); err != nil {
 		return err
@@ -2796,7 +2803,8 @@ func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, pa
 	}
 	tasks := make([]dispatch.PlanTask, len(payload.Tasks))
 	for i, task := range payload.Tasks {
-		tasks[i] = dispatch.PlanTask{ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs}
+		tasks[i] = dispatch.PlanTask{ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs,
+			Owner: task.Owner, PartOf: task.PartOf, Issue: task.Issue, View: task.View}
 		if task.Attesters != nil {
 			attesters := make([]dispatch.PlanAttester, len(*task.Attesters))
 			for j, attester := range *task.Attesters {
@@ -4637,6 +4645,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if payload.Op == "pause_stop" {
 		return r.pauseStop(ctx, row, payload)
 	}
+	if payload.Op == "start" {
+		allowed, err := store.ReadOnly(ctx, r.pool, "check the child workflow's start reservation", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return r.subWorkflowStartStanding(ctx, tx, row.Issue, false)
+		})
+		if err != nil || !allowed {
+			return err
+		}
+	}
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
 		return err
@@ -5217,8 +5233,19 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// is finished rather than acted on however late it arrives (see "suspend" below). A claim
 		// this row created has no older stop to fence, and recording it here rather than only for
 		// a claim that already existed keeps one rule instead of a special case.
-		if err := machine.StartedBy(ctx, row.ID, task); err != nil {
+		var started bool
+		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			allowed, err := r.subWorkflowStartFence(ctx, tx, issue.Key)
+			if err != nil || !allowed {
+				return err
+			}
+			started = true
+			return machine.StartedBy(ctx, row.ID, task)
+		}); err != nil {
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
+		}
+		if !started {
+			return r.owedRowDropped(ctx, issue.Key, payload)
 		}
 		// A start whose wake carried an Envoy message marks its claim before it asks for the
 		// launch, so that launch waits in the pacing's message queue (dispatch://INFRA-5682 R1).

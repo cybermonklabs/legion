@@ -26,11 +26,6 @@ import (
 // from at or before the held version: Legion already took that run (plan.Task.Replaces). A later
 // occurrence also keeps the held ID if record.PlanTask.CanRemoveFromPlan is false: a refused
 // removal never took effect. givenRows writes the resulting IDs.
-//
-// Attestation coverage is judged at the types each step will run at. Steps the version
-// carries forward keep their stored types, even if the deployment changed a role's type.
-// A replay or a later version that leaves a previously unattested task unchanged warns
-// rather than refusing it.
 func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
 	var err error
 	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
@@ -53,13 +48,13 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		if given.recorded && !beforeItsWork(*given.issue) {
 			return intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans(given.issue.Key)}), nil
 		}
-		if given.unattested = plan.Unattested(fact.Plan, e.cfg.Deployment); len(given.unattested) > 0 {
-			return intake.PlanRefused(given.unattested), nil
+		fact.Plan, given.taskDiff = plan.CompareTasks(plan.Plan{}, fact.Plan, nil)
+		if reasons := plan.OwnershipRefusals(plan.Plan{}, fact.Plan, given.taskDiff.Changed, fact.Giver); len(reasons) != 0 {
+			return intake.PlanRefused(reasons), nil
 		}
 		return nil, nil
 	}
 	if given.taken = sameVersion(given.stored.Version, fact.Plan); given.taken {
-		given.warned = plan.UnattestedKept(fact.Plan, e.cfg.Deployment, given.stored.StepTypes())
 		return nil, nil
 	}
 	if refusal := laterVersionRefusal(fact.Issue, given.stored.Version, fact.Plan); refusal != nil {
@@ -73,6 +68,9 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		task, ok := given.stored.TaskOf(id)
 		return ok && !task.CanRemoveFromPlan()
 	})
+	if reasons := plan.OwnershipRefusals(held, fact.Plan, given.taskDiff.Changed, fact.Giver); len(reasons) != 0 {
+		return intake.PlanRefused(reasons), nil
+	}
 	var running []plan.Refusal
 	for _, id := range given.taskDiff.Changed {
 		task, ok := given.stored.TaskOf(id)
@@ -95,21 +93,18 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 			given.changed = append(given.changed, id)
 			continue
 		}
+		if string(fact.Giver) == id && task.Place.Kind == record.PlaceStep && task.Place.Position == 1 &&
+			len(given.stored.Steps[id]) != 0 && given.stored.Steps[id][0].Role == "sub-owner" && !given.taskDiff.Replaces(id) {
+			// The stand-in remains at place 1; the newly authored steps have not run.
+			given.changed = append(given.changed, id)
+			continue
+		}
 		if refusal := plan.RunningChange(held, fact.Plan, id); refusal != nil && !e.definesRefusedRole(*fact, given.stored, task, held) {
 			running = append(running, *refusal)
 			continue
 		}
 		given.textOnly = append(given.textOnly, id)
 	}
-	stored := given.stored.StepTypes()
-	kept := make(plan.StepTypes, len(stored))
-	for task, types := range stored {
-		if !given.writesAnew(task) {
-			kept[task] = types
-		}
-	}
-	unattested, warned := plan.UnattestedSince(fact.Plan, held, e.cfg.Deployment, stored, kept)
-	given.warned = warned
 	running = append(running, mergeMovedFromRunning(given.stored, fact.Plan, running)...)
 	running = append(running, mergeMovedToPassed(given.stored, fact.Plan, running)...)
 	if given.issue != nil {
@@ -119,8 +114,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		}
 		running = append(running, moved...)
 	}
-	if running = append(running, unattested...); len(running) > 0 {
-		given.unattested = unattested
+	if len(running) > 0 {
 		return intake.PlanRefused(running), nil
 	}
 	return nil, nil
@@ -318,12 +312,17 @@ func heldPlan(stored *record.StoredPlan, read intake.HeldPlan) plan.Plan {
 		}
 		if readBlock, ok := read.TaskOf(task.Task); ok {
 			block.PartOf, block.ParentRef, block.Owner = readBlock.PartOf, readBlock.ParentRef, readBlock.Owner
+			block.IssueRef = readBlock.IssueRef
 			if stored.Version.Source == record.PlanSourceOwner && block.BlockID == "" {
 				block.BlockID = readBlock.BlockID
 			}
 		}
 		if !task.StepsByDefault {
-			block.Steps = record.NamedSteps(stored.Steps[task.Task])
+			steps := stored.Steps[task.Task]
+			if len(steps) != 0 && steps[0].Role == "sub-owner" {
+				steps = steps[1:]
+			}
+			block.Steps = record.NamedSteps(steps)
 		}
 		held.Tasks = append(held.Tasks, block)
 	}

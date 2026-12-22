@@ -100,7 +100,7 @@ func TestInlineSubWorkflowReadsTheDeclaringTasks(t *testing.T) {
 	unbound := subWorkflowTestChild(t, handler, parent, "Unbound issue")
 	actor := daemonSessionOf("LEG")
 	planID := uuid.NewString()
-	top := map[string]any{"id": "group", "block_id": input["block_id"], "owner": "implementer", "view": view, "steps": []string{"sub-owner"}}
+	top := map[string]any{"id": "group", "block_id": input["block_id"], "owner": "implementer", "steps": []string{"sub-owner"}}
 	plain := map[string]any{"id": "separate", "steps": []string{"implementer"}}
 	publish := func(version int, tasks ...map[string]any) {
 		t.Helper()
@@ -108,11 +108,11 @@ func TestInlineSubWorkflowReadsTheDeclaringTasks(t *testing.T) {
 			"actor": actor, "source": "owner", "generation": 1, "artifact_id": artifact.ID, "version": version, "tasks": tasks,
 		})
 	}
-	publish(1, withFields(top, map[string]any{"view": nil}), plain)
-	if unlisted := subWorkflowTestTasks(t, handler, view); len(unlisted) != 0 {
-		t.Fatalf("a task that has not published the view already supplies runs: %s", asJSON(t, unlisted))
-	}
+	// A plan write never carries the view key. A matching graph binding must supply it.
 	publish(1, top, plain)
+	if listed := subWorkflowTestTasks(t, handler, parent); len(listed) != 2 || listed[0]["view"] != view || listed[1]["view"] != nil {
+		t.Errorf("parent tasks before any part: %s; only group should link to %s", asJSON(t, listed), view)
+	}
 	before := subWorkflowTestTasks(t, handler, view)
 	if len(before) != 1 || before[0]["task"] != "group" || asJSON(t, before[0]["steps"]) != "[]" {
 		t.Errorf("view before parts: %s; want group and no attempts", asJSON(t, before))
@@ -345,5 +345,64 @@ func TestInlineViewCreateKeepsTheOrdinaryIssueCreateScope(t *testing.T) {
 	if created.Parent == nil || *created.Parent != parent || created.CreatedBy == nil ||
 		created.CreatedBy.Kind != "session" || created.CreatedBy.ID != "legion-daemon:LEG" || !created.CreatedBy.Proven {
 		t.Errorf("created view %s has parent %v and actor %+v; want a child of %s filed by the proven daemon", created.Key, created.Parent, created.CreatedBy, parent)
+	}
+}
+
+// Missing the marker in any ingest surface would make an inline view look runnable.
+// A native sibling written through the normal route must have no marker on those surfaces.
+func TestInlineViewMarkerReachesDaemonIssueReadsAndEvents(t *testing.T) {
+	t.Parallel()
+	rig, send := subWorkflowTestRig(t)
+	parent := createTestIssue(t, rig.handler, "LEG", "Declaring issue for view markers")
+	plain := subWorkflowTestChild(t, rig.handler, parent, "A real child workflow")
+	body := subWorkflowTestViewInput(parent, subWorkflowTestSource(t, rig.handler, parent))
+	view := decodeBody[subWorkflowTestReceipt](t, wantStatus(t, "create view", send(parent, uuid.NewString(), body), http.StatusOK)).Child
+	get := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		return wantStatus(t, path, dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice"), http.StatusOK)
+	}
+	check := func(surface, key string, fields map[string]any) {
+		t.Helper()
+		if key == view && fields["sub_workflow_view"] != true || key == plain && fields["sub_workflow_view"] != nil {
+			t.Errorf("%s: issue %s has marker %v", surface, key, fields["sub_workflow_view"])
+		}
+	}
+	checkList := func(path string, list []map[string]any) {
+		t.Helper()
+		found := map[string]bool{}
+		for _, fields := range list {
+			key, _ := fields["key"].(string)
+			found[key] = true
+			check(path, key, fields)
+		}
+		if !found[view] || !found[plain] {
+			t.Errorf("%s omitted the view or its native sibling: %s", path, asJSON(t, list))
+		}
+	}
+	for _, key := range []string{view, plain} {
+		for _, path := range []string{"/api/v1/issues/" + key, "/api/v2/issues/" + key + "?exclude=artifacts"} {
+			check(path, key, decodeBody[map[string]any](t, get(path)))
+		}
+		path := "/api/v1/issues/" + key
+		wantStatus(t, "edit issue", dispatchRequest(t, rig.handler, http.MethodPatch, path, map[string]any{"title": "Edited " + key}, "alice"), http.StatusOK)
+		events := decodeBody[[]struct {
+			Type    string
+			Payload map[string]any
+		}](t, get(path+"/events"))
+		found := map[string]bool{}
+		for _, event := range events {
+			if event.Type == "issue.created" || event.Type == "issue.updated" {
+				found[event.Type] = true
+				check(event.Type, key, event.Payload)
+			}
+		}
+		if !found["issue.created"] || !found["issue.updated"] {
+			t.Errorf("issue %s never had both a create and an update: %v", key, found)
+		}
+	}
+	path := "/api/v1/issues?parent=" + parent
+	checkList(path, decodeBody[[]map[string]any](t, get(path)))
+	for _, path := range []string{"/api/v1/issues/" + parent, "/api/v2/issues/" + parent + "?exclude=artifacts&include=children"} {
+		checkList(path, decodeBody[struct{ Children []map[string]any }](t, get(path)).Children)
 	}
 }

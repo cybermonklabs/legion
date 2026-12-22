@@ -104,6 +104,13 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 		return err
 	}
 	if issue == nil {
+		view, err := r.completedSubWorkflowView(ctx, row.Issue)
+		if err != nil {
+			return err
+		}
+		if view != nil {
+			return r.readSubWorkflowViewChecks(ctx, row, *view)
+		}
 		r.closeReads.ended(row.ID)
 		log.Warn("outbox close read found no record of its issue; the row finishes", "outcome", "no_record")
 		return nil
@@ -148,6 +155,60 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 		return answeredMeanwhile{readErr}
 	}
 	return readErr
+}
+
+func (r *outbox) completedSubWorkflowView(ctx context.Context, child string) (*record.SubWorkflow, error) {
+	return store.ReadOnly(ctx, r.pool, "read the completed task of the view", func(ctx context.Context, tx pgx.Tx) (*record.SubWorkflow, error) {
+		binding, found, err := r.records.SubWorkflowOf(ctx, tx, child)
+		if err != nil || !found || !binding.View {
+			return nil, err
+		}
+		stored, err := r.records.Plan(ctx, tx, binding.Issue, binding.Generation)
+		if err != nil {
+			return nil, err
+		}
+		task, found := stored.TaskOf(binding.Task)
+		if !found || task.State != record.TaskDone {
+			return nil, nil
+		}
+		return &binding, nil
+	})
+}
+
+func (r *outbox) readSubWorkflowViewChecks(ctx context.Context, row record.OutboxRow, binding record.SubWorkflow) error {
+	at := r.now().UTC()
+	view, err := r.dispatch.IssueRow(ctx, binding.Child)
+	if err != nil || !view.SubWorkflowView {
+		return err
+	}
+	results, err := r.dispatch.IssueResults(ctx, binding.Child)
+	if err != nil {
+		return err
+	}
+	answer := record.CheckReadAnswer{Results: results}
+	if results.VerificationArtifactID != "" {
+		approval, err := r.readCheckApproval(ctx, binding.Child, results.VerificationArtifactID)
+		if err != nil {
+			return err
+		}
+		answer.Approval = &approval
+	}
+	_, err = intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("close-read:%s:%d:%d", row.Issue, row.ID, row.Attempts+1),
+		intake.CloseChecksRead{Issue: binding.Child, Generation: binding.Generation, ReadAt: at, ViewStatus: view.Status, Answer: &answer}, r.handlers...)
+	return err
+}
+
+func (r *outbox) closeSubWorkflowView(ctx context.Context, view dispatch.Issue, write record.StatusWrite) error {
+	if write.Status != record.DoneStatus || view.Status == record.DoneStatus || view.Status != write.ObservedStatus ||
+		view.Status == "backlog" || view.Status == "icebox" {
+		return nil
+	}
+	binding, err := r.completedSubWorkflowView(ctx, view.Key)
+	if err != nil || binding == nil {
+		return err
+	}
+	_, err = r.dispatch.SetStatusAt(ctx, view, record.DoneStatus)
+	return err
 }
 
 // answeredMeanwhile is the error of a close read that failed after another read of the project

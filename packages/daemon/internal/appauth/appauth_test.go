@@ -197,6 +197,7 @@ func TestGenerateJWTSignsShippedClaims(t *testing.T) {
 	verifyAppJWT(t, token, &key.PublicKey, now, "12345")
 }
 
+// The inline sub-owner must write its task branch; the architect control still uses the review App.
 func TestAppRoleForEveryRole(t *testing.T) {
 	for _, tc := range []struct {
 		role claim.Role
@@ -209,13 +210,31 @@ func TestAppRoleForEveryRole(t *testing.T) {
 		{claim.RoleReviewer, Review},
 		{claim.RoleMerger, Implement},
 		{claim.RoleController, Review},
-		{claim.RoleSubOwner, Review},
+		{claim.RoleSubOwner, Implement},
 	} {
 		t.Run(string(tc.role), func(t *testing.T) {
 			if got, err := AppRoleFor(tc.role, Planned{}); err != nil || got != tc.want {
 				t.Errorf("AppRoleFor(%q, Planned{}) = %q, %v; want %q", tc.role, got, err, tc.want)
 			}
 		})
+	}
+}
+
+// Only the inline sub-owner reuses the implementer's profile; the architect of a bound child does
+// not need a profile for a new role.
+func TestSubOwnerNamesTheImplementerTokenCommandProfile(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		role claim.Role
+		want string
+	}{
+		{claim.RoleSubOwner, "implementer"},
+		{claim.RoleImplementer, "implementer"},
+		{claim.RoleArchitect, "architect"},
+	} {
+		if got, err := LeaseRoleFor(row.role, Planned{}); err != nil || got != row.want {
+			t.Errorf("%s token-command profile = %q, %v; want %q", row.role, got, err, row.want)
+		}
 	}
 }
 

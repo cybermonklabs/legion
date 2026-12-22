@@ -1,8 +1,13 @@
 {
-  "additionalProperties": false,
   "properties": {
     "block_id": {
       "type": "string"
+    },
+    "children": {
+      "items": {
+        "$ref": "#/components/schemas/SubWorkflowChildReceipt"
+      },
+      "type": "array"
     },
     "issues": {
       "items": {
@@ -13,7 +18,8 @@
     "kind": {
       "enum": [
         "take_in",
-        "takeover"
+        "takeover",
+        "sub_workflow"
       ],
       "type": "string"
     },
@@ -35,11 +41,7 @@
   },
   "required": [
     "operation",
-    "session",
-    "block_id",
-    "tree",
-    "kind",
-    "revision"
+    "kind"
   ],
   "type": "object"
 }

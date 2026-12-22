@@ -458,6 +458,15 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 	if write.StepPullRequest == nil {
 		write.StepPullRequest = record.RunPullRequestOf(ended)
 	}
+	if write.StepPullRequest == nil && write.Kind == string(record.PlaceStep) && write.Role == "acceptance" && end.Result == ResultPassed {
+		pr, err := e.store.PullRequestRowOfTask(ctx, tx, ended.Ref.Task())
+		if err != nil {
+			return false, err
+		}
+		if pr != nil && headOf(pr) != "" {
+			write.StepPullRequest = &record.StepPullRequest{Repo: pr.Repo, Number: pr.Number}
+		}
+	}
 	if !ended.StartedAt.IsZero() {
 		write.StartedAt = new(ended.StartedAt)
 	}
@@ -559,13 +568,18 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, step
 	return agent, raised.UTC(), err
 }
 
-// startAgent shares acceptance ownership with the owner-step notice so the architect named on
-// the run is the one told to act. An ordinary acceptance still belongs to its own architect
-// even when that claim must be restarted; an ancestor can sign off without owning the run.
+// A delegated acceptance belongs to the task's owner even if another architect leads its tree.
 func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phase.Phase) (claim.Token, error) {
 	issue := s.issue
 	switch at {
 	case phase.Accepting:
+		owner, err := record.TaskOwnerClaim(issue.Project, issue, s.plan, s.walk.Task)
+		if err != nil {
+			return "", err
+		}
+		if _, agent, _ := owner.Cut(); claim.IsSubOwnerAgent(agent) {
+			return owner, nil
+		}
 		return record.ReadOwnerClaim(ctx, e.store, tx, issue)
 	case phase.Merging:
 		merged, err := phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, at)
@@ -583,7 +597,7 @@ func placeClaim(s TaskScope, at phase.Phase) (claim.Token, error) {
 	w := s.walk
 	worker := w.endingRole(at)
 	if at == phase.Retro && ownersRetro(w) {
-		return record.OwnerClaim(s.issue)
+		return record.TaskOwnerClaim(s.issue.Project, s.issue, s.plan, w.Task)
 	}
 	if place, ok := w.placeIn(at); ok {
 		step, planned := w.stepAt(place)
@@ -618,7 +632,7 @@ func implementationAgent(w Walk, at phase.Phase) (claim.Role, bool) {
 // ownersRetro identifies a task whose owner does its retro because no step implements its work.
 // The retro still runs as implementer. Its stored claim identifies the owner who works it.
 func ownersRetro(w Walk) bool {
-	return w.Stored && record.OwnersRetro(w.Steps)
+	return w.Stored && (record.OwnersRetro(w.Steps) || len(w.Steps) != 0 && w.Steps[0].Role == string(claim.RoleSubOwner))
 }
 
 // baselineTold writes, at the start of a step of w, the walk of issue's run, the record of what

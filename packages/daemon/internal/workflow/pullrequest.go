@@ -1128,7 +1128,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	// row alone, which the move into merging and the boot's sweep (sweepMerged) take: it fills them
 	// from the merged row of the task that merges (completeSnapshotFromRow), and never from a row
 	// that merged into another issue's branch (record.PullRequest.MergedIntoIssueBase).
-	if s.walk.Merges {
+	if s.walk.Merges && (s.plan == nil || !s.plan.PartsOnly) {
 		merge := record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: fact.MergeSHA, Base: pr.Base, Repo: fact.Repo, MergedAt: fact.MergedAt.UTC()}
 		written, err := e.store.PutMergeSnapshot(ctx, tx, pr.Issue, merge)
 		if err != nil {
@@ -1619,6 +1619,9 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	// verifying or done, which ends the hold on the task's row (moveTask, record.Store.MoveTask), its
 	// reason and any unknown origin with it.
 	s.walk.State, s.walk.HoldReason, s.walk.HoldOriginUnknown = record.TaskRunning, "", false
+	if took, err := e.takeSubWorkflowTaskMerge(ctx, tx, s, *pr); err != nil || took {
+		return nil, err
+	}
 	if err := e.completeSnapshotFromRow(ctx, tx, &s.issue, pr); err != nil {
 		return nil, err
 	}
@@ -1654,6 +1657,9 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 		merge = pr
 	}
 	if _, err := e.keepMergeOfRun(ctx, tx, &s.issue, *merge); err != nil {
+		return nil, err
+	}
+	if err := e.subWorkflowMergeTaken(ctx, tx, s, *pr); err != nil {
 		return nil, err
 	}
 	if !lingers {

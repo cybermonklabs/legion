@@ -67,6 +67,13 @@ func ownersAcceptance(s TaskScope) (standing, bool) {
 	return step, true
 }
 
+func (e *Engine) acceptanceOwner(ctx context.Context, tx pgx.Tx, s TaskScope, step standing) (claim.Token, error) {
+	if planned, ok := s.walk.stepAt(step.place.TaskPlace()); ok && planned.OwnerAgent != "" {
+		return record.StepRunClaim(s.issue.Project, s.issue.Key, claim.RoleSubOwner, planned, true)
+	}
+	return record.ReadOwnerClaim(ctx, e.store, tx, s.issue)
+}
+
 // tellOwnersAcceptance tells the owner of issue its acceptance at the start of the step's run,
 // the move into accepting or a parent's return from awaiting_children to it (start): one
 // owner-step with the run the start just counted and told(at), the whole task the agent of the
@@ -100,8 +107,10 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScop
 // the daemon's deliverNotice), as the daemon's send of a held task does. It is the one writer of
 // the notice.
 func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, starts int64, task string) error {
-	if _, err := e.startTakenOverArchitect(ctx, tx, issue); err != nil {
-		return err
+	if claim.Role(step.role) != claim.RoleSubOwner {
+		if _, err := e.startTakenOverArchitect(ctx, tx, issue); err != nil {
+			return err
+		}
 	}
 	run := step.place.Notice(starts)
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.OwnerStepNotice, Role: claim.Role(step.role), Phase: step.at,
@@ -194,9 +203,13 @@ func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Is
 	if told.Session == "" {
 		return told.Launch == launch, nil
 	}
-	owner, err := record.ReadOwnerClaim(ctx, e.store, tx, issue)
-	if err != nil {
-		return false, err
+	owner := owed.run.Claim
+	if claim.Role(owed.step.role) != claim.RoleSubOwner {
+		var err error
+		owner, err = record.ReadOwnerClaim(ctx, e.store, tx, issue)
+		if err != nil {
+			return false, err
+		}
 	}
 	session, _, err := e.store.ClaimSession(ctx, tx, owner)
 	if err != nil {
@@ -317,11 +330,30 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	owner, err := record.ReadOwnerClaim(ctx, e.store, tx, *issue)
+	scope, err := e.standingScope(ctx, tx, *issue)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if fact.Role == claim.RoleSubOwner {
+		run, found, err := e.store.RunOfClaim(ctx, tx, issue.Key, issue.Generation, fact.Claim)
+		at, _ := run.Phase()
+		if err != nil || !found || run.Mark != record.RunOpen || at != phase.Accepting {
+			return intake.Result{}, err
+		}
+		scope, err = e.scopeOf(ctx, tx, *issue, run.Ref.Place().Task)
+		if err != nil {
+			return intake.Result{}, err
+		}
+	}
+	step, ok := ownersAcceptance(scope)
+	if !ok {
+		return intake.Result{}, nil
+	}
+	owner, err := e.acceptanceOwner(ctx, tx, scope, step)
 	if err != nil || fact.Claim != "" && fact.Claim != owner {
 		return intake.Result{}, err
 	}
-	run, err := e.store.RoleRun(ctx, tx, owner, *issue, claim.RoleArchitect)
+	run, err := e.store.RoleRun(ctx, tx, owner, *issue, claim.Role(step.role))
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -333,7 +365,7 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 	if c.ActivityBackground {
 		return intake.Result{Unspent: true}, nil
 	}
-	owed, ok, err := e.owedOwnersStep(ctx, tx, *issue)
+	owed, ok, err := e.owedAcceptanceOn(ctx, tx, scope)
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
@@ -459,26 +491,37 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if stoppedAtAcceptance(s) {
 		return ownerStopped, nil
 	}
-	if _, ok := ownersAcceptance(s); !ok {
+	step, ok := ownersAcceptance(s)
+	if !ok {
 		return ownerElsewhere, nil
 	}
-	if managing, err := record.ReadManagingTree(ctx, e.store, tx, issue); err != nil || managing != issue.Tree {
+	return e.restartAcceptanceOwner(ctx, tx, s, step)
+}
+
+func (e *Engine) restartAcceptanceOwner(ctx context.Context, tx pgx.Tx, s TaskScope, step standing) (ownerRestart, error) {
+	issue := s.issue
+	role := claim.Role(step.role)
+	if role == claim.RoleArchitect {
+		if managing, err := record.ReadManagingTree(ctx, e.store, tx, issue); err != nil || managing != issue.Tree {
+			return ownerElsewhere, err
+		}
+	}
+	owner, err := e.acceptanceOwner(ctx, tx, s, step)
+	if err != nil {
 		return ownerElsewhere, err
 	}
-	owner, err := record.OwnerClaim(issue)
-	if err != nil {
-		return ownerElsewhere, nil
-	}
-	run, err := e.store.RoleRun(ctx, tx, owner, issue, claim.RoleArchitect)
+	run, err := e.store.RoleRun(ctx, tx, owner, issue, role)
 	if err != nil {
 		return ownerLeft, err
 	}
 	if architectStartQueued(run, phase.Accepting) {
 		return ownerStartQueued, nil
 	}
-	start, err := e.childArchitectStart(ctx, tx, issue)
-	if err != nil {
-		return ownerLeft, err
+	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: owner, Generation: issue.Generation}
+	if role == claim.RoleArchitect {
+		if start, err = e.childArchitectStart(ctx, tx, issue); err != nil {
+			return ownerLeft, err
+		}
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
 		return ownerLeft, err
@@ -587,7 +630,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if managing != issue.Tree {
 			continue
 		}
-		owner, err := record.OwnerClaim(issue)
+		owner, err := e.acceptanceOwner(ctx, tx, s, step)
 		if err != nil {
 			continue
 		}
@@ -600,14 +643,14 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 				return err
 			}
 		}
-		run, err := e.store.RoleRun(ctx, tx, owner, issue, claim.RoleArchitect)
+		run, err := e.store.RoleRun(ctx, tx, owner, issue, claim.Role(step.role))
 		if err != nil {
 			return err
 		}
 		if run.Claim == nil || run.Claim.State != supervise.StateFailed {
 			continue
 		}
-		if restart, err := e.restartFailedOwner(ctx, tx, issue); err != nil || restart != ownerRestarted {
+		if restart, err := e.restartAcceptanceOwner(ctx, tx, s, step); err != nil || restart != ownerRestarted {
 			if err != nil {
 				return err
 			}

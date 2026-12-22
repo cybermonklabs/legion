@@ -48,8 +48,8 @@ func completionRetroPhaseRun(t *testing.T, h *harness, worker liveClaim, role cl
 	}
 }
 
-// An after-close retro has no workflow phase or stored step run. Its descriptor routes the rated
-// call to RetroReport independently of the omitted completionPhase.
+// The after-close retro has a step run but no issue phase of its own.
+// Its descriptor routes the rated call independently of completionPhase.
 func TestTheClaimedRecordDescribesAnAfterCloseRetroWithoutChangingItsCompletionPhase(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	worker, run := newRetroAfterCloseClaim(t, h)

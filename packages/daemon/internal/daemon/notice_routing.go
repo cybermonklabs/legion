@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -128,6 +130,7 @@ type noticeRoute struct {
 	members  []record.Issue
 	issues   map[string]record.Issue
 	managers map[string]record.Manager
+	plans    map[string]*record.StoredPlan
 }
 
 // treeSnapshot is one read of a notice's tree: its route, and the fence, the tree's unfinished
@@ -250,6 +253,20 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		if tree.earlier, err = r.records.EarlierNotices(ctx, tx, tree.root.Key, row.ID); err != nil {
 			return err
 		}
+		var planKeys []string
+		if payload.OwnerStep != nil {
+			planKeys = append(planKeys, row.Issue)
+		}
+		for _, other := range tree.earlier {
+			if bytes.Contains(other.Payload, ownerStepKey) && !slices.Contains(planKeys, other.Issue) {
+				planKeys = append(planKeys, other.Issue)
+			}
+		}
+		if len(planKeys) != 0 {
+			if tree.plans, err = r.records.PlansOf(ctx, tx, planKeys); err != nil {
+				return err
+			}
+		}
 		if payload.CatchUp != nil && record.ManagingTree(issue, tree.managers) != issue.Tree {
 			return fmt.Errorf("%w: %s's catch-up belongs to its former architect", errNoticeUnroutable, issue.Key)
 		}
@@ -359,6 +376,14 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 }
 
 func (route *noticeRoute) noticeArchitect(issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
+	if notice.RequiresFixedSubOwnerRecipient() {
+		project, _ := notice.Claim.Project()
+		key, _ := notice.Claim.IssueKey()
+		if project != route.project || key != issue.Key {
+			return "", fmt.Errorf("%w: %s notice names a sub-owner outside %s", errNoticeUnroutable, notice.Kind, issue.Key)
+		}
+		return notice.Claim, nil
+	}
 	managed := record.ManagingTree(issue, route.managers) != issue.Tree
 	boundOwner := notice.Kind == record.CoreObligationOwnerNotice && !managed
 	if boundOwner || notice.RequiresFixedArchitectRecipient() {
@@ -379,6 +404,18 @@ func (route *noticeRoute) noticeArchitect(issue record.Issue, notice record.Noti
 		return claim.NewToken(route.project, issue.Key, claim.RoleArchitect)
 	}
 	if notice.Kind == record.OwnerStepNotice {
+		if step := notice.OwnerStep; step != nil {
+			stored := route.plans[issue.Key]
+			if _, found := stored.TaskOf(step.Task); found {
+				owner, err := record.TaskOwnerClaim(issue.Project, issue, stored, step.Task)
+				if err != nil {
+					return "", err
+				}
+				if _, agent, _ := owner.Cut(); claim.IsSubOwnerAgent(agent) {
+					return owner, nil
+				}
+			}
+		}
 		return record.OwnerStepArchitect(route.project, route.issues, issue, runs, route.managers)
 	}
 	return record.OwningArchitect(route.project, route.issues, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs, route.managers)

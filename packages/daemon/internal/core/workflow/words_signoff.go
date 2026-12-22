@@ -58,7 +58,7 @@ func signOffWaitingWords(issue string, t Task, open []OpenChild) string {
 		return fmt.Sprintf("%s waits in awaiting_children, holding the start of %s, and no Dispatch child of it is open now: at the next admission pass it %s. It stands in no phase that sign_off acts on, so this sign_off changed nothing",
 			issue, startNamed(t, t.At), goesBackWords(t))
 	}
-	return fmt.Sprintf("%[1]s waits in awaiting_children on these open Dispatch children of it: %[2]s. It stands in no phase that sign_off acts on, so this sign_off changed nothing; once no child under it is open, %[1]s %[3]s. Act on the children: release one that should run, or move one out from under %[1]s to an issue outside its tree or to no parent. ",
+	return fmt.Sprintf("%[1]s waits in awaiting_children on these open Dispatch children of it: %[2]s. It stands in no phase that sign_off acts on, so this sign_off changed nothing; once no child under it is open, %[1]s %[3]s. Release a child that should run, or ask a person or the project controller to move it out from under %[1]s. ",
 		issue, openChildNames(open), goesBackWords(t)) + otherProjectChild + " " + endChildWords
 }
 

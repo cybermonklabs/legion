@@ -1222,6 +1222,16 @@ const legionSubmittedReview = z.object({
 const legionIssue = z.object({
   key: nonEmptyString.optional(),
   generation: z.number().int().nonnegative().optional(),
+  subWorkflows: z
+    .record(
+      nonEmptyString,
+      z.object({
+        generation: z.number().int().positive(),
+        block_id: nonEmptyString,
+        work_ready: z.boolean(),
+      })
+    )
+    .optional(),
   phase: z.enum(LEGION_PHASES),
   /** The phase a completion by the claim named in `GET /legion/v1/issues/{key}/record?claim=<token>`
    * is of (entry 20261207105549 (completion-phase), read as entry 20261214065839
@@ -3338,6 +3348,14 @@ export const LegionPlanRegisterResponse = z.object({
         .optional(),
     })
     .optional(),
+  staged: z
+    .object({
+      operation: z.uuid(),
+      state: z.enum(["pending", "taken", "refused"]),
+      code: nonEmptyString.optional(),
+      message: nonEmptyString.optional(),
+    })
+    .optional(),
 });
 /** `api.ProjectPauseResponse`, the answer to a pause of the project, the controller's `POST
  * /legion/v1/project/pause` and the operator's `POST /legion/v1/operator/project/pause` alike:
@@ -4062,6 +4080,37 @@ export const LegionPlanRegisterRequest = z.strictObject({
   issue: nonEmptyString,
   artifactId: z.uuid(),
   version: z.number().int().positive(),
+});
+
+export const LegionSubWorkflowReportRequest = z.strictObject({
+  grantId: nonEmptyString,
+  issue: nonEmptyString,
+  generation: z.number().int().positive(),
+  version: z.number().int().positive(),
+  heads: z.array(z.strictObject({ repo: nonEmptyString, head: nonEmptyString })),
+  tasks: z.array(
+    z.strictObject({
+      task: nonEmptyString,
+      kind: nonEmptyString,
+      place: z.number().int().nonnegative(),
+      starts: z.number().int().positive(),
+      head: nonEmptyString,
+    })
+  ),
+  nested: z
+    .array(
+      z.strictObject({
+        task: nonEmptyString,
+        child: nonEmptyString,
+        report_revision: z.number().int().positive(),
+      })
+    )
+    .optional(),
+});
+
+export const LegionSubWorkflowReportResponse = z.object({
+  taken: z.boolean(),
+  unchanged: z.boolean().optional(),
 });
 
 /** `api.TaskStopRequest`, stop_task (contract 219): the owner of a recorded issue stops one task of

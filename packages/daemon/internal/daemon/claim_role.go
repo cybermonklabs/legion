@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // planRoleReader is the daemon's one read of a role an owner's plan defines: the role named role
@@ -54,6 +55,71 @@ func planRoleOnPool(pool *store.Pool) planRoleReader {
 			return nil
 		})
 		return defined, found, err
+	}
+}
+
+type subOwnerPrompt struct {
+	role claim.Role
+	text string
+}
+
+type subOwnerRoleReader func(context.Context, supervise.Claim) (subOwnerPrompt, error)
+
+func subOwnerRoleOf(st *store.Store) subOwnerRoleReader {
+	return func(ctx context.Context, c supervise.Claim) (prompt subOwnerPrompt, err error) {
+		records := record.NewStore()
+		err = store.TransactWith(ctx, st.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var issue string
+			switch c.Role {
+			case claim.RoleArchitect:
+				binding, found, err := records.SubWorkflowOf(ctx, tx, c.Issue)
+				if err != nil || !found || binding.View {
+					return err
+				}
+				issue, prompt.role = binding.Issue, claim.Role(binding.Owner)
+			case claim.RoleSubOwner:
+				issue = c.Issue
+				_, agent, ok := c.Token.Cut()
+				if !ok || !claim.IsSubOwnerAgent(agent) {
+					return fmt.Errorf("%s does not name a sub-owner agent", c.Token)
+				}
+				current, err := records.Issue(ctx, tx, issue)
+				if err != nil {
+					return err
+				}
+				if current != nil {
+					stored, err := records.Plan(ctx, tx, issue, current.Generation)
+					if err != nil {
+						return err
+					}
+					if stored != nil {
+						for _, task := range stored.Tasks {
+							steps := stored.Steps[task.Task]
+							if len(steps) != 0 && steps[0].Role == string(claim.RoleSubOwner) && steps[0].Agent == agent {
+								prompt.role = claim.Role(task.Owner)
+								break
+							}
+						}
+					}
+				}
+				if prompt.role == "" {
+					return fmt.Errorf("no task of %s gives %s a sub-owner role", issue, c.Token)
+				}
+			default:
+				return nil
+			}
+			if !stepplan.IsLegionName(string(prompt.role)) {
+				role, found, err := records.PlanRoleOf(ctx, tx, issue, string(prompt.role))
+				if err != nil {
+					return err
+				}
+				if found {
+					prompt.text = role.Prompt
+				}
+			}
+			return nil
+		})
+		return prompt, err
 	}
 }
 

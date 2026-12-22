@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -458,7 +459,18 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.MergeQueueReadDone:
 		return e.mergeQueueReadDone(ctx, tx, fact)
 	case intake.CloseChecksRead:
-		return e.closeChecksRead(ctx, tx, fact)
+		binding, found, err := e.store.SubWorkflowOf(ctx, tx, fact.Issue)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if found && binding.View {
+			return intake.Result{}, e.subWorkflowViewChecksRead(ctx, tx, fact)
+		}
+		result, err := e.closeChecksRead(ctx, tx, fact)
+		if err == nil && result.Refusal == nil && found {
+			err = e.subWorkflowChanged(ctx, tx, fact.Issue)
+		}
+		return result, err
 	case intake.MergeRead:
 		return e.mergeRead(ctx, tx, fact)
 	case intake.MergeUnread:
@@ -515,6 +527,12 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.taskJoined(ctx, tx, fact)
 	case intake.PlanGiven:
 		return e.planGiven(ctx, tx, fact)
+	case intake.SubWorkflowReported:
+		return e.subWorkflowReported(ctx, tx, fact)
+	case intake.SubWorkflowIncluded:
+		return intake.Result{}, e.subWorkflowIncluded(ctx, tx, fact)
+	case intake.SubWorkflowBound:
+		return intake.Result{}, e.subWorkflowBound(ctx, tx, fact)
 	case intake.LingerExpired:
 		return e.lingerExpired(ctx, tx, fact)
 	case intake.DaemonBooted:
@@ -548,6 +566,20 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.VolumeNearFull:
 		return e.volumeNearFull(ctx, tx, fact)
 	case intake.WorkerSilent:
+		if fact.Role == claim.RoleSubOwner {
+			issue, err := e.store.Issue(ctx, tx, fact.Issue)
+			if err != nil || issue == nil {
+				return intake.Result{}, err
+			}
+			run, ok, err := e.store.RunOfClaim(ctx, tx, issue.Key, issue.Generation, fact.Claim)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			at, _ := run.Phase()
+			if ok && run.Mark == record.RunOpen && at == phase.Accepting {
+				return e.ownerSilent(ctx, tx, fact)
+			}
+		}
 		return e.workerSilent(ctx, tx, fact)
 	case intake.WorkerBackgroundStalled:
 		return e.workerBackgroundStalled(ctx, tx, fact)

@@ -372,7 +372,7 @@ func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, car
 		if reviewer := reviewerClaim(st.s, t); reviewer != "" && isIssueKey(st.s.Issue) {
 			topic = roleTopicPrefix + reviewer
 		}
-		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
+		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: ownerOfTask(st.s, t), Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
 			Summary: byCompletion, Why: r.reason, Topic: topic}})
 		st.openRound(ti, worked)
 	default:
@@ -614,7 +614,7 @@ func (st *stepping) tellStuckMergeState(t Task, row Row, r round) {
 		row.Decision = d
 		st.s.Rows = putRow(st.s.Rows, row)
 	}
-	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
+	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: ownerOfTask(st.s, t), Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
 		Summary: byCompletion, Why: r.reason}})
 }
 

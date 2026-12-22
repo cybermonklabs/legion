@@ -1104,7 +1104,11 @@ func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (pha
 	if stored == nil && s.plan != nil {
 		return "", nil, nil, fmt.Errorf("put %s at generation %d: its plan rows are gone", s.issue.Key, s.issue.Generation)
 	}
-	at, hold := derivedStanding(s.issue, walksOf(s.issue.Key, stored))
+	bindings, err := record.TaskBindings(ctx, tx, e.store, stored)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	at, hold := derivedStanding(s.issue, walksForStanding(s.issue.Key, stored, bindings))
 	return at, hold, stored, nil
 }
 

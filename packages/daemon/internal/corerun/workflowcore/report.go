@@ -26,6 +26,15 @@ func ReportOf(key string, fact intake.HandoffComplete) workflow.Report {
 		r.Read = workflow.AttestationRead{Task: read.Task, Position: int64(read.Position), Entry: read.Entry,
 			Attempt: int64(read.Attempt), Head: read.Head, Inputs: inputsOf(read.Inputs)}
 	}
+	if parts := fact.Parts; parts != nil {
+		r.Parts = &workflow.PartsRead{Head: parts.Head, Missing: parts.Missing}
+		for _, in := range parts.Inputs {
+			r.Parts.Inputs = append(r.Parts.Inputs, workflow.PartInput(in))
+		}
+		for _, b := range parts.Bound {
+			r.Parts.Bound = append(r.Parts.Bound, workflow.BoundPart(b))
+		}
+	}
 	return r
 }
 

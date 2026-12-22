@@ -473,14 +473,15 @@ func claimEvent(
 	previous *model.IssueClaim, reason string, ancestors []string,
 ) model.Event {
 	return issueOwner(key).event(eventType, actor, model.IssueClaimEventPayload{
-		Key:          key,
-		Status:       after.Status,
-		Repo:         after.Repo,
-		ResolvedRepo: after.ResolvedRepo,
-		Claim:        after.Claim,
-		Previous:     previous,
-		Reason:       reason,
-		Ancestors:    ancestors,
+		Key:             key,
+		Status:          after.Status,
+		Repo:            after.Repo,
+		ResolvedRepo:    after.ResolvedRepo,
+		Claim:           after.Claim,
+		Previous:        previous,
+		Reason:          reason,
+		Ancestors:       ancestors,
+		SubWorkflowView: after.SubWorkflowView,
 	})
 }
 

@@ -72,6 +72,7 @@ type State struct {
 	MergerOwed  bool
 	Receipts    []MergerReceipt
 	Attests     bool
+	PartsOnly   bool
 	Evidence    []Attestation
 	Told        []Told
 	PullRequest PullRequest
@@ -173,6 +174,12 @@ type PullRequest struct {
 
 type Task struct {
 	ID                      string
+	PartOf                  string
+	OwnerClaim              string
+	Branch                  string
+	Bound                   BoundPart
+	BoundHeads              []Input
+	BoundReady              bool
 	Line                    []LineStep
 	At                      int64
 	State                   TaskState
@@ -486,6 +493,7 @@ type Report struct {
 	// report that names no task reads.
 	OwnClaim bool
 	Read     AttestationRead
+	Parts    *PartsRead
 }
 
 func NewReport(at core.Time, r Report) Event {

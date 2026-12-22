@@ -577,8 +577,25 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			var merging, verifying string
 			var merges, mergingRead, verifies, verifyingRead bool
 			view.Tasks = make([]api.TaskView, len(tasks))
+			var stored *record.StoredPlan
+			var bindings map[string]record.SubWorkflow
+			if slices.ContainsFunc(tasks, func(t record.PlanTask) bool { return t.Owner != "" }) {
+				stored, err = in.Store.Plan(ctx, in.Tx, issue.Key, issue.Generation)
+				if err != nil {
+					return api.State{}, err
+				}
+				bindings, err = record.TaskBindings(ctx, in.Tx, in.Store, stored)
+				if err != nil {
+					return api.State{}, err
+				}
+				view.SubWorkflows = make(map[string]api.SubWorkflowState)
+			}
 			for i := range tasks {
 				task := &tasks[i]
+				if stored != nil && task.Owner != "" {
+					view.SubWorkflows[task.Task] = api.SubWorkflowState{Generation: issue.Generation, BlockID: task.BlockID,
+						WorkReady: record.TaskWorkReady(stored, task.Task, bindings)}
+				}
 				view.Tasks[i] = taskView(&issue, task, acts[issue.Key][task.Task], prs.Tasks[task.Task], rows, entriesByIssue[issue.Key], issueRuns, projectToken)
 				if task.State == record.TaskRunning {
 					shown := &view.Tasks[i]
