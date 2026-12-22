@@ -37,8 +37,10 @@ import (
 // context derived with a cause or a value the table does not name, each parameter a passed
 // function is stored, returned or captured through, and each call a Drops stop's function drops
 // other than unbound, as _ or logged; each return of a carry helper that answers neither its error
-// nor a verdict; each entry of Census.Later whose function the walk reaches while it carries no
-// call of the function the entry names; and each entry of the table that names nothing.
+// nor a verdict; each call that carries of the function of a translation that leaves its error to
+// a later call (Translation.Later) whose caller makes no such call after it that answers for it
+// (laterAnswers); each entry of Translations and Results whose function's code no longer hashes
+// to its pin (Translation.Code); and each entry of the table that names nothing.
 // CAPABILITY_CENSUS_CARRY_OUT=<path> writes the answers record: each call of a function the
 // judges reach that does not carry.
 
@@ -52,14 +54,13 @@ var verdicts = []string{"api.ruleAtCallOf", "api.deniedStep", "api.inputRefusedS
 // function's keeping and each call's runs, read once, and what the judges' walks found.
 type carrying struct {
 	helpers      map[string]string
-	translations map[SiteKey]string
-	later        map[SiteKey]string
+	translations map[SiteKey]Translation
 	joins        map[SiteKey]string
-	results      map[SiteKey]string
+	results      map[SiteKey]ResultCarry
 	contexts     map[string]string
 	rewrites     map[SiteKey]string
-	// rewritten is each entry of rewrites a judge's walk met, and promised each entry of later
-	// whose function a judge's walk reached.
+	// rewritten is each entry of rewrites a judge's walk met, and promised each entry of
+	// translations with a later call whose function a call that carries on a judge's walk runs.
 	rewritten map[SiteKey]bool
 	promised  map[SiteKey]bool
 	keepings  map[*node]*keeping
@@ -70,7 +71,7 @@ type carrying struct {
 
 func newCarrying(table Census) *carrying {
 	return &carrying{
-		helpers: table.CarryHelpers, translations: table.Translations, later: table.Later, joins: table.Joins, results: table.Results, contexts: table.Contexts,
+		helpers: table.CarryHelpers, translations: table.Translations, joins: table.Joins, results: table.Results, contexts: table.Contexts,
 		rewrites: table.Rewrites, rewritten: map[SiteKey]bool{}, promised: map[SiteKey]bool{}, keepings: map[*node]*keeping{}, runs: map[*call]*callRuns{},
 		record: map[string]bool{},
 	}
@@ -316,10 +317,6 @@ func (w *walk) carried() *carryReach {
 	reached, uncarried := s.from(w.origins, passed)
 	reach.reached = reached
 	reach.names, reach.atCalls = s.names(reached)
-	walked := map[string]*node{}
-	for n := range reached {
-		walked[n.name] = n
-	}
 	for _, each := range uncarried {
 		line := r.uncarried(each.n, each.c, each.ran, r.runsOf(each.n, each.c).params, each.why)
 		brought, _ := s.names(s.brings(each, passed))
@@ -332,7 +329,7 @@ func (w *walk) carried() *carryReach {
 	for name := range reach.dropped {
 		delete(reach.names, name)
 	}
-	r.laterFaults(w, reach, walked)
+	r.laterFaults(s, reached, passed)
 	r.carryFaultsOf(w, reach, passed)
 	return reach
 }
@@ -478,32 +475,6 @@ func (s carrySpread) names(reached map[*node]bool) (map[string]bool, map[string]
 		}
 	}
 	return names, atCalls
-}
-
-// laterFaults keeps the fault of each entry of Census.Later whose function w reaches along edges
-// that carry (walked, by name) while it carries no call of the function the entry names; an entry
-// that names no translated clause or no function of the program is carryFaults' fault alone.
-func (r *run) laterFaults(w *walk, reach *carryReach, walked map[string]*node) {
-	var origins []string
-	for _, origin := range w.origins {
-		if origin != nil {
-			origins = append(origins, origin.name)
-		}
-	}
-	for _, key := range slices.SortedFunc(maps.Keys(r.carry.later), compareSites) {
-		n := walked[key.Function]
-		if n == nil {
-			continue
-		}
-		r.carry.promised[key] = true
-		promised := r.carry.later[key]
-		if _, translated := r.carry.translations[key]; !translated || len(r.c.named[promised]) == 0 || reach.names[promised] {
-			continue
-		}
-		r.carry.faults = append(r.carry.faults, r.c.findingAt(n, checkCarry, fmt.Sprintf("Census.Later says a later call of %s answers the error its clause %q #%d drops "+
-			"(Census.Translations), and the judge's walk from %s carries no call of %s: carry that call's result, or answer the error at the clause",
-			promised, key.Form, key.Ordinal, strings.Join(origins, ", "), promised)))
-	}
 }
 
 // droppedText says which calls that do not carry bring a function a walk reaches (lines, their
@@ -678,9 +649,11 @@ func rewriteText(each carryPlace) string {
 	return "the deferred call names " + each.name + ", which it returns and which can hold a refusal, and can change it after its return"
 }
 
-// carryFaults is every fault the judges' walks kept (carryFaultsOf), the faults of each carry
-// helper's returns, and of each entry of the census table's carry part that names nothing; and it
-// writes the answers record where CAPABILITY_CENSUS_CARRY_OUT names a file.
+// carryFaults is every fault the judges' walks kept (carryFaultsOf, laterFaults), the faults of
+// each carry helper's returns, of each entry of the census table's carry part that names nothing,
+// of each translation's later call no judge's walk is held to (laterEntryFaults) and of each code
+// pin of Translations and Results that no longer holds (pinFaults); and it writes the answers
+// record where CAPABILITY_CENSUS_CARRY_OUT names a file.
 func (r *run) carryFaults() []finding {
 	faults := slices.Clone(r.carry.faults)
 	needs := map[program.SiteKind]map[SiteKey]bool{program.TranslationSite: {}, program.JoinSite: {}, program.ResultSite: {}}
@@ -717,9 +690,13 @@ func (r *run) carryFaults() []finding {
 	}
 	for _, table := range []struct {
 		kind  program.SiteKind
-		sites map[SiteKey]string
-	}{{program.TranslationSite, r.carry.translations}, {program.JoinSite, r.carry.joins}, {program.ResultSite, r.carry.results}} {
-		for _, key := range slices.SortedFunc(maps.Keys(table.sites), compareSites) {
+		sites []SiteKey
+	}{
+		{program.TranslationSite, slices.Collect(maps.Keys(r.carry.translations))},
+		{program.JoinSite, slices.Collect(maps.Keys(r.carry.joins))},
+		{program.ResultSite, slices.Collect(maps.Keys(r.carry.results))},
+	} {
+		for _, key := range slices.SortedFunc(slices.Values(table.sites), compareSites) {
 			if needs[table.kind][key] {
 				continue
 			}
@@ -753,27 +730,8 @@ func (r *run) carryFaults() []finding {
 		}
 		faults = append(faults, r.c.staleAt(key.Function, checkCarry, message))
 	}
-	for _, key := range slices.SortedFunc(maps.Keys(r.carry.later), compareSites) {
-		promised := r.carry.later[key]
-		var message string
-		_, translated := r.carry.translations[key]
-		switch {
-		case !translated:
-			message = fmt.Sprintf("Census.Later names its site %q #%d, which Census.Translations does not name: point the entry at a clause Translations names, or take it out", key.Form, key.Ordinal)
-		case len(r.c.named[promised]) == 0:
-			message = fmt.Sprintf("Census.Later names %s as the later call that answers the error its clause %q #%d drops, and the program holds no such function: "+
-				"point the entry at the function the judge calls next, or take it out", promised, key.Form, key.Ordinal)
-		case !r.carry.promised[key]:
-			message = fmt.Sprintf("Census.Later names its clause %q #%d, and no judge's walk reaches the function along edges that carry: take the entry out", key.Form, key.Ordinal)
-		default:
-			continue
-		}
-		if named := r.c.named[key.Function]; len(named) > 0 {
-			faults = append(faults, r.c.findingAt(named[0], checkCarry, message))
-			continue
-		}
-		faults = append(faults, r.c.staleAt(key.Function, checkCarry, message))
-	}
+	faults = append(faults, r.laterEntryFaults()...)
+	faults = append(faults, r.pinFaults()...)
 	if path := os.Getenv(carryOutVar); path != "" {
 		lines := slices.Sorted(maps.Keys(r.carry.record))
 		text := fmt.Sprintf("%d calls the judges reach do not carry\n%s", len(lines), strings.Join(lines, "\n"))

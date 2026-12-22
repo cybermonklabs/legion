@@ -304,21 +304,18 @@ type Census struct {
 	// condition as the source writes it ("else" and "default" for those), the ordinal among the
 	// function's clauses of that condition; and the calls whose result no form carries that the
 	// judge keeps so on purpose (a held at-call a closure returns later), by the call's site, the
-	// form the function the call names; each with its reason.
-	Translations map[SiteKey]string
-	// Later are the entries of Translations whose reason leaves a dropped error to a later call
-	// of the judge, by the entry's site, each with the function that call names: each judge's walk
-	// that reaches the entry's function carries a call of that function, or the census reports the
-	// entry (carry.go).
-	Later map[SiteKey]string
+	// form the function the call names; each with its reason, the later call that reason leaves a
+	// dropped error to, and the code of its function (Translation).
+	Translations map[SiteKey]Translation
 	// Joins are the errors.Join calls a judge's walk carries an error through, by site (the form
 	// "errors.Join"), each with why a join of two refusals cannot answer the other's code there.
 	Joins map[SiteKey]string
 	// Results are the calls on a judge's walk whose result reaches an error, an error type,
 	// apicode.Code or *ruleAtCall through a part of it, or is an interface other than error that
 	// an error can be the value of (any), by site (the form the function the call names, or its
-	// function expression), each with how the judge carries that part.
-	Results map[SiteKey]string
+	// function expression), each with how the judge carries that part and the code of its
+	// function (ResultCarry).
+	Results map[SiteKey]ResultCarry
 	// Contexts are the functions on a judge's walk that return a context.Context they derive with
 	// a cause or a value, each with why that context carries no refusal.
 	Contexts map[string]string
@@ -326,6 +323,26 @@ type Census struct {
 	// statement and change no answer, by site (the form of the deferred call, as Results names
 	// one, and its ordinal among the function's defer statements of that form), each with why.
 	Rewrites map[SiteKey]string
+}
+
+// Translation is an entry of Census.Translations. Reason says why the judge carries the site's
+// answer as it does. Later, where the reason leaves the error the site drops to a later call that
+// the entry's function's caller makes, names that call's function: in each function on a judge's
+// walk, each call of the entry's function that carries is followed by a call of Later with the
+// same arguments, on every path to the function's return, whose result it carries (carry.go).
+// Code pins the hash of the entry's function's code (declarationHash; a literal's own code,
+// checker.literalCode), so an edit of the code the reason reads fails the entry until it is read
+// again. A reason whose function goes on to answer the error itself names no Later: that answer
+// is the function's own code, which Code holds.
+type Translation struct {
+	Reason, Later, Code string
+}
+
+// ResultCarry is an entry of Census.Results: Reason, how the judge carries the part of the call's
+// result that can hold a refusal, and Code, the hash of the entry's function's code, which it
+// pins as a Translation does.
+type ResultCarry struct {
+	Reason, Code string
 }
 
 // Mapping is a named mapping (Census.Mappings): In, the function whose branch maps, by the
@@ -538,7 +555,6 @@ var Stops = Census{
 	Mappings:       mappings,
 	CarryHelpers:   carryHelpers,
 	Translations:   carryTranslations,
-	Later:          carryLater,
 	Results:        carryResults,
 	Rewrites:       carryRewrites,
 	Contexts:       carryContexts,

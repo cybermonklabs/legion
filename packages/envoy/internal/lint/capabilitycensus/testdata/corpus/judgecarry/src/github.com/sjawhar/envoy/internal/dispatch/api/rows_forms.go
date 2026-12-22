@@ -34,6 +34,8 @@ func (s *server) handleForms(w http.ResponseWriter, r *http.Request) {
 		wrappedRefusal(r.Method),
 		planErr,
 		laterPlanMove(r.Method),
+		laterDroppedPlanMove(r.Method),
+		labelsMergeRefused(r.Method),
 	} {
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -86,6 +88,33 @@ func (s *server) judgeForms(input string) (*ruleAtCall, error) {
 		return nil, err
 	}
 	if err := laterJudged(input); err != nil {
+		return nil, err
+	}
+	if err := laterConditionJudged(input); err != nil {
+		return nil, err
+	}
+	if err := laterArgumentJudged(input, input); err != nil {
+		return nil, err
+	}
+	if err := laterAssignedJudged(input); err != nil {
+		return nil, err
+	}
+	if err := laterReturnJudged(input); err != nil {
+		return nil, err
+	}
+	if err := laterLoopJudged([]string{input}); err != nil {
+		return nil, err
+	}
+	if err := laterDroppedJudged(input); err != nil {
+		return nil, err
+	}
+	if err := labelsJudged(input); err != nil {
+		return nil, err
+	}
+	if err := laterHeldJudged(input); err != nil {
+		return nil, err
+	}
+	if err := pinnedProbe(input); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -166,7 +195,7 @@ func laterPlan(state string) (bool, error) {
 }
 
 // laterProbe drops the plan's error, which the tree's census table leaves to laterPlanMove, the
-// call the judge runs next (Census.Later), as probeEqualMove leaves its plan's error to
+// call the judge runs next (Translation.Later), as probeEqualMove leaves its plan's error to
 // planBoardMove.
 // corpus: judgecarry/later-call-missing
 func laterProbe(state string) error {
@@ -191,6 +220,256 @@ func laterPlanMove(state string) error {
 // corpus+: judgecarry/later-call-missing
 func laterJudged(state string) error {
 	return laterProbe(state)
+}
+
+// laterConditionProbe drops the plan's error, which the tree's census table leaves to
+// laterPlanMove (Translation.Later).
+// corpus: judgecarry/later-call-under-other-condition
+func laterConditionProbe(state string) error {
+	equal, err := laterPlan(state)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// laterConditionJudged carries the probe and calls laterPlanMove only on a branch of its own, so
+// a bad closing move is allowed while the call refuses it.
+// corpus+: judgecarry/later-call-under-other-condition
+func laterConditionJudged(state string) error {
+	if err := laterConditionProbe(state); err != nil {
+		return err
+	}
+	if state != "closing" {
+		return laterPlanMove(state)
+	}
+	return nil
+}
+
+// laterArgumentProbe drops the plan's error, which the tree's census table leaves to
+// laterPlanMove (Translation.Later).
+// corpus: judgecarry/later-call-other-argument
+func laterArgumentProbe(state string) error {
+	equal, err := laterPlan(state)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// laterArgumentJudged carries the probe of state and calls laterPlanMove on other, so the plan the
+// probe drops is never refused.
+// corpus+: judgecarry/later-call-other-argument
+func laterArgumentJudged(state, other string) error {
+	if err := laterArgumentProbe(state); err != nil {
+		return err
+	}
+	return laterPlanMove(other)
+}
+
+// laterAssignedProbe drops the plan's error, which the tree's census table leaves to
+// laterPlanMove (Translation.Later).
+// corpus: judgecarry/later-call-argument-assigned
+func laterAssignedProbe(state string) error {
+	equal, err := laterPlan(state)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// laterAssignedJudged carries the probe and calls laterPlanMove with the same expression, which it
+// assigns another value first.
+// corpus+: judgecarry/later-call-argument-assigned
+func laterAssignedJudged(state string) error {
+	if err := laterAssignedProbe(state); err != nil {
+		return err
+	}
+	state = "even"
+	return laterPlanMove(state)
+}
+
+// laterReturnProbe drops the plan's error, which the tree's census table leaves to laterPlanMove
+// (Translation.Later).
+// corpus: judgecarry/later-call-after-allowed-return
+func laterReturnProbe(state string) error {
+	equal, err := laterPlan(state)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// laterReturnJudged carries the probe and answers allowed for a closing move before it calls
+// laterPlanMove.
+// corpus+: judgecarry/later-call-after-allowed-return
+func laterReturnJudged(state string) error {
+	if err := laterReturnProbe(state); err != nil {
+		return err
+	}
+	if state == "closing" {
+		return nil
+	}
+	return laterPlanMove(state)
+}
+
+// laterLoopProbe drops the plan's error, which the tree's census table leaves to laterPlanMove
+// (Translation.Later).
+// corpus: judgecarry/later-call-after-continue
+func laterLoopProbe(state string) error {
+	equal, err := laterPlan(state)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// laterLoopJudged carries the probe of each state and goes on to the next one past laterPlanMove
+// for a closing move.
+// corpus+: judgecarry/later-call-after-continue
+func laterLoopJudged(states []string) error {
+	for _, state := range states {
+		if err := laterLoopProbe(state); err != nil {
+			return err
+		}
+		if state == "closing" {
+			continue
+		}
+		if err := laterPlanMove(state); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// errDroppedBad and errDroppedContended are a dropped move's refusals before laterDroppedMapper
+// gives them their codes.
+var (
+	errDroppedBad       = errors.New("the dropped move is bad")
+	errDroppedContended = errors.New("the dropped move is contended")
+)
+
+// laterDroppedMapper maps a dropped move's refusal to its code.
+// corpus+: judgecarry/later-call-result-dropped
+func laterDroppedMapper(err error) error {
+	switch {
+	case errors.Is(err, errDroppedBad):
+		return errorf(apicode.IssueClaimed, "the dropped move is bad")
+	case errors.Is(err, errDroppedContended):
+		return errorf(apicode.IssueClosed, "the dropped move is contended")
+	}
+	return err
+}
+
+// laterDroppedPlan reads a dropped move's plan: a bad move is its error.
+func laterDroppedPlan(state string) (bool, error) {
+	if state == "bad" {
+		return false, errDroppedBad
+	}
+	return state == "equal", nil
+}
+
+// laterDroppedProbe drops the plan's error, which the tree's census table leaves to
+// laterDroppedPlanMove (Translation.Later).
+// corpus: judgecarry/later-call-result-dropped
+func laterDroppedProbe(state string) error {
+	equal, err := laterDroppedPlan(state)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterDroppedMapper(errDroppedContended)
+}
+
+// laterDroppedPlanMove refuses a bad dropped move through laterDroppedMapper; the handler answers
+// its refusal.
+func laterDroppedPlanMove(state string) error {
+	if _, err := laterDroppedPlan(state); err != nil {
+		return laterDroppedMapper(err)
+	}
+	return nil
+}
+
+// laterDroppedJudged carries the probe and calls laterDroppedPlanMove after it, and drops what
+// that call answers.
+// corpus+: judgecarry/later-call-result-dropped
+func laterDroppedJudged(state string) error {
+	if err := laterDroppedProbe(state); err != nil {
+		return err
+	}
+	_ = laterDroppedPlanMove(state)
+	return nil
+}
+
+// labelsCapRefusal refuses labels past the cap, as labelsMergeRefusal does.
+func labelsCapRefusal(state string) error {
+	if state == "crowded" {
+		return errorf(apicode.InvalidBody, "the labels pass the cap")
+	}
+	return nil
+}
+
+// labelsOfMerge is the labels a merge leaves, none past the cap; the tree's census table leaves the
+// cap's refusal to labelsMergeRefused (Translation.Later), as patchLabelsOf leaves it to
+// patchLabelsMergeRefusal.
+// corpus: judgecarry/later-call-missing-labels
+func labelsOfMerge(state string) []string {
+	if labelsCapRefusal(state) == nil {
+		return []string{state}
+	}
+	return nil
+}
+
+// labelsMergeRefused refuses a merge past the cap, as patchLabelsMergeRefusal does; the handler
+// answers its refusal.
+func labelsMergeRefused(state string) error {
+	return labelsCapRefusal(state)
+}
+
+// labelsJudged reads the labels of the merge and never refuses a merge past the cap, which
+// labelsOfMerge reaches, so such a merge is allowed while the call refuses it.
+// corpus+: judgecarry/later-call-missing-labels
+func labelsJudged(state string) error {
+	if len(labelsOfMerge(state)) > 1 {
+		return errStepUnplanned
+	}
+	return nil
+}
+
+// laterHeldProbe drops the plan's error, which the tree's census table leaves to laterPlanMove
+// (Translation.Later).
+// corpus: judgecarry/admitted-later-call
+func laterHeldProbe(state string) error {
+	equal, err := laterPlan(state)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// laterHeldJudged carries the probe of a closing move, then laterPlanMove of every move with the
+// same argument, as judgeIssueWrite carries probeEqualMove and then planBoardMove.
+// corpus+: judgecarry/admitted-later-call
+func laterHeldJudged(state string) error {
+	if state == "closing" {
+		if err := laterHeldProbe(state); err != nil {
+			return err
+		}
+	}
+	if err := laterPlanMove(state); err != nil {
+		return err
+	}
+	return nil
+}
+
+// pinnedProbe drops the plan's error where the tree's census table names its clause
+// (Census.Translations), with a pin of its code from before an edit that moved it.
+// corpus: judgecarry/translation-code-moved
+func pinnedProbe(state string) error {
+	equal, err := laterPlan(state)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterBad)
 }
 
 // blankJudged binds both of the rule's results to _.

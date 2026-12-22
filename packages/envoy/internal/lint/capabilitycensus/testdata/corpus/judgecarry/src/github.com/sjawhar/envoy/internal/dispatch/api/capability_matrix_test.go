@@ -14,6 +14,8 @@ var _ = capabilityMatrixStates{
 	"api.blankRefusal":               {noFixture: "a rule of the corpus's judgecarry tree"},
 	"api.mapSharedMove":              {noFixture: "a rule of the corpus's judgecarry tree"},
 	"api.laterMapper":                {noFixture: "a rule of the corpus's judgecarry tree"},
+	"api.laterDroppedMapper":         {noFixture: "a rule of the corpus's judgecarry tree"},
+	"api.labelsCapRefusal":           {noFixture: "a rule of the corpus's judgecarry tree"},
 	"api.unboundRefusal":             {noFixture: "a rule of the corpus's judgecarry tree"},
 	"api.unnamedRefusal":             {noFixture: "a rule of the corpus's judgecarry tree"},
 	"api.unwrappedRefusal":           {noFixture: "a rule of the corpus's judgecarry tree"},

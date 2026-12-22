@@ -403,10 +403,21 @@ var corpusRows = []corpusRow{
 	// carries a helper per row in an admitted form; a helper that drops its predicate's error leaves
 	// the predicate unreached, also where another call of the judge reaches it, and a defer, a
 	// result's type, a carry helper's return or a translation whose later call the judge does not
-	// carry reports at the function that holds it.
+	// make as its entry says (Translation.Later) reports at the function that holds it, as does an
+	// entry whose function's code no longer hashes to its pin.
 	{kind: "judgecarry", form: "nc9-blank", check: ckRule},
 	{kind: "judgecarry", form: "shared-mapper-dropped", check: ckRule},
 	{kind: "judgecarry", form: "later-call-missing", check: ckCarry},
+	{kind: "judgecarry", form: "later-call-missing-labels", check: ckCarry},
+	{kind: "judgecarry", form: "later-call-under-other-condition", check: ckCarry},
+	{kind: "judgecarry", form: "later-call-other-argument", check: ckCarry},
+	{kind: "judgecarry", form: "later-call-argument-assigned", check: ckCarry},
+	{kind: "judgecarry", form: "later-call-after-allowed-return", check: ckCarry},
+	{kind: "judgecarry", form: "later-call-after-continue", check: ckCarry},
+	{kind: "judgecarry", form: "later-call-result-dropped", check: ckCarry},
+	{kind: "judgecarry", form: "admitted-later-call", check: ckAdmitted},
+	{kind: "judgecarry", form: "translation-code-moved", check: ckCarry},
+	{kind: "judgecarry", form: "result-code-moved", check: ckCarry},
 	{kind: "judgecarry", form: "unbound", check: ckRule},
 	{kind: "judgecarry", form: "unnamed-helper", check: ckRule},
 	{kind: "judgecarry", form: "errorf-no-w", check: ckRule},
