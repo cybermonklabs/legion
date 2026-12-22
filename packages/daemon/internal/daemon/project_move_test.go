@@ -451,10 +451,12 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			// The pod no role process started in is gone, so the rig holds its role back no
 			// longer: the boot's start of its claim runs its first role process.
 			r.letStart(m.unstarted)
+			r.agents.setPlan(m.clean.key, string(m.clean.role), idleRigPlan{WithholdRole: true})
 			wakes := m.restartOn(t, second, rd)
 			m.checkStarts(t, second, rd, wakes)
 			m.checkStartedAgain(t, second, rd, m.unstarted)
 			m.checkStartedAgain(t, second, rd, m.restarting)
+			m.releaseRoleMessage(t)
 			m.checkDelivery(t, rd)
 			m.checkRoleMessage(t, rd)
 			m.checkLeft(t, first)

@@ -414,7 +414,12 @@ func (r *idleWakeRig) assertLeftForOperator(release api.ProjectReleaseResponse, 
 func TestProjectReleaseWaitsForTheControllersTurnToTheBound(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRigWith(t, idleRigOptions{
-		configure:      func(cfg *config.Config) { cfg.ControllerLaunch = config.ControllerLaunchDaemon },
+		configure: func(cfg *config.Config) {
+			cfg.ControllerLaunch = config.ControllerLaunchDaemon
+			// This case checks the release bound against the normal launcher grace.
+			// It does not hold a launcher process past the idle rig's wake retry.
+			cfg.WorkerStopTimeout = 10 * time.Second
+		},
 		controllerPlan: &idleRigPlan{StayInTurn: true},
 	}, idleRigSeed{name: "clean", roles: []claim.Role{claim.RoleImplementer}})
 	clean := rig.issue("clean")
