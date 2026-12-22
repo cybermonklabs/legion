@@ -1094,7 +1094,7 @@ func TestAMoveDecidedOnAnOlderReadKeepsTheNewerHeadHandedOver(t *testing.T) {
 			handOver()
 		}()
 		close(start)
-		both.Wait()
+		testwait.Returns(t, "the raced move and handover to end", both.Wait)
 		if held, head := followed(); held != to || head != "newer" {
 			t.Fatalf("round %d: with the older move and the newer handover raced, CAPTURE-1 is followed by %q at %q; want release's batch at newer", round, held, head)
 		}

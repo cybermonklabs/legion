@@ -140,7 +140,7 @@ def implOpen : OpenRun :=
   { (default : OpenRun) with generation := 3, task := "z", place := 1, role := Implementer, claim := "i", entry := 1 }
 
 /-- `z`'s own pull request's event, in the state `pr`: the pull request the state holds, so the core judges it own
-(`State.ownsPullRequest`, INFRA-6532's slice S1). -/
+(`State.ownsPullRequest`). -/
 def eventOf (pr : PullRequest) : Event :=
   { kind := EventPullRequest, «at» := 250, report := default, effect := 0, point := default,
     pullRequest := { (default : PullRequestEvent) with task := "z", pullRequest := pr } }

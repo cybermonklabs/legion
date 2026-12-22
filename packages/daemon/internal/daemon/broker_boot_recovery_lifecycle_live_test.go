@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // This bounds only cleanup joins, never a measured call or its network deadlines.
@@ -46,14 +48,14 @@ func (r *bootRun) startDiagnostics() {
 // write and prevents later timers from starting another. Role Run and offered load are joined
 // before Dispatch or any sidecar stops. No quiet interval stands in for producer ownership.
 func (r *bootRun) stopDiagnosticRoots() {
-	r.keepRuns.Wait()
+	testwait.Returns(r.t, "every Keep call to return", r.keepRuns.Wait)
 	r.mu.Lock()
 	keepers := append([]*bootKeeper(nil), r.keepers...)
 	r.mu.Unlock()
 	for _, keeper := range keepers {
 		keeper.end()
 	}
-	r.roleRuns.Wait()
+	testwait.Returns(r.t, "every role's Run to return", r.roleRuns.Wait)
 	r.diagnostics.cancelOrphanDials()
 	r.diagnosticRootsStopped = true
 }

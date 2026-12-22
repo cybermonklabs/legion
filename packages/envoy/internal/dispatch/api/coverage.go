@@ -113,6 +113,9 @@ func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, 
 	if err != nil {
 		return displaymodel.IssueCoverage{}, err
 	}
+	if descendants, err = seenDescendants(ctx, q, issueKey, descendants); err != nil {
+		return displaymodel.IssueCoverage{}, err
+	}
 	batch := &pgx.Batch{}
 	states := make(map[string]string, len(requirements))
 	served := map[string]servingCounts{}

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -146,7 +147,7 @@ func TestAFirstMessageStartStopsWaitingOnceItsMessageCanNoLongerArrive(t *testin
 				t.Fatal("the first-message start did not create the reviewer's claim")
 			}
 			if tc.pullRequestWait {
-				machine.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 				if c := machine.Claim(); c.State != supervise.StateLaunching || c.Locator != nil ||
 					!strings.Contains(c.LastStartFailure, "no pull request is recorded") {
 					t.Fatalf("the reviewer's claim = %s, process %v, last start failure %q; want it launching with no process, waiting for its pull request",

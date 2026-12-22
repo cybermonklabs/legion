@@ -13,4 +13,5 @@ go_test(
     deadline = 900,  # keep
     embed = [":shellprefix"],
     tags = ["x86_64"],
+    deps = ["//packages/daemon/internal/testwait"],
 )
