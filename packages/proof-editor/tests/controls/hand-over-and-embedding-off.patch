@@ -5,7 +5,7 @@
          );
        }
 -      this.handOver(reading, pairings);
-       if (!local) continue;
+       if (!pageChose) continue;
        const windows = windowsByLook(restored);
        for (const character of deleted) {
 --- a/packages/proof-editor/src/structural-carry-explain.ts
