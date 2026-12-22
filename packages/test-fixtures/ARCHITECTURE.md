@@ -32,7 +32,7 @@ Its `package.json`'s `exports` lists the modules a test of another package may i
 ## Build and deploy
 
 It is not built or released; other packages' test commands load it from the workspace.
-Its own suite is `bun run test`; "A Bun test waits for its fact, and its command sets its one guard" in `docs/testing/` says why the guard sits on the command line.
+`bun run typecheck` checks the fixture package; the tests that use the fixtures run in their own packages.
 The sleep rule runs only as Bazel tests: the test `sleep_rule` of each package that holds a TypeScript test file, and `//packages/test-fixtures/sleep-rule:policy`, which compares the list with the change base's, which `LEGION_BASE_SHA` names (`bazel/change_base.bzl`).
 
 ## Where to start
