@@ -3,8 +3,8 @@ body: |-
   A role an issue's plan defines with the type `review` follows the same recorded-head,
   no-pull-request launch and shared-workspace rules as a review role the deployment defines.
   Where it reviews a recorded head, its launch is told that head and base (LEGION_REVIEW_HEAD,
-  LEGION_REVIEW_BASE) and its process is started again when that head moves. Its phase task
-  adopts no working copy, its shared-workspace shim read is returned directly, merge-forward
+  LEGION_REVIEW_BASE) and its process is started again when that head moves. Its
+  shared-workspace shim read is returned directly, merge-forward
   messages and fences treat it as a review role, and its start, tasks and held messages wait for
   an issue pod whose role-init prepares its recorded review commits.
   A role the plan defines with any other type commits in its phase as a writer does. Where the

@@ -5,8 +5,6 @@ package daemon
 import (
 	"context"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -37,15 +35,7 @@ func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 	completion.serveGitHub()
 	r.githubAPI = completion.github.url
 	model := newCompletionStandin(t, rigModelProvider, runtime.BackendOmp)
-	models := filepath.Join(r.home, ".omp", "profiles", r.profile, "agent", "models.yml")
-	body, err := os.ReadFile(models)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Count(string(body), r.standin.url) != 1 {
-		t.Fatalf("profile does not name the rig model once: %s", body)
-	}
-	writeProofFile(t, models, strings.Replace(string(body), r.standin.url, model.url, 1))
+	pointFirstMessageModel(t, r, model.url)
 	ownerCall := model.arm("Prove the first message.", map[string]any{"op": "handoff_complete", "summary": "Implemented and pushed the change.",
 		"report": completion.report("implement")}, true)
 	defer ownerCall.release()
