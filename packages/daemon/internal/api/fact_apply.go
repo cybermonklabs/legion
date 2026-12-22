@@ -56,7 +56,9 @@ func requesterOf(ctx context.Context) claim.Token {
 // where a route names one, in the fact's own transaction. It is the package's one call of
 // intake.ApplyFact, so every fact a route applies passes it. A handler a route names that runs the
 // server's handlers itself, after work of its own in the fact's transaction (chaining: the
-// completion route's judgedRecord), is handed them and applies alone.
+// completion route's judgedRecord and joinGate), is handed them and applies alone, answering also
+// as the ReviewResolver among them (resolvingChaining), which ApplyFact finds only on a handler it
+// is given: a pull request the fact records replays the reviews kept for it through that resolver.
 //
 // An agent's answer and its request reach the daemon apart, and the record of a step names the
 // model of the answer the agent's machine has handled (workflow's endStep), so a fact of an
@@ -92,28 +94,52 @@ func (s *server) apply(ctx context.Context, source, eventID string, fact intake.
 	}
 	if c, chains := ahead[0].(chaining); chains {
 		c.chain(&handlerChain{handlers: s.handlers})
+		if resolver := reviewResolverAmong(s.handlers); resolver != nil {
+			return intake.ApplyFact(ctx, s.pool, source, eventID, fact, resolvingChaining{chaining: c, ReviewResolver: resolver})
+		}
 		return intake.ApplyFact(ctx, s.pool, source, eventID, fact, c)
 	}
 	return intake.ApplyFact(ctx, s.pool, source, eventID, fact, ahead[0], &handlerChain{handlers: s.handlers})
 }
 
 // chaining is a handler that runs the server's handlers itself, after work of its own in the
-// fact's transaction, and is their Reader and their Settler as handlerChain is (judgedRecord, which
-// embeds the chain it is handed): apply hands it the chain and applies it alone.
+// fact's transaction, and is their Reader, their Settler and their Keeper as handlerChain is
+// (judgedRecord and joinGate, which embed the chain they are handed): apply hands it the chain and
+// applies it alone.
 type chaining interface {
 	intake.Handler
 	intake.Reader
 	intake.Settler
+	intake.Keeper
 	chain(*handlerChain)
+}
+
+// resolvingChaining is a chaining handler that also answers as the ReviewResolver among the
+// server's handlers (intake.ReviewResolver), so apply gives ApplyFact one handler that carries it.
+type resolvingChaining struct {
+	chaining
+	intake.ReviewResolver
+}
+
+// reviewResolverAmong is the ReviewResolver among handlers, as intake.ApplyFact finds it; nil for
+// none.
+func reviewResolverAmong(handlers []intake.Handler) intake.ReviewResolver {
+	for _, handler := range handlers {
+		if resolver, ok := handler.(intake.ReviewResolver); ok {
+			return resolver
+		}
+	}
+	return nil
 }
 
 // handlerChain applies the server's handlers as one handler (intake.ApplyHandlers), so a handler a
 // route names runs ahead of them in a list of two that no append builds: the daemon's walk of what
 // each handler reads (textcheck/claimwalk) follows a slice literal and a struct field, and no
-// append. It carries every hook intake.ApplyFact gives a handler to the handlers it holds, in their
-// order, so each runs as it does when they apply alone: it is their Reader (ReadFact, before the
-// fact's transaction: the workflow's read of an agent's calls among them) and their Settler
-// (intake.OpenSettlers).
+// append. It carries every hook intake.ApplyFact gives a handler that a single handler can carry
+// to the handlers it holds, in their order, so each runs as it does when they apply alone: it is
+// their Reader (ReadFact, before the fact's transaction: the workflow's read of an agent's calls
+// among them), their Settler (intake.OpenSettlers) and their Keeper (KeptFact). The ReviewResolver,
+// which one handler answers as, is carried by resolvingChaining.
 type handlerChain struct {
 	handlers []intake.Handler
 	settle   func(context.Context, pgx.Tx) error
@@ -142,4 +168,15 @@ func (c *handlerChain) ReadFact(ctx context.Context, pool store.TxPool, fact int
 		}
 	}
 	return ctx
+}
+
+func (c *handlerChain) KeptFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
+	for _, handler := range c.handlers {
+		if keeper, ok := handler.(intake.Keeper); ok {
+			if err := keeper.KeptFact(ctx, tx, fact); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
