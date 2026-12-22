@@ -20,11 +20,12 @@ func TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
 	ctx := context.Background()
-	holder, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatalf("connect the session that holds the key first: %v", err)
-	}
-	t.Cleanup(func() { _ = holder.Close(context.WithoutCancel(ctx)) })
+	holder := connectSession(t, store, "the session that holds the key first")
+	// prober is the third session, which tries the keys from inside the function and after it.
+	// It cannot be holder: Postgres grants the key to the runner the moment holder's unlock
+	// frees it, so the function can start while holder is still reading that unlock's reply, and
+	// a pgx.Conn refuses a second caller then ("conn busy").
+	prober := connectSession(t, store, "the session that tries the keys")
 	if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", clickHouseMigrationLockKey); err != nil {
 		t.Fatalf("take the ClickHouse migration key on the test's own session: %v", err)
 	}
@@ -35,7 +36,7 @@ func TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey(t *testing.T) {
 	go func() {
 		done <- store.WithClickHouseMigrationKey(ctx, func(context.Context) error {
 			close(ran)
-			held <- inside{clickHouseFree: keyFree(t, holder, clickHouseMigrationLockKey), migrationFree: keyFree(t, holder, migrationLockKey)}
+			held <- inside{clickHouseFree: keyFree(t, prober, clickHouseMigrationLockKey), migrationFree: keyFree(t, prober, migrationLockKey)}
 			return nil
 		})
 	}()
@@ -55,9 +56,22 @@ func TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey(t *testing.T) {
 	if got := <-held; got.clickHouseFree || !got.migrationFree {
 		t.Errorf("inside the function, another session took the ClickHouse key: %t, the migration key: %t; want refused and taken", got.clickHouseFree, got.migrationFree)
 	}
-	if !keyFree(t, holder, clickHouseMigrationLockKey) {
+	if !keyFree(t, prober, clickHouseMigrationLockKey) {
 		t.Error("after WithClickHouseMigrationKey returned, another session was refused the ClickHouse migration key")
 	}
+}
+
+// connectSession opens a session of its own on store's database, outside its pool, and closes it
+// when the test ends; what names the session in a failure.
+func connectSession(t *testing.T, store *Store, what string) *pgx.Conn {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect %s: %v", what, err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.WithoutCancel(ctx)) })
+	return conn
 }
 
 // keyFree reports whether conn's session can take key at once, and gives it back if it did.
