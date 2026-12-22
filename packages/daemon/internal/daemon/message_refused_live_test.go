@@ -146,13 +146,13 @@ type refusalProof struct {
 	rows []refusedRow
 }
 
-// refusedRow is one large row the proof put on the outbox: its id, its kind, its producer's dedupe
-// key and the topic its publish goes to.
+// refusedRow keeps the original row's identity after it leaves the outbox.
 type refusedRow struct {
-	id    int64
-	kind  record.OutboxKind
-	topic string
-	key   string
+	id        int64
+	kind      record.OutboxKind
+	topic     string
+	key       string
+	createdAt time.Time
 }
 
 // supervising keeps the supervisor a boot hands the proof (rigOptions.supervising), and not the
@@ -319,27 +319,29 @@ func (p *refusalProof) setUp() {
 		}
 		rows = append(rows, row)
 	}
-	ids := make([]int64, len(rows))
+	p.rows = make([]refusedRow, len(rows))
 	if err := store.Transact(ctx, p.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for at, row := range rows {
 			id, err := p.records.EnqueueID(ctx, tx, row)
 			if err != nil {
 				return err
 			}
-			ids[at] = id
+			var createdAt time.Time
+			if err := tx.QueryRow(ctx, `select created_at from outbox where id = $1`, id).Scan(&createdAt); err != nil {
+				return err
+			}
+			key := record.OutboxPublishKey(id, createdAt)
+			if ask, ok := large[at].payload.(record.UpdateAsk); ok {
+				key = record.UpdateAskKey(ask.Claim, id, createdAt)
+			}
+			p.rows[at] = refusedRow{id: id, kind: row.Kind, topic: large[at].topic, key: key, createdAt: createdAt}
 		}
 		return nil
 	}); err != nil {
 		p.fails("enqueue", "put the nine rows of %s on the outbox: %v", p.key, err)
 	}
-	p.rows = p.rows[:0]
-	for at, row := range rows {
-		key := record.OutboxKey(ids[at])
-		if ask, ok := large[at].payload.(record.UpdateAsk); ok {
-			key = record.UpdateAskKey(ask.Claim, ids[at])
-		}
-		p.rows = append(p.rows, refusedRow{id: ids[at], kind: row.Kind, topic: large[at].topic, key: key})
-		p.note("row %d (%s), its padded field %d bytes, publishes to %s", ids[at], row.Kind, large[at].padded, large[at].topic)
+	for at, row := range p.rows {
+		p.note("row %d (%s), its padded field %d bytes, publishes to %s", row.id, row.kind, large[at].padded, row.topic)
 	}
 }
 
@@ -443,20 +445,25 @@ func (p *refusalProof) fallbacks() {
 	for _, row := range p.rows {
 		var named, fired int
 		marker := record.MessageMarker(row.id)
-		onceID := "legion/" + p.cfg.Project + "/" + record.NoticeID(row.id)
+		alertKey := liveNoticeAlertKey(p.cfg.Project, row.id, row.createdAt)
 		for _, post := range posts {
 			if strings.Contains(post, marker) && strings.Contains(post, "is written here") {
 				named++
 			}
 		}
 		for _, alert := range alerts {
-			if alert["once_id"] == onceID {
-				fired++
+			if alert["once_id"] != alertKey && alert["key"] != alertKey {
+				continue
 			}
+			if alert["once_id"] != alertKey || alert["key"] != alertKey {
+				p.fails("fallback-once", "%s row %d: alert key %q and once_id %q, want both %q",
+					row.kind, row.id, alert["key"], alert["once_id"], alertKey)
+			}
+			fired++
 		}
 		if named != 1 || fired != 1 {
-			p.fails("fallback-once", "%s row %d: Dispatch accepted %d issue messages and the alert topic accepted %d alerts, want one of each",
-				row.kind, row.id, named, fired)
+			p.fails("fallback-once", "%s row %d: Dispatch accepted %d issue messages and the alert topic accepted %d alerts keyed %q, want one of each",
+				row.kind, row.id, named, fired, alertKey)
 		}
 	}
 }
@@ -477,21 +484,27 @@ func (p *refusalProof) smallDelivered() {
 		p.fails("enqueue", "a role message of %s: %v", p.key, err)
 	}
 	var id int64
+	var createdAt time.Time
 	if err := store.Transact(context.Background(), p.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		id, err = p.records.EnqueueID(ctx, tx, row)
-		return err
+		if id, err = p.records.EnqueueID(ctx, tx, row); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select created_at from outbox where id = $1`, id).Scan(&createdAt)
 	}); err != nil {
 		p.fails("enqueue", "put the role message of %s on the outbox: %v", p.key, err)
 	}
 	p.note("row %d (%s) to %s carries %s", id, row.Kind, p.merger, marker)
+	key := record.OutboxPublishKey(id, createdAt)
 	var cards []string
+	var publishes []rigPublish
 	if !testwait.Holds(3*time.Minute, time.Second, func() bool {
 		cards = rigCards(p.claim(p.merger).SessionFile, marker)
-		return len(cards) > 0
+		publishes = p.publishes.of(key)
+		return len(cards) > 0 && len(publishes) > 0
 	}) {
-		p.fails("delivery", "no Envoy card of %s's transcript (session %s) holds %s within 3m of row %d; %s",
-			p.merger, held.Session, marker, id, p.rowState(refusedRow{id: id, kind: row.Kind}))
+		p.fails("delivery", "within 3m, merger %s session %s had %d Envoy cards with %s and row %d had %d publishes under %s; want both; %s",
+			p.merger, held.Session, len(cards), marker, id, len(publishes), key, p.rowState(refusedRow{id: id, kind: row.Kind}))
 	}
 	if len(cards) != 1 {
 		p.fails("delivery", "%d Envoy cards of %s's transcript hold %s, want one:\n%s", len(cards), p.merger, marker, strings.Join(cards, "\n---\n"))
@@ -500,7 +513,7 @@ func (p *refusalProof) smallDelivered() {
 		p.fails("session", "%s names session %s now, not %s, the session whose transcript the step read", p.merger, now, held.Session)
 	}
 	p.note("the transcript of %s's session %s holds the message once:\n%s", p.merger, held.Session, indentOutput(cards[0]))
-	for _, seen := range p.publishes.of(record.OutboxKey(id)) {
+	for _, seen := range publishes {
 		p.note("its publish to %s was answered %d at %s", seen.topic, seen.status, clockAt(seen.at))
 	}
 }

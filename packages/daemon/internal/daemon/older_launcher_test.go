@@ -445,7 +445,7 @@ func (r *olderLauncherRig) toldCauses() []supervise.SessionLoss {
 // rows is every outbox row of kind, oldest first.
 func (r *olderLauncherRig) rows(kind record.OutboxKind) []record.OutboxRow {
 	r.t.Helper()
-	query, err := r.pool.Query(r.ctx, "select id, kind, issue, payload from outbox where kind = $1 order by id", string(kind))
+	query, err := r.pool.Query(r.ctx, "select id, kind, issue, payload, created_at from outbox where kind = $1 order by id", string(kind))
 	if err != nil {
 		r.t.Fatalf("read the %s rows: %v", kind, err)
 	}
@@ -453,7 +453,7 @@ func (r *olderLauncherRig) rows(kind record.OutboxKind) []record.OutboxRow {
 	var rows []record.OutboxRow
 	for query.Next() {
 		var row record.OutboxRow
-		if err := query.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
+		if err := query.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload, &row.CreatedAt); err != nil {
 			r.t.Fatalf("read a %s row: %v", kind, err)
 		}
 		rows = append(rows, row)
@@ -755,10 +755,11 @@ func TestAForgetThroughALauncherWithoutTheLookupSaysSoInEveryText(t *testing.T) 
 			if tc.live {
 				wantPosts, wantAlerts = 1, 0
 				topic := notify.RoleTopicPrefix + string(architect)
+				key := fmt.Sprintf("legion-outbox:%d:%d", noticeRow, notices[0].CreatedAt.UnixMicro())
 				if publishAttempts != 1 || len(published) != 1 || published[0].topic != topic ||
-					published[0].key != record.OutboxKey(noticeRow) || published[0].holder != session {
-					t.Fatalf("made %d publish attempts and stored %+v, want only forget notice row %d on %s for %s",
-						publishAttempts, published, noticeRow, topic, session)
+					published[0].key != key || published[0].holder != session {
+					t.Fatalf("made %d publish attempts and stored %+v, want only forget notice %s on %s for %s",
+						publishAttempts, published, key, topic, session)
 				}
 				p := published[0]
 				if want := sessionForgottenKind + " on " + olderLauncherIssue; p.message != want {
@@ -816,7 +817,7 @@ func TestAForgetThroughALauncherWithoutTheLookupSaysSoInEveryText(t *testing.T) 
 					t.Errorf("fallback on %s = %q, want the architect as recipient in the heading and the implementer as subject in the body",
 						olderLauncherIssue, fallback)
 				}
-				key := fmt.Sprintf("legion/LEGION/outbox/%d", noticeRow)
+				key := fmt.Sprintf("legion/LEGION/outbox/%d/%d", noticeRow, notices[0].CreatedAt.UnixMicro())
 				if sent[0]["key"] != key || sent[0]["once_id"] != key ||
 					sent[0]["summary"] != sessionForgottenKind+" on "+olderLauncherIssue+", role implementer" {
 					t.Errorf("the alert = %+v, want one %s alert under key %s", sent[0], sessionForgottenKind, key)

@@ -45,6 +45,7 @@ func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
 		return rows[0]
 	}
 	first := conflictRow()
+	firstKey := rowKey(t, pool, first.ID)
 	want := record.ConflictNotice(&record.PullRequest{Repo: read.Repo, Number: read.Number, HeadSHA: read.HeadSHA, Base: read.Base})
 	machine, _, err := sup.Create(t.Context(), supervise.Claim{
 		Token: token, Project: "legion", Tree: key, Issue: key, Role: claim.RoleTester, State: supervise.StateQueued,
@@ -86,7 +87,7 @@ func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
 	attempts, stored := publisher.snapshot()
 	if live.Generation != 1 || live.Session == "" || conflictRow().ID != first.ID ||
 		attempts != 1 || len(stored) != 1 || stored[0].topic != topic || stored[0].message != want ||
-		stored[0].holder != live.Session || stored[0].key != record.OutboxKey(first.ID) {
+		stored[0].holder != live.Session || stored[0].key != firstKey {
 		t.Fatalf("launch %d/%q: %d attempts, stored %+v; want one stored copy of original row %d for the registered tester", live.Generation, live.Session, attempts, stored, first.ID)
 	}
 	credited(0)
@@ -103,6 +104,7 @@ func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := conflictRow()
+	secondKey := rowKey(t, pool, second.ID)
 	live = machine.Claim()
 	if second.ID == first.ID || live.Generation != 2 || live.Session == "" {
 		t.Fatalf("after relaunch: row %d and launch %d/%q; want a new row and registered launch 2", second.ID, live.Generation, live.Session)
@@ -110,7 +112,7 @@ func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
 	drainAt(t, runner, 12*time.Minute, "a later tester launch holds the role")
 	attempts, stored = publisher.snapshot()
 	if attempts != 2 || len(stored) != 2 || stored[1].topic != topic || stored[1].message != want ||
-		stored[1].holder != live.Session || stored[1].key != record.OutboxKey(second.ID) || !stored[1].keep {
+		stored[1].holder != live.Session || stored[1].key != secondKey || !stored[1].keep {
 		t.Fatalf("stored %+v, want the original copy and one copy under new row %d's key for launch 2", stored, second.ID)
 	}
 	credited(1)
@@ -210,10 +212,19 @@ func TestConflictNoticeReplaysWhenTheFirstDeliveryNamesNoHolder(t *testing.T) {
 	applyFact(t, pool, "github", "conflict-first", read, engine)
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-second", read, engine)
+	queuedKey := func() string {
+		t.Helper()
+		rows := roleMessageRows(t, pool, key)
+		if len(rows) != 1 {
+			t.Fatalf("conflict rows = %+v, want one queued row", rows)
+		}
+		return rowKey(t, pool, rows[0].ID)
+	}
+	firstKey := queuedKey()
 	drainAt(t, runner, 4*time.Minute, "the first publish named no holder")
 	drainAt(t, runner, 8*time.Minute, "storage alone has not ended the notice or queued another")
 	_, delivered := publisher.snapshot()
-	if len(delivered) != 1 || delivered[0].holder != "" || outboxRowsOfKind(t, pool, key, record.OutboxKindRoleMessage) != 1 {
+	if len(delivered) != 1 || delivered[0].key != firstKey || delivered[0].holder != "" || outboxRowsOfKind(t, pool, key, record.OutboxKindRoleMessage) != 1 {
 		t.Fatalf("storage without a named holder: publishes %+v; want one and one original row still owed", delivered)
 	}
 	takePublishedNotice(t, runner, delivered[0], runner.now())
@@ -223,6 +234,9 @@ func TestConflictNoticeReplaysWhenTheFirstDeliveryNamesNoHolder(t *testing.T) {
 	if len(delivered) != 2 || delivered[0].holder != "" || delivered[1].holder != machine.Claim().Session ||
 		delivered[0].topic != notify.RoleTopicPrefix+string(token) || delivered[1].topic != delivered[0].topic {
 		t.Fatalf("publishes = %+v, want an unnamed holder followed by one delivery to the current tester", delivered)
+	}
+	if secondKey := queuedKey(); delivered[1].key != secondKey {
+		t.Fatalf("second publish key = %q, want %q for the queued row", delivered[1].key, secondKey)
 	}
 	if delivered[0].key == delivered[1].key {
 		t.Fatal("both sends use the same outbox key; want the new row owed after an uncredited take")

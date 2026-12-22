@@ -151,8 +151,12 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	}
 	take := func(sent listenerPublish, role, session string) {
 		t.Helper()
-		if _, ok := record.NoticeRowOfKey(sent.DedupeKey); !ok || sent.Topic != notify.RoleTopicPrefix+role {
+		id, createdAt, ok := record.ParseOutboxKey(sent.DedupeKey)
+		if !ok || createdAt.IsZero() || sent.Topic != notify.RoleTopicPrefix+role {
 			t.Fatalf("cannot take %+v as %s in %s", sent, role, session)
+		}
+		if wantAt := rowCreatedAt(t, pool, id); !createdAt.Equal(wantAt) {
+			t.Fatalf("the publish on %s has key %q, want row %d's creation time %s", sent.Topic, sent.DedupeKey, id, wantAt)
 		}
 		report := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: role, Session: session,
 			Key: sent.DedupeKey, At: time.Now().UTC(), Report: "run-out-take/" + sent.DedupeKey}

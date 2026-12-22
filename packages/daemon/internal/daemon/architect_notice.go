@@ -30,19 +30,26 @@ func (r *outbox) architectNoticeJob(row record.OutboxRow, payload record.Notice,
 	var owner supervise.Claim
 	return noticeJob{
 		target: target, kind: noticeKindOf(payload.Kind), escalation: payload, wakeMark: row.HeldByPause,
-		origin: cmp.Or(payload.ResendOf, row.ID), key: key,
+		origin:    cmp.Or(payload.ResendOf, row.ID),
 		checksRed: payload.ChecksRed,
 		what:      fmt.Sprintf("the %s notice of %s", payload.Kind, row.Issue),
-		deliver: func(ctx context.Context, role string, keep time.Duration) (deliveryAnswer, error) {
+		deliver: func(ctx context.Context, role, wireKey string, keep time.Duration) (deliveryAnswer, error) {
 			if withheld {
 				if err := r.withheldKept(ctx, tree.root.Key, key); err != nil {
 					return deliveryAnswer{}, err
 				}
 			}
 			if payload.OwnerStep != nil {
-				owner = r.supervisedClaim(claim.Token(role)).Claim
+				held, err := r.heldClaim(ctx, nil, claim.Token(role))
+				if err != nil {
+					return deliveryAnswer{}, err
+				}
+				owner = held.Claim
 			}
-			delivery, err := r.publishKeptNotice(ctx, notify.RoleTopicPrefix+role, noticeSummary(payload.Kind, row.Issue), published, key, keep)
+			if err := store.KeepPublishedNoticeKey(ctx, r.pool, wireKey); err != nil {
+				return deliveryAnswer{}, fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
+			}
+			delivery, err := r.publishKeptNotice(ctx, notify.RoleTopicPrefix+role, noticeSummary(payload.Kind, row.Issue), published, wireKey, keep)
 			return deliveryAnswer{delivery: delivery, published: err}, nil
 		},
 		taken: func(ctx context.Context, role string, delivery notify.Delivery) error {

@@ -181,14 +181,17 @@ func (r *ownerGapRig) sessionCall(path string, body any) {
 }
 
 type ownerGapRow struct {
-	id      int64
-	kind    string
-	payload []byte
+	id        int64
+	kind      string
+	payload   []byte
+	createdAt time.Time
 }
+
+func (row ownerGapRow) key() string { return record.OutboxPublishKey(row.id, row.createdAt) }
 
 func (r *ownerGapRig) rows() []ownerGapRow {
 	r.t.Helper()
-	rows, err := r.pool.Query(r.ctx, `select id, kind::text, payload from outbox where issue = $1 and (
+	rows, err := r.pool.Query(r.ctx, `select id, kind::text, payload, created_at from outbox where issue = $1 and (
 		(kind = 'role_message' and payload ? 'conflict') or kind = 'merge_forward' or
 		(kind = 'notice' and payload->>'kind' in ('checks-red', 'review-stuck'))) order by id`, r.key)
 	if err != nil {
@@ -198,7 +201,7 @@ func (r *ownerGapRig) rows() []ownerGapRow {
 	var result []ownerGapRow
 	for rows.Next() {
 		var row ownerGapRow
-		if err := rows.Scan(&row.id, &row.kind, &row.payload); err != nil {
+		if err := rows.Scan(&row.id, &row.kind, &row.payload, &row.createdAt); err != nil {
 			r.t.Fatal(err)
 		}
 		result = append(result, row)
@@ -264,7 +267,7 @@ func (r *ownerGapRig) release(row ownerGapRow) {
 		return r.count(`select count(*) from outbox where id = $1 and lease_token <> ''`, row.id) == 0
 	})
 	r.mu.Lock()
-	delete(r.retryHeld, record.OutboxKey(row.id))
+	delete(r.retryHeld, row.key())
 	r.mu.Unlock()
 	result, err := r.pool.Exec(r.ctx, `update outbox set next_at = $2 where id = $1`, row.id, r.dueNow().Add(-time.Second))
 	if err != nil || result.RowsAffected() != 1 {
@@ -355,7 +358,7 @@ func (r *ownerGapRig) take(sub *nats.Subscription, row ownerGapRow, role claim.R
 		if report.SourceEventID != event {
 			continue
 		}
-		if report.EventID == "" || report.SourceDedupeKey != record.OutboxKey(row.id) ||
+		if report.EventID == "" || report.SourceDedupeKey != row.key() ||
 			report.Source != "envoy" || !strings.HasPrefix(report.DedupeKey, "envoy.receipt.") ||
 			!strings.Contains(report.Payload, "Session "+session+", which holds role "+string(r.token(r.key, role))) {
 			r.t.Fatalf("receipt for row %d's event %s = %s, want the real take of its key by %s", row.id, event, msg.Data, session)
@@ -372,9 +375,10 @@ func (r *ownerGapRig) take(sub *nats.Subscription, row ownerGapRow, role claim.R
 func (r *ownerGapRig) sends(row ownerGapRow) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	key := row.key()
 	n := 0
 	for _, sent := range r.publishes {
-		if sent.Key == record.OutboxKey(row.id) {
+		if sent.Key == key {
 			n++
 		}
 	}
@@ -1155,7 +1159,7 @@ func (r *ownerGapRig) refuseOnce(row ownerGapRow, capture string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.refuse[record.OutboxKey(row.id)] = []ownerGapRefusal{{wire.Response.Status, wire.Response.Body}}
+	r.refuse[row.key()] = []ownerGapRefusal{{wire.Response.Status, wire.Response.Body}}
 }
 
 func TestStallOwnerGapPermanentRefusals(t *testing.T) {
@@ -1180,14 +1184,15 @@ func TestStallOwnerGapPermanentRefusals(t *testing.T) {
 			if got := posts(); len(got) != 1 || !strings.Contains(got[0], ownerGapHead) || !strings.Contains(got[0], "architect") || !strings.Contains(got[0], "checks-red") {
 				t.Fatalf("the original architect notice on the issue page = %q; want it once", got)
 			}
+			alertKey := liveNoticeAlertKey(r.cfg.Project, row.id, row.createdAt)
 			if attempts, got := alerts.state(); attempts != 1 || len(got) != 1 ||
-				!strings.Contains(got[0]["key"], fmt.Sprintf("outbox/%d", row.id)) ||
+				got[0]["key"] != alertKey || got[0]["once_id"] != alertKey ||
 				!strings.Contains(got[0]["instructions"], ownerGapHead) {
-				t.Fatalf("alerts after terminal refusal = %d/%+v; want one alert of row %d at A", attempts, got, row.id)
+				t.Fatalf("alerts after terminal refusal = %d/%+v; want one alert keyed %s at A", attempts, got, alertKey)
 			}
 			r.mu.Lock()
 			for _, sent := range r.publishes {
-				if sent.Key == record.OutboxKey(row.id) && !strings.HasSuffix(sent.Topic, string(r.token(r.key, claim.RoleArchitect))) {
+				if sent.Key == row.key() && !strings.HasSuffix(sent.Topic, string(r.token(r.key, claim.RoleArchitect))) {
 					t.Errorf("another role carried refused notice row %d: %+v", row.id, sent)
 				}
 			}

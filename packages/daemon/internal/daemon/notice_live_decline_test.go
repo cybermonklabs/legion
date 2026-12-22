@@ -94,7 +94,7 @@ func TestALiveOnlyNoticeDoesNotChangeAnotherNoticesEligibility(t *testing.T) {
 	liveOnly := r.queue(issue, record.RoleMessage{Role: string(token), CloseTurnStop: true, Body: "Stop the phase work of this turn."})
 	r.run()
 	sent := r.listener.to(topic)
-	if len(sent) != 2 || sent[0].key != record.OutboxKey(ordinary) || sent[1].key != record.OutboxKey(liveOnly) {
+	if len(sent) != 2 || sent[0].key != rowKey(t, r.pool, ordinary) || sent[1].key != rowKey(t, r.pool, liveOnly) {
 		t.Fatalf("publishes before the move = %+v, want one stored copy of each notice in row order", sent)
 	}
 	for _, id := range []int64{ordinary, liveOnly} {
@@ -137,7 +137,7 @@ func TestALiveOnlyFallbackDoesNotFinishAnOrdinaryNoticeToAReleasedRole(t *testin
 	liveOnly := r.queue(issue, record.RoleMessage{Role: string(token), CloseTurnStop: true, Body: "Stop the phase work of this turn."})
 	ordinary := r.queue(issue, record.CapPrompt{Claim: token, Role: claim.RolePlanner, Body: "Read the ordinary prompt."})
 	r.run()
-	if sent := r.listener.to(topic); len(sent) != 2 || sent[0].key != record.OutboxKey(liveOnly) || sent[1].key != record.OutboxKey(ordinary) {
+	if sent := r.listener.to(topic); len(sent) != 2 || sent[0].key != rowKey(t, r.pool, liveOnly) || sent[1].key != rowKey(t, r.pool, ordinary) {
 		t.Fatalf("before release: stored %+v; want both notices under their original keys", sent)
 	}
 

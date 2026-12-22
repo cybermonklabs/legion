@@ -189,7 +189,9 @@ func ownerRole(project, issue string) (claim.Token, error) {
 // ownerStep is the owner-step notice of issue's acceptance as the daemon's outbox publishes it
 // (deliverNotice in internal/daemon/outbox.go): its topic is the role of the issue's owner
 // (ownerRole), its message the notice's summary, its payload the notice as Published gives it,
-// and its key the outbox row's.
+// and its key the undated record.OutboxKey. The tool has no stored row with a created_at, and
+// the listener uses the full dedupe key without interpreting its format, so the captured answers
+// also apply to the daemon's dated keys.
 func ownerStep(project, issue string, row int64, taskBytes int, deliveryMode string) (topic, message string, payload any, key string, err error) {
 	owner, err := ownerRole(project, issue)
 	if err != nil {

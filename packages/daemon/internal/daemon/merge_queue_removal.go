@@ -221,8 +221,9 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			}
 			// Envoy can store the frame before the HTTP response reaches us. A relaunch
 			// in between can reuse the session, but cannot change which launch took it.
-			publishLaunch = r.supervisedClaim(m.token)
-			return nil
+			var err error
+			publishLaunch, err = r.heldClaim(ctx, nil, m.token)
+			return err
 		},
 		startHold: startHold,
 		acceptedLaunch: func(delivery notify.Delivery) uint64 {
@@ -257,7 +258,10 @@ func (r *outbox) heldMessageHold(ctx context.Context, row record.OutboxRow, m he
 	if m.stale != "" {
 		return wait.Errorf("%s is no longer owed (%s): it is not published, and is written on its issue at the core's bound", m.what, m.stale)
 	}
-	held := r.supervisedClaim(m.token)
+	held, err := r.heldClaim(ctx, nil, m.token)
+	if err != nil {
+		return err
+	}
 	if r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
 		if reviewWait := r.supervisor.deps.DeliveryWaits(held.Claim, m.reviews, outboxHoldSource(row.ID)); reviewWait != nil {
 			return reviewWait

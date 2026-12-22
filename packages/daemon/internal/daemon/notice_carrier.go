@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -116,7 +117,7 @@ func (r *outbox) carryNoticeOutage(ctx context.Context, tx pgx.Tx, issue string,
 // answered as failed and goes again at the row's next attempt. It asks Envoy to keep the notice for
 // keep, the part of Envoy's keep left at the controller (the core's KeepFor). The notice is
 // recorded for the controller's read before the publish (store.RetainControllerNotice).
-func (r *outbox) escalate(ctx context.Context, row record.OutboxRow, n record.Notice, keep time.Duration) (notice.Outcome, error) {
+func (r *outbox) escalate(ctx context.Context, row record.OutboxRow, n record.Notice, key string, keep time.Duration) (notice.Outcome, error) {
 	role := claim.ControllerToken(r.project)
 	if err := r.controllerHolds(ctx, row, role); err != nil {
 		r.log.Info("outbox controller report has no live registered holder", "row", row.ID, "issue", row.Issue, "error", err)
@@ -126,7 +127,6 @@ func (r *outbox) escalate(ctx context.Context, row record.OutboxRow, n record.No
 	if !ok {
 		class = record.ClassEscalation
 	}
-	key := record.OutboxKey(row.ID)
 	marked := markedNotice{Notice: n, Origin: noticeOrigin, Class: class, Key: key}
 	encoded, err := json.Marshal(marked)
 	if err != nil {
@@ -236,10 +236,25 @@ func (r *outbox) noticeAlert(ctx context.Context, row record.OutboxRow, job noti
 			return fmt.Errorf("%s: make the alert route with no topic: %w", job.what, err)
 		}
 	}
+	origin := cmp.Or(job.origin, row.ID)
+	createdAt := row.CreatedAt
+	if origin != row.ID {
+		_, createdAt, _ = record.ParseOutboxKey(job.key)
+	}
 	err := route.Deliver(ctx, alertline.Alert{Project: r.dispatchProject, Kind: string(job.escalation.Kind), Issue: row.Issue,
-		Role: string(job.escalation.Role), Key: record.NoticeID(cmp.Or(job.origin, row.ID)), Text: alertText(job.escalation), OncePerNotice: true})
+		Role: string(job.escalation.Role), Key: noticeAlertKey(origin, createdAt), Text: alertText(job.escalation), OncePerNotice: true})
 	if errors.Is(err, alertline.ErrNoTopic) {
 		return nil // The configured fallback was the alert line, which Deliver already wrote.
 	}
 	return err
+}
+
+// noticeAlertKey separates same-numbered rows of different stores. An undated
+// legacy copy keeps the original row's undated identity.
+func noticeAlertKey(id int64, createdAt time.Time) string {
+	key := record.NoticeID(id)
+	if createdAt.IsZero() {
+		return key
+	}
+	return key + "/" + strconv.FormatInt(createdAt.UnixMicro(), 10)
 }

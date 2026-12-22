@@ -117,6 +117,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		machine := recordedReleasedClaim(t, runner, claim.RoleImplementer)
 		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", ask, time.Now().Add(-time.Minute)))
 		id := noticeRowID(t, pool)
+		key := rowKey(t, pool, id)
 
 		drainAt(t, runner, 0, "the row's first attempt")
 		if attempts, stored := publisher.snapshot(); attempts != 1 || len(stored) != 0 || mergeForwardRowID(t, pool) != id {
@@ -147,7 +148,9 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		if mergeForwardRowID(t, pool) != id {
 			t.Fatalf("the original ask row %d did not wait for its take", id)
 		}
-		takeWokenAsk(t, runner, publisher, ask, held, id)
+		if taken := takeWokenAsk(t, runner, publisher, ask, held, id); taken.key != key {
+			t.Fatalf("the woken implementer took the ask under %q, want %q", taken.key, key)
+		}
 		drainAt(t, runner, 20*time.Minute, "a later pass after the take")
 		if attempts, _ := publisher.snapshot(); attempts != 1 || outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeForward) != 0 {
 			t.Fatalf("after the take there were %d publish attempts or the ask is still queued; want only the original keep and no ask row", attempts)
@@ -207,11 +210,12 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		tester := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleTester))
 		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", told, time.Now().Add(-time.Minute)))
 		id := noticeRowID(t, pool)
+		key := rowKey(t, pool, id)
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
 		if len(delivered) != 1 || delivered[0].topic != tester || delivered[0].message != told.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false) ||
-			delivered[0].key != record.OutboxKey(id) || !delivered[0].keep || delivered[0].holder != "ses-tester" {
+			delivered[0].key != key || !delivered[0].keep || delivered[0].holder != "ses-tester" {
 			t.Fatalf("stored %+v, want the landed once for ses-tester on %s under its row's key", delivered, tester)
 		}
 		if _, found := outboxRowOf(t, pool, id); !found {
@@ -242,11 +246,12 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		reviewer := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleReviewer))
 		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", review, time.Now().Add(-time.Minute)))
 		id := noticeRowID(t, pool)
+		key := rowKey(t, pool, id)
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
 		if len(delivered) != 1 || delivered[0].topic != reviewer || delivered[0].message != review.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, true) ||
-			delivered[0].key != record.OutboxKey(id) || delivered[0].holder != "ses-reviewer" || !delivered[0].keep {
+			delivered[0].key != key || delivered[0].holder != "ses-reviewer" || !delivered[0].keep {
 			t.Fatalf("delivered %+v, want the review once to %s", delivered, reviewer)
 		}
 		sessionsTakeDelivered(t, runner, delivered, runner.now())
@@ -274,11 +279,12 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		merger := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleMerger))
 		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", told, time.Now().Add(-time.Minute)))
 		id := noticeRowID(t, pool)
+		key := rowKey(t, pool, id)
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
 		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != told.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false) ||
-			delivered[0].key != record.OutboxKey(id) || delivered[0].holder != "ses-merger" || !delivered[0].keep {
+			delivered[0].key != key || delivered[0].holder != "ses-merger" || !delivered[0].keep {
 			t.Fatalf("delivered %+v, want the landed once to %s", delivered, merger)
 		}
 		sessionsTakeDelivered(t, runner, delivered, runner.now())
@@ -291,7 +297,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		publisher := &holderPublisher{}
 		runner, sup, pool, _ := mergeForwardRunner(t, publisher, asked)
 		outputs := captureNoticeOutputs(t, runner)
-		machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleImplementer),
+		machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleImplementer),
 			Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, State: supervise.StateRetired}, "")
 		if err != nil {
 			t.Fatalf("create the retired implementer: %v", err)
@@ -462,11 +468,12 @@ func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
 		merger := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleMerger))
 		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", toMerger, time.Now().Add(-time.Minute)))
 		id := noticeRowID(t, pool)
+		key := rowKey(t, pool, id)
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
 		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != toMerger.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false) ||
-			delivered[0].key != record.OutboxKey(id) || !delivered[0].keep {
+			delivered[0].key != key || !delivered[0].keep {
 			t.Fatalf("delivered %+v, want the ask once to %s under its row's key", delivered, merger)
 		}
 		sessionsTakeDelivered(t, runner, delivered, runner.now())

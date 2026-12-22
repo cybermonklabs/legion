@@ -5,6 +5,7 @@ package daemon
 // is checked before bounds or log fields, so a lost place fails at an overtaking wake.
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -16,6 +17,108 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestAnEvictedStoppedClaimKeepsItsWaitingLaunchPlace(t *testing.T) {
+	t.Parallel()
+	r := newPacingLive(t, time.Now())
+	priority := liveDispatchPriority{own: new(2), resolved: new(2)}
+	first := r.pacedWake(201, "first launch", priority, false, supervise.WakeLaunch, r.unfinished)
+	second := r.pacedWake(202, "second launch", priority, false, supervise.WakeLaunch, r.unfinished)
+	row := r.catchUp(second.issue)
+	burst := r.expect("burst catch-up", r.architectKey(second.issue), second.issue, pacingSecond, row)
+	r.boot()
+	r.lineOf(r.burstOut(burst))
+	due := r.checkpoint("both launches waiting")
+	stopped, later := first, second
+	if due[second.key].Before(due[first.key]) {
+		stopped, later = second, first
+	}
+	controller := &p0StartLive{liveProof: r.liveProof}
+	controller.registerController()
+	r.controllerAction(controller, "/legion/v1/agents/stop", stopped)
+	r.awaitClaimState(stopped.key.claim, supervise.StateRetired)
+	stopped.waiting = false
+	testwait.Eventually(t, "the stopped claim's machine to leave the supervisor", func() bool {
+		_, found := r.supervisor().supervisedMember(stopped.key.claim)
+		return !found
+	})
+	for range 2 {
+		_, release, found, err := r.supervisor().MachineOf(context.Background(), stopped.key.claim)
+		if err != nil || !found {
+			t.Fatalf("reload stopped claim: found=%t err=%v", found, err)
+		}
+		release()
+		testwait.Eventually(t, "the reloaded stopped machine to leave the supervisor", func() bool {
+			_, found := r.supervisor().supervisedMember(stopped.key.claim)
+			return !found
+		})
+	}
+	r.checkpoint("stopped launch absent")
+	r.controllerAction(controller, "/legion/v1/agents/retry", stopped)
+	stopped.waiting, stopped.kept = true, true
+	due = r.checkpoint("stopped launch returned")
+	if !due[stopped.key].Before(due[later.key]) {
+		t.Fatalf("restarted launch's estimate %s is not before later launch's %s", due[stopped.key], due[later.key])
+	}
+	r.turnOut()
+	r.turnOut()
+	r.before(stopped, later)
+	testwait.Eventually(t, "the launched claim to clear its saved position", func() bool {
+		c, found, err := r.st.ClaimOfProject(context.Background(), r.project, stopped.key.claim)
+		if err != nil {
+			t.Fatalf("read launched claim: %v", err)
+		}
+		return found && c.WakePlace == nil
+	})
+}
+
+func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T) {
+	t.Parallel()
+	r := newPacingLive(t, time.Now())
+	priority := liveDispatchPriority{own: new(2), resolved: new(2)}
+	first := r.pacedWake(201, "first launch", priority, false, supervise.WakeLaunch, r.unfinished)
+	second := r.pacedWake(202, "second launch", priority, false, supervise.WakeLaunch, r.unfinished)
+	row := r.catchUp(second.issue)
+	burst := r.expect("first boot catch-up", r.architectKey(second.issue), second.issue, pacingSecond, row)
+	r.boot()
+	r.lineOf(r.burstOut(burst))
+	due := r.checkpoint("both launches waiting")
+	stopped, later := first, second
+	if due[second.key].Before(due[first.key]) {
+		stopped, later = second, first
+	}
+	controller := &p0StartLive{liveProof: r.liveProof}
+	controller.registerController()
+	r.controllerAction(controller, "/legion/v1/agents/stop", stopped)
+	r.awaitClaimState(stopped.key.claim, supervise.StateRetired)
+	stopped.waiting = false
+	testwait.Eventually(t, "the stopped claim's machine to leave the supervisor", func() bool {
+		_, found := r.supervisor().supervisedMember(stopped.key.claim)
+		return !found
+	})
+	r.d.stop()
+	rebindHeldPorts(t, &r.cfg)
+	issue := r.root(203, priority)
+	row = r.catchUp(issue)
+	restartBurst := r.expect("second boot catch-up", r.architectKey(issue), issue, pacingSecond, row)
+	r.mu.Lock()
+	r.sup = nil
+	r.mu.Unlock()
+	r.boot()
+	r.lineOf(r.burstOut(restartBurst))
+	r.checkpoint("younger launch waiting after daemon restart")
+	controller = &p0StartLive{liveProof: r.liveProof}
+	controller.registerController()
+	r.controllerAction(controller, "/legion/v1/agents/retry", stopped)
+	stopped.waiting, stopped.kept = true, true
+	due = r.checkpoint("stopped launch returned after daemon restart")
+	if !due[stopped.key].Before(due[later.key]) {
+		t.Fatalf("restarted launch's estimate %s is not before later launch's %s", due[stopped.key], due[later.key])
+	}
+	r.turnOut()
+	r.turnOut()
+	r.before(stopped, later)
+}
 
 func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.T) {
 	t.Parallel()

@@ -40,23 +40,29 @@ func intakeConsumers(project string) []string {
 
 func TestNoticeRowOfKeyReadsEachKeyTheRunnerPublishesUnder(t *testing.T) {
 	t.Parallel()
-	token := claim.Token("legion-legion-LEGION-208-implementer")
+	const token = "legion-legion-legion-208-implementer"
 	for _, row := range []struct {
 		key  string
 		want int64
 		ok   bool
 	}{
 		{OutboxKey(13), 13, true},
-		{UpdateAskKey(token, 41), 41, true},
+		{"legion-outbox:13:1797665400123456", 13, true},
+		{UpdateAskKey(claim.Token(token), 41, outboxKeyCreatedAt), 41, true},
+		{"legion-update-ask:" + token + ":41", 41, true},
 		{"legion-outbox:0", 0, false},
 		{"legion-outbox:-3", 0, false},
 		{"legion-outbox:013", 0, false},
 		{"legion-outbox:13x", 0, false},
-		{"legion-update-ask:" + string(token) + ":", 0, false},
-		{"legion-update-ask:" + string(token) + ":041", 0, false},
+		{"legion-update-ask:" + token + ":", 0, false},
+		{"legion-update-ask:" + token + ":041", 0, false},
+		{"legion-update-ask:" + token + ":041:1797665400123456", 0, false},
+		{"legion-update-ask:" + token + ":41:0", 0, false},
+		{"legion-update-ask:" + token + ":41:1797665400123456:8", 0, false},
 		{"legion-update-ask::41", 0, false},
 		{"publish.legion-outbox:13", 0, false},
-		{"publish.legion-update-ask:" + string(token) + ":41", 0, false},
+		{"publish.legion-update-ask:" + token + ":41", 0, false},
+		{"publish.legion-update-ask:" + token + ":41:1797665400123456", 0, false},
 		{"conflict:LEGION-1:abc", 0, false},
 		{"", 0, false},
 	} {

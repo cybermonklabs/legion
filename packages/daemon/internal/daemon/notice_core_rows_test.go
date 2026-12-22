@@ -208,7 +208,7 @@ func (r *coreRig) after(d time.Duration) {
 // as the notice-report consumer applies one (noticeReports), and runs the outbox.
 func (r *coreRig) report(kind, topic string, row int64) {
 	r.t.Helper()
-	report := intake.NoticeReport{Kind: kind, Role: strings.TrimPrefix(topic, notify.RoleTopicPrefix), Key: record.OutboxKey(row),
+	report := intake.NoticeReport{Kind: kind, Role: strings.TrimPrefix(topic, notify.RoleTopicPrefix), Key: receiptKey(r.t, r.pool, row),
 		At: r.clock, Report: fmt.Sprintf("%s-%s-%d", kind, topic, row)}
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := noticeReports{r: r.runner}.Apply(ctx, tx, report)
@@ -329,10 +329,12 @@ func (r *coreRig) notOnItsIssue(issue string) {
 
 func alertsKeyed(topic *pubsubStandin, row int64) int {
 	_, accepted := topic.state()
-	key := fmt.Sprintf("legion/LEGION/outbox/%d", row)
+	key := record.NoticeID(row)
 	count := 0
 	for _, alert := range accepted {
-		if alert["once_id"] == key {
+		wire, legion := strings.CutPrefix(alert["once_id"], "legion/")
+		project, subject, ok := strings.Cut(wire, "/")
+		if legion && ok && project != "" && (subject == key || strings.HasPrefix(subject, key+"/")) {
 			count++
 		}
 	}
@@ -539,6 +541,7 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 		architectClaimOn(t, r.sup, "LEGION-1", supervise.StateRetired, "ses_arch")
 		r.listener.unhold(architectTopic(t, "LEGION-1"))
 		id := r.queue("LEGION-1", record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect, Reason: "the pod holds unpushed work"})
+		key := fmt.Sprintf("legion/LEGION/outbox/%d/%d", id, rowCreatedAt(t, r.pool, id).UnixMicro())
 		r.run()
 		r.run()
 		r.untold(controllerRoleTopic)
@@ -553,7 +556,7 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 			t.Fatalf("messages on LEGION-1 %q, want one naming the disk notice\nlog:\n%s", posts, r.logged.String())
 		}
 		_, accepted := r.alerts.state()
-		if len(accepted) != 1 || accepted[0]["once_id"] != fmt.Sprintf("legion/LEGION/outbox/%d", id) {
+		if len(accepted) != 1 || accepted[0]["once_id"] != key {
 			t.Fatalf("alert topic took %+v, want one alert keyed by the original row", accepted)
 		}
 	})

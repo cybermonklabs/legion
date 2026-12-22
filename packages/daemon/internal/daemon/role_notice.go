@@ -36,7 +36,7 @@ type roleNotice struct {
 	// publish replaces the plain kept publish where the message's publish is a step of the role's
 	// machine (an update round's ask), asking Envoy to keep it for keep; nil publishes the message
 	// kept.
-	publish func(ctx context.Context, role string, keep time.Duration) (deliveryAnswer, error)
+	publish func(ctx context.Context, role, key string, keep time.Duration) (deliveryAnswer, error)
 	// startHold holds the start of a released role (a design gate); nil holds nothing.
 	startHold func(ctx context.Context) error
 	// wakeKind is the wake the core's start of a released role takes for the message: "" for the
@@ -51,18 +51,14 @@ type roleNotice struct {
 
 // runRoleNotice runs one attempt of row's message to a role through the notice core.
 func (r *outbox) runRoleNotice(ctx context.Context, row record.OutboxRow, m roleNotice) error {
-	key := m.key
-	if key == "" {
-		key = record.OutboxKey(row.ID)
-	}
 	fields := append([]any{"row", row.ID, "issue", row.Issue, "role", m.role, "claim", string(m.token)}, m.fields...)
 	return r.runNotice(ctx, row, noticeJob{
 		target:   notice.RoleTarget(string(m.token)),
 		kind:     notice.Plain,
-		key:      key,
+		key:      m.key,
 		what:     m.what,
 		liveOnly: m.liveOnly,
-		deliver: func(ctx context.Context, role string, keep time.Duration) (deliveryAnswer, error) {
+		deliver: func(ctx context.Context, role, key string, keep time.Duration) (deliveryAnswer, error) {
 			if m.liveOnly && !runsNoticeSession(r.supervisedClaim(claim.Token(role))) {
 				return deliveryAnswer{published: notify.ErrNoHolder}, nil
 			}
@@ -72,7 +68,7 @@ func (r *outbox) runRoleNotice(ctx context.Context, row record.OutboxRow, m role
 				}
 			}
 			if m.publish != nil {
-				return m.publish(ctx, role, keep)
+				return m.publish(ctx, role, key, keep)
 			}
 			delivery, err := r.publishKeptNotice(ctx, notify.RoleTopicPrefix+role, m.message, m.message, key, keep)
 			return deliveryAnswer{delivery: delivery, published: err}, nil

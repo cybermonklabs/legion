@@ -392,9 +392,9 @@ const VolumeNearFullNotice NoticeKind = "volume-near-full"
 // delete a disk only after a read shows it clean. It names the state of each claim of the issue
 // and what the read found, and it is sent once for each pod kept so (store's recordDecline). It is
 // the architect's because no live role of the issue is there to push the work, and the architect
-// is who can bring one back. No earlier release decodes it, so a rollback deletes its unsent rows,
-// the controller's among them, first (docs/kubernetes.md, "Rolling back the release that keeps no
-// saved workspace").
+// is who can bring one back. A rollback to a release that cannot decode this kind deletes its
+// unsent rows, including controller copies already queued. See
+// docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md.
 //
 // An update round over a drift the pod's roles can keep working under that reads work in the pod's
 // workspace, or cannot read it, keeps the pod too (R7 of #5285, internal/daemon's
@@ -409,10 +409,10 @@ const WorkspaceKeptNotice NoticeKind = "workspace-kept"
 // replacement found such work or could not be made. It names each commit and the working-copy
 // change, or that no read could be made and why, and it is sent once for each replacement. It is
 // the architect's because the work is gone with the pod and the architect is who can have it made
-// again. Where the owning architect cannot take it, it is written on its issue with one alert (the
-// daemon's noticeOnIssue, noticeAlert). No earlier release decodes it, so a rollback
-// deletes its unsent rows with the workspace-kept ones (docs/kubernetes.md, "Rolling back the
-// release that keeps no saved workspace").
+// again. Where the owning architect cannot take it, the daemon writes it on its issue with one
+// alert (noticeOnIssue, noticeAlert). A rollback to a release that cannot decode this kind deletes
+// its unsent rows with the workspace-kept ones. See
+// docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md.
 const WorkspaceTakenNotice NoticeKind = "workspace-taken"
 
 // validNoticeKind says whether kind is a notice an architect is told.

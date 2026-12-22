@@ -35,6 +35,7 @@ func TestAReleasedMergeForwardNoticeCannotWakeThroughTheClosedDesignGate(t *test
 	putOutboxGate(t, pool, runner.records, gate)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, issue, owedAsk, time.Now()))
 	id := noticeRowID(t, pool)
+	wantKey := rowKey(t, pool, id)
 	drainAt(t, runner, 0, "the ask while its tree's gate is closed")
 	if attempts, _ := publisher.snapshot(); attempts != 0 {
 		t.Errorf("the closed gate allowed %d publish attempts; a kept copy can wake a released agent", attempts)
@@ -48,7 +49,7 @@ func TestAReleasedMergeForwardNoticeCannotWakeThroughTheClosedDesignGate(t *test
 	approved = 4
 	putOutboxGate(t, pool, runner.records, gate)
 	drainAt(t, runner, 2*time.Minute, "the ask after the gate opens")
-	if copies := publisher.keptCopies(); len(copies) != 1 || copies[0].key != record.OutboxKey(id) {
+	if copies := publisher.keptCopies(); len(copies) != 1 || copies[0].key != wantKey {
 		t.Fatalf("once the gate opened, Envoy kept %+v, want the original ask once under its key", copies)
 	}
 }
@@ -90,6 +91,7 @@ func TestTheDirectPublishCreditsItsEarlierLaunchAcrossASameSessionRelaunch(t *te
 		t.Fatal(err)
 	}
 	first := machine.Claim()
+	firstKey := rowKey(t, pool, mergeForwardRowID(t, pool))
 	var taken time.Time
 	var ended error
 	runner.notices = &afterKeptStore{holderPublisher: publisher, then: func() {
@@ -106,7 +108,7 @@ func TestTheDirectPublishCreditsItsEarlierLaunchAcrossASameSessionRelaunch(t *te
 			taken, first.Generation, first.Session, second.Generation, second.Session)
 	}
 	_, sent := publisher.snapshot()
-	if len(sent) != 1 || sent[0].holder != first.Session {
+	if len(sent) != 1 || sent[0].key != firstKey || sent[0].holder != first.Session {
 		t.Fatalf("Envoy stored %+v, want one publish for the earlier launch", sent)
 	}
 	fact := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: string(first.Token), Session: first.Session, Key: sent[0].key, At: taken}
@@ -118,6 +120,9 @@ func TestTheDirectPublishCreditsItsEarlierLaunchAcrossASameSessionRelaunch(t *te
 	_, sent = publisher.snapshot()
 	if len(sent) != 2 || sent[0].key == sent[1].key {
 		t.Fatalf("publications %+v; want one distinct ask for each launch, not credit for the wrong generation", sent)
+	}
+	if secondKey := rowKey(t, pool, mergeForwardRowID(t, pool)); sent[1].key != secondKey {
+		t.Fatalf("newer launch's publish key = %q, want %q for the queued row", sent[1].key, secondKey)
 	}
 	sessionsTakeDelivered(t, runner, sent[1:], runner.now())
 	toldAtTwoLaunches(t, pool, publisher, first.Generation, second.Generation)

@@ -59,7 +59,10 @@ func (r *outbox) roleHolder(ctx context.Context, tx pgx.Tx, token claim.Token, p
 		eligible = root != nil && !root.Lingers()
 	}
 	var state notice.HolderState
-	held := r.supervisedClaim(token)
+	held, err := r.heldClaim(ctx, tx, token)
+	if err != nil {
+		return notice.Holder{}, err
+	}
 	var coming bool
 	if held.State == "" || supervise.FailedOrRetired(held.State) {
 		var recorded *record.RoleClaim
@@ -69,7 +72,10 @@ func (r *outbox) roleHolder(ctx context.Context, tx pgx.Tx, token claim.Token, p
 		}
 		// The start commits a claim before deleting its row. A first claim read, followed by a
 		// start-row read, can otherwise miss both facts exactly when the role starts.
-		held = r.supervisedClaim(token)
+		held, err = r.heldClaim(ctx, tx, token)
+		if err != nil {
+			return notice.Holder{}, err
+		}
 		if recorded != nil && (held.State == "" || recorded.Launch > held.Generation) {
 			switch recorded.State {
 			case supervise.StateQueued, supervise.StateLaunching, supervise.StateReady, supervise.StateWorking, supervise.StateIdle:

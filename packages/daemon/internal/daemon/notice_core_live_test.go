@@ -138,9 +138,14 @@ type liveNotice struct {
 	id            int64
 	issue, marker string
 	raised        time.Time
+	createdAt     time.Time
 }
 
-func (n liveNotice) key() string { return record.OutboxKey(n.id) }
+func (n liveNotice) key() string { return record.OutboxPublishKey(n.id, n.createdAt) }
+
+func liveNoticeAlertKey(project string, id int64, createdAt time.Time) string {
+	return fmt.Sprintf("legion/%s/outbox/%d/%d", project, id, createdAt.UnixMicro())
+}
 
 type noticeCoreLive struct {
 	*rig
@@ -288,11 +293,16 @@ func (p *noticeCoreLive) raise(issue string, drop bool) liveNotice {
 	if err == nil {
 		err = store.Transact(p.t.Context(), p.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			n.id, err = p.records.EnqueueID(ctx, tx, row)
-			if err == nil && drop {
+			if n.id, err = p.records.EnqueueID(ctx, tx, row); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(ctx, `select created_at from outbox where id = $1`, n.id).Scan(&n.createdAt); err != nil {
+				return err
+			}
+			if drop {
 				p.pub.dropNextAccepted(n.key())
 			}
-			return err
+			return nil
 		})
 	}
 	if err != nil || n.id == 0 {
@@ -408,7 +418,7 @@ func (p *noticeCoreLive) issueMessage(n liveNotice, after, until time.Time) {
 
 func (p *noticeCoreLive) alertMessages(n liveNotice) []map[string]string {
 	_, messages := p.alerts.state()
-	key := fmt.Sprintf("legion/%s/outbox/%d", p.cfg.Project, n.id)
+	key := liveNoticeAlertKey(p.cfg.Project, n.id, n.createdAt)
 	var found []map[string]string
 	for _, message := range messages {
 		if message["key"] == key || strings.Contains(message["instructions"], n.marker) {
@@ -426,8 +436,8 @@ func (p *noticeCoreLive) oneAlert(n liveNotice) {
 		p.fails("row-ended", "row %d did not finish both fallback effects", n.id)
 	}
 	found := p.alertMessages(n)
-	key := fmt.Sprintf("legion/%s/outbox/%d", p.cfg.Project, n.id)
-	if len(found) != 1 || found[0]["key"] != key || !strings.Contains(found[0]["summary"], liveNoticeKind+" on "+n.issue) ||
+	key := liveNoticeAlertKey(p.cfg.Project, n.id, n.createdAt)
+	if len(found) != 1 || found[0]["key"] != key || found[0]["once_id"] != key || !strings.Contains(found[0]["summary"], liveNoticeKind+" on "+n.issue) ||
 		!strings.Contains(found[0]["instructions"], n.marker) {
 		p.fails("one-alert", "topic got %+v for row %d, want one notification keyed %q with kind %s, issue %s and the notice's reason", found, n.id, key, liveNoticeKind, n.issue)
 	}

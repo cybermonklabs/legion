@@ -119,7 +119,9 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	handlers := []intake.Handler{blockers.NewMirror(records, "LEGION"), engine, admission}
 	answers.engine, answers.handlers = engine, handlers
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.Store = st
+	// The supervisor reads the claims store as the daemon's does, so a retired claim it evicts is
+	// built again from its row when a start names it (Supervisor.MachineOf).
+	sup.store, sup.deps.Store = st, st
 	sup.deps.StepStands = answers.stepStands
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
@@ -395,7 +397,7 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			rig := newChildArchitectRig(t)
 			rig.put(rig.member(parent, doorRoot, phase.Implementing, "in_progress", "T"))
 			holdSlot(t, rig.pool, parent)
-			held, _, err := rig.sup.Create(rig.ctx, supervise.Claim{Token: mustClaimToken(t, parent, claim.RoleArchitect), Project: "legion",
+			held, _, err := createPinnedForTest(t, rig.sup, rig.ctx, supervise.Claim{Token: mustClaimToken(t, parent, claim.RoleArchitect), Project: "legion",
 				Tree: doorRoot, Issue: parent, Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1,
 				State: tc.state, SuspendedBy: tc.by, Session: parentSession, SessionFile: doorSessionFile(parentSession)}, "")
 			if err != nil {
@@ -425,9 +427,10 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 				parent, string(workflow.AwaitingChildrenNoticeKind), doorChild, string(want.Kind)).Scan(&waitingID, &startedID, &endedID); err != nil {
 				t.Fatalf("read the original rows for %s's wait, %s's start and the implementer's ended phase: %v", parent, doorChild, err)
 			}
+			waitingKey, startedKey := rowKey(t, rig.pool, waitingID), rowKey(t, rig.pool, startedID)
+			alertKey := fmt.Sprintf("legion/%s/outbox/%d/%d", rig.runner.dispatchProject, endedID, rowCreatedAt(t, rig.pool, endedID).UnixMicro())
 			rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 
-			waitingKey, startedKey := record.OutboxKey(waitingID), record.OutboxKey(startedID)
 			kept := rig.published.keptCopies()
 			attempts, delivered := rig.published.snapshot()
 			if tc.released {
@@ -445,7 +448,8 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 					t.Fatalf("the controller was published %+v, want no relay", published)
 				}
 				if published.topic != topic {
-					if published.key == waitingKey || published.key == startedKey ||
+					id, _ := record.NoticeRowOfKey(published.key)
+					if id == waitingID || id == startedID ||
 						ok && (notice.Kind == want.Kind || notice.Kind == workflow.AwaitingChildrenNoticeKind) {
 						t.Fatalf("published %+v, want both notices sent only to %s", published, topic)
 					}
@@ -533,7 +537,6 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 				!strings.Contains(post.body, "\n\n"+string(record.RoleMessageUndeliveredNotice)+": ") {
 				t.Fatalf("Dispatch post = %+v, want the role-message fallback for row %d on %s", post, endedID, parent)
 			}
-			alertKey := "legion/" + rig.runner.dispatchProject + "/" + record.NoticeID(endedID)
 			if attempts, messages := alerts.state(); attempts != 1 || len(messages) != 1 || messages[0]["key"] != alertKey {
 				t.Fatalf("alert attempts = %d, messages = %+v; want only the parent implementer's alert under %s", attempts, messages, alertKey)
 			}

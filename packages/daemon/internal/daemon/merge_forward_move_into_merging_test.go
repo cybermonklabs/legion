@@ -119,7 +119,7 @@ func TestTheMoveIntoMergingTellsTheMergersLaunchTheAskItOwes(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
 		runner, sup, pool, publisher, engine, logs := askOwedInRetro(t)
-		machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 			Role: claim.RoleMerger, State: supervise.StateQueued, Session: "ses-merger", SessionFile: t.TempDir() + "/session.jsonl"}, "")
 		if err != nil {
 			t.Fatalf("create the merger's claim: %v", err)
@@ -136,10 +136,11 @@ func TestTheMoveIntoMergingTellsTheMergersLaunchTheAskItOwes(t *testing.T) {
 
 		retroCompletes(t, pool, engine)
 		id := mergeForwardRowID(t, pool)
+		wantKey := rowKey(t, pool, id)
 		drainAt(t, runner, 0, "the attempts after the move into merging")
 		attempts, stored := publisher.snapshot()
 		live := machine.Claim()
-		if len(stored) != 1 || stored[0].topic != topic || stored[0].key != record.OutboxKey(id) ||
+		if len(stored) != 1 || stored[0].topic != topic || stored[0].key != wantKey ||
 			stored[0].holder != live.Session || live.Session == "" || !stored[0].keep {
 			t.Fatalf("stored %+v, want the merger's ask under row %d's key for %q", stored, id, live.Session)
 		}
@@ -169,6 +170,7 @@ func TestTheMoveIntoMergingTellsTheMergersLaunchTheAskItOwes(t *testing.T) {
 
 		retroCompletes(t, pool, engine)
 		id := mergeForwardRowID(t, pool)
+		wantKey := rowKey(t, pool, id)
 		drainAt(t, runner, 0, "the attempts after the move into merging")
 		machine.Wait()
 		if held := machine.Claim(); !supervise.Unregistered(held.State) || held.Released() || held.Generation != 2 {
@@ -186,7 +188,7 @@ func TestTheMoveIntoMergingTellsTheMergersLaunchTheAskItOwes(t *testing.T) {
 		drainAt(t, runner, 10*time.Minute, "the woken session holds the role")
 		attempts, stored := publisher.snapshot()
 		live := machine.Claim()
-		if attempts != 1 || len(stored) != 1 || stored[0].topic != topic || stored[0].key != record.OutboxKey(id) ||
+		if attempts != 1 || len(stored) != 1 || stored[0].topic != topic || stored[0].key != wantKey ||
 			stored[0].holder != live.Session || live.Session == "" || mergeForwardRowID(t, pool) != id {
 			t.Fatalf("stored %+v after %d attempts; want one copy of row %d still owed to launch 2's session %q", stored, attempts, id, live.Session)
 		}

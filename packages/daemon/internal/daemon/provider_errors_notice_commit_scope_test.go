@@ -193,13 +193,16 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 				if message := "provider-errors on " + tc.issue; published.message != message || !reflect.DeepEqual(published.payload, want) {
 					t.Fatalf("the publish on %s = %q %+v, want %s carrying %+v", topic, published.message, published.payload, message, want)
 				}
-				id, ok := record.ParseOutboxKey(published.key)
-				if !ok {
-					t.Fatalf("the publish on %s has key %q, want its outbox row's key", topic, published.key)
+				id, createdAt, ok := record.ParseOutboxKey(published.key)
+				if !ok || createdAt.IsZero() {
+					t.Fatalf("the publish on %s has key %q, want its outbox row's dated key", topic, published.key)
 				}
 				row := record.OutboxRow{ID: id}
-				if err := pool.QueryRow(ctx, `select kind, issue, payload from outbox where id = $1`, id).Scan(&row.Kind, &row.Issue, &row.Payload); err != nil {
+				if err := pool.QueryRow(ctx, `select kind, issue, payload, created_at from outbox where id = $1`, id).Scan(&row.Kind, &row.Issue, &row.Payload, &row.CreatedAt); err != nil {
 					t.Fatalf("read row %d for the publish on %s: %v", id, topic, err)
+				}
+				if !createdAt.Equal(row.CreatedAt) {
+					t.Fatalf("the publish on %s has key %q, want row %d's creation time %s", topic, published.key, id, row.CreatedAt)
 				}
 				source, err := record.DecodeOutboxPayload(row)
 				if err != nil {

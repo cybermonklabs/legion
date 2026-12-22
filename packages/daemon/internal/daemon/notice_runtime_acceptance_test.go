@@ -192,7 +192,7 @@ func runNoticeRuntime(t *testing.T, runner *outbox) {
 
 func applyNoticeRuntimeReport(t *testing.T, runner *outbox, kind, role string, row int64) {
 	t.Helper()
-	fact := intake.NoticeReport{Kind: kind, Role: role, Key: record.OutboxKey(row), At: runner.now()}
+	fact := intake.NoticeReport{Kind: kind, Role: role, Key: receiptKey(t, runner.pool, row), At: runner.now()}
 	if _, err := intake.ApplyFact(t.Context(), runner.pool, "envoy", kind+"/"+role+"/"+fact.Key, fact, noticeReports{r: runner}); err != nil {
 		t.Fatalf("apply the notice report: %v", err)
 	}

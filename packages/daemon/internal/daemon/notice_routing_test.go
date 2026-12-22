@@ -171,7 +171,7 @@ func architectClaim(t *testing.T, sup *supervisor, issue string, state supervise
 func createArchitectClaim(t *testing.T, sup *supervisor, issue string, state supervise.ClaimState, source supervise.SuspendSource) claim.Token {
 	t.Helper()
 	token := mustClaimToken(t, issue, claim.RoleArchitect)
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: "LEGION-1", Issue: issue, Role: claim.RoleArchitect,
 		State: state, SuspendedBy: source,
 	}, ""); err != nil {
@@ -191,6 +191,7 @@ func leasedOutboxRow(t *testing.T, pool *store.Pool, records record.Store, row r
 	}); err != nil {
 		t.Fatalf("enqueue the row: %v", err)
 	}
+	row.CreatedAt = rowCreatedAt(t, pool, row.ID)
 	row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
 	return row
 }
@@ -309,7 +310,7 @@ func TestANoticeGoesToTheOwningArchitectsRoleTopicAlone(t *testing.T) {
 	}
 	want := architectTopic(t, "LEGION-2")
 	_, delivered := publisher.snapshot()
-	if len(delivered) != 1 || delivered[0].topic != want || delivered[0].key != record.OutboxKey(row.ID) {
+	if len(delivered) != 1 || delivered[0].topic != want || delivered[0].key != record.OutboxPublishKey(row.ID, row.CreatedAt) {
 		t.Fatalf("notice publishes = %+v, want one to %s under the row's key", delivered, want)
 	}
 	sessionsTakeDelivered(t, runner, delivered, time.Now())
@@ -1350,6 +1351,7 @@ func TestAKeptDecisionIsToldOnceWhenACatchUpOutlivesItsLease(t *testing.T) {
 	})
 	t.Run("a drop after the publish and before the told mark commits", func(t *testing.T) {
 		l := newLapsingCatchUp(t)
+		originalKey := rowKey(t, l.pool, l.row.ID)
 		marks := &toldMarkHook{Store: l.records, hook: func() error { return l.drop(2) }}
 		l.runner.records = marks
 		if err := l.runner.runRow(ctx, l.row); err != nil {
@@ -1363,11 +1365,12 @@ func TestAKeptDecisionIsToldOnceWhenACatchUpOutlivesItsLease(t *testing.T) {
 		if len(successors) != 1 || successors[0].ID == l.row.ID {
 			t.Fatalf("after the original's take: catch-up rows %+v, want only the successor of row %d", successors, l.row.ID)
 		}
-		if sent := l.publisher.published(); len(sent) != 1 || sent[0].key != record.OutboxKey(l.row.ID) {
+		if sent := l.publisher.published(); len(sent) != 1 || sent[0].key != originalKey {
 			t.Fatalf("before running the successor: published %+v, want the original catch-up alone", sent)
 		}
+		successorKey := rowKey(t, l.pool, successors[0].ID)
 		l.runDue(t)
-		if sent := l.publisher.published(); len(sent) != 2 || sent[1].key != record.OutboxKey(successors[0].ID) {
+		if sent := l.publisher.published(); len(sent) != 2 || sent[1].key != successorKey {
 			t.Fatalf("after taking the successor: published %+v, want the original and successor %d once each", sent, successors[0].ID)
 		}
 		l.toldOnce(t)

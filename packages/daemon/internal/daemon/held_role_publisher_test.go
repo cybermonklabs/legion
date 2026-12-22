@@ -260,8 +260,9 @@ func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T)
 			t.Fatalf("row %d after the fresh session claimed the role: %d attempts, publishes %+v, want %d", row.ID, attempts, delivered, i+1)
 		}
 		p := delivered[i]
-		if p.topic != notify.RoleTopicPrefix+string(contained) || p.holder != fresh || p.key != record.OutboxKey(row.ID) {
-			t.Fatalf("row %d was published as %+v, want the fresh holder of %s and the row's key", row.ID, p, contained)
+		key := fmt.Sprintf("legion-outbox:%d:%d", row.ID, row.CreatedAt.UnixMicro())
+		if p.topic != notify.RoleTopicPrefix+string(contained) || p.holder != fresh || p.key != key {
+			t.Fatalf("row %d was published as %+v, want the fresh holder of %s and key %s", row.ID, p, contained, key)
 		}
 		takePublishedNotice(t, runner, p, runner.now())
 		if err := runner.execute(ctx, row); err != nil {
@@ -422,7 +423,7 @@ func heldTopicsRig(t *testing.T, opts heldTopicsOptions, claims []supervise.Clai
 	}
 	for _, c := range claims {
 		c.Project, c.Generation, c.SessionFile = "legion", 1, "/sessions/"+c.Session+".jsonl"
-		if _, _, err := sup.Create(ctx, c, ""); err != nil {
+		if _, _, err := createPinnedForTest(t, sup, ctx, c, ""); err != nil {
 			t.Fatalf("create %s: %v", c.Token, err)
 		}
 	}

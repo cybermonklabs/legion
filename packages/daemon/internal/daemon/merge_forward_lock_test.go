@@ -113,7 +113,7 @@ func createDuringEnd(t *testing.T, runner *outbox, row int64, c supervise.Claim,
 			return
 		}
 		go func() {
-			m, made, err := sup.Create(context.Background(), c, "")
+			m, made, err := createPinnedForTest(t, sup, context.Background(), c, "")
 			creates <- created{machine: m, created: made, err: err, at: time.Now()}
 		}()
 		bound := testwait.Bounded(t, rowEndBound, time.Second)

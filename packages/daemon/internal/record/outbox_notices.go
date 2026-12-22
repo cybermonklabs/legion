@@ -1,6 +1,7 @@
 package record
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -109,13 +110,9 @@ type Notice struct {
 	PacedPassedBy  int           `json:"paced_passed_by,omitempty"`
 	PacedLeftAhead int           `json:"paced_left_ahead,omitempty"`
 	PacedLate      time.Duration `json:"paced_late,omitempty"`
-	// ResendOf is the outbox row a copy copies, a copy an older daemon queued; this daemon queues
-	// none. The copy is published under that row's
-	// dedupe key (OutboxKey), so the listener's role lane drops a copy that
-	// reaches the holder the original reached within its delivery caches
-	// (packages/envoy/cmd/listener/delivery.go). The stream and the hosts treat the key as no dedupe
-	// key (dedupeKeyNamesItsEvent, packages/contracts/src/envelope.ts). The row is the daemon's own
-	// bookkeeping: the executor publishes the notice without it.
+	// ResendOf names the original row of a copy already queued by a daemon that re-held notices.
+	// The copy keeps the original publication key so a session that took the original can
+	// recognize it, and Published uses that row's ID for local marks too.
 	ResendOf int64 `json:"resend_of,omitempty"`
 	// CatchUp is a catch-up notice's account of the tree, and absent from every other kind.
 	CatchUp *CatchUp `json:"catch_up,omitempty"`
@@ -782,12 +779,9 @@ type CatchUpIssue struct {
 
 func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 
-// Published is the notice the runner publishes for outbox row id, and the dedupe key it goes under:
-// a copy an older daemon queued (ResendOf) goes under the key of the row it copies, and without
-// ResendOf. The account of
-// the wake pacing goes out with neither (WithPacingOf): it is the daemon's own bookkeeping of the
-// row, and what the pacing did says nothing to the architect that reads the notice (the daemon's
-// wakeRan writes it to the log instead).
+// Published is the notice to send and the local key for its publish marks (OutboxKey). A copy
+// marks its original row. The notice leaves out ResendOf, wake pacing and the checks-red basis,
+// which the daemon uses to settle or prepare delivery, not to tell the architect.
 func (n Notice) Published(id int64) (Notice, string) {
 	n = n.WithPacingOf(Notice{})
 	n.ChecksRed = nil
@@ -797,6 +791,14 @@ func (n Notice) Published(id int64) (Notice, string) {
 	copied := n.ResendOf
 	n.ResendOf = 0
 	return n, OutboxKey(copied)
+}
+
+// PublishKey gives the dated publication key for an original notice. For a queued copy, it
+// combines the original row's ID with the copy's stored created_at. The caller uses that key
+// only if it was published under that date; a copy of an undated publication keeps the original
+// row's undated key.
+func (n Notice) PublishKey(row OutboxRow) string {
+	return OutboxPublishKey(cmp.Or(n.ResendOf, row.ID), row.CreatedAt)
 }
 
 // WithPacingOf is n carrying from's account of the wake pacing: the moment the pacing let the

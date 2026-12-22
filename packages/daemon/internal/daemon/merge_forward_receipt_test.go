@@ -16,13 +16,14 @@ import (
 func takeWokenAsk(t *testing.T, runner *outbox, publisher *holderPublisher, ask record.MergeForwardMessage, held supervise.Claim, id int64) outboxPublish {
 	t.Helper()
 	topic := notify.RoleTopicPrefix + string(held.Token)
+	wantKey := rowKey(t, runner.pool, id)
 	var kept []outboxPublish
 	for _, p := range publisher.keptCopies() {
 		if p.topic == topic {
 			kept = append(kept, p)
 		}
 	}
-	if len(kept) != 1 || kept[0].key != record.OutboxKey(id) ||
+	if len(kept) != 1 || kept[0].key != wantKey ||
 		kept[0].message != ask.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false) {
 		t.Fatalf("Envoy kept %+v for %s, want the original ask under row %d's key", kept, held.Token, id)
 	}
@@ -75,6 +76,7 @@ func TestTheReadyOfTheLaunchAnAskWasDeliveredToSendsNothing(t *testing.T) {
 	t.Parallel()
 	runner, pool, publisher, machine := failedWithTheAsk(t, phase.Testing, implementersAsk(), owedAsk)
 	id := mergeForwardRowID(t, pool)
+	wantKey := rowKey(t, pool, id)
 	failed := machine.Claim()
 	if err := machine.Handle(t.Context(), supervise.RequestAskedRetry{Claim: failed.Token, By: supervise.SuspendedByOperator}); err != nil {
 		t.Fatal(err)
@@ -88,7 +90,7 @@ func TestTheReadyOfTheLaunchAnAskWasDeliveredToSendsNothing(t *testing.T) {
 	drainAt(t, runner, 0, "store the ask for the registered launch before ready")
 	attempts, sent := publisher.snapshot()
 	if attempts != 1 || len(sent) != 1 || sent[0].topic != notify.RoleTopicPrefix+string(live.Token) ||
-		sent[0].key != record.OutboxKey(id) || sent[0].holder != live.Session || !sent[0].keep {
+		sent[0].key != wantKey || sent[0].holder != live.Session || !sent[0].keep {
 		t.Fatalf("stored %+v, want one copy for %q under row %d's key", sent, live.Session, id)
 	}
 	if credit := recordedSentLaunch(t, pool); credit != 0 || mergeForwardRowID(t, pool) != id {
@@ -134,10 +136,11 @@ func TestAnAskDeliveredWhileTheListenerNamesNoHolderIsToldItsLaunchOnce(t *testi
 				t.Fatalf("the implementer is at launch %d with session %q, want launch 2 with a registered session", live.Generation, live.Session)
 			}
 			id := mergeForwardRowID(t, pool)
+			wantKey := rowKey(t, pool, id)
 			publisher.holdBy(func() string { return "" })
 			drainAt(t, runner, 0, "the listener stores the ask without naming its holder")
 			_, delivered := publisher.snapshot()
-			if len(delivered) != 1 || delivered[0].key != record.OutboxKey(id) || delivered[0].holder != "" ||
+			if len(delivered) != 1 || delivered[0].key != wantKey || delivered[0].holder != "" ||
 				delivered[0].topic != notify.RoleTopicPrefix+string(live.Token) || !delivered[0].keep {
 				t.Fatalf("stored %+v, want the one ask under row %d's key with no holder named", delivered, id)
 			}

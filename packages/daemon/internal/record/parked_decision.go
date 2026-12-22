@@ -279,27 +279,19 @@ type KeptDecisions struct {
 	KeptApproval
 }
 
-// KeptToldSource is the processed-event source a catch-up marks, under the dedupe key its publish
-// went out on (Notice.Published, which a copy an older daemon queued shares with the row it
-// copies, since one key is one telling however many rows publish it), once that publish has told
-// the architect what it
-// named — before it forgets those rows, in a transaction of its own. Only that mark says the
-// architect was told when the forget fails or the daemon dies before its commit: the row's next run
-// then forgets what it named rather than hand it over, and no drop of the root's queued catch-ups
-// takes the row away before it does (Store.DropCatchUps, whose SQL computes that same key from the
-// row it names, its original for a copy). A start needs none: its claim records the row with the
-// delivery (supervise.Claim.DeliveredRows).
+// KeptToldSource is the processed-event source a catch-up marks once the architect was told what
+// it named, before it forgets those rows. It uses the local OutboxKey from Notice.Published, not
+// the wire key, so a copy and its original share the mark. If forgetting fails, the mark tells
+// the next run to forget the rows rather than hand them over. Store.DropCatchUps computes the
+// same key and leaves that row in place until it settles. A start needs no mark here: its claim
+// records the row with the delivery (supervise.Claim.DeliveredRows).
 const KeptToldSource = "kept-told"
 
-// KeptApprovalWithheldSource is the processed-event source a catch-up marks under the dedupe key
-// its publish goes out on (Notice.Published, which a copy an older daemon queued shares with the
-// row it copies),
-// before that publish and in a transaction of its own, when the text of that publish leaves out
-// the kept approval its row claims because the told standing alone withholds it
-// (workflow.KeptApprovalWithheld) and the key has no KeptToldSource mark yet (the daemon's
-// withheldKept). The mark cannot wait for the publish's answer: each attempt of the row, and of
-// each copy an older daemon queued, writes the text again from the gates as they stand then, and
-// the listener answers
+// KeptApprovalWithheldSource is the processed-event source a catch-up marks before publishing
+// when its text withholds the kept approval (workflow.KeptApprovalWithheld) and the local
+// OutboxKey from Notice.Published has no KeptToldSource mark. A copy and its original share that
+// key. The mark cannot wait for the publish's answer: each attempt builds the text from the
+// gates as they stand then, and the listener answers
 // a repeat of a key from the forward it stored for the first attempt that reached it, so the text
 // the architect read can be any attempt's up to the telling, not only the one the daemon saw
 // answered. Written before each publish, the mark stands for every such attempt that withheld the

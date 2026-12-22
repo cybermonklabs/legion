@@ -30,6 +30,7 @@ func TestNoticeProofCanShortenKeepWithoutChangingTheDefault(t *testing.T) {
 			topic := architectTopic(t, issue)
 			r.listener.unhold(topic)
 			id := r.queue(issue, phaseFinished)
+			key := fmt.Sprintf("legion/LEGION/outbox/%d/%d", id, rowCreatedAt(t, r.pool, id).UnixMicro())
 			r.run()
 			if got := r.listener.keepsTo(topic); !slices.Equal(got, []time.Duration{tc.want}) {
 				t.Fatalf("requested keep durations = %v; want one publish with %s", got, tc.want)
@@ -45,7 +46,7 @@ func TestNoticeProofCanShortenKeepWithoutChangingTheDefault(t *testing.T) {
 				t.Fatalf("after expiry: %d issue posts, want one", len(posts))
 			}
 			_, alerts := r.alerts.state()
-			if len(alerts) != 1 || alerts[0]["once_id"] != fmt.Sprintf("legion/LEGION/outbox/%d", id) {
+			if len(alerts) != 1 || alerts[0]["once_id"] != key {
 				t.Fatalf("after expiry: alerts %+v, want one alert keyed to row %d", alerts, id)
 			}
 		})

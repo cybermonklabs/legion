@@ -21,6 +21,8 @@ done
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
 # shellcheck source-path=SCRIPTDIR source=run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
+# shellcheck source-path=SCRIPTDIR source=merge-base.sh
+. "$root/scripts/e2e/lib/merge-base.sh"
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 db_host=''
 if ! require_loopback_env db_host DATABASE_URL "this run creates and drops scratch databases there"; then
@@ -132,13 +134,13 @@ build() {
   checkpoint "$output/binary-sha256.txt" binary-sha256.txt
 }
 
-# Seed mode stamps its server builds as the image build does (packages/envoy/docker/Dockerfile),
-# so every process of one binary names one build to the Legion facts consumer. Scenario mode's
-# builds, the seven wrong builds among them, stay unstamped.
+# Every server build has -tags testhooks: freeze-test starts each with DISPATCH_TEST_HOOKS=1. Seed
+# mode also stamps its server builds as the image build does (packages/envoy/docker/Dockerfile), so
+# every process of one binary names one build to the Legion facts consumer; scenario mode's do not.
 if [ "$mode" = seed ]; then
-  build dispatch-head "$root" ./cmd/dispatch -ldflags "-X main.buildCommit=$head"
+  build dispatch-head "$root" ./cmd/dispatch -tags testhooks -ldflags "-X main.buildCommit=$head"
 else
-  build dispatch-head "$root" ./cmd/dispatch
+  build dispatch-head "$root" ./cmd/dispatch -tags testhooks
 fi
 build freeze-test "$root" ./cmd/dispatch-freeze-test
 
@@ -157,7 +159,7 @@ case "$mode" in
     control() {
       local mutant=$1 scenario=$2 predicate=$3 stored=0 evidence store_rc
       local verdict="$output/controls/$mutant/$scenario/verdict.json"
-      build "$mutant" "$root" ./cmd/dispatch -overlay "$output/mutants/$mutant/overlay.json"
+      build "$mutant" "$root" ./cmd/dispatch -tags testhooks -overlay "$output/mutants/$mutant/overlay.json"
       run_stage "control-$mutant" "$output/controls-$mutant.log" \
         env -u RT_STORE "$output/bin/freeze-test" --mode scenarios --case "$scenario" --binary "$output/bin/$mutant" \
         --root "$root" --output "$output/controls/$mutant" || :
@@ -188,8 +190,9 @@ case "$mode" in
     ;;
   seed)
     # A baseline is a real recorded tree, never a switch that disables the feature in head.
+    # One commit deep into a shallow checkout, with its history into a whole one (fetch_base_commit).
     fetch_baseline() {
-      git -C "$root" cat-file -e "$base^{commit}" 2>/dev/null || git -C "$root" fetch --depth 1 origin "$base"
+      fetch_base_commit "$root" "$base"
     }
     archive_baseline() {
       git -C "$root" archive --format=tar "$base" | tar -xf - -C "$work/base"
@@ -197,7 +200,7 @@ case "$mode" in
     run_stage baseline-fetch "$output/builds/baseline-fetch.log" fetch_baseline
     mkdir "$work/base"
     run_stage baseline-archive "$output/builds/baseline-archive.log" archive_baseline
-    build dispatch-main "$work/base" ./cmd/dispatch -ldflags "-X main.buildCommit=$base"
+    build dispatch-main "$work/base" ./cmd/dispatch -tags testhooks -ldflags "-X main.buildCommit=$base"
     build dispatch-seed "$root" ./cmd/dispatch-seed
     run_stage seed-proof "$output/seed.log" \
       "$output/bin/freeze-test" --mode seed --binary "$output/bin/dispatch-head" \

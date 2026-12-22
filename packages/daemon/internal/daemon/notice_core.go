@@ -91,7 +91,7 @@ type noticeJob struct {
 	// deliver publishes the message to role's topic, asking Envoy to keep it for keep, and answers
 	// the listener's answer. Its error is a failure before any publish, which the row retries with
 	// the publish still owed.
-	deliver func(ctx context.Context, role string, keep time.Duration) (deliveryAnswer, error)
+	deliver func(ctx context.Context, role, key string, keep time.Duration) (deliveryAnswer, error)
 	// taken records an accepted publish, not a take receipt.
 	taken          func(ctx context.Context, role string, delivery notify.Delivery) error
 	acceptedLaunch func(notify.Delivery) uint64
@@ -205,12 +205,14 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 			if job.checksRed != nil || job.acceptedLaunch != nil {
 				run.keepAttempt(id, noticeAttempt{RetryUnsent: job.checksRed != nil, TrackLaunch: job.acceptedLaunch != nil})
 			}
-			if job.key != "" {
-				if run.Keys == nil {
-					run.Keys = make(map[string]string)
-				}
-				run.Keys[id] = job.key
+			key := job.key
+			if key == "" {
+				key = record.OutboxPublishKey(row.ID, row.CreatedAt)
 			}
+			if run.Keys == nil {
+				run.Keys = make(map[string]string)
+			}
+			run.Keys[id] = key
 			e := notice.RaiseEvent(id, target, job.kind, at)
 			e.LiveOnly = job.liveOnly
 			return append(events, e), nil
@@ -223,6 +225,12 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 	}
 	if err != nil {
 		return err
+	}
+	// A row that was raised before an upgrade keeps the key its publisher used.
+	// Older controller rows used the implicit undated key.
+	job.key = run.Keys[id]
+	if job.key == "" {
+		job.key = record.OutboxKey(row.ID)
 	}
 	if retired {
 		r.log.Info("outbox checks-red notice finished without publishing: its head no longer owes the merge",
@@ -287,7 +295,7 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 						return routineWaiting{err: wait.Until(r.now(), "the checks-red publish moved while it was being prepared")}
 					}
 				}
-				answer, err = job.deliver(ctx, f.Role, keep)
+				answer, err = job.deliver(ctx, f.Role, job.key, keep)
 				if knownUnsent {
 					var notDelivered notify.ErrNotDelivered
 					progress.unsent = err != nil || errors.As(answer.published, &notDelivered) && notDelivered.Reason == notify.ReasonDeliveryFailed
@@ -329,7 +337,7 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 			var o notice.Outcome
 			var cause error
 			if keep, ok := r.noticeKeepAt(run, f); ok {
-				o, cause = r.escalate(ctx, row, job.escalation, keep)
+				o, cause = r.escalate(ctx, row, job.escalation, job.key, keep)
 			} else {
 				r.log.Info(noticeKeepUnder(job, f).Error(), "row", row.ID, "issue", row.Issue)
 				o = notice.Outcome{Kind: notice.Failed}

@@ -84,6 +84,7 @@ func TestAProjectControllerNoticeEndsOnItsAlertWithoutAnIssuePost(t *testing.T) 
 			By: record.PauseActor{Kind: record.PauseByOperator}, At: clock, Reason: "Maintenance pause."},
 	}, clock))
 	projectRow := noticeRowID(t, pool)
+	projectAlertKey := fmt.Sprintf("legion/LEGION/outbox/%d/%d", projectRow, rowCreatedAt(t, pool, projectRow).UnixMicro())
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.ControllerNotice{
 		Kind: record.ArchitectEscalationNotice, Role: claim.RoleArchitect, Reason: "An issue needs attention.",
 	}, clock))
@@ -101,7 +102,7 @@ func TestAProjectControllerNoticeEndsOnItsAlertWithoutAnIssuePost(t *testing.T) 
 	_, alerts := topic.state()
 	projectAlerts := 0
 	for _, alert := range alerts {
-		if alert["once_id"] == fmt.Sprintf("legion/LEGION/outbox/%d", projectRow) && strings.Contains(alert["instructions"], "Maintenance pause.") {
+		if alert["once_id"] == projectAlertKey && strings.Contains(alert["instructions"], "Maintenance pause.") {
 			projectAlerts++
 		}
 	}
@@ -120,6 +121,7 @@ func TestTheNoticeCoreCarriesEachEffectUntilItIsAnswered(t *testing.T) {
 func testNoticeCarriersRetry(t *testing.T) {
 	t.Helper()
 	runner, listener, row, clock, architect := noticeRuntimeFixture(t, true)
+	alertKey := fmt.Sprintf("legion/LEGION/outbox/%d/%d", row.ID, rowCreatedAt(t, runner.pool, row.ID).UnixMicro())
 	board := &refusingNoticeBoard{refusing: true}
 	var logged bytes.Buffer
 	topic := &pubsubStandin{refusing: true, refuseStatus: http.StatusInternalServerError}
@@ -154,8 +156,8 @@ func testNoticeCarriersRetry(t *testing.T) {
 	runNoticeRuntime(t, runner)
 	runNoticeRuntime(t, runner)
 	if _, alerts := topic.state(); len(alerts) != 1 || !strings.Contains(alerts[0]["instructions"], "Testing passed.") ||
-		alerts[0]["once_id"] != fmt.Sprintf("legion/LEGION/outbox/%d", row.ID) {
-		t.Fatalf("the alert route took %+v; want one alert with the notice and its original project-qualified ID", alerts)
+		alerts[0]["once_id"] != alertKey {
+		t.Fatalf("the alert route took %+v; want one alert with the notice under %s", alerts, alertKey)
 	}
 	if len(board.ends) != 1 || board.ends[0] != board.joins[0].Item || board.postsTo(row.Issue) != 1 {
 		t.Fatalf("after both recoveries: posts %d, joins %+v, ends %v; want one post and the joint outage ended once",

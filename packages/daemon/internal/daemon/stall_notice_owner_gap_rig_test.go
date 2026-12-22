@@ -125,7 +125,7 @@ func newOwnerGapRig(t *testing.T) *ownerGapRig {
 	p.o.holdOutbox = func(row record.OutboxRow) bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		return r.retryHeld[record.OutboxKey(row.ID)]
+		return r.retryHeld[record.OutboxPublishKey(row.ID, row.CreatedAt)]
 	}
 	// Keep producer-created rows in the future on the outbox's wall clock. Tests release
 	// a particular row only after checking the precondition that it is still the same row.

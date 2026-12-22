@@ -1,47 +1,48 @@
 package record
 
 import (
-	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 const updateAskKeyPrefix = "legion-update-ask:"
 
-// UpdateAskKey identifies one update ask after the outbox row has been retired.
-// A listener may prefix a forwarded key, but it keeps this claim and row suffix.
-func UpdateAskKey(token claim.Token, row int64) string {
-	return updateAskKeyPrefix + string(token) + ":" + strconv.FormatInt(row, 10)
+// UpdateAskKey identifies one update ask after the outbox row has been retired: the claim, the row
+// and the row's created_at, legion-update-ask:<token>:<row>:<created_at in integer microseconds
+// since the epoch>, for the reason OutboxPublishKey gives. A listener may prefix a forwarded key,
+// but it keeps this suffix.
+func UpdateAskKey(token claim.Token, row int64, createdAt time.Time) string {
+	return updateAskKeyPrefix + string(token) + ":" + rowAt(row, createdAt)
 }
 
-// NoticeRowOfKey reads the original sender key of a notice report. A key rewritten by a listener
-// names no row here: the report carries the original key separately.
+// NoticeRowOfKey reads the row of an original publication key, dated or undated. It does not
+// accept a forwarded key: the report carries the original key separately.
 func NoticeRowOfKey(key string) (int64, bool) {
-	if row, ok := ParseOutboxKey(key); ok {
+	if row, _, ok := ParseOutboxKey(key); ok {
 		return row, true
 	}
 	rest, found := strings.CutPrefix(key, updateAskKeyPrefix)
-	cut := strings.LastIndexByte(rest, ':')
-	if !found || cut <= 0 {
+	token, part, split := strings.Cut(rest, ":")
+	if !found || !split || token == "" {
 		return 0, false
 	}
-	row, err := strconv.ParseInt(rest[cut+1:], 10, 64)
-	if err != nil || row <= 0 || UpdateAskKey(claim.Token(rest[:cut]), row) != key {
-		return 0, false
-	}
-	return row, true
+	row, _, ok := parseRowAt(part)
+	return row, ok
 }
 
-// IsUpdateAskKey recognizes only this claim's ask, including a listener-forwarded copy.
+// IsUpdateAskKey recognizes only this claim's ask, including a listener-forwarded copy, in the form
+// UpdateAskKey writes and in the form of a release before it, legion-update-ask:<token>:<row>, which
+// an ask in flight across that upgrade still names.
 func IsUpdateAskKey(token claim.Token, key string) bool {
 	if token == "" {
 		return false
 	}
-	_, number, found := strings.Cut(key, updateAskKeyPrefix+string(token)+":")
+	_, rest, found := strings.Cut(key, updateAskKeyPrefix+string(token)+":")
 	if !found {
 		return false
 	}
-	row, err := strconv.ParseInt(number, 10, 64)
-	return err == nil && row > 0
+	_, _, ok := parseRowAt(rest)
+	return ok
 }

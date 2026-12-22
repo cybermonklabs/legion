@@ -1184,6 +1184,7 @@ func (r *dequeueRig) removalSent(t *testing.T, row int64) time.Time {
 func (r *dequeueRig) takeRemoval(t *testing.T, issue dequeueIssue, session string, unread bool) {
 	t.Helper()
 	row := r.removalRow(t, issue)
+	wantKey := rowKey(t, r.pool, row)
 	if session == "" {
 		t.Fatalf("%s has no registered merger session to take the notice", issue.key)
 	}
@@ -1202,8 +1203,8 @@ func (r *dequeueRig) takeRemoval(t *testing.T, issue dequeueIssue, session strin
 	if rows := outboxRowsOfKind(t, r.pool, issue.key, record.OutboxKindMergeQueueRemoval); rows != 1 {
 		t.Fatalf("%s has %d removal rows after the 200, want the original row pending a take", issue.key, rows)
 	}
-	if want := record.OutboxKey(row); published.DedupeKey != want {
-		t.Fatalf("%s was published under %q, want the original row's key %q", issue.key, published.DedupeKey, want)
+	if published.DedupeKey != wantKey {
+		t.Fatalf("%s was published under %q, want the original row's key %q", issue.key, published.DedupeKey, wantKey)
 	}
 	subject := "notifications.legion." + r.cfg.Project + ".reports"
 	receipt := "envoy.receipt." + string(issue.merger) + ".envoy.role.forward." + published.DedupeKey + ":notifications.agent." + session

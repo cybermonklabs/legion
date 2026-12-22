@@ -208,11 +208,12 @@ func TestNoticeRoutingWaitDoesNotJoinOutage(t *testing.T) {
 // serveNoticeOutagePublish answers the first failures with HTTP 503, then answers with status.
 func serveNoticeOutagePublish(r *coreRig, topic string, id int64, failures int32, status int) *atomic.Int32 {
 	r.t.Helper()
+	key := rowKey(r.t, r.pool, id)
 	var calls atomic.Int32
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		var publish listenerwire.PublishRequest
 		if err := json.NewDecoder(req.Body).Decode(&publish); err != nil || req.Method != http.MethodPost || req.URL.Path != "/v1/messages/publish" ||
-			publish.Topic != topic || publish.DedupeKey != fmt.Sprintf("legion-outbox:%d", id) ||
+			publish.Topic != topic || publish.DedupeKey != key ||
 			publish.SourceSession != "legion-daemon:LEGION" || publish.Keep == nil || !*publish.Keep || publish.KeepFor == "" {
 			r.t.Errorf("unexpected listener request %s %s: %+v (%v)", req.Method, req.URL.Path, publish, err)
 			http.Error(w, "unexpected notice request", http.StatusBadRequest)

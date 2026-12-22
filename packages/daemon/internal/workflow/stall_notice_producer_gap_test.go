@@ -118,7 +118,8 @@ func TestStallProducerWithdrawsImplementerAskOnTesting(t *testing.T) {
 			confirmsConflict(t, pool, tc.rules)
 			askedOnce(t, pool, phase.Implementing, "in_progress", tc.why, "", tc.checks...)
 			stallGapAssertNotices(t, pool)
-			ask := withChecks(implementerAsked(phase.Implementing, tc.why), tc.checks...)
+			ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: conflictHead,
+				Base: "main", Phase: phase.Implementing, Repo: "sjawhar/legion", PullRequest: 42, Why: tc.why, Checks: tc.checks}
 
 			completesImplementingAt(t, pool)
 			assertPhase(t, pool, phase.Testing)

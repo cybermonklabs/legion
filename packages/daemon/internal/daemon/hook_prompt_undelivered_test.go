@@ -73,7 +73,7 @@ func restartedHookRunner(t *testing.T, pool *store.Pool, publisher outboxNotices
 // the role again.
 func failedClaim(t *testing.T, sup *supervisor, role claim.Role) {
 	t.Helper()
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role),
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role),
 		Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: role, Generation: 1, ServingGeneration: 1,
 		State: supervise.StateFailed}, ""); err != nil {
 		t.Fatalf("create the failed %s's claim: %v", role, err)
@@ -154,17 +154,31 @@ func TestAHookPromptNoSessionHeldForAnHourEndsWithAMessageOnTheIssue(t *testing.
 	}
 }
 
-// A role whose claim failed or was retired has no session coming back for it, so its prompt is
-// written on its issue at once, with one alert, and nothing is published. Under the core a role
-// that cannot be started cannot take the notice, so the core writes it on its issue before any
-// publish.
+// A failed or retired claim cannot take its prompt. The daemon posts the prompt on its issue
+// and sends one alert without publishing to the role. An evicted retired claim gives the same
+// result when the daemon reads it from the store.
 func TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue(t *testing.T) {
 	t.Parallel()
-	for _, state := range []supervise.ClaimState{supervise.StateFailed, supervise.StateRetired} {
-		t.Run(string(state), func(t *testing.T) {
+	for _, tc := range []struct {
+		state   supervise.ClaimState
+		evicted bool
+	}{
+		{state: supervise.StateFailed},
+		{state: supervise.StateRetired},
+		{state: supervise.StateRetired, evicted: true},
+	} {
+		state := tc.state
+		name := string(state)
+		if tc.evicted {
+			name += " and evicted"
+		}
+		t.Run(name, func(t *testing.T) {
 			runner, sup, pool, publisher, _ := unheldHookRunner(t)
 			outputs := captureNoticeOutputs(t, runner)
-			if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleImplementer),
+			token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+			if tc.evicted {
+				evictedRetiredClaim(t, sup, pool, token, claim.RoleImplementer)
+			} else if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token,
 				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1,
 				State: state}, ""); err != nil {
 				t.Fatalf("create the %s implementer's claim: %v", state, err)

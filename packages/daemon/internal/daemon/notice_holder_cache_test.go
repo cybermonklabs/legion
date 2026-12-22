@@ -63,7 +63,7 @@ func TestTheNoticeCoreKeepsTheHolderWhileAnyNoticeTargetsItsRole(t *testing.T) {
 		t.Fatalf("notice %d to the role with no claim is still queued", ended)
 	}
 	sent := r.listener.to(topic)
-	if len(sent) != 2 || sent[0].key != record.OutboxKey(first) || sent[1].key != record.OutboxKey(second) {
+	if len(sent) != 2 || sent[0].key != rowKey(t, r.pool, first) || sent[1].key != rowKey(t, r.pool, second) {
 		t.Fatalf("publishes to the planner = %+v, want one for each of rows %d and %d in order", sent, first, second)
 	}
 
@@ -87,7 +87,7 @@ func TestTheNoticeCoreKeepsTheHolderWhileAnyNoticeTargetsItsRole(t *testing.T) {
 	}
 	third := queue("Read the new prompt.")
 	r.run()
-	if sent := r.listener.to(topic); len(sent) != 3 || sent[2].key != record.OutboxKey(third) {
+	if sent := r.listener.to(topic); len(sent) != 3 || sent[2].key != rowKey(t, r.pool, third) {
 		t.Fatalf("publishes after a fresh raise = %+v, want a new publish to the planner for row %d", sent, third)
 	}
 	state = persistedNoticeHolderState(t, r)

@@ -1467,9 +1467,9 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 			t.Fatalf("Envoy stored %d triage wakes of %s; want %d", len(wakes), key, count)
 		}
 		sent := wakes[count-1]
-		id, ok := record.ParseOutboxKey(sent.DedupeKey)
-		if !ok || id <= previous {
-			t.Fatalf("wake %d of %s has key %q; want a row key newer than row %d", count, key, sent.DedupeKey, previous)
+		id, createdAt, ok := record.ParseOutboxKey(sent.DedupeKey)
+		if !ok || createdAt.IsZero() || id <= previous {
+			t.Fatalf("wake %d of %s has key %q; want a dated row key newer than row %d", count, key, sent.DedupeKey, previous)
 		}
 		var payload markedNotice
 		if err := json.Unmarshal([]byte(sent.Payload), &payload); err != nil {
@@ -1485,6 +1485,9 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 		})
 		if row.Kind != record.OutboxKindControllerNotice || row.Issue != key {
 			t.Fatalf("after storage of %s the outbox has %+v; want the controller's pending wake for %s", sent.DedupeKey, row, key)
+		}
+		if wantAt := rowCreatedAt(t, r.pool, id); !createdAt.Equal(wantAt) {
+			t.Fatalf("wake %d of %s has key %q; want its row's creation time %s", count, key, sent.DedupeKey, wantAt)
 		}
 		if pending := r.triageNotices(key); pending != 1 {
 			t.Fatalf("after storage of triage wake %d, %s has %d pending triage rows; want one", count, key, pending)

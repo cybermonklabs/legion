@@ -151,7 +151,7 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 			if len(accepted) == 0 {
 				t.Fatal("Envoy stored no controller notice")
 			}
-			if last := accepted[len(accepted)-1]; last.topic != controllerRoleTopic || last.key != record.OutboxKey(controllerRow.ID) {
+			if last := accepted[len(accepted)-1]; last.topic != controllerRoleTopic || last.key != rowKey(t, runner.pool, controllerRow.ID) {
 				t.Fatalf("the newly accepted publish %+v is not the controller's own notice", last)
 			}
 			sessionsTakeDelivered(t, runner, accepted, clock)

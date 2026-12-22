@@ -208,10 +208,11 @@ func TestAnAskToARoleWithNoClaimYetWaitsForItsLaunch(t *testing.T) {
 	}, time.Now().Add(time.Hour)))
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, issue, owedAsk, time.Now().Add(-time.Minute)))
 	id := mergeForwardRowID(t, pool)
+	wantKey := rowKey(t, pool, id)
 	drainAt(t, runner, 0, "the ask's attempt while only the implementer's start is queued")
 	kept := publisher.keptCopies()
 	if attempts, stored := publisher.snapshot(); attempts != 1 || len(stored) != 0 || len(kept) != 1 ||
-		kept[0].key != record.OutboxKey(id) || runner.supervisedClaim(token).State != "" {
+		kept[0].key != wantKey || runner.supervisedClaim(token).State != "" {
 		t.Fatalf("before a claim exists: %d attempts, stored %+v, kept %+v; want one unclaimed keep for row %d", attempts, stored, kept, id)
 	}
 
@@ -256,9 +257,10 @@ func TestASecondAskOfTheSameHeadChangesNothingTheDaemonHolds(t *testing.T) {
 	}
 	first, rows := recorded(), outboxRows(t, pool)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", owedAsk, time.Now()))
+	secondKey := rowKey(t, pool, mergeForwardRowID(t, pool))
 	drainAt(t, runner, 20*time.Minute, "the attempt that delivers the second ask")
 	_, delivered := publisher.snapshot()
-	if len(delivered) != 1 || firstPublish.message != delivered[0].message || firstPublish.key == delivered[0].key {
+	if len(delivered) != 1 || delivered[0].key != secondKey || firstPublish.message != delivered[0].message || firstPublish.key == delivered[0].key {
 		t.Fatalf("the retained and fresh asks are %+v and %+v, want the same ask across two distinct keys", firstPublish, delivered)
 	}
 	sessionsTakeDelivered(t, runner, delivered, runner.now())
@@ -291,7 +293,7 @@ func failedWithTheAsk(t *testing.T, at phase.Phase, asked record.MergeForward, a
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: runner.records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	token := mustClaimToken(t, "LEGION-208", ask.Role)
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-208", Role: ask.Role, Generation: 1, ServingGeneration: 1, State: supervise.StateFailed,
 		Failure: "launch failures ran out", Session: "ses-" + string(ask.Role), SessionFile: t.TempDir() + "/session.jsonl"}, "")
 	if err != nil {
@@ -322,6 +324,7 @@ func TestAnAskRowSentPastTheLaunchLastToldTellsOnlyALaterLaunch(t *testing.T) {
 			asked.SentLaunch, rowAsk.SentLaunch = tc.sent, tc.sent+1
 			runner, pool, publisher, machine := failedWithTheAsk(t, phase.Testing, asked, rowAsk)
 			id := mergeForwardRowID(t, pool)
+			wantKey := rowKey(t, pool, id)
 			outputs := captureNoticeOutputs(t, runner)
 			if err := relaunched(machine); err != nil {
 				t.Fatal(err)
@@ -343,7 +346,7 @@ func TestAnAskRowSentPastTheLaunchLastToldTellsOnlyALaterLaunch(t *testing.T) {
 			outputs.requireCount(t, "LEGION-208", 0)
 			if tc.want == 1 {
 				if p := delivered[0]; p.holder != live.Session || p.topic != notify.RoleTopicPrefix+string(live.Token) ||
-					p.key != record.OutboxKey(id) || !p.keep {
+					p.key != wantKey || !p.keep {
 					t.Fatalf("stored %+v, want the original row %d for launch 2's session %q", p, id, live.Session)
 				}
 				sessionsTakeDelivered(t, runner, delivered, runner.now())
@@ -526,7 +529,7 @@ func TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHolds
 	publisher := &holderPublisher{}
 	runner, sup, pool, _ := mergeForwardRunnerAt(t, publisher, phase.Merging, workflow.PhaseStatus(phase.Merging), record.PullRequestOpen, nil)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleMerger)
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-208", Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1, State: supervise.StateFailed,
 		Failure: "deaths with work outstanding ran out", Session: "ses-merger", SessionFile: t.TempDir() + "/session.jsonl"}, "")
 	if err != nil {
@@ -653,13 +656,14 @@ func TestAReadyThatComesWhileAnAsksRowEndsAtAFailedClaimSendsTheAsk(t *testing.T
 	}
 	outputs.requireCount(t, "LEGION-208", 1)
 	id := mergeForwardRowID(t, pool)
+	wantKey := rowKey(t, pool, id)
 	live := machine.Claim()
 	if id == oldID || live.Generation != 2 || live.Session == "" || recordedSentLaunch(t, pool) != 0 {
 		t.Fatalf("after ready: row %d, launch %d/%q; want a new ask for launch 2 and no credit for the failed claim", id, live.Generation, live.Session)
 	}
 	drainAt(t, runner, 10*time.Minute, "the attempt after the new launch's ready")
 	attempts, sent := publisher.snapshot()
-	if attempts != 1 || len(sent) != 1 || sent[0].key != record.OutboxKey(id) ||
+	if attempts != 1 || len(sent) != 1 || sent[0].key != wantKey ||
 		sent[0].topic != notify.RoleTopicPrefix+string(live.Token) || sent[0].holder != live.Session || !sent[0].keep {
 		t.Fatalf("stored %+v, want one ask for launch 2 under new row %d's key", sent, id)
 	}
@@ -724,6 +728,7 @@ func TestAnAskDeliveredAsItsLaunchEndsIsSentToTheNextLaunch(t *testing.T) {
 	}
 	first := machine.Claim()
 	firstID := mergeForwardRowID(t, pool)
+	firstKey := rowKey(t, pool, firstID)
 	var ended error
 	var taken time.Time
 	runner.notices = &afterKeptStore{holderPublisher: publisher, then: func() {
@@ -742,7 +747,7 @@ func TestAnAskDeliveredAsItsLaunchEndsIsSentToTheNextLaunch(t *testing.T) {
 	}
 	topic := notify.RoleTopicPrefix + string(first.Token)
 	attempts, sent := publisher.snapshot()
-	if attempts != 1 || len(sent) != 1 || sent[0].topic != topic || sent[0].key != record.OutboxKey(firstID) ||
+	if attempts != 1 || len(sent) != 1 || sent[0].topic != topic || sent[0].key != firstKey ||
 		sent[0].holder != first.Session || !sent[0].keep {
 		t.Fatalf("stored %+v, want one ask for launch 2 under row %d's key", sent, firstID)
 	}
@@ -761,9 +766,10 @@ func TestAnAskDeliveredAsItsLaunchEndsIsSentToTheNextLaunch(t *testing.T) {
 	comesUp(t, machine, true)
 	second = machine.Claim()
 	secondID := mergeForwardRowID(t, pool)
+	secondKey := rowKey(t, pool, secondID)
 	drainAt(t, runner, 2*time.Minute, "store the ask after launch 3's ready")
 	attempts, sent = publisher.snapshot()
-	if attempts != 2 || len(sent) != 2 || sent[1].topic != topic || sent[1].key != record.OutboxKey(secondID) ||
+	if attempts != 2 || len(sent) != 2 || sent[1].topic != topic || sent[1].key != secondKey ||
 		sent[1].holder != second.Session || !sent[1].keep {
 		t.Fatalf("stored %+v, want the ask once under each of row %d and row %d's keys", sent, firstID, secondID)
 	}
@@ -789,6 +795,7 @@ func TestAnAskDeliveredWhileItsRoleIsRelaunchedIsSentToTheNewLaunch(t *testing.T
 	}
 	first := machine.Claim()
 	firstID := mergeForwardRowID(t, pool)
+	firstKey := rowKey(t, pool, firstID)
 	var ended error
 	var taken time.Time
 	runner.notices = &afterKeptStore{holderPublisher: publisher, then: func() {
@@ -808,7 +815,7 @@ func TestAnAskDeliveredWhileItsRoleIsRelaunchedIsSentToTheNewLaunch(t *testing.T
 	want := owedAsk.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false)
 	topic := notify.RoleTopicPrefix + string(first.Token)
 	attempts, sent := publisher.snapshot()
-	if attempts != 1 || len(sent) != 1 || sent[0].key != record.OutboxKey(firstID) ||
+	if attempts != 1 || len(sent) != 1 || sent[0].key != firstKey ||
 		sent[0].topic != topic || sent[0].holder != first.Session || sent[0].message != want || !sent[0].keep {
 		t.Fatalf("stored %+v after launch 3's ready, want one ask under row %d's key for launch 2", sent, firstID)
 	}
@@ -821,12 +828,13 @@ func TestAnAskDeliveredWhileItsRoleIsRelaunchedIsSentToTheNewLaunch(t *testing.T
 		t.Fatalf("the delayed take credited launch %d, want launch %d", credit, first.Generation)
 	}
 	secondID := mergeForwardRowID(t, pool)
+	secondKey := rowKey(t, pool, secondID)
 	if secondID == firstID {
 		t.Fatalf("the original ask row %d remains after its take", firstID)
 	}
 	drainAt(t, runner, 2*time.Minute, "store the ask still owed to launch 3")
 	attempts, sent = publisher.snapshot()
-	if attempts != 2 || len(sent) != 2 || sent[1].key != record.OutboxKey(secondID) ||
+	if attempts != 2 || len(sent) != 2 || sent[1].key != secondKey ||
 		sent[1].topic != topic || sent[1].holder != second.Session || sent[1].message != want || !sent[1].keep {
 		t.Fatalf("stored %+v, want the same ask once under new row %d's key for launch 3", sent, secondID)
 	}

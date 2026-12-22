@@ -15,6 +15,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -73,6 +74,7 @@ type stallReadFixture struct {
 	reads, batchReads                      atomic.Int32
 	allowRoleRow                           atomic.Int64
 	allowMergeRow                          atomic.Int64
+	releasedRows                           sync.Map // outbox row ID to its persisted created_at
 	holdConfirm                            atomic.Bool
 }
 
@@ -248,10 +250,16 @@ func (f *stallReadFixture) boot() *daemon {
 		switch row.Kind {
 		case record.OutboxKindConflictConfirm:
 			return f.holdConfirm.Load()
-		case record.OutboxKindRoleMessage:
-			return row.ID != f.allowRoleRow.Load()
-		case record.OutboxKindMergeForward:
-			return row.ID != f.allowMergeRow.Load()
+		case record.OutboxKindRoleMessage, record.OutboxKindMergeForward:
+			allowed := f.allowRoleRow.Load()
+			if row.Kind == record.OutboxKindMergeForward {
+				allowed = f.allowMergeRow.Load()
+			}
+			if row.ID != allowed {
+				return true
+			}
+			f.releasedRows.LoadOrStore(row.ID, row.CreatedAt)
+			return false
 		default:
 			return true
 		}
@@ -517,6 +525,11 @@ func (f *stallReadFixture) take(s stallReadSession, id int64, wantText string) s
 		pr.MergeForward != nil && pr.MergeForward.Phase == phase.Merging && s.kind == claim.RoleMerger && pr.MergeForward.SentLaunch != 0 {
 		f.t.Fatalf("outbox row %d earned launch credit from storage alone: notice %+v, ask %+v", id, pr.ConflictNotice, pr.MergeForward)
 	}
+	stamp, found := f.releasedRows.Load(id)
+	if !found {
+		f.t.Fatalf("outbox row %d had no persisted creation time recorded before release", id)
+	}
+	wantAt := stamp.(time.Time)
 	if err := frame.Respond([]byte("done")); err != nil {
 		f.t.Fatal(err)
 	}
@@ -530,9 +543,10 @@ func (f *stallReadFixture) take(s stallReadSession, id int64, wantText string) s
 		!strings.Contains(receipt.Payload, "Session "+s.id+", which holds role "+string(s.role)+", took a message") {
 		f.t.Fatalf("take report = %+v (%v), want the listener's receipt for event %s, holder %s", receipt, err, work.EventID, s.id)
 	}
-	rowID, ok := record.ParseOutboxKey(receipt.SourceDedupeKey)
-	if !ok || rowID != id {
-		f.t.Fatalf("receipt key %q named outbox row %d (valid %t), want %d", receipt.SourceDedupeKey, rowID, ok, id)
+	rowID, createdAt, ok := record.ParseOutboxKey(receipt.SourceDedupeKey)
+	if !ok || rowID != id || createdAt.IsZero() || !createdAt.Equal(wantAt) {
+		f.t.Fatalf("receipt key %q named outbox row %d at %s (valid %t), want %q",
+			receipt.SourceDedupeKey, rowID, createdAt, ok, record.OutboxPublishKey(id, wantAt))
 	}
 	f.takes++
 	f.rowEnded(id)

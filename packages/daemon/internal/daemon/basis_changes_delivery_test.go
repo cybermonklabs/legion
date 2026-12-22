@@ -114,7 +114,7 @@ func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testin
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			for _, key := range []string{basisSeedRoot, basisSeedAncestor} {
-				if _, _, err := sup.Create(ctx, supervise.Claim{Token: mustClaimToken(t, key, claim.RoleArchitect), Project: "legion", Tree: key, Issue: key,
+				if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: mustClaimToken(t, key, claim.RoleArchitect), Project: "legion", Tree: key, Issue: key,
 					Role: claim.RoleArchitect, State: supervise.StateWorking}, ""); err != nil {
 					t.Fatalf("create the architect claim of %s: %v", key, err)
 				}
@@ -167,8 +167,8 @@ func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testin
 			}
 			for i, copy := range copies {
 				p := kept[i]
-				if p.topic != copy.topic || p.key != record.OutboxKey(copy.id) || !reflect.DeepEqual(p.payload, copy.notice) {
-					t.Fatalf("Envoy kept %+v, want notice %d under its own key for %s with the queued review", p, copy.id, copy.topic)
+				if key := rowKey(t, rig.pool, copy.id); p.topic != copy.topic || p.key != key || !reflect.DeepEqual(p.payload, copy.notice) {
+					t.Fatalf("Envoy kept %+v, want notice %d under %s for %s with the queued review", p, copy.id, key, copy.topic)
 				}
 			}
 
@@ -208,6 +208,8 @@ func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testin
 			}
 
 			if tc.queuedOnAncestor && !tc.deferAncestor && !tc.toldAncestor {
+				id := ancestor[0].id
+				alertKey := fmt.Sprintf("legion/LEGION/outbox/%d/%d", id, rowCreatedAt(t, rig.pool, id).UnixMicro())
 				clock = raisedAt.Add(noticeBound)
 				pass()
 				posts := outputs.requireCount(t, basisSeedAncestor, 1)
@@ -217,9 +219,9 @@ func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testin
 						!strings.Contains(text, changes.Reason)
 				}
 				_, alerts := outputs.alerts.state()
-				if !strings.Contains(posts[0], record.MessageMarker(ancestor[0].id)) ||
-					!neutral(posts[0]) || alertsKeyed(outputs.alerts, ancestor[0].id) != 1 || !neutral(alerts[0]["instructions"]) {
-					t.Fatalf("expired ancestor copy: issue post %q, alerts %+v; want one neutral supersession report in each under the original row's key", posts, alerts)
+				if !strings.Contains(posts[0], record.MessageMarker(id)) || !neutral(posts[0]) ||
+					alertsKeyed(outputs.alerts, id) != 1 || alerts[0]["key"] != alertKey || !neutral(alerts[0]["instructions"]) {
+					t.Fatalf("expired ancestor copy: issue post %q, alerts %+v; want one neutral supersession report in each and alert key %s", posts, alerts, alertKey)
 				}
 			}
 			if _, stored := publisher.snapshot(); len(stored) != len(delivered) || len(publisher.keptCopies()) != len(kept) {

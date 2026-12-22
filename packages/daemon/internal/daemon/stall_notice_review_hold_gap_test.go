@@ -82,7 +82,7 @@ func TestStallProducerSameReviewerLaunchReplaysDeliveredHold(t *testing.T) {
 	}
 	initial := rows(wantAsk, wantHold)
 	hold := initial[1]
-	keyOfHold := record.OutboxKey(hold.ID)
+	keyOfHold := record.OutboxPublishKey(hold.ID, hold.CreatedAt)
 	hold.LeaseToken = leaseOutboxRow(t, pool, hold.ID)
 	var waiting routineWaiting
 	if err := runner.execute(ctx, hold); !errors.As(err, &waiting) {

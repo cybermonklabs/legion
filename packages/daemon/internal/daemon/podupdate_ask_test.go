@@ -46,7 +46,7 @@ func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]stri
 		Project: "LEGION", Tree: "LEGION-208", Title: "Asked", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	for role, round := range rounds {
-		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role), Project: "legion",
+		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role), Project: "legion",
 			Tree: "LEGION-208", Issue: "LEGION-208", Role: role, State: supervise.StateReady, UpdateRound: round}, ""); err != nil {
 			t.Fatalf("create the %s's claim: %v", role, err)
 		}
@@ -65,13 +65,12 @@ func askRow(t *testing.T, runner *outbox, role claim.Role) record.OutboxRow {
 		mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: role, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now()))
 }
 
-// askAlerts is the number of alerts keyed by row on the JSON log logs: the line a route writes for
-// each alert (alertline).
-func askAlerts(t *testing.T, logs string, row int64) int {
+// askAlerts counts alerts for the ask's original row and creation time.
+func askAlerts(t *testing.T, logs string, row record.OutboxRow) int {
 	t.Helper()
 	count := 0
 	for _, line := range loggedLines(t, logs, `"msg":"legion alert"`) {
-		if line["key"] == fmt.Sprintf("outbox/%d", row) {
+		if line["key"] == fmt.Sprintf("outbox/%d/%d", row.ID, row.CreatedAt.UnixMicro()) {
 			count++
 		}
 	}
@@ -110,9 +109,9 @@ func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 				t.Fatalf("the ask went as %#v, want %q on %s", got, askedText, topic)
 			}
 			other := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-			if key := published[0].key; key != record.UpdateAskKey(token, row.ID) || !record.IsUpdateAskKey(token, key) || record.IsUpdateAskKey(other, key) {
+			if key := published[0].key; key != record.UpdateAskKey(token, row.ID, row.CreatedAt) || !record.IsUpdateAskKey(token, key) || record.IsUpdateAskKey(other, key) {
 				t.Fatalf("the ask went under the key %q, want the %s's update-ask key of row %d, %q, which the implementer's claim does not read as its own",
-					key, role, row.ID, record.UpdateAskKey(token, row.ID))
+					key, role, row.ID, record.UpdateAskKey(token, row.ID, row.CreatedAt))
 			}
 			lines := loggedLines(t, logs.String(), `"msg":"`+askPublishedLine+`"`)
 			if len(lines) != 1 {
@@ -148,7 +147,7 @@ func TestPodUpdateAskNobodyHoldsIsKeptForTheRolesNextSession(t *testing.T) {
 	if err := runner.execute(context.Background(), row); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the ask no session holds = %v, want the wait for Envoy's receipt of the kept ask", err)
 	}
-	if kept := publisher.keptCopies(); len(kept) != 1 || kept[0].topic != topic || kept[0].key != record.UpdateAskKey(token, row.ID) {
+	if kept := publisher.keptCopies(); len(kept) != 1 || kept[0].topic != topic || kept[0].key != record.UpdateAskKey(token, row.ID, row.CreatedAt) {
 		t.Fatalf("Envoy kept %+v, want the one ask on %s under the row's key", kept, topic)
 	}
 	if marked := runner.supervisedClaim(token).UpdateTaskedAt; marked == nil {
@@ -231,7 +230,8 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	if len(keys) != 4 {
 		t.Fatalf("the attempts published under the keys %q, want four: row %d's three and row %d's one", keys, row.ID, second.ID)
 	}
-	if first := keys[0]; keys[1] != first || keys[3] != first || keys[2] == first {
+	if first := record.UpdateAskKey(token, row.ID, row.CreatedAt); keys[0] != first || keys[1] != first || keys[3] != first ||
+		keys[2] != record.UpdateAskKey(token, second.ID, second.CreatedAt) || keys[2] == first {
 		t.Fatalf("the attempts published under the keys %q, want row %d's one key on each of its attempts and row %d's own key",
 			keys, row.ID, second.ID)
 	}
@@ -242,6 +242,10 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	}
 	if published := loggedLines(t, logs.String(), `"msg":"`+askPublishedLine+`"`); len(published) != 1 {
 		t.Fatalf("published lines %v, want one: the attempt that went through", published)
+	}
+	sessionsTakeDelivered(t, runner, publisher.delivered(), runner.now())
+	if err := runner.execute(context.Background(), row); err != nil {
+		t.Fatalf("the retry of row %d after Envoy's receipt = %v, want the row finished", row.ID, err)
 	}
 	for _, cause := range []error{
 		notify.ErrRefusedByHolder{Holder: "ses_i"},
@@ -262,8 +266,8 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 			if posts := runner.dispatch.(*noticeDispatch).postsOn("LEGION-208"); len(posts) != 1 {
 				t.Fatalf("messages on LEGION-208 %q, want the refused ask written there once", posts)
 			}
-			if alerts := askAlerts(t, logs.String(), row.ID); alerts != 1 {
-				t.Fatalf("%d alerts keyed outbox/%d, want one\nlog:\n%s", alerts, row.ID, logs.String())
+			if alerts := askAlerts(t, logs.String(), row); alerts != 1 {
+				t.Fatalf("%d alerts keyed outbox/%d/%d, want one\nlog:\n%s", alerts, row.ID, row.CreatedAt.UnixMicro(), logs.String())
 			}
 		})
 	}
