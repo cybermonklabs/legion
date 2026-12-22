@@ -45,9 +45,15 @@ func renderStep(a Authorization, in natslayout.Inputs) (string, error) {
 // is an InputError naming accountLayout that joins the verifier's refusals, each a verify.Refusal,
 // or else the check's, each a deliveryFault.
 func renderLayout(a Authorization, l natslayout.Layout) (string, error) {
+	return judgedLayout(a, l, verify.Check)
+}
+
+// judgedLayout is renderLayout with judge in verify.Check's place, so that a test can stand in a
+// verifier that passes a faulty declaration and show the render's own check still refuses its text.
+func judgedLayout(a Authorization, l natslayout.Layout, judge func(verify.Input) []verify.Refusal) (string, error) {
 	in := verify.InputFor(l, staticGrants(a))
 	in.StaticKinds = staticKinds(a)
-	if refusals := verify.Check(in); len(refusals) > 0 {
+	if refusals := judge(in); len(refusals) > 0 {
 		errs := make([]error, len(refusals))
 		for i, r := range refusals {
 			errs[i] = r
@@ -195,8 +201,8 @@ var (
 var reservedAliasTokens = []string{"ACK", "FC", "SNAPSHOT", "EVENT"}
 
 // The clauses of the render's check, each the name its deliveryFault values carry: of
-// double-delivery, of disjoint-pair, of jsapi-alias, and of the protected stream-import refusal,
-// in that order.
+// double-delivery, of disjoint-pair, of jsapi-alias, of the protected stream-import refusal, and of
+// context-source-crossing, in that order.
 const (
 	clausePairUnlisted = "pair-unlisted"
 	clauseServerImport = "server-import"
@@ -221,6 +227,8 @@ const (
 	clauseStreamFamily  = "stream-family"
 	clauseContextKeys   = "context-keys"
 	clauseImportMapping = "import-mapping"
+
+	clauseContextSource = "context-source"
 )
 
 // deliveryFault is one refusal of the render's check: the refusal the verifier writes for the same
@@ -237,11 +245,13 @@ func (f deliveryFault) Error() string {
 func (f deliveryFault) Unwrap() error { return f.Refusal }
 
 // checkInputs are what the render's check judges a text by that the text does not hold: the step,
-// the listed disjoint pairs, and by account, the streams each JetStream-enabled account holds, the
-// consumers on them and the subjects they capture; and the protected family table's rows.
+// the listed disjoint pairs, the exported subjects of the context-source crossing's rows, and by
+// account, the streams each JetStream-enabled account holds, the consumers on them and the subjects
+// they capture; and the protected family table's rows.
 type checkInputs struct {
 	Step      natslayout.Step
 	Disjoint  []natslayout.DisjointPair
+	Crossing  []string
 	Streams   map[string][]string
 	Consumers map[string][]string
 	Captures  map[string][]string
@@ -249,12 +259,20 @@ type checkInputs struct {
 }
 
 // deliveryInputs are the check's inputs from in, the verifier's input for the layout the text is
-// written from, never from its verdict: the layout's step, pairs and streams, in's consumers and
-// captures, and reviewed's family rows.
+// written from, never from its verdict: the layout's step, pairs, context-source rows and streams,
+// in's consumers and captures, and reviewed's family rows.
 func deliveryInputs(in verify.Input) checkInputs {
+	var crossing []string
+	for _, s := range in.Layout.ContextSourceServices {
+		crossing = append(crossing, s.Subject)
+	}
+	for _, s := range in.Layout.ContextSourceStreams {
+		crossing = append(crossing, s.Subject)
+	}
 	c := checkInputs{
 		Step:      in.Layout.Step,
 		Disjoint:  in.Layout.Disjoint,
+		Crossing:  crossing,
 		Streams:   map[string][]string{},
 		Consumers: map[string][]string{},
 		Captures:  map[string][]string{},
@@ -305,9 +323,9 @@ func (in checkInputs) capturedFamilies(account string) []reviewed.Family {
 
 // deliveryRefusal is the render's check of text, a render's whole configuration, read with
 // nats-server's own parser, beside in, what the text does not hold. It carries the verifier's three
-// delivery rules and its protected stream-import refusal, each clause judging the text, so a text
-// that holds a fault is refused even where its declaration would pass the verifier. It returns
-// every refusal it finds, each a deliveryFault, joined.
+// delivery rules, its protected stream-import refusal and its context-source crossing rule, each
+// clause judging the text, so a text that holds a fault is refused even where its declaration would
+// pass the verifier. It returns every refusal it finds, each a deliveryFault, joined.
 //
 // Double-delivery: nats-server v2.15.4 subscribes each service import of an account
 // (accounts.go addServiceImportSub) and delivers a message to every subscription that matches it
@@ -334,6 +352,10 @@ func (in checkInputs) capturedFamilies(account string) []reviewed.Family {
 // on (verify.EffectiveImportSubject), reaches no protected family a stream of its account captures,
 // nor a context record's key in the account that holds the context records; one whose mapping the
 // server would refuse is refused under import-mapping.
+//
+// Context-source crossing: no account but the one that holds the notification stream imports a
+// row of the context-source crossing, judged on the subject the exporter names, so each row crosses
+// into Notifications alone. The refusal names the exporting account, as the verifier's does.
 func deliveryRefusal(text string, in checkInputs) error {
 	parsed, err := conf.ParseWithChecks(text)
 	if err != nil {
@@ -343,11 +365,12 @@ func deliveryRefusal(text string, in checkInputs) error {
 	if err != nil {
 		return err
 	}
-	c := deliveryCheck{in: in, accounts: textAccounts(parsed), users: users, context: in.holder(contextStream)}
+	c := deliveryCheck{in: in, accounts: textAccounts(parsed), users: users, context: in.holder(contextStream), notifications: in.holder(bus.Stream)}
 	for _, a := range c.accounts {
 		c.deliveries(a)
 		c.aliases(a)
 		c.streamImports(a)
+		c.contextSource(a)
 	}
 	c.listings()
 	return errors.Join(c.faults...)
@@ -428,13 +451,14 @@ func jetStreamEnabled(value any) bool {
 }
 
 // deliveryCheck is one run of the render's check: its inputs, the text's accounts and users, the
-// account that holds the context records, and the faults found so far.
+// accounts that hold the context records and the notification stream, and the faults found so far.
 type deliveryCheck struct {
-	in       checkInputs
-	accounts []textAccount
-	users    []ConfUser
-	context  string
-	faults   []error
+	in            checkInputs
+	accounts      []textAccount
+	users         []ConfUser
+	context       string
+	notifications string
+	faults        []error
 }
 
 func (c *deliveryCheck) fault(clause string, rule verify.Rule, account, subject, format string, args ...any) {
@@ -580,6 +604,26 @@ func (c *deliveryCheck) streamImports(a textAccount) {
 		}
 		if a.name == c.context && natsgrant.SubjectsOverlap(s.arrives, contextKeys) {
 			c.fault(clauseContextKeys, verify.RuleProtectedStreamImport, a.name, s.arrives, "the stream import from %s reaches a context record's key, which the bucket's source copies into the notification stream", s.From)
+		}
+	}
+}
+
+// contextSource judges a's imports by context-source-crossing.
+func (c *deliveryCheck) contextSource(a textAccount) {
+	if a.name == c.notifications {
+		return
+	}
+	refuse := func(from, subject string) {
+		c.fault(clauseContextSource, verify.RuleContextSourceCrossing, from, subject, "a row of the context-source crossing is imported into %s, not %s", a.name, c.notifications)
+	}
+	for _, i := range a.services {
+		if slices.Contains(c.in.Crossing, i.Subject) {
+			refuse(i.From, i.Subject)
+		}
+	}
+	for _, s := range a.streams {
+		if slices.Contains(c.in.Crossing, s.Subject) {
+			refuse(s.From, s.Subject)
 		}
 	}
 }

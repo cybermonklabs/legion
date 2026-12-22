@@ -288,9 +288,11 @@ func TestEveryRenderedServiceImportIsSameNameOrADeclaredAlias(t *testing.T) {
 
 // fixtureFlowControlLayout is a two-account fixture layout: STORE holds the context records and
 // exports both flow-control forms to JETSTREAM, which holds a stream and imports them as a listed
-// disjoint pair, with the deny every client takes of both forms.
+// disjoint pair, with the deny every client takes of both forms. It declares every fixture
+// context-source row, of which only the two flow-control forms cross.
 func fixtureFlowControlLayout() natslayout.Layout {
 	first, second := contextFlowFirstRow.Local, contextFlowSecondRow.Local
+	rows := contextInputs()
 	return natslayout.Layout{
 		Step:           natslayout.StepContainment,
 		CalloutAccount: natslayout.ClientsAccount,
@@ -308,6 +310,8 @@ func fixtureFlowControlLayout() natslayout.Layout {
 			FirstForm: "$JS.FC.KV_envoy_context_records.*.*", SecondForm: "$JS.FC._.*.KV_envoy_context_records.*.*",
 			ClientDeny: natsgrant.FlowControlDenyForms(),
 		}},
+		ContextSourceServices: rows.ContextSourceServices,
+		ContextSourceStreams:  rows.ContextSourceStreams,
 	}
 }
 
@@ -455,6 +459,18 @@ func mutatedLayoutRows() []mutatedLayoutRow {
 			layoutStreamImport(t, l, jetStream, clients, subject, local)
 		}
 	}
+	// dispatchAllows adds subject to the publish allow of the input's Dispatch user, built on
+	// natsgrant.Dispatch.
+	dispatchAllows := func(subject string) func(t *testing.T, _ *natslayout.Layout, a *core.Authorization) {
+		return func(t *testing.T, _ *natslayout.Layout, a *core.Authorization) {
+			k := slices.IndexFunc(a.Users, func(u core.User) bool { return u.Name == "example-dispatch" })
+			require.GreaterOrEqual(t, k, 0, "the input holds no Dispatch user")
+			publish := *a.Users[k].Publish
+			publish.Allow = append(slices.Clone(publish.Allow), subject)
+			a.Users[k].Publish, a.Users[k].Kind = &publish, core.KindDispatch
+		}
+	}
+	const controlKeyGet = "$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.visibility"
 	return []mutatedLayoutRow{
 		{"map-authority-pass", firstHold, mapped("ordinary.x", natslayout.MapTo("notifications.envoy.authority.pass")), verify.RuleProtectedStreamImport, "notifications.envoy.authority.pass"},
 		{"prefix-authority-pass", firstHold, mapped("pass", natslayout.WithPrefix("notifications.envoy.authority")), verify.RuleProtectedStreamImport, "notifications.envoy.authority.pass"},
@@ -532,13 +548,10 @@ func mutatedLayoutRows() []mutatedLayoutRow {
 			layoutServiceImportOf(t, l, jetStream, contextInfoRow.Subject).Subject = wide
 			layoutServiceExportOf(t, l, store, contextInfoRow.Subject).Subject = wide
 		}, verify.RuleJSAPIAlias, "$JS.API.CONSUMER.INFO.KV_envoy_context_records.*"},
-		{"static-dispatch-direct-get", firstHold, func(t *testing.T, _ *natslayout.Layout, a *core.Authorization) {
-			k := slices.IndexFunc(a.Users, func(u core.User) bool { return u.Name == "example-dispatch" })
-			require.GreaterOrEqual(t, k, 0, "the input holds no Dispatch user")
-			publish := *a.Users[k].Publish
-			publish.Allow = append(slices.Clone(publish.Allow), "$JS.API.DIRECT.GET.ENVOY_CONTROL.>")
-			a.Users[k].Publish, a.Users[k].Kind = &publish, core.KindDispatch
-		}, verify.RuleControlDirectGet, "$JS.API.DIRECT.GET.ENVOY_CONTROL.>"},
+		{"static-dispatch-direct-get", firstHold, dispatchAllows("$JS.API.DIRECT.GET.ENVOY_CONTROL.>"), verify.RuleControlDirectGet, "$JS.API.DIRECT.GET.ENVOY_CONTROL.>"},
+		{"static-dispatch-direct-get-key", firstHold, dispatchAllows(controlKeyGet), verify.RuleControlDirectGet, controlKeyGet},
+		{"static-dispatch-direct-get-wildcard", firstHold, dispatchAllows("$JS.API.DIRECT.GET.*.>"), verify.RuleControlDirectGet, "$JS.API.DIRECT.GET.*.>"},
+		{"static-dispatch-jsapi", firstHold, dispatchAllows("$JS.API.>"), verify.RuleControlDirectGet, "$JS.API.>"},
 	}
 }
 
@@ -546,10 +559,12 @@ func mutatedLayoutRows() []mutatedLayoutRow {
 // refused layout reaches the text a hub applies: each of the verifier's stream-import mutations, a
 // mapping by a $N placeholder and by the wildcard function among them; each context-source row
 // crossed into CLIENTS rather than Notifications; a static user forced into CLICKHOUSE; a static
-// user built on natsgrant.Dispatch whose allow reaches the control store's direct get; and one
-// mutation for each of the verifier's double-delivery, disjoint-pair and jsapi-alias rows. Each
-// refusal is the verifier's, never the render's own check's, so each row shows the verifier judges
-// the layout the text is written from; the check's own refusals are
+// user built on natsgrant.Dispatch whose allow reaches the control store's direct get, by its
+// key-wide pattern, a literal key under it, a wildcard over every stream's direct get and the whole
+// JetStream API, each of whose refusals is among those returned whatever other rule also refuses
+// it; and one mutation for each of the verifier's double-delivery, disjoint-pair and jsapi-alias
+// rows. Each refusal is the verifier's, never the render's own check's, so each row shows the
+// verifier judges the layout the text is written from; the check's own refusals are
 // TestTheRenderCheckRefusesEachDeliveryFault's. Each row mutates the containment cut's or the first
 // hold's declaration with the fixture context-source rows, which passes unmutated.
 func TestTheRenderRefusesWhatTheVerifierRefuses(t *testing.T) {

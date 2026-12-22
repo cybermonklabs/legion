@@ -19,13 +19,13 @@ func deliveryInputsOf(l natslayout.Layout) core.DeliveryInputs {
 	return core.DeliveryInputsOf(verify.InputFor(l, nil))
 }
 
-// requireDeliveryFault requires err, a refusal of the render's check, to join a core.DeliveryFault
-// of clause with rule, account and subject, whose Unwrap gives its verify.Refusal.
+// requireDeliveryFault requires err, a refusal of the render's check or one that wraps it, to join a
+// core.DeliveryFault of clause with rule, account and subject, whose Unwrap gives its verify.Refusal.
 func requireDeliveryFault(t *testing.T, err error, rule verify.Rule, clause, account, subject string) {
 	t.Helper()
 	require.Error(t, err, "the render's check passed")
-	joined, ok := err.(interface{ Unwrap() []error })
-	require.True(t, ok, "the render's check returned %T, which joins no refusals: %v", err, err)
+	var joined interface{ Unwrap() []error }
+	require.True(t, errors.As(err, &joined), "the render's check returned %T, which joins no refusals: %v", err, err)
 	var faults []core.DeliveryFault
 	for _, member := range joined.Unwrap() {
 		var fault core.DeliveryFault
@@ -42,9 +42,10 @@ func requireDeliveryFault(t *testing.T, err error, rule verify.Rule, clause, acc
 	require.Equal(t, faults[i].Refusal, refusal)
 }
 
-// deliveryFaultRow is one change of fixtureFlowControlLayout, its render's authorization and the
-// check's inputs, that the render's check must refuse by clause with rule, account and subject,
-// or, with no clause, pass.
+// deliveryFaultRow is one change of fixtureFlowControlLayout, or its replacement by the containment
+// step's declaration with the fixture context-source rows, of its render's authorization and of the
+// check's inputs, that the render's check must refuse by clause with rule, account and subject, or,
+// with no clause, pass.
 type deliveryFaultRow struct {
 	name                     string
 	layout                   func(t *testing.T, l *natslayout.Layout, a *core.Authorization)
@@ -57,6 +58,7 @@ func deliveryFaultRows() []deliveryFaultRow {
 	jetStream, store, clients := natslayout.JetStreamAccount, natslayout.StoreAccount, natslayout.ClientsAccount
 	second := contextFlowSecondRow.Local
 	info, alias := contextInfoRow.Subject, contextInfoRow.Local
+	reset, resetAlias := contextResetRow.Subject, contextResetRow.Local
 	serviceInto := func(subject, alias string) func(*testing.T, *natslayout.Layout, *core.Authorization) {
 		return func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
 			layoutServiceImport(t, l, jetStream, store, subject, alias)
@@ -70,8 +72,22 @@ func deliveryFaultRows() []deliveryFaultRow {
 			layoutStreamImport(t, l, to, clients, subject, local)
 		}
 	}
+	intoClients := func(subject string) func(*testing.T, *natslayout.Layout, *core.Authorization) {
+		return func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
+			layoutServiceImport(t, l, clients, store, subject, "")
+		}
+	}
+	sourceInto := func(to string) func(*testing.T, *natslayout.Layout, *core.Authorization) {
+		return func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
+			layoutStreamImport(t, l, to, store, contextStreamRow.Subject, natslayout.SameName())
+		}
+	}
 	pair := func(change func(d *natslayout.DisjointPair)) func(*testing.T, *natslayout.Layout, *core.Authorization) {
 		return func(_ *testing.T, l *natslayout.Layout, _ *core.Authorization) { change(&l.Disjoint[0]) }
+	}
+	containment := func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
+		*l = declaredStep(t, natslayout.StepContainment, contextInputs())
+		require.NotEmpty(t, l.Disjoint, "the fixture rows list the flow-control pair")
 	}
 	const (
 		authorityPass = "notifications.envoy.authority.pass"
@@ -84,6 +100,11 @@ func deliveryFaultRows() []deliveryFaultRow {
 		{name: "pull-next-same-name", layout: serviceInto("$JS.API.CONSUMER.MSG.NEXT.KV_envoy_context_records.ctx-epoch-1", "")},
 
 		{"pair-unlisted", pair(func(d *natslayout.DisjointPair) { d.Account = store }), nil, verify.RuleDoubleDelivery, "pair-unlisted", jetStream, second},
+		{name: "containment-declaration", layout: containment},
+		{"containment-listing-dropped", func(t *testing.T, l *natslayout.Layout, a *core.Authorization) {
+			containment(t, l, a)
+			l.Disjoint = nil
+		}, nil, verify.RuleDoubleDelivery, "pair-unlisted", jetStream, second},
 
 		{"listing-elsewhere", func(_ *testing.T, l *natslayout.Layout, _ *core.Authorization) {
 			elsewhere := l.Disjoint[0]
@@ -118,6 +139,8 @@ func deliveryFaultRows() []deliveryFaultRow {
 		}, nil, verify.RuleDisjointPair, "client-grant", jetStream, second},
 
 		{"same-name", aliased(""), nil, verify.RuleJSAPIAlias, "same-name", jetStream, info},
+		{"same-name-reset", serviceInto(reset, ""), nil, verify.RuleJSAPIAlias, "same-name", jetStream, reset},
+		{"server-import-reset", serviceInto(reset, ""), nil, verify.RuleDoubleDelivery, "server-import", jetStream, reset},
 		{"alias-under-api", aliased("$JS.API.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-9"), nil, verify.RuleJSAPIAlias, "alias-under-api", jetStream, info},
 		{"alias-no-prefix", aliased("envoyctx.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1"), nil, verify.RuleJSAPIAlias, "alias-prefix", jetStream, info},
 		{"subject-not-literal", serviceInto("$JS.API.CONSUMER.INFO.KV_envoy_context_records.*", alias), nil, verify.RuleJSAPIAlias, "subject-literal", jetStream, "$JS.API.CONSUMER.INFO.KV_envoy_context_records.*"},
@@ -143,6 +166,18 @@ func deliveryFaultRows() []deliveryFaultRow {
 		{"stream-prefixed-into-family", streamInto(jetStream, "pass", natslayout.WithPrefix("notifications.envoy.authority")), nil, verify.RuleProtectedStreamImport, "stream-family", jetStream, authorityPass},
 		{"stream-onto-context-keys", streamInto(store, "ordinary.x", natslayout.MapTo(contextHead)), nil, verify.RuleProtectedStreamImport, "context-keys", store, contextHead},
 		{"stream-mapping-refused", streamInto(jetStream, "ordinary.*.>", natslayout.MapTo("notifications.envoy.$2.session.>")), nil, verify.RuleImportMapping, "import-mapping", jetStream, "notifications.envoy.$2.session.>"},
+
+		{name: "context-source/source-subject/into-notifications", layout: sourceInto(jetStream)},
+		{"context-source/source-subject/into-clients", sourceInto(clients), nil, verify.RuleContextSourceCrossing, "context-source", store, contextStreamRow.Subject},
+		{name: "context-source/info/into-notifications", layout: aliased(alias)},
+		{"context-source/info/into-clients", intoClients(info), nil, verify.RuleContextSourceCrossing, "context-source", store, info},
+		{name: "context-source/reset/into-notifications", layout: serviceInto(reset, resetAlias)},
+		{"context-source/reset/into-clients", intoClients(reset), nil, verify.RuleContextSourceCrossing, "context-source", store, reset},
+		// The fixture itself imports both flow-control forms into Notifications.
+		{name: "context-source/first-flow-control/into-notifications"},
+		{"context-source/first-flow-control/into-clients", intoClients(contextFlowFirstRow.Subject), nil, verify.RuleContextSourceCrossing, "context-source", store, contextFlowFirstRow.Subject},
+		{name: "context-source/second-flow-control/into-notifications"},
+		{"context-source/second-flow-control/into-clients", intoClients(contextFlowSecondRow.Subject), nil, verify.RuleContextSourceCrossing, "context-source", store, contextFlowSecondRow.Subject},
 	}
 	for _, token := range []string{"ACK", "FC", "SNAPSHOT", "EVENT"} {
 		rows = append(rows, deliveryFaultRow{"alias-reserved-token/" + token, aliased("$JS." + token + ".API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1"), nil, verify.RuleJSAPIAlias, "reserved-token", jetStream, info})
@@ -150,15 +185,20 @@ func deliveryFaultRows() []deliveryFaultRow {
 	return rows
 }
 
-// The render's check carries by itself the three delivery rules and the protected stream-import
-// refusal, so it refuses a faulty text whatever the verifier says of the declaration: each row
-// renders fixtureFlowControlLayout, changed to hold one fault, through the seam that skips the
-// verifier, and the check, with the inputs core.DeliveryInputsOf builds from the same layout, must
-// return a refusal of that fault's clause, rule, account and subject (a refusal of another clause
-// beside it is allowed). The fixture itself, a context-source alias, and a direct get and a pull's
-// next request under their own names pass. inputs-from-the-layout: the inputs of the containment
-// step with fixture context rows hold the streams, a declared durable and the captures of the
-// accounts that hold them, the listed pair and the reviewed family rows.
+// The render's check carries by itself the three delivery rules, the protected stream-import
+// refusal and the context-source crossing rule, so it refuses a faulty text whatever the verifier
+// says of the declaration: each row renders fixtureFlowControlLayout, changed to hold one fault,
+// through the seam that skips the verifier, and the check, with the inputs core.DeliveryInputsOf
+// builds from the same layout, must return a refusal of that fault's clause, rule, account and
+// subject (a refusal of another clause beside it is allowed). The fixture itself, a context-source
+// alias, and a direct get and a pull's next request under their own names pass. Each fixture
+// context-source row, a stream's subject, the epoch consumer's CONSUMER.INFO and CONSUMER.RESET and
+// both flow-control forms, passes into Notifications and is refused into CLIENTS, naming STORE,
+// which exports it. The containment step's declaration with the fixture context-source rows passes,
+// and is refused without its disjoint listing, its two flow-control imports then overlapping
+// unlisted. inputs-from-the-layout: the inputs of the containment step with fixture context rows
+// hold the streams, a declared durable and the captures of the accounts that hold them, the listed
+// pair, the context-source rows' subjects and the reviewed family rows.
 func TestTheRenderCheckRefusesEachDeliveryFault(t *testing.T) {
 	t.Parallel()
 	for _, row := range deliveryFaultRows() {
@@ -194,6 +234,44 @@ func TestTheRenderCheckRefusesEachDeliveryFault(t *testing.T) {
 		require.Contains(t, in.Streams[natslayout.StoreAccount], "KV_envoy_context_records")
 		require.Contains(t, in.Consumers[natslayout.StoreAccount], "clickhouse-ci")
 		require.Contains(t, in.Captures[natslayout.StoreAccount], "$KV.envoy_context_records.>")
+		require.Equal(t, []string{contextInfoRow.Subject, contextResetRow.Subject, contextFlowFirstRow.Subject, contextFlowSecondRow.Subject, contextStreamRow.Subject}, in.Crossing)
 		require.Equal(t, reviewed.Families(), in.Families)
 	})
+}
+
+// passingVerifier stands in for verify.Check and passes every declaration.
+func passingVerifier(verify.Input) []verify.Refusal { return nil }
+
+// A render whose text holds a fault is refused even when its declaration passed the verifier:
+// renderLayout's own steps, with passingVerifier in verify.Check's place (core.JudgedLayout), render
+// each row of TestTheRenderCheckRefusesEachDeliveryFault whose check takes its inputs from the
+// layout alone. Each faulty row gives no text and an InputError naming accountLayout that joins the
+// render's check's refusal of the row's clause, rule, account and subject; each row without a fault
+// renders, the containment step's declaration with the fixture context-source rows among them.
+func TestTheRenderRefusesAFaultyTextTheVerifierPassed(t *testing.T) {
+	t.Parallel()
+	for _, row := range deliveryFaultRows() {
+		if row.inputs != nil {
+			continue
+		}
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			a := stepRenderInput(t, natslayout.StepContainment)
+			l := fixtureFlowControlLayout()
+			if row.layout != nil {
+				row.layout(t, &l, &a)
+			}
+			text, err := core.JudgedLayout(a, l, passingVerifier)
+			if row.clause == "" {
+				require.NoError(t, err)
+				require.NotEmpty(t, text)
+				return
+			}
+			require.Empty(t, text, "a refused text rendered")
+			var refused *core.InputError
+			require.True(t, errors.As(err, &refused), "%v is a core.InputError", err)
+			require.Equal(t, "accountLayout", refused.Input)
+			requireDeliveryFault(t, err, row.rule, row.clause, row.account, row.subject)
+		})
+	}
 }

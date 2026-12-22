@@ -4,12 +4,12 @@
 # must fail: TestTheRenderRefusesWhatTheVerifierRefuses/map-wildcard-function
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -47,7 +47,10 @@
- func renderLayout(a Authorization, l natslayout.Layout) (string, error) {
+@@ -53,7 +53,10 @@
+ func judgedLayout(a Authorization, l natslayout.Layout, judge func(verify.Input) []verify.Refusal) (string, error) {
  	in := verify.InputFor(l, staticGrants(a))
  	in.StaticKinds = staticKinds(a)
--	if refusals := verify.Check(in); len(refusals) > 0 {
-+	refusals := slices.DeleteFunc(verify.Check(in), func(r verify.Refusal) bool {
+-	if refusals := judge(in); len(refusals) > 0 {
++	refusals := slices.DeleteFunc(judge(in), func(r verify.Refusal) bool {
 +		return r.Rule == verify.RuleProtectedStreamImport && strings.Contains(r.Subject, "*")
 +	})
 +	if len(refusals) > 0 {

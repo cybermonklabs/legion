@@ -3,11 +3,11 @@
 # must fail: TestTheRenderRefusesWhatTheVerifierRefuses/static-dispatch-direct-get
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -46,7 +46,6 @@
- // or else the check's, each a deliveryFault.
- func renderLayout(a Authorization, l natslayout.Layout) (string, error) {
+@@ -52,7 +52,6 @@
+ // verifier that passes a faulty declaration and show the render's own check still refuses its text.
+ func judgedLayout(a Authorization, l natslayout.Layout, judge func(verify.Input) []verify.Refusal) (string, error) {
  	in := verify.InputFor(l, staticGrants(a))
 -	in.StaticKinds = staticKinds(a)
- 	if refusals := verify.Check(in); len(refusals) > 0 {
+ 	if refusals := judge(in); len(refusals) > 0 {
  		errs := make([]error, len(refusals))
  		for i, r := range refusals {
