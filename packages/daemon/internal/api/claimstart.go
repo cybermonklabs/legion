@@ -90,17 +90,17 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 // that records no issues — and its caller starts such an agent another way.
 //
 // The workflow retries the named claim at its current entry (intake.RestartPhase), and refuses a
-// restart of a stopped task. A phase restart that ran reports 202, for its caller to
-// answer with the claim as it is until that start runs. A restart that did not run reports the
-// status and the sentence it is refused with, and writes neither itself, because the two
-// callers answer a refusal differently: the retry gives it as its own answer (retryStart),
-// while the fresh session has started the agent before it gets here and answers success with
-// the refusal named in it (freshSession). A restart that leaves the issue held relaunched
-// nothing, so it is refused naming the issue rather than reported as a restart. So is one that
-// moved the issue to awaiting_children: a
-// Dispatch child of it is open, so the workflow started no phase of it and holds the start
-// instead (workflow's awaitChildren, dispatch://INFRA-3320 R9), and the answer says that the issue
-// waits on its children, naming them through the reason the held start keeps, and where the
+// restart of a stopped task and of a member of a lingering tree (TREE_LINGERING), so a restart it
+// applies leaves a task running and the issue in no held phase. A phase restart that ran reports
+// 202, for its caller to answer with the claim as it is until that start runs. A restart that did
+// not run reports the status and the sentence it is refused with, and writes neither itself,
+// because the two callers answer a refusal differently: the retry gives it as its own answer
+// (retryStart), while the fresh session has started the agent before it gets here and answers
+// success with the refusal named in it (freshSession). A restart that moved the issue to
+// awaiting_children relaunched nothing, so it is refused naming the issue rather than reported as
+// a restart: a Dispatch child of it is open, so the workflow started no phase of it and holds the
+// start instead (workflow's awaitChildren, dispatch://INFRA-3320 R9), and the answer says that the
+// issue waits on its children, naming them through the reason the held start keeps, and where the
 // return takes it: a held testing, reviewing or accepting (record.ReturnsPastImplementing) to the
 // first step of its walk after implementing where that step stands at or before that start,
 // testing on today's line, and to that start where the walk holds no such step or its pull
@@ -149,9 +149,6 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the issue after the operator's retry of its phase", "claim", token, "issue", c.Issue)
 		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's record after the retry: %v", c.Issue, err), nil, true
-	}
-	if after != nil && after.Phase == phase.Held {
-		return http.StatusConflict, fmt.Sprintf("%s is still held after the retry of its phase %s, so nothing relaunched %s: its tree lingers, and a lingering tree's members stay where they stood", c.Issue, working, token), nil, true
 	}
 	if after != nil && after.Phase == phase.AwaitingChildren && after.ChildrenWait != nil {
 		back := "the daemon goes back to that start by itself"

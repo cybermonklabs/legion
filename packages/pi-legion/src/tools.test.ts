@@ -3403,7 +3403,7 @@ test("the controller reads the state without a grant and sets an issue's status 
   const notRestarted = {
     phaseNotRestarted:
       "legion-omp-legion-209-implementer is back in a new session owing no task, and nothing restarted its phase: " +
-      "LEGION-209 is still held after the retry of its phase implementing",
+      "the tree LEGION-208 is lingering after it left the workflow, so the operator's restart of the implementer of LEGION-209 changed nothing",
   };
   const { calls, daemon } = recordingDaemon({ state, answers: { freshSession: notRestarted } });
   const tool = controllerTool(daemon, minted);
