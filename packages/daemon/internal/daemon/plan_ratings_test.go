@@ -55,6 +55,187 @@ func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
 	})
 }
 
+// v-records also reads a two-merge owner plan: one retro rates it, the other does not,
+// and a rating sent by a tester must not become a record.
+func TestTheTwoReadsKeepTheRatedAndUnratedRetrosOfTwoMerges(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	plan := tasksPlan{
+		order: []string{"a", "b"},
+		steps: map[string]string{
+			"a": "implementer tester acceptance:owner",
+			"b": "implementer tester acceptance:owner",
+		},
+	}
+	artifact := r.document("plan.md", r.planText(plan))
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register_plan of %s's two-merge owner plan = %d %s, want 200", r.key, status, body)
+	}
+	r.openGate(phase.Implementing)
+	generation := r.d.state().Issues[r.key].Generation
+
+	rating := record.PlanRating{Rating: 4, Reason: "The tasks could merge independently."}
+	want := make(map[string]twoMergeRecordWant, len(plan.order))
+	for _, task := range plan.order {
+		take := func(at phase.Phase) (*stepClaimant, taskStep) {
+			return r.stepWhere(fmt.Sprintf("task %s at %s", task, at), func(s taskStep) bool {
+				return s.task == task && s.phase == string(at)
+			})
+		}
+		implementer, step := take(phase.Implementing)
+		r.implement(implementer, step)
+		tester, _ := take(phase.Testing)
+		req := testCompletion(r.lasts[task])
+		req.Report = r.report(tester.session, "test")
+		if task == "b" {
+			req.PlanRating, req.PlanReason = new(2), new("The tester's rating must not be recorded.")
+		}
+		if status, body := r.complete(tester, req); status != http.StatusOK {
+			t.Fatalf("the tester's completion of task %s = %d %s, want 200", task, status, body)
+		}
+		tester.endTurn()
+
+		owner, _ := take(phase.Accepting)
+		if status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", api.SignOffRequest{
+			GrantID: owner.grant(), Issue: r.key, Task: task,
+		}, false); status != http.StatusOK {
+			t.Fatalf("the owner's sign-off of task %s = %d %s, want 200", task, status, body)
+		}
+		owner.endTurn()
+
+		var retroRating *record.PlanRating
+		if task == "b" {
+			retroRating = &rating
+		}
+		agent, _ := take(phase.Retro)
+		req = r.retroCompletion(retroRating)
+		req.Commit = r.lasts[task]
+		if status, body := r.complete(agent, req); status != http.StatusOK {
+			t.Fatalf("the retro of task %s (rating: %v) = %d %s, want 200", task, retroRating, status, body)
+		}
+		agent.endTurn()
+
+		merger, step := take(phase.Merging)
+		number := r.mergeTaskPull(step)
+		merger.endTurn()
+		want[task] = twoMergeRecordWant{pull: number, rating: retroRating, steps: withOwners(t, []stepWant{
+			{kind: "step", step: 1, attempt: 1, role: "implementer", typ: "implementation", result: "passed"},
+			{kind: "step", step: 2, attempt: 1, role: "tester", typ: "testing", result: "passed"},
+			{kind: "step", step: 3, attempt: 1, role: "acceptance", typ: "review", result: "passed"},
+			{kind: "retro", attempt: 1, role: "implementer", result: "passed"},
+			{kind: "merge", attempt: 1, role: "merger", result: "passed"},
+		}, recordsOwner(implementer), recordsOwner(tester), recordsOwner(owner), recordsOwner(agent), recordsOwner(merger))}
+	}
+	if want["a"].pull == want["b"].pull {
+		t.Fatalf("both scripted merges used pull request %d", want["a"].pull)
+	}
+	r.waitClosed()
+
+	var steps stepRecordsRead
+	r.waitSteps("the records of both merged tasks", func(read stepRecordsRead) error {
+		steps = read
+		return twoMergeStepsHold(read, generation, want)
+	})
+	var rated stepRecordRead
+	for _, row := range steps.records() {
+		if row.Task == "b" && row.Kind == "retro" {
+			rated = row
+		}
+	}
+	r.waitPlansRead("the finished two-merge owner plan", func(read projectPlansRead) error {
+		if len(read.Issues) != 1 || read.Issues[0].Issue != r.key {
+			return fmt.Errorf("project lists %+v, want just the finished issue %s", read.Issues, r.key)
+		}
+		issue := read.Issues[0]
+		p := issue.Plan
+		if p == nil || p.Issue != r.key || p.ID != workflow.PlanID(r.key, generation) || p.Generation != generation ||
+			p.Source != record.PlanSourceOwner || p.ArtifactID == nil || *p.ArtifactID != artifact || p.Version == nil || *p.Version != 1 {
+			return fmt.Errorf("%s lists plan %+v, want its owner's registered version 1 at generation %d", r.key, p, generation)
+		}
+		got := make(map[string]string, len(p.Tasks))
+		for _, task := range p.Tasks {
+			got[task.ID] = strings.Join(task.Steps, " ")
+		}
+		if len(p.Tasks) != len(plan.order) || got["a"] != plan.steps["a"] || got["b"] != plan.steps["b"] {
+			return fmt.Errorf("project lists plan tasks %v, want %v", got, plan.steps)
+		}
+		start, end := steps.span()
+		if issue.ClosedAt.IsZero() || issue.FailedSteps != 0 || issue.StartedAt == nil || !issue.StartedAt.Equal(start) ||
+			issue.EndedAt == nil || !issue.EndedAt.Equal(end) || issue.DurationSeconds == nil ||
+			*issue.DurationSeconds != int64(end.Sub(start)/time.Second) {
+			return fmt.Errorf("%s lists %+v, want a closed issue with no failed steps and the span %s–%s", r.key, issue, start, end)
+		}
+		if len(issue.Ratings) != 1 || issue.Ratings[0].Rating != rating.Rating || issue.Ratings[0].Reason != rating.Reason ||
+			issue.Ratings[0].StepID != rated.ID || issue.Ratings[0].EndedAt == nil || !issue.Ratings[0].EndedAt.Equal(*rated.EndedAt) {
+			return fmt.Errorf("project lists ratings %+v, want only %d %q on task b's retro %s", issue.Ratings, rating.Rating, rating.Reason, rated.ID)
+		}
+		return nil
+	})
+
+	t.Run("missing step record", func(t *testing.T) {
+		var deleted string
+		for _, row := range steps.records() {
+			if row.Task == "b" && row.Kind == "step" && row.Step == 2 && row.Attempt == 1 {
+				deleted = row.ID
+			}
+		}
+		if deleted == "" {
+			t.Fatal("cannot delete task b's tester record: the issue read did not list it")
+		}
+		r.deleteNode(deleted)
+		read, err := r.readSteps()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := twoMergeStepsHold(read, generation, want); err == nil ||
+			!strings.Contains(err.Error(), "b: the read holds no record of step 2 attempt 1") {
+			t.Fatalf("the issue check after deleting task b's tester record = %v, want the missing step error", err)
+		}
+	})
+}
+
+type twoMergeRecordWant struct {
+	pull   int
+	rating *record.PlanRating
+	steps  []stepWant
+}
+
+func recordsOwner(c *stepClaimant) *stepOwner {
+	return &stepOwner{agent: string(c.token), session: c.session, model: c.model}
+}
+
+func twoMergeStepsHold(read stepRecordsRead, generation uint64, want map[string]twoMergeRecordWant) error {
+	if len(read.Tasks) != len(want) {
+		return fmt.Errorf("the issue read lists %d tasks, want %d", len(read.Tasks), len(want))
+	}
+	seen := make(map[string]bool, len(want))
+	for i, task := range read.Tasks {
+		w, ok := want[task.Task]
+		if !ok || seen[task.Task] {
+			return fmt.Errorf("the issue read lists an unknown or repeated task %q", task.Task)
+		}
+		seen[task.Task] = true
+		if err := taskStepsHold(stepRecordsRead{Issue: read.Issue, Tasks: read.Tasks[i : i+1]}, task.Task, w.steps); err != nil {
+			return fmt.Errorf("%s: %w", task.Task, err)
+		}
+		for _, row := range task.Steps {
+			if row.Generation != generation || row.EndedAt.Before(*row.StartedAt) ||
+				row.Repo == nil || !strings.EqualFold(*row.Repo, liveRepo) || row.PullRequest == nil || *row.PullRequest != w.pull {
+				return fmt.Errorf("%s: %s step %d does not name generation %d, ordered times and pull request %s#%d: %+v",
+					task.Task, row.Kind, row.Step, generation, liveRepo, w.pull, row)
+			}
+			if row.Kind == "retro" && w.rating != nil {
+				if row.Rating == nil || row.RatingReason == nil || *row.Rating != w.rating.Rating || *row.RatingReason != w.rating.Reason {
+					return fmt.Errorf("%s: retro does not hold rating %d with reason %q: %+v", task.Task, w.rating.Rating, w.rating.Reason, row)
+				}
+			} else if row.Rating != nil || row.RatingReason != nil {
+				return fmt.Errorf("%s: %s step %d unexpectedly holds a rating or reason: %+v", task.Task, row.Kind, row.Step, row)
+			}
+		}
+	}
+	return nil
+}
+
 // A plugin of the release before PlanRatingContract completes its retro with no rating, and the
 // daemon takes it and writes no rating. The case is the one a deploy meets: the implementer is in
 // its retro's turn when the daemon of the release before stops, and the daemon of this release

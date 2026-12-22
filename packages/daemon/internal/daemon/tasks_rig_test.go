@@ -1456,6 +1456,15 @@ func (r *tasksRig) retroOf(c *stepClaimant, step taskStep) {
 func (r *tasksRig) mergeOf(step taskStep) {
 	t := r.t
 	t.Helper()
+	r.mergeTaskPull(step)
+	r.waitPhase(phase.Done)
+	r.done = true
+}
+
+// mergeTaskPull has the scripted merger merge one task's pull request and relay GitHub's event.
+func (r *tasksRig) mergeTaskPull(step taskStep) int {
+	t := r.t
+	t.Helper()
 	number := r.openPullOf(step.branch)
 	if number == 0 {
 		t.Fatalf("the merger of task %s is given its merge with no pull request open on %s", step.task, step.branch)
@@ -1479,8 +1488,7 @@ func (r *tasksRig) mergeOf(step taskStep) {
 		t.Fatal(err)
 	}
 	r.publish(fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(r.issueRepo()), number), "github", fmt.Sprintf("pr-%d-merged", number), string(payload))
-	r.waitPhase(phase.Done)
-	r.done = true
+	return number
 }
 
 // diagnose is what the rig saw, for a failure: the tasks as the store holds them, the order the
