@@ -173,9 +173,10 @@
 // a dollar quote and outside any block with an exception clause, a statement written out or an
 // execute with no using of a plain-shape template whose names are literal and whose arguments are
 // each a declared variable or a string or number constant with no type, ::, cast or collate.
-// CheckAdded judges each such statement as a top-level statement, under the waiver before its do,
-// and each table it changes counts as a table of the base from it on, since a branch of the body
-// decides whether it ran; a function's body is never lifted, and every other rule holds the whole
+// CheckAdded judges each such statement as a top-level statement, under a waiver that the entry's
+// reason stands as, and each table it changes counts as a table of the base from it on, since a
+// branch of the body decides whether it ran; a function's body is never lifted, and every other
+// rule holds the whole
 // text. Every name is public's, so it keeps one map of public's tables by name: the base's, as its
 // text leaves them (a top-level rename or drop takes the old name away), then each table the change
 // creates, drops or renames, in order. A create table if not exists, a temporary table and a table
@@ -186,29 +187,36 @@
 // before each statement it judges by size, which meets every other way rows reach it. A name the
 // map does not hold, and a placeholder, counts as a table of the base. An attach or a partition of
 // that makes a partition tree deeper than one level is refused at any size, from the base's replay
-// and the change, in either order, and so are an attach or a partition of whose bound holds
-// anything but literals, minvalue, maxvalue or default (a template's %s or %L reads as a literal),
-// and a create or alter domain whose check or default calls a function outside pg_catalog or one of
-// [RunsQuery]'s. It reads an index's name against each index a base statement
-// builds, names by its constraint, renames to or renames a constraint to, and each name PostgreSQL
-// gives a base table's key (<table>_pkey, <table>_…_key, <table>_…_excl). On a table of the base it
+// and the change, in either order, and so are a create or alter domain whose check or default
+// applies, by a call, an operator or a cast, a function outside pg_catalog or one of [RunsQuery]'s,
+// other than nextval, currval and setval, and a create or alter of an operator, an operator class
+// or family, a cast, an aggregate, or a type that names a function. It reads an index's name
+// against each index a base statement builds, names by its constraint, renames to or renames a
+// constraint to, and each name PostgreSQL gives a base table's key (<table>_pkey, <table>_…_key,
+// <table>_…_excl). On a table of the base it
 // refuses a non-unique index build without concurrently but on only a partitioned table, a reindex
 // table, and a reindex index of any index but one the change alone built by that name on a table it
 // creates. Each of these has a marked build as its route, and no comment changes them, a
 // -- squawk-ignore line among them. A unique index build without concurrently, a unique constraint
 // and an inline unique, whose other route is a marked unique build, a primary-key or exclusion
-// constraint (an added primary-key column among them), an attach partition and an alter index
-// other than set, reset or rename of an index the change did not build on a table it creates have
-// no cheap route on a table of the base. A rewrite (set expression, set logged or unlogged, set
-// access method), a column type change, an added column that is stored generated, identity, of a
-// serial type or with a default calling a function other than now, statement_timestamp and
-// transaction_timestamp, and cluster have none on any table, one the change creates included,
-// since each can widen a table the change filled after the guard measured it and then rebuild every
-// index of the table over the wider heap. Each of them passes only where a
+// constraint (an added primary-key column among them) and an alter index other than set, reset or
+// rename of an index the change did not build on a table it creates have no cheap route on a table
+// of the base. A rewrite (set expression, set logged or unlogged, set access method), a column type
+// change, an added column that is stored generated, identity, of a serial type or with a default
+// calling a function other than now, statement_timestamp and transaction_timestamp, and cluster
+// have none on any table, one the change creates included, since each can widen a table the change
+// filled after the guard measured it and then rebuild every index of the table over the wider heap.
+// Nor do, on any table, each attach partition, partition of and reindex, which build indexes from
+// the definitions the catalog holds, and a statement that names a function outside pg_catalog or
+// one of [RunsQuery]'s, other than nextval, currval and setval, in an expression PostgreSQL stores
+// and runs again ([Placed.NamedFunctions]: an index's expression or predicate, on only too, an
+// exclusion element, a constraint, a default, a generated column, a type change's using, a
+// partition key or bound; not a policy's using or with check). Each of them passes only where a
 // -- pgmigrate:large-table-reviewed <reason> comment stands between the end of the statement before
 // it and its first token; its reason says that the table stays below the guard's bound in
-// production, after the statement for a rewrite or cluster, or, for a table above the bound before
-// the statement, that the release accepts the guard's refusal, and the guard judges the statement
+// production, through the statement for a rewrite, a cluster, a statement that names such a
+// function or a build from stored definitions, or, for a table above the bound before the
+// statement, that the release accepts the guard's refusal, and the guard judges the statement
 // at the step either way. A key that a waived unique key of any form adds is one a later migration
 // may name only where no marked build declares the same key: the store's later-migrations rule
 // counts a marked build's key as that build's whatever other unique key also holds it.

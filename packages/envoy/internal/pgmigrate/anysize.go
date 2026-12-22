@@ -19,20 +19,20 @@ import (
 // body and in a do body written in a '…' or E'…' literal (statementReader.bodyOffset). ValueArgs
 // says that each argument of a template's format call is a variable or a literal
 // (valueArguments), Using that the template's execute has a using clause, and Handled that a
-// PL/pgSQL block with an exception clause holds the statement, at any depth. FoldedCalls are the
-// functions outside pg_catalog that a statement building an index or rewriting a table calls with
-// arguments that name no column (stmt.foldedCalls), which PostgreSQL can run once while it plans the
-// statement, before its build.
+// PL/pgSQL block with an exception clause holds the statement, at any depth. NamedFunctions are the
+// functions outside pg_catalog, and pg_catalog's that run a query or read a relation given to them,
+// that the statement names in an expression PostgreSQL stores and runs again or runs inside the
+// statement (stmt.namedFunctions), which CheckAdded asks a reviewer to read.
 type Placed struct {
-	Statement   Statement
-	InBody      bool
-	Function    bool
-	Template    bool
-	At          int
-	ValueArgs   bool
-	Using       bool
-	Handled     bool
-	FoldedCalls []string
+	Statement      Statement
+	InBody         bool
+	Function       bool
+	Template       bool
+	At             int
+	ValueArgs      bool
+	Using          bool
+	Handled        bool
+	NamedFunctions []string
 }
 
 // ReadPlaced reads sql as ReadStatementsAndCalls does, each statement with its place.
@@ -53,7 +53,7 @@ func (r *statementReader) placed(offset int) []Placed {
 			at -= offset
 		}
 		placed[i] = Placed{Statement: st, InBody: within(r.bodies, i), Function: within(r.functions, i), Template: r.templated(i),
-			At: at, ValueArgs: within(r.valued, i), Using: within(r.usings, i), Handled: within(r.handled, i), FoldedCalls: r.folded[i]}
+			At: at, ValueArgs: within(r.valued, i), Using: within(r.usings, i), Handled: within(r.handled, i), NamedFunctions: r.named[i]}
 	}
 	return placed
 }
@@ -221,42 +221,46 @@ func functionSettingRefusal(setting string) string {
 const (
 	schemaRefusal   = "a create schema, which makes a schema outside public: " + fixPublic
 	conflictRefusal = "an execute template of a data statement whose on conflict table, conflict target or constraint is a placeholder, by which a later migration's reliance on a marked build's key is judged: write them in the template's text, or " + fixTopLevel
-	boundRefusal    = "an attach or a partition of whose bound holds anything but literals, minvalue, maxvalue or default, an expression PostgreSQL evaluates in the statement, after the guard's measure of the partition and before it builds the parent's indexes on it: " + fixBound
-	fixBound        = "write the bound as literals, minvalue, maxvalue or default"
 )
 
-// ComputedBound says whether st, an attach or a create table … partition of, has a bound that
-// holds anything but literals, minvalue, maxvalue or default (boundRefusal).
-func ComputedBound(st Statement) bool {
-	switch s := st.(type) {
-	case CreateTable:
-		return s.refusal == boundRefusal
-	case AttachPartition:
-		return s.refusal == boundRefusal
-	}
-	return false
+// fixNamedCall is the fix of a statement that makes or changes an object through which a later
+// statement runs a function it does not name (functionObjectRefusal).
+const fixNamedCall = "call the function by its name in the statement that needs it, and use pg_catalog's operators, operator classes and families, casts, aggregates and types"
+
+// functionObjectRefusal is the refusal of a statement that what says it does: it makes or changes
+// an operator, an operator class or family, a cast, an aggregate or a type that names a function.
+// A later statement then runs that function without naming it, inside the statement and before
+// its build, where CheckAdded asks no reviewer to read it (Placed.NamedFunctions) and the guard's
+// measure before the statement cannot see what it writes.
+func functionObjectRefusal(what string) string {
+	return "a statement that " + what + ", so a later statement runs that function without naming it, inside the statement and before its build: " + fixNamedCall
 }
 
-// fixDomainCalls is the fix of a domain whose check or default calls a function outside pg_catalog
-// or one that runs a query (domainRefusal).
-const fixDomainCalls = "check and default the domain with pg_catalog functions that run no query, and move what another function does to a statement of the migration"
+// FunctionObject says whether st makes or changes an operator, an operator class or family, a
+// cast, an aggregate or a type that names a function (functionObjectRefusal).
+func FunctionObject(st Statement) bool {
+	s, ok := st.(NoTable)
+	return ok && strings.HasSuffix(s.refusal, ": "+fixNamedCall)
+}
 
-// domainRefusal is the refusal of a domain whose check or default calls one of calls, the
-// functions they call, outside pg_catalog or among RunsQuery's, or "": PostgreSQL runs a domain's
-// check and default wherever it converts a value to the domain, inside a statement and before its
-// build. A public name of no pg_catalog function's is outside pg_catalog, since no migration
-// defines a function under a pg_catalog function's name (definitionRefusal).
-func domainRefusal(calls []string) string {
-	for _, call := range calls {
-		if !catalogFunctionNames[call] || queryFunctions[call] {
-			return "a domain whose check or default calls " + call + ", a function outside pg_catalog or one that runs a query or reads a relation given to it, which PostgreSQL runs wherever it converts a value to the domain, inside a statement and before its build: " + fixDomainCalls
-		}
+// fixDomainCalls is the fix of a domain whose check or default applies a function outside
+// pg_catalog or one that runs a query (domainRefusal).
+const fixDomainCalls = "check and default the domain with pg_catalog functions that run no query, pg_catalog's operators and casts to pg_catalog's types, and move what another function does to a statement of the migration"
+
+// domainRefusal is the refusal of a domain whose check or default applies each of applied, a
+// function outside pg_catalog or among RunsQuery's, by a call, an operator or a cast
+// (stmt.appliedFunctions), or "" for none: PostgreSQL runs a domain's check and default wherever
+// it converts a value to the domain, inside a statement and before its build.
+func domainRefusal(applied []string) string {
+	if len(applied) == 0 {
+		return ""
 	}
-	return ""
+	return "a domain whose check or default " + applied[0] + ", which PostgreSQL runs wherever it converts a value to the domain, inside a statement and before its build: " + fixDomainCalls
 }
 
 // CallingDomain says whether st, a create, alter or drop domain of public, gives its domain a check
-// or a default that calls a function outside pg_catalog or one that runs a query (domainRefusal).
+// or a default that applies a function outside pg_catalog or one that runs a query
+// (domainRefusal).
 func CallingDomain(st Statement) bool {
 	s, ok := st.(AlterDomain)
 	return ok && s.refusal != "" && textRefusal(s) == s.refusal
@@ -363,7 +367,9 @@ func AnySizeRefusal(p Placed) string {
 
 // textRefusal is the rule of AnySizeRefusal st's own text meets, whatever its place, or "": a
 // guarded setting, a temporary relation or one outside public, a definition outside public or
-// under a pg_catalog name, and an execute template's on conflict placeholder.
+// under a pg_catalog name, a domain that applies a function outside pg_catalog, an object through
+// which a later statement runs a function it does not name, and an execute template's on
+// conflict placeholder.
 func textRefusal(st Statement) string {
 	relations := func(how string, names ...RelationName) string {
 		for _, n := range names {
@@ -387,7 +393,7 @@ func textRefusal(st Statement) string {
 	case DML:
 		return cmp.Or(s.refusal, relations("writes", s.Writes...))
 	case CreateTable:
-		return cmp.Or(s.refusal, relationRefusal("creates", s.Table, s.Temporary), relations("alters", s.PartitionOf), relations("alters", s.Inherits...))
+		return cmp.Or(relationRefusal("creates", s.Table, s.Temporary), relations("alters", s.PartitionOf), relations("alters", s.Inherits...))
 	case CreateFunction:
 		return cmp.Or(s.refusal, definitionRefusal("function or procedure", s.Name))
 	case AlterFunction:
@@ -434,7 +440,7 @@ func textRefusal(st Statement) string {
 	case UnclassifiedAlter:
 		return relations("alters", s.Table, s.Inherits)
 	case AttachPartition:
-		return cmp.Or(s.refusal, relations("alters", s.Table, s.Partition))
+		return relations("alters", s.Table, s.Partition)
 	case AlterIndexOther:
 		return relations("alters", s.Index)
 	}
@@ -694,6 +700,12 @@ var catalogTypeNames = wordSet(`
 	regoper regoperator regproc regprocedure regrole regtype table_am_handler text tid time
 	timestamp timestamptz timetz trigger tsm_handler tsmultirange tsquery tsrange tstzmultirange
 	tstzrange tsvector txid_snapshot unknown uuid varbit varchar void xid xid8 xml`)
+
+// catalogOperatorNames are the names of PostgreSQL 18's pg_catalog operators (pg_operator).
+var catalogOperatorNames = wordSet(`
+	!! !~ !~* !~~ !~~* # ## #- #> #>> % & && &< &<| &> * *< *<= *<> *= *> *>= + - -> ->> -|- / < <-> <<
+	<<= <<| <= <> <@ <^ = > >= >> >>= >^ ? ?# ?& ?- ?-| ?| ?|| @ @-@ @> @? @@ @@@ ^ ^@ | |&> |/ |>> ||
+	||/ ~ ~* ~<=~ ~<~ ~= ~>=~ ~>~ ~~ ~~*`)
 
 // catalogFunctionNames are the names of PostgreSQL 18's pg_catalog functions and procedures
 // (pg_proc), aggregates and window functions among them.

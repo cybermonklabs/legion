@@ -439,8 +439,10 @@ const (
 	pathRoute         = "give way to an object of `public` and names that need no path"
 	treeRoute         = "make the partition a partition of the tree's root"
 	backslashRoute    = "write the string as an `E'…'` literal with the backslash doubled"
-	literalBoundRoute = "write the partition's bound as literals, `minvalue`, `maxvalue` or `default`"
 	domainCallRoute   = "check and default the domain with `pg_catalog` functions that run no query"
+	callByNameRoute   = "call the function by its name in the statement that needs it"
+	namedCallRoute    = "PostgreSQL runs that function inside the statement, and again wherever it runs the expression the statement stores"
+	storedBuildRoute  = "it builds indexes from the definitions the catalog holds and runs each function they name"
 	waiver            = "-- pgmigrate:large-table-reviewed t stays below 64 MiB in production\n"
 )
 
@@ -501,32 +503,36 @@ func requireAdded(t *testing.T, base, added map[string]string, admitted Admitted
 // placeholder for a whole constraint or for an on conflict table, a composite type's attribute
 // change, a rename or schema move of a function, a rename of a schema, a temporary relation, a
 // relation, a schema or a function of another schema, a change of search_path or
-// standard_conforming_strings, a definition under a pg_catalog name and a backslash before a quote
-// in a body. A table the change creates takes every form a top-level statement runs but a rewrite
-// and a cluster, which need the waiver on every table, since the run may fill a table it creates
-// before the statement: a volatile default after a fill from generate_series, a cluster, a type
-// change, set logged and an identity column are refused there without the waiver and pass with it,
-// while a primary key and a unique key there need none. A trigger's execute function and the alter
-// role template run nothing the reader cannot read, and the forms the open pull requests write
-// pass. Above Dispatch's embedded set as the base, the forward migration of the revert of
-// 20261221081302 that store/README.md names, the three down files in its order, passes by the
-// checksum of its tokens on the list of landed texts, under a version of its own, its unreadable
-// execute and its body's DDL included, and so does the same text with a comment changed; with no
-// list, under an entry that is no landed text's, or with a statement changed, it is refused. A
-// table the change creates counts as the base's once that admitted text changes it, since
-// CheckAdded does not follow its bodies. A do body that computes a check's bound from t's rows and
-// adds the check through a plain-shape template is refused with both fixes, the top level or an
-// entry on the list, and passes with its entry, by its version and the checksum of its text, which
-// lifts only that refusal: the body's DDL is then judged as a top-level statement, so a %I for its
-// table, a plain build of t at top level and a unique constraint of t in the body without the
-// waiver are refused, and an entry of an earlier text or of another version lifts nothing. A
-// partition such a body creates counts as the base's, since a branch of the body decides whether
-// it ran. An entry lifts nothing in a body written in a '…' literal, whose fix is a dollar quote,
-// nor a template whose %L is a function call or a typed constant, which passes with the call's
-// value in a variable, nor an execute with a using, nor DDL in a block with an exception clause.
-// An attach or a partition of whose bound is a call or a typed constant, and a domain whose check
-// calls a function of public, are refused at any size; a literal bound and a check calling
-// pg_catalog's pass. A default that calls a function an earlier added migration defines stable
+// standard_conforming_strings, a definition under a pg_catalog name, an operator and a backslash
+// before a quote in a body. A table the change creates takes every form a top-level statement runs
+// but a rewrite, a cluster, a statement that names a function outside pg_catalog in an expression
+// it stores, and an attach, a partition of or a reindex, which need the waiver on every table,
+// since the run may fill a table it creates before the statement or a function the statement runs
+// may fill it inside: a volatile default after a fill from generate_series, a cluster, a type
+// change, set logged, an identity column, an index whose expression calls public.imm, on only
+// too, an attach whose bound calls public.fill_t(), a plain attach, a partition of and a reindex
+// are refused there without the waiver and pass with it, while a primary key and a unique key
+// there need none. A trigger's execute function, a policy's using and with check that call a
+// function of public, and the alter role template run nothing the reader cannot read, and the
+// forms the open pull requests write pass. Above Dispatch's embedded set as the base, the forward
+// migration of the revert of 20261221081302 that store/README.md names, the three down files in
+// its order, passes by the checksum of its tokens on the list of landed texts, under a version of
+// its own, its unreadable execute and its body's DDL included, and so does the same text with a
+// comment changed; with no list, under an entry that is no landed text's, or with a statement
+// changed, it is refused. A table the change creates counts as the base's once that admitted text
+// changes it, since CheckAdded does not follow its bodies. A do body that computes a check's bound
+// from t's rows and adds the check through a plain-shape template is refused with both fixes, the
+// top level or an entry on the list, and passes with its entry, by its version and the checksum of
+// its text, which lifts only that refusal: the body's DDL is then judged as a top-level statement
+// under the entry, whose reason stands as its waiver, so a unique constraint of t in the body
+// passes, while a %I for its table and a plain build of t at top level are refused, and an entry
+// of an earlier text or of another version lifts nothing. A partition such a body creates counts
+// as the base's, since a branch of the body decides whether it ran. An entry lifts nothing in a
+// body written in a '…' literal, whose fix is a dollar quote, nor a template whose %L is a
+// function call or a typed constant, which passes with the call's value in a variable, nor an
+// execute with a using, nor DDL in a block with an exception clause. A domain whose check calls a
+// function of public or applies an operator of public is refused at any size; a check calling
+// pg_catalog's passes. A default that calls a function an earlier added migration defines stable
 // needs the waiver. A function's body is never lifted: a listed text that defines one running DDL,
 // and a listed text that calls it, are refused.
 func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *testing.T) {
@@ -585,6 +591,7 @@ func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *test
 	}
 	execute := refusedAt + "runs an execute: "
 	const fillW = "create table w (c int);\ninsert into w select g from generate_series(1, 10) g;\n"
+	const immFunction = "create function imm(integer) returns integer language sql immutable as $f$ select $1 $f$;\n"
 	for _, row := range []struct {
 		name     string
 		base     map[string]string
@@ -645,6 +652,10 @@ func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *test
 		{name: "a waived index alter", added: one(waiver + "alter index t_c set tablespace pg_default;\n")},
 		{name: "a default of now", added: one("alter table t add column w timestamptz default now();\n")},
 		{name: "a default of current_timestamp", added: one("alter table t add column w2 timestamptz default current_timestamp;\n")},
+		{name: "a default of nextval in a table the change creates and as a base table's column default, with no waiver", added: one("create sequence graph_commit_position_seq;\n" +
+			"create table w (id bigint default nextval('public.graph_commit_position_seq'));\nalter table t alter column c set default pg_catalog.nextval('public.graph_commit_position_seq'::regclass);\n")},
+		{name: "an added column whose default calls nextval, with no waiver", added: one("create sequence s;\nalter table t add column n bigint default nextval('s');\n"),
+			refused: []string{refusedAt + "runs add column n with a default that calls nextval on t,", waiverRoute}},
 		{name: "a column of text", added: one("alter table t add column x text;\n")},
 		{name: "a column of an enum the change creates", added: one("create type mood as enum ('a');\nalter table t add column m mood;\n")},
 		{name: "a trigger's execute function", added: one("create trigger g before insert on t for each row execute function f();\n")},
@@ -655,10 +666,16 @@ func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *test
 			"alter default privileges revoke all on tables from ib_reader;\nalter table t enable row level security;\n" +
 			"create function ib_f(text) returns int language sql as $f$ select 1 $f$;\nalter function ib_f(text) security definer set search_path = public, pg_temp;\n" +
 			"create sequence ib_seq;\nalter sequence ib_seq owned by t.c;\n")},
+		{name: "a policy whose using and with check call a function of public", added: one("create policy t_own on t using (public.ib_owner(c)) with check (public.ib_owner(c));\nalter policy t_own on t using (public.ib_owner(k));\n")},
 		{name: "a plain build of a table the migration creates", added: one("create table u (c int);\ncreate index u_c on u (c);\n")},
-		{name: "a reindex of an index the migration builds on a table it creates", added: one("create table u (c int);\ncreate index u_c on u (c);\nreindex index u_c;\n")},
-		{name: "a reindex of an index the migration builds and renames", added: one("create table u (c int);\ncreate index u_c on u (c);\nalter index u_c rename to u_c2;\nreindex index u_c2;\n")},
-		{name: "a reindex after a swap of index names", added: one("create table u (c int);\ncreate index u_c on u (c);\nalter index u_c rename to u_old;\nalter index t_c rename to u_c;\nreindex index u_c;\n"), refused: []string{refusedAt + "runs reindex index u_c,", reindexRoute}},
+		{name: "a reindex of an index the migration builds on a table it creates, with no waiver", added: one("create table u (c int);\ncreate index u_c on u (c);\nreindex index u_c;\n"),
+			refused: []string{refusedAt + "runs reindex index u_c, an index the change built on a table it creates: ", storedBuildRoute, waiverRoute}},
+		{name: "a waived reindex of an index the migration builds on a table it creates", added: one("create table u (c int);\ncreate index u_c on u (c);\n" + waiver + "reindex index u_c;\n")},
+		{name: "a reindex table of a table the migration creates, with no waiver", added: one("create table u (c int);\nreindex table u;\n"),
+			refused: []string{refusedAt + "runs reindex table u, a table the change creates: ", storedBuildRoute, waiverRoute}},
+		{name: "a waived reindex table of a table the migration creates", added: one("create table u (c int);\n" + waiver + "reindex table u;\n")},
+		{name: "a waived reindex of an index the migration builds and renames", added: one("create table u (c int);\ncreate index u_c on u (c);\nalter index u_c rename to u_c2;\n" + waiver + "reindex index u_c2;\n")},
+		{name: "a waived reindex after a swap of index names", added: one("create table u (c int);\ncreate index u_c on u (c);\nalter index u_c rename to u_old;\nalter index t_c rename to u_c;\n" + waiver + "reindex index u_c;\n"), refused: []string{refusedAt + "runs reindex index u_c,", reindexRoute}},
 		{name: "a plain build of a table an earlier added migration creates", added: map[string]string{"0002_u.up.sql": "create table u (c int);\n", "0003_u_c.up.sql": "create index u_c on u (c);\n"}},
 
 		{name: "a composite type's attribute change", added: one("alter type ib_comp add attribute b int;\n"), refused: []string{refusedAt + "runs alter type ib_comp with an attribute change: ", anySize, "create a new type, and a column of it by the new-column route"}},
@@ -745,9 +762,7 @@ func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *test
 		{name: "the same with its entry", added: one(boundText), admitted: boundEntry(boundText)},
 		{name: "the same with its entry and the template's table written as %I", added: one(namedBoundText), admitted: boundEntry(namedBoundText), refused: []string{refusedAt + "runs ", anySize, inBodyRoute}},
 		{name: "the same with its entry and a plain build of t at top level", added: one(boundAndBuildText), admitted: boundEntry(boundAndBuildText), refused: []string{refusedAt + "runs create index t_c on t,", buildRoute}},
-		{name: "the same with its entry and a unique constraint of t in the body, with no waiver", added: one(uniqueBoundText), admitted: boundEntry(uniqueBoundText),
-			refused: []string{refusedAt + "adds a unique constraint u to t, a table of its base", uniqueRoute, uniqueWaiverRoute}},
-		{name: "the same under the waiver", added: one(waiver + uniqueBoundText), admitted: boundEntry(waiver + uniqueBoundText)},
+		{name: "the same with its entry and a unique constraint of t in the body, the entry standing as its waiver", added: one(uniqueBoundText), admitted: boundEntry(uniqueBoundText)},
 		{name: "a plain build of a partition a listed do body creates", added: one(partitionText), admitted: boundEntry(partitionText),
 			refused: []string{refusedAt + "runs create index p_next_id on p_next, a table of its base", buildRoute}},
 		{name: "a do body's bound written in a '…' literal, with its entry", added: one(quotedBoundText), admitted: boundEntry(quotedBoundText),
@@ -761,14 +776,36 @@ func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *test
 			refused: []string{refusedAt + "runs ", anySize, "pass the template only variables and literals"}},
 		{name: "a body's DDL in a block with an exception clause, with its entry", added: one(handledText), admitted: boundEntry(handledText),
 			refused: []string{refusedAt + "runs ", anySize, "move the statement out of the exception block"}},
-		{name: "an attach whose bound calls a function", added: one("create table q (id int);\nalter table p attach partition q for values in (public.fill_t());\n"),
-			refused: []string{refusedAt + "runs ", anySize, literalBoundRoute}},
-		{name: "a partition of whose bound is a typed constant", added: one("create table q partition of p for values in ('2'::int);\n"),
-			refused: []string{refusedAt + "runs ", anySize, literalBoundRoute}},
-		{name: "a partition of whose bound is a literal", added: one("create table q partition of p for values in (2);\n")},
+		{name: "an index on a table the change creates whose expression calls public.imm, which an earlier added migration defines, with no waiver", added: map[string]string{
+			"0002_imm.up.sql": immFunction, "0003_w.up.sql": "create table w (c int);\ncreate index w_imm on w ((c + public.imm(0)));\n"},
+			refused: []string{"REFUSED 0003_w.up.sql runs create index w_imm on w, which names imm, ", namedCallRoute, waiverRoute}},
+		{name: "the imm index under the waiver", added: map[string]string{"0002_imm.up.sql": immFunction, "0003_w.up.sql": "create table w (c int);\n" + waiver + "create index w_imm on w ((c + public.imm(0)));\n"}},
+		{name: "an index on only a partitioned table the change creates whose expression calls public.imm, with no waiver", added: map[string]string{
+			"0002_imm.up.sql": immFunction, "0003_pw.up.sql": "create table pw (c int) partition by list (c);\ncreate index pw_imm on only pw ((c + public.imm(0)));\n"},
+			refused: []string{"REFUSED 0003_pw.up.sql runs create index pw_imm on only pw, which names imm, ", namedCallRoute, waiverRoute}},
+		{name: "the on only imm index under the waiver", added: map[string]string{"0002_imm.up.sql": immFunction, "0003_pw.up.sql": "create table pw (c int) partition by list (c);\n" + waiver + "create index pw_imm on only pw ((c + public.imm(0)));\n"}},
+		{name: "an attach of a table the change creates to a keyed partitioned table it creates, whose bound calls public.fill_t(), with no waiver",
+			added:   one("create table pk (id int primary key) partition by list (id);\ncreate table q (id int);\nalter table pk attach partition q for values in (public.fill_t());\n"),
+			refused: []string{refusedAt + "attaches to pk the partition q, a table the change creates: ", storedBuildRoute, waiverRoute}},
+		{name: "the fill_t attach under the waiver", added: one("create table pk (id int primary key) partition by list (id);\ncreate table q (id int);\n" + waiver + "alter table pk attach partition q for values in (public.fill_t());\n")},
+		{name: "a plain attach of a table the change creates to a partitioned table it creates, with no waiver", added: one("create table pc (id int) partition by list (id);\ncreate table q (id int);\nalter table pc attach partition q for values in (1);\n"),
+			refused: []string{refusedAt + "attaches to pc the partition q, a table the change creates: ", storedBuildRoute, waiverRoute}},
+		{name: "the plain attach under the waiver", added: one("create table pc (id int) partition by list (id);\ncreate table q (id int);\n" + waiver + "alter table pc attach partition q for values in (1);\n")},
+		{name: "a partition of a partitioned table the change creates, with no waiver", added: one("create table pc (id int) partition by list (id);\ncreate table pc1 partition of pc for values in (1);\n"),
+			refused: []string{refusedAt + "creates pc1 as a partition of pc: ", storedBuildRoute, waiverRoute}},
+		{name: "the partition under the waiver", added: one("create table pc (id int) partition by list (id);\n" + waiver + "create table pc1 partition of pc for values in (1);\n")},
+		{name: "a partition of a table of the base whose bound is a typed constant, with no waiver", added: one("create table q partition of p for values in ('2'::int);\n"),
+			refused: []string{refusedAt + "creates q as a partition of p: ", storedBuildRoute, waiverRoute}},
+		{name: "the base table's partition under the waiver", added: one(waiver + "create table q partition of p for values in ('2'::int);\n")},
 		{name: "a domain whose check calls a function of public", added: one("create domain dk as integer check (public.fill_t() is not null);\n"),
 			refused: []string{refusedAt + "runs ", anySize, domainCallRoute}},
+		{name: "a domain whose check applies an operator of public", added: one("create domain dk as integer check (value operator(public.===) 0);\n"),
+			refused: []string{refusedAt + "runs ", "applies the operator public.===", anySize, domainCallRoute}},
 		{name: "a domain whose check calls pg_catalog's", added: one("create domain dk as text check (lower(value) = value);\n")},
+		{name: "an operator", added: one("create operator public.=== (leftarg = integer, rightarg = integer, function = public.ib_eq);\n"),
+			refused: []string{refusedAt + "runs create operator: ", anySize, callByNameRoute}},
+		{name: "a waived cast", added: one(waiver + "create cast (integer as ib_c) with function ib_to_c(integer);\n"),
+			refused: []string{refusedAt + "runs create cast: ", anySize, callByNameRoute}},
 		{name: "a default that calls a function an earlier added migration defines stable", added: map[string]string{
 			"0002_g.up.sql": "create function g() returns int language sql stable as $f$ select 1 $f$;\n",
 			"0003_z.up.sql": "alter table t add column z int default public.g();\n"},
@@ -793,27 +830,27 @@ func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *test
 	}
 }
 
-// A reindex index passes only where its index is known, the change builds an index of that name on
-// a table it creates, and the base holds no index of that name: an unnamed build matches no name,
-// so a reindex by the name PostgreSQL gives it is refused, and so is a reindex of the change's own
-// index named as a constraint of the base is renamed to. The controls build u_c_idx by name, and
-// the change's own index against a base without that rename.
+// A reindex index passes under the waiver only where its index is known, the change builds an
+// index of that name on a table it creates, and the base holds no index of that name: an unnamed
+// build matches no name, so a reindex by the name PostgreSQL gives it is refused, and so is a
+// reindex of the change's own index named as a constraint of the base is renamed to. The controls
+// build u_c_idx by name, and the change's own index against a base without that rename.
 func TestCheckAddedMatchesNoUnknownIndex(t *testing.T) {
 	t.Parallel()
 	const things = "create table things (c int primary key);\ncreate index things_c on things (c);\nalter index things_c rename to things_c2;\ncreate index things_d on things (c);\n"
 	base := map[string]string{"0001_t.up.sql": things}
 	withRename := map[string]string{"0001_t.up.sql": things, "0002_k.up.sql": "alter table things add constraint things_c_k unique (c);\nalter table things rename constraint things_c_k to things_c_uniq;\n"}
 	withoutRename := map[string]string{"0001_t.up.sql": things, "0002_k.up.sql": "alter table things add constraint things_c_k unique (c);\n"}
-	ownIndex := map[string]string{"0003_u.up.sql": "create table u (c int);\ncreate index things_c_uniq on u (c);\nreindex index things_c_uniq;\n"}
+	ownIndex := map[string]string{"0003_u.up.sql": "create table u (c int);\ncreate index things_c_uniq on u (c);\n" + waiver + "reindex index things_c_uniq;\n"}
 	for _, row := range []struct {
 		name    string
 		base    map[string]string
 		added   map[string]string
 		refused []string
 	}{
-		{name: "a reindex of an unnamed build's index by the name PostgreSQL gives it", added: map[string]string{"0003_u.up.sql": "create table u (c int);\ncreate index on u (c);\nreindex index u_c_idx;\n"},
+		{name: "a reindex of an unnamed build's index by the name PostgreSQL gives it", added: map[string]string{"0003_u.up.sql": "create table u (c int);\ncreate index on u (c);\n" + waiver + "reindex index u_c_idx;\n"},
 			refused: []string{"REFUSED 0003_u.up.sql runs reindex index u_c_idx,", reindexRoute}},
-		{name: "a reindex of the index built by name", added: map[string]string{"0003_u.up.sql": "create table u (c int);\ncreate index u_c_idx on u (c);\nreindex index u_c_idx;\n"}},
+		{name: "a reindex of the index built by name", added: map[string]string{"0003_u.up.sql": "create table u (c int);\ncreate index u_c_idx on u (c);\n" + waiver + "reindex index u_c_idx;\n"}},
 		{name: "a reindex of the change's own index named as a base constraint is renamed to", base: withRename, added: ownIndex,
 			refused: []string{"REFUSED 0003_u.up.sql runs reindex index things_c_uniq,", reindexRoute}},
 		{name: "the same against a base without the rename", base: withoutRename, added: ownIndex},
@@ -904,17 +941,17 @@ func TestCheckAddedReplaysTheBasesTopLevelRenamesAndDrops(t *testing.T) {
 
 // A table the change creates counts as a table of the base once rows of the base reach it, so a
 // plain build on it is refused with a marked build as its route: once the change attaches a table
-// of the base to it as a partition (under a waiver) or makes one its inheritance child, or a
-// statement of the change writes rows into it from a table of the base (create table as, select
-// into, insert … select, update … from), or into a partition of it that the change attached; a
-// detach does not take that back. A create table if not exists never makes its table the change's,
-// a partition of a table of the base included. A plain build passes on a partitioned or
-// inheritance parent whose children the change creates too, on a plain partition the change
-// creates of a table of the base, and on a table the change fills with literal values or from a
-// table it creates. An attach or a partition of that makes a partition tree deeper than one level
-// is refused at any size, in either order, and against the base's own tree: a partition of a
-// partition of the base, and a partitioned table of the base attached as a partition. A partition
-// of the base's root passes.
+// of the base to it as a partition or makes one its inheritance child, or a statement of the change
+// writes rows into it from a table of the base (create table as, select into, insert … select,
+// update … from), or into a partition of it that the change attached; a detach does not take that
+// back. A create table if not exists never makes its table the change's, a partition of a table of
+// the base included. A plain build passes on a partitioned or inheritance parent whose children
+// the change creates too, on a plain partition the change creates of a table of the base, and on a
+// table the change fills with literal values or from a table it creates. Each attach and partition
+// of stands under the waiver, which each needs. An attach or a partition of that makes a partition
+// tree deeper than one level is refused at any size, in either order, and against the base's own
+// tree: a partition of a partition of the base, and a partitioned table of the base attached as a
+// partition. A partition of the base's root passes.
 func TestCheckAddedCountsACreatedTableAsTheBasesOnceRowsOfTheBaseReachIt(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{"0001_l.up.sql": "create table l (c int);\ncreate table lm (c int) partition by list (c);\n" +
@@ -932,7 +969,7 @@ func TestCheckAddedCountsACreatedTableAsTheBasesOnceRowsOfTheBaseReachIt(t *test
 			refused: []string{refusedAt + "runs create index ip_c on ip,", buildRoute}},
 		{name: "a detach at top level, which CI does not follow back, before a build on the parent", added: "create table p (c int) partition by list (c);\n" + waiver + "alter table p attach partition l for values in (1);\nalter table p detach partition l;\ncreate index on p (c);\n",
 			refused: []string{refusedAt + "runs create index on p, a table of its base:", buildRoute}},
-		{name: "a create table if not exists of a partition of a base table, then a plain build on it", added: "create table if not exists lm1 partition of lm for values in (1);\ncreate index lm1_c on lm1 (c);\n",
+		{name: "a create table if not exists of a partition of a base table, then a plain build on it", added: waiver + "create table if not exists lm1 partition of lm for values in (1);\ncreate index lm1_c on lm1 (c);\n",
 			refused: []string{refusedAt + "runs create index lm1_c on lm1,", buildRoute}},
 		{name: "a create table as of a base table, then a plain build on it", added: "create table t2 as select * from l;\ncreate index t2_c on t2 (c);\n",
 			refused: []string{refusedAt + "runs create index t2_c on t2,", buildRoute}},
@@ -942,27 +979,27 @@ func TestCheckAddedCountsACreatedTableAsTheBasesOnceRowsOfTheBaseReachIt(t *test
 			refused: []string{refusedAt + "runs create index t2_c on t2,", buildRoute}},
 		{name: "an update from a base table, then a plain build", added: "create table t2 (c int);\nupdate t2 set c = l.c from l;\ncreate index t2_c on t2 (c);\n",
 			refused: []string{refusedAt + "runs create index t2_c on t2,", buildRoute}},
-		{name: "an insert of a base table's rows into an attached partition, then a plain build on its parent", added: "create table p (c int) partition by list (c);\ncreate table q (c int);\nalter table p attach partition q for values in (1);\ninsert into q select c from l where c = 1;\ncreate index p_c on p (c);\n",
+		{name: "an insert of a base table's rows into an attached partition, then a plain build on its parent", added: "create table p (c int) partition by list (c);\ncreate table q (c int);\n" + waiver + "alter table p attach partition q for values in (1);\ninsert into q select c from l where c = 1;\ncreate index p_c on p (c);\n",
 			refused: []string{refusedAt + "runs create index p_c on p,", buildRoute}},
-		{name: "a partitioned table the change creates with a partition it creates", added: "create table p (c int) partition by range (c);\ncreate table p0 partition of p for values from (0) to (10);\ncreate index p_c on p (c);\n"},
-		{name: "a table the change creates attached to a partitioned table it creates", added: "create table p (c int) partition by range (c);\ncreate table q (c int);\nalter table p attach partition q for values from (0) to (10);\ncreate index p_c on p (c);\n"},
+		{name: "a partitioned table the change creates with a partition it creates", added: "create table p (c int) partition by range (c);\n" + waiver + "create table p0 partition of p for values from (0) to (10);\ncreate index p_c on p (c);\n"},
+		{name: "a table the change creates attached to a partitioned table it creates", added: "create table p (c int) partition by range (c);\ncreate table q (c int);\n" + waiver + "alter table p attach partition q for values from (0) to (10);\ncreate index p_c on p (c);\n"},
 		{name: "an inheritance parent the change creates with a child it creates", added: "create table ip (c int);\ncreate table ic () inherits (ip);\ncreate index ip_c on ip (c);\n"},
-		{name: "a plain create of a partition of a base table, then a plain build on it", added: "create table lm2 partition of lm for values in (2);\ncreate index lm2_c on lm2 (c);\n"},
+		{name: "a plain create of a partition of a base table, then a plain build on it", added: waiver + "create table lm2 partition of lm for values in (2);\ncreate index lm2_c on lm2 (c);\n"},
 		{name: "an insert of literal values, then a plain build", added: "create table t2 (c int);\ninsert into t2 values (1), (2);\ncreate index t2_c on t2 (c);\n"},
 		{name: "a create table as of a table the change creates, then a plain build on it", added: "create table u (c int);\ncreate table t2 as select * from u;\ncreate index t2_c on t2 (c);\n"},
-		{name: "an attach of a partition to a partition, the parent's attach first", added: "create table pp (c int, d int) partition by list (c);\ncreate table pq (c int, d int) partition by list (d);\nalter table pp attach partition pq for values in (1);\ncreate table pr (c int, d int);\nalter table pq attach partition pr for values in (1);\n",
+		{name: "an attach of a partition to a partition, the parent's attach first", added: "create table pp (c int, d int) partition by list (c);\ncreate table pq (c int, d int) partition by list (d);\n" + waiver + "alter table pp attach partition pq for values in (1);\ncreate table pr (c int, d int);\nalter table pq attach partition pr for values in (1);\n",
 			refused: []string{refusedAt + "attaches to pq the partition pr, which makes a partition tree deeper than one level, ", anySize, treeRoute}},
-		{name: "an attach of a partition to a partition, the partition's attach first", added: "create table pq (c int, d int) partition by list (d);\ncreate table pr (c int, d int);\nalter table pq attach partition pr for values in (1);\ncreate table pp (c int, d int) partition by list (c);\nalter table pp attach partition pq for values in (1);\n",
+		{name: "an attach of a partition to a partition, the partition's attach first", added: "create table pq (c int, d int) partition by list (d);\ncreate table pr (c int, d int);\n" + waiver + "alter table pq attach partition pr for values in (1);\ncreate table pp (c int, d int) partition by list (c);\nalter table pp attach partition pq for values in (1);\n",
 			refused: []string{refusedAt + "attaches to pp the partition pq, which makes a partition tree deeper than one level, ", anySize, treeRoute}},
-		{name: "a partition of a partition, the parent first", added: "create table pp (c int, d int) partition by list (c);\ncreate table pq partition of pp for values in (1) partition by list (d);\ncreate table pr partition of pq for values in (1);\n",
+		{name: "a partition of a partition, the parent first", added: "create table pp (c int, d int) partition by list (c);\n" + waiver + "create table pq partition of pp for values in (1) partition by list (d);\ncreate table pr partition of pq for values in (1);\n",
 			refused: []string{refusedAt + "creates pr as a partition of pq, which makes a partition tree deeper than one level, ", anySize, treeRoute}},
-		{name: "a partition of a partition, the partition first", added: "create table pq (c int, d int) partition by list (d);\ncreate table pr partition of pq for values in (1);\ncreate table pp (c int, d int) partition by list (c);\nalter table pp attach partition pq for values in (1);\n",
+		{name: "a partition of a partition, the partition first", added: "create table pq (c int, d int) partition by list (d);\n" + waiver + "create table pr partition of pq for values in (1);\ncreate table pp (c int, d int) partition by list (c);\nalter table pp attach partition pq for values in (1);\n",
 			refused: []string{refusedAt + "attaches to pp the partition pq, which makes a partition tree deeper than one level, ", anySize, treeRoute}},
 		{name: "an attach to a partition of the base", added: "create table lr (c int, d int);\nalter table lq attach partition lr for values in (1);\n",
 			refused: []string{refusedAt + "attaches to lq the partition lr, which makes a partition tree deeper than one level, ", anySize, treeRoute}},
 		{name: "a partitioned table of the base attached as a partition", added: "create table root (c int) partition by list (c);\n" + waiver + "alter table root attach partition lm for values in (1);\n",
 			refused: []string{refusedAt + "attaches to root the partition lm, which makes a partition tree deeper than one level, ", anySize, treeRoute}},
-		{name: "an attach to the base's root", added: "create table lr (c int, d int);\nalter table lp attach partition lr for values in (2);\n"},
+		{name: "an attach to the base's root", added: "create table lr (c int, d int);\n" + waiver + "alter table lp attach partition lr for values in (2);\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

@@ -238,8 +238,10 @@ const (
 	bodyRoute         = "no waiver admits it; move the statement out of the body or the `execute` to the top level of a migration, outside any do block, function or procedure, where the guard judges it in the run's order and its own route applies (a marked build for an index); a body, and an `execute` of a `format` template, runs data statements alone: row writes, reads, truncate, lock table, PL/pgSQL's control and messages, create role, an alter role that sets neither search_path nor standard_conforming_strings, and grant or revoke of a role"
 	publicRoute       = "no waiver admits it; a temporary relation, an object of another schema and a change of search_path or standard_conforming_strings give way to an object of `public` and names that need no path, a definition under the name of a `pg_catalog` function or type takes another name, and an execute template writes its on conflict table, conflict target and constraint out in its text"
 	rootRoute         = "no waiver admits it; make the partition a partition of the tree's root"
-	boundRoute        = "no waiver admits it; write the partition's bound as literals, `minvalue`, `maxvalue` or `default`"
-	domainRoute       = "no waiver admits it; check and default the domain with `pg_catalog` functions that run no query, and move what another function does to a statement of the migration"
+	domainRoute       = "no waiver admits it; check and default the domain with `pg_catalog` functions that run no query, `pg_catalog`'s operators and casts to `pg_catalog`'s types, and move what another function does to a statement of the migration"
+	objectRoute       = "no waiver admits it; call the function by its name in the statement that needs it, and use `pg_catalog`'s operators, operator classes and families, casts, aggregates and types"
+	functionRoute     = "PostgreSQL runs that function inside the statement, and again wherever it runs the expression the statement stores, where the guard's measure of the table before the statement cannot see what the function writes: merge it only with a " + largeTableReviewed + " <reason> line right before the statement, whose reason says that the reviewer read the function and that the table stays below the bound in production through the statement, or, for a table above the bound before the statement, that the release accepts the guard's refusal"
+	definitionsRoute  = "it builds indexes from the definitions the catalog holds and runs each function they name, with its parameters' defaults and a SQL function's body, which PostgreSQL inlines, inside the statement, where the guard's measure of the table before the statement cannot see what that function writes: merge it only with a " + largeTableReviewed + " <reason> line right before the statement, whose reason says that the reviewer read each function the definitions name and that the table stays below the bound in production through the statement, or, for a table above the bound before the statement, that the release accepts the guard's refusal"
 )
 
 // CheckAdded reads each migration head adds to base, one whose version base lacks (both sets as
@@ -254,9 +256,9 @@ const (
 // follow its bodies. A new entry lifts only the refusal of its do bodies' DDL (BodyDDL), in a body
 // written in a dollar quote and, for a template's statement, with a format call that passes only
 // variables and literals, so the guard's runner can measure its table right before it: each such
-// statement is judged as a top-level statement, under the waiver before its do, and each table it
-// changes counts as a table of the base from it on, since a branch of the body decides whether it
-// ran; every other rule holds the whole text.
+// statement is judged as a top-level statement under a waiver, the entry's reason standing as it,
+// and each table it changes counts as a table of the base from it on, since a branch of the body
+// decides whether it ran; every other rule holds the whole text.
 //
 // Every name is public's: a relation of another schema or a temporary one is refused at any size,
 // so CheckAdded keeps one map of public's tables by name. The base's tables are those its text
@@ -289,16 +291,19 @@ const (
 // TableRewrite, an AlterColumnType, an added column that is stored generated, identity, of a serial
 // type or with a default calling a function other than now, statement_timestamp and
 // transaction_timestamp) and a ClusterTable, since the guard reads a table's size only before the
-// statement and the run can fill a table it creates before then. On a table of the base it also
-// refuses a unique index build without CONCURRENTLY, a unique constraint and an inline unique, with
-// a marked unique build as their other route, a primary key or exclusion constraint, an added
-// column that is a primary key, an AttachPartition of a partition of the base, and an
-// AlterIndexOther of an index the change did not build on a table it creates. Each of these passes
-// only where a largeTableReviewed comment with a reason stands between the end of the statement
-// before it and the statement's first token: these forms have no cheap route, and the guard still
-// judges each at the step. A key that a waived unique key of any form adds is one a later migration
-// may name only where no marked build declares the same key (store's later-migrations rule,
-// MarkedBuildRefusals).
+// statement and the run can fill a table it creates before then. For the same reason it refuses
+// there a statement that names a function outside pg_catalog, or one of RunsQuery's, in an
+// expression it stores or runs (Placed.NamedFunctions), which runs inside the statement, and each
+// attach partition, partition of and reindex, which build indexes from the definitions the catalog
+// holds and run each function they name. On a table of the base it also refuses a unique index
+// build without CONCURRENTLY, a unique constraint and an inline unique, with a marked unique build
+// as their other route, a primary key or exclusion constraint, an added column that is a primary
+// key, and an AlterIndexOther of an index the change did not build on a table it creates. Each of
+// these passes only where a largeTableReviewed comment with a reason stands between the end of the
+// statement before it and the statement's first token: these forms have no cheap route, and the
+// guard still judges each at the step. A key that a waived unique key of any form adds is one a
+// later migration may name only where no marked build declares the same key (store's
+// later-migrations rule, MarkedBuildRefusals).
 func CheckAdded(base, head []Migration, admitted AdmittedTexts) []error {
 	rule := addedRule{tables: map[string]*addedTable{}, indexes: map[string]bool{}}
 	landed := make(map[int]bool, len(base))
@@ -622,15 +627,16 @@ func (r *addedRule) refuse(format string, args ...any) {
 // read judges each statement of migration, which head adds: the statements its text runs, then
 // those of the bodies of the functions it calls, each under the waiver that stands before it.
 // Where listed, a new entry of the list names migration, so each statement of its do bodies that
-// BodyDDL lifts is judged as a top-level statement, and each table it changes counts as a table
-// of the base from it on, since a branch of the body decides whether it ran.
+// BodyDDL lifts is judged as a top-level statement under a waiver, which the entry's reason stands
+// as, and each table it changes counts as a table of the base from it on, since a branch of the
+// body decides whether it ran.
 func (r *addedRule) read(head []Migration, migration Migration, listed bool) {
 	var define func(RelationName) []CreateFunction
 	err := eachStatement(migration.SQL, func(gap string, placed []Placed, calls []RelationName) {
 		waived := waiverIn(gap)
 		for _, p := range placed {
 			if listed && BodyDDL(p) {
-				r.judge(migration.Name, Placed{Statement: p.Statement}, waived)
+				r.judge(migration.Name, Placed{Statement: p.Statement, NamedFunctions: p.NamedFunctions}, true)
 				r.holdTouched(p.Statement)
 				continue
 			}
@@ -672,12 +678,14 @@ func waiverIn(gap string) bool {
 
 // judge holds p, a statement of at (an added migration, or the body of a function it calls), to
 // CheckAdded's rule, and keeps the map and the built indexes as p changes them. A statement it
-// refuses at any size changes neither.
+// refuses at any size changes neither. A statement another rule refuses is not refused again for a
+// function it names: that rule's waiver is the same one, or its route changes the statement.
 func (r *addedRule) judge(at string, p Placed, waived bool) {
 	if reason := AnySizeRefusal(p); reason != "" {
 		r.refuseAtAnySize(at, p, reason)
 		return
 	}
+	before := len(r.refusals)
 	switch s := p.Statement.(type) {
 	case CreateTable:
 		table := r.create(s, true)
@@ -691,6 +699,9 @@ func (r *addedRule) judge(at string, p Placed, waived bool) {
 				break
 			}
 			join(parent, table, true)
+			if !waived {
+				r.refuse("%s creates %s as a partition of %s: %s", at, tableName(s.Table), tableName(s.PartitionOf), definitionsRoute)
+			}
 		}
 		if r.readsBase(s.Reads) {
 			table.hold()
@@ -774,12 +785,18 @@ func (r *addedRule) judge(at string, p Placed, waived bool) {
 			r.refuse("%s runs add column %s %s on %s: %s", at, column.Name, form, r.rewritten(s.Table), reviewedRoute)
 		}
 	case ReindexTable:
-		if !r.created(s.Table) {
+		switch {
+		case !r.created(s.Table):
 			r.refuse("%s runs reindex table %s, a table of its base: %s", at, tableName(s.Table), reindexBuildRoute)
+		case !waived:
+			r.refuse("%s runs reindex table %s, a table the change creates: %s", at, tableName(s.Table), definitionsRoute)
 		}
 	case ReindexIndex:
-		if !r.changeIndex(s.Index) {
+		switch {
+		case !r.changeIndex(s.Index):
 			r.refuse("%s runs reindex index %s, which is no index the change alone built by that name on a table it creates, so an index of a table of its base: %s", at, qualifiedName(s.Index), reindexBuildRoute)
+		case !waived:
+			r.refuse("%s runs reindex index %s, an index the change built on a table it creates: %s", at, qualifiedName(s.Index), definitionsRoute)
 		}
 	case TableRewrite:
 		if !waived {
@@ -799,8 +816,11 @@ func (r *addedRule) judge(at string, p Placed, waived bool) {
 			r.refuseDeeper(at, "attaches to "+tableName(s.Table)+" the partition "+tableName(s.Partition))
 			break
 		}
-		if !partition.created && !waived {
+		switch {
+		case !partition.created && !waived:
 			r.refuse("%s attaches to %s the partition %s, a table of its base: %s", at, tableName(s.Table), tableName(s.Partition), reviewedRoute)
+		case !waived:
+			r.refuse("%s attaches to %s the partition %s, a table the change creates: %s", at, tableName(s.Table), tableName(s.Partition), definitionsRoute)
 		}
 		join(parent, partition, true)
 	case UnclassifiedAlter:
@@ -811,6 +831,9 @@ func (r *addedRule) judge(at string, p Placed, waived bool) {
 		if !r.changeIndex(s.Index) && !waived {
 			r.refuse("%s runs alter index %s, which is no index the change alone built on a table it creates, so an index of a table of its base: %s", at, qualifiedName(s.Index), reviewedRoute)
 		}
+	}
+	if len(p.NamedFunctions) > 0 && !waived && len(r.refusals) == before {
+		r.refuse("%s runs %s, which names %s, a function outside pg_catalog or one that runs a query or reads a relation given to it, in an expression it stores or runs: %s", at, anySizeForm(p.Statement), p.NamedFunctions[0], functionRoute)
 	}
 }
 
@@ -834,8 +857,8 @@ func (r *addedRule) refuseAtAnySize(at string, p Placed, reason string) {
 		// A statement refused for its own text, a setting's change among them, is refused at top
 		// level too, so moving it out of the body is no route.
 		switch {
-		case ComputedBound(p.Statement):
-			route = boundRoute
+		case FunctionObject(p.Statement):
+			route = objectRoute
 		case CallingDomain(p.Statement):
 			route = domainRoute
 		case textRefusal(p.Statement) == "" && (p.InBody || p.Template) && !dataStatement(p.Statement):

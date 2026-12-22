@@ -72,8 +72,9 @@ type NoTable struct {
 	// an alter of one, or a grant or revoke of one.
 	role bool
 	// refusal is a rule of AnySizeRefusal its text meets: a change of a guarded setting
-	// (guardedSettings), a view, materialized view or sequence outside public or temporary, or a
-	// schema it creates.
+	// (guardedSettings), a view, materialized view or sequence outside public or temporary, a
+	// schema it creates, or an operator, an operator class or family, a cast, an aggregate or a
+	// type that names a function (functionObjectRefusal).
 	refusal string
 }
 
@@ -125,9 +126,8 @@ type CreateTable struct {
 	Reads       []RelationName
 	PartitionOf RelationName   // the parent a PARTITION OF names, which the new table becomes a partition of
 	Inherits    []RelationName // the parents an INHERITS names, which the new table becomes a child of
-	// partial is why the reader read the statement only in part (ReadInPart), and refusal the rule
-	// of AnySizeRefusal its partition bound meets (boundRefusal).
-	partial, refusal string
+	// partial is why the reader read the statement only in part (ReadInPart).
+	partial string
 }
 
 // RenameRelation is ALTER TABLE | INDEX | VIEW | MATERIALIZED VIEW | FOREIGN TABLE | SEQUENCE …
@@ -198,9 +198,8 @@ type TableRewrite struct {
 // AttachPartition is ALTER TABLE … ATTACH PARTITION.
 type AttachPartition struct {
 	Table, Partition RelationName
-	// partial is why the reader read the subcommand only in part (ReadInPart), and refusal the
-	// rule of AnySizeRefusal its bound meets (boundRefusal).
-	partial, refusal string
+	// partial is why the reader read the subcommand only in part (ReadInPart).
+	partial string
 }
 
 // UnclassifiedAlter is an ALTER TABLE subcommand not known to build no index and rewrite no table.
@@ -1025,8 +1024,8 @@ type statementReader struct {
 	at      []int
 	current int
 	offset  int
-	// folded holds, by statement, its folded calls (foldedCalls).
-	folded map[int][]string
+	// named holds, by statement, the functions it names in an expression (namedFunctions).
+	named map[int][]string
 }
 
 // statementRange is the statements from up to to of a reader.
@@ -1752,8 +1751,8 @@ func judged(st Statement) bool {
 }
 
 // emit adds st, read from the tokens of scope. In a template, a statement of a judged kind with a
-// placeholder in scope outside the names allowed is DynamicSQL. A statement of a kind whose
-// expressions PostgreSQL plans with a build or a rewrite keeps its folded calls (foldedCalls).
+// placeholder in scope outside the names allowed is DynamicSQL. A statement keeps the functions it
+// names in an expression of scope (namedFunctions).
 func (s *stmt) emit(st Statement, scope []span, allowed ...span) {
 	if s.r.template && judged(st) {
 		for _, sp := range scope {
@@ -1765,14 +1764,11 @@ func (s *stmt) emit(st Statement, scope []span, allowed ...span) {
 		}
 	}
 	s.r.statements = append(s.r.statements, st)
-	switch st.(type) {
-	case IndexBuildStatement, AddIndexConstraint, AddColumn, AlterColumnType, TableRewrite, UnclassifiedAlter:
-		if calls := s.foldedCalls(); len(calls) > 0 {
-			if s.r.folded == nil {
-				s.r.folded = map[int][]string{}
-			}
-			s.r.folded[len(s.r.statements)-1] = calls
+	if calls := s.namedFunctions(st, scope); len(calls) > 0 {
+		if s.r.named == nil {
+			s.r.named = map[int][]string{}
 		}
+		s.r.named[len(s.r.statements)-1] = calls
 	}
 }
 
@@ -1781,43 +1777,65 @@ func (s *stmt) emit(st Statement, scope []span, allowed ...span) {
 // alter column's using takes an expression, so an index method is known by its name, not by the
 // using before it.
 var callSkips = wordSet(`varying character char nchar national decimal dec float numeric bit time timestamp interval
-	varchar key include identity btree hash gist gin spgist brin hnsw ivfflat bloom`)
+	varchar key include identity exclude set reset btree hash gist gin spgist brin hnsw ivfflat bloom`)
 
 // callFollows are the words after which a name followed by "(" is a relation's, a partition
 // strategy's or a type's, and no call.
-var callFollows = wordSet("on only into table references by as type exists update")
+var callFollows = wordSet("on only into table references by as type exists update of")
 
-// foldedCalls is each function outside pg_catalog the statement calls with arguments that name no
-// column, as the statement writes it: PostgreSQL can run such a call once, while it plans the
-// statement, before its build, as it folds an immutable call with constant arguments in an index
-// expression or predicate. A name followed by "(" is no call where it is syntax or a reserved word,
-// a word of callSkips, or follows :: or a word of callFollows, or is a typed literal's type. Every
-// function a public name calls is outside pg_catalog, since no migration defines a function under
-// a pg_catalog function's name (definitionRefusal).
-func (s *stmt) foldedCalls() []string {
-	var calls []string
-	for i := 0; i < len(s.toks); i++ {
-		if !isNamePart(s.toks[i].kind) || s.punct(i-1, ".") {
-			continue
+// operandWords are the words that are no reserved keyword and after which an operand stands: the
+// right side of like, ilike, similar to, escape, between, overlaps and at time zone.
+var operandWords = wordSet("like ilike similar escape between overlaps zone")
+
+// namedFunctions is each function outside pg_catalog, or of pg_catalog's that runs a query or
+// reads a relation given to it (queryFunctions), that st names in an expression of scope, where st
+// is a statement that holds an expression PostgreSQL stores and runs again, or runs inside the
+// statement: an index's expression or predicate, an exclusion element, a constraint, a default, a
+// generated column, a using, a set expression, and a partition's bound or key. A create table … as
+// and a select … into store their query nowhere. An unqualified name is outside pg_catalog where
+// pg_catalog holds no function of that name, since no migration defines a function under a
+// pg_catalog function's name (definitionRefusal). A name followed by "(" is no call where it is
+// syntax or a reserved word, a word of callSkips, follows :: or a word of callFollows, stands right
+// after an operand, as a column's type or an operator class does (juxtaposed), or is a typed
+// literal's type.
+func (s *stmt) namedFunctions(st Statement, scope []span) []string {
+	switch st := st.(type) {
+	case IndexBuildStatement, AddIndexConstraint, AddColumn, AlterColumnType, TableRewrite, AttachPartition, UnclassifiedAlter:
+	case TableStatement:
+		if st.Kind != TableSafeAlter {
+			return nil
 		}
-		n := s.name(i)
-		if n.to < len(s.toks) && s.punct(n.to, "(") && s.callAt(i, n) && (n.name.Schema != "" && n.name.Schema != "pg_catalog" || n.name.Schema == "" && !catalogFunctionNames[n.name.Name]) {
-			if end := s.closing(n.to); !s.namesColumn(n.to+1, end) {
+	case CreateTable:
+		if s.word(0) != "create" || s.find(0, "as") >= 0 {
+			return nil
+		}
+	default:
+		return nil
+	}
+	var calls []string
+	for _, sp := range scope {
+		for i := sp.from; i < sp.to; i++ {
+			if !isNamePart(s.toks[i].kind) || s.punct(i-1, ".") {
+				continue
+			}
+			n := s.name(i)
+			outside := n.name.Schema != "" && n.name.Schema != "pg_catalog" || n.name.Schema == "" && !catalogFunctionNames[n.name.Name]
+			if n.to < sp.to && s.punct(n.to, "(") && s.callAt(i, n) && (outside || queryFunctions[n.name.Name]) {
 				calls = append(calls, qualifiedName(n.name))
 			}
+			i = n.to - 1
 		}
-		i = n.to - 1
 	}
 	return calls
 }
 
-// callAt says whether the name n at i, which "(" follows, is a call's (foldedCalls).
+// callAt says whether the name n at i, which "(" follows, is a call's (namedFunctions).
 func (s *stmt) callAt(i int, n nameRef) bool {
 	name := strings.ToLower(n.parts[len(n.parts)-1])
 	keyword := len(n.parts) == 1 && s.toks[i].kind == sqlWord
 	end := s.closing(n.to)
 	switch {
-	case n.name.Placeholder != "", s.punct(i-1, "::"), callFollows[s.word(i-1)]:
+	case n.name.Placeholder != "", s.punct(i-1, "::"), callFollows[s.word(i-1)], s.juxtaposed(i):
 		return false
 	case keyword && (reservedKeywords[name] || syntaxCalls[name] || callSkips[name]):
 		return false
@@ -1825,25 +1843,23 @@ func (s *stmt) callAt(i int, n nameRef) bool {
 	return end+1 >= len(s.toks) || s.toks[end+1].kind != sqlString
 }
 
-// namesColumn says whether the tokens from up to to, a call's arguments, hold a name that may be a
-// column's: one that is no call's, no type's (after :: or as, or before a typed literal's string),
-// no reserved word and no placeholder of a value.
-func (s *stmt) namesColumn(from, to int) bool {
-	for i := from; i < to; i++ {
-		if !isNamePart(s.toks[i].kind) || s.punct(i-1, ".") {
-			continue
-		}
-		n := s.name(i)
-		switch {
-		case n.to < to && s.punct(n.to, "("), s.punct(i-1, "::"), s.is(i-1, "as"):
-		case n.to < len(s.toks) && s.toks[n.to].kind == sqlString:
-		case len(n.parts) == 1 && s.toks[i].kind == sqlWord && reservedKeywords[strings.ToLower(n.parts[0])]:
-		default:
-			return true
-		}
-		i = n.to - 1
+// juxtaposed says whether the token at i stands right after an operand, with no operator or
+// keyword between: after a ) or a ], a literal, a parameter, a quoted name, or a word that is no
+// reserved keyword and no word of operandWords. Only a column's type, an index element's
+// operator class or collation, or a clause's word (include, filter, over) stands there, and no
+// operand: a typed literal's type or a call.
+func (s *stmt) juxtaposed(i int) bool {
+	if i < 1 {
+		return false
 	}
-	return false
+	switch prev := s.toks[i-1]; prev.kind {
+	case sqlString, sqlDollarString, sqlUnicodeEscape, sqlNumber, sqlParam, sqlQuotedIdentifier:
+		return true
+	case sqlWord:
+		word := s.word(i - 1)
+		return !reservedKeywords[word] && !operandWords[word]
+	}
+	return s.punct(i-1, ")") || s.punct(i-1, "]")
 }
 
 func (s *stmt) unclassified() { s.emit(Unclassified{Head: s.head()}, s.all()) }
@@ -2421,11 +2437,16 @@ func (s *stmt) create() error {
 		s.onTable(TablePolicy, i+1)
 	case s.is(i, "type"):
 		n := s.name(i + 1)
-		if s.is(n.to, "as") && (s.punct(n.to+1, "(") || s.is(n.to+1, "enum") || s.is(n.to+1, "range")) {
+		switch {
+		case s.punct(n.to, "("):
+			s.functionObject("create type", "creates a base type, whose input and output functions run wherever a value of it is read or written")
+		case s.is(n.to, "as", "range") && s.punct(n.to+2, "(") && s.rangeFunctions(n.to+2):
+			s.functionObject("create type", "creates a range type whose canonical or subtype_diff function runs wherever a value of it is built or an index of it compares two")
+		case s.is(n.to, "as") && (s.punct(n.to+1, "(") || s.is(n.to+1, "enum") || s.is(n.to+1, "range")):
 			s.emit(CreateType{Type: n.name}, s.all())
-			return nil
+		default:
+			s.unclassified()
 		}
-		s.unclassified()
 	case s.is(i, "domain"):
 		n := s.name(i + 1)
 		from := n.to
@@ -2435,7 +2456,7 @@ func (s *stmt) create() error {
 		if _, end, ok := s.typeAt(from); ok {
 			from = end
 		}
-		s.emit(AlterDomain{Domain: n.name, refusal: domainRefusal(s.defaultCalls(from, len(s.toks)))}, s.all())
+		s.emit(AlterDomain{Domain: n.name, refusal: domainRefusal(s.appliedFunctions(from, len(s.toks)))}, s.all())
 	case s.is(i, "schema"):
 		// A schema element is a statement of its own, which the reader would not read.
 		if s.find(i+1, "create") >= 0 || s.find(i+1, "grant") >= 0 {
@@ -2459,10 +2480,35 @@ func (s *stmt) create() error {
 		s.emit(NoTable{Head: s.head(), role: true}, s.all())
 	case s.is(i, "extension"):
 		s.noTable()
+	case s.is(i, "operator", "class"):
+		s.functionObject("create operator class", "creates an operator class, whose operators and support functions an index of it runs")
+	case s.is(i, "operator", "family"):
+		s.functionObject("create operator family", "creates an operator family, whose operators and support functions an index runs")
+	case s.is(i, "operator"):
+		s.functionObject("create operator", "creates an operator, which runs its function wherever an expression applies it")
+	case s.is(i, "cast"):
+		s.functionObject("create cast", "creates a cast, which runs its function wherever a value is converted")
+	case s.is(i, "aggregate"):
+		s.functionObject("create aggregate", "creates an aggregate, which runs its state and final functions wherever a query applies it")
 	default:
 		s.unclassified()
 	}
 	return nil
+}
+
+// functionObject emits the statement, whose form head writes, that what says it does: it makes or
+// changes an object through which a later statement runs a function it does not name
+// (functionObjectRefusal).
+func (s *stmt) functionObject(head, what string) {
+	s.emit(NoTable{Head: head, refusal: functionObjectRefusal(what)}, s.all())
+}
+
+// rangeFunctions says whether the options of a create type … as range, in the parentheses that
+// open at i, name a function: a canonical or a subtype_diff one.
+func (s *stmt) rangeFunctions(i int) bool {
+	return slices.ContainsFunc(s.items(i+1, s.closing(i)), func(item span) bool {
+		return s.is(item.from, "canonical") || s.is(item.from, "subtype_diff")
+	})
 }
 
 // tableQuery reads the query of a create table … as from i up to its optional with [no] data,
@@ -2526,7 +2572,7 @@ func (s *stmt) createTable(i int, temporary bool) {
 			st.partial = why
 		}
 	}
-	// bound is the partition's bound, where a value placeholder of a template stands as a literal.
+	// bound is the partition's bound, where a template's placeholder stands for a value.
 	var bound span
 	i = table.to
 	switch {
@@ -2544,9 +2590,6 @@ func (s *stmt) createTable(i int, temporary bool) {
 		}
 		switch end, ok := s.partitionBound(i); {
 		case ok:
-			if !s.literalBound(i, end) {
-				st.refusal = boundRefusal
-			}
 			bound = span{i, end}
 			i = end
 		case s.is(i, "default"):
@@ -2603,28 +2646,6 @@ func (s *stmt) partitionBound(i int) (int, bool) {
 		}
 	}
 	return i, false
-}
-
-// boundWords are the words a partition's bound holds besides its literals.
-var boundWords = wordSet("for values in from to with modulus remainder minvalue maxvalue default null true false")
-
-// literalBound says whether the tokens of a partition's bound, from up to end, hold literals alone:
-// constants, a template's %L, which stands for a value (a %s stands as the number 0 already), a
-// sign before a number, minvalue, maxvalue, default and the bound's own words and marks. Any other
-// token, a function's or a type's name, a :: or a collate, makes an expression, which PostgreSQL
-// evaluates in the statement.
-func (s *stmt) literalBound(from, end int) bool {
-	for i := from; i < end; i++ {
-		switch kind := s.toks[i].kind; {
-		case kind == sqlString, kind == sqlDollarString, kind == sqlUnicodeEscape, kind == sqlNumber:
-		case kind == sqlWord && boundWords[s.word(i)], s.r.placeholderAt(s.toks, i) == "%L":
-		case s.punct(i, "("), s.punct(i, ")"), s.punct(i, ","):
-		case (s.punct(i, "-") || s.punct(i, "+")) && i+1 < end && s.toks[i+1].kind == sqlNumber:
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 func (s *stmt) createIndex(i int) {
@@ -3046,8 +3067,12 @@ func (s *stmt) alter() {
 		case s.is(n.to, "set", "schema"):
 			s.emit(RenameType{From: n.name, To: s.movedTo(n, n.to+2)}, s.all())
 		default:
-			s.emit(AlterDomain{Domain: n.name, refusal: domainRefusal(s.defaultCalls(n.to, len(s.toks)))}, s.all())
+			s.emit(AlterDomain{Domain: n.name, refusal: domainRefusal(s.appliedFunctions(n.to, len(s.toks)))}, s.all())
 		}
+	case s.is(1, "operator", "family"):
+		s.functionObject("alter operator family", "alters an operator family, whose operators and support functions an index runs")
+	case s.is(1, "operator") && !s.is(2, "class"):
+		s.functionObject("alter operator", "alters an operator, which runs its function wherever an expression applies it")
 	case s.is(1, "function"), s.is(1, "procedure"), s.is(1, "routine"):
 		n := s.name(2)
 		next := n.to
@@ -3296,9 +3321,6 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 			end, ok := s.partitionBound(partition.to)
 			if s.is(partition.to, "default") {
 				end, ok = partition.to+1, true
-			}
-			if ok && !s.literalBound(partition.to, end) {
-				st.refusal = boundRefusal
 			}
 			if !ok {
 				end = partition.to
@@ -3755,15 +3777,16 @@ func (s *stmt) bOperand(i, b int) (int, bool) {
 }
 
 // syntaxCalls are the names followed by "(" that PostgreSQL's grammar reads as syntax rather than
-// as a call of a function by its name: an expression of its own (coalesce, greatest, exists, …) or
-// a call it marks as SQL syntax (extract, position, trim, …).
+// as a call of a function by its name: an expression of its own (coalesce, greatest, exists, …), a
+// call it marks as SQL syntax (extract, position, trim, …), or an operator(…), which names an
+// operator.
 var syntaxCalls = map[string]bool{
 	"coalesce": true, "nullif": true, "greatest": true, "least": true, "exists": true, "extract": true,
 	"position": true, "trim": true, "normalize": true, "grouping": true, "row": true, "collation": true,
 	"xmlconcat": true, "xmlelement": true, "xmlexists": true, "xmlforest": true, "xmlparse": true, "xmlpi": true,
 	"xmlroot": true, "xmlserialize": true, "json_object": true, "json_array": true, "json_objectagg": true,
 	"json_arrayagg": true, "json_scalar": true, "json_serialize": true, "json_query": true, "json_value": true,
-	"json_exists": true, "json_table": true, "json": true, "merge_action": true,
+	"json_exists": true, "json_table": true, "json": true, "merge_action": true, "operator": true,
 }
 
 // defaultCalls is each function a column's default, from up to to, calls, lower case and
@@ -3798,6 +3821,64 @@ func (s *stmt) defaultCalls(from, to int) []string {
 	}
 	return calls
 }
+
+// appliedFunctions is each function the expression from up to to, a domain's check or default,
+// applies outside pg_catalog or among queryFunctions, as domainRefusal writes it: by a call
+// (defaultCalls); by an operator, bare or written operator(…), of a name pg_catalog holds no
+// operator of, or written with another schema; and by a cast, written :: or with an as, or as a
+// typed literal, to a type pg_catalog does not hold, whose input and cast functions are that type's
+// own. No migration defines an operator or a cast (functionObjectRefusal), so an operator of a
+// name pg_catalog holds and a cast to a type of pg_catalog apply pg_catalog's functions; a type
+// the reader cannot read counts as one pg_catalog does not hold.
+func (s *stmt) appliedFunctions(from, to int) []string {
+	var applied []string
+	for _, call := range s.defaultCalls(from, to) {
+		if !catalogFunctionNames[call] || queryFunctions[call] {
+			applied = append(applied, "calls "+call+", a function outside pg_catalog or one that runs a query or reads a relation given to it")
+		}
+	}
+	// castTo reads the type of a cast at at, and says where it ends.
+	castTo := func(at int) int {
+		t, end, ok := s.typeAt(at)
+		switch {
+		case !ok:
+			applied = append(applied, "casts to a type the reader cannot read, so it may be a type outside pg_catalog, whose input and cast functions are its own")
+			return at
+		case !t.catalog() && (len(t.parts) != 1 || !catalogTypeNames[t.parts[0]]):
+			applied = append(applied, "casts to "+strings.Join(t.parts, ".")+", a type pg_catalog does not hold, whose input and cast functions are its own")
+		}
+		return end
+	}
+	for i := from; i < to; i++ {
+		switch kind := s.toks[i].kind; {
+		case s.is(i, "operator") && s.punct(i+1, "("):
+			end := s.closing(i + 1)
+			symbol, schema := s.sql[s.toks[end-1].start:s.toks[end-1].end], ""
+			if end-3 > i+1 && s.punct(end-2, ".") {
+				schema = s.single(end - 3)
+			}
+			if schema != "" && schema != "pg_catalog" || schema == "" && !catalogOperator(symbol) {
+				applied = append(applied, "applies the operator "+strings.TrimPrefix(schema+"."+symbol, ".")+", which pg_catalog does not hold")
+			}
+			i = end
+		case s.punct(i, "::"), s.is(i, "as"):
+			i = castTo(i+1) - 1
+		case s.operator(i) && !s.punct(i, "=>") && !s.punct(i, ":="):
+			if symbol := s.sql[s.toks[i].start:s.toks[i].end]; !catalogOperator(symbol) {
+				applied = append(applied, "applies the operator "+symbol+", which pg_catalog does not hold")
+			}
+		case isNamePart(kind) && !s.punct(i-1, ".") && !s.juxtaposed(i) && !(kind == sqlWord && reservedKeywords[s.word(i)]):
+			if t, end, ok := s.typeAt(i); ok && !t.array && end < to && (s.toks[end].kind == sqlString || s.toks[end].kind == sqlDollarString || s.toks[end].kind == sqlUnicodeEscape) {
+				i = castTo(i) - 1
+			}
+		}
+	}
+	return applied
+}
+
+// catalogOperator says whether pg_catalog holds an operator named symbol; PostgreSQL's lexer reads
+// != as <>.
+func catalogOperator(symbol string) bool { return symbol == "!=" || catalogOperatorNames[symbol] }
 
 func (s *stmt) alterIndex() {
 	i := 2

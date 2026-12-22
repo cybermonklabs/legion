@@ -61,23 +61,47 @@ func TestAnySizeRefusalRefusesEachForm(t *testing.T) {
 		{inDo("begin execute format('alter table t add constraint u unique (c)') using public.f(); end"), "drop the using"},
 		{inDo("begin begin alter table t add constraint u unique (c); exception when others then null; end; end"), "move the statement out of the exception block"},
 		{inDo("begin begin if true then alter table t add constraint u unique (c); end if; end; exception when others then null; end"), "move the statement out of the exception block"},
-		{"alter table p attach partition c for values in (public.f())", "anything but literals"},
-		{"create table c partition of p for values from (now()) to (maxvalue)", "anything but literals"},
-		{"create table c partition of p for values in ('1'::int)", "anything but literals"},
-		{"create table c partition of p for values in (1 collate \"C\")", "anything but literals"},
+		{"alter table p attach partition c for values in (public.f())", ""},
+		{"create table c partition of p for values from (now()) to (maxvalue)", ""},
+		{"create table c partition of p for values in ('1'::int)", ""},
 		{"alter table p attach partition c for values from (minvalue) to (-5)", ""},
-		{"create table c partition of p for values in (1, 'a', null)", ""},
 		{"create table c partition of p for values with (modulus 4, remainder 0)", ""},
 		{"alter table p attach partition c default", ""},
 		{inDo("begin execute format('alter table p attach partition c for values in (%L)', 'x'); end"), "execute of a statement other than a data statement"},
-		{inDo("begin execute format('alter table p attach partition c for values in (%I)', 'x'); end"), "anything but literals"},
 		{"create domain d as integer check (public.f() is not null)", "a domain whose check or default calls f"},
 		{"create domain d as integer default f()", "a domain whose check or default calls f"},
 		{"alter domain d add constraint c check (pg_catalog.query_to_xml('select 1', true, false, '') is not null)", "calls query_to_xml"},
 		{"alter domain d set default public.f()", "a domain whose check or default calls f"},
+		{"create domain d as integer check (value operator(public.===) 0)", "applies the operator public.===, which pg_catalog does not hold"},
+		{"create domain d as integer check (value operator(===) 0)", "applies the operator ===, which pg_catalog does not hold"},
+		{"create domain d as integer check (value === 0)", "applies the operator ===, which pg_catalog does not hold"},
+		{"alter domain d add constraint c check (value::public.t is not null)", "casts to public.t, a type pg_catalog does not hold"},
+		{"create domain d as integer check (cast(value as t) is not null)", "casts to t, a type pg_catalog does not hold"},
+		{"create domain d as text default public.t '1'", "casts to public.t, a type pg_catalog does not hold"},
+		{"create domain d as text check (value like 'a%' and value <> public.t 'b')", "casts to public.t, a type pg_catalog does not hold"},
 		{"create domain d as numeric(10,2) check (value > 0)", ""},
 		{"create domain d as character varying(40) default lower('X')", ""},
 		{"alter domain d add constraint c check (value is not null)", ""},
+		{"create domain d as text check (value operator(pg_catalog.~~) 'a%' and value != '' and value::text ~ '^[a-z]' and cast(value as varchar(9)) like 'x%' escape '!')", ""},
+		{"create domain d as timestamptz check (value at time zone 'UTC' > timestamp '2020-01-01' and value < now() + interval '1' day)", ""},
+		{"create domain d as text check (value is distinct from '' and char_length(value) <= 40)", ""},
+		{"create domain d as bigint default nextval('public.graph_commit_position_seq')", ""},
+		{"create domain d as bigint default pg_catalog.nextval('s'::regclass) check (value <> pg_catalog.currval('s') and value <> setval('s', 1))", ""},
+		{"create operator public.=== (leftarg = integer, rightarg = integer, function = public.imm2)", "creates an operator, which runs its function wherever an expression applies it, so a later statement runs that function without naming it, inside the statement and before its build: " + fixNamedCall},
+		{"alter operator public.=== (integer, integer) set (restrict = eqsel)", "alters an operator"},
+		{"alter operator public.=== (integer, integer) owner to r", "alters an operator"},
+		{"create operator class ib_ops for type integer using btree as operator 1 <, function 1 btint4cmp(integer, integer)", "creates an operator class"},
+		{"create operator family ib_fam using btree", "creates an operator family"},
+		{"alter operator family ib_fam using btree add function 1 (integer, integer) btint4cmp(integer, integer)", "alters an operator family"},
+		{"create cast (integer as ib_c) with function ib_to_c(integer)", "creates a cast"},
+		{"create aggregate ib_sum(integer) (sfunc = int4pl, stype = integer)", "creates an aggregate"},
+		{"create or replace aggregate ib_sum(integer) (sfunc = int4pl, stype = integer)", "creates an aggregate"},
+		{"create type ib_base (input = ib_in, output = ib_out)", "creates a base type"},
+		{"create type ib_range as range (subtype = float8, subtype_diff = float8mi)", "creates a range type"},
+		{"create type ib_range as range (subtype = int4, canonical = ib_canonical)", "creates a range type"},
+		{"create type ib_range as range (subtype = int4, multirange_type_name = ib_ranges)", ""},
+		{"alter operator class ib_ops using btree rename to ib_ops2", ""},
+		{"drop operator if exists public.=== (integer, integer)", ""},
 		{inDo("begin execute format('insert into %I (k) values (1) on conflict (k) do nothing', 't'); end"), "on conflict"},
 		{inDo("begin execute format('insert into t (k) values (1) on conflict (%I) do nothing', 'k'); end"), "on conflict"},
 		{inDo("begin execute format('insert into t (k) values (1) on conflict on constraint %I do nothing', 'k'); end"), "on conflict"},
@@ -197,7 +221,7 @@ func TestAnySizeRefusalMeetsOnlyTheListedLandedTexts(t *testing.T) {
 }
 
 // The names AnySizeRefusal counts as pg_catalog's are the test server's: each function's and
-// procedure's, each type's and each relation's in pg_catalog.
+// procedure's, each type's, each relation's and each operator's in pg_catalog.
 func TestAnySizeCatalogNamesAreTheTestServers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -209,6 +233,7 @@ func TestAnySizeCatalogNamesAreTheTestServers(t *testing.T) {
 		{"select distinct proname::text from pg_proc where pronamespace = 'pg_catalog'::regnamespace", catalogFunctionNames},
 		{"select distinct typname::text from pg_type where typnamespace = 'pg_catalog'::regnamespace", catalogTypeNames},
 		{"select distinct relname::text from pg_class where relnamespace = 'pg_catalog'::regnamespace", catalogRelationNames},
+		{"select distinct oprname::text from pg_operator where oprnamespace = 'pg_catalog'::regnamespace", catalogOperatorNames},
 	} {
 		rows, err := conn.Query(ctx, row.query)
 		if err != nil {
@@ -352,31 +377,54 @@ func TestReadPlacedPlacesBodiesAndTemplates(t *testing.T) {
 			t.Fatalf("the plpython3u body reads as %#v, which AnySizeRefusal admits", placed)
 		}
 	})
-	// FoldedCalls are the calls outside pg_catalog with arguments that name no column, of a
-	// statement that builds or rewrites: not a call of pg_catalog's, one of a column, a type's
-	// modifier, an index method, a key's or an include's column list, nor a data statement's call.
-	t.Run("folded calls", func(t *testing.T) {
+	// NamedFunctions are the functions outside pg_catalog, and pg_catalog's that run a query, that
+	// a statement names in an expression PostgreSQL stores or runs in it, whatever their arguments:
+	// an index's expression or predicate, on only too, an exclusion element, a check, a default, a
+	// generated column, a type change's using, a partition's bound or key. Not a call of
+	// pg_catalog's, a column's type, an index method, an operator class, a key's, an include's or a
+	// set's list, a policy's using or with check, a trigger's, nor a data statement's call, a create
+	// table … as's or a select … into's.
+	t.Run("named functions", func(t *testing.T) {
 		t.Parallel()
 		for sql, want := range map[string][]string{
-			"create index i on t ((c + public.imm(0)))":                                         {"imm"},
-			"create index i on t (c) where imm(0) > 0":                                          {"imm"},
-			"alter table t add constraint x exclude using gist (c with =) where (s.imm(1) > 0)": {"s.imm"},
-			"alter table t alter column c type bigint using imm(0)":                             {"imm"},
-			"create index i on t (block_id_key(block_id))":                                      nil,
-			"create index i on t (lower('x'), imm(c), imm(t.c), imm(c::int))":                   nil,
-			"create index i on t using gist (c) include (d)":                                    nil,
-			"alter table t add column c numeric(10,2), add column d character varying(40)":      nil,
-			"alter table t add constraint k primary key (c) include (d)":                        nil,
-			"select imm(0)": nil,
+			"create index i on t ((c + public.imm(0)))":                                                     {"imm"},
+			"create index i on t (c) where imm(0) > 0":                                                      {"imm"},
+			"create index i on only t ((c + imm(0)))":                                                       {"imm"},
+			"create index i on t (block_id_key(block_id))":                                                  {"block_id_key"},
+			"create index i on t (c) where c like public.f('x%')":                                           {"f"},
+			"alter table t add constraint x exclude using gist (c with =) where (s.imm(1) > 0)":             {"s.imm"},
+			"alter table t alter column c type bigint using imm(c)":                                         {"imm"},
+			"alter table t alter column g set expression as (public.f(c))":                                  {"f"},
+			"alter table t add constraint k check (public.f(c) > 0), alter column c set default public.g()": {"f", "g"},
+			"alter table t add column z int default public.g() check (z > public.h())":                      {"g", "h"},
+			"alter table t add column z xml default pg_catalog.table_to_xml('t', true, false, '')":          {"pg_catalog.table_to_xml"},
+			"alter table p attach partition q for values in (public.fill_t())":                              {"fill_t"},
+			"create table q partition of p for values in (public.fill_t())":                                 {"fill_t"},
+			"create table w (c int default public.g() check (public.f(c) > 0), e vector(3), constraint k exclude using gist (public.h(c) with =)) partition by range (public.k(c))": {"g", "f", "h", "k"},
+			"create index i on t (lower('x'), (c::int), c gist_trgm_ops(siglen = 32)) include (d) with (fillfactor = 70)":                                                           nil,
+			"create index i on t using gist (c) include (d)":                                                                                                       nil,
+			"alter table t add column e public.halfvec(1024), add column n numeric(10,2), add column d character varying(40)":                                      nil,
+			"alter table t set (fillfactor = 70), alter column c set (n_distinct = 1)":                                                                             nil,
+			"alter table t add constraint k primary key (c) include (d)":                                                                                           nil,
+			"create table w (c int references u (id), d timestamptz default now()) inherits (u)":                                                                   nil,
+			"create table w (id bigint default nextval('public.graph_commit_position_seq'), n bigint default pg_catalog.currval('s') check (n <> setval('s', 1)))": nil,
+			"create policy p on t using (public.f(c)) with check (public.g(c))":                                                                                    nil,
+			"alter policy p on t using (public.f(c))":                                                                                                              nil,
+			"create trigger g before insert on t for each row when (public.f()) execute function public.g()":                                                       nil,
+			"create table w2 as select public.f(c) from t":                                                                                                         nil,
+			"select public.f(c) into w3 from t":                                                                                                                    nil,
+			"select imm(0)":                                                                                                                                        nil,
 		} {
 			placed, _, err := ReadPlaced(sql)
 			if err != nil {
 				t.Fatal(err)
 			}
+			var named []string
 			for _, p := range placed {
-				if !slices.Equal(p.FoldedCalls, want) {
-					t.Errorf("ReadPlaced(%q) folds %q in %#v; want %q", sql, p.FoldedCalls, p.Statement, want)
-				}
+				named = append(named, p.NamedFunctions...)
+			}
+			if !slices.Equal(named, want) {
+				t.Errorf("ReadPlaced(%q) names %q in %#v; want %q", sql, named, placed, want)
 			}
 		}
 	})

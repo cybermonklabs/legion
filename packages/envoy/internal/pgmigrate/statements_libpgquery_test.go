@@ -353,7 +353,7 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 		case pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE:
 			from := w.name(objectParts(s.Object)...)
 			w.emit(RenameFunction{Function: from, To: w.movedTo(s.Newschema, from)}, whole)
-		case pg_query.ObjectType_OBJECT_EXTENSION:
+		case pg_query.ObjectType_OBJECT_EXTENSION, pg_query.ObjectType_OBJECT_OPERATOR, pg_query.ObjectType_OBJECT_OPFAMILY:
 			w.emit(NoTable{}, whole)
 		default:
 			w.emit(Unclassified{}, whole)
@@ -449,7 +449,25 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 	case *pg_query.Node_CompositeTypeStmt:
 		w.emit(CreateType{Type: w.rangeVar(n.CompositeTypeStmt.Typevar)}, whole)
 	case *pg_query.Node_CreateRangeStmt:
+		if slices.ContainsFunc(n.CreateRangeStmt.Params, func(param *pg_query.Node) bool {
+			name := param.GetDefElem().GetDefname()
+			return name == "canonical" || name == "subtype_diff"
+		}) {
+			w.emit(NoTable{}, whole)
+			break
+		}
 		w.emit(CreateType{Type: w.names(n.CreateRangeStmt.TypeName)}, whole)
+	case *pg_query.Node_DefineStmt:
+		switch s := n.DefineStmt; {
+		case s.Kind == pg_query.ObjectType_OBJECT_OPERATOR, s.Kind == pg_query.ObjectType_OBJECT_AGGREGATE,
+			s.Kind == pg_query.ObjectType_OBJECT_TYPE && len(s.Definition) != 0:
+			w.emit(NoTable{}, whole)
+		default:
+			w.emit(Unclassified{}, whole)
+		}
+	case *pg_query.Node_CreateCastStmt, *pg_query.Node_CreateOpClassStmt, *pg_query.Node_CreateOpFamilyStmt,
+		*pg_query.Node_AlterOpFamilyStmt, *pg_query.Node_AlterOperatorStmt:
+		w.emit(NoTable{}, whole)
 	case *pg_query.Node_CreateSchemaStmt:
 		if len(n.CreateSchemaStmt.SchemaElts) != 0 {
 			w.emit(Unclassified{}, whole)
