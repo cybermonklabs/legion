@@ -96,6 +96,16 @@
             }
           }
         }
+      },
+      "503": {
+        "description": "Service Unavailable",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
       }
     },
     "x-auth": "any",
