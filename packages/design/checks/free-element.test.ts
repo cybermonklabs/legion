@@ -53,6 +53,31 @@ test("resolves React props through imported aliases, inheritance, callbacks and 
   ]);
 });
 
+test("reports imported element props on the held component, not the pending type", async () => {
+  const pending = "packages/dispatch/web/src/features/inbox";
+  // The Dispatch census already marks this directory pending.
+  const props = fixture("ImportedProps.ts", pending);
+  const held = {
+    path: `${HELD}/Held.tsx`,
+    text: `import type { GoodProps, NodeProps } from "../inbox/ImportedProps";
+export const First = (_: NodeProps) => <div />;
+export const Second = (_: NodeProps) => <div />;
+export const Valid = (_: GoodProps) => <div />;
+`,
+  };
+  expect(await check(held, props)).toEqual([
+    finding(held.path, 2, "badge"),
+    finding(held.path, 3, "badge"),
+  ]);
+});
+
+test("reads an imported declaration in a scoped scan without reporting that file", async () => {
+  const directory = join(import.meta.dir, "fixtures/free-element");
+  const held = fixture("ImportsExternalProps.tsx", ".");
+  const result = await designViolations([held], theme, STYLESHEET, [], directory);
+  expect(result).toEqual([finding(held.path, 3, "badge")]);
+});
+
 test("allows children, data props, normal callbacks, and node types outside component props", async () => {
   expect(await check(fixture("Permitted.tsx"))).toEqual([]);
 });
