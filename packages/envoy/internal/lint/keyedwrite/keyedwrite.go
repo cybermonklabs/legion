@@ -236,6 +236,7 @@ var WritingSQLFunctions = []string{
 	"search_upkeep_off", "search_upkeep_preserve_truncated_markdown",
 	"search_upkeep_queue_truncate_refused", "search_upkeep_touch_issues",
 	"search_upkeep_touch_slots", "search_upkeep_truncated", "sync_route_roster_session_projects",
+	"task_progress_owe",
 	"user_agent_thread_dismissed_clear", "user_threads_ask", "user_threads_comment",
 	"user_threads_message", "user_threads_record",
 }
