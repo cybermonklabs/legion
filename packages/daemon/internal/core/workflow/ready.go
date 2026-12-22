@@ -126,8 +126,8 @@ type ReadyOp struct {
 	Children      []OpenChild `json:",omitempty"`
 }
 
-// FirstStepLost is a Task's FirstStepAvailability where the deployment defines no role, or lists no
-// model, for its first step: it cannot start there.
+// FirstStepLost is a Task's FirstStepAvailability where the deployment lists no model for the plan
+// role of its first step: it cannot start there.
 const FirstStepLost = "lost"
 
 func NewReady(at core.Time, r Ready) Event {

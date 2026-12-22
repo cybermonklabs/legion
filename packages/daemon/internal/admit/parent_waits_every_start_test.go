@@ -864,7 +864,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			}
 		})
 		inTx(t, pool, func(tx pgx.Tx) {
-			_, _, left, err := workflow.MergeForwardAt(t.Context(), record.NewStore(), tx, admission.engine.Deployment(), spParent, ask)
+			_, _, left, err := workflow.MergeForwardAt(t.Context(), record.NewStore(), tx, spParent, ask)
 			if err != nil || left != "" {
 				t.Fatalf("the queued ask before the child waits is left %q (%v), want it deliverable", left, err)
 			}

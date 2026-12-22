@@ -4,9 +4,10 @@ body: >-
   start goes; the engine only writes what it selected. A task that needs a task which merges by
   itself starts once that need's own work is on main, or, where the task attests that need, once
   the need has passed its last step, its wait at the merge's gate included; the need's merge into
-  another issue's branch is not on main. A ready task whose first step's role or model the deployment
-  no longer provides stops before it gets a branch. A restarted task that needs other tasks waits
-  at no act and gets an ordinary first start once its needs let it, not a moved-back start.
+  another issue's branch is not on main. A ready task whose first step's role runs on a model the
+  deployment no longer lists stops before it gets a branch. A restarted task that needs other
+  tasks waits at no act and gets an ordinary first start once its needs let it, not a moved-back
+  start.
 time: 2026-12-22T06:57:11Z
 custom:
     Issue: INFRA-3570

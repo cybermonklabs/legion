@@ -76,8 +76,8 @@ type Engine interface {
 	// PutTaskStanding writes the issue where its tasks put it once a task moved, or its wait went
 	// into or out of a verifying, with the status of the phase it entered.
 	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
-	// FirstStepLost says whether the deployment can start no role or model of the first step of
-	// task, on stored, the plan of issue's generation (the engine's Walk.lostAt at step 1): the
+	// FirstStepLost says whether the deployment lists no model for the plan role of the first step
+	// of task, on stored, the plan of issue's generation (the engine's Walk.lostAt at step 1): the
 	// loader's Task.FirstStepAvailability of a task that waits for its needs.
 	FirstStepLost(issue record.Issue, stored *record.StoredPlan, task string) bool
 	// WriteReadyStart writes op, one operation of a ready task's first start the core selected

@@ -312,7 +312,7 @@ func (s *Postgres) TreeIssuesOf(ctx context.Context, tx pgx.Tx, trees []string) 
 	defer rows.Close()
 	byTree := make(map[string][]Issue)
 	for rows.Next() {
-		issue, err := scanIssue(ctx, rows)
+		issue, err := scanIssue(rows)
 		if err != nil {
 			return nil, fmt.Errorf("list the issues of %d trees: %w", len(trees), err)
 		}

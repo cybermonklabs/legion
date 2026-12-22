@@ -96,8 +96,8 @@
 //     (record.TaskWaiting), the one standing the ready selection starts: a place of 0 alone is not
 //     waiting; RecordLeft, that the record holds the task left (record.TaskLeft), read as done, a
 //     need that lets no task start; and FirstStepAvailability, read for a waiting task alone:
-//     FirstStepLost where the deployment can start no role or model of its first step (the engine's
-//     Walk.lostAt at step 1), else "".
+//     FirstStepLost where the deployment lists no model for the plan role of its first step (the
+//     engine's Walk.lostAt at step 1), else "".
 //     A LineStep is the phase it runs as, its Role, the Claim its start runs under, Implements,
 //     whether its plan step's recorded type is implementation, the type a return reads
 //     (Walk.returnTarget reads the plan's steps, not a run's), and Attests, whether its step attests

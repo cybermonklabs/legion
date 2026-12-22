@@ -444,7 +444,7 @@ func TestSignOffAndAdmissionUseTheAcceptingRunsPullRequest(t *testing.T) {
 			spNameRunPullRequest(t, pool, parent, generation, entry, tc.pull)
 			inTx(t, pool, func(tx pgx.Tx) {
 				ctx := t.Context()
-				pr, err := record.NewStore().MergePullRequestRow(ctx, tx, parent)
+				pr, err := record.NewStore().MergePullRequestRow(ctx, tx, parent, "")
 				if err != nil || !record.IssueMerged(pr) || pr.Number != 42 {
 					t.Fatalf("the issue-level pull request = %+v, %v, want merged #42", pr, err)
 				}
@@ -490,7 +490,7 @@ func TestAdmissionReleasesASavedRetroWhenItsRunPullRequestMerged(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		pr, err := records.MergePullRequestRow(ctx, tx, parent)
+		pr, err := records.MergePullRequestRow(ctx, tx, parent, "")
 		if err != nil || pr == nil || pr.Number != 42 || pr.State != record.PullRequestOpen {
 			t.Fatalf("the issue-level pull request = %+v, %v, want open #42", pr, err)
 		}
