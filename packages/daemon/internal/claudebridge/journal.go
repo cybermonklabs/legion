@@ -247,6 +247,8 @@ const (
 	// it (publishReceipts). A take's settled line stays owed, and goes out once a sync covers the
 	// row, which for a row no sync can cover never happens.
 	JournalUnsynced JournalKind = "unsynced"
+	// JournalLateTake is an attempt whose client is owed a taken line: ID and UUID.
+	JournalLateTake JournalKind = "late_take"
 	// JournalWordsMatched is a card or a person's Send the first-start rule refused because a row
 	// of it holds the message's words, which was never written (refuseByWords): ID, UUID,
 	// LegacyUUID, Row, that row, Reason, the words of its transcript_unread answer, and, for an
@@ -322,6 +324,7 @@ const (
 	JournalAckSettled  = "settled"
 	JournalAckRefused  = "refused"
 	JournalAckUnsynced = "transcript_unread"
+	JournalAckTaken    = "taken"
 )
 
 // JournalAttempt is one delivery's attempt: the inbox delivery id and the attempt UUID.
@@ -472,8 +475,8 @@ func checkJournalRecord(r JournalRecord) error {
 			return errors.New("a released record needs its delivery id")
 		}
 		return nil
-	case JournalHandover, JournalHeld, JournalTake, JournalDecided, JournalOwed, JournalUndecided, JournalRefused, JournalAck, JournalStopTarget, JournalUnsynced, JournalWordsMatched,
-		JournalRecoveryRow, JournalRecoveryRepaired:
+	case JournalHandover, JournalHeld, JournalTake, JournalDecided, JournalOwed, JournalUndecided, JournalRefused, JournalAck, JournalStopTarget, JournalUnsynced, JournalLateTake,
+		JournalWordsMatched, JournalRecoveryRow, JournalRecoveryRepaired:
 		if r.ID == "" || r.UUID == "" {
 			return fmt.Errorf("a %s record needs its delivery id and attempt uuid", r.Kind)
 		}
@@ -496,11 +499,11 @@ func checkJournalRecord(r JournalRecord) error {
 			return errors.New("a recovery_repaired record needs the two rows its repair wrote")
 		case r.Kind == JournalAck && r.Of == JournalAckSettled && r.Count != 0:
 			return errors.New("an ack of a settled line carries no refusal number")
-		case r.Kind == JournalAck && r.Of == JournalAckUnsynced && r.Count != 0:
-			return errors.New("an ack of a transcript_unread line carries no refusal number")
+		case r.Kind == JournalAck && (r.Of == JournalAckUnsynced || r.Of == JournalAckTaken) && r.Count != 0:
+			return fmt.Errorf("an ack of a %s line carries no refusal number", r.Of)
 		case r.Kind == JournalDecided && r.Outcome != JournalOutcomeTaken && r.Outcome != JournalOutcomeNotTaken:
 			return fmt.Errorf("a decided record of unknown outcome %q", r.Outcome)
-		case r.Kind == JournalAck && r.Of != JournalAckSettled && r.Of != JournalAckRefused && r.Of != JournalAckUnsynced:
+		case r.Kind == JournalAck && r.Of != JournalAckSettled && r.Of != JournalAckRefused && r.Of != JournalAckUnsynced && r.Of != JournalAckTaken:
 			return fmt.Errorf("an ack of unknown line %q", r.Of)
 		}
 		return nil

@@ -99,16 +99,17 @@ type receiptAck struct {
 }
 
 // receiptsWatch is one receipts connection: lines holds what the loop has for its writer, sent
-// each receipt the loop has handed it, unsynced, rehand and handoff whether its opening line lists
-// transcript_unread, rehand and handoff, and dropped is closed where its writer fell behind.
+// each receipt the loop has handed it, unsynced, taken, rehand and handoff whether its opening line
+// lists transcript_unread, taken, rehand and handoff, and dropped is closed where its writer fell
+// behind.
 type receiptsWatch struct {
-	id               string
-	lines            chan receiptLine
-	sent             map[JournalReceipt]bool
-	unsynced, rehand bool
-	handoff          bool
-	dropped          chan struct{}
-	peerGone         chan struct{}
+	id                      string
+	lines                   chan receiptLine
+	sent                    map[JournalReceipt]bool
+	unsynced, taken, rehand bool
+	handoff                 bool
+	dropped                 chan struct{}
+	peerGone                chan struct{}
 }
 
 func newReceiptsWatch(id string) *receiptsWatch {

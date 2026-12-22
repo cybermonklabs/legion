@@ -838,14 +838,14 @@ func (b *bridge) provesRowTake(d delivery, evidence string) {
 		b.provingTakes = make(map[JournalAttempt]struct{})
 	}
 	b.provingTakes[a] = struct{}{}
-	b.record(&journalOp{records: []JournalRecord{b.takeRecord(d, evidence)}, durable: func() { delete(b.provingTakes, a) }, unwritable: keepTrying})
+	b.record(&journalOp{records: b.takeRecords(d, evidence), durable: func() { delete(b.provingTakes, a) }, unwritable: keepTrying})
 }
 
-// takeRecord is the take record of d on evidence (JournalTake), naming the row its take rests on
+// takeRecords is the take record of d on evidence (JournalTake), naming the row its take rests on
 // where that is not its own (takeRows).
-func (b *bridge) takeRecord(d delivery, evidence string) JournalRecord {
-	return JournalRecord{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: evidence, RowFound: evidence == JournalEvidenceRow,
-		Row: b.takeRows[JournalAttempt{ID: d.id, UUID: d.uuid}]}
+func (b *bridge) takeRecords(d delivery, evidence string) []JournalRecord {
+	a := JournalAttempt{ID: d.id, UUID: d.uuid}
+	return []JournalRecord{{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: evidence, RowFound: evidence == JournalEvidenceRow, Row: b.takeRows[a]}}
 }
 
 // holdUndecided keeps d, a delivery of an undecided frame, owned, records its undecided mark, and
@@ -1054,7 +1054,7 @@ func (b *bridge) answerTaken(d delivery, evidence string) {
 			}
 		}
 	}
-	op := &journalOp{records: []JournalRecord{b.takeRecord(d, evidence)}}
+	op := &journalOp{records: b.takeRecords(d, evidence)}
 	op.durable = func() {
 		others := b.answering[a]
 		if answering {
