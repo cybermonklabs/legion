@@ -92,8 +92,8 @@ func (layoutBundleTokens) InstalledOwners(context.Context, appauth.AppRole) ([]s
 	return []string{burstableLiveRepository.Owner()}, nil
 }
 
+//nolint:paralleltest // fixtureenv.Live restores the process environment, and t.Setenv fixes stall timers.
 func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live restores the process environment, and t.Setenv fixes stall timers.
 	fixtureenv.Live(t)
 	if os.Getenv("LEGION_E2E_CAPTURE_DIR") == "" {
 		t.Skip("scripts/e2e/claude-plugin-layout-kind.sh supplies the private cluster and capture directory")
