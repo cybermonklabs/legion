@@ -366,19 +366,18 @@ func probeRoute(t *testing.T, row routeRow, name string, handler http.HandlerFun
 	return routes[0].Method + " " + routes[0].Pattern, mux
 }
 
-// writesCode is a handler that writes code through the error writer, as a handler does, and not
-// through writeHandlerError, which answers a missing store another way.
+// writesCode is a handler that writes code through the error writer, as a handler does.
 func writesCode(code apicode.Code) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) { writeError(w, r, code, "the probe's refusal") }
 }
 
 // A handler that writes a code its row does not declare is a violation, reported with the route,
 // the scope it wrote in and the code, on a row the rules of /api/v2 bind and on a row OfINFRA979
-// marks alike; and so is one that writes a code only a layer writes, one the document
-// publishes that its row's columns do not derive, or DATABASE_UNAVAILABLE written by the handler
-// itself. A layer's write outside what the document names for its row is a violation too, and a
-// declared code, the server's own fault and a missing store the layer answers are none. The writer
-// answers a violation as it would have answered it.
+// marks alike; and so is one that writes a code only a layer writes, or one the document
+// publishes that its row's columns do not derive. A layer's write outside what the document names
+// for its row is a violation too, and a declared code, the server's own fault and the missing
+// store's DATABASE_UNAVAILABLE, from a handler or a layer, are none. The writer answers a
+// violation as it would have answered it.
 func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 	t.Parallel()
 
@@ -410,8 +409,8 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 			{"a code only a layer writes", declaring(), apicode.InvalidQuery, http.StatusBadRequest, true},
 			{"a code the document publishes and the columns do not derive", declaring(), apicode.ResultsOnlyToken, http.StatusForbidden, true},
 			{"an actor code on a row that names no writer", declaring(), apicode.ActorSessionMismatch, http.StatusForbidden, true},
-			{"the missing store, written by the handler itself", declaring(), apicode.DatabaseUnavailable, http.StatusServiceUnavailable, true},
-			{"the missing store, written by an INFRA-979 handler itself", infra979Row(), apicode.DatabaseUnavailable, http.StatusServiceUnavailable, true},
+			{"the missing store", declaring(), apicode.DatabaseUnavailable, http.StatusServiceUnavailable, false},
+			{"the missing store on an INFRA-979 row", infra979Row(), apicode.DatabaseUnavailable, http.StatusServiceUnavailable, false},
 			{"a declared code", declaring(), apicode.IssueNotFound, http.StatusNotFound, false},
 			{"a declared code of an INFRA-979 row", infra979Row(), apicode.IssueNotFound, http.StatusNotFound, false},
 			{"the server's own fault", declaring(), apicode.InternalError, http.StatusInternalServerError, false},
@@ -439,9 +438,9 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 
 	t.Run("a handler's store helper error", func(t *testing.T) {
 		t.Parallel()
-		// The handler returns what a store helper returns and leaves it to writeHandlerError: the
-		// layer outside the handler answers 503 DATABASE_UNAVAILABLE, a write no row declares, and
-		// none is a violation. Called directly, with no handler scope, it answers the same.
+		// The handler returns what a store helper returns and leaves it to writeHandlerError, which
+		// answers 503 DATABASE_UNAVAILABLE, a code no row declares and the policy holds every handler
+		// to, so it is no violation. Called directly, with no handler scope, it answers the same.
 		route, mux := probeRoute(t, declaring(), "a-missing-store", func(w http.ResponseWriter, r *http.Request) {
 			(&server{}).writeHandlerError(w, r, fmt.Errorf("read: %w", errDatabaseUnavailable))
 		})
@@ -450,7 +449,7 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 			t.Errorf("a handler that met the missing store answered %d %s, want 503 DATABASE_UNAVAILABLE", response.Code, response.Body.String())
 		}
 		if got := takeRoutePolicyViolations(route); len(got) != 0 {
-			t.Errorf("the layer's answer of the missing store recorded %+v, want none", got)
+			t.Errorf("the handler's answer of the missing store recorded %+v, want none", got)
 		}
 		direct := httptest.NewRecorder()
 		(&server{}).writeHandlerError(direct, httptest.NewRequest(http.MethodGet, "/", nil), errDatabaseUnavailable)

@@ -66,7 +66,6 @@ var deletedTests = []deletedTest{
 	{"internal/dispatch/api/search_label_guard_test.go", "TestNothingMovesASearchItemToAnotherProject", "searchlabel"},
 	{"internal/dispatch/api/search_label_guard_test.go", "TestTheSearchLabelGuardSeesAPlantedMove", "searchlabel"},
 	{"internal/dispatch/api/spec_form_guard_test.go", "TestOnlyTheFormGateOpensOrAnswersAPersonsApproval", "formgate"},
-	{"internal/dispatch/api/store_missing_test.go", "TestOnlyTheStoreHelperMakesDatabaseUnavailable", "dbunavailable"},
 	{"internal/dispatch/delivery/read_only_fold_test.go", "TestEachHeadsReadOnTheResultsPathIsOneStatement", "headsreads"},
 	{"internal/dispatch/docs/commit_classification_test.go", "TestEveryLiveCommitSiteHasARow", "livecommits"},
 	{"internal/dispatch/docs/review_order_plan_test.go", "TestEveryNewestReviewQueryIsPlanned", "newestreview"},

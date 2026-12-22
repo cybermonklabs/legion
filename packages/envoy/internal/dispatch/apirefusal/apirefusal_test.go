@@ -1061,27 +1061,6 @@ func TestTheRouteContextHelpers(t *testing.T) {
 			t.Error("a context derived from the handler's is not in its scope")
 		}
 	})
-	t.Run("a missing store is noted in the slot of the handler scope that holds one", func(t *testing.T) {
-		t.Parallel()
-		if apirefusal.NoteStoreMissing(context.Background()) {
-			t.Error("NoteStoreMissing reports a slot on a context that is not in the handler's scope")
-		}
-		ctx, slot := apirefusal.WithHandlerScopeSlot(context.Background())
-		if !apirefusal.InHandlerScope(ctx) {
-			t.Error("the context WithHandlerScopeSlot made is not in the handler's scope")
-		}
-		if *slot {
-			t.Error("a new slot is set")
-		}
-		type key struct{}
-		if !apirefusal.NoteStoreMissing(context.WithValue(ctx, key{}, 1)) || !*slot {
-			t.Errorf("NoteStoreMissing through a derived context left the slot %t", *slot)
-		}
-		other, otherSlot := apirefusal.WithHandlerScopeSlot(context.Background())
-		if *otherSlot || !apirefusal.NoteStoreMissing(other) || !*otherSlot {
-			t.Error("a second slot is not its own")
-		}
-	})
 	t.Run("a scope prints as its name", func(t *testing.T) {
 		t.Parallel()
 		if got := fmt.Sprint(apirefusal.ScopeHandler, apirefusal.ScopeLayer); got != "handler layer" {

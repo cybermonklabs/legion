@@ -29,8 +29,7 @@ var byteTransports = map[string]map[string]string{
 		"writeRecipientWriter": "passes on the handler's own answer at its status, adding the write's recipients",
 		"deliverWriteAnswer":   "sends a kept answer again at its kept status, adding the write's recipients",
 	},
-	"definitions.go":   {"replayDefinitionAnswer": "replays the answer the request key kept, at its kept status"},
-	"store_missing.go": {"answeredWriter": "passes on the handler's own JSON answer at its status, noting that the handler wrote"},
+	"definitions.go": {"replayDefinitionAnswer": "replays the answer the request key kept, at its kept status"},
 }
 
 const githubProxyTransportReason = "passes on GitHub's own REST status and bytes, not a Dispatch refusal"

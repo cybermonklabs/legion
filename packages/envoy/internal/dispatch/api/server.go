@@ -1453,11 +1453,8 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		decoder = mustV2Decoder(route)
 	}
 	// The route's own handler is the innermost layer: it runs in its handler scope, which holds its
-	// refusals to the codes its row declares (apiRoute.refusalPolicy), and just inside the layer
-	// that answers a store it did not find, so that answer is a layer's write (answerStoreMissing).
-	// Both sit inside the upload's spool and the keyed layer, so a 503 for a missing store releases
-	// the key a keyed write claimed, as any 5xx does.
-	handler := s.withinSeenDocument(route, answerStoreMissing(s.routeOwnHandler(route)))
+	// refusals to the codes its row declares (apiRoute.refusalPolicy).
+	handler := s.withinSeenDocument(route, withinHandlerScope(s.routeOwnHandler(route)))
 	if route.VariesOnAsks {
 		handler = varyOnAsks(handler)
 	}
@@ -3431,10 +3428,9 @@ func (s *server) clock() clock.Clock {
 
 // errDatabaseUnavailable is the error every store helper returns for a server built with no
 // store (begin, readyPool, refuseOwnerBeforeResolving, readCommentRoutes, requireIssueExists,
-// recordDeploy, currentDeploysIn). A handler returns it as it returns any other error, and
-// writeHandlerError leaves the answer to the layer outside the handler (answerStoreMissing), which
-// writes 503 DATABASE_UNAVAILABLE: that code is no route's own refusal, so no handler writes it.
-// No deployment builds a server without a store.
+// recordDeploy, currentDeploysIn). A handler or a layer returns it as it returns any other error,
+// and writeHandlerError answers it 503 DATABASE_UNAVAILABLE. No deployment builds a server without
+// a store.
 var errDatabaseUnavailable = errors.New("database unavailable")
 
 // log is the logger a line of the server is written to (Deps.Logger names which): Deps.Logger, or

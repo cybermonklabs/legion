@@ -63,8 +63,7 @@ type RoutePolicy struct {
 }
 
 // policyKey, handlerScopeKey and violationReportKey are the request-context keys of the route's
-// policy, of the mark of the handler's scope, whose value is the slot that records a missing
-// store, and of the request's own receiver of violations.
+// policy, of the mark of the handler's scope and of the request's own receiver of violations.
 type (
 	policyKey          struct{}
 	handlerScopeKey    struct{}
@@ -88,34 +87,13 @@ func WithViolationReport(ctx context.Context, report func(Violation)) context.Co
 // WithHandlerScope is ctx marked as the context of the route's own handler: a refusal written for
 // a request that carries it is a handler write (ScopeHandler).
 func WithHandlerScope(ctx context.Context) context.Context {
-	ctx, _ = WithHandlerScopeSlot(ctx)
-	return ctx
-}
-
-// WithHandlerScopeSlot is WithHandlerScope with the slot NoteStoreMissing sets, which it returns
-// too: a layer reads it once the handler it wraps has returned, to learn that a store read inside
-// the handler met no store and wrote nothing. The slot is a plain bool: the handler's goroutine
-// sets it and the layer's goroutine, the same one, reads it after the handler returns.
-func WithHandlerScopeSlot(ctx context.Context) (context.Context, *bool) {
-	slot := new(bool)
-	return context.WithValue(ctx, handlerScopeKey{}, slot), slot
+	return context.WithValue(ctx, handlerScopeKey{}, true)
 }
 
 // InHandlerScope reports whether ctx is the handler's (WithHandlerScope).
 func InHandlerScope(ctx context.Context) bool {
-	slot, _ := ctx.Value(handlerScopeKey{}).(*bool)
-	return slot != nil
-}
-
-// NoteStoreMissing sets the slot of the handler scope ctx is in (WithHandlerScopeSlot), and
-// reports whether ctx is in one.
-func NoteStoreMissing(ctx context.Context) bool {
-	slot, _ := ctx.Value(handlerScopeKey{}).(*bool)
-	if slot == nil {
-		return false
-	}
-	*slot = true
-	return true
+	marked, _ := ctx.Value(handlerScopeKey{}).(bool)
+	return marked
 }
 
 // policyOfRequest is the policy r's context carries, or nil for no request or no policy.

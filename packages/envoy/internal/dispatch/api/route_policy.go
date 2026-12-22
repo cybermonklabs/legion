@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net/http"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -9,8 +10,8 @@ import (
 )
 
 // handlerRefusalCodes are the codes the handler of a /api/v2 row may write, the one list the row
-// type builds them in, which the row's policy holds the handler to (refusalPolicy) and the
-// published OpenAPI document reads (openAPIOperationCodes):
+// type builds them in, which the published OpenAPI document reads (openAPIOperationCodes) and the
+// row's policy holds the handler to, with DATABASE_UNAVAILABLE beside them (refusalPolicy):
 //
 //   - the refusals the row declares (Refusals);
 //   - INTERNAL, the server's own fault, which writeHandlerError answers for any error that is
@@ -56,11 +57,12 @@ func (route apiRoute) handlerRefusalCodes() []apicode.Code {
 }
 
 // layerRefusalCodes are the codes a layer the mount runs a /api/v2 row behind may write (the
-// decoder, the gates, the keyed layer, the drain and the layer that answers a missing store): every
-// code the published OpenAPI document names for the row (openAPIOperationCodes), and the five it
-// leaves out because no layer writes them for a request a deployment serves: the router's guards
-// in front of the mount (ORIGIN_REFUSED, HOST_MISMATCH, FORWARDED_FOR_INVALID), the slow-write test
-// hook's SLOW_WRITE_CUT_OFF and the missing store's DATABASE_UNAVAILABLE (answerStoreMissing).
+// decoder, the gates, the keyed layer and the drain): every code the published OpenAPI document
+// names for the row (openAPIOperationCodes), and the five it leaves out because no layer writes
+// them for a request a deployment serves: the router's guards in front of the mount
+// (ORIGIN_REFUSED, HOST_MISMATCH, FORWARDED_FOR_INVALID), the slow-write test hook's
+// SLOW_WRITE_CUT_OFF, and DATABASE_UNAVAILABLE, which a gate that reads the store answers on a
+// server built with no store (refuseUploadToAClosedIssue, gateApproveOnlyAskAnswer).
 func (route apiRoute) layerRefusalCodes() []apicode.Code {
 	return slices.Concat(route.operationCodes(), []apicode.Code{
 		apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.SlowWriteCutOff,
@@ -88,8 +90,11 @@ func (route apiRoute) refusalPolicy() *apirefusal.RoutePolicy {
 		return nil
 	}
 	policy := &apirefusal.RoutePolicy{
-		Route:        route.Method + " " + route.Pattern,
-		HandlerCodes: codeSet(route.handlerRefusalCodes()),
+		Route: route.Method + " " + route.Pattern,
+		// A server built with no store answers DATABASE_UNAVAILABLE from any handler
+		// (writeHandlerError), so every handler is held to it, though no row declares it and the
+		// published document leaves it out: no deployment builds such a server.
+		HandlerCodes: codeSet(append(route.handlerRefusalCodes(), apicode.DatabaseUnavailable)),
 		CheckLayer:   route.v2Bound(),
 		Report:       routePolicyReport,
 	}
@@ -106,6 +111,15 @@ func codeSet(codes []apicode.Code) map[apicode.Code]bool {
 		set[code] = true
 	}
 	return set
+}
+
+// withinHandlerScope runs handler, a route's own, in its handler scope
+// (apirefusal.WithHandlerScope), so the route's policy holds each refusal written inside it to the
+// handler's codes, and each one a layer outside it writes to the layer's (refusalPolicy).
+func withinHandlerScope(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		handler(w, r.WithContext(apirefusal.WithHandlerScope(r.Context())))
+	}
 }
 
 // routePolicyReport is the Report of every route's policy: nil, so a violation is logged, except in

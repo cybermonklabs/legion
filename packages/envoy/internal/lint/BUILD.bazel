@@ -21,7 +21,6 @@ go_library(
         "//packages/envoy/internal/lint/codesites",
         "//packages/envoy/internal/lint/copylockorder",
         "//packages/envoy/internal/lint/copyrule",
-        "//packages/envoy/internal/lint/dbunavailable",
         "//packages/envoy/internal/lint/decisionblock",
         "//packages/envoy/internal/lint/decisionsdoc",
         "//packages/envoy/internal/lint/deletedwriters",
