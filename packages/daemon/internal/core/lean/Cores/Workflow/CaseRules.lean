@@ -446,9 +446,9 @@ that `q` holds of and whose Entry no run that `q` holds of exceeds. -/
 def highest (runs : List Run) (q : Run → Prop) [DecidablePred q] : Option Run :=
   runs.find? fun v => decide (q v ∧ ∀ u ∈ runs, q u → u.entry ≤ v.entry)
 
-/-- doc.go:416-417: the run at (`task`, `place`) of `role` with the highest Entry, none where there is none. -/
+/-- The ordinary run at (`task`, `place`) of `role` with the highest entry, if any. -/
 def runThere (runs : List Run) (task : String) (place : Int64) (role : String) : Option Run :=
-  highest runs fun v => v.task = task ∧ v.place = place ∧ v.role = role
+  highest runs fun v => v.auxiliaryRead.isNone = true ∧ v.task = task ∧ v.place = place ∧ v.role = role
 
 theorem weak_entry : Weak (fun a b : Run => decide (a.entry > b.entry)) where
   irrefl a := by simp [Int64.lt_iff_toInt_lt]
@@ -474,7 +474,7 @@ theorem entryRun_rule (runs : List Run) (task : String) (place : Int64) (role : 
     entryRun runs task place role =
       ((runThere runs task place role).getD default, (runThere runs task place role).isSome) := by
   have hq : runThere runs task place role =
-      topOf (fun v : Run => v.task == task && v.place == place && v.role == role)
+      topOf (fun v : Run => v.auxiliaryRead.isNone && v.task == task && v.place == place && v.role == role)
         (fun a b => decide (a.entry > b.entry)) runs := by
     unfold runThere
     rw [highest_eq]
@@ -482,11 +482,13 @@ theorem entryRun_rule (runs : List Run) (task : String) (place : Int64) (role : 
     funext v
     rw [Bool.eq_iff_iff]
     simp [and_assoc]
-  have ht := forIn_top (q := fun v : Run => v.task == task && v.place == place && v.role == role) weak_entry runs none rfl
+  have ht := forIn_top (q := fun v : Run => v.auxiliaryRead.isNone && v.task == task &&
+    v.place == place && v.role == role) weak_entry runs none rfl
   simp only [Option.toList_none, List.nil_append] at ht
   rw [hq, ← ht]
   unfold entryRun
-  exact forIn_pair (q := fun v : Run => v.task == task && v.place == place && v.role == role)
+  exact forIn_pair (q := fun v : Run => v.auxiliaryRead.isNone && v.task == task &&
+    v.place == place && v.role == role)
     (gt := fun a b : Run => decide (a.entry > b.entry)) runs none
 
 /-- doc.go:438, a running task runs its step at `place`, of `role` (LEGION's decision of 2026-12-19, #10082 design
@@ -582,7 +584,8 @@ instance (u v : Run) : Decidable (Later u v) := by unfold Later; infer_instance
 /-- doc.go:418-419: `role`'s run of its highest entry on the issue, of the later task and then the later place where
 entries are equal: the first run of `role` that no run of `role` is later than. -/
 def latestOfRole (runs : List Run) (role : String) : Option Run :=
-  runs.find? fun v => decide (v.role = role ∧ ∀ u ∈ runs, u.role = role → ¬ Later u v)
+  runs.find? fun v => decide ((v.auxiliaryRead.isNone = true ∧ v.role = role) ∧
+    ∀ u ∈ runs, (u.auxiliaryRead.isNone = true ∧ u.role = role) → ¬ Later u v)
 
 /-- The order the copy's `roleEntryRun` compares runs by: entry, then task, then place. -/
 def runCmp (a b : Run) : Ordering :=
@@ -626,21 +629,23 @@ theorem runCmp_gt (u v : Run) : (runCmp u v == .gt) = decide (Later u v) := by
 
 theorem roleEntryRun_rule (runs : List Run) (role : String) :
     roleEntryRun runs role = ((latestOfRole runs role).getD default, (latestOfRole runs role).isSome) := by
-  have hq : latestOfRole runs role = topOf (fun v : Run => v.role == role) (fun a b => runCmp a b == .gt) runs := by
+  let q := fun v : Run => v.auxiliaryRead.isNone && v.role == role
+  have hq : latestOfRole runs role = topOf q (fun a b => runCmp a b == .gt) runs := by
     unfold latestOfRole topOf
     apply find?_congr
     intro v _
     simp only [runCmp_gt]
     rw [Bool.eq_iff_iff]
-    simp [List.all_eq_true]
+    simp [q, List.all_eq_true]
     intro _
-    exact ⟨fun h x hx => if hp : x.role = role then Or.inr (h x hx hp) else Or.inl hp,
+    exact ⟨fun h x hx =>
+        if hp : x.auxiliaryRead.isNone = true ∧ x.role = role then Or.inr (h x hx hp) else Or.inl hp,
       fun h u hu hr => (h u hu).resolve_left fun hn => hn hr⟩
-  have ht := forIn_top (q := fun v : Run => v.role == role) weak_runCmp runs none rfl
+  have ht := forIn_top (q := q) weak_runCmp runs none rfl
   simp only [Option.toList_none, List.nil_append] at ht
   rw [hq, ← ht]
   unfold roleEntryRun
-  exact forIn_pair (q := fun v : Run => v.role == role) (gt := fun a b : Run => runCmp a b == .gt) runs none
+  exact forIn_pair (q := q) (gt := fun a b : Run => runCmp a b == .gt) runs none
 
 /-- doc.go:97 and 416: `role`'s row at (`task`, `place`) that Rows keeps, the first of that key. -/
 def keptRow (rows : List Row) (task : String) (place : Int64) (role : String) : Option Row :=
@@ -717,52 +722,66 @@ theorem claimOf_rule (s : State) (t : Task) (p : Int64) : claimOf s t p = stepCl
 
 /-! ## The phase a report is of (doc.go:458-462) -/
 
-/-- doc.go:458-460: r's run: none where r.Claim is ""; else the first run, in Runs' order, of r.Claim and r.Role at
-r.Entry where r.Entry is above 0; else the first run of r.Claim of the highest entry. -/
+/-- Prefer the first exact match if it is ordinary; otherwise find the newest ordinary run
+of the claim. A report naming no claim selects nothing. -/
 def ownRun (s : State) (r : Report) : Option Run :=
   if r.claim = "" then none
   else
-    match (if 0 < r.entry then
+    let candidate := if 0 < r.entry then
         s.runs.find? fun run => decide (run.claim = r.claim ∧ run.role = r.role ∧ run.entry = r.entry)
-      else none) with
-    | some run => some run
-    | none => highest s.runs fun run => run.claim = r.claim
+      else none
+    (candidate.filter fun run => run.auxiliaryRead.isNone).orElse fun _ =>
+      highest s.runs fun run => run.auxiliaryRead.isNone = true ∧ run.claim = r.claim
 
 theorem reportedRun_rule (s : State) (r : Report) :
     reportedRun s r = ((ownRun s r).getD default, (ownRun s r).isSome) := by
-  let c := fun run : Run => run.claim == r.claim && run.role == r.role && run.entry == r.entry && decide (r.entry > 0)
-  have hf : (if 0 < r.entry then
-      s.runs.find? fun run => decide (run.claim = r.claim ∧ run.role = r.role ∧ run.entry = r.entry) else none) =
-      s.runs.find? c := by
-    by_cases he : 0 < r.entry
-    · rw [ite_t he]
-      apply find?_congr
-      intro run _
-      rw [Bool.eq_iff_iff]
-      simp [c, he, and_assoc]
-    · rw [ite_f he, eq_comm, List.find?_eq_none]
-      intro run _
-      simp [c, he]
-  have hh : highest s.runs (fun run => run.claim = r.claim) =
-      topOf (fun run : Run => run.claim == r.claim) (fun a b => decide (a.entry > b.entry)) s.runs := by
+  let q := fun run : Run => run.auxiliaryRead.isNone && run.claim == r.claim
+  have hh : highest s.runs (fun run => run.auxiliaryRead.isNone = true ∧ run.claim = r.claim) =
+      topOf q (fun a b => decide (a.entry > b.entry)) s.runs := by
     rw [highest_eq]
     congr 1
-  have h1 := forIn_first c s.runs
-  have h2 := forIn_top (q := fun run : Run => run.claim == r.claim) weak_entry s.runs none rfl
-  simp only [Option.toList_none, List.nil_append] at h2
+    funext run
+    simp [q]
+  have htop := forIn_top (q := q) weak_entry s.runs none rfl
+  simp only [Option.toList_none, List.nil_append] at htop
   unfold reportedRun ownRun
   by_cases hc : r.claim = ""
   · simp [hc]
-  · have hc' : (r.claim == "") = false := by simpa using hc
-    rw [ite_f hc, hf, hh]
-    simp only [hc', Bool.false_eq_true, ↓reduceIte]
-    rw [h1]
-    cases s.runs.find? c with
-    | some run => rfl
-    | none =>
-      simp only [Id.run_bind, id_run, id_bind, Option.isNone_none, ↓reduceIte]
-      rw [h2]
-      cases topOf (fun run : Run => run.claim == r.claim) (fun a b => decide (a.entry > b.entry)) s.runs <;> rfl
+  have he : exactReportRun s.runs r =
+      (if 0 < r.entry then
+        s.runs.find? fun run => decide (run.claim = r.claim ∧ run.role = r.role ∧ run.entry = r.entry)
+      else none) := by
+    by_cases hp : 0 < r.entry
+    · simp [exactReportRun, hc, hp, and_assoc]
+    · simp [exactReportRun, hc, hp, Int64.not_lt.mp hp]
+  rw [if_neg hc, ← he, hh]
+  have hc' : (r.claim == "") = false := by simpa using hc
+  simp only [hc', Bool.false_eq_true, ↓reduceIte]
+  cases exactReportRun s.runs r with
+  | none =>
+    simp only [Option.filter, Option.orElse, Id.run_bind, id_run, id_bind]
+    rw [htop]
+    cases topOf q (fun a b => decide (a.entry > b.entry)) s.runs <;> rfl
+  | some run =>
+    cases ordinary : run.auxiliaryRead.isNone
+    · simp only [Option.filter, Option.orElse, ordinary, Bool.false_eq_true, ↓reduceIte,
+        Id.run_bind, id_run, id_bind]
+      rw [htop]
+      cases topOf q (fun a b => decide (a.entry > b.entry)) s.runs <;> rfl
+    · simp [Option.filter, Option.orElse, ordinary]
+/-- An auxiliary report is dispatched separately; it cannot supersede an ordinary run. -/
+example :
+    let ordinary : Run :=
+      { (default : Run) with task := "t", place := 1, role := Tester, claim := "tester", entry := 1 }
+    let extra := { ordinary with entry := 2, auxiliaryRead := some ⟨"ht", none, by decide⟩ }
+    let s := { (default : State) with runs := [ordinary, extra] }
+    let r : Report := { (default : Report) with role := Tester, claim := "tester", entry := 2 }
+    (entryRun s.runs "t" 1 Tester).1.entry = 1 ∧
+      (roleEntryRun s.runs Tester).1.entry = 1 ∧
+      (reportedRun s r).1.entry = 1 ∧
+      (reportedRun { s with runs := [ordinary, { extra with auxiliaryRead := none }] } r).1.entry = 2 := by
+  decide +kernel
+
 
 /-- doc.go:458-461, reported: the phase r's run's start recorded, else the phase of its place on its task's line;
 `stands`, phase(T), where r.Claim is "", no run is found, or it records no phase and its place is off the line. -/
@@ -1031,11 +1050,12 @@ instance (tasks : List Task) (p : Phase) (role : String) : Decidable (WorksAt ta
 instance (tasks : List Task) (p : Phase) : Decidable (SomeWorks tasks p) := by
   unfold SomeWorks; infer_instance
 
-/-- doc.go:463-467, rule 10: r left its phase, at' being stoodAt(T): where the merger reports at verifying while
-MergerOwed, or else at' is not admitted, some role works at' and r.Role is none of them; and in both cases r ran
-unreported. -/
+/-- doc.go rule 10: r left its phase if r ran unreported and either r is the merger of a verifying or done
+task that owes its completion, or the task does not stand at admitted and some other role (but not r.role)
+works at its phase. -/
 def LeftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Prop :=
-  (r.role = Merger ∧ stoodPhase t = Verifying ∧ s.mergerOwed = true ∨
+  (r.role = Merger ∧ (stoodPhase t = Verifying ∨ stoodPhase t = Done) ∧
+    (∃ d ∈ s.mergerOwed, d.task = t.id) ∨
     stoodPhase t ≠ Admitted ∧ SomeWorks s.tasks (stoodPhase t) ∧ ¬ WorksAt s.tasks (stoodPhase t) r.role) ∧
   RanUnreported row entry r.claim
 
@@ -1129,13 +1149,17 @@ theorem leftItsPhase_rule (s : State) (t : Task) (row : Row) (entry : Run) (r : 
   simp only [stoodAt_rule, workingRoles_eq, someWorks_iff, worksAt_iff, ranUnreported_rule]
   unfold LeftItsPhase
   simp only [Id.run]
-  by_cases hA : r.role = Merger ∧ stoodPhase t = Verifying ∧ s.mergerOwed = true
-  · have hA' : (r.role == Merger && stoodPhase t == Verifying && s.mergerOwed) = true := by
-      simp [hA.1, hA.2.1, hA.2.2]
+  let Owes := r.role = Merger ∧ (stoodPhase t = Verifying ∨ stoodPhase t = Done) ∧
+    (∃ d ∈ s.mergerOwed, d.task = t.id)
+  have guard : ((r.role == Merger && (stoodPhase t == Verifying || stoodPhase t == Done)) &&
+      owesMerger s t.id) = true ↔ Owes := by
+    simp only [Owes, owesMerger, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, List.any_eq_true, and_assoc]
+  by_cases hA : Owes
+  · have hA' := guard.mpr hA
     rw [hA', ite_t rfl]
     exact decide_eq_decide.2 ⟨fun h => ⟨Or.inl hA, h⟩, fun h => h.2⟩
-  · have hA' : (r.role == Merger && stoodPhase t == Verifying && s.mergerOwed) = false := by
-      simpa [and_assoc] using hA
+  · have hA' : ((r.role == Merger && (stoodPhase t == Verifying || stoodPhase t == Done)) &&
+        owesMerger s t.id) = false := Bool.eq_false_iff.mpr (fun h => hA (guard.mp h))
     rw [hA', ite_f (by simp)]
     by_cases hB : stoodPhase t = Admitted
     · rw [show (stoodPhase t == Admitted) = true by simp [hB], ite_t rfl]
@@ -1502,6 +1526,22 @@ example : WorksAt Demo.s.tasks Testing Tester ∧ WorksAt Demo.s.tasks Retro Imp
   decide +kernel
 example : LeftItsPhase Demo.s Demo.x (default : Row) Demo.r1 Demo.rI ∧
     ¬ LeftItsPhase Demo.s Demo.x (default : Row) Demo.r4 Demo.rT := by
+  decide +kernel
+example :
+    let merge : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }
+    let a : Task := { (default : Task) with id := "a", «at» := 1, state := TaskVerifying, line := [merge] }
+    let done : Task := { a with state := TaskDone }
+    let b : Task := { done with id := "b" }
+    let run := { Demo.r1 with task := "a", place := 1, role := Merger, claim := "m" }
+    let r : Report := { (default : Report) with task := "a", claim := "m", role := Merger, entry := 1 }
+    let s : State := { (default : State) with
+      tasks := [a, b]
+      runs := [run, { run with task := "b", entry := 2 }]
+      mergerOwed := [{ task := "a", entry := 1 }] }
+    leftItsPhase s a default run r = true ∧
+    leftItsPhase { s with tasks := [done, b] } done default run r = true ∧
+    leftItsPhase { s with mergerOwed := [{ task := "b", entry := 2 }] } a default run r = false ∧
+    leftItsPhase s a { (default : Row) with completed := 9 } run r = false := by
   decide +kernel
 example : entryOf Demo.s Demo.x Tester = some Demo.r4 ∧ entryOf Demo.s Demo.x Merger = none ∧
     entryOf Demo.s Demo.y Planner = none ∧ entryOf Demo.s { Demo.x with line := [Demo.plan] } Tester = some Demo.r3 := by

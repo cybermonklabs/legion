@@ -111,6 +111,11 @@ def agentHeld (s : State) (except : String) (step : LineStep) (identity : AgentI
   auxiliaryAgentHeld s identity ||
     (if step.phase == Merging then mergerHeld s except identity else agentRunning s except identity)
 
+/-- An extra attestation checks both the step's usual holders and mergers that reserve an agent by
+standing. Merger occupants are not in the ordinary snapshot (`auxiliary.go`, `8165d029`). -/
+def auxiliaryStartHeld (s : State) (step : LineStep) (identity : AgentIdentity) : Bool :=
+  agentHeld s "" step identity || mergerHeld s "" identity
+
 /-- Go's `rememberRunningAgent` (`agent_wait.go`): the task occupies the agent its step runs as at its place. The
 claim agent it records is the one the start runs as (`startIdentity`), so a run stored under an agent-named claim
 keeps that name in the snapshot the step leaves, as the record's own next read gives it. -/
@@ -227,7 +232,7 @@ def requestAuxiliary (st : Stepping) (t : Task) (place : Int64) (read : Auxiliar
       phase := step.phase, auxiliaryRead := some read }
   if o.claim == "" then return st
   let a := agentOfStep step o.claim
-  if !agentHeld st.s "" step a && !st.s.agentWaiters.any (fun w =>
+  if !auxiliaryStartHeld st.s step a && !st.s.agentWaiters.any (fun w =>
       !w.childrenHeld && invalidAgentWait st.s w == "" && agentsMatch a { planned := w.agent, claim := w.claimAgent }) then
     return giveAuxiliary st o
   let identity : AgentWaitIdentity :=
@@ -265,7 +270,8 @@ def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
   let (step, found) := stepAt t w.place
   let identity : AgentIdentity :=
     if !auxiliary && found then startIdentity s t step w.claim else { planned := w.agent, claim := w.claimAgent }
-  if agentHeld s (if auxiliary then "" else w.task) step identity then return false
+  let held := if auxiliary then auxiliaryStartHeld s step identity else agentHeld s w.task step identity
+  if held then return false
   for earlier in s.agentWaiters.take index do
     if earlier.generation != s.generation || earlier.childrenHeld || invalidAgentWait s earlier != "" then continue
     let (ti, ok) := taskIndex s.tasks earlier.task
@@ -1049,16 +1055,14 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   -- A passed task holds no completion, on main or not: its own pull request's event moves nothing and tells nothing
   -- (`standing` reads a passed task at its implementation step as implementing, while main's engine read it as done,
   -- `record.PhaseAt`, and never raised the event for it).
-  if !found then
+  if !found || stepsPassed (s.tasks.getD ti default) then
     return (st.s, [])
   let t := s.tasks.getD ti default
   let stands := standing t
-  if stepsPassed t || stands != Implementing && stands != StepPhase then
-    return (st.s, [])
   -- The row of the step t stands at, as the settle reads it, and that step's run: another step's completion moves no
   -- step.
   let row := stepRow s t
-  if !implementationCompletion t stands row.verdict || row.commit == "" && row.record == "" then
+  if !implementationCompletion t stands row.verdict || (row.commit == "" && row.record == "") then
     return (st.s, [])
   let pr := p.pullRequest
   -- LEGION 2026-12-18 16:29Z and 17:48Z: a pull request that can change no more holds no completion; one closed without
@@ -1066,16 +1070,15 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   -- 20:12Z: where the task's work is on main, it ends by applying the task's step as work on main.
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
     if !s.lingers then
+      let (ended, worked) := endingOf s t stands row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
       if onMain t || mergedToMain pr then
         let (word, _) := handoffOf stands
-        let (ended, worked) := endingOf s t stands row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
         let merge : PullRequestKey := if mergedToMain pr then ⟨pr.repo, pr.number⟩ else default
         st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                        head := row.commit, verdict := row.verdict, summary := row.summary,
                                        body := row.report } ended worked (mainHead t pr) merge
       else
-        st := endHold st ti (settledPullRequestWords t.id row.commit pr)
-          (endingOf s t stands row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
+        st := endHold st ti (settledPullRequestWords t.id row.commit pr) worked
   else if row.commit == pr.head then
     if !s.lingers && appliesImplementation pr then
       let (word, _) := handoffOf stands

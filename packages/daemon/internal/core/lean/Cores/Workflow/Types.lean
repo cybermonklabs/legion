@@ -304,7 +304,9 @@ structure Task where
   pullNumber : Int64 := 0
   /-- The other tasks the plan names for attestation, distinct from ordinary needs. -/
   attestationTargets : Option (List String) := none
-  /-- The loader's answer to whether only merges of main lead between the task's pull-request heads. -/
+  /-- The loader's answer, of the task's own pull request, to whether only merges of main lead from one head to another
+  (`record.PullRequest.ForwardRead`): the answer to the read a pass of the task asked (`EffectReadForward`), `from` ""
+  where none is. -/
   forward : Forward := default
   departingPull : MergeEntryPull := default
   takenMerge : PullRequestKey := default

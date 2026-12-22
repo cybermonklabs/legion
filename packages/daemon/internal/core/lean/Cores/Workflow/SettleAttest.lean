@@ -28,7 +28,14 @@ set_option linter.unusedSimpArgs false
 theorem view_eq {u v : Task} (h : view u = view v) :
     u.id = v.id ∧ u.needs = v.needs ∧ u.line = v.line ∧ u.passedHead = v.passedHead ∧
       u.joinedHead = v.joinedHead ∧ stepsPassed u = stepsPassed v ∧ u.endedUnmerged = v.endedUnmerged := by
-  simpa [view] using h
+  have hv : u.id = v.id ∧ u.needs = v.needs ∧ u.line = v.line ∧ u.passedHead = v.passedHead ∧
+      u.joinedHead = v.joinedHead ∧ stepsPassed u = stepsPassed v ∧ u.endedUnmerged = v.endedUnmerged ∧
+      u.attestationTargets = v.attestationTargets := by simpa [view] using h
+  obtain ⟨hid, hn, hl, hp, hj, hs, he, -⟩ := hv
+  exact ⟨hid, hn, hl, hp, hj, hs, he⟩
+
+theorem view_targets {u v : Task} (h : view u = view v) : u.attestationTargets = v.attestationTargets :=
+  congrArg (fun v : JoinView => v.2.2.2.2.2.2.2) h
 
 theorem carriedUnmerged_view {u v : Task} (h : view u = view v) : carriedUnmerged u = carriedUnmerged v := by
   obtain ⟨-, -, -, -, -, hs, he⟩ := view_eq h
@@ -103,8 +110,7 @@ theorem forIn_congr_ids {β : Type} {a b : List Task} (h : a.map (·.id) = b.map
 theorem implementationInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
     implementationInputs a t = implementationInputs b t := by
   have hneeds : a.map (fun u => u.needs.length) = b.map (fun u => u.needs.length) := by
-    have := congrArg (List.map (fun v : String × List String × List LineStep × String × String × Bool × Bool =>
-      v.2.1.length)) h
+    have := congrArg (List.map (fun v : JoinView => v.2.1.length)) h
     simpa [List.map_map, Function.comp_def, view] using this
   have hfuel : needsFuel a t = needsFuel b t := by unfold needsFuel; rw [hneeds]
   unfold implementationInputs
@@ -127,8 +133,24 @@ theorem attestationNamed_view {a b : List Task} (h : a.map view = b.map view) (e
     attestationNamed a e = attestationNamed b e := by
   obtain ⟨hfound, hv⟩ := taskOf_view h e.attester
   obtain ⟨hid, hn, hline, -⟩ := view_eq hv
-  apply attestationNamed_congr e hfound hid hline
-  rw [implementationInputs_view h, implementationInputs_congr_needs hn]
+  apply attestationNamed_congr e hfound
+  exact attestedInputs_read_eq e.position rfl hid hline hn (view_targets hv) fun id =>
+    ⟨(taskOf_view h id).1, (view_eq (taskOf_view h id).2).2.2.2.2.2.2⟩
+
+theorem attestationDeclared_view {a b : State} (h : a.tasks.map view = b.tasks.map view)
+    (ha : a.attests = b.attests) (e : Attestation) : attestationDeclared a e = attestationDeclared b e := by
+  obtain ⟨hf, hv⟩ := taskOf_view h e.attester
+  obtain ⟨hid, hn, hl, -⟩ := view_eq hv
+  have hs : isStepPlace (taskOf a.tasks e.attester).1 e.position =
+      isStepPlace (taskOf b.tasks e.attester).1 e.position := by
+    unfold isStepPlace stepAt
+    rw [hl]
+  have hi := attestedInputs_read_eq e.position ha hid hl hn (view_targets hv) fun id =>
+    ⟨(taskOf_view h id).1, (view_eq (taskOf_view h id).2).2.2.2.2.2.2⟩
+  rcases h₁ : taskOf a.tasks e.attester with ⟨x, fx⟩
+  rcases h₂ : taskOf b.tasks e.attester with ⟨y, fy⟩
+  simp only [h₁, h₂] at hf hs hi
+  simp only [attestationDeclared, h₁, h₂, hf, hs, hi]
 
 theorem joinInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
     joinInputs a t = joinInputs b t := by
@@ -186,7 +208,8 @@ theorem rows_tellInputHead (st : Stepping) (input source verdict head : String) 
     | exact h
     | simp only [ForInStep.run, emit]; exact h
 
-theorem rows_queue (st : Stepping) (s : State) (T : Task) : (queueAttestationRead st s T).s.rows = st.s.rows := by
+theorem rows_queue (st : Stepping) (s : State) (T : Task) (scoped : Bool := false) :
+    (queueAttestationRead st s T scoped).s.rows = st.s.rows := by
   unfold queueAttestationRead
   dsimp only
   repeat' split
@@ -467,8 +490,8 @@ theorem mergeAttested_rows (st : Stepping) (ti : Nat) : (mergeAttested st ti).2.
   rw [mergeAttested_reads]
   dsimp only
   split
+  · exact (rows_queue _ _ _ true).trans (finishAttested_rows_view st).1
   · exact (finishAttested_rows_view st).1
-  · exact (rows_queue _ _ _).trans (finishAttested_rows_view st).1
 
 theorem waitAttestation_rows (st : Stepping) (j : Nat) : (waitAttestation st j).s.rows = st.s.rows := by
   obtain ⟨-, -, -, ⟨tasks, ra, L, O, hs⟩, -, -⟩ := waitAttestation_withdraws st j
@@ -1000,7 +1023,8 @@ theorem roundsFrame_emit_read (x : Stepping) (e : Effect) (hk : e.kind = EffectR
 theorem roundsFrame_tasks (x : Stepping) (ts : List Task) : RoundsFrame x { x with s.tasks := ts } :=
   ⟨by unfold Keeps4; rfl, rfl, fun _ h => h, [], by simp, by simp, by simp⟩
 
-theorem roundsFrame_queue (x : Stepping) (s : State) (T : Task) : RoundsFrame x (queueAttestationRead x s T) := by
+theorem roundsFrame_queue (x : Stepping) (s : State) (T : Task) (scoped : Bool := false) :
+    RoundsFrame x (queueAttestationRead x s T scoped) := by
   unfold queueAttestationRead
   dsimp only
   repeat' split
@@ -1109,15 +1133,11 @@ theorem roundsFrame_mergeAttested (x : Stepping) (j : Nat) :
   rw [mergeAttested_reads]
   dsimp only
   split
+  · refine ⟨hF.1.trans (roundsFrame_queue _ _ _ true), ?_⟩
+    rcases queue_state (finishAttested x) (finishAttested x).s ((finishAttested x).s.tasks.getD j default) true
+      with h | h <;> change (queueAttestationRead (finishAttested x) _ _ true).s.tasks = _
+    all_goals rw [h]; exact hF.2
   · exact hF
-  refine ⟨hF.1.trans (roundsFrame_queue _ _ _), ?_⟩
-  show (queueAttestationRead (finishAttested x) (finishAttested x).s
-    ((finishAttested x).s.tasks.getD j default)).s.tasks = _
-  rcases queue_state (finishAttested x) (finishAttested x).s ((finishAttested x).s.tasks.getD j default) with h | h
-  · rw [h]
-    exact hF.2
-  · rw [h]
-    exact hF.2
 
 /-- The tasks the attestation wait leaves: the task at `j` waiting. It also withdraws the starts still owed at its place
 (`waitAttestation_withdraws`), so it is not a frame of the rounds. -/
@@ -1229,8 +1249,10 @@ theorem moveOn_at_through {x : Stepping} {j : Nat} {c : Handoff} {n : Notice} {w
 on `X`'s tasks, the rest `st`'s. -/
 theorem gateOpensAt_iff {st X : Stepping} (h : Keeps3 st.s X.s) (k : Nat) :
     GateOpensAt X k ↔
-      GateOpen { st.s with tasks := roundsOf st.s (X.s.tasks.length + 1) X.s.tasks }
-        ((roundsOf st.s (X.s.tasks.length + 1) X.s.tasks).getD k default) := by
+      (let tasks := roundsOf st.s (X.s.tasks.length + 1) X.s.tasks
+       let S := { st.s with tasks }
+       let (t, found) := taskOf tasks (tasks.getD k default).id
+       found = true ∧ merges t = true ∧ GateOpen S t) := by
   have hT : (finishAttested X).s.tasks = roundsOf st.s (X.s.tasks.length + 1) X.s.tasks := by
     rw [show finishAttested X = finishRounds (X.s.tasks.length + 1) X from rfl,
       finishRounds_tasks X.s _ X (Keeps3.refl _), roundsOf_keeps h]
@@ -1240,12 +1262,8 @@ theorem gateOpensAt_iff {st X : Stepping} (h : Keeps3 st.s X.s) (k : Nat) :
   unfold GateOpensAt GateOpen
   generalize (finishAttested X).s = F at hT hK ⊢
   generalize roundsOf st.s (X.s.tasks.length + 1) X.s.tasks = R at hT ⊢
-  have hc : ∀ t, AttestationComplete F t ↔ AttestationComplete { st.s with tasks := R } t := fun t => by
-    unfold Keeps3 at hK
-    rw [hK, hT]
-    exact complete_upd st.s R F.told F.lastEffect t
-  rw [hT]
-  exact ⟨fun ⟨h1, h2⟩ => ⟨h1, h2.imp id (hc _).mp⟩, fun ⟨h1, h2⟩ => ⟨h1, h2.imp id (hc _).mpr⟩⟩
+  unfold Keeps3 at hK
+  rw [hK, hT]
 
 /-! ## The stepping at a task's move -/
 
@@ -1319,11 +1337,10 @@ theorem mergeAttested_attests (st : Stepping) (ti : Nat) : (mergeAttested st ti)
   rw [mergeAttested_reads]
   dsimp only
   split
+  · change (queueAttestationRead (finishAttested st) _ _ true).s.attests = _
+    rcases queue_state (finishAttested st) (finishAttested st).s ((finishAttested st).s.tasks.getD ti default) true
+      with h | h <;> rw [h] <;> exact finishAttested_attests st
   · exact finishAttested_attests st
-  show (queueAttestationRead (finishAttested st) (finishAttested st).s
-    ((finishAttested st).s.tasks.getD ti default)).s.attests = st.s.attests
-  rcases queue_state (finishAttested st) (finishAttested st).s ((finishAttested st).s.tasks.getD ti default)
-    with h | h <;> rw [h] <;> exact finishAttested_attests st
 
 theorem passAttested_attests (st : Stepping) (j : Nat) : (passAttested st j).2.s.attests = st.s.attests := by
   rw [passAttested_eq, recordThen_eq, passGate_eq]
@@ -1925,11 +1942,10 @@ theorem mergeAttested_tasks (st : Stepping) (ti : Nat) :
   rw [mergeAttested_reads]
   dsimp only
   split
+  · change (queueAttestationRead (finishAttested st) _ _ true).s.tasks = _
+    rcases queue_state (finishAttested st) (finishAttested st).s ((finishAttested st).s.tasks.getD ti default) true
+      with h | h <;> rw [h]
   · rfl
-  show (queueAttestationRead (finishAttested st) (finishAttested st).s
-    ((finishAttested st).s.tasks.getD ti default)).s.tasks = _
-  rcases queue_state (finishAttested st) (finishAttested st).s ((finishAttested st).s.tasks.getD ti default)
-    with h | h <;> rw [h]
 
 theorem waitAttestation_other (st : Stepping) {j k : Nat} (hk : k ≠ j) :
     (waitAttestation st j).s.tasks.getD k default = st.s.tasks.getD k default := by
@@ -2965,8 +2981,8 @@ def rejoinCase : Stepping :=
           line := [{ (default : LineStep) with phase := Testing, role := Tester, attests := true }] }] },
     effects := [], «at» := 0 }
 
-/-- An attesting plan where `m` waits for attestation at its implementing place, its last step, before its merge, its
-implementer row completed, and `o` is not done: `m`'s move reads the merge's gate, which `o` keeps shut. -/
+/-- An attesting plan where `m` waits at its merge gate with a completed implementer row,
+but no current read of its own head. The unrelated `o` is still running. -/
 def gateCase : Stepping :=
   { s := { (default : State) with
       attests := true,

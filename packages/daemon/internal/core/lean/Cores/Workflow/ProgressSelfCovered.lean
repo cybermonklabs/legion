@@ -372,15 +372,15 @@ theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tas
       selfCovered_unpassed rfl (show TaskAwaitingChildren ≠ TaskPassed by decide) hN h
     refine selfCovered_congr ?_ ?_ ?_ hw <;> rfl
 
-/-- **Every engine write the copy models keeps `NoMergeWaits`** (no held start is a merge's, `Progress.lean`): each
-keeps the held starts but the re-admissions, whose held starts name the phases held starts before them named, or none
-(`WaitersReadAgain`, `Fact.lean`). The engine's review writes and the unmodelled writes (`unlisted`) are outside
-`ModelledWrite`; the statement reads `ContractL`, `NoMergeWaits` among it, of the state every write leaves. -/
-theorem write_noMergeWaits {s s' : State} (hw : ModelledWrite s s') (h : NoMergeWaits s) : NoMergeWaits s' := by
-  have hread : WaitersReadAgain s s' → NoMergeWaits s' := fun hr w hw' => by
-    rcases (hr w hw').2 with ⟨v, hv, he⟩ | he
-    · rw [← he]; exact h v hv
-    · rw [he]; decide
+/-- A modeled write keeps each waiter's phase. On readmission, a prospective waiter can have
+no known phase, or it keeps a phase recorded before the readmission (`WaitersReadAgain`). -/
+def WaiterPhaseFromPrior (s s' : State) : Prop :=
+  ∀ w ∈ s'.agentWaiters, (∃ v ∈ s.agentWaiters, v.start.phase = w.start.phase) ∨ w.start.phase = ""
+
+theorem write_waiterPhaseFromPrior {s s' : State} (hw : ModelledWrite s s') : WaiterPhaseFromPrior s s' := by
+  have hread : WaitersReadAgain s s' → WaiterPhaseFromPrior s s' := fun hr w hw' => (hr w hw').2
+  have hs : s'.agentWaiters = s.agentWaiters → WaiterPhaseFromPrior s s' := fun he w hm =>
+    Or.inl ⟨w, he ▸ hm, rfl⟩
   cases hw
   case readmit hr =>
     obtain ⟨-, -, -, -, hw', -⟩ := hr
@@ -390,11 +390,25 @@ theorem write_noMergeWaits {s s' : State} (hw : ModelledWrite s s') (h : NoMerge
     exact hread hw'
   case firstPlan hr =>
     obtain ⟨-, -, he⟩ := hr
-    rw [he]; exact h
+    exact hs (congrArg State.agentWaiters he)
   case runStarted hr =>
     obtain ⟨-, -, -, he⟩ := hr
-    rw [he]; exact h
-  all_goals exact h
+    exact hs (congrArg State.agentWaiters he)
+  all_goals exact hs rfl
+
+/-- A real write keeps a merge wait. A planted write that changes the phase does not. -/
+theorem write_waiterPhaseFromPrior_merge_control :
+    let w : AgentWaiter := { (default : AgentWaiter) with start := { (default : Owe) with phase := Merging } }
+    let s : State := { (default : State) with agentWaiters := [w] }
+    let next := { s with outOfWorkflow := true }
+    let planted := { next with agentWaiters := [{ w with start.phase := Testing }] }
+    WaiterPhaseFromPrior s next ∧ ¬ WaiterPhaseFromPrior s planted := by
+  refine ⟨write_waiterPhaseFromPrior (ModelledWrite.wanted _ _), ?_⟩
+  intro h
+  rcases h _ List.mem_cons_self with ⟨v, hv, hp⟩ | hp
+  · rw [List.mem_singleton.mp hv] at hp
+    exact absurd hp (by decide)
+  · exact absurd hp (by decide)
 
 /-! ## The contracts the routes break, each kept by the Go (daemon-cutover 1f57adef, `packages/daemon/internal/`) -/
 
@@ -807,8 +821,8 @@ end Workflow
 
 /-- info: 'Workflow.Progress.write_selfCovered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.write_selfCovered
-/-- info: 'Workflow.Progress.write_noMergeWaits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.write_noMergeWaits
+/-- info: 'Workflow.Progress.write_waiterPhaseFromPrior' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.write_waiterPhaseFromPrior
 /-- info: 'Workflow.Progress.selfStale_selfFail_fail' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.selfStale_selfFail_fail
 /-- info: 'Workflow.Progress.selfCovered_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/

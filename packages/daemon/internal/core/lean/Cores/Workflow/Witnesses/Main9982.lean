@@ -176,7 +176,7 @@ pull request open, with no read of its head. -/
 def gateAttester : Task :=
   { (default : Task) with
     id := "m", line := [gateTestStep, mergeStep], «at» := 1, state := TaskRunning, wait := WaitAttestation,
-    needs := ["a"], passedHead := "head-m", joinedHead := "head-m", joinedInputs := carried,
+    needs := ["a"], attestationTargets := some ["a"], passedHead := "head-m", joinedHead := "head-m", joinedInputs := carried,
     pullState := PullRequestOpen, pullHead := "head-m" }
 
 /-- `a` done and `m` at its gate, in a generation that holds no run of `m`. -/
@@ -207,7 +207,8 @@ theorem gate_attester_run_waits :
 /-- `n` implements nothing (a tester), is done, and needs `i`. -/
 def nTask : Task :=
   { (default : Task) with
-    id := "n", line := [gateTestStep], «at» := 1, state := TaskDone, needs := ["i"], passedHead := "head-n" }
+    id := "n", line := [gateTestStep], «at» := 1, state := TaskDone, needs := ["i"]
+    attestationTargets := some ["i"], passedHead := "head-n" }
 
 /-- `i` implements, in `state`. -/
 def iTask (state : TaskState) : Task :=
@@ -266,13 +267,13 @@ theorem unread_start_says_no_run :
 
 /-! ## Row 7b -/
 
-/-- `o` implements and runs, so it keeps the merge's gate shut. -/
+/-- `o` is a running transitive input, so it holds the gate but not its direct-input read. -/
 def oRunning : Task := { (default : Task) with id := "o", line := [implStep], «at» := 1, state := TaskRunning }
 
-/-- `m` at its merge's gate with no read of `h`, its own pull request in state `pull`, while `o` runs. -/
+/-- `m` needs done `a`, which in turn needs running `o`. -/
 def shutGate (pull : String) : State :=
   let s := atGate [] pull false (mPull pull false)
-  { s with tasks := s.tasks ++ [oRunning] }
+  { s with tasks := s.tasks.set 0 { aTask with needs := ["o"] } ++ [oRunning] }
 
 def mergedShutOut : State × List Effect := step (shutGate PullRequestMerged) (NewSettle 100)
 

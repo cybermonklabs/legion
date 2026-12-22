@@ -520,6 +520,45 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			}
 		})
 	})
+	t.Run("AttestationTargets", func(t *testing.T) {
+		forward := workflow.Forward{From: "before-main", To: "after-main", Carries: true}
+		values := []workflow.Task{
+			{ID: "t", EndedUnmerged: true, Forward: forward},
+			{ID: "t", EndedUnmerged: true, AttestationTargets: []string{}, Forward: forward},
+			{ID: "t", EndedUnmerged: true, AttestationTargets: []string{"b", "c"}, Forward: forward},
+		}
+		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindTask, values,
+			leancopy.PutTask, leancopy.GetTask, leancopy.MarkTask); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("TaskMergerDebtAndReceipts", func(t *testing.T) {
+		values := []workflow.State{
+			{},
+			{
+				MergerOwed: []workflow.MergerDebt{{Task: "a", Entry: 1}, {Task: "z", Entry: 14}},
+				Receipts: []workflow.MergerReceipt{
+					{Claim: "merger-a", Commit: "done-a", Generation: 3, Entry: 1, Task: "a"},
+					{Claim: "merger-z", Commit: "done-z", Generation: 3, Entry: 14, Task: "z"},
+				},
+			},
+		}
+		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindState, values,
+			leancopy.PutState, leancopy.GetState, leancopy.MarkState); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("AuxiliaryHandoff", func(t *testing.T) {
+		values := []workflow.Handoff{
+			{Role: workflow.Tester},
+			{Role: workflow.Tester, Auxiliary: &workflow.AuxiliaryHandoff{}},
+			{Role: workflow.Tester, Auxiliary: &workflow.AuxiliaryHandoff{Phase: workflow.Testing, Record: "extra-report"}},
+		}
+		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindHandoff, values,
+			leancopy.PutHandoff, leancopy.GetHandoff, leancopy.MarkHandoff); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("Load", func(t *testing.T) {
 		t.Parallel()
 		for i, s := range codecValues((*codecGen).state) {

@@ -548,7 +548,7 @@ yet, the implementer's row records it, `t` stays in implementing, and the pull r
 request to the commit it reports moves `t` on (`report`, `pullRequestEvent`). A completion at a merged pull request's
 head applies (`appliesImplementation`). -/
 def implementsOnSettledPullRequest (s : State) (t : Task) (r : Report) : Bool :=
-  standing t == Implementing &&
+  implementationCompletion t (standing t) r.verdict &&
     (s.pullRequest.state == PullRequestClosed ||
       s.pullRequest.state == PullRequestMerged && s.pullRequest.head != r.commit)
 
