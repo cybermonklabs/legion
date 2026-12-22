@@ -27,6 +27,10 @@ Each also declares its package's `test_files`, once: every file of the package b
 and its top-level documents (TEST_EXCLUDED: BUILD, BUILD.bazel, *.md at the package's top; a
 document under testdata or another directory is a fixture and stays).
 
+Each also declares its package's sleep_rule test, once, where it holds a TypeScript test file the
+sleep rule of the TypeScript tests reads (packages/test-fixtures/sleep-rule/sleep_rule.bzl), so a
+package that gains its first such file gets the test with no edit.
+
 go_test also holds its package's `test_files` and //:bazel_pins (.bazelversion) in its data.
 rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
 directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
@@ -92,6 +96,7 @@ and that reader reads either).
 wrapper.sh runs the inner for a tagged or checked test, and says how.
 """
 
+load("//packages/test-fixtures/sleep-rule:sleep_rule.bzl", "sleep_rule_test")
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load(
     "@rules_go//go:def.bzl",
@@ -206,8 +211,8 @@ TEST_EXCLUDED = ["BUILD", "BUILD.bazel", "*.md"]
 
 def all_files():
     """The package's `all_files`, `context_files`, `test_files` and `go_files`, each unless an
-    earlier rule of the package declared it, and its aggregates `tree`, `context_tree` and
-    `go_tree`, once."""
+    earlier rule of the package declared it, its aggregates `tree`, `context_tree` and `go_tree`,
+    and its sleep_rule test where it holds a TypeScript test file in the rule's scope, once."""
     if not native.existing_rule("all_files"):
         native.filegroup(
             name = "all_files",
@@ -236,6 +241,8 @@ def all_files():
         )
     if not native.existing_rule("tree"):
         _aggregates()
+    if not native.existing_rule("sleep_rule"):
+        sleep_rule_test()
 
 def _aggregates():
     """The package's aggregates. Each holds the package's own filegroup and the aggregate of the
