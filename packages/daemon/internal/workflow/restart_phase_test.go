@@ -111,7 +111,9 @@ func TestTheOperatorsRetryOfAHeldClaimReleasesItsHold(t *testing.T) {
 // restartWorkedPhase sends intake.RetryOrEscalate for the stopped task. planHoldRefusal returns
 // 409 TASK_STOPPED naming that task, without starting a worker or moving the issue. Both cases
 // stop task b, `implementer reviewer`, at review. When task a is implementing, the issue stays
-// in implementing. When b is the only task, the issue stays held from reviewing.
+// in implementing, and task z, needing a and b and not started, is the plan's one task that no
+// task needs, as intake requires (record.HoldPlanSinks). When b is the only task, the issue stays
+// held from reviewing.
 func TestTheOperatorsRetryOfAStoppedTasksRoleIsRefusedAsItsStop(t *testing.T) {
 	t.Parallel()
 	const stopped = "task b of LEGION-208 was stopped by its owner"
@@ -126,7 +128,8 @@ func TestTheOperatorsRetryOfAStoppedTasksRoleIsRefusedAsItsStop(t *testing.T) {
 	}{
 		{"task a runs at its implementer's step", []planTask{
 			{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
-			b}, phase.Implementing, nil},
+			b, {id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting}},
+			phase.Implementing, nil},
 		{"the twin: b is the plan's one task", []planTask{b}, phase.Held, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

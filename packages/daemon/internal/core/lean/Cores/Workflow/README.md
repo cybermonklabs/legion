@@ -264,6 +264,33 @@ which the loader reads as place 0, `corerun/workflowcore/line.go:76-100`) it rai
 any other wait at place 0; main writes neither, and a count before the deploy confirms it. So the loader gives no
 such row (`Migrated`, [LegacyWaits.lean](LegacyWaits.lean)).
 
+A plan the loader gives, for any event but the delivery of an owe, of an issue whose merge is still ahead has one sink
+(`OneSink`, [Progress.lean](Progress.lean)): of a state in which a task runs at a place of its line that is no merge
+(`MergeAhead`), exactly one task is needed by no task (`sinks`). It rests on three things, none a count of stored rows.
+Intake refuses a plan of more than one (`plan.Supported`, `plan/validate.go:831`), and every writer of a plan stores
+exactly a version intake took, or the one task of the default steps, so no writer of this release stores a plan of two
+or more tasks with every stored needs array empty. Rows of that shape make each of their tasks a sink, and `CarryPlan`
+copies rows into the next generation: the daemon holds such an issue while its change has not merged and no one
+sink takes its merge (`record.HoldPlanSinks`, `record.NeedsUnrecorded`, `record.ChangeUnmerged`,
+`record.MergingTaskOf`), at merging included. The load refuses it (`record.SinksHold`, `corerun/workflowcore/load.go`),
+and so do the boot, the first step and a re-admission's carry (`workflow/plan_sinks.go`), until its architect registers
+a version, which records the needs, as intake requires.
+[`TestTheLoaderRefusesAPlanOfTwoSinks`](../../../../corerun/workflowcore/merge_contract_test.go) backs that part. A plan
+whose needs are recorded loads, whatever its sinks
+([`TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded`](../../../../corerun/workflowcore/merge_contract_test.go)), so for it the
+contract rests on intake and the writers, not on the load: rows of such a plan with several sinks, written past the
+writers, would load. The loader gives a plan of several sinks otherwise only of an issue in verifying or at done (LEGION,
+2026-12-20: there the change has merged), or of one whose one sink at its merge takes the merge with every other sink
+done, where no task runs at a place that is no merge; the case "two merging tasks at the merge" of
+`TestTheLoaderKeepsTheMergeContract` loads one. So the contract asks one sink only where the merge is still ahead. The
+one exception is the delivery of an owe
+(`EventDelivered`): the load gives it the state of a held issue, plan and all, since it closes the owe its effect id
+names and steps no work of the issue, and a refused delivery would leave the owe open with nothing to close it;
+[`TestTheHoldOfAPlanOfTwoSinksLetsADeliveredOweThrough`](../../../../corerun/workflowcore/merge_contract_test.go) loads
+one. A premise built on this contract is of the state an event other than a delivery is stepped from. Its controls
+(`ProgressStated.lean`): `oneSink_refutes_two_sinks` (it fails of two sinks before the merge), `oneSink_one_sink` and
+`oneSink_two_sinks_at_merge`.
+
 The running agents are a whole snapshot (`RunningSnapshot`, [StartAgentExclusive.lean](StartAgentExclusive.lean)).
 The loader gives one `AgentOccupant` for each running step the record holds (`corerun/workflowcore/load.go:99-107`,
 from `record.Postgres.RunningSteps`, `record/store.go:1212`, which reads the plan rows: `pods.RunningColumn`).
