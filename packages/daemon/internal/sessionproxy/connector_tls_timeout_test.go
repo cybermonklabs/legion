@@ -30,8 +30,9 @@ import (
 // (connectorOptions) writes one line naming legion, the host and port alone and the handshake
 // timeout as its event, with neither the writer token the exchange sent nor its path. The record's
 // curl starts through the start the proxy was given (startCurl), once.
+//
+//nolint:paralleltest // it sets environment variables (neverAskThePodsCredentials, in dialWithAWriterToken).
 func TestTheSessionProxysWriterTokenExchangeRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets environment variables (neverAskThePodsCredentials, in dialWithAWriterToken).
 	noConnectorGoroutineOutlives(t)
 	iam := &iamCredentialsFake{t: t}
 	host := tlstimeouttest.Silent(t)
@@ -71,8 +72,9 @@ const iamCredentialsHost = "iamcredentials.googleapis.com"
 // https://iamcredentials.googleapis.com/ on a transport of its own, through the proxy the
 // package's TestMain names, which closes each connection at once, so it reaches no host on the
 // network.
+//
+//nolint:paralleltest // it sets environment variables (neverAskThePodsCredentials), and its second subtest replaces http.DefaultTransport.
 func TestTheSessionProxysIAMCredentialsCallRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets environment variables (neverAskThePodsCredentials), and its second subtest replaces http.DefaultTransport.
 	t.Run("a base of the test's own", func(t *testing.T) {
 		noConnectorGoroutineOutlives(t)
 		iamCallRecordsATLSHandshakeTimeout(t, &http.Transport{DialContext: tlstimeouttest.SilentDial(tlstimeouttest.Silent(t)), TLSHandshakeTimeout: time.Second})

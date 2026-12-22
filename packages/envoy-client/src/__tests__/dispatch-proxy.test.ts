@@ -2223,12 +2223,14 @@ test("answers 502 PROXY_TRADE_REFUSED in the broker's words and sends nothing wh
 
 test("goes on with the live token when its renewal fails", async () => {
   useRowGuard(15_000);
-  // 200 s is inside the 300 s renewal window from the trade on, so every request asks for a
-  // renewal, and the broker answers each 503.
-  const broker = standInBroker({ kind: "token", seconds: 200 });
+  // An hour's token renews at its half life, 30 min after its trade, on the token client's clock
+  // (Date.now, which setSystemTime moves): the row moves the clock past that half life, where the
+  // token has half an hour left, so the renewal is due but the token is live for the whole row.
+  const broker = standInBroker({ kind: "token", seconds: 3_600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
   broker.answer = { kind: "unavailable" };
+  setSystemTime(new Date((broker.trades[0]?.at ?? Date.now()) + 1_800_000 + 1_000));
 
   const statuses: number[] = [];
   for (let page = 0; page < 5; page += 1) {
@@ -2236,6 +2238,9 @@ test("goes on with the live token when its renewal fails", async () => {
   }
 
   expect(statuses).toEqual([200, 200, 200, 200, 200]);
+  // The renewal was asked for and answered 503, so the broker saw a trade after the first.
+  expect(broker.trades.length).toBeGreaterThan(1);
+  expect(broker.trades.some((trade) => trade.status === 503)).toBe(true);
   const tokens = broker.tokens();
   expect(tokens).toHaveLength(1);
   expect(dispatch.received.map((asked) => asked.headers.authorization)).toEqual(
@@ -2522,7 +2527,7 @@ async function clientWrites(): Promise<ClientWrite[]> {
 const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   issue: "issue",
   updateIssue: "issue-update",
-  // `dispatch issue-update` with --include-children, --unlink-children or --include-parent.
+  // `dispatch issue-update` with --include-children or --unlink-children.
   changeIssueStatus: "issue-update",
   // Its dry run, which `dispatch issue-update` asks before a close with one of them posts its reason.
   dryRunStatusChange: "issue-update",

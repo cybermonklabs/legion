@@ -33,7 +33,7 @@ var windowIssueFactsQuery = `
 // bot's issue revision also digests (merge_bot_claimed_heads, migration 20261221220000): $1 the
 // repository, $2 the issue, $3 the broader attribution's open heads and $4 the requested pull
 // request.
-const windowClaimedHeads = `select repo, number, head_sha, head_ref, checked_at, event_at
+const windowClaimedHeads = `select repo, number, head_sha, head_ref, checked_at, event_at, in_repo
 	from merge_bot_claimed_heads($1, $2, $3::int[], $4) order by number`
 
 // MergeBotClaimedHeads returns the open heads of issue in repo for the gate of pull request
@@ -53,7 +53,7 @@ func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue stri
 	var heads []AttributedHead
 	for rows.Next() {
 		h := AttributedHead{Open: true}
-		if err := rows.Scan(&h.Repo, &h.Number, &h.HeadSHA, &h.HeadRef, &h.CheckedAt, &h.EventAt); err != nil {
+		if err := rows.Scan(&h.Repo, &h.Number, &h.HeadSHA, &h.HeadRef, &h.CheckedAt, &h.EventAt, &h.InRepo); err != nil {
 			return nil, err
 		}
 		heads = append(heads, h)
@@ -285,7 +285,7 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	if slices.Contains(pr.Unread, mergewindow.UnreadApprovalCheck) {
 		pr.Unread = slices.DeleteFunc(slices.Clone(pr.Unread), func(u string) bool { return u == mergewindow.UnreadApprovalCheck })
 	}
-	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks = f.FailedChecks, f.PassedChecks, f.RunningChecks
+	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks, pr.CheckRuns = f.FailedChecks, f.PassedChecks, f.RunningChecks, f.CheckRuns
 	pr.Mergeable, pr.SuccessfulChecks, pr.ReviewDecision, pr.StatusContexts = f.Mergeable, f.SuccessfulChecks, f.ReviewDecision, f.StatusContexts
 	if f.Draft != nil {
 		pr.Draft = *f.Draft
