@@ -488,6 +488,12 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		Log:                    log,
 	}
 	opts.RetireProjectRulesConfigMap, _ = lookup("LEGION_RETIRE_PROJECT_RULES_CONFIGMAP")
+	if value, ok := lookup("LEGION_RETIRE_PROJECT_RULES_APPLY"); ok {
+		opts.RetireProjectRulesApply, err = strconv.ParseBool(value)
+		if err != nil {
+			return sandbox.Options{}, errors.New("LEGION_RETIRE_PROJECT_RULES_APPLY must be a boolean")
+		}
+	}
 	opts.ExperimentVariants = experiment.DeclaredVariants(cfg.ExperimentsDeclared())
 	return opts, nil
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The sweep's recovery of a replacement whose record stands (finishReplacements) judges the
@@ -52,7 +53,7 @@ func TestARetriedClaimIsNamedInTheRecoveredReplacementsReport(t *testing.T) {
 	if err := machine.Handle(next.ctx, supervise.RequestRetry{Claim: token}); err != nil && !errors.Is(err, runtime.ErrAwaitingPodRound) {
 		t.Fatalf("retry the reviewer: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if c := next.claimOf(claim.RoleReviewer); podOf(c.AwaitsPod) != podUpdatePod {
 		t.Fatalf("the retried reviewer is %s waiting on %+v, want it waiting on pod %s", c.State, c.AwaitsPod, podUpdatePod)
 	}

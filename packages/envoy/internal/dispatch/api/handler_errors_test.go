@@ -228,7 +228,9 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 // to finish: the write commits, its key stores the answer, which a repeat under the key is
 // replayed, and the request line keeps the 201 the write answered, with no level=ERROR line from
 // the close. The insert waits on a lock this test holds on projects, so the close lands while the
-// write runs.
+// write runs. The lock is SHARE, which stops every write of projects and no read of it: the sight
+// gate reads projects to resolve the caller's viewer before the write, and an ACCESS EXCLUSIVE
+// lock would stop that read instead, before the keyed layer is reached.
 //
 //nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine(t *testing.T) {
@@ -239,7 +241,7 @@ func TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine(t *testing.T) {
 		t.Fatalf("begin the lock's transaction: %v", err)
 	}
 	defer func() { _ = lock.Rollback(context.Background()) }()
-	if _, err := lock.Exec(t.Context(), `lock table projects in access exclusive mode`); err != nil {
+	if _, err := lock.Exec(t.Context(), `lock table projects in share mode`); err != nil {
 		t.Fatalf("lock projects: %v", err)
 	}
 

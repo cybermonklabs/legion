@@ -625,8 +625,7 @@ func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 	}
 	name := prName(pr.Repo, pr.Number)
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("pull request %s merged while %s was in %s; it is no task's own pull request of %s, so its merge moves no task", name, issue.Key,
-			issue.Phase, issue.Key)}); err != nil {
+		Reason: fmt.Sprintf("pull request %s merged while %s was in %s; it is not a task's own pull request", name, issue.Key, issue.Phase)}); err != nil {
 		return err
 	}
 	if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -303,7 +304,7 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 			h.store.fillHolds(h.token, 2)
 			refuse()
 			_, err := h.m.ReleaseNames(h.ctx)
-			h.m.Wait()
+			testwait.Returns(h.t, "the machine's decisions in flight to end", h.m.Wait)
 			return err
 		}},
 		{"PauseStopped", func(h *harness, pause *pauseFlag, refuse func()) error {

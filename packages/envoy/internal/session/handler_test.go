@@ -12,18 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// resolvedEntry is the session record a caller of session.Resolve reads first: the registry's
-// entry for sessionID, or nil when it holds none. Resolve reads no registry itself, so every test
-// of it resolves the entry the way its caller does.
-func resolvedEntry(t *testing.T, sessions *session.SessionRegistry, sessionID string) *session.SessionEntry {
-	t.Helper()
-	entry, err := sessions.Get(sessionID)
-	if err != nil {
-		return nil
-	}
-	return &entry
-}
-
 // readRecord is the answer the listener hands HandleAgentMessage: its read of sessionID's record
 // from the session bucket itself (SessionRegistry.Refresh), nil for a record and the bucket's own
 // error otherwise.

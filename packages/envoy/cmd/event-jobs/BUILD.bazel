@@ -7,6 +7,9 @@ go_library(
         "codesurvival.go",
         "codesurvival_github.go",
         "codesurvival_store.go",
+        "gitfacts.go",
+        "gitfacts_github.go",
+        "gitfacts_store.go",
         "main.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/event-jobs",
@@ -27,6 +30,7 @@ go_binary(
 # keep
 CONTAINER_PARTS = {
     "event_jobs_code_survival_containers_test": ["TestCodeSurvivalLive"],
+    "event_jobs_git_facts_containers_test": ["TestGitFactsLive"],
 }
 
 CONTAINERS = [test for tests in CONTAINER_PARTS.values() for test in tests]
@@ -34,9 +38,16 @@ CONTAINERS = [test for tests in CONTAINER_PARTS.values() for test in tests]
 go_test(
     name = "event-jobs_test",
     srcs = [
+        "codesurvival_answers_test.go",
         "codesurvival_fixture_test.go",
         "codesurvival_live_test.go",
+        "codesurvival_reserve_test.go",
+        "codesurvival_stream_test.go",
         "codesurvival_test.go",
+        "codesurvival_token_test.go",
+        "gitfacts_fixture_test.go",
+        "gitfacts_live_test.go",
+        "gitfacts_test.go",
         "main_test.go",
     ],
     args = [
@@ -46,8 +57,10 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":event-jobs_lib"],
     deps = [
+        "//packages/envoy/internal/codesurvival",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
+        "//packages/envoy/testexec",
     ],
 )
 

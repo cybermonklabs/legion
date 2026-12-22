@@ -138,6 +138,13 @@ const testJJWordBoundEnv = "LEGION_TEST_JJ_WORD_BOUND"
 const testJJArgMaxEnv = "LEGION_TEST_JJ_ARG_MAX"
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "--test-private-names-graphql-stdin" {
+		if err := privateNamesGraphQLStdin(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--test-gh-relay-standin" {
 		os.Exit(ghRelayStandIn(os.Args[2:]))
 	}
@@ -220,9 +227,10 @@ func TestMain(m *testing.M) {
 				*bound = n
 			}
 		}
-		// The bounds legion sets on a program it starts, at what is left of the deadline of the
-		// test binary that started this run (boundByTheDeadline). Only this test binary reads the
-		// variable; the legion binary has none.
+		// The bounds legion sets on a program it starts, at the span the test binary that started
+		// this run names, or what is left of its deadline where that comes first
+		// (boundByTheDeadline). Only this test binary reads the variables; the legion binary has
+		// none.
 		if err := boundByTheEnvironment(); err != nil {
 			fmt.Fprintln(os.Stderr, "TestMain:", err)
 			os.Exit(2)
@@ -262,12 +270,12 @@ func TestMain(m *testing.M) {
 	// The tests run real git and jj, in-process and as children (fixtureenv.MustGuard).
 	// LEGION_GH_PATH is kept: it names the real gh a capture test runs, a binary and no credential.
 	fixtureenv.MustGuard("LEGION_GH_PATH")
-	// The bounds legion sets on a program it starts, at what is left of this binary's deadline
-	// (testwait.BinaryDeadline), here and in every run of it as `legion`, and in the `legion` it
-	// builds (boundByTheDeadline). After MustGuard, which takes LEGION_* variables out of the
-	// environment.
+	// The bounds legion sets on a program it starts, at testwait.DefaultSpan from each wait's start,
+	// or what is left of this binary's deadline (testwait.BinaryDeadline) where that comes first,
+	// here, in every run of it as `legion`, and in the standalone CLI fixture (boundByTheDeadline).
+	// After MustGuard, which takes LEGION_* variables out of the environment.
 	if deadline, ok := testwait.BinaryDeadline(); ok {
-		if err := boundByTheDeadline(deadline); err != nil {
+		if err := boundByTheDeadline(deadline, testwait.DefaultSpan); err != nil {
 			fmt.Fprintln(os.Stderr, "TestMain:", err)
 			os.Exit(1)
 		}
@@ -830,7 +838,7 @@ const (
 func TestVersionPrintsTheReleaseTheLinkerSets(t *testing.T) {
 	t.Parallel()
 	binary := fixtureExecutable(t, "LEGION_TEST_FIXTURE_RELEASE")
-	out, err := exec.Command(binary, "version").Output()
+	out, err := exec.CommandContext(testwait.Context(t), binary, "version").Output()
 	if err != nil {
 		t.Fatalf("%s version: %v", binary, err)
 	}
@@ -905,7 +913,7 @@ func TestVersionContractsPrintsTheBuildsEntriesAndItsOrder(t *testing.T) {
 	const stray = "20990101000000"
 	refused := fixtureExecutable(t, "LEGION_TEST_FIXTURE_INVALID_CONTRACT")
 	stamped := fixtureExecutable(t, "LEGION_TEST_FIXTURE_RELEASE")
-	printed, err := exec.Command(stamped, "version", "--contracts").Output()
+	printed, err := exec.CommandContext(testwait.Context(t), stamped, "version", "--contracts").Output()
 	if err != nil {
 		t.Fatalf("%s version --contracts: %v", stamped, err)
 	}
@@ -914,7 +922,7 @@ func TestVersionContractsPrintsTheBuildsEntriesAndItsOrder(t *testing.T) {
 	}
 
 	var refusal bytes.Buffer
-	version := exec.Command(refused, "version")
+	version := exec.CommandContext(testwait.Context(t), refused, "version")
 	version.Stderr = &refusal
 	if err := version.Run(); err == nil {
 		t.Fatalf("legion version of the fixture stamped with %s exited 0, want it refused before it runs", stray)

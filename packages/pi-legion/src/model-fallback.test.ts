@@ -561,7 +561,7 @@ describe("OpenAI's cyber_policy refusal", () => {
 /** The reply of a call the host's cooldown guard held, its cause naming the refusal the route
  * cools for (`modelCooldownHoldMessage`,
  * `packages/coding-agent/src/session/model-cooldown-guard.ts:5-10` at the pinned tag): no request
- * went out, and the host marks the reply (`heldByModelCallGuard`, `packages/ai/src/types.ts:1613`
+ * went out, and the host marks the reply (`heldByModelCallGuard`, `packages/ai/src/types.ts:1629`
  * there). */
 const heldReply = (route: string, cause: string) => ({
   role: "assistant",
