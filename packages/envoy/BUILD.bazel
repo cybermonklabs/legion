@@ -947,18 +947,6 @@ go_srcs(
     ],
 )
 
-# What packages/pi-legion's :repository_parsers builds of this checkout: dispatch-blocks.ts's
-# overlaid parser and ask-oracle.ts's oracle, whose imports are in cmd/dispatch's transitive source
-# closure.
-# keep
-go_srcs(
-    name = "pi_legion_parser_go_srcs",
-    visibility = ["//packages/pi-legion:__pkg__"],
-    deps = [
-        "//packages/envoy/cmd/dispatch",
-    ],
-)
-
 # The guides' layout target reads this package's architecture.
 # keep
 exports_files(
