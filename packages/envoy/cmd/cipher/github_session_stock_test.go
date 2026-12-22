@@ -395,11 +395,50 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 }
 
 func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
+	// relayGrant is the grant the relay released, as the stand shortened it: its ID, the expiry the
+	// stand gave it, and whether the broker had given it an expiry of its own.
+	type relayGrant struct {
+		id      string
+		expires time.Time
+		finite  bool
+	}
 	for _, mode := range []string{"renew", "revoke", "deadline"} {
 		t.Run(mode, func(t *testing.T) {
 			replaced := make(chan string, 4)
+			// The stand gives the grant of the relay's own first release six seconds to live
+			// before the broker answers that release, so the relay times its renewal from the
+			// expiry it is told. A grant the test released and shortened before the relay started
+			// would not do: a request reuses a live automatic grant only while more than the
+			// release deadline (25 seconds) of it is left (requests' reuseLookupQuery), so the
+			// relay would get a fresh grant of the default lifetime, which neither expires within
+			// the test nor is revoked with the test's. stand is the rig, for the observer, which
+			// the rig's server runs.
+			var stand atomic.Pointer[ciphertest.Rig]
+			var shortened atomic.Bool
+			released := make(chan relayGrant, 1)
+			shorten := func(r *http.Request, grantID string) {
+				var held *time.Time
+				var expires time.Time
+				if err := stand.Load().Store.Pool.QueryRow(r.Context(),
+					`with held as (select expires_at from grants where id = $1)
+					update grants set expires_at = now() + interval '6 seconds' where id = $1
+					returning (select expires_at from held), expires_at`, grantID).Scan(&held, &expires); err != nil {
+					t.Errorf("shorten the relay's grant: %v", err)
+					return
+				}
+				released <- relayGrant{id: grantID, expires: expires, finite: held != nil}
+			}
 			rig, upstream, ca := githubSessionBroker(t, func(r *http.Request) {
-				if r.Method != http.MethodPost || r.URL.Path != "/v1/requests" {
+				if r.Method != http.MethodPost {
+					return
+				}
+				if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/grants/"); ok {
+					if grantID, ok := strings.CutSuffix(rest, "/values"); ok && shortened.CompareAndSwap(false, true) {
+						shorten(r, grantID)
+					}
+					return
+				}
+				if r.URL.Path != "/v1/requests" {
 					return
 				}
 				before, err := io.ReadAll(r.Body)
@@ -421,26 +460,29 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 					}
 				}
 			})
+			stand.Store(rig)
 			buildAgentSecrets(t)
 			id, key := rig.NewSession(t, rig.Operator)
 			keyDir := writeKeyDir(t, key, id)
 			signer := &fileSigner{key: key, enrollmentID: id}
 			c := newClient(cipheraddr.New(rig.URL))
-			first, err := githubSessionRelease(t.Context(), c, signer, pilotReadProfile, []string{"https://github.com/" + pilotRepo}, "")
-			if err != nil || first.expires == nil {
-				t.Fatalf("initial finite grant: %v", err)
-			}
-			var expires time.Time
-			if err := rig.Store.Pool.QueryRow(t.Context(),
-				`update grants set expires_at = now() + interval '6 seconds' where id = $1 returning expires_at`, first.id).Scan(&expires); err != nil {
-				t.Fatal(err)
-			}
 			dir := githubSessionTestDir(t)
 			cmd, ready, stop, diagnostics := startGitHubSession(t, rig.URL, keyDir, dir, pilotReadProfile, "SSL_CERT_FILE="+ca)
 			if line, err := io.ReadAll(ready); err != nil || string(line) != "ready\n" {
 				_ = cmd.Wait()
 				t.Fatalf("not ready: %q, %v: %s", line, err, diagnostics)
 			}
+			// The relay answers ready only after its release, which the stand shortened first.
+			var first relayGrant
+			select {
+			case first = <-released:
+			default:
+				t.Fatal("the relay signalled readiness with no release the stand shortened")
+			}
+			if !first.finite {
+				t.Fatal("initial finite grant: the broker gave the relay's grant no expiry")
+			}
+			expires := first.expires
 			hosts, err := os.ReadFile(filepath.Join(dir, "hosts.yml"))
 			if err != nil {
 				t.Fatal(err)
