@@ -123,9 +123,11 @@ var (
 
 // writesResultOnly is the writes tree's standard-library list: frameResultOnly, and slog, whose
 // Write and handler methods the walk enters all the same. writesFormatResultOnly is the
-// writesformat tree's: frameResultOnly and a judge's fmt.Fprintf into the writer it makes; and
+// writesformat tree's: frameResultOnly and a judge's fmt.Fprintf into the writer it makes;
 // writesTeeResultOnly the writestee tree's: frameResultOnly, and io's read to the end of a reader
-// and its reader that copies into a writer.
+// and its reader that copies into a writer; and writesHandedResultOnly the writeshanded tree's:
+// frameResultOnly, and the base64 encoder, the byte order and the reader of bytes its rows hand
+// values of the module.
 var (
 	writesResultOnly = func() map[string]string {
 		held := maps.Clone(frameResultOnly)
@@ -141,6 +143,13 @@ var (
 		held := maps.Clone(frameResultOnly)
 		held["io.ReadAll"] = "it reads the reader it is handed to its end into its result"
 		held["io.TeeReader"] = "it wraps a reader and the writer it copies into, reading nothing until its result is read"
+		return held
+	}()
+	writesHandedResultOnly = func() map[string]string {
+		held := maps.Clone(frameResultOnly)
+		held["encoding/base64"] = "it encodes and decodes into its result, the slice it is given, or the writer or reader it wraps"
+		held["encoding/binary"] = "it encodes and decodes through the byte order it is given, into its result, the value it is given or the writer or reader it is given"
+		held["bytes"] = "a Reader reads only the slice it was made with"
 		return held
 	}()
 )
@@ -396,6 +405,12 @@ var corpusTables = map[string]corpusTable{
 		statusAnswerers: frameStatusAnswerers,
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      writesTeeResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
+	},
+	"writeshanded": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      writesHandedResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 	},
 	"unread": {
