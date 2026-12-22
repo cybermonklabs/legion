@@ -236,28 +236,28 @@ def setAgentWaitFailure (st : Stepping) (episode : Core.EffectID) (failed : Fail
     i := i + 1
   return st
 
-/-- Go's `agentWaitReady` (`agent_wait.go`): the held start at `index` may start. The agent it reads is the one its
-start runs under now (`startIdentity`), not the names the wait recorded: the stored claim of the task's own open run
-is what the busy read held it against, and what it will run as. An earlier waiter is read by the names it recorded,
-as the record holds them. -/
-def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
+/-- An eligible earlier start holds an agent for the names it recorded (`workflow/agent_wait.go`,
+the earlier-waiter loop in `agentWaitReady`). -/
+def earlierAgentWaitBlocks (s : State) (identity : AgentIdentity) (w : AgentWaiter) : Bool :=
+  w.generation == s.generation && !w.childrenHeld && invalidAgentWait s w == "" &&
+    (let ix := taskIndex s.tasks w.task
+     let t := s.tasks.getD ix.1 default
+     ix.2 && (t.state == TaskRunning || w.start.auxiliaryRead.isSome) && !t.agentHeldByChildren) &&
+    agentsMatch identity { planned := w.agent, claim := w.claimAgent }
+
+/-- Whether the held start may proceed (`workflow/agent_wait.go`, `agentWaitReady`). An ordinary
+start uses its current agent, while an auxiliary start uses the agent the wait recorded. -/
+def agentWaitReady (s : State) (index : Nat) : Bool :=
   let w := s.agentWaiters.getD index default
   let (ti, ok) := taskIndex s.tasks w.task
   let auxiliary := w.start.auxiliaryRead.isSome
   let t := s.tasks.getD ti default
-  if !ok || !auxiliary && t.state != TaskRunning || w.childrenHeld || t.agentHeldByChildren ||
-      auxiliary && aTaskVerifies s.tasks then return false
   let (step, found) := stepAt t w.place
   let identity : AgentIdentity :=
     if !auxiliary && found then startIdentity s t step w.claim else { planned := w.agent, claim := w.claimAgent }
-  if agentHeld s (if auxiliary then "" else w.task) step identity then return false
-  for earlier in s.agentWaiters.take index do
-    if earlier.generation != s.generation || earlier.childrenHeld || invalidAgentWait s earlier != "" then continue
-    let (ti, ok) := taskIndex s.tasks earlier.task
-    if ok && ((s.tasks.getD ti default).state == TaskRunning || earlier.start.auxiliaryRead.isSome) &&
-        !(s.tasks.getD ti default).agentHeldByChildren &&
-        agentsMatch identity { planned := earlier.agent, claim := earlier.claimAgent } then return false
-  return true
+  ok && (if auxiliary then !aTaskVerifies s.tasks else t.state == TaskRunning) &&
+    !w.childrenHeld && !t.agentHeldByChildren && !agentHeld s (if auxiliary then "" else w.task) step identity &&
+    !(s.agentWaiters.take index).any (earlierAgentWaitBlocks s identity)
 
 /-- Go's `agentBusy` (`step.go`) under the agent `identity`: the step of `t` at its place waits for that agent
 rather than starts, because a claim of it works another task's step, or another task's wait for it stands already.

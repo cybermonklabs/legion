@@ -369,7 +369,7 @@ example :
     let read : AuxiliaryRead := ⟨"ht", some [{ key := "a", head := "ha" }], by decide⟩
     let r : Run :=
       { (default : Run) with
-        task := "t", place := 1, role := Tester, claim := "worker",
+        task := "t", place := 1, role := Tester, claim := "worker"
         entry := 1, given := true, phase := Testing, auxiliaryRead := some read }
     let o : Owed :=
       { (default : Owed) with
@@ -451,76 +451,61 @@ theorem startBusy_iff (s : State) (t : Task) (step : LineStep) (claim : String) 
 
 /-- The ready rule is the copy's `agentWaitReady`. -/
 theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s j = true := by
-  unfold WaitReady agentWaitReady WaitAgentOf
-  simp only [taskWithId_any]
+  have hEarlier (a : AgentIdentity) :
+      (s.agentWaiters.take j).any (earlierAgentWaitBlocks s a) = false ↔
+        ∀ e ∈ s.agentWaiters.take j, e.generation = s.generation → e.childrenHeld = false → staleWait s e = "" →
+          (taskWithId s e.task).any
+            (fun u => (u.state == TaskRunning || e.start.auxiliaryRead.isSome) && !u.agentHeldByChildren) = true →
+            ¬ SameAgent a ⟨e.agent, e.claimAgent⟩ := by
+    rw [List.any_eq_false]
+    constructor
+    · intro h e hm hg hc hs ht ha
+      have hblock : earlierAgentWaitBlocks s a e = true := by
+        simpa only [earlierAgentWaitBlocks, taskWithId_any, staleWait_eq, Bool.and_eq_true,
+          Bool.not_eq_true', beq_iff_eq, ← sameAgent_iff, and_assoc] using
+          (show e.generation = s.generation ∧ e.childrenHeld = false ∧ staleWait s e = "" ∧
+              (taskWithId s e.task).any
+                (fun u => (u.state == TaskRunning || e.start.auxiliaryRead.isSome) && !u.agentHeldByChildren) = true ∧
+              SameAgent a ⟨e.agent, e.claimAgent⟩ from ⟨hg, hc, hs, ht, ha⟩)
+      rw [h e hm] at hblock
+      exact Bool.noConfusion hblock
+    · intro h e hm
+      apply Bool.eq_false_iff.mpr
+      intro hb
+      have he : e.generation = s.generation ∧ e.childrenHeld = false ∧ staleWait s e = "" ∧
+          (taskWithId s e.task).any
+            (fun u => (u.state == TaskRunning || e.start.auxiliaryRead.isSome) && !u.agentHeldByChildren) = true ∧
+          SameAgent a ⟨e.agent, e.claimAgent⟩ := by
+        simpa only [earlierAgentWaitBlocks, taskWithId_any, staleWait_eq, Bool.and_eq_true,
+          Bool.not_eq_true', beq_iff_eq, ← sameAgent_iff, and_assoc] using hb
+      exact h e hm he.1 he.2.1 he.2.2.1 he.2.2.2.1 he.2.2.2.2
+  have hFree (x : String) (p : LineStep) (a : AgentIdentity) :
+      agentHeld s x p a = false ↔ ¬ OccupiesAgent s x p a := by
+    have held : OccupiesAgent s x p a ↔ agentHeld s x p a = true := by
+      unfold OccupiesAgent agentHeld
+      by_cases hm : p.phase = Merging <;> simp [hm, Bool.or_eq_true, runsUnder_iff]
+    rw [held]
+    exact Bool.eq_false_iff
+  unfold WaitReady agentWaitReady
+  rw [taskWithId_any]
   generalize s.agentWaiters.getD j default = w
-  cases hti : taskIndex s.tasks w.task with
-  | mk ti ok =>
-  dsimp only
-  let t := s.tasks.getD ti default
-  let aux := w.start.auxiliaryRead.isSome
-  let Q := fun e : AgentWaiter => e.generation = s.generation ∧ e.childrenHeld = false ∧ staleWait s e = "" ∧
-    ((taskIndex s.tasks e.task).2 &&
-      ((s.tasks.getD (taskIndex s.tasks e.task).1 default).state == TaskRunning || e.start.auxiliaryRead.isSome) &&
-      !(s.tasks.getD (taskIndex s.tasks e.task).1 default).agentHeldByChildren) = true
-  by_cases hg : (!ok || !aux && t.state != TaskRunning || w.childrenHeld || t.agentHeldByChildren ||
-      aux && aTaskVerifies s.tasks) = true
-  · simp only [hg, ↓reduceIte]
-    refine iff_of_false ?_ (by intro h; cases h)
-    rintro ⟨he, hchild, -, -⟩
-    cases ha : aux <;>
-      simp_all [ha, aux, t, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq]
-  have valid : ok = true := by cases ok <;> simp_all
-  have hchild : w.childrenHeld = false := by cases h : w.childrenHeld <;> simp_all [h]
-  have he : (ok && ((if aux then !aTaskVerifies s.tasks else t.state == TaskRunning) &&
-      !t.agentHeldByChildren)) = true := by
-    cases ha : aux <;> simp_all [ha, Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true',
-      beq_iff_eq, not_or, Classical.not_not]
-  simp only [hg, Bool.false_eq_true, ↓reduceIte, taskWithId_eq, hti, valid, he, hchild, true_and]
-  let step := (stepAt t w.place).1
-  let exceptTask := if aux then "" else w.task
-  let agent : AgentIdentity := if !aux && (stepAt t w.place).2 then startIdentity s t step w.claim
-    else ⟨w.agent, w.claimAgent⟩
-  have hagent : (if aux then ({ planned := w.agent, claim := w.claimAgent } : AgentIdentity)
-      else if (stepAt t w.place).2 then startIdentity s t step w.claim else ⟨w.agent, w.claimAgent⟩) = agent := by
-    cases h : aux <;> simp [agent, h]
-  rw [hagent]
-  have held : OccupiesAgent s exceptTask step agent ↔ agentHeld s exceptTask step agent = true := by
-    unfold OccupiesAgent agentHeld
-    by_cases hm : step.phase = Merging <;> simp [hm, Bool.or_eq_true, runsUnder_iff]
-  by_cases hheld : agentHeld s exceptTask step agent = true
-  · simp [held, hheld, agent, exceptTask, step, aux, t]
-  simp only [held, hheld, Bool.false_eq_true, ↓reduceIte, not_false_eq_true, true_and, Id.run_bind]
-  let E := fun e : AgentWaiter => Q e ∧ SameAgent agent ⟨e.agent, e.claimAgent⟩
-  rw [forIn_congr _ _ (g := fun e _ =>
-    if decide (E e) = true then pure (ForInStep.done (some false, ())) else pure (ForInStep.yield (none, ()))) ?_,
-    forIn_any]
-  · by_cases earlier : ((s.agentWaiters.take j).any fun e => decide (E e)) = true
-    · simp only [earlier, ↓reduceIte]
-      refine iff_of_false ?_ (by intro h; cases h)
-      intro ready
-      obtain ⟨e, hm, hp⟩ := List.any_eq_true.1 earlier
-      obtain ⟨⟨h1, h2, h3, h4⟩, h5⟩ := of_decide_eq_true hp
-      exact ready e hm h1 h2 h3 (by simpa [Bool.and_assoc] using h4) h5
-    · simp only [earlier, Bool.false_eq_true, ↓reduceIte]
-      refine iff_of_true (fun e hm h1 h2 h3 h4 h5 => earlier ?_) rfl
-      exact List.any_eq_true.2 ⟨e, hm, decide_eq_true ⟨⟨h1, h2, h3,
-        by simpa [Bool.and_assoc] using h4⟩, h5⟩⟩
-  · intro e b
-    simp only [E, Q, staleWait_eq]
-    split
-    · rename_i hk
-      rw [ite_eq_right]
-      rintro hp
-      obtain ⟨⟨h1, h2, h3, -⟩, -⟩ := of_decide_eq_true hp
-      simp [h1, h2, h3] at hk
-    · rename_i hk
-      simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Classical.not_not] at hk
-      obtain ⟨⟨h1, h2⟩, h3⟩ := hk
-      have h2' : e.childrenHeld = false := by simpa using h2
-      simp only [h1, h2', h3, true_and, decide_eq_true_eq]
-      split <;> (try split) <;>
-        first | rfl | (exfalso; simp_all [sameAgent_iff, agent, t, aux, Bool.and_assoc]; done)
+  rcases hti : taskIndex s.tasks w.task with ⟨ti, ok⟩
+  cases ok
+  case false => simp
+  case true =>
+    simp only [Bool.true_and, WaitAgentOf, taskWithId_eq, hti, ↓reduceIte, Option.getD_some]
+    let t := s.tasks.getD ti default
+    let aux := w.start.auxiliaryRead.isSome
+    have hAgent : (if aux then ({ planned := w.agent, claim := w.claimAgent } : AgentIdentity)
+        else if (stepAt t w.place).2 then startIdentity s t (stepAt t w.place).1 w.claim
+        else ⟨w.agent, w.claimAgent⟩) =
+        (if !aux && (stepAt t w.place).2 then startIdentity s t (stepAt t w.place).1 w.claim
+        else ⟨w.agent, w.claimAgent⟩) := by
+      cases ha : aux <;> simp [ha]
+    rw [hAgent]
+    simp only [Bool.and_eq_true, Bool.not_eq_true', hFree, hEarlier, and_assoc]
+    exact ⟨fun ⟨hR, hT, hW, hF, hE⟩ => ⟨hR, hW, hT, hF, hE⟩,
+      fun ⟨hR, hW, hT, hF, hE⟩ => ⟨hR, hT, hW, hF, hE⟩⟩
 
 /-- A completed tester can resume a valid auxiliary wait, but not an ordinary wait. -/
 example :
@@ -533,7 +518,7 @@ example :
     let read : AuxiliaryRead := ⟨"ht", some [{ key := "a", head := "ha" }], by decide⟩
     let w : AgentWaiter :=
       { (default : AgentWaiter) with
-        generation := 1, task := "t", place := 1, role := Tester, claim := "tester", episode := 1,
+        generation := 1, task := "t", place := 1, role := Tester, claim := "tester", episode := 1
         start := { (default : Owe) with auxiliaryRead := some read } }
     let s := { (default : State) with tasks := [a, tester], attests := true, generation := 1, agentWaiters := [w] }
     (invalidAgentWait s w = "" ∧ WaitReady s 0) ∧
