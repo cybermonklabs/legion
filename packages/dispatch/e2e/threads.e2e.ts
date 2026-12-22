@@ -497,7 +497,8 @@ test("a session retraction leaves its reason on the card and removes the human's
   await conversationFilter(issuePage, "Open").click();
   await expect(conversation.getByTestId(`ask-${ask.id}`)).toHaveCount(0);
   await conversationFilter(issuePage, "Closed").click();
-  await expect(resolvedCard.getByTestId("ask-resolution-badge")).toHaveText("Retracted");
+  const turn = conversation.locator(`[data-turn="ask:${ask.id}"]`);
+  await expect(turn.locator("[data-ask-head-status] [data-ask-state]")).toHaveText("Retracted");
   await expect(resolvedCard).toContainText(
     "Retracted by session:e2e-sess… - A newer question supersedes this one."
   );

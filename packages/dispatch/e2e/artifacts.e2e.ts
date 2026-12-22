@@ -24,7 +24,7 @@ import {
 import { type CliRun, runDispatch } from "./dispatch-cli";
 import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { barAction } from "./filters";
-import { drawer } from "./inbox-drawer";
+import { openDrawerRow } from "./inbox-drawer";
 import { answerTo } from "./keyed-writes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { openInboxDrawer } from "./pick-writes";
@@ -744,7 +744,7 @@ test("an approval diff stops loading when a completed version contains no text",
 
   await page.goto("/agents");
   await openInboxDrawer(page);
-  const card = drawer(page).getByTestId(`ask-${requested.ask.id}`);
+  const card = (await openDrawerRow(page, requested.ask.id)).getByTestId(`ask-${requested.ask.id}`);
   await expect(card.getByText(/^Approved at version 1 on /)).toBeVisible();
   const approvedRead = answerTo(page, "GET", versionPath(verification, 1));
   const requestedRead = answerTo(page, "GET", versionPath(verification, 2));

@@ -308,9 +308,9 @@ test("a resolved decision block is read-only", async ({ browser }) => {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
     const ask = documentEditor(page).locator('[data-dispatch-ask-block="resolved-decision"]');
-    // The hosted card's resolution record, with its reason; no composer.
+    // The block owns its heading; the hosted card still owns its resolution reason.
     const hosted = await expectHosted(ask);
-    await expect(hosted.getByTestId("ask-resolution-badge")).toHaveText("Resolved");
+    await expect(ask.locator("[data-ask-state-label]")).toHaveText("Resolved");
     await expect(hosted).toContainText("The decision is no longer needed.");
     await expect(ask.locator("form")).toHaveCount(0);
   } finally {
