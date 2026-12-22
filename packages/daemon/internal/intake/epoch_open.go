@@ -149,13 +149,10 @@ func (c *Consumers) openFixedEpoch(ctx context.Context, d *durable, stream jetst
 
 func (c *Consumers) openFreshEpoch(ctx context.Context, d *durable, names *durableNames, stream jetstream.Stream,
 	config jetstream.ConsumerConfig, previous record.IntakeEpoch, found bool) (jetstream.Consumer, error) {
-	hasCheckpoint := found && !previous.StreamCreated.IsZero()
-	var measured record.IntakeEpoch
 	var lower uint64
 	first := names.first
-	if hasCheckpoint {
-		measured = c.measureEpoch(ctx, d, stream, config, previous, true)
-		lower = measured.StartSeq
+	if found {
+		lower = c.measureEpoch(ctx, d, stream, config, previous, true).StartSeq
 		identity, err := names.streamID(ctx)
 		if err != nil {
 			return nil, err
@@ -169,7 +166,7 @@ func (c *Consumers) openFreshEpoch(ctx context.Context, d *durable, names *durab
 			if err != nil {
 				return consumernames.Start{}, err
 			}
-			if current.Current != previous.Physical || state.StreamID != identity {
+			if (previous.Physical != "" && current.Current != previous.Physical) || state.StreamID != identity {
 				return names.first(ctx)
 			}
 			if state.ReplayFrom > 0 {
@@ -179,10 +176,16 @@ func (c *Consumers) openFreshEpoch(ctx context.Context, d *durable, names *durab
 		}
 	}
 	return names.openWithStart(ctx, config, first, lower, func(ctx context.Context, physical string, reserved consumernames.Start) error {
-		epoch := measured
-		if !hasCheckpoint {
-			epoch = c.measureEpoch(ctx, d, stream, config, previous, false)
+		// A reservation can wait for another name operation. Read retention again before
+		// creating the durable; the earlier snapshot only chose its reserved start.
+		fresh, err := c.js.Stream(ctx, notificationStream)
+		if err != nil {
+			return err
 		}
+		if !fresh.CachedInfo().Created.Equal(stream.CachedInfo().Created) {
+			return errors.New("the notification stream changed during the durable reservation")
+		}
+		epoch := c.measureEpoch(ctx, d, fresh, config, previous, found)
 		if reserved.Native == "" {
 			// The reserved start includes an operator's earlier replay boundary.
 			epoch.StartSeq = reserved.Seq
