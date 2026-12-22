@@ -34,8 +34,8 @@ load("//bazel/tools:defs.bzl", "with_tools_test")
 
 # The analyzers of `go vet`: the SDK's cmd/vet runs golang.org/x/tools/go/analysis/suite/vet's Suite,
 # vendored in the SDK (src/cmd/vendor/golang.org/x/tools/go/analysis/suite/vet/vet.go), which
-# //bazel/go:vet_suite_test holds this list to. nogo runs each from the version of
-# golang.org/x/tools the modules require.
+# //bazel/go:vet_suite_test holds this list and VET_LEFT_OUT, together, to. nogo runs each from the
+# version of golang.org/x/tools the modules require.
 VET_ANALYZERS = [
     "appends",
     "asmdecl",
@@ -43,7 +43,6 @@ VET_ANALYZERS = [
     "atomic",
     "bools",
     "buildtag",
-    "cgocall",
     "composite",
     "copylock",
     "defers",
@@ -73,6 +72,15 @@ VET_ANALYZERS = [
     "unusedresult",
     "waitgroup",
 ]
+
+# The analyzers of go vet's Suite that nogo does not run, each with why.
+VET_LEFT_OUT = {
+    # Under nogo, cgocall rereads each cgo file at the path its generated file's //line directive
+    # names, relative to the directory rules_go writes the generated files to, where no copy of the
+    # raw file is (rules_go#2396). go vet never ran it on a cgo file of these modules either: their
+    # cgo files need the leancopy tag, which no vet set.
+    "cgocall": "rules_go#2396",
+}
 
 # The Go modules whose packages nogo reports on (MODULE.bazel's go_sdk.nogo includes) and whose
 # tests get vet twins: the modules go vet ran over before nogo, packages/envoy/infra among
@@ -214,7 +222,7 @@ def _go_vet_suite_test_impl(ctx):
     if len(suite) != 1:
         fail("%s: the Go SDK holds %d copies of cmd/vet's suite, not one" % (ctx.label, len(suite)))
     expected = ctx.actions.declare_file(ctx.label.name + ".analyzers")
-    ctx.actions.write(expected, "".join([name + "\n" for name in sorted(VET_ANALYZERS)]))
+    ctx.actions.write(expected, "".join([name + "\n" for name in sorted(VET_ANALYZERS + VET_LEFT_OUT.keys())]))
     executable = ctx.actions.declare_file(ctx.label.name + ".sh")
     ctx.actions.expand_template(
         template = ctx.file._check,
@@ -235,5 +243,5 @@ go_vet_suite_test = rule(
     },
     test = True,
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "Fails when VET_ANALYZERS is not the suite the Go SDK's cmd/vet runs.",
+    doc = "Fails when VET_ANALYZERS and VET_LEFT_OUT together are not the suite the Go SDK's cmd/vet runs.",
 )

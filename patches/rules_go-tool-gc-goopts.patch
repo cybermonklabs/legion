@@ -1,0 +1,22 @@
+# Keep target compiler flags out of Go tool binaries such as nogo. In particular,
+# -d=libfuzzer instruments the tool itself, whose link then needs libfuzzer runtime
+# hooks. The target's standard library must still use the target's compiler flags.
+diff --git a/go/private/rules/transition.bzl b/go/private/rules/transition.bzl
+--- a/go/private/rules/transition.bzl
++++ b/go/private/rules/transition.bzl
+@@ -190,6 +190,7 @@ _reset_transition_dict = dict({
+     "//go/config:race": False,
+     "//go/config:pure": False,
+     "//go/config:debug": False,
++    "//go/config:gc_goopts": [],
+     "//go/config:linkmode": "auto",
+     "//go/config:tags": [],
+     "//go/config:pgoprofile": Label("//go/config:empty"),
+@@ -201,6 +202,7 @@ _stdlib_keep_keys = sorted([
+     "//go/config:msan",
+     "//go/config:race",
+     "//go/config:pure",
++    "//go/config:gc_goopts",
+     "//go/config:linkmode",
+     "//go/config:tags",
+     "//go/config:pgoprofile",
