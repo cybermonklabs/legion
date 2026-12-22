@@ -1,15 +1,21 @@
 -- Use one head-repository rule for check applicability in the merge gate, the
 -- results route and check settlement. A claim's read takes precedence over the
--- window's read. Where neither knows, keep the stored branch eligible. No rows
--- change; the previous release can still call merge_bot_claimed_heads unchanged.
+-- window's read. Resolve the repository spelling in the window's repository
+-- table, then read the facts by their key. Without that repository row its old
+-- window facts do not count. Where neither source knows, use the stored branch.
+-- An image rollback does not need the down migration: the previous release
+-- still calls merge_bot_claimed_heads unchanged. Run the down only after no
+-- process of this release is running; its heads statement calls the helper.
 create function pull_request_head_in_repo(p_repo text, p_number integer)
 returns boolean language sql stable as $$
     select coalesce(
         (select c.head_in_repo from merge_bot_pull_request_claims c
          where c.repo = p_repo and c.number = p_number),
-        (select not f.cross_repository from pull_request_window_facts f
-         where lower(f.repo) = lower(p_repo) and f.number = p_number and f.cross_repository is not null
-         order by (f.repo = p_repo) desc, f.repo collate "C" limit 1),
+        (select not f.cross_repository
+         from merge_window_repositories w
+         join pull_request_window_facts f on f.repo = w.repo and f.number = p_number
+         where lower(w.repo) = lower(p_repo) and f.cross_repository is not null
+         order by (w.repo = p_repo) desc, w.repo collate "C" limit 1),
         true)
 $$;
 
