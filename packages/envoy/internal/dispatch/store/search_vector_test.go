@@ -2,10 +2,9 @@ package store
 
 import (
 	"context"
-	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 )
@@ -22,9 +21,8 @@ func TestTextPastTheSearchVectorLimitIsWrittenAndIndexedFromItsOpening(t *testin
 	seedSearchDocument(t, ctx, store)
 	text := searchtest.DistinctWords(100_000, "\n")
 
-	var pgErr *pgconn.PgError
-	if _, err := store.Pool.Exec(ctx, `select to_tsvector('english', $1)`, text); !errors.As(err, &pgErr) || pgErr.Code != "54000" {
-		t.Fatalf("to_tsvector of the text = %v, want 54000 string is too long for tsvector: the text must pass the limit", err)
+	if _, err := store.Pool.Exec(ctx, `select to_tsvector('english', $1)`, text); !ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
+		t.Fatalf("to_tsvector of the text = %v, want %s string is too long for tsvector: the text must pass the limit", err, pgerrcode.ProgramLimitExceeded)
 	}
 
 	for _, row := range []struct{ table, insert, vector string }{

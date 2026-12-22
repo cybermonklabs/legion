@@ -34,8 +34,28 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
+
+// unsetOAuthToken removes the token for the test and checks that cleanup restores it.
+// Failures report only lengths, never the token.
+func unsetOAuthToken(t *testing.T) {
+	t.Helper()
+	want, wanted := os.LookupEnv("GOOGLE_OAUTH_ACCESS_TOKEN")
+	t.Cleanup(func() {
+		value, set := os.LookupEnv("GOOGLE_OAUTH_ACCESS_TOKEN")
+		switch {
+		case wanted && !set:
+			t.Errorf("GOOGLE_OAUTH_ACCESS_TOKEN is unset once this test ended; the test began with it set, to a value of %d bytes", len(want))
+		case !wanted && set:
+			t.Errorf("GOOGLE_OAUTH_ACCESS_TOKEN is set, to a value of %d bytes, once this test ended; the test began without it at all", len(value))
+		case value != want:
+			t.Errorf("GOOGLE_OAUTH_ACCESS_TOKEN holds a different value from the one this test began with: %d bytes now against %d at the start", len(value), len(want))
+		}
+	})
+	fixtureenv.Unset(t, "GOOGLE_OAUTH_ACCESS_TOKEN")
+}
 
 func TestGCPCheck(t *testing.T) {
 	// The date is printed as the AWS store prints DeletedDate, whose format TestAWSCheck pins;

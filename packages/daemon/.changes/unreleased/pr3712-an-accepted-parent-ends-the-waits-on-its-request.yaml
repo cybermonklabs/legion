@@ -5,5 +5,5 @@ body: |-
   daemon writes in_progress over that status. In the same transaction, and before that write, it
   now ends each step that waits on the parent's request, as the pending-basis read ends it for an
   accepted parent. A step already open on that approval stays open. A rollback to an earlier
-  release loses this end, so such a wait can outlive the acceptance (docs/kubernetes.md, under the
+  release loses this end, so such a wait can outlive the acceptance (docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md, under the
   daemon API contract entry 20261125181104).

@@ -4,8 +4,10 @@
  * caret in a list item, that the app's list of keys names the list keys and the way out, and the
  * new issue page's Send. */
 
+import { COMPOSER_WORDS } from "../web/src/features/conversation/composer-words";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { marginCard } from "./editor";
+import { expectNoHelpText } from "./help-text";
 import { inboxRow } from "./inbox-pane";
 import { filterRow } from "./issue-page";
 import { expectIssuePageDrawn, expectOpeningLanded, focusRow, rowAct } from "./issue-page-g";
@@ -31,18 +33,6 @@ const LIST_KEYS = [
   ["Leave a list to the next control", ["Control+M", "Tab"]],
   ["Leave a list to the previous control", ["Control+M", "Shift+Tab"]],
 ] as const;
-
-/** Words of help text that name a key or explain one: a key's name or sign, or a reference
- *  trigger and what it opens, as "/ for commands", "@ links", "# an issue" or "[[ anything"
- *  would. */
-const KEY_NAMES =
-  /\b(?:Enter|Return|Tab|Shift|Alt|Option|Ctrl|Control|Cmd|Command|Esc|Escape)\b|[⌘⇧↵]|(?:^|[\s,(])(?:[/!@#]|\[\[) (?:for|links?|an? issue|anything)\b/u;
-
-/** Words of a help control or a help sentence that names no key: help or the keys offered, what
- *  a part does ("What the message box does"), or how to send or attach ("Paste or drop a picture
- *  to show it inline, or any other file to attach it."). */
-const HELP_WORDS =
-  /\b(?:help|keys|keyboard|shortcuts?|to send|to attach|paste or drop)\b|\bwhat\b[^.?!\n]*\bdoes\b/iu;
 
 /** A list item, and the same item after Tab nests it under the one before. */
 const LIST = "- Parent\n- Target";
@@ -77,11 +67,10 @@ test("issue page: Keys and ? open the list of keys, which names the list keys an
 
 for (const box of boxes) {
   // SLOW(>=2s): Opens the real box at 1280 px, reads the description, names, attributes and words of every element in its area, at rest and with the caret in a list item.
-  // The area's text is read one text node at a time, shown or visually hidden, so words of two
-  // elements side by side stay two words, and what a description points to is read whether it is
-  // drawn or not. On a phone the live view also draws a control named Show keyboard or Hide
-  // keyboard, which puts the phone's own keyboard away and explains nothing, and these words
-  // would refuse it; AgentThread.tsx draws it only on a phone (`phone &&`), so not at this width.
+  // On a phone the live view also draws a control named Show keyboard or Hide keyboard, which
+  // puts the phone's own keyboard away and explains nothing, and the words `expectNoHelpText`
+  // reads would refuse it; AgentThread.tsx draws it only on a phone (`phone &&`), so not at this
+  // width.
   test(`${box}: no help text or help control on the box or in its area`, async ({ page }) => {
     await page.setViewportSize({ height: 844, width: 1280 });
     const world = await seedWritingBoxes();
@@ -91,35 +80,7 @@ for (const box of boxes) {
         await field.fill("- One");
         await caret(field, "- One".length);
       }
-      for (const words of [KEY_NAMES, HELP_WORDS]) {
-        await expect(
-          field,
-          `${state}: the box's accessible description`
-        ).not.toHaveAccessibleDescription(words);
-      }
-      const read = await scope.evaluate((area) => {
-        const owner = area.ownerDocument;
-        const texts: string[] = [];
-        const walker = owner.createTreeWalker(area, NodeFilter.SHOW_TEXT);
-        while (walker.nextNode()) texts.push(walker.currentNode.textContent ?? "");
-        for (const element of [area, ...area.querySelectorAll("*")]) {
-          for (const name of ["alt", "aria-description", "aria-label", "placeholder", "title"]) {
-            texts.push(element.getAttribute(name) ?? "");
-          }
-          for (const name of ["aria-describedby", "aria-labelledby"]) {
-            for (const id of (element.getAttribute(name) ?? "").split(/\s+/u)) {
-              if (id !== "") texts.push(owner.getElementById(id)?.textContent ?? "");
-            }
-          }
-        }
-        return texts;
-      });
-      // Every element's accessible name and role, as the browser computes them.
-      read.push(...(await scope.ariaSnapshot()).split("\n"));
-      expect(
-        read.filter((text) => KEY_NAMES.test(text) || HELP_WORDS.test(text)),
-        `${state}: help text, or a help control's name, in the box's area`
-      ).toEqual([]);
+      await expectNoHelpText(field, scope, state);
     }
   });
 }
@@ -223,7 +184,7 @@ test("issue page composer: Send describes its refusal at rest, after a refused p
   const world = await seedWritingBoxes();
   const { field, scope } = await openBox(page, world, "issue page composer");
   const send = scope.getByRole("button", { exact: true, name: "Send" });
-  const refusal = "Type a message first.";
+  const refusal = COMPOSER_WORDS.refusals.empty;
   const pressedReason = scope.getByRole("status").filter({ hasText: refusal });
   // Null exposes a dangling reference; an empty target stays empty rather than passing as a reason.
   const describedLines = () =>

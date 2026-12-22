@@ -65,7 +65,7 @@ func TestADeleteThatReadNothingAndCannotReadTheNewestEntryKeepsTheRow(t *testing
 		base.WatchHandle(), base.Streams()), interestCache{reg})
 	reg.watcher.Start()
 	waitFor(t, reg.watcher.Ready)
-	if err := reg.deleteInterest(t.Context(), "ses_unread"); err != nil {
+	if err := reg.deleteInterest(t.Context(), "ses_unread", nil); err != nil {
 		t.Fatalf("the delete whose read found nothing: %v", err)
 	}
 	if reads < 2 {
@@ -125,7 +125,7 @@ func TestADeleteThatFindsAChunkedRecordStoredSinceLogsNoUndecodableRecord(t *tes
 		}
 	}})
 	reg.watcher.Stop()
-	if err := reg.deleteInterest(t.Context(), "ses_stored_again"); err != nil {
+	if err := reg.deleteInterest(t.Context(), "ses_stored_again", nil); err != nil {
 		t.Fatalf("delete the record: %v", err)
 	}
 	if item, ok := reg.Cached("ses_stored_again"); ok {
@@ -188,7 +188,7 @@ func TestAForgedManifestIsARecordThisBuildCannotDecodeAndTheNextWriteReplacesIt(
 				t.Fatalf("read the record that replaced the manifest with %s: %v", what, err)
 			}
 			requireTopics(t, "the record that replaced the manifest with "+what, row, sortedTopics(topics))
-			if _, err := reg.Remove(t.Context(), "ses_forged_deregistered", nil, RoleReleaseAuthority{}); err != nil {
+			if _, err := reg.Remove(t.Context(), "ses_forged_deregistered", nil, RoleReleaseAuthority{}, nil); err != nil {
 				t.Fatalf("the deregistration of a session holding a manifest with %s answered %v", what, err)
 			}
 			if ops := kvchunktest.LiveKeys(t, kv); ops["ses_forged_deregistered"] == natsgo.KeyValuePut {
@@ -246,7 +246,7 @@ func TestADeleteThatReadNothingKeepsTheChunkedRowItsCacheHolds(t *testing.T) {
 	// starts here, so it holds the delete's own reads alone.
 	reads := 0
 	useKV(t, reg, missingGetKeyValue{KeyValue: legacy, key: "ses_kept", leader: reg.watcher.KV(), reads: &reads})
-	if err := reg.deleteInterest(t.Context(), "ses_kept"); err != nil {
+	if err := reg.deleteInterest(t.Context(), "ses_kept", nil); err != nil {
 		t.Fatalf("the delete whose read found nothing: %v", err)
 	}
 	if reads < 2 {
@@ -282,11 +282,11 @@ func TestARemovalNamingAChunksKeyIsRefusedAndDeletesNothing(t *testing.T) {
 	chunks := kvchunktest.LiveChunkKeys(t, kv)
 	for what, remove := range map[string]func() error{
 		"a deregistration": func() error {
-			_, err := reg.Remove(t.Context(), chunks[0], nil, RoleReleaseAuthority{})
+			_, err := reg.Remove(t.Context(), chunks[0], nil, RoleReleaseAuthority{}, nil)
 			return err
 		},
 		"an unsubscribe": func() error {
-			_, err := reg.Remove(t.Context(), chunks[0], []string{"notifications.team.x"}, RoleReleaseAuthority{})
+			_, err := reg.Remove(t.Context(), chunks[0], []string{"notifications.team.x"}, RoleReleaseAuthority{}, nil)
 			return err
 		},
 	} {
@@ -446,11 +446,11 @@ func TestACopiedOrBorrowedManifestLeavesTheOwnersChunksAlone(t *testing.T) {
 				return err
 			}},
 			{"the unsubscribe of one topic of " + what, func() error {
-				_, err := reg.Remove(t.Context(), "ses_copy", []string{topics[len(topics)-1]}, RoleReleaseAuthority{})
+				_, err := reg.Remove(t.Context(), "ses_copy", []string{topics[len(topics)-1]}, RoleReleaseAuthority{}, nil)
 				return err
 			}},
 			{"the deregistration of " + what, func() error {
-				_, err := reg.Remove(t.Context(), "ses_copy", nil, RoleReleaseAuthority{})
+				_, err := reg.Remove(t.Context(), "ses_copy", nil, RoleReleaseAuthority{}, nil)
 				return err
 			}},
 		} {
@@ -470,7 +470,7 @@ func TestACopiedOrBorrowedManifestLeavesTheOwnersChunksAlone(t *testing.T) {
 			requireOwnerWhole(t, reg, kv, chunks, want, "after "+step.name)
 		}
 	}
-	if _, err := reg.Remove(t.Context(), "ses_owner", nil, RoleReleaseAuthority{}); err != nil {
+	if _, err := reg.Remove(t.Context(), "ses_owner", nil, RoleReleaseAuthority{}, nil); err != nil {
 		t.Fatalf("the owner's deregistration: %v", err)
 	}
 	// What the copy's unsubscribes stored and its manifest no longer names is the collection's.
@@ -520,15 +520,15 @@ func TestAWriteOverACopyOfANewerManifestThanTheCacheHoldsLeavesTheOwnerWhole(t *
 			if err != nil {
 				return nil, err
 			}
-			row, err := writer.UpsertPlanned(t.Context(), copyRow, plan)
+			row, _, err := writer.UpsertPlanned(t.Context(), copyRow, plan, nil)
 			return &row, err
 		},
 		"unsubscribe": func(t *testing.T, writer *Registry) (*Interest, error) {
-			_, err := writer.Remove(t.Context(), copyRow.SessionID, copyTopics, RoleReleaseAuthority{})
+			_, err := writer.Remove(t.Context(), copyRow.SessionID, copyTopics, RoleReleaseAuthority{}, nil)
 			return nil, err
 		},
 		"deregistration": func(t *testing.T, writer *Registry) (*Interest, error) {
-			_, err := writer.Remove(t.Context(), copyRow.SessionID, nil, RoleReleaseAuthority{})
+			_, err := writer.Remove(t.Context(), copyRow.SessionID, nil, RoleReleaseAuthority{}, nil)
 			return nil, err
 		},
 	}
@@ -628,7 +628,7 @@ func TestADeleteThatReadNothingKeepsARowWhoseChunksHaveNotArrived(t *testing.T) 
 	// read made just before the registration landed does, and the read-back after it finds the
 	// record that stands.
 	reads = 0
-	if err := reg.deleteInterest(t.Context(), "ses_early"); err != nil {
+	if err := reg.deleteInterest(t.Context(), "ses_early", nil); err != nil {
 		t.Fatalf("the delete whose read found nothing: %v", err)
 	}
 	if reads < 2 {

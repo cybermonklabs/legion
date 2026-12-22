@@ -1,0 +1,15 @@
+on: pull_request
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo plan
+  check:
+    needs: [plan]
+    runs-on: ubuntu-24.04
+    env:
+      X: ${{ needs.plan.outputs.x }}
+    steps:
+      - name: gated
+        if: env.X == 'true'
+        run: echo gated
