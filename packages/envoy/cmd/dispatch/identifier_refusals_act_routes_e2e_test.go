@@ -391,7 +391,7 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 			if err != nil {
 				t.Fatalf("%s %s/%s: read when the serving process registered: %v", env.Stack.Role, entry.ID, form, err)
 			}
-			if err := identifierAwaitTermStatsRefresh(context.Background(), env.Stack.Pool, served, env.Project, r4WindowSettleBound); err != nil {
+			if err := identifierAwaitTermStatsRefresh(context.Background(), env.Stack.Pool, nil, served, env.Project, identifierTermStatsBound); err != nil {
 				t.Fatalf("%s %s/%s: %v", env.Stack.Role, entry.ID, form, err)
 			}
 			id = actRowSeedEmptyIssueDoc(t, env, issue.Key, fmt.Sprintf("document-%d.md", env.Seq))

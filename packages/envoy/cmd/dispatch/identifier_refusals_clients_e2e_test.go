@@ -796,7 +796,7 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 		tables := []string{"artifacts", "artifact_versions", "artifact_version_counts"}
 		upload := newFamClientHandoff()
 		proxy := famClientStartProxy(t, head, uploadPath, []famClientStep{{Target: head, BeforeForward: upload.hook}})
-		newFamKeyedSettler(t).settle(t, label, head, "Bearer "+head.Creds.PersonalPersonToken, tables)
+		newFamKeyedSettler().settle(t, label, head, "Bearer "+head.Creds.PersonalPersonToken, tables)
 
 		const leftTok, rightTok = "UPCLIJSONL", "UPCLIJSONR"
 		loneName := leftTok + "\r" + rightTok + ".md"
@@ -1250,7 +1250,7 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 
 	const proj = "FCL0"
 	fieldRowEnsureProject(t, head, proj)
-	settler := newFamKeyedSettler(t)
+	settler := newFamKeyedSettler()
 
 	t.Run("first-attempt-refused", func(t *testing.T) {
 		const label = "client/first-attempt-refused"

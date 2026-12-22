@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -172,6 +173,9 @@ type identifierR4Window struct {
 	hold    *identifierSweepHold
 	readyAt time.Time
 	bound   time.Duration
+	// termTotals is what identifierReadTermTotals read as the window opened, after its before
+	// snapshot, from which its end reads the term-statistics refreshes its related checks owe.
+	termTotals map[string]bool
 }
 
 // beginR4Window is beginR4WindowWithin for a window of identifierWindowSpanBound.
@@ -280,6 +284,11 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 		r4RequireOpeningFacts(t, label, pool, owes, bound)
 		w.before = w.snapshot(t)
 	}
+	totals, err := identifierReadTermTotals(context.Background(), pool)
+	if err != nil {
+		t.Fatalf("%s R4 window: %v", label, err)
+	}
+	w.termTotals = totals
 	images, err := identifierWindowImages(pool.Config().ConnString(), w.before)
 	if err != nil {
 		t.Fatalf("%s R4 window images: %v", label, err)
@@ -335,13 +344,15 @@ func identifierSettleUntilSignInStands(lead time.Duration, settle func(), lapse 
 // no ask without a count (identifierKeptCountsOwed, its hasKeptCounts check), the keyword spec
 // vector pass marking each replaced issue version
 // (identifierSpecVectorsBusy, its hasSpecMarks wait), each delivery attempt something running
-// ends (identifierDeliveryOwedSQL) but those the case holds (identifierPendingDeliveriesBusy), and
-// each related-terms refresh a check started committing its project's totals
-// (identifierTermStatsRefreshesOwed), and, outside another window, each agent wake the stack's
+// ends (identifierDeliveryOwedSQL) but those the case holds (identifierPendingDeliveriesBusy), and,
+// outside another window, each agent wake the stack's
 // listener owes for earlier work (r4OwedWakesPending), which it stores after the 9 s it holds a copy
 // left to a live session's consumer, long after the step that sent it, and the refresh of the
 // sign-in confirmation of the person the stack signed in as where it lapses within lead
-// (signInConfirmationBusy). The suggestion outcome sweep is held apart (openR4Window). A pass that
+// (signInConfirmationBusy). The suggestion outcome sweep is held apart (openR4Window). Before
+// those passes it waits, within identifierTermStatsBound, for each term-statistics refresh a
+// related check the serving process recorded started (identifierAwaitTermStatsRefresh), since a
+// seed or an earlier case may have started one. A pass that
 // does not come within r4WindowSettleBound fails the case, named. It then waits for each document
 // compaction the stack's serving process will make within
 // lead (identifierAwaitCompactions over compactionReading), under the compaction's own bounds rather
@@ -356,6 +367,9 @@ func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead t
 		t.Fatalf("%s R4 window: %v", label, err)
 	}
 	held := map[uint64]r4AgentCopy{}
+	if err := r4AwaitServedTermStats(s, identifierTermStatsBound); err != nil {
+		t.Fatalf("%s R4 window: %v", label, err)
+	}
 	r4PreparedPoll(t, label+" background passes due before the R4 window", r4WindowSettleBound, func() (string, bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
 		defer cancel()
@@ -428,23 +442,6 @@ func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead t
 		}
 		if reason, owed := identifierPendingDeliveriesBusy(r4HeldOf(s.Pool), pending); owed {
 			busy = append(busy, reason)
-		}
-		if exists("related_checks") && exists("search_term_totals") {
-			served, err := s.servingSince()
-			if err != nil {
-				t.Fatalf("%s R4 window: read when the serving process registered, which bounds the related-terms refreshes owed: %v", label, err)
-			}
-			rows, err := s.Pool.Query(ctx, identifierTermStatsRefreshesOwedQuery, served)
-			if err != nil {
-				t.Fatalf("%s R4 window: read the related-terms refreshes owed: %v", label, err)
-			}
-			projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
-			if err != nil {
-				t.Fatalf("%s R4 window: read the related-terms refreshes owed: %v", label, err)
-			}
-			if reason, owed := identifierTermStatsRefreshesOwed(projects); owed {
-				busy = append(busy, reason)
-			}
 		}
 		if lead > 0 {
 			owed, copies, err := r4OwedWakesPending(ctx, s)
@@ -628,7 +625,11 @@ const r4WindowSettleBound = r4PreparedWait
 // its root's name (captureSchemaRows), less each table whose rows its side alone answers for and
 // whose judgment passed (identifierJudgeR4Window), a judgment that fails failing the case; and each
 // partition the window created, dropped or moved, by its name (identifierPartitionChangesTable),
-// which holds no row of its own. A row that does not settle within r4WindowSettleBound fails the
+// which holds no row of its own. It also waits for each term-statistics refresh a related check
+// the window wrote started on a project without totals as the window opened (identifierTermStatsOwed
+// over termTotals), within identifierTermStatsBound, and logs that wait on a line prefixed
+// "r4-term-stats-wait:"; a check whose reason does not show whether it started one fails the case
+// at once, named. Any other row that does not settle within r4WindowSettleBound fails the
 // case, named by its table, a digest of its key and its worker; so does a new row still to settle
 // once the bound has passed, so a stream of new rows each settled by its first reading cannot hold
 // the window open. Every row a window's comparison or single-build oracle
@@ -642,7 +643,9 @@ const r4WindowSettleBound = r4PreparedWait
 // (identifierIdleDuties), and the day's interval the maintenance sweep's (identifierQuietBackground).
 func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 	t.Helper()
-	deadline := time.Now().Add(r4WindowSettleBound)
+	began := time.Now()
+	deadline := began.Add(r4WindowSettleBound)
+	var refreshes []string
 	for {
 		after := w.snapshot(t)
 		delta, err := r4WindowDelta(w.before, after)
@@ -650,7 +653,18 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 			t.Fatalf("%s R4 window delta: %v", w.label, err)
 		}
 		waits := r4UnsettledRows(delta, after, r4HeldOf(w.pool))
+		var owed []r4SettleWait
+		if refreshes, owed, err = w.termStatsWaits(t, delta); err != nil {
+			t.Fatalf("%s R4 window: %v", w.label, err)
+		}
+		if len(refreshes) > 0 {
+			deadline = began.Add(max(r4WindowSettleBound, identifierTermStatsBound))
+			waits = append(waits, owed...)
+		}
 		if len(waits) == 0 {
+			if len(refreshes) > 0 {
+				t.Logf("r4-term-stats-wait: label=%q projects=%v waited=%s", w.label, refreshes, time.Since(began).Round(time.Millisecond))
+			}
 			identifierReleaseSweepHold(t, w.hold)
 			database := w.pool.Config().ConnString()
 			processes := w.processLogs(t, after)
@@ -695,7 +709,7 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 			for _, wait := range waits {
 				names = append(names, wait.name)
 			}
-			t.Fatalf("%s R4 window: rows still to settle %s after the window's end began: %s", w.label, r4WindowSettleBound, strings.Join(names, ", "))
+			t.Fatalf("%s R4 window: rows still to settle %s after the window's end began: %s", w.label, deadline.Sub(began), strings.Join(names, ", "))
 		}
 		r4PreparedPoll(t, w.label+" R4 window's own rows settling", time.Until(deadline), func() (string, bool) {
 			var unsettled []string
@@ -1810,9 +1824,9 @@ type r4SettleRule struct {
 // coverage counts' fold, a document's settlement while its timer may be armed
 // (r4SettlementArmed), the check states settler's settle of a mark due (r4CheckStateMarkDue), the
 // keyword spec vector pass's mark of each issue version a keyword row replaced
-// (r4SpecVectorOwes), the related-terms refresh a check started committing its project's totals
-// (identifierRelatedCheckRefreshOwed), and the kept backlink counts' worker deleting each mark and
-// pending row as it counts, and counting each ask a window added (r4AskUncounted).
+// (r4SpecVectorOwes), and the kept backlink counts' worker deleting each mark and pending row as it
+// counts, and counting each ask a window added (r4AskUncounted). The window's end reads the
+// term-statistics refresh a related check started by the shared rule (identifierTermStatsOwed).
 // A pending event is not in flight, but one backing off to a later attempt is: it retries and can
 // land in a later window, and the poll of a window's end is that window's only exit. The core's
 // settle leaves a backed-off event out, so that a case that makes one does not hang the settle
@@ -1836,10 +1850,8 @@ var r4SettleRules = map[string][]r4SettleRule{
 	"doc_settlements_pending": {{worker: "document settlement", unsettled: r4SettlementArmed,
 		settled: fmt.Sprintf("marked_at <= now() - interval '%d seconds'", int(r4SettlementArmedFor/time.Second))}},
 	"check_states_owed": {{worker: "check states settler", unsettled: r4CheckStateMarkDue, settled: "due_at > now()"}},
-	"related_checks": {{worker: "related-terms stats refresh", unsettled: identifierRelatedCheckRefreshOwed,
-		settled: "exists (select from public.search_term_totals t where t.project_key = related_checks.project_key)"}},
-	"backlink_marks":   {{worker: "kept backlink counts", gone: true}},
-	"backlink_pending": {{worker: "kept backlink counts", gone: true}},
+	"backlink_marks":    {{worker: "kept backlink counts", gone: true}},
+	"backlink_pending":  {{worker: "kept backlink counts", gone: true}},
 	"asks": {{worker: "kept backlink counts", unsettled: r4AskUncounted,
 		settled: "exists (select from public.backlink_counts c where c.target_kind = 'ask' and c.target_id = asks.id::text)"}},
 }
@@ -1902,93 +1914,105 @@ func identifierPendingDeliveriesBusy(held r4Held, pending int) (string, bool) {
 	return fmt.Sprintf("delivery attempts something running still ends: %d", pending), true
 }
 
-// identifierRelatedCheckRefreshStarters are the reasons of a related check that was not made but may
-// have picked its terms first: the related check starts the refresh of a project with no
-// search_term_totals row from its pick (pickRelatedTerms, api/related_terms.go:721-729 at B
-// 9021eea7), which a check that searched always ran with lexemes, since a pick with none answers
-// not made, blank_text (api/suggestions.go:587-589), and which a check that timed out, was
-// cancelled or failed its search may or may not have reached.
-var identifierRelatedCheckRefreshStarters = []string{"timeout", "cancelled", "search_failed"}
-
-// identifierTermStatsOwedSQL holds for a related_checks row c whose refresh something running will
-// commit: a check that started, or may have started, the refresh of its project
-// (identifierRelatedCheckRefreshStarters), whose project holds no search_term_totals row yet, and
-// that the serving process recorded, at or after its registration ($1, identifierRoleStack's
-// servingSince). The refresh writes its stats and its totals row in one transaction
-// (refreshSearchTermStats, api/related_terms.go:315-352 at B), on the lifetime of the process whose
-// check started it (ensureSearchTermStats, :433-449), so a check an earlier process recorded
-// started a refresh that process's stop lost, and nothing running commits it.
-var identifierTermStatsOwedSQL = `(c.search is not null or c.reason = any('{` + strings.Join(identifierRelatedCheckRefreshStarters, ",") + `}'::text[]))
-	and c.created_at >= $1
-	and not exists (select from public.search_term_totals t where t.project_key = c.project_key)`
-
-// identifierTermStatsRefreshesOwedQuery is each project a related check owes a refresh of
-// (identifierTermStatsOwedSQL).
-var identifierTermStatsRefreshesOwedQuery = `select distinct c.project_key from public.related_checks c where ` + identifierTermStatsOwedSQL + ` order by 1`
-
-// identifierTermStatsRefreshesOwed is the busy reason of a database where a related check of the
-// serving process started a refresh whose project still holds no totals row (projects), one a seed
-// or an earlier case started that could otherwise land inside the next window.
-func identifierTermStatsRefreshesOwed(projects []string) (string, bool) {
-	if len(projects) == 0 {
-		return "", false
-	}
-	return "related-terms refreshes not committed for projects: " + strings.Join(projects, ", "), true
-}
-
-// identifierTermStatsRefreshOwedQuery is whether a related check owes a refresh of the one project
-// $2 (identifierTermStatsOwedSQL).
-var identifierTermStatsRefreshOwedQuery = `select exists (select from public.related_checks c where c.project_key = $2 and ` + identifierTermStatsOwedSQL + `)`
-
-// identifierTermStatsRefreshPending is what q's database still owes of the related-terms refresh of
-// project: the busy reason identifierTermStatsRefreshesOwed gives where a related check the serving
-// process recorded at or after served owes it (identifierTermStatsRefreshOwedQuery), and empty
-// otherwise.
-func identifierTermStatsRefreshPending(ctx context.Context, q r4FactReader, served time.Time, project string) (string, error) {
+// identifierAwaitTermStatsRefresh waits, within bound, until no term-statistics refresh is owed that
+// a related check the serving process recorded since served started, of project alone where it is
+// not empty (identifierTermStatsOwedSince), each read by identifierTermStatsWaiting against failed,
+// the serving process's log, where failed is not nil. A seed passes nil: it waits for what the
+// refresh commits, so a refresh that failed holds it to bound. It answers an error naming a check
+// whose reason does not show whether it started a refresh at once, and one with the last reading
+// once bound passes first.
+func identifierAwaitTermStatsRefresh(ctx context.Context, q r4FactReader, failed func() string, served time.Time, project string, bound time.Duration) error {
+	var reading string
 	var owed bool
-	if err := q.QueryRow(ctx, identifierTermStatsRefreshOwedQuery, served, project).Scan(&owed); err != nil {
-		return "", fmt.Errorf("read whether a related check owes the related-terms refresh of project %s: %w", project, err)
-	}
-	if !owed {
-		return "", nil
-	}
-	reason, _ := identifierTermStatsRefreshesOwed([]string{project})
-	return reason, nil
-}
-
-// identifierAwaitTermStatsRefresh reads identifierTermStatsRefreshPending until it is empty, and
-// answers an error naming the project and the last reading once bound passes first.
-func identifierAwaitTermStatsRefresh(ctx context.Context, q r4FactReader, served time.Time, project string, bound time.Duration) error {
-	var pending string
 	var err error
 	identifierAwait(bound, func() bool {
-		pending, err = identifierTermStatsRefreshPending(ctx, q, served, project)
-		return err != nil || pending == ""
+		var projects []string
+		if projects, err = identifierTermStatsOwedSince(ctx, q, served, project); err != nil || len(projects) == 0 {
+			owed = false
+			return true
+		}
+		var lines string
+		if failed != nil {
+			lines = failed()
+		}
+		reading, owed, err = identifierTermStatsWaiting(ctx, q, lines, projects)
+		return err != nil || !owed
 	})
 	switch {
 	case err != nil:
 		return err
-	case pending != "":
-		return fmt.Errorf("waited %s for the related-terms refresh of project %s to commit; last reading: %s", bound, project, pending)
+	case owed:
+		return fmt.Errorf("waited %s for the term-statistics refreshes related checks started to commit; last reading: %s", bound, reading)
 	}
 	return nil
 }
 
-// identifierRelatedCheckRefreshOwed reports whether row, a related_checks row the window added, is a
-// check that started, or may have started (identifierRelatedCheckRefreshStarters), the refresh of a
-// project whose search_term_totals row the window's last snapshot (after) does not hold yet.
-func identifierRelatedCheckRefreshOwed(row map[string]any, after identifierEffectSnapshot) bool {
-	reason, _ := row["reason"].(string)
-	if row["search"] == nil && !slices.Contains(identifierRelatedCheckRefreshStarters, reason) {
-		return false
+// r4AwaitServedTermStats is identifierAwaitTermStatsRefresh over every project of s's database,
+// read against its serving process's log, where the database keeps related checks and term
+// statistics.
+func r4AwaitServedTermStats(s *identifierRoleStack, bound time.Duration) error {
+	ctx := context.Background()
+	var kept bool
+	if err := s.Pool.QueryRow(ctx, `select to_regclass('public.related_checks') is not null and to_regclass('public.search_term_totals') is not null`).Scan(&kept); err != nil || !kept {
+		return err
 	}
-	project, _ := identifierLeafText(row["project_key"])
-	for _, totals := range identifierSnapshotRowsOf(after, "search_term_totals") {
-		if held, _ := identifierLeafText(totals["project_key"]); held == project {
-			return false
+	served, err := s.servingSince()
+	if err != nil {
+		return fmt.Errorf("read when the serving process registered, which bounds the term-statistics refreshes owed: %w", err)
+	}
+	failed := func() string {
+		lines, _ := s.servingLines(identifierTermStatsFailedLine)
+		return lines
+	}
+	return identifierAwaitTermStatsRefresh(ctx, s.Pool, failed, served, "", bound)
+}
+
+// r4RelatedChecksOf is each related_checks row of delta as the window left it: its project and its
+// reason, "" for none.
+func r4RelatedChecksOf(delta *identifierRequestEffectDelta) []identifierRelatedCheck {
+	var checks []identifierRelatedCheck
+	for _, row := range delta.Tables["related_checks"] {
+		image, _ := row.Columns["after"].(map[string]any)
+		if image == nil {
+			continue
 		}
+		project, _ := identifierLeafText(image["project_key"])
+		reason, _ := image["reason"].(string)
+		checks = append(checks, identifierRelatedCheck{project: project, reason: reason})
 	}
-	return true
+	return checks
+}
+
+// termStatsWait is the wait of w's end for the term-statistics refreshes of owed
+// (identifierTermStatsWaiting), read against the log of the stack serving w's database.
+func (w *identifierR4Window) termStatsWait(owed []string) r4SettleWait {
+	return r4SettleWait{name: "term-statistics refreshes of projects " + strings.Join(owed, ", ") + " (related checks)", read: func(ctx context.Context) (bool, error) {
+		var failed string
+		if w.serving != nil {
+			failed, _ = w.serving.servingLines(identifierTermStatsFailedLine)
+		}
+		_, waiting, err := identifierTermStatsWaiting(ctx, w.pool, failed, owed)
+		return !waiting, err
+	}}
+}
+
+// termStatsWaits answers the term-statistics refreshes the related checks of delta owe
+// (identifierTermStatsOwed over termTotals, none where w's database keeps no term statistics) and,
+// while a read finds one still owed, the wait for them (termStatsWait). A check whose reason does
+// not show whether it started a refresh is an error naming it.
+func (w *identifierR4Window) termStatsWaits(t *testing.T, delta *identifierRequestEffectDelta) ([]string, []r4SettleWait, error) {
+	t.Helper()
+	if w.termTotals == nil {
+		return nil, nil, nil
+	}
+	refreshes, err := identifierTermStatsOwed(w.termTotals, r4RelatedChecksOf(delta))
+	if err != nil || len(refreshes) == 0 {
+		return nil, nil, err
+	}
+	if wait := w.termStatsWait(refreshes); !wait.settled(t, w.pool) {
+		return refreshes, []r4SettleWait{wait}, nil
+	}
+	return refreshes, nil, nil
 }
 
 // r4SettlementArmedFor is how young a document's pending-settlement row is while a settle timer may
@@ -2187,12 +2211,14 @@ func (c r4CursorWorker) passed(event string) string {
 		pgx.Identifier{"public", c.table}.Sanitize(), pgx.Identifier{c.keyColumn}.Sanitize(), c.key, pgx.Identifier{c.position}.Sanitize(), event)
 }
 
-// r4SettleWait is one row a window's end waits for, named by its table, a digest of its key and
-// the worker that settles it.
+// r4SettleWait is one thing a window's end waits for: a row, named by its table, a digest of its key
+// and the worker that settles it, whose state query reads, or work read reads where read is not
+// nil, such as a term-statistics refresh, which also ends on a log line (termStatsWait).
 type r4SettleWait struct {
 	name   string
 	query  string
 	values []any
+	read   func(ctx context.Context) (bool, error)
 }
 
 func (wait r4SettleWait) settled(t *testing.T, pool *pgxpool.Pool) bool {
@@ -2200,7 +2226,13 @@ func (wait r4SettleWait) settled(t *testing.T, pool *pgxpool.Pool) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
 	defer cancel()
 	var settled bool
-	if err := pool.QueryRow(ctx, wait.query, wait.values...).Scan(&settled); err != nil {
+	var err error
+	if wait.read != nil {
+		settled, err = wait.read(ctx)
+	} else {
+		err = pool.QueryRow(ctx, wait.query, wait.values...).Scan(&settled)
+	}
+	if err != nil {
 		t.Fatalf("read whether %s settled: %v", wait.name, err)
 	}
 	return settled
@@ -4896,13 +4928,8 @@ func TestIdentifierMainControlRulesJoinTheRequestsOwnRows(t *testing.T) {
 	})
 }
 
-// TestIdentifierR4WindowSettlesWaitForBackgroundWriters holds an R4 window's waits for the writers
-// that carry an earlier or its own request on: the opening settle names delivery attempts something
-// running ends unless the case holds them, and each project a related check started a refresh of
-// that holds no totals row yet; the closing settle waits for a related check the window added that
-// searched, or ended in a way that may have started a refresh, while its project's totals row is
-// missing from the window's last snapshot, and not for one whose project holds that row nor for a
-// check not made for want of lexemes.
+// TestIdentifierR4WindowSettlesWaitForBackgroundWriters holds an R4 window's opening settle to
+// naming delivery attempts something running ends, unless the case holds them.
 func TestIdentifierR4WindowSettlesWaitForBackgroundWriters(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -4919,37 +4946,66 @@ func TestIdentifierR4WindowSettlesWaitForBackgroundWriters(t *testing.T) {
 			t.Errorf("%s: busy=%q owed=%t, want owed=%t naming the count", c.name, reason, owed, c.owed)
 		}
 	}
-	if reason, owed := identifierTermStatsRefreshesOwed([]string{"IDRFA", "IDRFB"}); !owed || !strings.Contains(reason, "IDRFA, IDRFB") {
-		t.Errorf("refreshes owed for two projects: busy=%q owed=%t, want both named", reason, owed)
+}
+
+// TestIdentifierR4WindowEndWaitsForTheRefreshesItsChecksStarted holds an R4 window's end to the
+// shared related-check rule (termStatsWaits) on a real database: a check the window wrote with no
+// reason on a project without totals as the window opened owes its refresh and holds the end until
+// the project's totals row commits; a check on a project that held totals, one not made for want
+// of lexemes, a deleted row and a database without term statistics owe nothing; and a check whose
+// reason does not show whether it started a refresh fails by name.
+func TestIdentifierR4WindowEndWaitsForTheRefreshesItsChecksStarted(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("open the window's database: %v", err)
 	}
-	if _, owed := identifierTermStatsRefreshesOwed(nil); owed {
-		t.Error("no refresh owed was named busy")
+	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(ctx, `create table search_term_totals (project_key text primary key)`); err != nil {
+		t.Fatalf("make the totals table: %v", err)
 	}
-	totals := func(projects ...string) identifierEffectSnapshot {
-		rows := map[string]map[string]json.RawMessage{}
-		for _, project := range projects {
-			rows["project_key="+project] = map[string]json.RawMessage{"project_key": json.RawMessage(strconv.Quote(project)), "items": json.RawMessage("1")}
+	delta := func(checks ...[2]any) *identifierRequestEffectDelta {
+		var rows []r4TableRow
+		for i, c := range checks {
+			columns := map[string]any{"operation": "added", "after": map[string]any{"project_key": c[0], "reason": c[1]}}
+			if c[0] == nil {
+				columns = map[string]any{"operation": "deleted", "before": map[string]any{"project_key": "IDRD"}}
+			}
+			rows = append(rows, r4TableRow{Key: fmt.Sprintf("id=%d", i), Columns: columns})
 		}
-		return identifierEffectSnapshot{Rows: map[string]identifierSnapshotTable{"search_term_totals": {PrimaryKey: []string{"project_key"}, Rows: rows}}}
+		return &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{"related_checks": rows}}
 	}
-	check := func(search, reason any) map[string]any {
-		return map[string]any{"id": "0195d1a0-3242-7000-8000-0000000000c9", "project_key": "IDRFA", "search": search, "reason": reason, "outcome": "none"}
-	}
+	w := &identifierR4Window{pool: pool, label: "control", termTotals: map[string]bool{"IDRH": true}}
 	for _, c := range []struct {
-		name  string
-		row   map[string]any
-		after identifierEffectSnapshot
-		owed  bool
+		name   string
+		delta  *identifierRequestEffectDelta
+		window *identifierR4Window
 	}{
-		{"a check that searched a project with no totals row", check("keywords_only", "no_embedder"), totals(), true},
-		{"a check that timed out on a project with no totals row", check(nil, "timeout"), totals(), true},
-		{"a check whose project's totals row committed", check("keywords_only", "no_embedder"), totals("IDRFA"), false},
-		{"a check not made for want of lexemes", check(nil, "blank_text"), totals(), false},
-		{"a check that searched, another project's totals row committed", check("keywords_only", "no_embedder"), totals("IDRFB"), true},
+		{"a check on a project that held totals as the window opened", delta([2]any{"IDRH", nil}), w},
+		{"a check not made for want of lexemes", delta([2]any{"IDRB", "blank_text"}), w},
+		{"a deleted check", delta([2]any{nil, nil}), w},
+		{"a database without term statistics", delta([2]any{"IDRS", nil}), &identifierR4Window{pool: pool, label: "control"}},
 	} {
-		if owed := identifierRelatedCheckRefreshOwed(c.row, c.after); owed != c.owed {
-			t.Errorf("%s: owed=%t, want %t", c.name, owed, c.owed)
+		if refreshes, waits, err := c.window.termStatsWaits(t, c.delta); err != nil || len(refreshes) != 0 || len(waits) != 0 {
+			t.Errorf("%s must owe nothing: refreshes=%v waits=%d, %v", c.name, refreshes, len(waits), err)
 		}
+	}
+	started := delta([2]any{"IDRS", nil}, [2]any{"IDRH", "keywords_only_requested"})
+	refreshes, waits, err := w.termStatsWaits(t, started)
+	if err != nil || !slices.Equal(refreshes, []string{"IDRS"}) || len(waits) != 1 || !strings.Contains(waits[0].name, "IDRS") {
+		t.Fatalf("a check that started the refresh of a project without totals must hold the end, named: refreshes=%v waits=%d, %v", refreshes, len(waits), err)
+	}
+	if _, err := pool.Exec(ctx, `insert into search_term_totals values ('IDRS')`); err != nil {
+		t.Fatalf("commit the project's totals row: %v", err)
+	}
+	if refreshes, waits, err := w.termStatsWaits(t, started); err != nil || !slices.Equal(refreshes, []string{"IDRS"}) || len(waits) != 0 {
+		t.Errorf("a refresh whose totals row committed must hold the end no more, its project still counted owed for the bound: refreshes=%v waits=%d, %v", refreshes, len(waits), err)
+	}
+	if _, _, err := w.termStatsWaits(t, delta([2]any{"IDRT", "timeout"})); err == nil || !strings.Contains(err.Error(), "related check on project IDRT whose record (reason timeout) does not show whether it started a term-statistics refresh") {
+		t.Errorf("a check whose reason does not show whether it started a refresh must fail by name: %v", err)
+	} else {
+		t.Logf("must-fail control an ambiguous check in an R4 window: %v", err)
 	}
 }
 
@@ -4994,52 +5050,58 @@ func TestIdentifierDeliveryOwedSQLWaitsOnlyForAttemptsSomethingRunningEnds(t *te
 	}
 }
 
-// TestIdentifierTermStatsOwedSQLWaitsOnlyForChecksTheServingProcessRecorded holds the opening
-// settle's related-terms wait (identifierTermStatsOwedSQL) to a real database's reading of the
-// serving process's registration: a check that searched, or timed out, after the process registered
-// owes its project's refresh, and one an earlier process recorded before it, whose refresh that
-// process's stop lost, does not, nor one whose project holds its totals row.
-func TestIdentifierTermStatsOwedSQLWaitsOnlyForChecksTheServingProcessRecorded(t *testing.T) {
+// TestIdentifierTermStatsOwedSinceReadsOnlyChecksTheServingProcessRecorded holds the read of the
+// refreshes earlier checks owe (identifierTermStatsOwedSince) to a real database: a check with no
+// reason recorded after the serving process registered owes its project's refresh; one an earlier
+// process recorded, whose refresh that process's stop lost, one whose project holds its totals row
+// and one not made for want of lexemes owe nothing; a check whose reason does not show whether it
+// started a refresh fails the read by name; and a read of one project reads that project's checks
+// alone.
+func TestIdentifierTermStatsOwedSinceReadsOnlyChecksTheServingProcessRecorded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, storetest.Empty(t))
+	pool, err := pgxpool.New(ctx, storetest.Empty(t))
 	if err != nil {
 		t.Fatalf("open the settle's database: %v", err)
 	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	if _, err := conn.Exec(ctx, `create table search_term_totals (project_key text primary key); insert into search_term_totals values ('IDRT')`); err != nil {
-		t.Fatalf("make the totals table the condition reads: %v", err)
+	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(ctx, `
+		create table related_checks (project_key text not null, created_at timestamptz not null, reason text);
+		create table search_term_totals (project_key text primary key);
+		insert into search_term_totals values ('IDRT');
+		insert into related_checks values
+			('IDRF', now() - interval '10 seconds', null),
+			('IDRE', now() - interval '2 minutes', null),
+			('IDRE', now() - interval '2 minutes', 'timeout'),
+			('IDRT', now() - interval '10 seconds', null),
+			('IDRN', now() - interval '10 seconds', 'blank_text')`); err != nil {
+		t.Fatalf("seed the related checks: %v", err)
 	}
 	var registered time.Time
-	if err := conn.QueryRow(ctx, `select now() - interval '1 minute'`).Scan(&registered); err != nil {
+	if err := pool.QueryRow(ctx, `select now() - interval '1 minute'`).Scan(&registered); err != nil {
 		t.Fatalf("read the registration moment: %v", err)
 	}
-	for _, c := range []struct {
-		name, project, search, reason, madeAgo string
-		owed                                   bool
-	}{
-		{"searched after the serving process registered", "IDRF", "'searched'", "null", "10 seconds", true},
-		{"timed out after it registered", "IDRF", "null", "'timeout'", "10 seconds", true},
-		{"searched before it registered, on an earlier process", "IDRF", "'searched'", "null", "2 minutes", false},
-		{"timed out before it registered", "IDRF", "null", "'timeout'", "2 minutes", false},
-		{"searched after it registered, in a project that holds its totals row", "IDRT", "'searched'", "null", "10 seconds", false},
-	} {
-		var n int
-		query := `select count(*) from (values ('` + c.project + `', now() - interval '` + c.madeAgo + `', ` + c.search + `::text, ` + c.reason + `::text)) as c(project_key, created_at, search, reason) where ` + identifierTermStatsOwedSQL
-		if err := conn.QueryRow(ctx, query, registered).Scan(&n); err != nil {
-			t.Fatalf("%s: %v", c.name, err)
-		}
-		if owed := n == 1; owed != c.owed {
-			t.Errorf("%s: owed=%t, want %t", c.name, owed, c.owed)
-		}
+	if owed, err := identifierTermStatsOwedSince(ctx, pool, registered, ""); err != nil || !slices.Equal(owed, []string{"IDRF"}) {
+		t.Fatalf("only the check after registration on a project without totals must owe: %v, %v", owed, err)
+	}
+	if _, err := pool.Exec(ctx, `insert into related_checks values ('IDRA', now() - interval '10 seconds', 'timeout')`); err != nil {
+		t.Fatalf("seed the ambiguous check: %v", err)
+	}
+	if _, err := identifierTermStatsOwedSince(ctx, pool, registered, ""); err == nil || !strings.Contains(err.Error(), "related check on project IDRA whose record (reason timeout) does not show whether it started a term-statistics refresh") {
+		t.Errorf("a check whose reason does not show whether it started a refresh must fail by name: %v", err)
+	}
+	if owed, err := identifierTermStatsOwedSince(ctx, pool, registered, "IDRF"); err != nil || !slices.Equal(owed, []string{"IDRF"}) {
+		t.Errorf("a read of one project must read that project's checks alone: %v, %v", owed, err)
 	}
 }
 
-// TestIdentifierAwaitTermStatsRefreshWaitsForItsProjectsTotals holds the wait an actor-row seed
-// takes for its project's related-terms refresh (identifierAwaitTermStatsRefresh) to a real
-// database: a check the serving process recorded holds the wait until its project's totals row
-// commits, and a refresh that never commits fails the wait at its bound, naming the project; a
-// check of another project, and one an earlier process recorded, hold nothing.
+// TestIdentifierAwaitTermStatsRefreshWaitsForItsProjectsTotals holds the wait for a refresh an
+// earlier check started (identifierAwaitTermStatsRefresh) to a real database: a check the serving
+// process recorded holds the wait until its project's totals row commits, and a refresh that never
+// commits fails the wait at its bound, naming the project; with the serving process's log, its
+// failure line ends the wait; a check of another project, and one an earlier process recorded, hold
+// nothing; and a check whose reason does not show whether it started a refresh fails the wait at
+// once, by name.
 func TestIdentifierAwaitTermStatsRefreshWaitsForItsProjectsTotals(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -5049,12 +5111,12 @@ func TestIdentifierAwaitTermStatsRefreshWaitsForItsProjectsTotals(t *testing.T) 
 	}
 	t.Cleanup(pool.Close)
 	if _, err := pool.Exec(ctx, `
-		create table related_checks (project_key text not null, created_at timestamptz not null, search text, reason text);
+		create table related_checks (project_key text not null, created_at timestamptz not null, reason text);
 		create table search_term_totals (project_key text primary key);
 		insert into related_checks values
-			('IDRW', now() - interval '10 seconds', 'keywords_only', 'no_embedder'),
-			('IDRX', now() - interval '10 seconds', 'keywords_only', 'no_embedder'),
-			('IDRY', now() - interval '2 minutes', 'keywords_only', 'no_embedder')`); err != nil {
+			('IDRW', now() - interval '10 seconds', 'no_embedder'),
+			('IDRX', now() - interval '10 seconds', null),
+			('IDRY', now() - interval '2 minutes', null)`); err != nil {
 		t.Fatalf("seed the related checks: %v", err)
 	}
 	var registered time.Time
@@ -5062,21 +5124,27 @@ func TestIdentifierAwaitTermStatsRefreshWaitsForItsProjectsTotals(t *testing.T) 
 		t.Fatalf("read the registration moment: %v", err)
 	}
 	for _, project := range []string{"IDRZ", "IDRY"} {
-		if pending, err := identifierTermStatsRefreshPending(ctx, pool, registered, project); err != nil || pending != "" {
-			t.Errorf("project %s: reading %q (%v), want nothing owed", project, pending, err)
+		if err := identifierAwaitTermStatsRefresh(ctx, pool, nil, registered, project, 500*time.Millisecond); err != nil {
+			t.Errorf("project %s owes nothing: %v", project, err)
 		}
 	}
-	err = identifierAwaitTermStatsRefresh(ctx, pool, registered, "IDRW", 500*time.Millisecond)
-	if err == nil || !strings.Contains(err.Error(), "waited 500ms for the related-terms refresh of project IDRW") {
+	err = identifierAwaitTermStatsRefresh(ctx, pool, nil, registered, "IDRW", 500*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "waited 500ms for the term-statistics refreshes related checks started to commit") || !strings.Contains(err.Error(), "owed [IDRW]") {
 		t.Fatalf("a refresh that never commits must fail the wait at its bound, naming the project: %v", err)
 	}
 	t.Logf("a refresh that never commits fails the wait: %v", err)
+	failed := func() string {
+		return `time=2026-12-22T00:00:00Z level=WARN msg="dispatch: ` + identifierTermStatsFailedLine + `" project=IDRX error=boom` + "\n"
+	}
+	if err := identifierAwaitTermStatsRefresh(ctx, pool, failed, registered, "IDRX", 500*time.Millisecond); err != nil {
+		t.Errorf("a refresh whose failure the serving process logged must end the wait: %v", err)
+	}
 	committed := make(chan error, 1)
 	time.AfterFunc(300*time.Millisecond, func() {
 		_, err := pool.Exec(ctx, `insert into search_term_totals values ('IDRW')`)
 		committed <- err
 	})
-	waited := identifierAwaitTermStatsRefresh(ctx, pool, registered, "IDRW", 30*time.Second)
+	waited := identifierAwaitTermStatsRefresh(ctx, pool, nil, registered, "IDRW", 30*time.Second)
 	var stands bool
 	if err := pool.QueryRow(ctx, `select exists (select from search_term_totals where project_key = 'IDRW')`).Scan(&stands); err != nil {
 		t.Fatalf("read the project's totals row: %v", err)
@@ -5090,6 +5158,15 @@ func TestIdentifierAwaitTermStatsRefreshWaitsForItsProjectsTotals(t *testing.T) 
 	if !stands {
 		t.Fatal("the wait ended before the project's totals row committed")
 	}
+	if _, err := pool.Exec(ctx, `insert into related_checks values ('IDRA', now() - interval '10 seconds', 'cancelled')`); err != nil {
+		t.Fatalf("seed the ambiguous check: %v", err)
+	}
+	began := time.Now()
+	err = identifierAwaitTermStatsRefresh(ctx, pool, nil, registered, "IDRA", 30*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "related check on project IDRA whose record (reason cancelled) does not show whether it started a term-statistics refresh") || time.Since(began) > 10*time.Second {
+		t.Fatalf("a check whose reason does not show whether it started a refresh must fail the wait at once, by name: %v after %s", err, time.Since(began))
+	}
+	t.Logf("must-fail control an ambiguous earlier check: %v", err)
 }
 
 // identifierRefusalBuildComparesWToB reports whether refusal-build sends a form of class to B and
@@ -6838,7 +6915,7 @@ func TestIdentifierClosingSettleWaitsForAKeptCountsMark(t *testing.T) {
 	stack := &identifierRoleStack{Role: "H", Pool: pool}
 	settle := func() (identifierSettleWaits, *identifierKeptCountsSettle, error) {
 		closing, kept := identifierSettleWaits{}, &identifierKeptCountsSettle{}
-		err := stack.quiesceResult(ctx, "inventory after request", true, 0, closing, kept, true)
+		err := stack.quiesceResult(ctx, "inventory after request", true, 0, closing, kept, true, nil)
 		t.Logf("closing-settle: role=%s case=%s waits=[%s] %s", stack.Role, t.Name(), closing, kept)
 		return closing, kept, err
 	}
@@ -6879,5 +6956,230 @@ func TestIdentifierClosingSettleWaitsForAKeptCountsMark(t *testing.T) {
 	// and a read at most before the mark went.
 	if least := held - 100*time.Millisecond; got.err != nil || !got.kept.read || got.kept.marks != 1 || got.kept.waited < least || got.closing["kept_counts_marks"] < least {
 		t.Fatalf("the settle must wait for the mark, read as marks=1, at least %s, got %s waits=[%s], %v", least, got.kept, got.closing, got.err)
+	}
+}
+
+// TestIdentifierClosingSettleWaitsForTheNodeBackfill holds a capture's closing settle to the
+// decisions step's node backfill (identifierNodeBackfillOwed) on a database every migration made
+// and two builds serve: an issue written with no node, as a build that writes none for its kind
+// leaves it, holds the settle until a stand-in for the step's tick backfills it as the step does
+// (graphcensus.BackfillAsks), so the issue's graph_nodes rows land in the request's delta. The
+// B-on-H comparison of that delta with one whose backfilled row differs in one column fails naming
+// that graph_nodes column, while the delta compared with itself passes.
+func TestIdentifierClosingSettleWaitsForTheNodeBackfill(t *testing.T) {
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	pool, err := pgxpool.New(ctx, database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	stack := &identifierRoleStack{Role: "B", Pool: pool}
+	if _, err := pool.Exec(ctx, `insert into server_processes (instance, commit, owner_lock_protocol) values (gen_random_uuid(), 'commit-b', $1), (gen_random_uuid(), 'commit-h', $1)`, store.OwnerLockProtocol); err != nil {
+		t.Fatal(err)
+	}
+	before, err := captureEffectSnapshotResult(ctx, pool, nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The request writes an issue with no node; the deletes stand in for the search index and the
+	// coverage fold, which drain what its triggers queued.
+	if _, err := pool.Exec(ctx, `
+		with project as (
+			insert into projects (key, name, default_assignee) values ('FNBF', 'Backfill', 'bob') returning key
+		)
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'FNBF-1', key, 1, 'Backfilled', '{"kind":"user","id":"bob"}', 'U' from project`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `delete from search_items_queue; delete from search_coverage_deltas`); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		closing identifierSettleWaits
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		closing := identifierSettleWaits{}
+		err := stack.quiesceResult(ctx, "inventory after request", true, 0, closing, &identifierKeptCountsSettle{}, true, nil)
+		t.Logf("closing-settle: role=%s case=%s waits=[%s]", stack.Role, t.Name(), closing)
+		done <- result{closing, err}
+	}()
+	const held = 500 * time.Millisecond
+	testwait.Quiet(t, "the closing settle", done, held,
+		"the settle reads the node backfill on its own loop, which no state of the test reaches: while the issue owes its node it must not close")
+	if _, err := graphcensus.BackfillAsks(ctx, database); err != nil {
+		t.Fatal(err)
+	}
+	got := testwait.Receive(t, "the closing settle once the backfill committed", done)
+	if least := held - 100*time.Millisecond; got.err != nil || got.closing["node_backfill"] < least {
+		t.Fatalf("the settle must wait for the node backfill at least %s, got waits=[%s], %v", least, got.closing, got.err)
+	}
+	after, err := captureEffectSnapshotResult(ctx, pool, nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared, err := identifierRequestEffectsDelta(before, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(shared.Tables["graph_nodes"]) == 0 {
+		t.Fatalf("the backfilled nodes must land in the request's delta: %v", shared.Tables)
+	}
+	t.Logf("the request's delta holds %d graph_nodes and %d graph_tuples rows", len(shared.Tables["graph_nodes"]), len(shared.Tables["graph_tuples"]))
+	own := *shared
+	own.Tables = maps.Clone(shared.Tables)
+	own.Tables["graph_nodes"] = slices.Clone(shared.Tables["graph_nodes"])
+	first := own.Tables["graph_nodes"][0]
+	image, _ := first.Columns["after"].(map[string]any)
+	changed := ""
+	for _, col := range slices.Sorted(maps.Keys(image)) {
+		if v, ok := image[col].(string); ok && col != "kind" && col != "id" && !famMiscIsTimestamp(v) {
+			changed = col
+			break
+		}
+	}
+	if changed == "" {
+		t.Fatalf("the backfilled node holds no text column to differ in: %v", first.Columns)
+	}
+	differing := maps.Clone(image)
+	differing[changed] = image[changed].(string) + "-differs"
+	first.Columns = maps.Clone(first.Columns)
+	first.Columns["after"] = differing
+	own.Tables["graph_nodes"][0] = first
+	window := identifierTimeWindow{Start: before.At, End: after.At}
+	compare := func(left, right *identifierRequestEffectDelta) identifierComparisonResult {
+		var obs [2]identifierObservedAnswer
+		var reqs [2]identifierBuiltRequest
+		for side, delta := range []*identifierRequestEffectDelta{left, right} {
+			obs[side] = identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusCreated, Header: http.Header{}, Body: []byte(`{"key":"FNBF-1"}`), Window: window}
+			effects := *delta
+			effects.Window = window
+			reqs[side] = identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues", inventoryEffects: &effects}
+		}
+		return famMiscBOnHDatabase(obs[0], obs[1], reqs[0], reqs[1], newIdentifierIDBinder(), identifierEffectConfig{})
+	}
+	if res := compare(shared, shared); !res.Equal {
+		t.Fatalf("the request's delta compared with itself must compare equal: %v", res.Differences)
+	}
+	res := compare(&own, shared)
+	at := slices.IndexFunc(res.Differences, func(d string) bool { return strings.Contains(d, "graph_nodes") && strings.Contains(d, changed) })
+	if res.Equal || at < 0 {
+		t.Fatalf("a backfilled row that differs in %s must fail naming it: %v", changed, res.Differences)
+	}
+	t.Logf("must-fail control a backfilled row that differs in %s: %s", changed, res.Differences[at])
+}
+
+// TestIdentifierSettleReadsEveryKindAgainAfterABackfill holds the closing settle's end to a read
+// of every kind after a backfill it waited for (identifierBackfillReadAgain): a poll that finds
+// the backfill owed reads on; the first poll after it that finds none reads every kind once more;
+// the poll after that, and a poll that never found one owed, may end the settle.
+func TestIdentifierSettleReadsEveryKindAgainAfterABackfill(t *testing.T) {
+	t.Parallel()
+	backfilling := false
+	if identifierBackfillReadAgain(false, &backfilling) {
+		t.Errorf("a settle that never found the backfill owed must end on its first quiet poll")
+	}
+	if identifierBackfillReadAgain(true, &backfilling) || !backfilling {
+		t.Errorf("a poll that finds the backfill owed must read on and keep that it did")
+	}
+	if !identifierBackfillReadAgain(false, &backfilling) {
+		t.Errorf("the first quiet poll after a backfill must read every kind once more")
+	}
+	if identifierBackfillReadAgain(false, &backfilling) {
+		t.Errorf("the quiet poll after that read again must end the settle")
+	}
+}
+
+// TestIdentifierClosingSettleWaitsForARequestsTermStatsRefresh holds a request's window to the
+// term-statistics refresh its request started, through the capture's own opening (openCapture) and
+// closing settle (closingSettle) on a database every migration made: a related check committed in
+// the window on a project with no totals row as it opened holds the settle until the project's
+// totals row commits, past the limit bounding the close's reads, since a refresh is bounded at
+// identifierTermStatsBound; a check committed before the window opened, and one on a project that
+// held its totals, owe nothing; and a check in the window whose reason does not show whether it
+// started a refresh fails the settle by name.
+func TestIdentifierClosingSettleWaitsForARequestsTermStatsRefresh(t *testing.T) {
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	pool, err := pgxpool.New(ctx, database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	stack := &identifierRoleStack{Role: "B", Pool: pool}
+	if _, err := pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('FTSR', 'Refreshed', 'bob'), ('FTSH', 'Held', 'bob'), ('FTSA', 'Ambiguous', 'bob');
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('FTSR-1', 'FTSR', 1, 'Refreshed', '{"kind":"user","id":"bob"}', 'U'),
+			('FTSH-1', 'FTSH', 1, 'Held', '{"kind":"user","id":"bob"}', 'U'),
+			('FTSA-1', 'FTSA', 1, 'Ambiguous', '{"kind":"user","id":"bob"}', 'U');
+		insert into search_term_totals (project_key, items, refreshed_at) values ('FTSH', 1, now());
+		delete from search_items_queue; delete from search_coverage_deltas`); err != nil {
+		t.Fatal(err)
+	}
+	check := func(project, reason string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `insert into related_checks (project_key, source_kind, source_issue_key, actor_kind, actor_id, outcome, search, reason, total_ms)
+			values ($1, 'issue', $1 || '-1', 'user', 'bob', case when $2 = 'timeout' then 'not_made' else 'found' end,
+				case when $2 = 'timeout' then null else 'meaning_and_keywords' end, nullif($2, ''), 1)`, project, reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := func() identifierInventoryEffectCapture {
+		t.Helper()
+		capture := identifierInventoryEffectCapture{t: t}
+		if err := stack.openCapture(ctx, &capture, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		return capture
+	}
+	owedNow := func(capture identifierInventoryEffectCapture) ([]string, error) {
+		t.Helper()
+		returned, err := identifierReadXact(ctx, pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, owed, err := stack.stepWork(ctx, identifierXactWindow{Before: capture.before.XactEnd, After: returned}, capture.termTotals)
+		return owed, err
+	}
+	check("FTSR", "")
+	capture := open()
+	if owed, err := owedNow(capture); err != nil || len(owed) != 0 {
+		t.Fatalf("a check committed before the window opened must owe nothing: owed=%v, %v", owed, err)
+	}
+	check("FTSH", "")
+	check("FTSR", "")
+	if owed, err := owedNow(capture); err != nil || !slices.Equal(owed, []string{"FTSR"}) {
+		t.Fatalf("the window's check on a project without totals must owe its refresh, and the one on a project with totals none: owed=%v, %v", owed, err)
+	}
+	type result struct {
+		closing identifierSettleWaits
+		err     error
+	}
+	const limit, held = 200 * time.Millisecond, 500 * time.Millisecond
+	done := make(chan result, 1)
+	go func() {
+		closing := identifierSettleWaits{}
+		err := stack.closingSettle(ctx, capture, limit, closing, &identifierKeptCountsSettle{})
+		t.Logf("closing-settle: role=%s case=%s waits=[%s]", stack.Role, t.Name(), closing)
+		done <- result{closing, err}
+	}()
+	testwait.Quiet(t, "the closing settle", done, held,
+		"the settle reads the refresh on its own loop, which no state of the test reaches: while the project lacks its totals it must not close, past the limit bounding the close's reads too")
+	if _, err := pool.Exec(ctx, `insert into search_term_totals (project_key, items, refreshed_at) values ('FTSR', 1, now())`); err != nil {
+		t.Fatal(err)
+	}
+	got := testwait.Receive(t, "the closing settle once the refresh committed", done)
+	if least := held - 100*time.Millisecond; got.err != nil || got.closing["term_stats"] < least {
+		t.Fatalf("the settle must wait for the refresh at least %s, past the %s limit of the close's reads, got waits=[%s], %v", least, limit, got.closing, got.err)
+	}
+	ambiguous := open()
+	check("FTSA", "timeout")
+	if err := stack.closingSettle(ctx, ambiguous, limit, identifierSettleWaits{}, &identifierKeptCountsSettle{}); err == nil || !strings.Contains(err.Error(), "related check on project FTSA whose record (reason timeout) does not show whether it started a term-statistics refresh") {
+		t.Fatalf("a check in the window whose reason does not show whether it started a refresh must fail the settle by name: %v", err)
+	} else {
+		t.Logf("must-fail control an ambiguous check in the window: %v", err)
 	}
 }

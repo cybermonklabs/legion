@@ -1213,9 +1213,10 @@ func identifierJudgedViolations(table string, before, after identifierEffectSnap
 // identifierPresentation is what one request presented to a Dispatch process: the claims of the
 // DPoP proof it carried, the SHA-256 of the token its Authorization carried, never the token, and
 // whether it carried a cookie, with the User-Agent it carried, which its access line repeats
-// (identifierAccessOf), and the time the harness recorded it, right before sending it. A request
-// that carried none of the three is recorded too, by its User-Agent, since its access line counts
-// among that User-Agent's lines.
+// (identifierAccessOf), the time the harness recorded it, right before sending it, and the time its
+// answer was read whole, zero where its sender records none. A request that carried none of the
+// three is recorded too, by its User-Agent, since its access line counts among that User-Agent's
+// lines.
 type identifierPresentation struct {
 	JTI         string    `json:"jti,omitempty"`
 	HTU         string    `json:"htu,omitempty"`
@@ -1224,6 +1225,7 @@ type identifierPresentation struct {
 	Cookie      bool      `json:"cookie,omitempty"`
 	UserAgent   string    `json:"user_agent,omitempty"`
 	At          time.Time `json:"at"`
+	Answered    time.Time `json:"answered"`
 }
 
 // The ledger of what the harness presented to each database's processes, the highest
@@ -1253,18 +1255,19 @@ func identifierServesDatabase(origin, databaseURL string) {
 // identifierRecordPresentation records what a request to target presents (header's DPoP proof,
 // Authorization token and cookie) and the User-Agent it carries against the database the process
 // at target's origin serves, with the time, before the request is sent, so a snapshot read after
-// any write it makes counts it. A request to no such process, or one that carries nothing of the
-// four, records nothing.
-func identifierRecordPresentation(target string, header http.Header) {
+// any write it makes counts it, and answers what records the time its answer was read. A request to
+// no such process, or one that carries nothing of the four, records nothing.
+func identifierRecordPresentation(target string, header http.Header) (answered func()) {
+	answered = func() {}
 	parsed, err := url.Parse(target)
 	if err != nil {
-		return
+		return answered
 	}
 	identifierPresentedMu.Lock()
 	defer identifierPresentedMu.Unlock()
 	database, ok := identifierDatabaseOf[parsed.Scheme+"://"+parsed.Host]
 	if !ok {
-		return
+		return answered
 	}
 	var presented identifierPresentation
 	if _, token, found := strings.Cut(header.Get("Authorization"), " "); found && token != "" {
@@ -1277,9 +1280,16 @@ func identifierRecordPresentation(target string, header http.Header) {
 		}
 	}
 	presented.UserAgent = header.Get("User-Agent")
-	if presented != (identifierPresentation{}) {
-		presented.At = time.Now()
-		identifierPresentedTo[database] = append(identifierPresentedTo[database], presented)
+	if presented == (identifierPresentation{}) {
+		return answered
+	}
+	presented.At = time.Now()
+	at := len(identifierPresentedTo[database])
+	identifierPresentedTo[database] = append(identifierPresentedTo[database], presented)
+	return func() {
+		identifierPresentedMu.Lock()
+		defer identifierPresentedMu.Unlock()
+		identifierPresentedTo[database][at].Answered = time.Now()
 	}
 }
 
