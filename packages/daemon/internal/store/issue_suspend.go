@@ -64,7 +64,7 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		return false, errors.New("issue suspension requires issue, tree, both generations and its outbox row")
 	}
 	var act bool
-	err := TransactScoped(ctx, s.pool, "issue suspend", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := ReadScoped(ctx, s.pool, "issue suspend", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var issueGeneration, rootGeneration int64
 		var issuePhase, status string
 		var lingering bool

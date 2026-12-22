@@ -108,7 +108,7 @@ func scanReplacements(rows pgx.Rows) ([]PodReplacement, error) {
 // first.
 func (s *Store) PodReplacements(ctx context.Context, project string) ([]PodReplacement, error) {
 	var standing []PodReplacement
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelock.ProjectRead(ctx); err != nil {
 			return err
 		}

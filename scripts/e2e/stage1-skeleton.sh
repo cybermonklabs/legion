@@ -309,36 +309,10 @@ database_created=1
 # the task agents and skills the role prompts name (LEGION_PROMPT_AGENTS, LEGION_PROMPT_SKILLS)
 # and whether each of those agents' models resolves (LEGION_AGENT_MODELS), and the stub answers
 # that they all resolve.
-(umask 077 && printf 'stage1-operator-%s\n' "$project" >"$work/operator-token")
-cat >"$work/omp" <<'EOF'
-#!/bin/sh
-# The tmux boot gate reads one `omp --help` for --resume-in-cwd, which every pane resume carries.
-if [ "$1" = --help ]; then
-  echo "      --resume-in-cwd                   Keep the launch directory with a named --resume or --restore without moving the session file"
-  echo "      --session-id=<value>              Resume the session with this id (a lowercase UUID), or start a new session under it"
-  exit 0
-fi
-if [ "$1" = models ]; then
-  echo LEGION_PLUGIN_LOADED=yes >&2
-  echo "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" >&2
-  echo LEGION_PLUGIN_ENVOY_INTERFACE=1 >&2
-  echo LEGION_ENVOY_INTERFACE=1 >&2
-  echo "LEGION_ENVOY_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js" >&2
-  [ -n "${LEGION_PROMPT_AGENTS:-}" ] && echo LEGION_PROMPT_AGENTS=resolved >&2
-  [ -n "${LEGION_PROMPT_AGENTS:-}" ] && [ -z "${LEGION_SKIP_AGENT_MODELS:-}" ] && echo LEGION_AGENT_MODELS=resolved >&2
-  [ -n "${LEGION_PROMPT_SKILLS:-}" ] && echo LEGION_PROMPT_SKILLS=resolved >&2
-  exit 0
-fi
-echo "stage 1 launches no agent" >&2
-exit 1
-EOF
-chmod 0755 "$work/omp"
+# shellcheck source-path=SCRIPTDIR source=lib/daemon-rig.sh
+. "$root/scripts/e2e/lib/daemon-rig.sh"
+daemon_rig_plugin "$root" "$work/home" "$work/omp" "$work/operator-token" "$project" "$contract"
 export LEGION_OMP_PATH="$work/omp"
-plugins="$work/home/.omp/plugins/node_modules/@sjawhar"
-mkdir -p "$plugins/pi-legion" "$plugins/pi-envoy"
-jq --argjson contract "$contract" '{name, version, legion: {daemonApiVersion: $contract}}' \
-  "$root/packages/pi-legion/package.json" >"$plugins/pi-legion/package.json"
-jq '{name, version}' "$root/packages/pi-envoy/package.json" >"$plugins/pi-envoy/package.json"
 # Boot requires the launcher directory to lead each daemon's PATH. Pass it explicitly through
 # held-port.py so a Python shim on a direct run cannot put the operator's tools ahead of it.
 pane_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/state")")

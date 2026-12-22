@@ -13,6 +13,7 @@ import (
 type options struct {
 	tracer pgx.QueryTracer
 	log    *slog.Logger
+	gate   Gate
 }
 
 // Option configures a pool.

@@ -57,16 +57,19 @@ var allowances = []allowance{
 	// The Postgres layer is the boundary. Its one acquire feeds transactions, cursors and the pooled
 	// session form (pg.Session); its text methods send their callers' statements.
 	{"internal/platform/pg", "TransactRaw", "R2", 1},
-	{"internal/platform/pg", "(*Pool).BeginRaw", "R2", 1},
+	// A transaction begins on a connection the pool's one hand-out gave (beginOn): a read-only one
+	// with BEGIN, a write with its opening batch. The epoch take is one transaction of class boot,
+	// on a connection of its own, outside the gate it takes.
+	{"internal/platform/pg", "(*Pool).beginOn", "R2", 1},
+	{"internal/platform/pg", "(*Pool).beginOn", "R3", 1},
+	{"internal/platform/pg", "(*Pool).TakeEpoch", "R2", 2},
 	// Pool.Write and Pool.Read open the typed transaction through TransactRaw, which begins on the
 	// pool through this adapter.
 	{"internal/platform/pg", "(begins).BeginTx", "R2", 1},
 	{"internal/platform/pg", "(*Pool).acquire", "R2", 1},
-	{"internal/platform/pg", "(*Pool).QueryText", "R2", 1},
+	{"internal/platform/pg", "(*Pool).rawText", "R2", 1},
 	{"internal/platform/pg", "(*Pool).QueryText", "R3", 1},
-	{"internal/platform/pg", "(*Pool).QueryRowText", "R2", 1},
 	{"internal/platform/pg", "(*Pool).QueryRowText", "R3", 1},
-	{"internal/platform/pg", "(*Pool).ExecText", "R2", 1},
 	{"internal/platform/pg", "(*Pool).ExecText", "R3", 1},
 	{"internal/platform/pg", "(*Pool).Ping", "R2", 1},
 	// A dialled connection (pg.Dial) and the session store's (pg.SessionStoreConn) begin on their own
@@ -75,9 +78,10 @@ var allowances = []allowance{
 	{"internal/platform/pg", "(*Conn).BeginTx", "R2", 1},
 	{"internal/platform/pg", "(*Conn).Exec", "R3", 1},
 	{"internal/platform/pg", "(*SessionStoreConn).BeginTx", "R2", 1},
-	// A pooled session's transaction begins on the session's connection, once; each later begin is
-	// an outcome read of a commit whose reply was lost, on the pool.
-	{"internal/platform/pg", "(*sessionBegin).BeginTx", "R2", 2},
+	// A pooled session's transaction begins on the session's connection, once, through beginOn's
+	// opening batch; each later begin is an outcome read of a commit whose reply was lost, on the
+	// pool.
+	{"internal/platform/pg", "(*sessionBegin).BeginTx", "R2", 1},
 	{"internal/store", "(*Pool).BeginTx", "R2", 1},
 	{"internal/store", "(*Pool).Query", "R3", 1},
 	{"internal/store", "(*Pool).QueryRow", "R3", 1},

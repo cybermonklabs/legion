@@ -337,12 +337,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	log.Info("daemon: opening the store; a connection error that the next attempt can clear is tried again",
 		"attempts", openRetry.Attempts, "attemptLimit", storeOpenAttempt.String(), "firstWait", openRetry.Initial.String(),
 		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry).String())
+	gate := pg.Gate{Project: cfg.Project, Deposed: deposed(o, log)}
 	var st *store.Store
 	var openFault *fault.Error
 	err = bootprobe.Run(pg.Track(ctx, pg.ClassBoot), "Postgres store", openRetry, log,
 		readinessAttempt(func(attempt context.Context) error {
 			var err error
-			st, err = store.OpenTraced(attempt, cfg.PostgresDSN, o.storeTracer)
+			st, err = store.OpenGated(attempt, cfg.PostgresDSN, gate, o.storeTracer)
 			openFault = fault.Postgres(fault.StoreOpen, err)
 			return err
 		}, storeOpenAttempt, func(error) bool { return openFault.Class == fault.Transient }))
@@ -362,9 +363,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		return err
 	}
-	// Every write the daemon runs under the project barrier names this project's barrier
-	// (treelock.Take), and `fact_scope: serial` makes every one of them take it exclusive.
-	st.Pool().UseProject(cfg.Project)
+	// fact_scope: serial makes every scoped transaction take the project barrier exclusively.
 	treelock.UseSerial(cfg.FactScope == config.FactScopeSerial)
 	// The project's hold is the first thing after the open, before the claims check, the
 	// migrations and the boot's record: a live daemon of the project on this database is waited for
@@ -400,17 +399,30 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.Close()
 		return fmt.Errorf("pre-migration boot checks: %w", context.DeadlineExceeded)
 	}
-	migrationCtx, cancelMigration := context.WithTimeout(pg.Track(ctx, pg.ClassBoot), migrationTimeout)
-	applied, err := st.Migrate(migrationCtx)
-	cancelMigration()
-	if err != nil {
+	stopOrFail := func(message string, err error) error {
 		st.Close()
 		if ctx.Err() != nil {
-			log.Info("legion daemon stopped during database migrations", "project", cfg.Project)
+			log.Info(message, "project", cfg.Project)
 			return nil
 		}
 		return err
 	}
+	migrationCtx, cancelMigration := context.WithTimeout(pg.Track(ctx, pg.ClassBoot), migrationTimeout)
+	applied, err := st.Migrate(migrationCtx)
+	cancelMigration()
+	if err != nil {
+		return stopOrFail("legion daemon stopped during database migrations", err)
+	}
+	// The boot takes its project's next leader epoch after the hold and the migrations and before
+	// any other write: the take waits for each open write of the epoch before (pg.Pool.TakeEpoch),
+	// within the span the hold waits for a predecessor.
+	taking, cancelTake := context.WithTimeout(pg.Track(ctx, pg.ClassBoot), projectLockSpan)
+	epoch, err := st.PG().TakeEpoch(taking)
+	cancelTake()
+	if err != nil {
+		return stopOrFail("legion daemon stopped while it took its project's leader epoch", err)
+	}
+	log.Info("legion daemon took the leader epoch of its project", "project", cfg.Project, "epoch", epoch.Epoch, "previous", epoch.Previous)
 	boot, cancelAfterMigration := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), remaining)
 	defer cancelAfterMigration()
 	// A project release lives in the process that started it, so a release no boot has ended is

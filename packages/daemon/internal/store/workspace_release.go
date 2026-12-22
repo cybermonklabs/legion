@@ -442,7 +442,7 @@ const confirmationClaims = `select coalesce(string_agg(token || ' (' || state ||
 func (s *Store) PodReleaseConfirmationNow(ctx context.Context, project, issue, pod string) (PodReleaseConfirmation, bool, error) {
 	var found PodReleaseConfirmation
 	var holds bool
-	err := TransactScoped(ctx, s.pool, "read pod release confirmation", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := ReadScoped(ctx, s.pool, "read pod release confirmation", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		confirmed, err := scanConfirmation(tx.QueryRow(ctx, `select `+confirmationColumns+` from workspace_release_confirmations
 			where project = $1 and issue = $2 and pod_uid = $3 order by id desc limit 1`, project, issue, pod))
 		if errors.Is(err, pgx.ErrNoRows) {

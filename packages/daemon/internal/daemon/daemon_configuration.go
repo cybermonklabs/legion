@@ -165,7 +165,7 @@ type overrides struct {
 	// storeOpenRetry is the policy of the boot's attempts to open the store; nil is the production
 	// storeOpenRetry. A test of the ten attempts shortens the waits between them to milliseconds.
 	storeOpenRetry *bootprobe.Retry
-	// storeTracer sees each statement the boot's store sends (store.OpenTraced); nil is none, as in
+	// storeTracer sees each statement the boot's store sends (store.OpenGated); nil is none, as in
 	// production. A test that holds the daemon to the claims reads it makes sets it.
 	storeTracer pgx.QueryTracer
 	// projectLockWait is the policy of the boot's tries of its project's hold
@@ -177,8 +177,9 @@ type overrides struct {
 	// whatever it is.
 	projectLockCheck time.Duration
 	// exitProcess ends the process when a check finds another daemon holding the project
-	// (projectHold.check), with code and that daemon's application_name; nil, in production, is
-	// os.Exit(code). A test reads the call in its place.
+	// (projectHold.check), with code and that daemon's application_name, and when a write finds
+	// that another boot of the project took a newer leader epoch (deposed), with code 1 and no
+	// name; nil, in production, is os.Exit(code). A test reads the call in its place.
 	exitProcess func(code int, holder string)
 	// holdStep is told each step of the stop around the project's hold, on the goroutine that runs
 	// it: "stop" once the stop has begun and the hold's check has stopped, before the drain

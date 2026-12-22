@@ -204,6 +204,7 @@ harness_test(
 filegroup(
     name = "reads_stage1_skeleton",
     srcs = [
+        "daemon-rig.sh",
         "held-port.py",
         "loopback-dsn.py",
         "loopback-dsn.sh",

@@ -78,7 +78,7 @@ var joinedProjectReads = map[string]pgx.TxAccessMode{
 	"OwedLaunchesWithNoIssueRecord": pgx.ReadOnly,
 	"PausePodHoldsSince":            pgx.ReadOnly,
 	"PodReleaseRecords":             pgx.ReadOnly,
-	"PodReplacements":               pgx.ReadWrite,
+	"PodReplacements":               pgx.ReadOnly,
 	"ProjectReleaseStopSet":         pgx.ReadOnly,
 	"ReleasedOwnersWithNoBackstop":  pgx.ReadOnly,
 	"SessionConflicts":              pgx.ReadOnly,
@@ -515,7 +515,7 @@ func methodCalls(pkg string, receiver any) map[string]readCall {
 func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 	t.Parallel()
 	trace := &sqlcheck.Tracer{All: true}
-	st, err := store.OpenTraced(context.Background(), testpg.Clone(t, "legion_record_test"), trace)
+	st, err := store.OpenGated(context.Background(), testpg.Clone(t, "legion_record_test"), pg.Gate{}, trace)
 	if err != nil {
 		t.Fatalf("open the traced store: %v", err)
 	}
@@ -676,7 +676,7 @@ func TestSubmittedReviewOfChecksTheOwnersTree(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	trace := &sqlcheck.Tracer{}
-	st, err := store.OpenTraced(ctx, testpg.Clone(t, "legion_record_test"), trace)
+	st, err := store.OpenGated(ctx, testpg.Clone(t, "legion_record_test"), pg.Gate{}, trace)
 	must(t, err)
 	t.Cleanup(st.Close)
 	records := NewStore()

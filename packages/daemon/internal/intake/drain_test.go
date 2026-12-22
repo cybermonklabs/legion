@@ -82,20 +82,36 @@ func (drainRepositories) ResolveRepository(resolved string) (workflow.Resolution
 	return workflow.Resolution{Refusal: "GitHub has not been read for " + resolved + " yet", Unread: true}, nil
 }
 
-// transactions counts the read-write transactions a pool's connections begin. A read-only
-// transaction, which every read outside a fact runs in (store.TransactWith), is not counted: it
-// takes no fact lock and writes nothing.
+// transactions counts the read-write transactions a pool's connections begin: a write's BEGIN is
+// the first statement of its opening batch (pgx.BatchTracer). A read-only transaction, which every
+// read outside a fact runs in (store.TransactWith), sends its BEGIN READ ONLY alone and is not
+// counted: it takes no fact lock and writes nothing.
 type transactions struct{ begun atomic.Int64 }
 
-func (c *transactions) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	sql := strings.ToLower(strings.TrimSpace(data.SQL))
+func (c *transactions) count(sql string) {
+	sql = strings.ToLower(strings.TrimSpace(sql))
 	if strings.HasPrefix(sql, "begin") && !strings.Contains(sql, "read only") {
 		c.begun.Add(1)
 	}
+}
+
+func (c *transactions) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	c.count(data.SQL)
 	return ctx
 }
 
 func (c *transactions) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (c *transactions) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		c.count(query.SQL)
+	}
+	return ctx
+}
+
+func (*transactions) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*transactions) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // warnings keeps every log line at warn or above the consumer and the handlers write, one JSON
 // object a line, so the row reads each line's message and fields as slog wrote them.

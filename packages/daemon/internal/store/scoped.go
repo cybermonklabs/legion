@@ -38,8 +38,26 @@ type factGated interface {
 // class, and takes the barrier there with no gate and no retry of its own: the open transaction's
 // runner retries it.
 func TransactScoped(ctx context.Context, pool TxPool, what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error) error {
-	if pg.CommitScoped(ctx) {
-		return pg.TransactRaw(ctx, pool, pgx.TxOptions{}, scopedWrite(what, scope, write, nil, nil))
+	return transactScoped(ctx, pool, what, scope, "", write)
+}
+
+// ReadScoped takes the same barrier as TransactScoped. It opens a standalone
+// transaction read-only, without an epoch or transaction ID read. When called inside the runner,
+// it joins at the enclosing transaction's access mode.
+func ReadScoped(ctx context.Context, pool TxPool, what string, scope treelock.Scope, read func(context.Context, pgx.Tx) error) error {
+	return transactScoped(ctx, pool, what, scope, pgx.ReadOnly, read)
+}
+
+func transactScoped(ctx context.Context, pool TxPool, what string, scope treelock.Scope, mode pgx.TxAccessMode, body func(context.Context, pgx.Tx) error) error {
+	// The opening batch sends declared statements before scopedWrite takes the barrier.
+	if pg.FirstDeclared(ctx) {
+		return pg.ErrFirstUnsent
+	}
+	if options, joining := pg.CommitOptions(ctx); joining {
+		if mode != pgx.ReadOnly {
+			options = pgx.TxOptions{}
+		}
+		return pg.TransactRaw(ctx, pool, options, scopedWrite(what, scope, body, nil, nil))
 	}
 	ctx = pg.InClass(ctx, pg.ClassFacts)
 	// The fact this write applies counts here alone: a write its handlers open is no fact.
@@ -59,7 +77,7 @@ func TransactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 	// start is the reason the write began exclusive where the spec gives one (treelock.SlotOwed).
 	var start treelock.Fallback
 	for attempt := 1; ; attempt++ {
-		taken, err := scopedAttempt(ctx, pool, what, scope, write)
+		taken, err := scopedAttempt(ctx, pool, what, scope, mode, body)
 		if err == nil {
 			if factName != "" {
 				if scope.Kind == treelock.KindExclusive || treelock.Serial() {
@@ -104,7 +122,7 @@ func TransactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 // projects whose barriers the attempt's take held, nil where it took none. An exclusive
 // attempt's wait, which the minute line reports, runs from its request for the gate to the end of
 // its exclusive take (treelock.WithExclusiveWait): in a single daemon the gate is where it waits.
-func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error) ([]string, error) {
+func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock.Scope, mode pgx.TxAccessMode, body func(context.Context, pgx.Tx) error) ([]string, error) {
 	if scope.Kind == treelock.KindExclusive || treelock.Serial() {
 		var endWait func()
 		ctx, endWait = treelock.WithExclusiveWait(ctx)
@@ -119,7 +137,7 @@ func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock
 	}
 	defer release()
 	var taken []string
-	err := pg.TransactRaw(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, scopedWrite(what, scope, write, release, &taken))
+	err := pg.TransactRaw(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: mode}, scopedWrite(what, scope, body, release, &taken))
 	return taken, err
 }
 

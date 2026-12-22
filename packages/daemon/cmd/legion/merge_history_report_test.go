@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -275,6 +277,26 @@ func TestMergeHistoryReportCountsEachIssueOnce(t *testing.T) {
 	unreached.expect(t, "a database it cannot reach", 1, everyCount)
 	if got := unreached.lines["unknown"]; !reflect.DeepEqual(got, []string{"connect"}) {
 		t.Fatalf("the census of a database it cannot reach printed unknown %v, want connect:\n%s", got, unreached.stdout)
+	}
+}
+
+func TestMergeHistoryReportStoreRefusesWrites(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, err := openMergeHistoryStore(ctx, testpg.Clone(t, "legion_merge_history"), "ACME")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	entered := false
+	err = store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		entered = true
+		_, err := tx.Exec(ctx, "create temporary table merge_history_write_probe (id integer)")
+		return err
+	})
+	if entered || !errors.Is(err, pg.ErrNoEpoch) {
+		t.Fatalf("merge-history report write = %v, body ran = %t; want pg.ErrNoEpoch before the body", err, entered)
 	}
 }
 

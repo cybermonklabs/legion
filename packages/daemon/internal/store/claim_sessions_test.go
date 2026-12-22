@@ -685,7 +685,7 @@ func statementTracedStore(t *testing.T, store *Store, tracer pgx.QueryTracer) *S
 	return secondStore(t, store, func(config *pgxpool.Config) { config.ConnConfig.Tracer = tracer })
 }
 
-// secondStore is a second Store on store's database, its pool configured by configure.
+// secondStore opens another pool on the same database and project, then returns its Store.
 func secondStore(t *testing.T, store *Store, configure func(*pgxpool.Config)) *Store {
 	t.Helper()
 	ctx := context.Background()
@@ -709,6 +709,7 @@ func secondStore(t *testing.T, store *Store, configure func(*pgxpool.Config)) *S
 		t.Fatal(err)
 	}
 	other := &Store{pool: NewPool(raw)}
+	other.Pool().UseProject(store.Pool().Project())
 	t.Cleanup(other.Close)
 	return other
 }

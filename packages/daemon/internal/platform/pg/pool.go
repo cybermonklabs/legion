@@ -35,9 +35,11 @@ import (
 // process-lifetime context, as the daemon's loops run off — since a fresh mark cannot see a
 // connection the parent holds. For the same reason it holds no commit scope: a goroutine started
 // inside a TransactRaw body would otherwise join that body's transaction, run statements on its
-// connection beside the body, and append to its hook list from a second goroutine.
+// connection beside the body, and append to its hook list from a second goroutine. Nor does it hold
+// ctx's declared first statements or a body's tags (withoutFirst): its own transaction declares its
+// own, and Opened in its body is its own.
 func ForConcurrentWorker(ctx context.Context) context.Context {
-	return context.WithValue(poolguard.ForConcurrentWorker(ctx), commitHooksKey{}, (*commitScope)(nil))
+	return context.WithValue(withoutFirst(poolguard.ForConcurrentWorker(ctx)), commitHooksKey{}, (*commitScope)(nil))
 }
 
 // refusalSites records stacks already logged by one diagnostic. Its fixed-size key avoids
@@ -54,23 +56,29 @@ type refusalSites struct {
 // depth share one line.
 const refusalDepth = 32
 
-// logRefusal logs a refusal once per distinct calling stack, with that stack, which is what names
-// the path to repair. The stack, read into a fixed array, is itself the key (refusalSites): a
-// function that only passes a call on to the pool — TransactRaw, a Store method, intake's
-// ApplyFact or any function of the daemon's own — stands in the stacks of all its callers without
-// making them one, so no caller's refusal silences another's. The stack is formatted only on a
-// stack's first refusal; a refusal of a stack already seen costs the read of its program counters
+// unseen reports whether the calling stack of its caller's caller is one sites has not recorded,
+// and records it. The stack, read into a fixed array, is itself the key: a function that only
+// passes a call on to the pool — TransactRaw, a Store method, intake's ApplyFact or any function
+// of the daemon's own — stands in the stacks of all its callers without making them one, so no
+// caller's line silences another's. A stack already seen costs the read of its program counters
 // and a map lookup.
-func (p *Pool) logRefusal() {
+func (sites *refusalSites) unseen() bool {
 	var stack [refusalDepth]uintptr
-	runtime.Callers(2, stack[:])
-	p.refused.Lock()
-	_, seen := p.refused.seen[stack]
-	if !seen {
-		p.refused.seen[stack] = struct{}{}
+	runtime.Callers(3, stack[:])
+	sites.Lock()
+	defer sites.Unlock()
+	if _, seen := sites.seen[stack]; seen {
+		return false
 	}
-	p.refused.Unlock()
-	if seen {
+	sites.seen[stack] = struct{}{}
+	return true
+}
+
+// logRefusal logs a refusal once per distinct calling stack (refusalSites.unseen), with that
+// stack, which is what names the path to repair. The stack is formatted only on a stack's first
+// refusal.
+func (p *Pool) logRefusal() {
+	if !p.refused.unseen() {
 		return
 	}
 	p.logger().Error("legion: second pooled connection requested while one is held",
@@ -90,6 +98,15 @@ type Pool struct {
 	refused refusalSites
 	// counts holds each class's connections in use and its waits for a hand-out (Acquire).
 	counts classCounters
+	// gate is the pool's leader gate (WithGate); the zero Gate is none.
+	gate Gate
+	// epoch is the leader epoch the pool took (TakeEpoch), 0 before the take.
+	epoch atomic.Int64
+	// deposed is the deposal a write of the pool found, nil while none has; from it on the pool
+	// refuses each write (admitWrite).
+	deposed atomic.Pointer[DeposedError]
+	// wroteNothing records stacks that logged a write transaction that committed with no write.
+	wroteNothing refusalSites
 }
 
 // Wrap applies the daemon's connection guard and argument rule to an open pgx pool.
@@ -102,8 +119,9 @@ func Wrap(pool *pgxpool.Pool, opts ...Option) *Pool {
 }
 
 func wrap(pool *pgxpool.Pool, o options) *Pool {
-	return &Pool{pool: pool, maxConns: int(pool.Config().MaxConns), log: o.log,
-		refused: refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}}
+	return &Pool{pool: pool, maxConns: int(pool.Config().MaxConns), log: o.log, gate: o.gate,
+		refused:      refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}},
+		wroteNothing: refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}}
 }
 
 // logger is the pool's log (Pool.log), the process's default logger where it has none.
@@ -157,6 +175,13 @@ func storableArgs(args []any) []any {
 	return storable
 }
 
+// storableBatch applies the argument rule (storableArgs) to each query b queues, before b is sent.
+func storableBatch(b *pgx.Batch) {
+	for _, query := range b.QueuedQueries {
+		query.Arguments = storableArgs(query.Arguments)
+	}
+}
+
 // storableNamed is named with the argument rule on its string values, in a copy, and whether the
 // rule changed any.
 func storableNamed[M ~map[string]any](named M) (M, bool) {
@@ -185,9 +210,22 @@ func (p *Pool) guard(ctx context.Context) error {
 	return nil
 }
 
+// ErrWriteOutsideTransaction is a gated pool's refusal of a raw-text statement outside a
+// transaction (QueryText, QueryRowText, ExecText): the layer cannot tell its text's class, and a
+// write outside a transaction would hold no leader gate. Only tests of ungated pools send them.
+var ErrWriteOutsideTransaction = errors.New("platform/pg: a gated pool sends a write only inside a transaction")
+
+// rawText is a connection for a raw-text statement outside a transaction, refused on a gated pool.
+func (p *Pool) rawText(ctx context.Context) (*pgxpool.Conn, func(), error) {
+	if p.gate.Project != "" {
+		return nil, nil, ErrWriteOutsideTransaction
+	}
+	return p.Acquire(ctx)
+}
+
 // QueryText holds a connection until the returned rows close.
 func (p *Pool) QueryText(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	conn, unmark, err := p.Acquire(ctx)
+	conn, unmark, err := p.rawText(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +285,7 @@ func (p *Pool) QueryRowText(ctx context.Context, sql string, args ...any) pgx.Ro
 	if err := p.guard(ctx); err != nil {
 		return errRow{err: err}
 	}
-	conn, unmark, err := p.Acquire(poolguard.ForConcurrentWorker(ctx))
+	conn, unmark, err := p.rawText(poolguard.ForConcurrentWorker(ctx))
 	if err != nil {
 		return errRow{err: err}
 	}
@@ -271,7 +309,7 @@ func (p *Pool) ExecText(ctx context.Context, sql string, args ...any) (pgconn.Co
 	if err := p.guard(ctx); err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	conn, unmark, err := p.Acquire(poolguard.ForConcurrentWorker(ctx))
+	conn, unmark, err := p.rawText(poolguard.ForConcurrentWorker(ctx))
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
@@ -325,6 +363,29 @@ func (h *handout) release() {
 	}
 }
 
+// admitBegin refuses a begin before anything is sent: options that carry SQL text pgx would send as
+// given (refuseOptionsText), which could open a read-only transaction read-write or run a statement
+// after its COMMIT, past the leader gate; declared first statements (WithFirst) on a read-only
+// transaction (ErrFirstUnsent); and for a write the refusals of admitWrite and admitFirst. A read
+// still chooses its level, through one of pgx's IsoLevel constants. It returns the statements a
+// write's opening batch sends.
+func (p *Pool) admitBegin(ctx context.Context, options pgx.TxOptions) ([]Statement, error) {
+	if err := refuseOptionsText(options); err != nil {
+		return nil, err
+	}
+	first := firstOf(ctx)
+	if options.AccessMode == pgx.ReadOnly {
+		if first != nil {
+			return nil, ErrFirstUnsent
+		}
+		return nil, nil
+	}
+	if err := p.admitWrite(options); err != nil {
+		return nil, err
+	}
+	return first, admitFirst(first)
+}
+
 // BeginRaw opens a transaction with options and marks the caller as holding a connection. The
 // store's BeginTx door calls it. The boundary guard counts its two steps on pgx's pool: it takes a
 // connection from the queue and begins on it, the two steps of pgxpool's own BeginTx (pgx v5.13.0
@@ -347,11 +408,19 @@ func (h *handout) release() {
 // acquire bound and the write deadline, so it extends neither; a retry that gets no connection,
 // its wait ended or its dial refused, names the BEGIN that failed before it.
 //
+// A write begins with its opening batch (beginOn), whose failure on a closed connection began
+// nothing either and is tried again the same way. Before it asks for a connection it refuses what
+// admitBegin refuses.
+//
 // The transaction it gives is always the store's own (storeTx), so every statement of it passes
 // the argument rule. Its release gives the connection back and then clears the caller's hold mark,
 // which does nothing for a context the pool cannot see, as acquire's does.
 func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
+		return nil, err
+	}
+	first, err := p.admitBegin(ctx, options)
+	if err != nil {
 		return nil, err
 	}
 	bound := afterAcquireOf(ctx)
@@ -375,9 +444,10 @@ func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 			writing, stopWriting = bound.writingFrom(ctx, handedOut)
 			defer stopWriting()
 		}
-		tx, err := conn.BeginTx(writing, options)
+		tx, err := p.beginOn(writing, conn, options, first)
 		if err == nil {
-			return &storeTx{Tx: tx, conn: conn, handout: handed, handedOut: handedOut, readOnly: options.AccessMode == pgx.ReadOnly}, nil
+			tx.conn, tx.handout, tx.handedOut = conn, handed, handedOut
+			return tx, nil
 		}
 		closed := conn.Conn().IsClosed()
 		// pgxpool destroys a connection given back closed, and pools again one that a non-fatal
@@ -414,12 +484,20 @@ func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 //
 // readOnly is whether the transaction began READ ONLY, which its savepoints keep, so that a typed
 // transaction over it (FromRaw) refuses a write before it sends it.
+//
+// xid is the id a write's opening batch read, which its savepoints keep; "" in a read-only
+// transaction. opened is the command tag of each first statement it declared (WithFirst).
+// Only a typed opener that counts no-write transactions sets writeTracker; its savepoints share it.
 type storeTx struct {
 	pgx.Tx
-	conn      *pgxpool.Conn
-	handout   *handout
-	handedOut time.Time
-	readOnly  bool
+	conn         *pgxpool.Conn
+	handout      *handout
+	handedOut    time.Time
+	readOnly     bool
+	xid          string
+	opened       []CommandTag
+	wrote        bool
+	writeTracker *bool
 }
 
 func (t *storeTx) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -427,7 +505,7 @@ func (t *storeTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &storeTx{Tx: savepoint, handout: t.handout, readOnly: t.readOnly}, nil
+	return &storeTx{Tx: savepoint, handout: t.handout, readOnly: t.readOnly, xid: t.xid, writeTracker: t.writeTracker}, nil
 }
 
 // CountsInFacts is whether the connection the transaction was handed counts in the facts class,
@@ -468,9 +546,7 @@ func (t *storeTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 func (t *storeTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
-	for _, query := range b.QueuedQueries {
-		query.Arguments = storableArgs(query.Arguments)
-	}
+	storableBatch(b)
 	return t.Tx.SendBatch(ctx, b)
 }
 

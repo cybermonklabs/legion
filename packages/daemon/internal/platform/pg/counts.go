@@ -21,19 +21,24 @@ type Histogram struct {
 	Count  uint64
 }
 
-// ClassCount is a copy of one class's counts: the connections it holds now and its waits.
+// ClassCount is a copy of one class's counts: the connections it holds now, its waits, and the
+// typed write transactions of the class that committed with no Write, Batch holding a Write or
+// Copy (Pool.Write).
 type ClassCount struct {
-	InUse int64
-	Wait  Histogram
+	InUse        int64
+	Wait         Histogram
+	WriteNoWrite uint64
 }
 
-// classCounter counts one class: its connections in use, and its waits under one mutex.
+// classCounter counts one class: its connections in use, its waits under one mutex, and its
+// write transactions that wrote nothing.
 type classCounter struct {
-	inUse  atomic.Int64
-	mu     sync.Mutex
-	counts [len(waitBuckets) + 1]uint64
-	sum    float64
-	count  uint64
+	inUse        atomic.Int64
+	wroteNothing atomic.Uint64
+	mu           sync.Mutex
+	counts       [len(waitBuckets) + 1]uint64
+	sum          float64
+	count        uint64
 }
 
 // waitBuckets fixes the bucket count for classCounter's array; WaitBuckets is its exported copy.
@@ -68,6 +73,7 @@ func (c *classCounter) snapshot() ClassCount {
 			Sum:    c.sum,
 			Count:  c.count,
 		},
+		WriteNoWrite: c.wroteNothing.Load(),
 	}
 }
 

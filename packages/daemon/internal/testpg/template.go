@@ -57,7 +57,7 @@ func Clone(t testing.TB, prefix string) string {
 // transactions take Project's barrier.
 func CloneStore(t testing.TB, prefix string) *store.Store {
 	t.Helper()
-	st, err := store.OpenTraced(context.Background(), Clone(t, prefix), sqlcheck.Process)
+	st, err := store.OpenGated(context.Background(), Clone(t, prefix), pg.Gate{}, sqlcheck.Process)
 	if err != nil {
 		t.Fatalf("open the cloned database: %v", err)
 	}
@@ -125,7 +125,7 @@ var projectPools sync.Map
 // OpenStore is store.Open for a test that opens a store of its own on a database, its pool naming
 // Project as the project whose barrier its transactions take (ForProject).
 func OpenStore(ctx context.Context, dsn string) (*store.Store, error) {
-	st, err := store.OpenTraced(ctx, dsn, sqlcheck.Process)
+	st, err := store.OpenGated(ctx, dsn, pg.Gate{}, sqlcheck.Process)
 	if err != nil {
 		return nil, err
 	}

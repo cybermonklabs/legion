@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -102,7 +103,7 @@ func runMergeHistoryReport(ctx context.Context, configPath, project string, repo
 	if report.Project == "" {
 		report.Project = cfg.Project
 	}
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := openMergeHistoryStore(ctx, cfg.PostgresDSN, cfg.Project)
 	if err != nil {
 		return fail("connect", err)
 	}
@@ -143,6 +144,11 @@ func runMergeHistoryReport(ctx context.Context, configPath, project string, repo
 		return 1
 	}
 	return 0
+}
+
+// openMergeHistoryStore opens the pool shared by the report and its census without taking an epoch.
+func openMergeHistoryStore(ctx context.Context, dsn, project string) (*store.Store, error) {
+	return store.OpenGated(ctx, dsn, pg.Gate{Project: project}, nil)
 }
 
 // readMergeCandidates runs one pass of the candidate reads of each PARTIAL and NONE row
