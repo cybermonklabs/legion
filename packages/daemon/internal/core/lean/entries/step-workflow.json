@@ -75,6 +75,8 @@
       "Cores.Workflow.Faults.OtherPlaceReport",
       "Cores.Workflow.RejoinRound",
       "Cores.Workflow.Faults.ApprovalAfterRejoin",
+      "Cores.Workflow.FirstJoinRules",
+      "Cores.Workflow.Faults.FirstJoinStalls",
       "Cores.Workflow.MergedNeverBackStep",
       "Cores.Workflow.Faults.MergedSentBack",
       "Cores.Workflow.DoneKept",
@@ -5242,11 +5244,6 @@
       "test": "TestLean_runsStep_iff"
     },
     {
-      "name": "Workflow.CaseRules.runsAt_rule",
-      "module": "Cores.Workflow.CaseRules",
-      "test": "TestLean_CaseRules_runsAt_rule"
-    },
-    {
       "name": "Workflow.CaseRules.runsAt_before",
       "module": "Cores.Workflow.CaseRules",
       "test": "TestLean_CaseRules_runsAt_before"
@@ -7072,6 +7069,11 @@
       "test": "TestLean_Progress_Close_Cx_cx_workNotStandingMain"
     },
     {
+      "name": "Workflow.Progress.Close.Cx.cx_mainUnjoined_rejoins",
+      "module": "Cores.Workflow.ProgressCloseCx",
+      "test": "TestLean_Progress_Close_Cx_cx_mainUnjoined_rejoins"
+    },
+    {
       "name": "Workflow.Progress.Close.CxOrdering.cx_mergeMissingAttestationHead",
       "module": "Cores.Workflow.ProgressCloseCx2",
       "test": "TestLean_Progress_Close_CxOrdering_cx_mergeMissingAttestationHead"
@@ -8152,6 +8154,11 @@
       "test": "TestLean_Progress_Stalls_workNotStanding_stalls"
     },
     {
+      "name": "Workflow.Progress.Close.Cx.workNotStanding_unjoined_rejoins",
+      "module": "Cores.Workflow.ProgressCloseCx",
+      "test": "TestLean_Progress_Close_Cx_workNotStanding_unjoined_rejoins"
+    },
+    {
       "name": "Workflow.Progress.Stalls.headsUnrecorded_stalls",
       "module": "Cores.Workflow.ProgressStalls",
       "test": "TestLean_Progress_Stalls_headsUnrecorded_stalls"
@@ -8630,6 +8637,56 @@
       "name": "Workflow.ReviewHandler.handler_cases",
       "module": "Cores.Workflow.ReviewHandler",
       "test": "TestLean_ReviewHandler_handler_cases"
+    },
+    {
+      "name": "Workflow.FirstJoinRules.unjoined_in",
+      "module": "Cores.Workflow.FirstJoinRules",
+      "test": "TestLean_FirstJoinRules_unjoined_in"
+    },
+    {
+      "name": "Workflow.FirstJoinRules.fj_rejoins",
+      "module": "Cores.Workflow.FirstJoinRules",
+      "test": "TestLean_FirstJoinRules_fj_rejoins"
+    },
+    {
+      "name": "Workflow.FirstJoinRules.fj_settle_rejoins",
+      "module": "Cores.Workflow.FirstJoinRules",
+      "test": "TestLean_FirstJoinRules_fj_settle_rejoins"
+    },
+    {
+      "name": "Workflow.FirstJoinRules.joined_waits",
+      "module": "Cores.Workflow.FirstJoinRules",
+      "test": "TestLean_FirstJoinRules_joined_waits"
+    },
+    {
+      "name": "Workflow.FirstJoinRules.ran_waits",
+      "module": "Cores.Workflow.FirstJoinRules",
+      "test": "TestLean_FirstJoinRules_ran_waits"
+    },
+    {
+      "name": "Workflow.FirstJoinRules.not_ready_waits",
+      "module": "Cores.Workflow.FirstJoinRules",
+      "test": "TestLean_FirstJoinRules_not_ready_waits"
+    },
+    {
+      "name": "Workflow.FirstJoinRules.unguarded_refuted",
+      "module": "Cores.Workflow.FirstJoinRules",
+      "test": "TestLean_FirstJoinRules_unguarded_refuted"
+    },
+    {
+      "name": "Workflow.FirstJoinRules.unguarded_control",
+      "module": "Cores.Workflow.FirstJoinRules",
+      "test": "TestLean_FirstJoinRules_unguarded_control"
+    },
+    {
+      "name": "Workflow.Faults.FirstJoinStalls.plant_fixed",
+      "module": "Cores.Workflow.Faults.FirstJoinStalls",
+      "test": "TestLean_Faults_FirstJoinStalls_plant_fixed"
+    },
+    {
+      "name": "Workflow.Faults.FirstJoinStalls.never_rejoined",
+      "module": "Cores.Workflow.Faults.FirstJoinStalls",
+      "test": "TestLean_Faults_FirstJoinStalls_never_rejoined"
     }
   ],
   "faults": [
@@ -11001,6 +11058,16 @@
       "test": "TestLean_Faults_HeldReleaseEarly_refutes",
       "valid": "Workflow.Faults.HeldReleaseEarly.fixed",
       "valid_test": "TestLean_Faults_HeldReleaseEarly_fixed"
+    },
+    {
+      "id": "first-join-stalls",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FirstJoinStalls",
+      "refutes": "Workflow.FirstJoinRules.unjoined_in",
+      "witness": "Workflow.Faults.FirstJoinStalls.refutes",
+      "test": "TestLean_Faults_FirstJoinStalls_refutes",
+      "valid": "Workflow.Faults.FirstJoinStalls.control",
+      "valid_test": "TestLean_Faults_FirstJoinStalls_control"
     },
     {
       "id": "settle-one-pass-finish-owed",

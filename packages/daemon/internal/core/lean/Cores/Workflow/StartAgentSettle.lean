@@ -330,8 +330,8 @@ theorem releaseVerifying_calm (x : Stepping) : Calm x.s (releaseVerifying x).s :
       · exact Or.inr ⟨o, ho, h4, h5, h6⟩
 
 /-- An attester asked to rejoin waits for its join, and every start owed to it is withdrawn: no live start. -/
-theorem rejoin_calm (x : Stepping) (ti : Nat) (hd : (x.s.tasks.map (·.id)).Nodup) :
-    Calm x.s (rejoinAttester x ti).s := by
+theorem rejoin_calm (x : Stepping) (ti : Nat) (hd : (x.s.tasks.map (·.id)).Nodup) {c : Bool} :
+    Calm x.s (rejoinAttester x ti c).s := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
@@ -358,7 +358,7 @@ theorem grows_settlePass (st : Stepping) : ProgressEntry.Grows st (settlePass st
     repeat' split
     all_goals first
       | exact hx
-      | exact hx.trans (ProgressEntry.grows_rejoinAttester _ _)
+      | exact hx.trans (ProgressEntry.grows_rejoinAttester _ _ _)
       | exact hx.trans (ProgressEntry.grows_moveOn _ _ _ _ _)
 
 /-- One pass of the settle keeps the invariant, where every move on keeps it. -/
@@ -386,7 +386,7 @@ theorem settlePass_keeps_of
       repeat' split
       all_goals first
         | exact ProgressEntry.Grows.refl _
-        | exact ProgressEntry.grows_rejoinAttester _ _
+        | exact ProgressEntry.grows_rejoinAttester _ _ _
         | exact ProgressEntry.grows_moveOn _ _ _ _ _
     case h0 =>
       exact StartAgentMove.counter hgF h0 (StartAgentMove.idsPositive_of_grows
@@ -395,11 +395,11 @@ theorem settlePass_keeps_of
       intro t x ht hxi hx hx0 hxids
       have hmem : t.id ∈ x.s.tasks.map (·.id) := by rw [hxi]; exact List.mem_map_of_mem ht
       obtain ⟨hf, hxl, -⟩ := ProofsReturn.taskIndex_found hmem
-      have hrej : AgentInv (rejoinAttester x (taskIndex x.s.tasks t.id).1).s ∧
-          (rejoinAttester x (taskIndex x.s.tasks t.id).1).s.tasks.map (·.id) =
+      have hrej : ∀ c, AgentInv (rejoinAttester x (taskIndex x.s.tasks t.id).1 c).s ∧
+          (rejoinAttester x (taskIndex x.s.tasks t.id).1 c).s.tasks.map (·.id) =
             (finishAttested st).s.tasks.map (·.id) :=
-        ⟨calm_keeps (rejoin_calm x _ hx.2.2) hx,
-          (SettleFrame.rejoin_frame x (taskIndex x.s.tasks t.id).1).1.1.2.2.1.trans hxi⟩
+        fun c => ⟨calm_keeps (rejoin_calm x _ hx.2.2) hx,
+          (SettleFrame.rejoin_frame x (taskIndex x.s.tasks t.id).1 c).1.1.2.2.1.trans hxi⟩
       have hmv : ∀ c e w, IdsPositive (moveOn x (taskIndex x.s.tasks t.id).1 c e w).effects →
           (moveOn x (taskIndex x.s.tasks t.id).1 c e w).s.tasks.map (·.id) =
             (finishAttested st).s.tasks.map (·.id) ∧ AgentInv (moveOn x (taskIndex x.s.tasks t.id).1 c e w).s :=
@@ -411,7 +411,7 @@ theorem settlePass_keeps_of
       all_goals intro hm
       all_goals first
         | exact ⟨hxi, hx⟩
-        | exact ⟨hrej.2, hrej.1⟩
+        | exact ⟨(hrej _).2, (hrej _).1⟩
         | exact hmv _ _ _ hm
 
 theorem grows_settleRounds (n : Nat) (st : Stepping) : ProgressEntry.Grows st (settleRounds n st) := by
@@ -479,7 +479,7 @@ theorem grows_returnLacking (st : Stepping) : ProgressEntry.Grows st (returnLack
       · rw [← returnInput_moved]
         exact hq.trans (ProgressEntry.grows_returnInput _ _ _ _ _)
     · split
-      · exact hq.trans (ProgressEntry.grows_rejoinAttester _ _)
+      · exact hq.trans (ProgressEntry.grows_rejoinAttester _ _ _)
       · exact hq
 
 /-- The settle's last pass keeps the invariant: each task it returns is entered at its last implementation step as a
@@ -502,7 +502,7 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) (h0 : 0 ≤ st.s
         · rw [← returnInput_moved]
           exact ProgressEntry.grows_returnInput _ _ _ _ _
       · split
-        · exact ProgressEntry.grows_rejoinAttester _ _
+        · exact ProgressEntry.grows_rejoinAttester _ _ _
         · exact ProgressEntry.Grows.refl _
     · intro t q hq hq0 hqids
       change IdsPositive (lackingStep st.s t q).effects at hqids

@@ -879,8 +879,8 @@ theorem KeepsMain.waitVerifying {a x : Stepping} {ti : Nat} (h : KeepsMain a x) 
   · rw [e]
     exact KeepsMain.put h rfl (TaskMain.held (h.task ti) hh)
 
-theorem KeepsMain.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsMain a x) :
-    KeepsMain a (rejoinAttester x ti) := by
+theorem KeepsMain.rejoinAttester {a x : Stepping} {ti : Nat} {c : Bool} (h : KeepsMain a x) :
+    KeepsMain a (rejoinAttester x ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' kmn_step
 

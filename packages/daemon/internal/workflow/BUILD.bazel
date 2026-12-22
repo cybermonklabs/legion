@@ -6,7 +6,6 @@ load("//bazel/sh:defs.bzl", "harness_test")  # keep
 go_library(
     name = "workflow",
     srcs = [
-        "accepted_parent.go",
         "adopt.go",
         "architect_start.go",
         "architect_sweep.go",
@@ -262,6 +261,7 @@ go_test(
         "facts_of_a_task_test.go",
         "finished_attester_on_main_test.go",
         "finished_member_handover_test.go",
+        "first_join_rejoin_test.go",
         "first_message_wake_test.go",
         "first_start_test.go",
         "first_step_test.go",
@@ -323,6 +323,7 @@ go_test(
         "late_report_test.go",
         "late_synchronize_test.go",
         "left_pull_request_scope_test.go",
+        "left_reads_test.go",
         "left_tree_stops_test.go",
         "line_test.go",
         "linger_member_pod_test.go",
@@ -521,6 +522,7 @@ go_test(
         "stacked_merge_rename_test.go",
         "stacked_merge_test.go",
         "stale_request_planless_test.go",
+        "stall_notice_producer_gap_test.go",
         "start_agent_numbered_test.go",
         "start_append_only_test.go",
         "start_branch_test.go",
