@@ -92,7 +92,7 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 		case !check.LookOpen || check.Looks <= 0:
 		case check.CurrentLookID() == "":
 			reissue, why = true, "the look has no look id of its own"
-		case !record.RunsAgain(*issue) || check.Reassesses(*issue):
+		case !record.RunsAgain(*issue) || check.OfCurrentTaskMerge(*issue) || check.Reassesses(*issue):
 			if reissue, err = e.lookTaskGivesAnotherID(ctx, tx, issue, &check); err != nil {
 				return 0, 0, err
 			}

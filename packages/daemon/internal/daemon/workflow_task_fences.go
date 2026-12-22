@@ -119,39 +119,6 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 	return stands, nil
 }
 
-// worksCurrentRun answers the supervisor's question of whether c still works its issue's current
-// run (supervisor.worksCurrentRun), which decides whether c's background work holds another claim's
-// adoption of the issue's working copy (supervisor.claimBackgroundWork), in one read-only
-// transaction. An architect does: it owns its issue in every phase, and its background work, a
-// subagent among it, may write in the issue's copy. Any other role does while it works an open
-// step of the issue's run (openStepRun, the rule a released worker's backstop reads too), except
-// its retro: a worker in its retro, beside the merge or after it, has handed off its work on the
-// copy, and the retro's task names no phase and adopts no copy (workflow's handRetroTask). Its open
-// retro run would otherwise keep its jobs holding the merger's task for as long as the retro
-// stands, up to its bound; its turns still hold through claimInTurn. The backstop keeps reading
-// the retro as owed work (getsBackstop), so this exception is made here and not in openStepRun. A
-// claim on an issue the daemon does not record does, as stepStands holds such a claim's task: the
-// workflow never made it.
-func (w *workflowRuntime) worksCurrentRun(ctx context.Context, c supervise.Claim) (bool, error) {
-	if c.Role == claim.RoleArchitect {
-		return true, nil
-	}
-	works := true
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := w.records.Issue(ctx, tx, c.Issue)
-		if err != nil || issue == nil {
-			return err
-		}
-		var at phase.Phase
-		_, at, works, err = openStepRun(ctx, w.records, tx, issue.Key, issue.Generation, c.Token)
-		works = works && at != phase.Retro
-		return err
-	}); err != nil {
-		return false, fmt.Errorf("read whether %s's %s works the issue's current run: %w", c.Issue, c.Role, err)
-	}
-	return works, nil
-}
-
 // reportedJoinedStartStands preserves a start that brings a reported joined worker back while its
 // task still stands at that join. It never admits a queued task: those must not repeat the report.
 func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, generation uint64, c supervise.Claim, d supervise.Delivery) (bool, error) {
@@ -209,18 +176,27 @@ func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.St
 //
 // An open retro belongs to one task and one claim. A phase delivery stands after the close
 // if the close kept that retro's existing turn (Entry > 0). If the close or merge opened a
-// new retro (Entry == 0), only its separate delivery of no phase stands.
+// new retro (Entry == 0), only its separate delivery of no phase stands. A delivery that names a
+// task whose retro is not open stands only on a retro run of that task: one agent runs the retros
+// of several tasks, so another task's open retro on the same claim, beside its merge or after it,
+// is no turn of this one.
 func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase, task string) (bool, error) {
-	if at == phase.Retro {
-		retro, err := readRetroRef(ctx, tx, records, record.TaskRetroKey{Issue: issue, Generation: generation, Task: task}, token)
-		if err != nil {
-			return false, err
-		}
-		if retro != nil && retro.Open() {
-			return retro.Agent == token && retro.Entry > 0, nil
-		}
+	if at != phase.Retro {
+		return records.StepStands(ctx, tx, issue, generation, token, at)
 	}
-	return records.StepStands(ctx, tx, issue, generation, token, at)
+	retro, err := readRetroRef(ctx, tx, records, record.TaskRetroKey{Issue: issue, Generation: generation, Task: task}, token)
+	if err != nil {
+		return false, err
+	}
+	if retro != nil && retro.Open() {
+		return retro.Agent == token && retro.Entry > 0, nil
+	}
+	stands, err := records.StepStands(ctx, tx, issue, generation, token, at)
+	if err != nil || !stands || task == "" {
+		return stands, err
+	}
+	run, found, err := records.RunOfClaim(ctx, tx, issue, generation, token)
+	return found && run.Ref.Task().String() == task, err
 }
 
 // A retry of the same merge must not inherit the sign-off mark of an earlier start.

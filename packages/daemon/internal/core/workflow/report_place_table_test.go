@@ -262,6 +262,95 @@ func TestReportPlaceTable(t *testing.T) {
 	}
 }
 
+func TestRepeatedRoleReturnUsesReportingPlace(t *testing.T) {
+	t.Parallel()
+	const coder = "LEG-7/coder"
+	line := []LineStep{
+		{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
+		{Phase: Testing, Role: Tester, Claim: cTester, Attests: true},
+		{Phase: StepPhase, Role: "coder", Claim: coder, Implements: true},
+		{Phase: Testing, Role: Tester, Claim: cTester, Attests: true},
+		{Phase: Reviewing, Role: Reviewer, Attests: true},
+		{Phase: Accepting, Role: Architect},
+	}
+	for _, tc := range []struct {
+		name    string
+		place   int64
+		entry   int64
+		target  int64
+		want    int64
+		refusal string
+	}{
+		{name: "the second tester defaults to the last implementation", place: 4, entry: 2, want: 3},
+		{name: "the second tester may return to step 3", place: 4, entry: 2, target: 3, want: 3},
+		{name: "the first tester may not return to step 3", place: 2, entry: 1, target: 3, want: 2, refusal: "RETURN_REFUSED"},
+		{name: "the first tester cannot complete the second tester's run", place: 4, entry: 1, target: 3, want: 4, refusal: "HANDOFF_NOT_CURRENT_STEP"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			runs := []Run{olRun("a", 2, Tester, cTester, 1)}
+			if tc.place == 4 {
+				runs = append(runs, olRun("a", 4, Tester, cTester, 2))
+			}
+			start := rpState(line, tc.place, false, runs...)
+			r := olReport("failed", cTester, Tester, "a", tc.entry, VerdictFail, "test failed", tc.target)
+			r.Body = testBody
+			got, effects := Step(start, NewReport(200, r))
+			refusal := ""
+			for _, e := range effects {
+				if e.Kind == EffectRefuse {
+					refusal = e.Refuse.Code
+				}
+			}
+			if task := taskIn(t, got, "a"); task.At != tc.want || refusal != tc.refusal {
+				t.Fatalf("report left task at %d with refusal %q, want %d with %q", task.At, refusal, tc.want, tc.refusal)
+			}
+		})
+	}
+	t.Run("a late report reads the run it was sent from", func(t *testing.T) {
+		t.Parallel()
+		first := olRun("a", 2, Tester, cTester, 1)
+		second := olRun("a", 4, Tester, cTester, 2)
+		start := rpState(line, 5, false, first, second)
+		r := olReport("late", cTester, Tester, "a", second.Entry, VerdictFail, "test failed", 3)
+		if site, ok := ReportSiteOf(start, r); !ok || !site.Ran || site.Place != 4 || site.Entry != second {
+			t.Fatalf("late step 4 report read %+v (found %t), want step 4 and its run", site, ok)
+		}
+	})
+}
+
+func TestCurrentReportAtPlaceZeroValidatesReturnFromItsRun(t *testing.T) {
+	t.Parallel()
+
+	// At place 0 the task stands at Admitted, the phase the reporting run recorded.
+	run := olRun("a", 2, "next", rpNext, 1)
+	run.Phase = Admitted
+	start := rpState(rpLine(), 0, false, run)
+	report := olReport("next-fail", rpNext, "next", "a", 1, VerdictFail, "next failed", 1)
+	got, effects := Step(start, NewReport(200, report))
+	if len(effects) != 0 {
+		t.Fatalf("report from step 2 returning to step 1 emitted %s, want no effects", encoded(effects))
+	}
+	want := with(start, func(s *State) {
+		s.Applied = []Applied{{Key: "next-fail"}}
+		s.MovedAt = 200
+		s.Rows = []Row{{Task: "a", Place: 2, Role: "next", Claim: rpNext, Commit: "h2",
+			Verdict: VerdictFail, Summary: "next failed", Completed: 200}}
+	})
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("accepted report left state %s, want it recorded at step 2 without moving the task: %s", encoded(got), encoded(want))
+	}
+
+	report.ReturnTo = 2
+	got, effects = Step(start, NewReport(200, report))
+	if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "RETURN_REFUSED" {
+		t.Fatalf("return to the reporting place emitted %s, want RETURN_REFUSED", encoded(effects))
+	}
+	if want := spent(start, 1, report); !reflect.DeepEqual(got, want) {
+		t.Fatalf("refused report left state %s, want it spent without a row or move: %s", encoded(got), encoded(want))
+	}
+}
+
 // An issue with no plan rows walks one task of id "" on today's line; rule 9a refuses there too,
 // and its words name the issue, not a task. The reviewer, no role of that line, passes the task at
 // its tester's step 3 from a claim that runs no run; read by its phase alone, it would move the

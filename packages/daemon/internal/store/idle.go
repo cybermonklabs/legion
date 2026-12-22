@@ -77,11 +77,10 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 //
 // A pod held for either would stand idle for all that time.
 //
-// A start that waits for the pod, built before its role or, for a start on a task's own branch, by
-// a daemon whose shim cannot adopt that branch (pods.StartWaitsForPodSQL, which
-// tests the row's awaits_pod_since and never its last error). Such a start is no delivery the pod
-// waits for, and only its update round or its release lets it start; the view's
-// WaitingStarts lists the roles, slots and task branches of such starts (readIdleView). The pod
+// A start that waits for the pod, built before its role (pods.StartWaitsForPodSQL, which tests the
+// row's awaits_pod_since and never its last error). Such a start is no delivery the pod waits for,
+// and only its update round or its release lets it start; the view's WaitingStarts lists the roles
+// and slots of such starts (readIdleView). The pod
 // cannot run it, and the release is one of the two things that let it start, so it neither holds
 // the pod nor cancels the release.
 //
@@ -808,7 +807,7 @@ func (s *Store) PodKeepOf(ctx context.Context, project, issue string) (pods.Step
 			return err
 		}
 		keep.Phase, keep.HeldFrom = phase.Phase(issuePhase), phase.Phase(heldFrom)
-		keep.Running, keep.Planned, err = pods.DecodeRunning(ctx, running)
+		keep.Running, keep.Planned, err = pods.DecodeRunning(running)
 		return err
 	})
 	if err != nil {
@@ -1275,7 +1274,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	}
 	view.Found = true
 	view.Phase, view.Root.Phase, view.HeldFrom = phase.Phase(issuePhase), phase.Phase(rootPhase), phase.Phase(heldFrom)
-	if view.Running, view.Planned, err = pods.DecodeRunning(ctx, running); err != nil {
+	if view.Running, view.Planned, err = pods.DecodeRunning(running); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read %s for its idle view: %w", issue, err)
 	}
 	view.Generation, view.Root.Generation = uint64(issueGeneration), uint64(rootGeneration)
@@ -1365,23 +1364,22 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		&view.IssueSuspendQueued, &view.CheckLookOpen, &view.WorkspaceCheckQueued); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the queued rows of %s for its idle view: %w", issue, err)
 	}
-	// Each start's claim and slot are resolved by claim.ResolveSlot, including its project check;
-	// its branch is the task branch its row names, "" for the issue's own.
-	waitingForPod, err := tx.Query(ctx, `select payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', '') from outbox
+	// Each start's claim and slot are resolved by claim.ResolveSlot, including its project check.
+	waitingForPod, err := tx.Query(ctx, `select payload->>'role', coalesce(payload->>'claim', '') from outbox
 		where issue = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, issue)
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
 	}
 	starts, err := pgx.CollectRows(waitingForPod, func(row pgx.CollectableRow) (pods.PodWaitingStart, error) {
-		var role, claimed, branch string
-		if err := row.Scan(&role, &claimed, &branch); err != nil {
+		var role, claimed string
+		if err := row.Scan(&role, &claimed); err != nil {
 			return pods.PodWaitingStart{}, err
 		}
 		_, slot, err := claim.ResolveSlot(project, issue, claim.Role(role), claim.Token(claimed))
 		if err != nil {
 			return pods.PodWaitingStart{}, err
 		}
-		return pods.PodWaitingStart{Role: claim.Role(role), Slot: slot, Branch: branch}, nil
+		return pods.PodWaitingStart{Role: claim.Role(role), Slot: slot}, nil
 	})
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)

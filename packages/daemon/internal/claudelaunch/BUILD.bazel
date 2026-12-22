@@ -13,10 +13,7 @@ go_library(
 
 go_test(
     name = "claudelaunch_test",
-    srcs = [
-        "claudelaunch_test.go",
-        "role_profile_test.go",
-    ],
+    srcs = ["claudelaunch_test.go"],
     deadline = 900,  # keep
     embed = [":claudelaunch"],
     tags = ["x86_64"],

@@ -234,6 +234,8 @@ type Store interface {
 
 // Options is what a Runtime is built from. Every field without a stated default is required.
 type Options struct {
+	// ProductionCheckRole is empty where the project opens no new production checks.
+	ProductionCheckRole claim.Role
 	// Namespace is where every Sandbox, pod, and Secret of the runtime lives; Project is the
 	// value of the legion.dev/project label on every one of them, and the informers select on it.
 	// DispatchProject is the project the issues of Project are recorded under (config's project).
@@ -286,13 +288,10 @@ type Options struct {
 	ControllerSlackChannels []string
 	// Pod is the operator's pod configuration, added to every worker pod and to the probe pod.
 	Pod Pod
-	// RoleApps is the reader of a role's App (the daemon's roleApps): Deployed is each role the
-	// deployment defines in its settings (`roles`) with the GitHub App it acts as, and Plan reads a
-	// role the plan in force of an issue defines, which acts as the App of its type there. The
-	// runtime reads a pod's Apps over Deployed (podAppRoles) in its drift check (movedGhDirs), and
-	// the App of a slot's role on its issue over both (namesApp), and the daemon builds the
-	// runtime's bundle source over the same reader (internal/daemon's sandboxRuntime,
-	// appauth.GitHubBundles). A nil Deployed is a deployment that defines no role.
+	// RoleApps is the reader of a role's App (the daemon's roleApps): Plan reads a role the plan in
+	// force of an issue defines, which acts as the App of its type there. The runtime reads the App
+	// of a slot's role on its issue over it (namesApp), and the daemon builds the runtime's bundle
+	// source over the same reader (internal/daemon's sandboxRuntime, appauth.GitHubBundles).
 	RoleApps appauth.RoleApps
 	// RoleConfigFiles is the operator's `role_config_files`: absolute paths of Oh My Pi settings
 	// overlays a role alone names in PI_CONFIG_FILES, by role, after the operator's own (Pod.Env's
@@ -459,8 +458,8 @@ type Options struct {
 	// each change to its Sandbox or pod, and each state frame its launcher sends, triggers
 	// (probe_interval_seconds).
 	ProbeInterval time.Duration
-	// SlowCommandTimeout bounds requests that snapshot the working copy: adoption, start at a
-	// branch, and a workspace read. An update round can give its read a longer budget.
+	// SlowCommandTimeout bounds a request that snapshots the working copy: a workspace read. An
+	// update round can give its read a longer budget.
 	SlowCommandTimeout time.Duration
 	Tokens             ProvisionTokens
 	// GitHubRefreshInterval is how often the runtime's gh refresher ticks once it starts
@@ -507,8 +506,8 @@ type Options struct {
 	// rewritten by each refresh that finds it stale, and its gh volume projects it read-only as
 	// ghconfig.PrepushRepositoriesFile. Empty trusts none: the key holds an empty file.
 	PrepushRepositories []string
-	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and
-	// AdoptWorkingCopy, go through it.
+	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and the
+	// workspace read through a role's shim, go through it.
 	Conns runtime.Conns
 	// RepositoryCache is how the runtime makes each repository's cache (runtime.kubernetes
 	// .repository_cache, whose defaults the daemon's configuration supplies): required for

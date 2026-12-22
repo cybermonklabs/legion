@@ -40,10 +40,10 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 		return err
 	})
 	rig.standIn(waitRoot, phase.Retro, "retro")
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
-	reported := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: "implementer-claim", Text: text, Head: headTwo})
+	retroWorker := seedTaskRetroForDefect(t, rig, changeGeneration, "a", "impl-a")
+	reported := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: retroWorker, Text: text, Head: headTwo})
 	if reported.Refusal != nil || reported.Defect == nil {
-		t.Fatalf("the report in a's retro on the change = %+v, want it recorded", reported)
+		t.Fatalf("the report in a's retro on the change = %+v (refusal %+v), want it recorded", reported, reported.Refusal)
 	}
 	id := reported.Defect.Defect
 	mustTake(t, "the retro's return of a", rig.fact(intake.BackwardMove{Issue: waitRoot, Requester: claim.RoleImplementer, To: phase.Implementing,
@@ -65,7 +65,7 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 		t.Fatalf("defect %d after the return = %+v, want it carried by the change, generation %d, for a", id, row, changeGeneration)
 	}
 	mustTake(t, "the owner's stop of a", rig.fact(ownersStop(t, rig.issue(waitRoot), "a")))
-	mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, changeGeneration, 2, block("b", ""), block("c", "", "b"))))
+	mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, changeGeneration, 2, block("b", ""), keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "b"))))
 	if row := defect("after version 2 removed a"); row.carriedBy != 0 || row.merged || row.withdrawn {
 		t.Fatalf("defect %d after version 2 = %+v, want it given back: open and carried by no generation", id, row)
 	}
@@ -90,12 +90,14 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 	}
 
 	// The change opened a pull request of its own, on c's branch, so c's ready implementation moves
-	// to its merge. c's branch is read, not named: a's return took a branch for a, which the fixture
-	// seeded at its retro with none (the workflow core's move gives a task that holds none its
-	// branch), so whether c takes the issue's own branch depends on that.
+	// to its tester's step, and the tester's pass moves c to its merge. c's branch is read, not
+	// named: a's return took a branch for a, which the fixture seeded at its retro with none (the
+	// workflow core's move gives a task that holds none its branch), so whether c takes the issue's
+	// own branch depends on that.
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44,
 		Branch: tasksOf(t, rig.pool, rig.engine, waitRoot)["c"].BranchOf(waitRoot), Base: "main", HeadSHA: headTwo, Failing: []string{}})
 	taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerImplementationReady, "")
+	taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerTesterPassed, "")
 	rig.stands(waitRoot, phase.Merging, "retro")
 	rig.changeMerges(waitRoot, 44, waitLaterMerge, headTwo)
 	rig.stands(waitRoot, phase.Verifying, "testing")

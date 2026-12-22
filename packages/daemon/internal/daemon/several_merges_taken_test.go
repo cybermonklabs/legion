@@ -19,8 +19,9 @@ import (
 //
 // The fault it catches is a plan refused for the number of its tasks that no task needs or that
 // merge (its controls: plan.Supported with the release before's manySinks or manyMerges check, under
-// either of which register_plan answers 422), and a taken plan held as one stored before needs were
-// recorded (its control: the hold reading the plan's shape, under which the issue stands held).
+// either of which register_plan answers 409 PLAN_REFUSED), and a taken plan held as one stored
+// before needs were recorded (its control: the hold reading the plan's shape, under which the issue
+// stands held).
 func TestAPlanWithSeveralMergesIsTaken(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)

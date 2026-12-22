@@ -240,11 +240,10 @@ func pluginsLine(cfg config.Config) string {
 		line = fmt.Sprintf("plugins: @sjawhar/pi-legion %s @sjawhar/pi-envoy %s (from %s)",
 			api.PluginSourceOf(pair.PiLegion), api.PluginSourceOf(pair.PiEnvoy), pluginsSourceWords(source))
 	}
-	// The roles Claude Code runs here: each issue role worker_backends puts on it, Legion's in
-	// claim.Roles' order (the default steps' order), then each role of the deployment, in the
-	// file's order (config.Config.IssueRoles); the loader refuses any other.
+	// The roles Claude Code runs here: each issue role worker_backends puts on it, in claim.Roles'
+	// order (the default steps' order); the loader refuses any other.
 	var claude []string
-	for _, role := range cfg.IssueRoles() {
+	for _, role := range legionclaim.Roles {
 		if cfg.BackendFor(role) == runtime.BackendClaude {
 			claude = append(claude, string(role))
 		}
@@ -274,13 +273,14 @@ func pluginsLine(cfg config.Config) string {
 // NATS_DAEMON_SERVICE_TOKEN_FILE in its place, is set, never the token.
 // Right after it comes one line per loader warning (config.Config.Warnings) — a key the file
 // still sets that this daemon no longer reads, whether a project sets it or the file does at its
-// top level — in the words boot logs it with: what the key would have been refused for, and what
-// to change. A deprecation is the first thing an operator reads that way, and the exit stays 0,
-// since such a key is ignored and never refused. Then one line per warning boot logs of what the
-// file configures that the daemon takes and warns of (daemon.CheckStart): under kubernetes, an
-// operator pod volume named as the slot volume of an agent an issue's plan can name beside its
-// role's own, such as `state-implementer-2` (sandbox.PodVolumeWarnings), so the exit stays 0
-// there too.
+// top level, and a project's `default_steps` that leave the work of its task with no step that
+// attests it — in the words boot logs it with: what the key or the steps would have been refused
+// for, and what to change. A deprecation is the first thing an operator reads that way, and the
+// exit stays 0, since such a key is ignored and such steps taken, never refused. Then one line per
+// warning boot logs of what the file configures that the daemon takes and warns of
+// (daemon.CheckStart): under kubernetes, an operator pod volume named as the slot volume of an
+// agent an issue's plan can name beside its role's own, such as `state-implementer-2`
+// (sandbox.PodVolumeWarnings), so the exit stays 0 there too.
 // Then per project, in key order: one line naming its `production_check` and what the word
 // decides (productionCheckLine), so an operator reads back which projects open a production
 // check at a merge, one naming its `default_steps` (defaultStepsLine), so an operator reads back
@@ -288,13 +288,10 @@ func pluginsLine(cfg config.Config) string {
 // `watched_workflows` names entries, one naming each entry with the events it resolved to
 // (watchedWorkflowsLine); a project that names none prints no such line. After them, one line
 // naming the models a role an owner's plan defines may name (modelsLine of
-// config.Config.ListedModels): the file's `models`, then each model a role of `roles` names, the
-// list the owner is told and register_plan judges a plan by. Then, where the file sets
-// `plan_guidance`, one line naming the path boot reads the owners' guidance from and who carries
-// it (planGuidanceLine); a file that sets none prints no such line. Then one line per role the
-// deployment defines in `roles`, in the file's order (roleLine): its type, its model, the GitHub
-// App it names and its prompt file, which the check reads as boot does (config.ReadRolePrompt,
-// through daemon.CheckStart). After them, one line per configured repository rename
+// config.Config.ListedModels): the file's `models`, the list the owner is told and register_plan
+// judges a plan by. Then, where the file sets `plan_guidance`, one line naming the path boot reads
+// the owners' guidance from and who carries it (planGuidanceLine); a file that sets none prints no
+// such line. After them, one line per configured repository rename
 // (`repository_renames`), so an operator reads back what the daemon will treat as one repository
 // before a transfer moves the events onto the new name; a file that configures none prints no
 // such line. Then one line per deployment capability the file alone leaves open, in the words
@@ -367,9 +364,6 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	if line, ok := planGuidanceLine(cfg); ok {
 		fmt.Fprintln(stdout, line)
 	}
-	for _, role := range cfg.Roles {
-		fmt.Fprintln(stdout, roleLine(role))
-	}
 	for _, rename := range cfg.RepositoryRenames.Pairs() {
 		fmt.Fprintf(stdout, "repository rename: %s and %s are one repository wherever the daemon compares a name; keep the pair configured for as long as any record names %s\n",
 			rename.From, rename.To, rename.From)
@@ -440,24 +434,13 @@ func productionCheckLine(key string, project config.Project) string {
 // modelsLine is `legion config check`'s line for the models a role an owner's plan defines may
 // name (config.Config.ListedModels), in their order, or `none` where there is no such model. Each
 // is shown as the state's settings show it (config.Config.ModelsShown), so a token pasted where a
-// model goes is named by its key here too, as on the role's own line (roleLine).
+// model goes is named by its entry here too (`models entry <n>`).
 func modelsLine(cfg config.Config) string {
 	models := cfg.ModelsShown()
 	if len(models) == 0 {
 		return "models: none"
 	}
 	return "models: " + strings.Join(models, ", ")
-}
-
-// roleLine is `legion config check`'s line for one role of `roles`: its type, its model (the
-// overlay's default where the file names none, and its key where it holds a token's run,
-// config.Role.ModelShown), the GitHub App it names and its prompt file as the loader resolved it.
-func roleLine(role config.Role) string {
-	model := role.ModelShown()
-	if model == "" {
-		model = "the overlay's default"
-	}
-	return fmt.Sprintf("roles.%s: type %s, model %s, App %s, prompt %s", role.Name, role.Type, model, role.GitHubApp, role.PromptFile)
 }
 
 // controllerAccountLine is `legion config check`'s line for runtime.kubernetes.pod.controller_service_account,
@@ -853,7 +836,10 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 // issue nobody has finished for (api.Admission.Blocked), the ones it has still to start and the
 // ones it started that gave their slot back for the wait: how many, and each by
 // issue with what it waits on, in the state's own key order. Nothing here is the daemon's to
-// clear — a blocker is finished in Dispatch by a person — so the line names them and stops.
+// clear — a blocker is finished in Dispatch by a person — so the line names them and stops. An
+// issue in a blocked_by cycle (api.BlockedIssue.Cycle) is named with ` cycle <issue>` after what
+// it waits on, as the plugin's `read_state` summary names it: no wait of the two ends such a
+// cycle by itself, only a person's act.
 func blockedSummary(blocked []api.BlockedIssue) string {
 	if len(blocked) == 0 {
 		return "blocked on Dispatch links: none"
@@ -861,6 +847,9 @@ func blockedSummary(blocked []api.BlockedIssue) string {
 	waits := make([]string, len(blocked))
 	for i, issue := range blocked {
 		waits[i] = issue.Issue + " waits on " + strings.Join(issue.BlockedBy, ", ")
+		if issue.Cycle != "" {
+			waits[i] += " cycle " + issue.Cycle
+		}
 	}
 	return fmt.Sprintf("blocked on Dispatch links: %d — %s", len(blocked), strings.Join(waits, "; "))
 }

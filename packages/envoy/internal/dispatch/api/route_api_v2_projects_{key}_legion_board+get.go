@@ -30,7 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Read: readNoHistory,
 		Description: "The Legion board of the project its path names, from what Dispatch recorded of that project's daemon and the stored per-issue Legion facts. " +
 			"The legion view on /ws/live sends the same body and pushes changes. The dashboard does not display the board. " +
-			"The board has " + legionBoardColumnsText + ". The step column holds an issue at a step of a role the deployment defines, " +
+			"The board has " + legionBoardColumnsText + ". The step column holds an issue at a step of a role its plan defines, " +
 			"and the verifying column a merged issue whose close waits for the checks of its Verification document. " +
 			"Each card gives its issue key, title, priority, resolved_priority (its own priority, else that of the nearest ancestor with a priority), " +
 			"priority_from (the key of that ancestor, or null for its own priority), phase, phase start time, slot, and roles now in a turn. " +
@@ -64,7 +64,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"facts. The header also gives facts_cursor_age_seconds. facts_cursor_age_seconds measures the " +
 			"deployment-wide facts consumer and is null when it has not committed a cursor. If the consumer holds " +
 			"an observation with a timestamp ahead of its pass, the observation cursor's stamp does not advance. " +
-			"The age grows from the last pass that held no such observation. " +
+			"The age grows from the last pass that held no such observation, and from the last pass that read a " +
+			"page: a pass that finds every feed at its head writes no stamp. " +
 			"The header gives p0_holders, the daemon's count of P0 holders, whose slots do not count toward the cap. " +
 			"It is null, not zero, when the daemon's newest recorded state gives no count. " +
 			"404 LEGION_NOT_CONFIGURED when the project names no daemon, 400 INVALID_PROJECT for a key that is not a project key, " +

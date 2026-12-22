@@ -216,16 +216,33 @@ func (e *Engine) defectIssue(ctx context.Context, tx pgx.Tx, key, did string) (r
 	return *issue, nil, nil
 }
 
+// mayReportDefect says whether fact's caller may report a defect of issue, which stands past its
+// task's last step: the worker of its open retro, the merger by its own merge run
+// (mergerMayReportDefect), and the architect that owns the issue by the rule of sign_off from retro
+// on, a hold included.
 func (e *Engine) mayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DefectReport) (bool, error) {
-	switch fact.Role {
-	case claim.RoleImplementer:
-		if issue.Phase == phase.Retro {
-			return true, nil
-		}
-	case claim.RoleMerger:
-		return e.mergerMayReportDefect(ctx, tx, issue, fact.By)
-	case claim.RoleArchitect:
+	if fact.Role == claim.RoleArchitect {
 		return e.ownsBySignOff(ctx, tx, fact.By, issue)
+	}
+	if fact.Role == claim.RoleMerger {
+		ok, err := e.mergerMayReportDefect(ctx, tx, issue, fact.By)
+		if err != nil || ok || issue.Phase != phase.Retro {
+			return ok, err
+		}
+	}
+	if issue.Phase == phase.Retro {
+		runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return false, err
+		}
+		for i := range runs {
+			run := &runs[i]
+			if run.Ref.Generation() == issue.Generation && run.Ref.Kind() == record.PlaceRetro {
+				return fact.By == run.Claim, nil
+			}
+		}
+		// A legacy retro without a run record belongs to the issue's implementer.
+		return fact.Role == claim.RoleImplementer, nil
 	}
 	if fact.By == "" {
 		return false, nil

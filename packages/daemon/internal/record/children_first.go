@@ -83,7 +83,7 @@ func StartedParents(issues []Issue, owed map[string]OwedStart) []string {
 
 // OpenChildHolds says whether p is a phase whose start an open Dispatch child of the issue holds
 // once its phases have started (dispatch://INFRA-3320 R9): planning through accepting, and step,
-// where a role the deployment defines works a step of the task between them. The
+// where a role the issue's plan defines works a step of the task between them. The
 // issue's first phase is not among the starts it reaches — that start is the admission line's
 // (ChildrenFirstCandidates, workflow's StartFirstPhase) — nor retro and merging, which start once
 // the daemon has accepted the issue (AcceptedPhase), after its children. The workflow's guard on
@@ -443,11 +443,12 @@ func judgeChildren(ctx context.Context, tx pgx.Tx, store Store, project string, 
 // ChildWaitRows is the children-first waits as the rows the state's `blocked` and a tick
 // controller notice carry. Each waiting parent gives one row naming the open children under it,
 // and each cycle among them gives a second row, naming the child and the ancestor its own
-// blocked_by link holds it under: the link is a fact about the child, not about the parent, and
-// a reader that saw only the parent's row would have no way to tell a child nobody has released
-// from one that can never be released at all. The architect's notice says the same two things in
-// words (ChildCycleReason). They are built from the judgement the line is held by, so what a
-// reader sees is what the decider decided.
+// blocked_by link holds it under, with that ancestor named as the cycle (BlockedIssue.Cycle): the
+// link is a fact about the child, not about the parent, and a reader that saw only the parent's
+// row, or a child's row that names its blocker alone, would have no way to tell a child nobody has
+// released, or one that waits on an issue that will finish, from one that can never be released at
+// all. The architect's notice says the same two things in words (ChildCycleReason). They are built
+// from the judgement the line is held by, so what a reader sees is what the decider decided.
 func ChildWaitRows(waits map[string]ChildWait) []BlockedIssue {
 	rows := make([]BlockedIssue, 0, len(waits))
 	for parent, wait := range waits {
@@ -455,7 +456,7 @@ func ChildWaitRows(waits map[string]ChildWait) []BlockedIssue {
 		for _, child := range wait.Open {
 			by = append(by, child.Key)
 			if child.Cycle != "" {
-				rows = append(rows, BlockedIssue{Issue: child.Key, BlockedBy: []string{child.Cycle}})
+				rows = append(rows, BlockedIssue{Issue: child.Key, BlockedBy: []string{child.Cycle}, Cycle: child.Cycle})
 			}
 		}
 		rows = append(rows, BlockedIssue{Issue: parent, BlockedBy: by})
