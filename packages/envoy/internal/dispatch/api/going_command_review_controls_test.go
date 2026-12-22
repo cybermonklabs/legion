@@ -394,7 +394,7 @@ func TestKeyedReversalAgreesWithFirstReceiptVisibility(t *testing.T) {
 			rows := []int{0}
 			var sibling string
 			if tc.mixed {
-				sibling = createTestIssue(t, w.alice, commandWitnessProject, "Public sibling")
+				sibling = w.newChild(t, "Public sibling", "")
 				changes = append(changes, e4Rename(t, sibling, "Renamed sibling"))
 				ticks = append(ticks, commandTick{Row: 1, Tick: true})
 				rows = append(rows, 1)
