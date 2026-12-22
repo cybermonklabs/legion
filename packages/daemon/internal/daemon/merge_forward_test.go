@@ -144,8 +144,9 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		reportNoticeTakenBy(t, runner, copies[0], held, runner.now())
 		runNoticeRuntime(t, runner)
 		drainAt(t, runner, 20*time.Minute, "a later pass after the take")
-		if attempts, _ := publisher.snapshot(); attempts != tries || outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeForward) != 0 {
-			t.Fatalf("after the take there were %d publish attempts (%d before it) or the ask is still queued; want no further publish and no ask row", attempts, tries)
+		if attempts, after := publisher.snapshot(); attempts != tries || outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeForward) != 0 {
+			t.Fatalf("after the take there were %d publish attempts (%d before it; stored %+v, kept %+v) or the ask is still queued (%d rows: %q); want no further publish and no ask row",
+				attempts, tries, after, publisher.keptCopies(), outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeForward), standingRows(t, pool))
 		}
 		if lines := loggedLines(t, logs.String(), mergeForwardDelivered); len(lines) != 1 || lines[0]["step"] != string(record.MergeForwardAsk) ||
 			lines[0]["role"] != string(claim.RoleImplementer) || lines[0]["head"] != "sha-1" {
