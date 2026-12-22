@@ -71,7 +71,7 @@ var (
 	identifierKeywordFillWrites  = []string{"search_text_versions"}
 	identifierIssueVersionWrites = []string{"search_text_versions_spec"}
 	// The display trees a write stores for the texts it committed (api's storeDisplayTreesIn, on a
-	// goroutine of its own where storeTreesDetached exists). At B 9021eea7 and H a document write
+	// goroutine of its own where storeTreesDetached exists). At B da72fb0f and H a document write
 	// stores none, and the first display read of its text stores it (api/text_trees.go:39-40); W's
 	// stores its version's tree (docs' storeVersionTrees).
 	identifierDisplayTreeWrites = []string{"text_trees"}
@@ -302,7 +302,7 @@ var identifierRouteWriteTables = map[string][][]string{
 	"POST /api/v1/projects/{key}/artifacts/{slug}/versions": append(slices.Clone(identifierDocumentVersion), identifierDocumentEventWrites),
 	"POST /api/v1/agents/{session_id}/artifacts":            {identifierVersionQuestionWrites, identifierVersionCountWrites},
 	"POST /api/v2/agents/{session_id}/artifacts":            {identifierVersionQuestionWrites, identifierVersionCountWrites},
-	// An untouched document's removal deletes its rows at W, B 9021eea7 and H (api's removeArtifact,
+	// An untouched document's removal deletes its rows at W, B da72fb0f and H (api's removeArtifact,
 	// api/artifact_removal.go:226 at B and H), its versions and appended updates with it. At B and H
 	// the version delete's trigger moves its version count and the artifacts row's delete cascades it
 	// (migration 20261203071000:56), that delete's trigger queues the owner repair of its blocks

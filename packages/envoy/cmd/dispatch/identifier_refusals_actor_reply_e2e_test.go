@@ -153,7 +153,7 @@ func actorReplyDirectRoot(session, body string) *identifierWToBDirectRoot {
 // branch's seed sent (seed) and the route's class, never from B's answer or rows; nil for a step
 // that answers no write of its own: the LF and CRLF spellings, which name no session that may
 // reply (403 REPLY_FORBIDDEN), and the replay, which answers the audience the first write stored
-// (actorStoredAudience). At B 58d974a3:
+// (actorStoredAudience). At B da72fb0f:
 //
 //   - A first reply appends one event: comment.answered (api/comment_delivery.go:2261-2263) or
 //     message.answered (insertSessionReply, api/message_delivery.go:1740). No session is routed or
@@ -1527,7 +1527,7 @@ func actorTestHoldsPrediction(t *testing.T, rule string, person bool, events int
 
 // TestActorReplyStepsTakeTheRecipientsTheirSeedsPredict holds each kind of reply step W-to-B to the
 // write_recipients its stack's seeds predict (actorReplyPrediction), through the comparison the
-// family makes of the step (actorCompareStep), with the answers and window events B 58d974a3 gives
+// family makes of the step (actorCompareStep), with the answers and window events B da72fb0f gives
 // it: a first reply in an issue's thread, to a comment or a message, which names the root's author;
 // a first reply to a direct message, by the session it targets or by that session's successor,
 // which names its author, also where the message is a '/' command no session took as its turn,

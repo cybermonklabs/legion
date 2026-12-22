@@ -203,7 +203,7 @@ func (s *identifierRoleStack) servingSince() (time.Time, error) {
 
 // identifierUnfoldableMessage is the line a Dispatch process logs once for each fold point of a
 // room whose rows a compaction found do not fold (recordUnfoldable, compaction.go:375-376 at W
-// 6cece6d2, B 9021eea7 and H, on misreadWarning, persistence.go:26 at W, :27 at B and H), naming the
+// 6cece6d2, B da72fb0f and H, on misreadWarning, persistence.go:26 at W, :27 at B and H), naming the
 // room.
 const identifierUnfoldableMessage = "dispatch: a document's stored updates do not fold into a state that reads back as them; compaction leaves them as stored"
 

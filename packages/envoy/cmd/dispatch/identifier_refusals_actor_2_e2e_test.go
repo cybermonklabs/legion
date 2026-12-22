@@ -1619,7 +1619,7 @@ func actorOwnSessStateProvenance(t *testing.T, h *identifierRefusalsHarness, ent
 	}
 }
 
-// The source bound on the two unreached own-session states, at B 9021eea7 with the matching W
+// The source bound on the two unreached own-session states, at B da72fb0f with the matching W
 // 6cece6d2 lines.
 const (
 	actorOwnSessCachedBound = "unsubscribeSession reads the interest of the untrimmed path session (internal/dispatch/api/subscribers.go:620-621 at B, :381 at W) " +

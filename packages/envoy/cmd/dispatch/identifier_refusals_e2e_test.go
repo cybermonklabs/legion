@@ -4598,7 +4598,7 @@ func (s *identifierRoleStack) settlePartitions(ctx context.Context) (identifierP
 // step, BuildMeaningVectorIndexes (api/meaning_vectors_indexes.go:28), which this does not run.
 // The step this binary holds is the one B's process runs: the store package, the function
 // meaning_vectors_partition_name (migration 20261212052520:29-32) and go.mod are byte for byte the
-// same at B 9021eea7 and H.
+// same at B da72fb0f and H.
 func (s *identifierRoleStack) ensurePartitions(ctx context.Context) error {
 	opened, err := store.Open(ctx, s.DatabaseURL)
 	if err != nil {
