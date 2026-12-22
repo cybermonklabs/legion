@@ -218,6 +218,9 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
     modSocketScratch("ce-reopen-"),
     { abandoned: UNCANCELLABLE },
   )
+  // Added before the server's release, so releaseTogether, which starts the last added first, has
+  // sent the server its kill before this removal starts. Bun's recursive rm (measured on 1.4.4)
+  // removes again until the directory is gone, the entries a dying server adds while it walks too.
   releases.push(async () => {
     await settledNaming(
       `the removal of the state directory ${stateDirectory}`,
