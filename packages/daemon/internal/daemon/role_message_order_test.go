@@ -110,7 +110,11 @@ func TestOutboxHeldRoleMessagesDrainInOrderWithoutWaitingOutTheirBackoff(t *test
 		if _, queued := due(row); !queued {
 			t.Fatalf("row %d finished on storage; want it held until Envoy reports the take", row.ID)
 		}
-		applyNoticeRuntimeReport(t, runner, intake.NoticeReportTaken, string(token), row.ID)
+		delivered := publisher.delivered()
+		if len(delivered) != i+1 || delivered[i].topic != notify.RoleTopicPrefix+string(token) || delivered[i].message != bodies[i] {
+			t.Fatalf("stored publishes after row %d = %+v, want %d ending with %q on the implementer's topic", row.ID, delivered, i+1, bodies[i])
+		}
+		applyNoticeRuntimeReport(t, runner, intake.NoticeReportTaken, string(token), delivered[i].key)
 		if err := runner.runRow(ctx, row); err != nil {
 			t.Fatalf("run row %d after Envoy took the message: %v", row.ID, err)
 		}

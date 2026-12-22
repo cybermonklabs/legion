@@ -32,6 +32,7 @@ func TestNoticeProofCanShortenKeepWithoutChangingTheDefault(t *testing.T) {
 			id := r.queue(issue, phaseFinished)
 			key := fmt.Sprintf("legion/LEGION/outbox/%d/%d", id, rowCreatedAt(t, r.pool, id).UnixMicro())
 			r.run()
+			published := r.toldOnce(topic, phaseFinished.Kind)
 			if got := r.listener.keepsTo(topic); !slices.Equal(got, []time.Duration{tc.want}) {
 				t.Fatalf("requested keep durations = %v; want one publish with %s", got, tc.want)
 			}
@@ -41,7 +42,7 @@ func TestNoticeProofCanShortenKeepWithoutChangingTheDefault(t *testing.T) {
 				t.Fatalf("waiting for Envoy republished the kept notice: %v", got)
 			}
 			r.clock = r.clock.Add(time.Millisecond)
-			r.report(intake.NoticeReportExpired, topic, id)
+			r.report(intake.NoticeReportExpired, topic, published.key)
 			if posts := r.dispatch.postsOn(issue); len(posts) != 1 {
 				t.Fatalf("after expiry: %d issue posts, want one", len(posts))
 			}

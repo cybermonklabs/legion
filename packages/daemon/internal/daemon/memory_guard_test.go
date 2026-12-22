@@ -98,7 +98,7 @@ func appliedMemoryGuardKills(t *testing.T, pool *store.Pool, eventID string) int
 func memoryGuardNoteRunner(t *testing.T, pool *store.Pool, token claim.Token) (*outbox, *outboxPublisher) {
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: memoryGuardIssue,
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: memoryGuardIssue,
 		Issue: memoryGuardIssue, Role: claim.RoleTester, State: supervise.StateWorking, Session: "ses_tester"}, ""); err != nil {
 		t.Fatalf("create the tester's claim: %v", err)
 	}

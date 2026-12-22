@@ -29,7 +29,7 @@ func (unavailableHolds) HoldSessions(context.Context, string, claim.Token, []sup
 	return nil, errors.New("hold store unavailable")
 }
 
-func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string) heldTopicResult {
+func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario string) heldTopicResult {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -76,17 +76,13 @@ func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string
 	topic := notify.RoleTopicPrefix + string(token)
 	message := ""
 	for attempt := range 2 {
-		if operation == "publish" {
-			_, err = runner.publishTo(ctx, topic, "message", "payload", "dedupe")
-		} else {
-			_, err = runner.publishKept(ctx, topic, "message", "payload", "dedupe")
-		}
+		_, err = runner.publishKeptNotice(ctx, topic, "message", "payload", "dedupe", noticeKeep)
 		current := ""
 		if err != nil {
 			current = err.Error()
 		}
 		if attempt != 0 && current != message {
-			t.Fatalf("second %s answered %q, first answered %q", operation, current, message)
+			t.Fatalf("second publish answered %q, first answered %q", current, message)
 		}
 		message = current
 	}
@@ -104,34 +100,32 @@ func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string
 func TestRetiredHeldTopicMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []string{"missing", "free", "held elsewhere", "invalid", "store failure"} {
-		for _, operation := range []string{"publish", "publish kept"} {
-			t.Run(scenario+"/"+operation, func(t *testing.T) {
-				retained := retiredHeldTopicOutcome(t, true, scenario, operation)
-				evicted := retiredHeldTopicOutcome(t, false, scenario, operation)
-				if !reflect.DeepEqual(retained, evicted) {
-					t.Fatalf("retained: %+v\nevicted: %+v", retained, evicted)
+		t.Run(scenario, func(t *testing.T) {
+			retained := retiredHeldTopicOutcome(t, true, scenario)
+			evicted := retiredHeldTopicOutcome(t, false, scenario)
+			if !reflect.DeepEqual(retained, evicted) {
+				t.Fatalf("retained: %+v\nevicted: %+v", retained, evicted)
+			}
+			if scenario == "held elsewhere" || scenario == "invalid" {
+				if !evicted.refused || evicted.attempts != 0 ||
+					strings.Count(evicted.log, "outbox: not publishing to a claim") != 1 {
+					t.Fatalf("%s: %+v, want refusal before publication and one warning", scenario, evicted)
 				}
-				if scenario == "held elsewhere" || scenario == "invalid" {
-					if !evicted.refused || evicted.attempts != 0 ||
-						strings.Count(evicted.log, "outbox: not publishing to a claim") != 1 {
-						t.Fatalf("%s: %+v, want refusal before publication and one warning", scenario, evicted)
-					}
-				} else if scenario == "store failure" {
-					if evicted.refused || evicted.attempts != 0 || !strings.Contains(evicted.err, "hold store unavailable") {
-						t.Fatalf("%s: %+v, want the store error before publication", scenario, evicted)
-					}
-				} else if evicted.refused || evicted.attempts != 2 {
-					t.Fatalf("%s: %+v, want two publications", scenario, evicted)
+			} else if scenario == "store failure" {
+				if evicted.refused || evicted.attempts != 0 || !strings.Contains(evicted.err, "hold store unavailable") {
+					t.Fatalf("%s: %+v, want the store error before publication", scenario, evicted)
 				}
-				if scenario == "free" {
-					want := []supervise.Hold{{Kind: supervise.HoldSessionID, Name: "ses-shared"}}
-					if !reflect.DeepEqual(evicted.holds, want) {
-						t.Fatalf("free recorded session holds = %+v, want %+v", evicted.holds, want)
-					}
-				} else if len(evicted.holds) != 0 {
-					t.Fatalf("%s: unexpected session holds %+v", scenario, evicted.holds)
+			} else if evicted.refused || evicted.attempts != 2 {
+				t.Fatalf("%s: %+v, want two publications", scenario, evicted)
+			}
+			if scenario == "free" {
+				want := []supervise.Hold{{Kind: supervise.HoldSessionID, Name: "ses-shared"}}
+				if !reflect.DeepEqual(evicted.holds, want) {
+					t.Fatalf("free recorded session holds = %+v, want %+v", evicted.holds, want)
 				}
-			})
-		}
+			} else if len(evicted.holds) != 0 {
+				t.Fatalf("%s: unexpected session holds %+v", scenario, evicted.holds)
+			}
+		})
 	}
 }

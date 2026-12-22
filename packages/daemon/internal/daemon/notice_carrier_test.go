@@ -127,10 +127,11 @@ func testNoticeCarriersRetry(t *testing.T) {
 	topic := &pubsubStandin{refusing: true, refuseStatus: http.StatusInternalServerError}
 	runner.dispatch, runner.alerts = board, alertRouteTo(t, &logged, topic)
 	runNoticeRuntime(t, runner)
-	if len(listener.keptCopies()) != 1 {
+	kept := listener.keptCopies()
+	if len(kept) != 1 {
 		t.Fatal("Envoy did not keep one copy before the dead letter")
 	}
-	applyNoticeRuntimeReport(t, runner, intake.NoticeReportExpired, string(architect), row.ID)
+	applyNoticeRuntimeReport(t, runner, intake.NoticeReportExpired, string(architect), kept[0].key)
 	runNoticeRuntime(t, runner)
 	runNoticeRuntime(t, runner)
 	if attempts, _ := topic.state(); attempts != 1 || board.postsTo(row.Issue) != 0 {
@@ -210,10 +211,11 @@ func testNoticeControllerPublishRetries(t *testing.T) {
 	if len(board.joins) != 1 || board.joins[0].Kind != "notice-publish" || len(board.ends) != 1 || board.ends[0] != board.joins[0].Item {
 		t.Fatalf("outage joins %+v, ends %v; want one publication contribution ended on recovery", board.joins, board.ends)
 	}
-	if _, delivered := listener.snapshot(); len(delivered) != 1 || delivered[0].topic != controllerRoleTopic || outboxRows(t, pool) != 1 {
+	_, delivered := listener.snapshot()
+	if len(delivered) != 1 || delivered[0].topic != controllerRoleTopic || outboxRows(t, pool) != 1 {
 		t.Fatalf("the retry published %+v and left %d rows; want one stored on the controller's role and still awaiting take", delivered, outboxRows(t, pool))
 	}
-	applyNoticeRuntimeReport(t, runner, intake.NoticeReportTaken, legionController, id)
+	applyNoticeRuntimeReport(t, runner, intake.NoticeReportTaken, legionController, delivered[0].key)
 	runNoticeRuntime(t, runner)
 	if got := outboxRows(t, pool); got != 0 {
 		t.Fatalf("the controller's take left %d rows; want none", got)

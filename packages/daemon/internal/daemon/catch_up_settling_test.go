@@ -250,7 +250,8 @@ func TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed(t *testing.T) {
 	publisher.ranHook(t)
 
 	var told int
-	for _, published := range publisher.published() {
+	publishes := publisher.published()
+	for _, published := range publishes {
 		if strings.Contains(published.payload.(record.Notice).CatchUp.Decided, ask) {
 			told++
 		}
@@ -265,7 +266,9 @@ func TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed(t *testing.T) {
 	if left := keptDecisions(t, pool, records, "LEGION-1"); len(left) != 1 || left[0].ClaimedBy != leased.ID {
 		t.Fatalf("before the take, kept = %+v; want the decision still claimed by the actual publish", left)
 	}
-	applyNoticeRuntimeReport(t, runner, intake.NoticeReportTaken, string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect)), leased.ID)
+	role := string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect))
+	key := capturedNoticeKeyForRow(t, publishes, leased, notify.RoleTopicPrefix+role)
+	applyNoticeRuntimeReport(t, runner, intake.NoticeReportTaken, role, key)
 	toldFault := errors.New("commit of the telling did not happen")
 	runner.records = &failOneNoticeTold{Store: records, fault: toldFault}
 	if err := runner.notice(ctx, leased, payload); !errors.Is(err, toldFault) {

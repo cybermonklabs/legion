@@ -35,7 +35,7 @@ func TestAKeptNoticeTakeCreditsOnlyTheLaunchThatCouldTakeIt(t *testing.T) {
 			token := mustClaimToken(t, issue, claim.RoleTester)
 			c := supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleTester,
 				State: supervise.StateReady, Generation: 2, Session: "ses_tester", SessionFile: "/tmp/tester.jsonl"}
-			if _, _, err := r.sup.Create(t.Context(), c, ""); err != nil {
+			if _, _, err := createPinnedForTest(t, r.sup, t.Context(), c, ""); err != nil {
 				t.Fatal(err)
 			}
 			// Date the precise durable ready fact, not the supervisor's scheduling clock.
@@ -132,14 +132,14 @@ func TestASupersededChecksRedNoticeDoesNotRetryAnOldHead(t *testing.T) {
 				if len(got) != 2 || got[0].key != got[1].key {
 					t.Fatalf("for the unchanged head, got %+v, want a retry under its original key", got)
 				}
-				r.report(intake.NoticeReportTaken, topic, id)
+				r.report(intake.NoticeReportTaken, topic, got[1].key)
 			} else {
 				if _, held := r.nextAt(id); held != tc.held || len(got) != 1 {
 					t.Fatalf("after replacement, held=%t and %d sends; want held=%t and no repeat send", held, len(got), tc.held)
 				}
 				if tc.held {
 					// Rejecting another send must not withdraw a copy the listener could have stored.
-					r.report(intake.NoticeReportTaken, topic, id)
+					r.report(intake.NoticeReportTaken, topic, got[0].key)
 				}
 			}
 			if _, held := r.nextAt(id); held {

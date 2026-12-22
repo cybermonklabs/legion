@@ -89,19 +89,23 @@ func TestADatedNoticeCopyKeepsTheKeyTheStoreRecordedForItsOriginal(t *testing.T)
 	payload.ResendOf = 207
 	old, current, topic := sameNumberInDifferentNoticeStores(t, payload)
 	key := keptNoticeKey(t, current.rig.pool, payload.ResendOf, current.row.CreatedAt)
-	// A different store's publication does not prove this copy's provenance.
-	for _, tc := range []struct {
-		row  datedNoticeRow
-		want string
-	}{{old, "legion-outbox:207"}, {current, key}} {
-		f := tc.row
+	publish := func(f datedNoticeRow, want string) outboxPublish {
+		t.Helper()
 		architectClaimOn(t, f.rig.sup, f.row.Issue, supervise.StateWorking, "ses_arch")
 		f.rig.run()
-		if got := f.rig.listener.to(topic); len(got) != 1 || got[0].key != tc.want {
-			t.Fatalf("copy created at %s published %+v, want the original key %q", f.row.CreatedAt, got, tc.want)
+		got := f.rig.listener.to(topic)
+		if len(got) != 1 || got[0].key != want {
+			t.Fatalf("copy created at %s published %+v, want the original key %q", f.row.CreatedAt, got, want)
 		}
+		return got[0]
 	}
-	current.rig.report(intake.NoticeReportTaken, topic, current.row.ID)
+	// A different store's publication does not prove this copy's provenance.
+	publish(old, "legion-outbox:207")
+	published := publish(current, key)
+	if _, held := current.rig.nextAt(current.row.ID); !held {
+		t.Fatal("the dated copy did not wait for a take")
+	}
+	current.rig.report(intake.NoticeReportTaken, topic, published.key)
 	if _, held := current.rig.nextAt(current.row.ID); held {
 		t.Fatal("the dated original's take did not settle its copy")
 	}

@@ -47,7 +47,7 @@ func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
 	first := conflictRow()
 	firstKey := rowKey(t, pool, first.ID)
 	want := record.ConflictNotice(&record.PullRequest{Repo: read.Repo, Number: read.Number, HeadSHA: read.HeadSHA, Base: read.Base})
-	machine, _, err := sup.Create(t.Context(), supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
 		Token: token, Project: "legion", Tree: key, Issue: key, Role: claim.RoleTester, State: supervise.StateQueued,
 	}, "")
 	if err != nil {

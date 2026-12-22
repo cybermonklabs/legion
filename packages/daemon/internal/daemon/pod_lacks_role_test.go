@@ -489,11 +489,12 @@ func (r *lacksRoleRig) wantToldOnce(what string) {
 	if len(notices) != 1 {
 		r.t.Fatalf("%s: the controller was told %d pod-wait-held notices (%+v), want one", what, len(notices), notices)
 	}
-	row, ok := record.NoticeRowOfKey(notices[0].key)
-	if !ok {
-		r.t.Fatalf("%s: the controller's notice has no outbox key: %q", what, notices[0].key)
+	key := notices[0].key
+	row, createdAt, ok := record.ParseOutboxKey(key)
+	if !ok || createdAt.IsZero() {
+		r.t.Fatalf("%s: the controller's notice has no dated outbox key: %q", what, key)
 	}
-	read, found, err := store.PublishedControllerNotice(r.ctx, r.pool, r.cfg.Project, row, r.clock.Now())
+	read, found, err := store.PublishedControllerNotice(r.ctx, r.pool, r.cfg.Project, row, key, r.clock.Now())
 	if err != nil || !found || read.Issue != r.issue {
 		r.t.Fatalf("%s: read back notice %s of %s: issue %q, found %t, error %v", what, notices[0].key, r.issue, read.Issue, found, err)
 	}

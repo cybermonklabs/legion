@@ -26,7 +26,7 @@ type roleNotice struct {
 	// what names the message in the row's waits and log lines.
 	what    string
 	message string
-	// key is the publish's dedupe key; "" is the row's own (record.OutboxKey).
+	// key overrides the row's dated wire key (record.OutboxPublishKey).
 	key    string
 	fields []any
 	// hold is what holds a publish to the role's session at an attempt, nil holding nothing: a wait

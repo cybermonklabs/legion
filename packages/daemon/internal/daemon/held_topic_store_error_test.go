@@ -40,7 +40,7 @@ func TestEvictedHeldTopicDoesNotPublishWhenClaimReadFails(t *testing.T) {
 	runner := &outbox{supervisor: sup, project: "legion", log: quietLogger(), notices: publisher}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	_, err = runner.publishTo(cancelled, notify.RoleTopicPrefix+string(token), "message", "payload", "dedupe")
+	_, err = runner.publishKeptNotice(cancelled, notify.RoleTopicPrefix+string(token), "message", "payload", "dedupe", noticeKeep)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("publication after the claim read failed = %v, want context cancellation", err)
 	}

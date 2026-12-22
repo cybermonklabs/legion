@@ -32,7 +32,7 @@ func TestALeftPodDeclineDoesNotStartAClaimOrBypassAPause(t *testing.T) {
 			putOutboxIssue(t, r.pool, r.records, closeWaitChild(phase.Done, "backlog"))
 			token := mustClaimToken(t, issue, claim.RolePlanner)
 			if c.state != "" {
-				if _, _, err := r.sup.Create(t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: issue,
+				if _, _, err := createPinnedForTest(t, r.sup, t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: issue,
 					Role: claim.RolePlanner, State: c.state, Session: "ses_planner"}, ""); err != nil {
 					t.Fatal(err)
 				}
@@ -84,7 +84,7 @@ func TestALiveOnlyNoticeDoesNotChangeAnotherNoticesEligibility(t *testing.T) {
 	r := newCoreRig(t, false, false)
 	token := mustClaimToken(t, issue, claim.RolePlanner)
 	topic := notify.RoleTopicPrefix + string(token)
-	if _, _, err := r.sup.Create(t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1",
+	if _, _, err := createPinnedForTest(t, r.sup, t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1",
 		Issue: issue, Role: claim.RolePlanner, State: supervise.StateWorking, Session: session}, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestALiveOnlyNoticeDoesNotChangeAnotherNoticesEligibility(t *testing.T) {
 	if _, found := outboxRowOf(t, r.pool, liveOnly); !found {
 		t.Fatalf("live-only notice %d finished without a take when the issue left the workflow", liveOnly)
 	}
-	r.report(intake.NoticeReportTaken, topic, liveOnly)
+	r.report(intake.NoticeReportTaken, topic, sent[1].key)
 	if _, found := outboxRowOf(t, r.pool, liveOnly); found {
 		t.Fatalf("live-only notice %d remains after its exact take", liveOnly)
 	}
@@ -130,21 +130,22 @@ func TestALiveOnlyFallbackDoesNotFinishAnOrdinaryNoticeToAReleasedRole(t *testin
 	topic := notify.RoleTopicPrefix + string(token)
 	held := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: issue,
 		Role: claim.RolePlanner, Generation: 1, State: supervise.StateIdle, Session: session}
-	if _, _, err := r.sup.Create(t.Context(), held, ""); err != nil {
+	if _, _, err := createPinnedForTest(t, r.sup, t.Context(), held, ""); err != nil {
 		t.Fatal(err)
 	}
 	r.listener.holds(string(token), session)
 	liveOnly := r.queue(issue, record.RoleMessage{Role: string(token), CloseTurnStop: true, Body: "Stop the phase work of this turn."})
 	ordinary := r.queue(issue, record.CapPrompt{Claim: token, Role: claim.RolePlanner, Body: "Read the ordinary prompt."})
 	r.run()
-	if sent := r.listener.to(topic); len(sent) != 2 || sent[0].key != rowKey(t, r.pool, liveOnly) || sent[1].key != rowKey(t, r.pool, ordinary) {
+	sent := r.listener.to(topic)
+	if len(sent) != 2 || sent[0].key != rowKey(t, r.pool, liveOnly) || sent[1].key != rowKey(t, r.pool, ordinary) {
 		t.Fatalf("before release: stored %+v; want both notices under their original keys", sent)
 	}
 
 	// Recover the same claim as an idle release left it, while the original copies still await takes.
 	released, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	held.State, held.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByReleased
-	if _, _, err := released.Create(t.Context(), held, ""); err != nil {
+	if _, _, err := createPinnedForTest(t, released, t.Context(), held, ""); err != nil {
 		t.Fatal(err)
 	}
 	r.runner.supervisor = released
@@ -162,7 +163,7 @@ func TestALiveOnlyFallbackDoesNotFinishAnOrdinaryNoticeToAReleasedRole(t *testin
 	if _, pending := outboxRowOf(t, r.pool, ordinary); !pending {
 		t.Fatalf("ordinary notice %d ended before its delayed take", ordinary)
 	}
-	r.report(intake.NoticeReportTaken, topic, ordinary)
+	r.report(intake.NoticeReportTaken, topic, sent[1].key)
 	if posts := r.dispatch.postsOn(issue); len(posts) != 1 {
 		t.Fatalf("issue fallback after the delayed take = %q, want only the live-only notice %d", posts, liveOnly)
 	}

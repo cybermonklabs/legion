@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/notice"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -59,10 +60,11 @@ func TestTheRowOfAPublishedNoticeRunsAgainByTheCoresBound(t *testing.T) {
 	runner, listener, row, clock, arch := noticeRuntimeFixture(t, true)
 	sent := *clock
 	runNoticeRuntime(t, runner)
-	if held := listener.keptCopies(); len(held) != 1 {
+	held := listener.keptCopies()
+	if len(held) != 1 {
 		t.Fatalf("Envoy kept %d copies: want one 202 before checking the deadline", len(held))
 	}
-	applyNoticeRuntimeReport(t, runner, intake.NoticeReportTaken, legionController, row.ID)
+	applyNoticeRuntimeReport(t, runner, intake.NoticeReportTaken, legionController, held[0].key)
 	if got := outboxRows(t, runner.pool); got != 1 {
 		t.Fatalf("the other recipient's take left %d rows; the architect's notice must stay held", got)
 	}
@@ -76,7 +78,7 @@ func TestTheRowOfAPublishedNoticeRunsAgainByTheCoresBound(t *testing.T) {
 	if !due.Equal(bound) {
 		t.Fatalf("notice due %s, want %s (initial send plus keep and expiry lag)", due, bound)
 	}
-	applyNoticeRuntimeReport(t, runner, intake.NoticeReportTaken, string(arch), row.ID)
+	applyNoticeRuntimeReport(t, runner, intake.NoticeReportTaken, string(arch), held[0].key)
 	runNoticeRuntime(t, runner)
 	if got := outboxRows(t, runner.pool); got != 0 {
 		t.Fatalf("the take receipt left %d outbox rows; want none", got)
@@ -190,18 +192,32 @@ func runNoticeRuntime(t *testing.T, runner *outbox) {
 	}
 }
 
-func applyNoticeRuntimeReport(t *testing.T, runner *outbox, kind, role string, row int64) {
+func applyNoticeRuntimeReport(t *testing.T, runner *outbox, kind, role, key string) {
 	t.Helper()
-	fact := intake.NoticeReport{Kind: kind, Role: role, Key: receiptKey(t, runner.pool, row), At: runner.now()}
+	fact := intake.NoticeReport{Kind: kind, Role: role, Key: key, At: runner.now()}
 	if _, err := intake.ApplyFact(t.Context(), runner.pool, "envoy", kind+"/"+role+"/"+fact.Key, fact, noticeReports{r: runner}); err != nil {
 		t.Fatalf("apply the notice report: %v", err)
 	}
 }
 
+func capturedNoticeKeyForRow(t *testing.T, publishes []outboxPublish, row record.OutboxRow, topic string) string {
+	t.Helper()
+	for _, publish := range publishes {
+		id, at, ok := record.ParseOutboxKey(publish.key)
+		if ok && id == row.ID && at.Equal(row.CreatedAt) && publish.topic == topic {
+			return publish.key
+		}
+	}
+	t.Fatalf("no stored publish for row %d created at %s on %s in %+v", row.ID, row.CreatedAt, topic, publishes)
+	return ""
+}
+
 // takeHeldNotice uses the trusted intake receipt for the fixture's actual stored publish.
 func takeHeldNotice(t *testing.T, runner *outbox, row record.OutboxRow, held heldMessage) {
 	t.Helper()
-	applyNoticeRuntimeReport(t, runner, intake.NoticeReportTaken, string(held.token), row.ID)
+	role := string(held.token)
+	key := capturedNoticeKeyForRow(t, deliveredBy(runner.notices), row, notify.RoleTopicPrefix+role)
+	applyNoticeRuntimeReport(t, runner, intake.NoticeReportTaken, role, key)
 	if err := runner.deliverHeld(t.Context(), row, held); err != nil {
 		t.Fatalf("settle the held row after its Envoy receipt: %v", err)
 	}

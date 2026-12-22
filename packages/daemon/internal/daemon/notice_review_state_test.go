@@ -37,7 +37,7 @@ func TestALegacyParkedRequestAlreadyRaisedWaitsForItsTakeAfterApproval(t *testin
 		Actor: "user:alice", Reason: "Name the rollback.", Version: 3, Artifact: "artifact-1", Review: record.EventMark{Seq: 8, At: r.clock}})
 	r.run()
 	topic := architectTopic(t, issue)
-	r.toldOnce(topic, "parked-decision")
+	published := r.toldOnce(topic, "parked-decision")
 	if _, held := r.nextAt(id); !held {
 		t.Fatal("Envoy stored the request, but the row already ended before the take")
 	}
@@ -50,7 +50,7 @@ func TestALegacyParkedRequestAlreadyRaisedWaitsForItsTakeAfterApproval(t *testin
 		t.Fatal("a later approval removed an already raised request before Envoy's take or expiry")
 	}
 	r.toldOnce(topic, "parked-decision")
-	r.report(intake.NoticeReportTaken, topic, id)
+	r.report(intake.NoticeReportTaken, topic, published.key)
 	if _, held := r.nextAt(id); held {
 		t.Fatal("the taken request still has an outbox row")
 	}

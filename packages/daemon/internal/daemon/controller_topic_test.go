@@ -183,7 +183,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 		t.Fatal(err)
 	}
 	const architectSession = "ses-run-out-architect"
-	if _, created, err := sup.Create(t.Context(), supervise.Claim{Token: heldArchitect, Project: token, Tree: held, Issue: held,
+	if _, created, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{Token: heldArchitect, Project: token, Tree: held, Issue: held,
 		Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: supervise.StateIdle, Session: architectSession}, ""); err != nil || !created {
 		t.Fatalf("supply a new working architect of %s: created %t, error %v", held, created, err)
 	}

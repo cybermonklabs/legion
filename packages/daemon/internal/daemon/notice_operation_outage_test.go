@@ -48,7 +48,7 @@ func TestNoticePublishFailureSharesProjectOutage(t *testing.T) {
 			topic := architectTopic(t, noticeOutageIssue)
 			id := r.queue(noticeOutageIssue, phaseFinished)
 			const failures = 3
-			calls := serveNoticeOutagePublish(r, topic, id, failures, tc.answer)
+			calls, validatedKey := serveNoticeOutagePublish(r, topic, id, failures, tc.answer)
 
 			r.run()
 			for range failures - 1 {
@@ -79,7 +79,7 @@ func TestNoticePublishFailureSharesProjectOutage(t *testing.T) {
 					t.Fatal("the accepted HTTP answer ended the notice without a take receipt")
 				}
 				// The publish outage must already be over while this receipt is still owed.
-				r.report(intake.NoticeReportTaken, topic, id)
+				r.report(intake.NoticeReportTaken, topic, validatedKey)
 				r.run()
 				_, held = outboxRowOf(t, r.pool, id)
 			}
@@ -175,7 +175,7 @@ func TestNoticeRoutingWaitDoesNotJoinOutage(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			calls := serveNoticeOutagePublish(r, architectTopic(t, noticeOutageIssue), id, 0, answer)
+			calls, _ := serveNoticeOutagePublish(r, architectTopic(t, noticeOutageIssue), id, 0, answer)
 			r.run()
 			r.after(noticeOutageRetry)
 			r.run()
@@ -206,7 +206,7 @@ func TestNoticeRoutingWaitDoesNotJoinOutage(t *testing.T) {
 }
 
 // serveNoticeOutagePublish answers the first failures with HTTP 503, then answers with status.
-func serveNoticeOutagePublish(r *coreRig, topic string, id int64, failures int32, status int) *atomic.Int32 {
+func serveNoticeOutagePublish(r *coreRig, topic string, id int64, failures int32, status int) (*atomic.Int32, string) {
 	r.t.Helper()
 	key := rowKey(r.t, r.pool, id)
 	var calls atomic.Int32
@@ -246,7 +246,7 @@ func serveNoticeOutagePublish(r *coreRig, topic string, id int64, failures int32
 	server.Start()
 	r.t.Cleanup(server.Close)
 	r.runner.notices = notify.New(server.URL, "").WithSourceSession(dispatch.DaemonSession("LEGION"))
-	return &calls
+	return &calls, key
 }
 
 func checkNoticeOutage(t *testing.T, board *refusingNoticeBoard, id int64, cause string, closed bool) {

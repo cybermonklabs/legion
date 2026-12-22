@@ -388,7 +388,7 @@ func (f *stallReadFixture) live(role claim.Role) stallReadSession {
 		if err != nil {
 			f.t.Fatal(err)
 		}
-		machine, _, err = f.sup.Create(f.t.Context(), supervise.Claim{Token: token, Project: p, Tree: f.key,
+		machine, _, err = createPinnedForTest(f.t, f.sup, f.t.Context(), supervise.Claim{Token: token, Project: p, Tree: f.key,
 			Issue: f.key, Role: role, State: supervise.StateQueued}, "Work the seeded issue.")
 		if err != nil {
 			f.t.Fatal(err)

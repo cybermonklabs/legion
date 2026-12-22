@@ -46,7 +46,7 @@ func TestTheNoticeCoreKeepsTheHolderWhileAnyNoticeTargetsItsRole(t *testing.T) {
 	r := newCoreRig(t, false, false)
 	token := mustClaimToken(t, issue, claim.RolePlanner)
 	topic := notify.RoleTopicPrefix + string(token)
-	if _, _, err := r.sup.Create(t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1",
+	if _, _, err := createPinnedForTest(t, r.sup, t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1",
 		Issue: issue, Role: claim.RolePlanner, State: supervise.StateWorking, Session: session}, ""); err != nil {
 		t.Fatal(err)
 	}

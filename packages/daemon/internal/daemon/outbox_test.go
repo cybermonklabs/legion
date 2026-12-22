@@ -1506,10 +1506,6 @@ func TestOutboxLegacyNoticeCopyKeepsItsUndatedKeyUntilReceipt(t *testing.T) {
 	legacy.ResendOf = origin
 	id := r.queue(issue, legacy)
 	const key = "legion-outbox:10000"
-	if got := receiptKey(t, r.pool, id); got != key {
-		t.Fatalf("receipt key of legacy copy %d = %q, want %q", id, got, key)
-	}
-
 	r.run()
 	published := r.listener.to(topic)
 	if len(published) != 1 || published[0].key != key {
@@ -1652,47 +1648,6 @@ func outboxRowOf(t *testing.T, pool *store.Pool, id int64) (record.OutboxRow, bo
 		t.Fatalf("read outbox row %d: %v", id, err)
 	}
 	return row, true
-}
-
-// receiptKey returns the wire key for a report about a row still in the outbox.
-// A legacy copy uses its original undated key unless the original dated publish was recorded.
-func receiptKey(t *testing.T, pool *store.Pool, id int64) string {
-	t.Helper()
-	ctx := t.Context()
-	row := record.OutboxRow{ID: id}
-	if err := pool.QueryRow(ctx, `select kind, issue, payload, created_at from outbox where id = $1`, id).
-		Scan(&row.Kind, &row.Issue, &row.Payload, &row.CreatedAt); err != nil {
-		t.Fatalf("read the key of outbox row %d: %v", id, err)
-	}
-	switch row.Kind {
-	case record.OutboxKindUpdateAsk:
-		var ask record.UpdateAsk
-		if err := json.Unmarshal(row.Payload, &ask); err != nil {
-			t.Fatalf("read the update ask of outbox row %d: %v", id, err)
-		}
-		token, err := record.ClaimOrOwn("legion", row.Issue, ask.Role, ask.Claim)
-		if err != nil {
-			t.Fatalf("read the claim of update ask row %d: %v", id, err)
-		}
-		return record.UpdateAskKey(token, row.ID, row.CreatedAt)
-	case record.OutboxKindNotice:
-		var notice record.Notice
-		if err := json.Unmarshal(row.Payload, &notice); err != nil {
-			t.Fatalf("read the notice of outbox row %d: %v", id, err)
-		}
-		if notice.ResendOf != 0 {
-			candidate := notice.PublishKey(row)
-			kept, err := store.PublishedNoticeKeyKept(ctx, pool, candidate)
-			if err != nil {
-				t.Fatalf("look up the original publication %s: %v", candidate, err)
-			}
-			if kept {
-				return candidate
-			}
-			return record.OutboxKey(notice.ResendOf)
-		}
-	}
-	return record.OutboxPublishKey(row.ID, row.CreatedAt)
 }
 
 // noReaderObservation is the one record of a read of a pod no path can read that pool holds, the
@@ -1965,7 +1920,11 @@ func TestOutboxRoleMessagesToOneRoleArriveOldestFirst(t *testing.T) {
 		t.Fatalf("the newer row's run before the older row's receipt = %v with %d total publishes; want no new publish",
 			err, len(publisher.publishes()))
 	}
-	takePublishedNotice(t, runner, outboxPublish{topic: notify.RoleTopicPrefix + string(token), key: receiptKey(t, pool, older.ID)}, runner.now())
+	olderPublish := publisher.publishes()[1]
+	if olderPublish.topic != notify.RoleTopicPrefix+string(token) || olderPublish.key != rowKey(t, pool, older.ID) {
+		t.Fatalf("the older row was published as %+v, want its dated key and recipient", olderPublish)
+	}
+	takePublishedNotice(t, runner, olderPublish, runner.now())
 	if err := runner.execute(ctx, older); err != nil {
 		t.Fatalf("settle the older row after its take: %v", err)
 	}

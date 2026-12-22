@@ -46,9 +46,6 @@ func (r *outbox) architectNoticeJob(row record.OutboxRow, payload record.Notice,
 				}
 				owner = held.Claim
 			}
-			if err := store.KeepPublishedNoticeKey(ctx, r.pool, wireKey); err != nil {
-				return deliveryAnswer{}, fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
-			}
 			delivery, err := r.publishKeptNotice(ctx, notify.RoleTopicPrefix+role, noticeSummary(payload.Kind, row.Issue), published, wireKey, keep)
 			return deliveryAnswer{delivery: delivery, published: err}, nil
 		},

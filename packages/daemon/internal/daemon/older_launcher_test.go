@@ -734,7 +734,7 @@ func TestAForgetThroughALauncherWithoutTheLookupSaysSoInEveryText(t *testing.T) 
 			architect := mustClaimToken(t, olderLauncherIssue, claim.RoleArchitect)
 			const session = "ses_architect"
 			if tc.live {
-				if _, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: architect, Project: olderLauncherProject,
+				if _, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: architect, Project: olderLauncherProject,
 					Tree: olderLauncherIssue, Issue: olderLauncherIssue, Role: claim.RoleArchitect,
 					Generation: 1, State: supervise.StateIdle, Session: session}, ""); err != nil {
 					t.Fatalf("supervise the architect's claim: %v", err)

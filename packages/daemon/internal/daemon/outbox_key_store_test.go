@@ -132,11 +132,13 @@ func rowCreatedAt(t testing.TB, pool rowReader, id int64) time.Time {
 	return createdAt
 }
 
+// keptNoticeKey seeds the publication mark written by the pre-receipt daemon.
 func keptNoticeKey(t testing.TB, pool *store.Pool, id int64, at time.Time) string {
 	t.Helper()
 	key := record.OutboxPublishKey(id, at)
-	if err := store.KeepPublishedNoticeKey(context.Background(), pool, key); err != nil {
-		t.Fatalf("keep the published notice key %s: %v", key, err)
+	if _, err := pool.Exec(context.Background(), `insert into processed_events (source, event_id)
+		values ('outbox-notice-published', $1)`, key); err != nil {
+		t.Fatalf("seed the legacy publication mark for %s: %v", key, err)
 	}
 	return key
 }
@@ -491,10 +493,9 @@ func TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow(t *tes
 	}
 }
 
-// A retry refreshes the exact key recorded before its publish. Age the database's first mark
-// by 71 hours independently of the core clock, which must retry within the listener's keep,
-// then age the mark another two hours. Without the refresh, it is past the store's 72 hours.
-func TestAPublishRetryRefreshesItsExactStoredKey(t *testing.T) {
+// Fresh notices keep their dated key through retry and take without creating a
+// mark in the ledger used to identify copies queued by an earlier release.
+func TestAnOriginalNoticeRetriesAndSettlesWithoutALegacyPublishMark(t *testing.T) {
 	t.Parallel()
 	r := newCoreRig(t, false, false)
 	r.clock = outboxKeyTestTime()
@@ -504,33 +505,41 @@ func TestAPublishRetryRefreshesItsExactStoredKey(t *testing.T) {
 	payload := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
 	id := r.queue("LEGION-2", payload)
 	key := rowKey(t, r.pool, id)
-	age := func(hours int) {
+	noLegacyMark := func(stage string) {
 		t.Helper()
-		moved, err := r.pool.Exec(t.Context(), `update processed_events set processed_at = processed_at - make_interval(hours => $2)
-			where source = 'outbox-notice-published' and event_id = $1`, key, hours)
-		if err != nil || moved.RowsAffected() != 1 {
-			t.Fatalf("aged %d keys by %d hours (%v), want the one exact published key %s", moved.RowsAffected(), hours, err, key)
+		var marks int
+		if err := r.pool.QueryRow(t.Context(), `select count(*) from processed_events
+			where source = 'outbox-notice-published'`).Scan(&marks); err != nil {
+			t.Fatalf("read the legacy publication ledger: %v", err)
+		}
+		if marks != 0 {
+			t.Fatalf("%s: legacy publication ledger holds %d marks for fresh notice %s, want none", stage, marks, key)
 		}
 	}
 	r.run()
 	if sent := r.listener.to(topic); len(sent) != 1 || sent[0].key != key {
 		t.Fatalf("first attempt sent %+v, want one publish under %s", sent, key)
 	}
-	// Prove this lookup rejects the unrefreshed mark after 72 hours. Move it
-	// back inside retention so the retry must refresh the existing record.
-	age(73)
-	if kept, err := store.PublishedNoticeKeyKept(t.Context(), r.pool, key); err != nil || kept {
-		t.Fatalf("the unrefreshed key %s at 73 hours: kept=%t, err=%v; want it expired", key, kept, err)
-	}
-	age(-2)
+	noLegacyMark("after the failed publish")
 	r.listener.refuse(topic, nil)
 	r.after(time.Minute)
-	if sent := r.listener.to(topic); len(sent) != 2 || sent[1].key != key {
+	sent := r.listener.to(topic)
+	if len(sent) != 2 || sent[1].key != key {
 		t.Fatalf("retry sent %+v, want a second publish under %s", sent, key)
 	}
-	age(2)
-	kept, err := store.PublishedNoticeKeyKept(t.Context(), r.pool, key)
-	if err != nil || !kept {
-		t.Fatalf("kept retry key %s: %t, %v; want the retry's refreshed key to survive the first attempt's retention", key, kept, err)
+	if _, held := r.nextAt(id); !held {
+		t.Fatalf("storage of %s finished the notice before its take", key)
 	}
+	noLegacyMark("after storage")
+	takePublishedNotice(t, r.runner, sent[1], r.clock)
+	r.run()
+	if _, held := r.nextAt(id); held {
+		t.Fatalf("the exact take of %s did not finish the notice", key)
+	}
+	r.untold(controllerRoleTopic)
+	r.notOnItsIssue("LEGION-2")
+	if _, alerts := r.alerts.state(); len(alerts) != 0 {
+		t.Fatalf("alerts after the take = %+v, want none", alerts)
+	}
+	noLegacyMark("after the take")
 }

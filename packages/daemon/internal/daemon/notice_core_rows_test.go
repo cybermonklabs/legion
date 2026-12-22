@@ -203,18 +203,17 @@ func (r *coreRig) after(d time.Duration) {
 	r.run()
 }
 
-// report applies Envoy's report of kind - its dead letter (intake.NoticeReportExpired) or its
-// receipt (intake.NoticeReportTaken) - of row's notice, of the copy it kept or forwarded on topic,
-// as the notice-report consumer applies one (noticeReports), and runs the outbox.
-func (r *coreRig) report(kind, topic string, row int64) {
+// report applies Envoy's dead letter or take receipt for a published key and role topic,
+// then runs the outbox.
+func (r *coreRig) report(kind, topic, key string) {
 	r.t.Helper()
-	report := intake.NoticeReport{Kind: kind, Role: strings.TrimPrefix(topic, notify.RoleTopicPrefix), Key: receiptKey(r.t, r.pool, row),
-		At: r.clock, Report: fmt.Sprintf("%s-%s-%d", kind, topic, row)}
+	report := intake.NoticeReport{Kind: kind, Role: strings.TrimPrefix(topic, notify.RoleTopicPrefix), Key: key,
+		At: r.clock, Report: fmt.Sprintf("%s-%s-%s", kind, topic, key)}
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := noticeReports{r: r.runner}.Apply(ctx, tx, report)
 		return err
 	}); err != nil {
-		r.t.Fatalf("apply Envoy's %s of row %d on %s: %v", kind, row, topic, err)
+		r.t.Fatalf("apply Envoy's %s of %s on %s: %v", kind, key, topic, err)
 	}
 	r.run()
 }
@@ -388,7 +387,8 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 		r.run()
 		r.after(noticeKeep + time.Minute)
 		r.notOnItsIssue("LEGION-1")
-		r.report(intake.NoticeReportExpired, topic, id)
+		published := r.toldOnce(topic, "pull-request-missing")
+		r.report(intake.NoticeReportExpired, topic, published.key)
 		r.onItsIssue("LEGION-1", "pull-request-missing", id)
 	})
 	t.Run("F4 a notice to a retired architect is written on its issue", func(t *testing.T) {
@@ -473,13 +473,13 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 		topic := architectTopic(t, "LEGION-1")
 		id := r.queue("LEGION-1", phaseFinished)
 		r.run()
-		r.toldOnce(topic, "phase-finished")
+		published := r.toldOnce(topic, "phase-finished")
 		if _, held := r.nextAt(id); !held {
 			t.Fatalf("row %d finished when Envoy stored it; want it held for a take, dead letter, or bound", id)
 		}
 		r.after(noticeKeep + time.Minute)
 		r.notOnItsIssue("LEGION-1")
-		r.report(intake.NoticeReportExpired, topic, id)
+		r.report(intake.NoticeReportExpired, topic, published.key)
 		r.onItsIssue("LEGION-1", "phase-finished", id)
 	})
 	t.Run("F11 without a report, a notice stored for a live holder is written on its issue at the core's bound", func(t *testing.T) {
@@ -566,7 +566,7 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 func suspendedArchitect(t *testing.T, sup *supervisor, issue string, by supervise.SuspendSource) claim.Token {
 	t.Helper()
 	token := mustClaimToken(t, issue, claim.RoleArchitect)
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: issue,
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: issue,
 		Role: claim.RoleArchitect, State: supervise.StateSuspended, SuspendedBy: by, Session: "ses_" + strings.ToLower(issue)}, ""); err != nil {
 		t.Fatalf("create the suspended architect of %s: %v", issue, err)
 	}
@@ -662,7 +662,7 @@ func TestTheNoticeCoreDecidesTodaysRoleMessageRows(t *testing.T) {
 		claim func(t *testing.T, sup *supervisor)
 	}{
 		{"R3 a conflict notice to a retired phase owner is written on its issue", func(t *testing.T, sup *supervisor) {
-			if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester),
+			if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester),
 				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1,
 				State: supervise.StateRetired, Session: "ses-tester"}, ""); err != nil {
 				t.Fatalf("create the retired tester: %v", err)
