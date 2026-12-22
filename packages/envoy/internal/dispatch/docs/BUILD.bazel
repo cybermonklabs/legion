@@ -178,10 +178,13 @@ go_library(
 _NORACE_TESTS = [
     "TestADocumentReadWeighsAboutTheHeapItHolds",
     "TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound",
-    "TestAnEditedRoomHoldsOneCopyOfItsDocument",
     "TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound",
     "TestUploadsToARoomInUseKeepMemoryWithinTheBound",
 ]
+
+# The retained-heap measurement reads process-wide statistics.
+# keep
+_ROOM_HEAP = ["TestAnEditedRoomHoldsOneCopyOfItsDocument"]
 
 # The settlement and decode-cap cases run serially within their processes because of their
 # fixtures' memory use. Separate targets let them run alongside the plain memory tests.
@@ -190,10 +193,12 @@ _SETTLEMENT_STRESS = ["TestASettlementStampsMoreBlocksThanYgosDefaultQueue"]
 
 # keep
 _DECODE_CAP_REBUILDS = [
-    "TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor",
     "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
     "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
 ]
+
+# keep
+_PLACEMENT_REBUILD = ["TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor"]
 
 # The race shards run smaller versions of these tests. The plain target runs them at full size.
 # keep
@@ -483,6 +488,7 @@ go_test(
         "schema_repair_test.go",
         "schema_switch_socket_test.go",
         "served_origins_test.go",
+        "service_leak_check_test.go",
         "service_leak_test.go",
         "service_shutdown_test.go",
         "service_test.go",
@@ -558,7 +564,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_NORACE_TESTS + _SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _EDIT_REBUILD_TESTS + BLOCK_PATH + MEASUREMENTS),
+        anchored(_NORACE_TESTS + _ROOM_HEAP + _SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _EDIT_REBUILD_TESTS + BLOCK_PATH + MEASUREMENTS),
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
@@ -739,14 +745,14 @@ go_test_part(
     ],
 )
 
-# The plain memory tests and full-size render storms share their binary with the other plain parts.
+# The plain tests share one binary, but run in separate processes so heap measurements do not mix.
 # keep
 go_test_part(
     name = "docs_norace_test",
     of = "docs_test",
     args = [
         "-test.run",
-        anchored(_NORACE_TESTS + _RENDER_STORMS),
+        anchored(_NORACE_TESTS),
         "-test.v",
     ],
     deadline = 480,
@@ -776,6 +782,42 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_DECODE_CAP_REBUILDS),
+        "-test.v",
+    ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_placement_test",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_PLACEMENT_REBUILD),
+        "-test.v",
+    ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_heap_test",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_ROOM_HEAP),
+        "-test.v",
+    ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_render_test",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_RENDER_STORMS),
         "-test.v",
     ],
     shared = True,
