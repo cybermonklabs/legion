@@ -118,7 +118,6 @@ var removedSettings = []struct{ Name, Replacement string }{
 // independently.
 var retiredSettings = []struct{ Name, Replacement string }{
 	{"ENVOY_STREAM_MAX_BYTES", "the stream's byte limit is the listener's setting"},
-	{"DISPATCH_REVIEWER_APP_ID", "the verdict App is DISPATCH_VERDICT_APP_ID alone"},
 }
 
 // noSharedBrokerBearer is why the secrets broker's shared bearer and its file are gone: the

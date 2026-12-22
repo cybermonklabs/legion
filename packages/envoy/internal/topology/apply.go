@@ -74,10 +74,10 @@ func unansweredWrite(err error, changes ...Change) error {
 	return err
 }
 
-// Apply makes, through conn, each stream of stores and each declared consumer the hub lacks, a
-// stream before its consumers, and returns one change for each it made. For a stream or consumer
-// the hub holds, it reads the raw configuration nats-server returns and compares every key of it
-// as Check does. Where some key differs that Apply may set, it sends one update: the
+// Apply makes, through conn, each stream of stores and, in fixed mode, each declared consumer the
+// hub lacks, a stream before its consumers, and returns one change for each it made. For a stream
+// or consumer the hub holds, it reads the raw configuration nats-server returns and compares every
+// key of it as Check does. Where some key differs that Apply may set, it sends one update: the
 // hub's raw configuration with each declared field at its row's value and each other differing
 // key at the value nats-server gives a create that omits it, removed where the server omits it,
 // one change for each; every key it does not set goes back to the hub as the hub holds it, those
@@ -103,19 +103,23 @@ func unansweredWrite(err error, changes ...Change) error {
 // read is bounded by requestTimeout within ctx (readConfig), and each create and update by ctx
 // alone.
 //
-// It updates an existing consumer with the update action alone, which nats-server refuses for a
-// consumer the hub lacks: one that vanished after the read is not made again, and Apply reports
-// that outcome; the next Check reports the durable missing. It creates each declared consumer that
-// the read found missing with the create action, which nats-server refuses where a consumer of
-// another configuration took the name meanwhile.
+// It updates an existing consumer with the update action alone, in both naming modes, which
+// nats-server refuses for a consumer the hub lacks: one that vanished after the read is not made
+// again, and Apply reports that outcome; the next Check reports the durable missing, or owed (Check).
+// In the fresh consumer-name mode (FreshNames), Apply never creates a declared consumer the
+// table marks topology.Consumer.FreshlyNamed, whether it just made the consumer's stream or the hub
+// held it already: Dispatch makes its durable under a fresh name. It creates every other declared
+// consumer that the read found missing, in either mode, and in fixed mode (FixedNames) every one,
+// with the create action, which nats-server refuses where a consumer of another configuration took
+// the name meanwhile.
 //
 // A create or an update the hub answers ErrCodeTemporarilyUnavailable ends Apply with an
 // UnansweredWrite naming the changes that write carried, since the hub may have made it.
-func Apply(ctx context.Context, conn Requester, stores []topology.Store) ([]Change, error) {
+func Apply(ctx context.Context, conn Requester, stores []topology.Store, names ConsumerNames) ([]Change, error) {
 	var changes []Change
 	var refusals []error
 	for _, store := range stores {
-		made, refused, err := applyStore(ctx, conn, store)
+		made, refused, err := applyStore(ctx, conn, store, names)
 		changes = append(changes, made...)
 		refusals = append(refusals, refused...)
 		if err != nil {
@@ -125,9 +129,9 @@ func Apply(ctx context.Context, conn Requester, stores []topology.Store) ([]Chan
 	return changes, errors.Join(refusals...)
 }
 
-// applyStore is Apply's work on one store: the changes it made, the differences it refused, and
-// the error that ended it.
-func applyStore(ctx context.Context, conn Requester, store topology.Store) ([]Change, []error, error) {
+// applyStore is Apply's work on one store in the consumer-name mode names: the changes it made,
+// the differences it refused, and the error that ended it.
+func applyStore(ctx context.Context, conn Requester, store topology.Store, names ConsumerNames) ([]Change, []error, error) {
 	name := store.Name()
 	held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
 	if err != nil {
@@ -139,6 +143,9 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 		}
 		changes := []Change{{Stream: name}}
 		for _, consumer := range store.Consumers {
+			if names == FreshNames && consumer.FreshlyNamed {
+				continue
+			}
 			change, err := makeConsumer(ctx, conn, name, consumer)
 			if err != nil {
 				return changes, nil, unansweredWrite(err, Change{Stream: name, Consumer: consumer.Config.Durable})
@@ -165,7 +172,7 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 		}
 	}
 	for _, consumer := range store.Consumers {
-		made, refused, err := applyConsumer(ctx, conn, name, update.legacy.Replicas, consumer)
+		made, refused, err := applyConsumer(ctx, conn, name, update.legacy.Replicas, consumer, names)
 		changes = append(changes, made...)
 		refusals = append(refusals, refused...)
 		if err != nil {
@@ -176,14 +183,17 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 }
 
 // applyConsumer is Apply's work on one declared consumer of the stream named stream, which holds
-// streamReplicas copies.
-func applyConsumer(ctx context.Context, conn Requester, stream string, streamReplicas int, consumer topology.Consumer) ([]Change, []error, error) {
+// streamReplicas copies, in the consumer-name mode names.
+func applyConsumer(ctx context.Context, conn Requester, stream string, streamReplicas int, consumer topology.Consumer, names ConsumerNames) ([]Change, []error, error) {
 	durable := consumer.Config.Durable
 	held, found, err := readConfig(ctx, conn, consumerInfoSubject(stream, durable), errCodeConsumerNotFound)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s: %w", named(stream, durable), err)
 	}
 	if !found {
+		if names == FreshNames && consumer.FreshlyNamed {
+			return nil, nil, nil
+		}
 		change, err := makeConsumer(ctx, conn, stream, consumer)
 		if err != nil {
 			return nil, nil, unansweredWrite(err, Change{Stream: stream, Consumer: durable})

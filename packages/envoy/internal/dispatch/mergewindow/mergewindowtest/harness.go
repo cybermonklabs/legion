@@ -17,12 +17,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -129,9 +127,6 @@ type GitHub struct {
 	checkMints                         map[string]int
 	// installations is SetInstallation's: the App's installation on each owner's repositories.
 	installations map[string]int64
-	// approvalCheck is WithApprovalCheck's: the open list and the direct read answer a run of it at
-	// each pull request's head where they ask for it ("" for none).
-	approvalCheck mergewindow.ApprovalCheck
 
 	// requiredChecks is RequireChecks' required-check list for the repository's rules answer.
 	requiredChecks []string
@@ -140,18 +135,6 @@ type GitHub struct {
 	// files, from the default branch's head to its head.
 	codeOwners   string
 	changedFiles func(base, head string) ([]string, error)
-	// counter is CountGitHub's: the githubtest.Counter every client of the fake reaches it
-	// through, nil where each client reaches it on a server of its own. graphQLQueries is the
-	// query of each GraphQL request the fake answered, in order.
-	counter        *githubtest.Counter
-	graphQLQueries []string
-}
-
-// GraphQLQueries is the query of each GraphQL request the fake answered, in order.
-func (g *GitHub) GraphQLQueries() []string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return slices.Clone(g.graphQLQueries)
 }
 
 // CheckMints counts every Checks write mint requested for repo, including refused mints.
@@ -462,13 +445,12 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 	}
 }
 
-// CIRecords is the harness's fake of Dispatch's CI record (cievents.Reader). A head has no record
-// until Failed, Running, Lacks or Add gives it one; Absent and Refuse can override that record. Each
-// run Failed, Running and Lacks give is GitHub Actions', in one check suite.
+// CIRecords is the harness's fake of the listener's CI record. A head has no record until
+// Failed, Running or Lacks gives it one; Absent and Refuse can override that record.
 type CIRecords struct {
 	mu      sync.Mutex
-	heads   map[string]cievents.Head
-	nextRun int64
+	states  map[string]cistore.State
+	next    cistore.Check
 	absent  map[string]bool
 	refused map[string]bool
 }
@@ -477,13 +459,13 @@ type CIRecords struct {
 // the record holds passed, ci-ok, the check the harness's repository requires, among them, so a
 // head's record holds a passing run of each required check unless names fails it.
 func (c *CIRecords) Failed(head string, names ...string) {
-	c.give(head, "ci-ok", names, func(run *cievidence.CheckRun) { run.Conclusion = cievidence.ConclusionFailure })
+	c.give(head, "ci-ok", names, func(check *cistore.Check) { check.Conclusion = "failure" })
 }
 
 // Running gives head's record the checks names still running, each a run with no conclusion yet,
 // a record present again. Every other check the record holds passed, as Failed leaves them.
 func (c *CIRecords) Running(head string, names ...string) {
-	c.give(head, "ci-ok", names, func(run *cievidence.CheckRun) { run.Status, run.Conclusion = cievidence.RunInProgress, "" })
+	c.give(head, "ci-ok", names, func(check *cistore.Check) { check.Status, check.Conclusion = "in_progress", "" })
 }
 
 // Lacks gives head's record no run of the checks names, a record present again that holds a
@@ -492,51 +474,39 @@ func (c *CIRecords) Lacks(head string, names ...string) {
 	c.give(head, "lint", names, nil)
 }
 
-// Add adds runs, as they are, to head's record beside the runs it holds, a record present again, at
-// a generation one past the last: runs of another App, such as the approval check's run by its App
-// or a run of the window's own check, which Failed, Running and Lacks give none of. A later Failed,
-// Running or Lacks passes them as it passes every run the record holds.
-func (c *CIRecords) Add(head string, runs ...cievidence.CheckRun) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	record := c.heads[head]
-	record.Runs = append(slices.Clone(record.Runs), runs...)
-	record.Known = true
-	record.Generation++
-	c.heads[head], c.absent[head], c.refused[head] = record, false, false
-}
-
 // give is the record of head that Failed, Running and Lacks give it: a run of always and of each
 // of names where it has none, every run passed, then each run of names changed by named, or
-// removed where named is nil, at a generation one past the last.
-func (c *CIRecords) give(head, always string, names []string, named func(*cievidence.CheckRun)) {
+// removed where named is nil.
+func (c *CIRecords) give(head, always string, names []string, named func(*cistore.Check)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	record := c.heads[head]
+	state := c.states[head]
+	if state.Checks == nil {
+		state.Checks = map[string]cistore.Check{}
+	}
 	for _, name := range append([]string{always}, names...) {
-		if !slices.ContainsFunc(record.Runs, func(run cievidence.CheckRun) bool { return run.Name == name }) {
-			c.nextRun++
-			record.Runs = append(record.Runs, cievidence.CheckRun{ID: c.nextRun, Name: name, AppID: 15368, AppSlug: "github-actions",
-				CheckSuiteID: 1, URL: fmt.Sprintf("https://github.com/%s/runs/%d", Repo, c.nextRun), StartedAt: contracts.CIOKEvidenceEnd.Add(-time.Hour)})
+		if _, known := state.Checks[name]; !known {
+			c.next.CheckRunID++
+			state.Checks[name] = cistore.Check{Name: name, CheckRunID: c.next.CheckRunID}
 		}
 	}
-	runs := make([]cievidence.CheckRun, 0, len(record.Runs))
-	for _, run := range record.Runs {
-		run.Status, run.Conclusion = cievidence.RunCompleted, cievidence.ConclusionSuccess
-		if slices.Contains(names, run.Name) {
+	for name, check := range state.Checks {
+		check.Status, check.Conclusion = "completed", "success"
+		if slices.Contains(names, name) {
 			if named == nil {
+				delete(state.Checks, name)
 				continue
 			}
-			named(&run)
+			named(&check)
 		}
-		runs = append(runs, run)
+		state.Checks[name] = check
 	}
-	record.Runs, record.Known = runs, true
-	record.Generation++
-	c.heads[head], c.absent[head], c.refused[head] = record, false, false
+	state.Generation++
+	state.Owner, state.Repo, state.SHA = "o", "r", head
+	c.states[head], c.absent[head], c.refused[head] = state, false, false
 }
 
-// Absent makes head's record absent, as before any CI event of it reached Dispatch.
+// Absent makes head's record absent, as before the CI cycle reached it or after it expired.
 func (c *CIRecords) Absent(head string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -550,19 +520,22 @@ func (c *CIRecords) Refuse(head string) {
 	c.refused[head] = true
 }
 
-// Read answers head's record as cievents.StoreReader does.
-func (c *CIRecords) Read(_ context.Context, _, sha string) (cievents.Head, error) {
+// Head answers head's record as delivery.CIRecords does.
+func (c *CIRecords) Head(_ context.Context, _, _, _, sha string) (cistore.State, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
 	case c.refused[sha]:
-		return cievents.Head{}, fmt.Errorf("the CI record of %s cannot be read", sha)
+		return cistore.State{}, false, fmt.Errorf("the CI record of %s cannot be read", sha)
 	case c.absent[sha]:
-		return cievents.Head{}, nil
+		return cistore.State{}, false, nil
 	}
-	record := c.heads[sha]
-	record.Runs = slices.Clone(record.Runs)
-	return record, nil
+	state, found := c.states[sha]
+	if !found {
+		return cistore.State{}, false, nil
+	}
+	state.Checks = maps.Clone(state.Checks)
+	return state, true, nil
 }
 
 // headRow is what the harness keeps of a pull request's head row, so a later event names its
@@ -589,61 +562,21 @@ type Harness struct {
 	mu        sync.Mutex
 	heads     map[int]*headRow
 	reviews   int
-	// approvalCheck is WithApprovalCheck's, Name "" for none.
-	approvalCheck mergewindow.ApprovalCheck
-	// Counter is CountGitHub's, nil without it.
-	Counter *githubtest.Counter
-	// reader is the CI record the reconcile reads, CI unless WithCIReader gives another.
-	reader cievents.Reader
-}
-
-// Option configures a Harness NewHarness builds.
-type Option func(*Harness)
-
-// WithApprovalCheck configures check as the deployment's approval check: the reconcile reads it
-// (WindowReconcile.WithApprovalCheck), the snapshot judges approval by it
-// (Attributor.WithApprovalCheck), the CI intake's view asks reads of it (Settle), and the fake
-// GitHub answers the approval check's selection of the open list and the direct read with a run of
-// check's name by check's App at each pull request's head, completed success.
-func WithApprovalCheck(check mergewindow.ApprovalCheck) Option {
-	return func(h *Harness) {
-		h.approvalCheck = check
-		h.GitHub.approvalCheck = check
-	}
-}
-
-// CountGitHub serves the fake GitHub through a githubtest.Counter, Harness.Counter, by which every
-// client of the harness reaches it, so a test counts the reads of GitHub the window makes by kind.
-func CountGitHub() Option {
-	return func(h *Harness) {
-		h.GitHub.counter = githubtest.NewCounter(h.t, githubtest.Spec{Handle: h.GitHub.serve})
-		h.Counter = h.GitHub.counter
-	}
-}
-
-// WithCIReader has the reconcile (Reconcile, Refresh) read Dispatch's CI record through reader in
-// place of CIRecords, such as the record a database holds (cievents.StoreReader).
-func WithCIReader(reader cievents.Reader) Option {
-	return func(h *Harness) { h.reader = reader }
 }
 
 // NewHarness seeds the caller's migrated test database with Repo at the origin's main, read
 // just now and requiring ci-ok. It starts a conflict worker over the origin fixture and an
 // evaluator for Repo on a held fake clock.
-func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness {
+func NewHarness(t *testing.T, database *store.Store) *Harness {
 	t.Helper()
 	origin := NewOrigin(t)
 	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), origin.URL(), 4))
 	t.Cleanup(worker.Close)
 	gh := &GitHub{t: t, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}, requiredChecks: []string{"ci-ok"}}
-	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh, CI: &CIRecords{heads: map[string]cievents.Head{}, absent: map[string]bool{}, refused: map[string]bool{}},
+	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh, CI: &CIRecords{states: map[string]cistore.State{}, absent: map[string]bool{}, refused: map[string]bool{}},
 		Clock: clocktest.Held(), heads: map[int]*headRow{}}
-	h.reader = h.CI
-	for _, option := range options {
-		option(h)
-	}
 	h.client = appClient(t, gh)
-	attributor := delivery.NewAttributor().WithApprovalCheck(h.approvalCheck)
+	attributor := delivery.NewAttributor()
 	h.Evaluator = &mergewindow.Evaluator{
 		Pool: database.Pool, GitHub: h.client, Worker: conflicts.NewClient(worker.URL, worker.Client()), Repos: []string{Repo}, Clock: h.Clock,
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
@@ -853,7 +786,7 @@ func (h *Harness) queue(n int, queued bool) {
 func (h *Harness) TryQueue(n int, queued bool) error {
 	h.t.Helper()
 	h.MoveUnread(n, queued)
-	return h.windowReconcile().Refresh(h.t.Context())
+	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Refresh(h.t.Context())
 }
 
 // MoveUnread is a move of pull request n into the merge queue (queued) or out of it that no read
@@ -999,44 +932,32 @@ func (h *Harness) dismiss(n int, id int64, which func(Review) bool) {
 	h.Deliver(map[string]any{"kind": "review", "action": "dismissed", "number": strconv.Itoa(n), "author": reviewer, "review_id": strconv.FormatInt(id, 10), "head_sha": head})
 }
 
-// Settle gives head's record failed, the failed checks of pull request n at head, every other
-// check of it (CIRecords.Failed), ci-ok among them, passed, and records the window's view of it as
-// the CI intake does after the batch that changed it (SettleAsRecorded).
+// Settle delivers the checks settlement of pull request n at head, failed naming its failed
+// checks; every other check of head's record (CIRecords.Failed), ci-ok among them, passed.
 func (h *Harness) Settle(n int, head string, failed ...string) {
 	h.t.Helper()
 	h.CI.Failed(head, failed...)
 	h.SettleAsRecorded(n, head)
 }
 
-// SettleAsRecorded records the window's view of head's record as it stands, which
-// CIRecords.Running or CIRecords.Lacks gives it, for each open pull request whose head it is, pull
-// request n among them, as the CI intake records it after a batch that changed that record
-// (delivery.CIWindow.RecordHead).
+// SettleAsRecorded delivers the checks settlement of pull request n at head from head's record as
+// it stands, which CIRecords.Running or CIRecords.Lacks gives it.
 func (h *Harness) SettleAsRecorded(n int, head string) {
 	h.t.Helper()
-	window := delivery.CIWindow{Repos: []string{Repo}, ApprovalCheck: h.approvalCheck}
-	if err := window.RecordHead(h.t.Context(), h.Store.Pool, h.CI, Repo, head); err != nil {
-		h.t.Fatalf("record the window's view of #%d at %s: %v", n, head, err)
-	}
-}
-
-// RecordChecks writes view as the window's checks of pull request n at head, read, as the CI intake
-// writes a view it took (delivery.CIWindow.RecordHead), for a view the fake record cannot give,
-// such as one with commit statuses merged into it (cievents.WindowChecks.MergeStatuses).
-func (h *Harness) RecordChecks(n int, head string, view cievents.WindowChecks) {
-	h.t.Helper()
-	encoded, err := json.Marshal(view)
+	state, _, _ := h.CI.Head(h.t.Context(), "o", "r", strconv.Itoa(n), head)
+	summary := cistore.SummaryOf(state)
+	// The fake CI record is per head and carries no pull request number; its owner, repository
+	// and SHA (CIRecords.give) give the settlement Repo and head.
+	summary.Number = strconv.Itoa(n)
+	raw, err := json.Marshal(summary)
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	failed := slices.Sorted(maps.Keys(view.Failed))
-	if failed == nil {
-		failed = []string{}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		h.t.Fatal(err)
 	}
-	h.Exec(`
-		insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) values ($1, $2, $3, $4, $5)
-		on conflict (repo, number, head_sha) do update set settlement = excluded.settlement, failed_checks = excluded.failed_checks,
-			unread = false, updated_at = now()`, Repo, n, head, encoded, failed)
+	h.Deliver(payload)
 }
 
 // PushMain delivers a push of the default branch from before to after, which the fake GitHub's
@@ -1084,23 +1005,17 @@ func (h *Harness) Commit(parent, message string, files map[string]string) string
 	return h.Origin.Commit(h.t, h.Work(), parent, message, files)
 }
 
-// windowReconcile is the window reconcile of Repo against the fake GitHub and the CI record the
-// harness reads (CIRecords, or WithCIReader's), with the harness's approval check (WithApprovalCheck).
-func (h *Harness) windowReconcile() *delivery.WindowReconcile {
-	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.reader, []string{Repo}, nil).WithApprovalCheck(h.approvalCheck)
-}
-
 // TryReconcile is Reconcile answering the reconcile's error, for a pass a read GitHub refuses
 // ends.
 func (h *Harness) TryReconcile() error {
 	h.t.Helper()
-	return h.windowReconcile().Pass(h.t.Context())
+	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Pass(h.t.Context())
 }
 
 // Reconcile runs one pass of the window reconcile of Repo against the fake GitHub and CIRecords.
 func (h *Harness) Reconcile() {
 	h.t.Helper()
-	if err := h.windowReconcile().Pass(h.t.Context()); err != nil {
+	if err := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Pass(h.t.Context()); err != nil {
 		h.t.Fatalf("the window reconcile: %v", err)
 	}
 }
@@ -1114,7 +1029,7 @@ func (h *Harness) Reconcile() {
 // lease; the harness runs no runner, so its events drive it here.
 func (h *Harness) refresh() {
 	h.t.Helper()
-	if err := h.windowReconcile().Refresh(h.t.Context()); err != nil {
+	if err := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Refresh(h.t.Context()); err != nil {
 		h.t.Fatalf("refresh the window's reads: %v", err)
 	}
 }
@@ -1141,13 +1056,7 @@ func appClient(t *testing.T, gh *GitHub, options ...githubapp.Option) *githubapp
 func appClientWithID(t *testing.T, gh *GitHub, id int64, options ...githubapp.Option) *githubapp.Client {
 	t.Helper()
 	_, pemText := githubtest.Key(t)
-	var base string
-	if gh.counter != nil {
-		base = gh.counter.URL()
-	} else {
-		base = githubtest.Server(t, githubtest.Spec{Handle: gh.serve})
-	}
-	client, err := githubapp.New(&auth.AppConfig{ID: id, ClientID: "Iv1.mergewindow", PEM: pemText}, base, options...)
+	client, err := githubapp.New(&auth.AppConfig{ID: id, ClientID: "Iv1.mergewindow", PEM: pemText}, githubtest.Server(t, githubtest.Spec{Handle: gh.serve}), options...)
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
 	}
@@ -1444,9 +1353,7 @@ func (g *GitHub) encode(w http.ResponseWriter, status int, v any) {
 }
 
 // node is p as the reconcile's selection reads a pull request: with the writers' reviews alone
-// where the read asks GitHub for them (writersOnly), and with every reviewer's otherwise; and, where
-// the read asks for the approval check (WithApprovalCheck), with a run of it by its App at p's head,
-// completed success.
+// where the read asks GitHub for them (writersOnly), and with every reviewer's otherwise.
 func (g *GitHub) node(p Pull, query string) map[string]any {
 	project := func(list []Review, writersOnly bool) []any {
 		reviews := []any{}
@@ -1487,14 +1394,6 @@ func (g *GitHub) node(p Pull, query string) map[string]any {
 		node["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": p.MoreReviewPages, "endCursor": "page-1"},
 			"nodes": project(p.Approvals, strings.Contains(query, "writersOnly:true"))}
 	}
-	if g.approvalCheck.Name != "" && strings.Contains(query, "approvalCheck:") {
-		run := map[string]any{"databaseId": 9000 + p.Number, "name": g.approvalCheck.Name, "status": "COMPLETED", "conclusion": "SUCCESS",
-			"completedAt": "2026-01-01T00:00:00Z"}
-		suite := map[string]any{"app": map[string]any{"databaseId": g.approvalCheck.AppID}, "commit": map[string]any{"oid": p.Head},
-			"checkRuns": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{run}}}
-		node["approvalCheck"] = map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": p.Head,
-			"checkSuites": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{suite}}}}}}
-	}
 	return node
 }
 
@@ -1531,7 +1430,6 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		g.t.Errorf("decode a GraphQL request: %v", err)
 	}
-	g.graphQLQueries = append(g.graphQLQueries, body.Query)
 	data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
 	var errs []any
 	switch {

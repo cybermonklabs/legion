@@ -1,26 +1,36 @@
 // Package topology declares JetStream stores of Envoy's hub, each with its consumers and the
-// source of its settings (Declared): the listener state bucket, the measurement job's stream, the
-// Legion task bucket and the CI events stream with ClickHouse's durable. No serving program makes
-// these stores for itself but the webhook listener, which creates the CI events stream and
-// ClickHouse's durable when the hub lacks them. Each call to Declared returns fresh values that
-// callers may change.
+// source of its settings (Declared): the CI revisions stream with Dispatch's durable, the listener
+// state bucket, the measurement job's stream, the Legion task bucket and the CI events stream with
+// ClickHouse's durable. No serving program makes these stores for itself but the webhook listener,
+// which creates the CI events stream and ClickHouse's durable when the hub lacks them. Each call to
+// Declared returns fresh values that callers may change.
 //
-// The package imports the standard library, nats.go and legiontasks for the task bucket's name,
-// and nothing else of the Envoy module. natsgrant builds the topology service's grant from this
-// table and imports internal/bus, and internal/bus takes the listener state bucket's name from
-// here, so an import of either package would make a cycle.
+// The package imports the standard library, nats.go, cievidence for the CI names and legiontasks
+// for the task bucket's name, and nothing else of the Envoy module. natsgrant builds the topology
+// service's grant from this table and imports internal/bus, and internal/bus takes the listener
+// state bucket's name from here, so an import of either package would make a cycle.
 package topology
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/legiontasks"
 )
 
-// The names of the stores the table declares.
+// The names of the stores the table declares, taking CI's names from its public contract.
 const (
+	// CIRevisionsStream holds each CI revision until Dispatch's durable, DispatchCIRevisionsDurable,
+	// acknowledges it.
+	CIRevisionsStream = cievidence.RevisionsStream
+	// CIRevisionsSubjectPrefix begins the subject of every revision CIRevisionsStream stores.
+	CIRevisionsSubjectPrefix = cievidence.RevisionsSubjectPrefix
+	// DispatchCIRevisionsDurable is Dispatch's pull durable on CIRevisionsStream.
+	DispatchCIRevisionsDurable = cievidence.DispatchDurable
 	// ListenerStateBucket is the bucket of a machine's delivery lease, its stopping pods'
 	// clean-hand-back marks and its delivery ledger (internal/bus names its keys).
 	ListenerStateBucket = "envoy_listener"
@@ -41,8 +51,40 @@ const (
 	ClickHouseCIDurable = "clickhouse-ci"
 )
 
+// ciRevisionsSubjects is the one subject of CIRevisionsStream, and the filter of its durable.
+const ciRevisionsSubjects = cievidence.RevisionsSubjects
+
 // measureSubjects is the one subject of MeasureStream.
 const measureSubjects = "envoy-measure.>"
+
+// Version is the version of the table's rules, which CIRevisionsStream carries under
+// VersionMetadataKey.
+const Version = "1"
+
+// The metadata keys of CIRevisionsStream, the one store whose row declares metadata: nats.go
+// v1.55.0's KeyValueConfig has no metadata to give a bucket (kv.go:280-297).
+const (
+	// VersionMetadataKey holds Version.
+	VersionMetadataKey = "envoy.topology.version"
+	// InputsMetadataKey holds "sha256:" and the lowercase hex SHA-256 of the canonical JSON of the
+	// inputs the apply took (InputsDigest).
+	InputsMetadataKey = "envoy.topology.inputs"
+)
+
+// noInputs is the canonical JSON of the inputs an apply of this table takes: none.
+const noInputs = "{}"
+
+// InputsDigest is the value of InputsMetadataKey for an apply that takes no inputs.
+func InputsDigest() string {
+	sum := sha256.Sum256([]byte(noInputs))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// revisionsMaxBytes is CIRevisionsStream's byte limit, ⌈3,600 × 10 × r × s ÷ 0.7⌉ rounded up to a
+// whole MiB (ciRevisionsLimit): r = 84.73025210084033 writes a second and s =
+// 11,652.436880503144 B give 50,776,144,172.96 B, 48,423.90 MiB, so 48,424 MiB, which is
+// 50,776,244,224 bytes.
+const revisionsMaxBytes = 48_424 << 20
 
 // measureMaxBytes is MeasureStream's byte limit: the stream stores nothing, and an account may
 // require a limit.
@@ -83,6 +125,10 @@ type Consumer struct {
 	Owner string
 	// Source is where the consumer's settings come from.
 	Source string
+	// FreshlyNamed is true for a consumer that its creator names by the hub's consumer-name mode:
+	// under Durable in the fixed mode, and under a fresh name of its own in the fresh mode, where
+	// nothing makes it under Durable. False is a consumer every mode makes under Durable.
+	FreshlyNamed bool
 }
 
 // ByteLimit is how a stream's byte limit is sized from readings: Budget of the writes the stream
@@ -143,6 +189,40 @@ type Reading struct {
 	EvaluatedAt time.Time
 }
 
+// readingsTakenAt is the evaluation time of the readings ciRevisionsLimit takes:
+// 2026-12-09T19:46:38Z.
+var readingsTakenAt = time.Unix(1796845598, 0).UTC()
+
+// ciRevisionsLimit is how CIRevisionsStream's byte limit, revisionsMaxBytes, is sized: 1 hour of
+// revisions that Dispatch has not acknowledged, at ten times the busiest hour's rate, fills 70% of
+// the limit. The 1 hour covers a failed rollout of Dispatch's reader and its rollback; past it the
+// stream refuses each new revision with its reason, and the publisher keeps the revision owed.
+// Its one load's size and rate are the readings of topology/testdata/revisions-measured.json named
+// "revision.size" and "revision.rate".
+func ciRevisionsLimit() *ByteLimit {
+	return &ByteLimit{
+		Loads: []Load{{
+			Kind: "revision",
+			Size: Reading{
+				Value:       "11652.436880503144",
+				Source:      FromPrometheus,
+				Query:       `max by (stream_name) (max_over_time((nats_stream_total_bytes{namespace="envoy",stream_name="KV_envoy_ci_state"} / nats_stream_total_messages{namespace="envoy",stream_name="KV_envoy_ci_state"})[7d:1h]))`,
+				EvaluatedAt: readingsTakenAt,
+			},
+			Rate: Reading{
+				Value:       "84.73025210084033",
+				Source:      FromPrometheus,
+				Query:       `max by (stream_name) (max_over_time(rate(nats_stream_last_seq{namespace="envoy",stream_name="KV_envoy_ci_state"}[1h])[7d:1h]))`,
+				EvaluatedAt: readingsTakenAt,
+			},
+		}},
+		Multiplier: 10,
+		Budget:     time.Hour,
+		Fill:       0.7,
+		Source:     "dispatch://INFRA-8492/spec#b-rev-limit, from dispatch://INFRA-7052/spec#b-storage-bytes",
+	}
+}
+
 // ciEventsLimit is how CIEventsStream's byte limit, ciEventsMaxBytes, is sized: 72 hours of
 // workflow_job and workflow_run deliveries, of every action, each kind at its busiest hour's rate
 // and its size, fill 70% of the limit, so at those rates and sizes each message ages out (the
@@ -196,11 +276,41 @@ func ciEventsLimit() *ByteLimit {
 	}
 }
 
-// Declared is the table, in this order: the bucket ListenerStateBucket; MeasureStream; the bucket
+// Declared is the table, in this order: CIRevisionsStream with its one consumer,
+// DispatchCIRevisionsDurable; the bucket ListenerStateBucket; MeasureStream; the bucket
 // legiontasks.Bucket; and CIEventsStream with its one consumer, ClickHouseCIDurable. Every row is
 // on file storage at 3 replicas. Each call returns fresh values, so a caller may change its copy.
 func Declared() []Store {
 	return []Store{
+		{
+			Stream: &nats.StreamConfig{
+				Name:       CIRevisionsStream,
+				Subjects:   []string{ciRevisionsSubjects},
+				Retention:  nats.InterestPolicy,
+				Storage:    nats.FileStorage,
+				Replicas:   3,
+				Discard:    nats.DiscardNew,
+				MaxAge:     0,
+				Duplicates: 2 * time.Minute,
+				MaxBytes:   revisionsMaxBytes,
+				Metadata:   map[string]string{VersionMetadataKey: Version, InputsMetadataKey: InputsDigest()},
+			},
+			Consumers: []Consumer{{
+				Config: nats.ConsumerConfig{
+					Durable:       DispatchCIRevisionsDurable,
+					AckPolicy:     nats.AckExplicitPolicy,
+					FilterSubject: ciRevisionsSubjects,
+					AckWait:       2 * time.Minute,
+					Replicas:      3,
+				},
+				Owner:        "dispatch://INFRA-7399",
+				Source:       `dispatch://INFRA-7399/spec, Design, "The consumer", item 2`,
+				FreshlyNamed: true,
+			}},
+			Owner:  "dispatch://INFRA-7052",
+			Source: "dispatch://INFRA-8492/spec#b-rev-table, from dispatch://INFRA-7052/spec#b-storage-provisioning; the byte limit is Limit's",
+			Limit:  ciRevisionsLimit(),
+		},
 		{
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   ListenerStateBucket,

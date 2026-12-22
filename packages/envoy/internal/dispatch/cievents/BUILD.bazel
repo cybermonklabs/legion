@@ -21,7 +21,6 @@ go_library(
         "statuses.go",
         "suite_order.go",
         "suites.go",
-        "window.go",
         "workflow_runs.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/cievents",
@@ -69,8 +68,6 @@ go_test(
         "suite_facts_test.go",
         "suites_helpers_test.go",
         "suites_test.go",
-        "window_listener_test.go",
-        "window_test.go",
     ],
     # The recorded check_run deliveries and check suite answers its tests apply.
     data = ["//packages/envoy/scripts:files_fixtures_github_recorded_any"],  # keep

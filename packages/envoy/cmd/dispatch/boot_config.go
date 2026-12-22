@@ -50,9 +50,10 @@ type bootConfig struct {
 	// the GitHub web origin (DISPATCH_GITHUB_WEB_ORIGIN) and the one callback the App registers
 	// (DISPATCH_GITHUB_LINK_CALLBACK_URL), passed to the router (routes.AppContextOptions.GitHubLink).
 	GitHubLink routes.GitHubLink
-	// VerdictAppID is DISPATCH_VERDICT_APP_ID, the App whose tester and architect runs the merge
-	// window's view of a head's checks takes (contracts.ReviewerVerdictDecision); configure the
-	// listener's ENVOY_VERDICT_APP_ID to the same App.
+	// VerdictAppID is DISPATCH_VERDICT_APP_ID or, when it is blank, DISPATCH_REVIEWER_APP_ID.
+	// Configure the same App as the listener's ENVOY_VERDICT_APP_ID to keep its suites out of CI.
+	// Set or empty, the CI reconcile pass records only the suites whose App can hold a head
+	// (contracts.GithubSuiteCanHold).
 	VerdictAppID string
 	// RedeliveryHook is DISPATCH_REDELIVERY_HOOK, the hook whose state the webhook redelivery
 	// sweep keeps (redeliver.Sweeper.Hook, redeliveryHook); empty keeps the bucket's unprefixed
@@ -163,6 +164,18 @@ type bootConfig struct {
 	// before its edit notice goes, zero for the document service's own 30 s; only
 	// DISPATCH_TEST_EDIT_NOTICE_QUIET, under the test hooks, sets it.
 	EditNoticeQuiet time.Duration
+	// CIReconcileInterval is how often the CI reconcile pass runs, zero for cireconcile.Interval's
+	// five minutes; only DISPATCH_TEST_CI_RECONCILE_INTERVAL, under the test hooks, sets it, since
+	// no process-level test can wait five minutes for a pass.
+	CIReconcileInterval time.Duration
+	// CIReconcileAtStart makes the CI reconcile loop tick at startup instead of waiting one
+	// interval. Only DISPATCH_TEST_CI_RECONCILE_AT_START=1, under the test hooks, sets it.
+	CIReconcileAtStart bool
+	// CIReconcilePassDeadline replaces each pass's interval bound with a test's give-up moment
+	// (cireconcile.Reconciler.PassDeadline). Its zero value keeps the interval bound.
+	// Only DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE, under the test hooks, sets it.
+	// The loop's period stays CIReconcileInterval, even when a test allows a longer pass.
+	CIReconcilePassDeadline clock.Deadline
 	// RedeliveryInterval is how often the webhook redelivery sweep runs, zero for
 	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, under the test
 	// hooks, sets it, since no process-level test can wait two minutes for a sweep.
@@ -180,11 +193,6 @@ type bootConfig struct {
 	// DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY, under the test hooks, sets it, since no
 	// end-to-end test can wait an hour for a read.
 	ParentPullRequestReadEvery time.Duration
-	// DeliveryReconcilePassDeadline replaces each delivery reconcile pass's interval bound with a
-	// test's give-up moment (delivery.Reconcile's pass deadline). Its zero value keeps the interval
-	// bound. Only DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE, under the test hooks, sets it.
-	// The loop's period stays DeliveryReconcileInterval, even when a test allows a longer pass.
-	DeliveryReconcilePassDeadline clock.Deadline
 	// MaintenanceSweepInterval is how often the maintenance sweep runs - the Idempotency-Keys and
 	// spent DPoP proofs past their windows, and the deliveries a process that died left owed -
 	// zero for api.MaintenanceSweepInterval's minute; only

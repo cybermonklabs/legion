@@ -58,7 +58,7 @@ import (
 // and cmd/dispatch's boot under DISPATCH_TEST_PROCESS_HEARTBEAT before anything reads them, can
 // shorten them; nothing else sets them. A test of another package runs beside tests that read
 // them, so a reader it needs on another window takes the window as a value of its own, as the API
-// server's CI reconcile passes routes do (api's recentCIPasses and ciPassesWithin).
+// server's CI reconcile passes routes do (cireconcile.RecentPasses, cireconcile.Passes).
 var (
 	// HeartbeatInterval is how often a registered process stamps its row's heartbeat_at.
 	HeartbeatInterval = 5 * time.Second

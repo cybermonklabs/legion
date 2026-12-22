@@ -667,6 +667,12 @@ var (
 	GitHubAppKeyMissing = Condition{"github app key missing"}
 	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
 	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
+	// CIVerificationQueryInvalid is a CI verification read whose query names no issue key, no
+	// GitHub repository, no positive pull-request number or no whole commit id (commitid.Valid).
+	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
+	// CIVerificationNotFound is a CI verification read of an issue the caller cannot see, of an
+	// issue whose effective repository is another one, or of a head the CI bucket holds no record of.
+	CIVerificationNotFound = Condition{"ci verification context or head not found"}
 	// BrokerUnreachable is a credential route's call the secrets broker did not answer.
 	BrokerUnreachable = Condition{"secrets broker unreachable"}
 	// ServiceAccountTokenUnreadable is a credential route's call that stopped at Dispatch's own

@@ -253,7 +253,8 @@ type CIObservation struct {
 // leaves that suite queued for ever, and the CI store, which settles no head while a suite of its
 // record holds it (cistore's SettlementReady), would hold the head for ever. These two mappings
 // are the one place a webhook's CI observations are built (the webhook route's only source of
-// them), so the CI store takes a check suite only once it completes.
+// them), so the CI store takes a check suite only once it completes, as Dispatch's CI reconcile
+// records only completed suites.
 //
 // A check suite the verdict App created (VerdictAppsOwnSuite) maps to nothing, in every action,
 // and the listener logs a line for each one left out, a requested suite's too.
@@ -374,7 +375,10 @@ func IsGithubAppID(id string) bool {
 //
 // The object is the check itself, not the webhook body that carries it, and the caller supplies
 // the pull request number: GithubCIObservations takes it from the object's pull_requests, else
-// from the suite's head branch.
+// from the suite's head branch. The CI reconcile maps the same check, read from GitHub's REST
+// listing, through its typed mappings into NormalizeCIObservation, and takes the number from its
+// caller too, because GET /repos/{owner}/{repo}/commits/{sha}/check-runs returns a short
+// check_suite with no head_branch to attribute the run by.
 func GithubCIObservation(event string, object map[string]any, owner, repo, number string) (CIObservation, bool) {
 	obs := CIObservation{
 		Owner:      owner,
@@ -500,9 +504,10 @@ func TerminalStatusState(state string) bool {
 // the record does not keep (TerminalStatusState): a pending status is never recorded, so a newer
 // pending status leaves the recorded one in place.
 //
-// A `status` webhook delivery maps through GithubStatusEventObservation, in every state; the
-// listener records it on its held records only from its own App's webhook and publishes its copy
-// (GithubCICopy).
+// Its caller is the CI reconcile's githubRepoStatusObservation, for each status of
+// GET /repos/{owner}/{repo}/commits/{sha}/status. A `status` webhook delivery maps through
+// GithubStatusEventObservation, in every state; the listener records it on its held records only
+// from its own App's webhook and publishes its copy (GithubCICopy).
 func NormalizeStatusObservation(obs StatusObservation) (StatusObservation, bool) {
 	obs, ok := normalizeStatus(obs)
 	if !ok || !TerminalStatusState(obs.State) {

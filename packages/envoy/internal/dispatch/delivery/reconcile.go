@@ -64,15 +64,6 @@ type Reconcile struct {
 	ciRepair *cievents.RepairStep
 	atStart  bool
 	interval time.Duration
-	// ciResults is the CI-results repair step WithCIResults set, nil for none (repairCIResults).
-	ciResults *CIResultsRepair
-	// PassTimeout is one pass's bound, of which the CI-results repair takes its share from the
-	// pass's start (CIResultsShare); zero is the interval the loop ticks on.
-	PassTimeout time.Duration
-	// PassDeadline replaces that share as the repair's bound in a test process: the test's
-	// give-up, or no end under -timeout 0, so a slow repair can finish despite a short tick
-	// interval. The zero value keeps a deployment's share of PassTimeout.
-	PassDeadline clock.Deadline
 	// gitHubReads is what RecordGitHubReads set: each leased pass's attempt at reading GitHub
 	// goes through it, and nil records nothing.
 	gitHubReads githubreads.Recorder
@@ -235,10 +226,10 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 }
 
 // runOnce refreshes pull request heads, then reads the parent pull requests
-// (ReadParentPullRequests), then runs the close step and the CI-results repair where set. Where
-// delivery is configured, it also checks permissions (so a missing Actions or Pull-requests read
-// grant is named, never confused with a transient failure), searches for merged pull requests,
-// reads the deploy and PR-checks workflows' runs and jobs, and completes any partial rows.
+// (ReadParentPullRequests), then runs the close step if enabled. Where delivery is configured, it
+// also checks permissions (so a missing Actions or Pull-requests read grant is named, never
+// confused with a transient failure), searches for merged pull requests, reads the deploy and
+// PR-checks workflows' runs and jobs, and completes any partial rows.
 // Each windowed step keeps its own progress (delivery_reconcile_progress), so a step that
 // fails part way through resumes where it stopped
 // rather than restarting its whole window: a 28-day backfill of a busy deploy repository is tens
@@ -306,7 +297,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if r.prCloses != nil {
 		closeErr = r.prCloses.ClosePass(ctx, now)
 	}
-	r.repairCIResults(ctx, now)
 	r.runCIRepair(caller)
 	// Before record exists, the head refresh, the parent pull requests step and the close step
 	// cannot add their failures to last_error. If GetSettings fails, there is no readable

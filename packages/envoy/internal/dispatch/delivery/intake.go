@@ -92,6 +92,10 @@ type Intake struct {
 	// windowRepos is the merge window's repositories, whose envelopes route also records for the
 	// window (recordWindowFields); StartIntakes sets it, and empty records none.
 	windowRepos []string
+	// windowCI is the process's reader of the listener's CI record bucket, from which the merge
+	// window's journal takes a check run's completed_at (RecordWindowEvents); StartIntakes sets it
+	// beside windowRepos.
+	windowCI CIRecords
 	// cancels is the merge-group cancel's entries (DISPATCH_MERGE_GROUP_CANCELS), whose
 	// repositories' merge group events route records for the cancel (recordMergeGroupCancel);
 	// StartIntakes sets it, and empty records none.
@@ -234,11 +238,11 @@ func (in *Intake) Run(ctx context.Context) {
 // are errMalformedPayload.
 //
 // Every envelope is then handed to the merge window (recordWindowFields), which records a pull
-// request's, a push's, a review's and a merge group's facts for its repositories (windowRepos), and
-// ignores every other kind, a checks settlement among them, and repository: the window takes a
-// head's checks from Dispatch's CI record (CIWindow.RecordHead). It comes after the handler, so the
-// head row the window reads is this event's. None of its facts is a delivery fact, so a review and
-// a merge
+// request's, a push's, a review's, a checks settlement's and a merge group's facts for its
+// repositories (windowRepos), with the approval check of the intake's Attributor
+// (WithApprovalCheck), whose run a settlement may ask the window's reconcile to read, and ignores
+// every other kind and repository. It comes after the handler, so the head row the window reads
+// is this event's. None of its facts is a delivery fact, so a review, a settlement and a merge
 // group are answered not handled. A window write that fails is logged and changes neither answer,
 // so the envelope's delivery facts and freshness stand and the window's reconcile repairs the
 // facts within five minutes. After the facts, so a pass the journal's row wakes reads them, the
@@ -318,11 +322,11 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	}
 	if len(in.windowRepos) != 0 {
 		formerBase, baseErr := windowFormerBase(ctx, in.pool, in.windowRepos, payload)
-		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, payload, fields); windowErr != nil {
+		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, in.attributor.approvalCheck, payload, fields); windowErr != nil {
 			in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
 				"kind", kind, "error", windowErr)
 		}
-		if journalErr := errors.Join(baseErr, RecordWindowEvents(ctx, in.pool, in.github, in.windowRepos, payload, fields, formerBase)); journalErr != nil {
+		if journalErr := errors.Join(baseErr, RecordWindowEvents(ctx, in.pool, in.github, in.windowCI, in.windowRepos, payload, fields, formerBase)); journalErr != nil {
 			in.tuning.log.Error("dispatch delivery: journal the merge window's GitHub events", "kind", kind, "error", journalErr)
 		}
 	}
@@ -428,14 +432,15 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 // a repository two projects default to, naming them. A read that is pending, an attempt GitHub has
 // not completed or names no such attempt of yet, a read that failed, and an envelope whose run_id
 // or run_attempt is malformed are answered as an error, which deliver logs at WARN
-// (`process event`) and acknowledges, as it does a failed read of a deploy run: the delivery
-// reconcile's CI-results repair lists every completed run no read is recorded of and reads it. A
-// recorded and a refused read are logged at INFO. A run_attempt past the int32 range is malformed:
-// an attempt is a small number, spec_check_run_reads keeps it in an integer (int4) column, and the
-// reader converts it to int, which is 32 bits wide on a 32-bit platform.
-// The repair's watermark-based listing reads a run created since the watermark, and its resumable
-// sweep reads a later attempt of an older run (CIResultsRepair), so an envelope acknowledged here
-// without a read is read there.
+// (`process event`) and acknowledges, as it does a failed read of a deploy run: the CI reconcile
+// pass lists every completed run no read is recorded of and reads it. A recorded and a refused read
+// are logged at INFO. A run_attempt past the int32 range is malformed: an attempt is a small
+// number, spec_check_run_reads keeps it in an integer (int4) column, and the reader converts it to
+// int, which is 32 bits wide on a 32-bit platform.
+// This hand-off ships with its CI reconcile recovery: the next watermark-based listing reads
+// a run created since the watermark, and the resumable sweep reads a later attempt of an older
+// run (cireconcile.Reconciler.readCIResultsRuns). No such envelope is acknowledged without that
+// recovery in the same release.
 func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]string) (bool, error) {
 	if payload["action"] != "completed" || !contracts.IsCIResultsPath(payload["path"]) {
 		return false, nil

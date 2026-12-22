@@ -260,15 +260,13 @@ func checkApproval(pr PullRequest, approval ApprovalCheck, short string) Readine
 }
 
 // requiredChecksRefusal names the first name of required, in its order, that has not passed at
-// pr's ChecksHead, and how it stands there: failed, still running, read as neither by the reason
-// the view gives (PullRequest.NotPassedChecks, a name the record's gaps leave unread or whose runs
-// do not decide), or with no passing run, which is a name with no run there at all or one whose run
-// concluded without passing. Each required check's own result counts, not the end of all the head's
-// checks: a check that is not required holds nothing, also while it runs. The window's check, by
-// either name, and the bot's check
+// pr's ChecksHead, and how it stands there: failed, still running, or with no passing run, which
+// is a name with no run there at all or one whose run concluded without passing. Each required
+// check's own result counts, not the end of all the head's checks: a check that is not required
+// holds nothing, also while it runs. The window's check, by either name, and the bot's check
 // never hold readiness.
 // Neither does approvalCheck, the approval check's name in check mode ("" in review mode):
-// checkApproval reads that check by its App, while the window's view keeps runs by name alone.
+// checkApproval reads that check by its App, while the CI record keys runs by name alone.
 // It answers two empty strings when each required check passed.
 func requiredChecksRefusal(pr PullRequest, required []string, approvalCheck string) (string, string) {
 	for _, name := range required {
@@ -282,8 +280,6 @@ func requiredChecksRefusal(pr PullRequest, required []string, approvalCheck stri
 			continue
 		case slices.Contains(pr.RunningChecks, name):
 			stands = "is still running"
-		case pr.NotPassedChecks[name] != "":
-			stands = "reads " + pr.NotPassedChecks[name]
 		default:
 			stands = "has no passing run"
 		}

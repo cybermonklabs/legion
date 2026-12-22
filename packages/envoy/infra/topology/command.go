@@ -13,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -24,25 +25,26 @@ import (
 const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>] [--placement-wait <duration>]
        envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
        envoy-infra topology list --json
-  apply makes missing stores and their declared consumers, and updates toward the declared
-    settings without deleting anything or lowering a limit. While every failure of a run is a
-    create, or an update that raises a stream's replicas, answered "no suitable peers for
-    placement, peer offline" (error code 10005), as a hub answers after a member's route pool
-    registers again until that member's next statistics reach the meta leader and while a member
-    is down; a request answered "JetStream system temporarily unavailable" (error code 10008); or
-    a read of a stream no member answers within 5 seconds, the last two as a hub leaves them while
-    it elects a leader, apply runs again after each pause of 1 second, a chosen length, until a
-    run is taken or fails another way, --placement-wait passes, or the command is stopped. It logs
-    each such answer with the time. A create or an update answered 10008, which the hub may still
-    have made, is listed once a later run is taken.
+  apply makes missing stores and their declared consumers, but in fresh consumer-name mode no
+    consumer Dispatch names afresh, and updates toward the declared settings without deleting
+    anything or lowering a limit. While every failure of a run is a create, or an update that
+    raises a stream's replicas, answered "no suitable peers for placement, peer offline" (error
+    code 10005), as a hub answers after a member's route pool registers again until that
+    member's next statistics reach the meta leader and while a member is down; a request answered
+    "JetStream system temporarily unavailable" (error code 10008); or a read of a stream no member
+    answers within 5 seconds, the last two as a hub leaves them while it elects a leader, apply
+    runs again after each pause of 1 second, a chosen length, until a run is taken or fails
+    another way, --placement-wait passes, or the command is stopped. It logs each such answer
+    with the time. A create or an update answered 10008, which the hub may still have made, is
+    listed once a later run is taken.
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
-    key.
-  Neither reads, reports or changes a stream the table does not declare.
-  list prints the declared table as one JSON object without connecting: fileStore (the bytes
-    each hub member's file store needs: the byte limits of the stores that have one, with a tenth
-    more for Raft; an unbounded bucket adds nothing), and each store's name, kind, owner, byte and
-    message limits, age, copies and durables.
+    key. In fresh consumer-name mode a missing consumer Dispatch names afresh is reported as owed
+    to Dispatch, not as a difference.
+  list prints the declared table as one JSON object without connecting: the table's version, its
+    inputs' digest, fileStore (the bytes each hub member's file store needs: the byte limits of the
+    stores that have one, with a tenth more for Raft; an unbounded bucket adds nothing), and each
+    store's name, kind, owner, byte and message limits, age, copies and durables.
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. Exactly one credential file is required.
@@ -54,6 +56,8 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     apply until the command gets SIGINT or SIGTERM, as a Job's deadline sends it. apply alone takes
     it.
   --help prints this help.
+  ENVOY_CONSUMER_NAMES: unset or fixed makes every declared consumer; fresh leaves the creation of
+    each consumer Dispatch names afresh to Dispatch. Any other value is a usage error.
   Exit codes: 0 applied or no differences; 1 a difference, refusal or failed request; 2 usage.
 `
 
@@ -68,8 +72,9 @@ const admissionInterval = 10 * time.Second
 var admissionTimer = time.NewTimer
 
 // Command runs `envoy-infra topology` with args, the words after "topology", and returns its
-// exit code.
-func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+// exit code. It reads the consumer-name mode once through the caller's environment lookup before
+// connecting, so concurrent calls need not change the process environment.
+func Command(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	word := ""
 	if len(args) > 0 {
 		word = args[0]
@@ -130,6 +135,14 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return usage("--placement-wait is a flag of apply alone")
 		}
 	}
+	value := getenv(core.EnvConsumerNames)
+	if err := core.CheckConsumerNames(core.EnvConsumerNames, value); err != nil {
+		return usage(err.Error())
+	}
+	names := reconcile.FixedNames
+	if value == reconcile.FreshNames.String() {
+		names = reconcile.FreshNames
+	}
 
 	// A publish denied by the grant gets an asynchronous permissions error, not a JetStream
 	// reply. End that request with its refusal rather than leaving it waiting for a reply.
@@ -148,7 +161,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	defer conn.Close()
 	if word == "apply" {
 		changes, err := applyWhileMomentary(work, clock.Real(), stderr, *placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
-			return reconcile.Apply(ctx, conn, topology.Declared())
+			return reconcile.Apply(ctx, conn, topology.Declared(), names)
 		})
 		for _, change := range changes {
 			fmt.Fprintln(stdout, change.String())
@@ -159,9 +172,12 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	differences, err := reconcile.Check(work, conn, topology.Declared())
+	differences, owed, err := reconcile.Check(work, conn, topology.Declared(), names)
 	for _, difference := range differences {
 		fmt.Fprintln(stdout, difference.String())
+	}
+	for _, consumer := range owed {
+		fmt.Fprintln(stdout, consumer.String())
 	}
 	if err != nil {
 		printErrors(stderr, program, requestError(work, err))

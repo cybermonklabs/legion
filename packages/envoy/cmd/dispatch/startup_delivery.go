@@ -44,10 +44,6 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	// issue.deployed on a pull request's issue once its shipping run is known (LEGION-781).
 	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(recordGitHubRead).ServesBuild(buildCommit)
 	reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
-	// The CI-results repair reads the CI-results runs an event missed, before the settings gate,
-	// so it runs whether or not delivery is configured (delivery.Reconcile.WithCIResults).
-	reconcile.WithCIResults(delivery.NewCIResultsRepair(database.Pool, appCtx.GitHub()))
-	reconcile.PassDeadline = boot.DeliveryReconcilePassDeadline
 	slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
 	if boot.ReconcileAtStart {
 		reconcile.FirstPassAtStart()
@@ -111,9 +107,10 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		}
 		// The intake records each merge group event of a repository DISPATCH_MERGE_GROUP_CANCELS
 		// lists, apart from the merge window's list, before it acknowledges the message, for the
-		// merge-group cancel (mergecancel.RecordEvent).
+		// merge-group cancel (mergecancel.RecordEvent). The window's journal reads a check run's
+		// completed_at through the reader the window reconcile reads the CI records with.
 		// Held duties with a woken settings cache.
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, boot.MergeGroupCancels)
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels)
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			os.Exit(1)
@@ -140,13 +137,10 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// its own without the intakes' write deadline,
 		// since it publishes replay messages, payloads of up to the hub's 1 MiB. A connect that
 		// fails stops the other intakes before the exit, since they may hold their durables already.
-		// After each batch it records the merge window's view of each open window pull request's
-		// head the batch changed, and asks the approval check's read (delivery.CIWindow).
 		connectCIIntake := func(name string) (*bus.Client, error) {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name))...)
 		}
-		window := delivery.CIWindow{Repos: state.mergeWindow, ApprovalCheck: state.approvalCheck, VerdictAppID: boot.VerdictAppID}
-		stopCIIntake, err := delivery.StartCIIntake(ctx, connectCIIntake, database.Pool, ciIntakeLeases, state.met, window)
+		stopCIIntake, err := delivery.StartCIIntake(ctx, connectCIIntake, database.Pool, ciIntakeLeases, state.met)
 		if err != nil {
 			slog.Error("dispatch: connect the CI intake to NATS", "error", err)
 			cancel()

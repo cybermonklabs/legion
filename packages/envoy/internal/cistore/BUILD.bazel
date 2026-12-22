@@ -68,7 +68,6 @@ go_test(
         "record_runs_test.go",
         "record_wait_bound_test.go",
         "render_test.go",
-        "retained_status_record_test.go",
         "rewatch_bench_test.go",
         "runs_test.go",
         "settlement_fixture_test.go",

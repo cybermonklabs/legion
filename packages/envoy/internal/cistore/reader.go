@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -15,8 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// Reader reads the listener's CI record bucket (bus.CIStateBucket), one head at a time, by the
-// one key the head's identity builds: it holds no watcher and writes nothing.
+// Reader reads the listener's CI record bucket (bus.CIStateBucket), one head at a time, at the one
+// key the head's identity builds: it holds no watcher and writes nothing. Dispatch's merge window
+// reads failed checks and runs through it (delivery.CIRecords), and Dispatch's CI verification read
+// reads a head's verification stamp through it (cmd/dispatch's ciRecordStamps).
 type Reader struct {
 	bucket bus.KeyValue
 }
@@ -31,12 +34,54 @@ func OpenReader(conn *nats.Conn, js nats.JetStreamContext) (*Reader, error) {
 	return &Reader{bucket: bucket}, nil
 }
 
-// Head answers the record of one pull request head, and false where the bucket holds none. It
-// reads the one key the head's identity builds (Key(owner, repo, number, sha)), whose record must
-// name that identity exactly. An error is a read that failed, never an absent record: a record
-// that names another head, or one that overflowed, is an error too, since neither says what
-// failed at this head. It reads from the stream's leader, so a record a replica has not caught up
-// with is not answered as absent.
+// ClientReader is a read of the CI record bucket through a bus client, bound as Dispatch's CI
+// reconcile binds its writer: through the client's own connection and JetStream context, so a read
+// after a reconnect binds the connection the client now holds. It binds once per connection rather
+// than once per read (OpenReader). A client that is not connected answers an error, which
+// Dispatch's merge window reads as the head's checks unread and its CI verification read as a
+// failed read, and stops no boot.
+type ClientReader struct {
+	client *bus.Client
+	mu     sync.Mutex
+	conn   *nats.Conn
+	reader *Reader
+}
+
+func NewClientReader(client *bus.Client) *ClientReader {
+	return &ClientReader{client: client}
+}
+
+func (r *ClientReader) Head(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
+	reader, err := r.bind()
+	if err != nil {
+		return State{}, false, err
+	}
+	return reader.Head(ctx, owner, repo, number, sha)
+}
+
+func (r *ClientReader) bind() (*Reader, error) {
+	if !r.client.Connected() {
+		return nil, errors.New("NATS is not connected, so the CI record reader cannot be bound yet")
+	}
+	conn, js := r.client.Connection(), r.client.JS()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.reader == nil || r.conn != conn {
+		reader, err := OpenReader(conn, js)
+		if err != nil {
+			return nil, err
+		}
+		r.conn, r.reader = conn, reader
+	}
+	return r.reader, nil
+}
+
+// Head answers the record of one pull request head, and false where the bucket holds none. It reads
+// the one key the head's identity builds (Key(owner, repo, number, sha)), whose record must name
+// that identity exactly. An error is a read that failed, never an absent record: a record that
+// names another head, or one that overflowed, is an error too, since neither says what failed at
+// this head. It reads from the stream's leader, so a record a replica has not caught up with is not
+// answered as absent.
 func (r *Reader) Head(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
 	entry, err := r.bucket.GetFromLeader(ctx, Key(owner, repo, number, sha))
 	if errors.Is(err, nats.ErrKeyNotFound) {

@@ -300,8 +300,12 @@ func markHeadNotStored(err error) error {
 // judged by this build's rule. A test that needs a row of an older rule sets attribution_rule
 // itself, with one update.
 //
-// ci_read_sha, ci_gave_up_sha and ci_read_whole_sha are columns no process writes any more; no
-// write here names them, and a row keeps what an older build left in them.
+// ci_read_sha is the head commit the CI reconcile last took up for the row (cireconcile's Pass,
+// migration 20261130021129), and no write here touches it: every write that moves head_sha leaves
+// the row's head unread for CI, since the two then differ, and a write that keeps the head keeps
+// the head the reconcile took up. An unread head is one way the CI reconcile takes a head up; it
+// also takes up a head whose CI record's deadline has passed (ci_record_expires_at), and never a
+// head it gave up for good (ci_gave_up_sha), and no write here names those two columns either.
 //
 // A merged pull request's merge commit is recorded as on its base branch, for good, as soon as
 // this row is written: GitHub completing the merge is itself the proof that the branch held
@@ -1086,9 +1090,11 @@ const unparkLinkedRead = `
 // head_before_sha is the `before` of the push whose head the row stores: a push's write that
 // applies sets it, any other write that changes head_sha clears it, and a write that keeps the
 // head keeps it, as does a copy of the head it names (upsertHeadReplaced), which keeps the head.
-// ci_record_expires_at is a column no process writes any more and this statement never names: the
-// trigger pull_request_heads_ci_record_expiry (migration 20261206090013) clears it on a write that
-// moves head_sha to another commit, and every other write keeps it.
+// ci_record_expires_at is when the CI record of the row's head expires, which the CI reconcile
+// writes and this statement never names: the trigger
+// pull_request_heads_ci_record_expiry (migration 20261206090013) clears it on a write that moves
+// head_sha to another commit, since that time is of the head the row no longer holds, whichever
+// release writes the head, and every other write keeps it.
 var upsertHeadQuery = `
 	with written as (insert into pull_request_heads as stored (
 		repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,

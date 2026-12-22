@@ -70,6 +70,22 @@ func showField(field string) string {
 	return field
 }
 
+// Owed is a declared consumer the hub lacks that Check counts as no difference: in the fresh
+// consumer-name mode (FreshNames) its creator makes it, under a fresh name, and Apply never does.
+// Such a consumer is one the table marks topology.Consumer.FreshlyNamed, and Dispatch is the
+// creator of every one the table declares.
+type Owed struct {
+	// Stream is the stream's name.
+	Stream string
+	// Consumer is the consumer's declared name.
+	Consumer string
+}
+
+// String is the line that names the consumer and the creator it is owed to.
+func (o Owed) String() string {
+	return named(o.Stream, o.Consumer) + " is owed to its fresh-mode creator, Dispatch"
+}
+
 // Check reads, through conn, the raw configuration of the stream of each of stores and of each of
 // its declared consumers, as nats-server returns it in the config object of $JS.API.STREAM.INFO
 // and $JS.API.CONSUMER.INFO, and compares every key of it. It returns one difference for each key
@@ -82,44 +98,59 @@ func showField(field string) string {
 // whose Declared reads that it has no rule, and which Apply refuses to change. It sends each
 // stream's and consumer's info request alone and no create, update or delete. ctx bounds each
 // read.
-func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Difference, error) {
+//
+// In the fresh consumer-name mode (FreshNames) it compares a declared consumer the hub holds under
+// its declared name exactly as in the fixed mode, and returns each declared consumer the hub lacks
+// that the table marks FreshlyNamed, also where it lacks the consumer's stream, as Owed to its
+// fresh-mode creator, which makes it under a fresh name, and not as a difference. Every other
+// declared consumer keeps its declared name in either mode, so the hub's lack of it is a
+// difference. In the fixed mode (FixedNames) nothing is owed.
+func Check(ctx context.Context, conn Requester, stores []topology.Store, names ConsumerNames) ([]Difference, []Owed, error) {
 	var differences []Difference
+	var owed []Owed
+	lacks := func(stream string, consumer topology.Consumer) {
+		if names == FreshNames && consumer.FreshlyNamed {
+			owed = append(owed, Owed{Stream: stream, Consumer: consumer.Config.Durable})
+			return
+		}
+		differences = append(differences, Difference{Stream: stream, Consumer: consumer.Config.Durable})
+	}
 	for _, store := range stores {
 		name := store.Name()
 		held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
 		if err != nil {
-			return differences, fmt.Errorf("read %s: %w", named(name, ""), err)
+			return differences, owed, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
 		if !found {
 			differences = append(differences, Difference{Stream: name})
 			for _, consumer := range store.Consumers {
-				differences = append(differences, Difference{Stream: name, Consumer: consumer.Config.Durable})
+				lacks(name, consumer)
 			}
 			continue
 		}
 		stream, err := compareStream(store, held)
 		if err != nil {
-			return differences, fmt.Errorf("read %s: %w", named(name, ""), err)
+			return differences, owed, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
 		differences = append(differences, stream.differences(name, "")...)
 		for _, consumer := range store.Consumers {
 			durable := consumer.Config.Durable
 			held, found, err := readConfig(ctx, conn, consumerInfoSubject(name, durable), errCodeConsumerNotFound)
 			if err != nil {
-				return differences, fmt.Errorf("read %s: %w", named(name, durable), err)
+				return differences, owed, fmt.Errorf("read %s: %w", named(name, durable), err)
 			}
 			if !found {
-				differences = append(differences, Difference{Stream: name, Consumer: durable})
+				lacks(name, consumer)
 				continue
 			}
 			compared, err := compareConsumer(consumer, held, stream.deployed.Replicas)
 			if err != nil {
-				return differences, fmt.Errorf("read %s: %w", named(name, durable), err)
+				return differences, owed, fmt.Errorf("read %s: %w", named(name, durable), err)
 			}
 			differences = append(differences, compared.differences(name, durable)...)
 		}
 	}
-	return differences, nil
+	return differences, owed, nil
 }
 
 // comparison is how a stream's or a consumer's configuration on the hub, held, compares with its

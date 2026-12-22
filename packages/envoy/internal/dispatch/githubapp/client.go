@@ -545,9 +545,10 @@ type Client struct {
 	// clock.Real() unless WithRateLimitClock replaces it. It is apart from now, which signs the
 	// App's JWT (appJWT) and ages the token and installation caches (token, ttlCache), so that a
 	// test's fake moves the wait and the write's bound and nothing else: the token cache compares
-	// now with the expiry GitHub answered, which a test's stand-in for GitHub stamps on the wall
-	// clock and not on its fake, and an installation cache entry lapses installationsCacheTTL
-	// after its fetch.
+	// now with the expiry GitHub answered, which cireconcile's stand-in for GitHub stamps on the
+	// wall clock and not on its fake, and an installation cache entry lapses installationsCacheTTL
+	// after its fetch, a span cireconcile's recheck row moves its fake past when it moves it by
+	// AbsentAppRecheck.
 	limitClock clock.Clock
 	// appScope is the scope every call this client signs with its App's JWT is held and recorded
 	// under: AppScope, but for a cancel client's AppIDScope (NewCancelClient).

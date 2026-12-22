@@ -22,11 +22,11 @@ import (
 // `.git` suffix and holds the stored form to GitHub's names); anything else → 400 with code, the
 // write's own invalid-input code (INVALID_ISSUE, INVALID_PROJECT). An issue's own repository is a
 // column of the issue and a project's default repository a column of the project, so this is the
-// whole gate on the value, and the value goes on to GitHub reads of its own: the CI-results
-// repair's App check (delivery.CIResultsRepair's checkApp) looks for every project's default
-// repository among the repositories the App is installed on, once an hour, and the Legion daemon
-// prepares a working copy from an issue's. A name GitHub's rule refuses can never be found there,
-// so it is refused at the write instead. The rule is held here and not in the reading of an issue
+// whole gate on the value, and the value goes on to GitHub reads of its own: the CI repair asks
+// GitHub about every distinct repository an issue names or a project has as its default
+// (cireconcile's covered), once a pass, and the Legion daemon prepares a working copy from it. A
+// name GitHub's rule refuses can only answer "no such repository" there, every pass, so it is
+// refused at the write instead. The rule is held here and not in the reading of an issue
 // reference's repository (refs.ParseExternalRef), because externalRef resolves a reference to an
 // external issue already linked (resolveIssueRef): a row written before this gate existed is still
 // to be found by the reference that names it, and refusing the rule there would answer

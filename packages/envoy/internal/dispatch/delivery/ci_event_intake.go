@@ -44,16 +44,14 @@ func ReserveCIIntakeLeases(callers *store.LeaseCallers) (DurableLeases, error) {
 
 // StartCIIntake runs the CI intake until ctx ends, on a NATS client of its own that connect opens
 // under ciIntakeConnectionName, applying by the build's registry (cievents.Default) and counting on
-// registry, and recording the merge window's view of each window head a batch changed by window
-// (CIWindow.RecordHead). Its stop, called once ctx has ended, waits for the intake to wait for its
-// held work (up to its stop budget) and release its hold, and closes its client.
-func StartCIIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, registry *metrics.Registry, window CIWindow) (stop func(), err error) {
+// registry. Its stop, called once ctx has ended, waits for the intake to wait for its held work (up to
+// its stop budget) and release its hold, and closes its client.
+func StartCIIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, registry *metrics.Registry) (stop func(), err error) {
 	client, err := connect(ciIntakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the CI intake: %w", err)
 	}
 	intake := newCIIntake(newCIIntakeTuning(), client, pool, leases, cievents.Default(), registry)
-	intake.window = window
 	var running sync.WaitGroup
 	running.Go(func() { intake.Run(ctx) })
 	return sync.OnceFunc(func() {
@@ -73,11 +71,6 @@ type CIIntake struct {
 	metrics  *ciIntakeMetrics
 	holder   uuid.UUID
 	durable  string
-	// window is the merge window's settings the intake records the window's view of a head by
-	// after each committed batch (recordWindow), none until StartCIIntake sets them; windowFailures
-	// counts the heads it could not record.
-	window         CIWindow
-	windowFailures *metrics.Counter
 
 	// epoch is the stream's epoch as the last bind or watch read it, which each fetched message is
 	// stored with.
@@ -111,8 +104,6 @@ func newCIIntake(tuning *ciIntakeTuning, client *bus.Client, pool *store.Pool, l
 	}
 	intake.replayer = cievents.NewReplayer(registry, intake.publishReplay)
 	intake.metrics = registerCIIntakeMetrics(met, intake.heldCount, intake.replayer.Attempts)
-	intake.windowFailures = met.NewCounter("envoy_dispatch_ci_intake_window_failures_total",
-		"Heads whose merge window view the CI intake could not record after a committed batch; the window's reconcile reads each again")
 	return intake
 }
 
@@ -539,7 +530,6 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 	for i, result := range results {
 		c.settle(messages[i], result, epoch)
 	}
-	c.recordWindow(ctx, results)
 }
 
 // commit applies raws in one transaction, marks owed the check states of the issues at each head the

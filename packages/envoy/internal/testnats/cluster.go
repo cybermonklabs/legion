@@ -109,8 +109,8 @@ func (c *Cluster) awaitInitial(t testing.TB) {
 // limit in the store without writing it.
 type FileStoreLimit int64
 
-// LargeFileStoreLimit is a limit nats-server takes as given, above the declared stores' reservation
-// on each member.
+// LargeFileStoreLimit is a limit nats-server takes as given, above the revisions stream's
+// reservation on each member.
 const LargeFileStoreLimit FileStoreLimit = 1 << 40
 
 // noFileStoreLimit is the limit of a cluster StartCluster, StartClusterConfig or

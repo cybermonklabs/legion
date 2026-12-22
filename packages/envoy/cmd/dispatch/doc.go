@@ -87,8 +87,8 @@
 // failed for a recorded failure, no_attempt if the record is empty, unknown before the first
 // successful read, and off if the process does not run the loop.
 //
-// The first three loops are off without the App private key, and webhook redelivery also requires
-// NATS. No process runs the CI reconcile, so ci_reconcile is always off.
+// All four loops are off without the App private key. Webhook redelivery and CI reconcile also
+// require NATS.
 //
 // For succeeded or failed, at is the database time when the attempt finished recording, in RFC
 // 3339 UTC. Otherwise at is null.
@@ -119,7 +119,7 @@
 // with the same App fails.
 //
 // One attempt covers one pass of the loop on the process that owns its lease. It covers one sweep,
-// one import of every enabled source or one delivery reconcile.
+// one import of every enabled source, one delivery reconcile or one CI reconcile.
 //
 // The attempt starts in the background pass, not in the reusable read. The redeliver-webhooks
 // command, the architecture source Refresh action and dispatch architecture-sync do not record
@@ -128,14 +128,17 @@
 // When a pass finishes, it replaces the previous recorded attempt of that read.
 //
 // A pass interrupted by process shutdown records nothing. A pass that sends no GitHub request and
-// notes no failure also records nothing. Examples are a sweep before NATS connects or an import
-// without enabled sources.
+// notes no failure also records nothing. Examples are a sweep before NATS connects, a CI pass
+// that cannot bind a CI record writer or has no repositories to read, or an import without enabled sources.
 // This also includes delivery reconcile with no work in its head refresh or optional close step
 // and no settings. Any noted failure records failed. A sent request with no noted failure records succeeded.
 //
 // A separate context bounded by githubreads.recordTimeout writes the result.
 // A pass that meets its own deadline can still record its result.
 // A failed record write logs at ERROR and does not change the pass.
+//
+// A CI pass can be complete in ci_reconcile_passes and failed in github_read_attempts. The first
+// says how the pass ended. The second says whether its GitHub read failed.
 //
 // # What counts as a GitHub read failure
 //
@@ -187,6 +190,12 @@
 // RateLimitError itself omits the response body for every 2xx status. This also keeps the data out
 // if a loop records that error before a client note.
 //
+// The CI reconcile pass reads heads from the database. It uses REST to read their check runs and check suites.
+// It also reads commit statuses over REST if the repository token grants Commit statuses access.
+//
+// A failed status read reports this note: ci reconcile read no commit status of <owner>/<repo>#<n> at <sha>: <error>
+// The error is from the REST read. The pass can still record the check runs and suites.
+//
 // A merged pull request search names the page cursor and the first GitHub error if a 200 carries
 // errors.
 // The note includes page after "<cursor>": <message>.
@@ -199,11 +208,11 @@
 // Redelivery reports a failed delivery listing, a refused redelivery request or a rate limit that
 // stops the sweep.
 //
-// The delivery reconcile's CI-results repair reports a token lookup failure, a run listing or read
-// it cannot complete, including an oversized response. The App coverage check logs missing project
-// defaults in repositories_without_app and notes a failure on the delivery reconcile's attempt.
+// CI reports a token lookup failure or a head that it cannot read, including an oversized response.
+// A malformed repository name is stamped read without a failure note.
+// The App coverage check logs missing project defaults in repositories_without_app and notes a failure.
 // That check does not include repositories named only by an issue.
-// After a completed coverage check, it waits at least delivery.AppCheckInterval before checking again.
+// After a completed coverage check, it waits at least cireconcile.AppCheckInterval before checking again.
 //
 // A failed REST status read counts, including HTTP 403, 404, 422 and 5xx, a transport or decode error,
 // or a listing beyond its page bound. A rate limit that stops the pass counts separately, even at

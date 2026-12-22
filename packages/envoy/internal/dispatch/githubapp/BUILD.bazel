@@ -70,6 +70,7 @@ go_test(
         "limits_classify_test.go",
         "limits_test.go",
         "native_receipts_test.go",
+        "objects_test.go",
         "pages_test.go",
         "poll_test.go",
         "pull_request_writes_test.go",
@@ -104,6 +105,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "@com_github_google_go_github_v93//github",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

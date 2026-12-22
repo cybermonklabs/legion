@@ -138,12 +138,14 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 //
 // windowRepos is the merge window's repositories (DISPATCH_MERGE_WINDOW_REPOS), whose envelopes
 // the event intake also records for the window (RecordWindowEnvelope); empty records none.
+// windowCI is the process's reader of the listener's CI record bucket, which the window's journal
+// reads a check run's completed_at from; nil only with windowRepos empty.
 // cancels is the merge-group cancel's entries (DISPATCH_MERGE_GROUP_CANCELS), each a repository
 // and a workflow file, whose repositories' merge group events the event intake records for the
 // cancel before it acknowledges each (cancel.RecordEvent); empty records none. Either list alone
 // has the intake take its repositories' merge group events.
-func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, cancels []cancel.Entry) (stop func(), err error) {
-	return startIntakes(ctx, newIntakeTuning(), connect, pool, leases, github, broker, settingsWake, pushes, attributor, windowRepos, cancels)
+func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry) (stop func(), err error) {
+	return startIntakes(ctx, newIntakeTuning(), connect, pool, leases, github, broker, settingsWake, pushes, attributor, windowRepos, windowCI, cancels)
 }
 
 // startIntakes is StartIntakes with both intakes, and the settings cache they route by, timed by
@@ -154,7 +156,7 @@ func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, e
 // a test's tuning, whose clock may be a clocktest.Fake, on which the intakes' stops, handlers, job
 // reads and page retries, and the cache's retry of a read that failed, end only where the test
 // moves it.
-func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, cancels []cancel.Entry) (stop func(), err error) {
+func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry) (stop func(), err error) {
 	if github == nil {
 		tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle")
 		return func() {}, nil
@@ -172,6 +174,7 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name s
 	intake := newIntake(tuning, intakeClient, pool, leases.events, github, broker, settings, attributor)
 	intake.pushes = pushes
 	intake.windowRepos = windowRepos
+	intake.windowCI = windowCI
 	intake.cancels = cancels
 	job := newJobIntake(tuning, jobClient, pool, leases.jobs, github, tuning.clock, settings)
 	var running sync.WaitGroup

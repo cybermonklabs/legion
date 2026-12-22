@@ -156,10 +156,10 @@ output=$(test_real_docker="$root/docker-2.12" up_with "ENVOY_ACCOUNT_GOOGLE_AUDI
 grep -q ' config --format json' "$root/compose-2.12.calls" || fail 'UNKNOWN: Compose 2.12.2 served no config read'
 
 # The compose file gives Dispatch the listener's verdict App from one compose/.env:
-# DISPATCH_VERDICT_APP_ID where it is set, else the listener's ENVOY_VERDICT_APP_ID, else the
-# listener's former name ENVOY_REVIEWER_APP_ID, as the listener reads that name while its
-# ENVOY_VERDICT_APP_ID is empty; it passes no DISPATCH_REVIEWER_APP_ID, a name Dispatch no longer
-# reads. Each case is read from Compose's own resolution of the real compose file, through the
+# DISPATCH_VERDICT_APP_ID where it is set, else the listener's ENVOY_VERDICT_APP_ID, and the
+# listener's ENVOY_REVIEWER_APP_ID as DISPATCH_REVIEWER_APP_ID, which Dispatch reads while
+# DISPATCH_VERDICT_APP_ID is empty, as the listener reads that name while its ENVOY_VERDICT_APP_ID
+# is empty. Each case is read from Compose's own resolution of the real compose file, through the
 # Compose on PATH and through 2.12.2, the oldest release the deploy scripts are held to, with no
 # shell value to override compose/.env, and with the image tag up-dispatch.sh itself defaults.
 # resolved_dispatch_variable DOCKER NAME LINES is NAME in the dispatch service's environment as
@@ -169,7 +169,7 @@ resolved_dispatch_variable() {
   local docker=$1 name=$2 lines=$3 json="$root/dispatch-config.json"
   up_with "ENVOY_ACCOUNT_GOOGLE_AUDIENCE=envoy-listener${lines:+$'\n'"$lines"}" >/dev/null ||
     fail "refused to start Dispatch with ${lines:-no App id} in compose/.env"
-  (cd "$root/deploy" && env -u DISPATCH_VERDICT_APP_ID -u ENVOY_VERDICT_APP_ID -u ENVOY_REVIEWER_APP_ID \
+  (cd "$root/deploy" && env -u DISPATCH_VERDICT_APP_ID -u DISPATCH_REVIEWER_APP_ID -u ENVOY_VERDICT_APP_ID -u ENVOY_REVIEWER_APP_ID \
     ENVOY_IMAGE_TAG=local "$docker" compose -f compose/dispatch.compose.yml config --format json >"$json") ||
     fail "UNKNOWN: $docker's Compose did not resolve the compose file with ${lines:-no App id} in compose/.env"
   NAME="$name" python3 -c 'import json, os, sys; print(json.load(sys.stdin)["services"]["dispatch"]["environment"].get(os.environ["NAME"], "<absent>"))' <"$json" ||
@@ -181,8 +181,9 @@ DISPATCH_VERDICT_APP_ID||
 DISPATCH_VERDICT_APP_ID|ENVOY_VERDICT_APP_ID=5341240|5341240
 DISPATCH_VERDICT_APP_ID|ENVOY_VERDICT_APP_ID=5341240\nENVOY_REVIEWER_APP_ID=5341243|5341240
 DISPATCH_VERDICT_APP_ID|DISPATCH_VERDICT_APP_ID=5341240\nENVOY_VERDICT_APP_ID=5341241|5341240
-DISPATCH_VERDICT_APP_ID|ENVOY_REVIEWER_APP_ID=5341243|5341243
-DISPATCH_REVIEWER_APP_ID|ENVOY_REVIEWER_APP_ID=5341243|<absent>'
+DISPATCH_VERDICT_APP_ID|ENVOY_REVIEWER_APP_ID=5341243|
+DISPATCH_REVIEWER_APP_ID|ENVOY_REVIEWER_APP_ID=5341243|5341243
+DISPATCH_REVIEWER_APP_ID||'
 judged=0
 for docker in "$real_docker" "$root/docker-2.12"; do
   while IFS='|' read -r name lines want; do
@@ -193,6 +194,6 @@ for docker in "$real_docker" "$root/docker-2.12"; do
     judged=$((judged + 1))
   done <<<"$verdict_cases"
 done
-[[ "$judged" == 14 ]] || fail "UNKNOWN: judged $judged verdict App cases, want 14"
+[[ "$judged" == 16 ]] || fail "UNKNOWN: judged $judged verdict App cases, want 16"
 
 printf 'up-dispatch: refusal and start for each spelling, the shell override, Compose'"'"'s refusal, no Compose, Compose 2.12.2 and the verdict App ids: PASS\n'

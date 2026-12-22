@@ -25,9 +25,6 @@
 //     (internal/dispatch/lanerepair), where the intake applies it. It writes none of the record;
 //     its one write is the check-state mark of a head a need gave up at.
 //     repair_readers.go holds the reader of each object kind (Readers).
-//   - window.go is the merge window's view of a head's record (WindowView, WindowChecks): each
-//     required check judged as GitHub's required check judges it, every other name by the
-//     selection (cichecks.Select), and a name a gap touches unread.
 //
 // Every row keeps the facts the repair reads its due times from (first_stored_at, the delivery and
 // message times, the newest read's time, status and phase), and the stream position of the message

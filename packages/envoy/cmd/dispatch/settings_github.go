@@ -1,24 +1,5 @@
 package main
 
-import (
-	"fmt"
-	"strconv"
-	"strings"
-)
-
-// verdictAppID reads DISPATCH_VERDICT_APP_ID as a positive decimal ID, normalized (leading zeros,
-// which the listener refuses, dropped). Blank is no verdict App; any other value refuses startup.
-func verdictAppID(env settingValues) (string, error) {
-	raw := strings.TrimSpace(env.get("DISPATCH_VERDICT_APP_ID"))
-	if raw == "" {
-		return "", nil
-	}
-	if id, err := strconv.ParseUint(raw, 10, 64); err == nil && id > 0 {
-		return strconv.FormatUint(id, 10), nil
-	}
-	return "", fmt.Errorf("DISPATCH_VERDICT_APP_ID=%q (expected the verdict App's numeric ID)", raw)
-}
-
 var _ = declareSettingGroup(settingGroup{
 	Order: 80,
 	Settings: []setting{
@@ -29,12 +10,14 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_APP_PEM_B64", Required: "no",
 			Description: "GitHub App private key. With `DISPATCH_APP_CLIENT_ID` set, Dispatch reads a value containing `-----BEGIN` as PEM and base64-decodes any other nonempty value. A bad key stops startup with an error naming the setting, never the key." +
 				" If the client ID is unset, Dispatch reads `app.json` from its data directory (by default `~/.local/share/dispatch`)." +
-				" Without an App key Dispatch still starts, but the GitHub proxy returns `503 GITHUB_TOKEN_UNAVAILABLE` and saving a project's architecture source returns `409 SOURCE_ACCESS` for the missing key. Architecture import, webhook redelivery and the CI-results repair cannot use the App without the key." +
+				" Without an App key Dispatch still starts, but the GitHub proxy returns `503 GITHUB_TOKEN_UNAVAILABLE` and saving a project's architecture source returns `409 SOURCE_ACCESS` for the missing key. Architecture import, webhook redelivery and the CI reconcile pass cannot use the App without the key." +
 				" With `DISPATCH_DEV_SIGNIN=1`, use only a throwaway key from this setting and a loopback `DISPATCH_GITHUB_API_BASE`; a key in `app.json` is refused."},
 		{Name: "DISPATCH_APP_ID", Required: "no",
 			Description: "The GitHub App's numeric ID. Set the listener's `ENVOY_MERGE_WINDOW_APP_ID` to the same value. Only the listener may first mark this App's `merge-window` runs as the merge window's own. Every writer preserves the stored mark for the same `CheckRunID`, including an absent mark. A run first found by Dispatch stays ordinary. `redeliver-webhooks` records its App's rate limits under this App's own scope when it is set, so a run for another App than the server's own never holds the server's calls; a limit the server recorded still holds the run, since a run for the server's own App is limited with it. Unset, it shares the server's scope."},
 		{Name: "DISPATCH_VERDICT_APP_ID", Required: "no",
-			Description: "The verdict App's numeric ID, the App that writes the `legion-verdict` check run: the merge window's view of a head's checks takes a `tester` or `architect` check run only from that App and no `legion-verdict` run from any App, as the listener does under `ENVOY_VERDICT_APP_ID`. Give it the listener's value so both programs accept `tester` and `architect` check runs from the same App. A value that is not a positive decimal number refuses startup. Unset or blank, the window takes no `tester` or `architect` run."},
+			Description: "The verdict App's numeric ID, the App that writes the `legion-verdict` check run: the CI reconcile pass records a `tester` or `architect` check run only from that App and no `legion-verdict` run from any App, and leaves that App's check suites out of the record, as the listener does under `ENVOY_VERDICT_APP_ID`. Give it the listener's value so both programs accept `tester` and `architect` check runs from the same App. A value that is not a positive decimal number refuses startup. Unset or blank, the pass reads `DISPATCH_REVIEWER_APP_ID` in its place; with neither set, it records no verdict check run and leaves out no App's suites by this setting. Set or unset, the pass records only the check suites whose App can hold a head, GitHub Actions' or one naming no App."},
+		{Name: "DISPATCH_REVIEWER_APP_ID", Required: "no",
+			Description: "The verdict App's numeric ID under its former name, read only while `DISPATCH_VERDICT_APP_ID` is unset or blank. A value that is not a positive decimal number is logged at WARN and kept as it was set, which matches no App."},
 		{Name: "DISPATCH_APP_SLUG", Required: "no",
 			Description: "The GitHub App's slug."},
 		{Name: "DISPATCH_APP_NAME", Required: "no",

@@ -1327,7 +1327,7 @@ const TopologyInbox = ReplyRoot + "._topology"
 // What its names do not hold back. A stream create or update carries a configuration of the
 // caller's choosing, and a source or a republish in it can read any stream of the account (the
 // comment on Measure). A consumer create carries one too, so while a declared durable
-// (topology.ClickHouseCIDurable) is absent, a holder can create it as a push consumer that
+// (topology.DispatchCIRevisionsDurable) is absent, a holder can create it as a push consumer that
 // delivers each message of its stream that a filter the holder names admits to a subject of its
 // choosing, and since the create subject also updates a durable that exists, it can bring that
 // absence about as OSSVFindConsumers' comment says; Edge's comment, "What the lists do not hold

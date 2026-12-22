@@ -7,6 +7,7 @@ go_library(
         "names.go",
         "order.go",
         "record.go",
+        "revision.go",
     ],
     importpath = "github.com/sjawhar/envoy/cievidence",
     visibility = ["//visibility:public"],
@@ -20,6 +21,7 @@ go_test(
         "names_test.go",
         "order_test.go",
         "record_test.go",
+        "revision_test.go",
     ],
     data = [
         # The inventories parse the module's Go files: ciRun of results_ci.go, internal/bus's name

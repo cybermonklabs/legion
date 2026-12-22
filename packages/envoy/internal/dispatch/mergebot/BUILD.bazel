@@ -179,11 +179,11 @@ go_test(
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/brokertokens",
-        "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/docs",

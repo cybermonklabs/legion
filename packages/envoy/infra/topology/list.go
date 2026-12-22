@@ -11,11 +11,14 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// listing is what list prints, in the shape the hub's storage sizing reads: the file store each
-// hub member needs for the rows (reconcile.FileStore), in bytes, and every row.
+// listing is what list prints, in the shape the hub's storage sizing reads: the table's version,
+// the digest of the inputs its rows are declared for, the file store each hub member needs for
+// them (reconcile.FileStore), in bytes, and every row.
 type listing struct {
-	FileStore int64         `json:"fileStore"`
-	Stores    []listedStore `json:"stores"`
+	Version      string        `json:"version"`
+	InputsDigest string        `json:"inputsDigest"`
+	FileStore    int64         `json:"fileStore"`
+	Stores       []listedStore `json:"stores"`
 }
 
 // listedStore is one row as list prints it: its stream's name (topology.Store.Name); its kind,
@@ -58,8 +61,10 @@ func list(args []string, stdout, stderr io.Writer) int {
 	}
 	rows := topology.Declared()
 	out := listing{
-		FileStore: reconcile.FileStore(rows),
-		Stores:    make([]listedStore, 0, len(rows)),
+		Version:      topology.Version,
+		InputsDigest: topology.InputsDigest(),
+		FileStore:    reconcile.FileStore(rows),
+		Stores:       make([]listedStore, 0, len(rows)),
 	}
 	for _, row := range rows {
 		config := row.Config()

@@ -379,11 +379,13 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Twenty-five names are leased. The thirteen timer loops also record each pass in duty_passes
+// Twenty-seven names are leased. The fourteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
-//   - delivery-reconcile: the delivery reconcile, which also runs the CI-results repair.
+//   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
 //   - webhook-redelivery: the GitHub webhook redelivery sweep.
+//   - ci-reconcile: the CI reconcile pass (cireconcile.Lease), beside the redelivery sweep in
+//     what it recovers.
 //   - document-compaction: the hourly document compaction sweep
 //     (docs.Service.RunCompactionSweep), first tick at start, with or without NATS.
 //   - block-index: the block-index reconciliation.
@@ -399,7 +401,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - text-tree-fill: the display tree fill (texttreefill.Run, texttreefill.fillLease).
 //   - hnsw-freeze: the HNSW freeze (hnswfreeze.Lease).
 //
-// The three leased woken loops bring those loops' names to sixteen:
+// The three leased woken loops bring those loops' names to seventeen:
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
 //   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on each of its three feeds' wakes,
@@ -407,6 +409,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     event back.
 //
 // The other leased names are:
+//   - ci-verify: the CI verify loop (cireconcile.VerifyLease), taken only by a pass that lists a
+//     request to answer, beside a reconcile pass that holds its own for minutes.
 //   - delivery-consumer-delivery-events, delivery-consumer-delivery-jobs and
 //     delivery-consumer-legion-state-events: one per durable for its intake's take-over
 //     (delivery.consumerLease), the two delivery durables and the Legion state intake's
@@ -464,15 +468,15 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // The Legion state intake (legion.Intake) is three of those callers - its durable's consumer
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
-// hold two more, R25's boot fix one more, the reference forms drain one more, the per-issue
-// Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
-// more, the search items fill one more, the meaning vector fill one more, the check states settler
-// one more, the HNSW freeze one more and the CI intake's hold two more.
+// hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
+// one more, the per-issue Legion facts one more, the merge window reconcile one more, the merge
+// window's evaluator one more, the search items fill one more, the meaning vector fill one more,
+// the check states settler one more, the HNSW freeze one more and the CI intake's hold two more.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections), so a serving
-// process opens at most 128 connections (ConnectionsPerProcess). Three such processes need 384
+// process opens at most 130 connections (ConnectionsPerProcess). Three such processes need 390
 // against the Dispatch deployment's configured 800. A tier with max_connections=500 and three
-// reserved slots admits three processes at that ceiling, not four (4*128=512 exceeds 497); one with
-// 800 admits six (768 of 797), not seven. Count serving, surge and terminating pods and other
+// reserved slots admits three processes at that ceiling, not four (4*130=520 exceeds 497); one with
+// 800 admits six (780 of 797), not seven. Count serving, surge and terminating pods and other
 // clients together, and read SHOW max_connections before changing a replica or roll limit.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
@@ -487,7 +491,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 36
+const LeasePoolSize = 38
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

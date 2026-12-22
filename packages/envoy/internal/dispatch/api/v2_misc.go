@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -552,8 +553,8 @@ type ciReconcilePassesV2Query struct {
 }
 
 // listCIReconcilePassesV2 answers GET /api/v2/ci-reconcile-passes: the passes that started within
-// [from, to) (ciPassesWithin), one page of them, where GET /api/v1/ci-reconcile/passes answers
-// the last 24 hours whole (recentCIPasses). A request naming neither bound reads from 24
+// [from, to) (cireconcile.Passes), one page of them, where GET /api/v1/ci-reconcile/passes answers
+// the last 24 hours whole (cireconcile.RecentPasses). A request naming neither bound reads from 24
 // hours before the database's clock on, that instant included, which /api/v1's window leaves out;
 // one naming to alone reads the 24 hours before it.
 func (s *server) listCIReconcilePassesV2(w http.ResponseWriter, r *http.Request) {
@@ -563,13 +564,13 @@ func (s *server) listCIReconcilePassesV2(w http.ResponseWriter, r *http.Request)
 	query := v2Query[ciReconcilePassesV2Query](r)
 	from := query.From
 	if from == nil && query.To != nil {
-		from = new(query.To.Add(-ciPassWindow))
+		from = new(query.To.Add(-cireconcile.PassWindow))
 	}
 	if from != nil && query.To != nil && !from.Before(*query.To) {
 		writeError(w, r, apicode.InvalidQuery, "from must be before to")
 		return
 	}
-	passes, err := ciPassesWithin(r.Context(), s.deps.Store.Pool, s.ciPassLiveWindow(), from, query.To)
+	passes, err := cireconcile.Passes(r.Context(), s.deps.Store.Pool, s.ciPassLiveWindow(), from, query.To)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

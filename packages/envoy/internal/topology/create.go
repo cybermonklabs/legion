@@ -48,7 +48,9 @@ func unanswered(change Change, err error) error {
 // and the create of each it found missing; a request the server refuses, or answers with an error,
 // ends it with that error and the changes it made so far, and a create that may have reached
 // JetStream's meta leader with no answer from it ends it with an *UnansweredCreate (unanswered
-// says which).
+// says which). It takes no consumer-name mode, so a row whose consumer its creator names afresh
+// (topology.Consumer.FreshlyNamed) must not be given to it: it would make that consumer under its
+// declared name, which that creator never uses.
 //
 // A "not found" answer is not taken as final: a member that has not applied the store's create
 // gives it for a store the hub holds (nats-server answers a create of a stream or a consumer that

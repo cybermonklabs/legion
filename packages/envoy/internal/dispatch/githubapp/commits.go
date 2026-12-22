@@ -292,6 +292,116 @@ func (limit PageLimitError) Error() string {
 	return fmt.Sprintf("the listing did not end within %d pages", int(limit))
 }
 
+// CommitCheckRuns lists every run of the commit, including earlier attempts
+// (filter=all). before runs ahead of each page when supplied.
+func (c *Client) CommitCheckRuns(ctx context.Context, token, owner, repo, sha string, maxPages int, before func()) ([]github.CheckRun, error) {
+	var runs []github.CheckRun
+	if err := c.scanCommitCheckRuns(ctx, token, owner, repo, sha, maxPages, before, appendPage(&runs)); err != nil {
+		return nil, err
+	}
+	return runs, nil
+}
+
+func (c *Client) scanCommitCheckRuns(ctx context.Context, token, owner, repo, sha string, maxPages int, before func(), visit func([]github.CheckRun)) error {
+	return scanCommitObjects(ctx, c, token, owner, repo, sha, "/check-runs?filter=all", "check_runs", maxPages, before, visit,
+		func(body []byte) ([]github.CheckRun, error) {
+			var answer struct {
+				Runs []github.CheckRun `json:"check_runs"`
+			}
+			err := json.Unmarshal(body, &answer)
+			return answer.Runs, err
+		}, func(run *github.CheckRun) string {
+			switch {
+			case run.GetID() <= 0:
+				return "id"
+			case run.GetName() == "":
+				return "name"
+			case run.GetStatus() == "":
+				return "status"
+			}
+			return ""
+		})
+}
+
+// CommitCheckSuites lists every check suite of the commit.
+func (c *Client) CommitCheckSuites(ctx context.Context, token, owner, repo, sha string, maxPages int, before func()) ([]github.CheckSuite, error) {
+	var suites []github.CheckSuite
+	err := scanCommitObjects(ctx, c, token, owner, repo, sha, "/check-suites", "check_suites", maxPages, before, appendPage(&suites),
+		func(body []byte) ([]github.CheckSuite, error) {
+			var answer struct {
+				Suites []github.CheckSuite `json:"check_suites"`
+			}
+			err := json.Unmarshal(body, &answer)
+			return answer.Suites, err
+		}, func(suite *github.CheckSuite) string {
+			switch {
+			case suite.GetID() <= 0:
+				return "id"
+			case suite.GetStatus() == "":
+				return "status"
+			}
+			return ""
+		})
+	if err != nil {
+		return nil, err
+	}
+	return suites, nil
+}
+
+// CommitStatuses lists the statuses of the commit from GitHub's combined
+// status endpoint. The combined state itself is not used.
+func (c *Client) CommitStatuses(ctx context.Context, token, owner, repo, sha string, maxPages int, before func()) ([]github.RepoStatus, error) {
+	var statuses []github.RepoStatus
+	err := scanCommitObjects(ctx, c, token, owner, repo, sha, "/status", "statuses", maxPages, before, appendPage(&statuses),
+		func(body []byte) ([]github.RepoStatus, error) {
+			var answer struct {
+				Statuses []github.RepoStatus `json:"statuses"`
+			}
+			err := json.Unmarshal(body, &answer)
+			return answer.Statuses, err
+		}, missingStatusMember)
+	if err != nil {
+		return nil, err
+	}
+	return statuses, nil
+}
+
+// HeadWorkflowRun is one GitHub Actions workflow run of a head commit: its id, the id of the check
+// suite it runs as, the event that started it, lower case as GitHub spells it, its workflow file,
+// its attempt and when that attempt started, as GitHub gives it ("" where it gives none).
+type HeadWorkflowRun struct {
+	ID           int64  `json:"id"`
+	CheckSuiteID int64  `json:"check_suite_id"`
+	Event        string `json:"event"`
+	Path         string `json:"path"`
+	RunAttempt   int    `json:"run_attempt"`
+	RunStartedAt string `json:"run_started_at"`
+}
+
+// HeadWorkflowRuns lists GET /repos/{owner}/{repo}/actions/runs?head_sha={sha} within
+// PollResponseLimit, since each run carries its repository and its head repository whole, which
+// puts a full page past responseLimit. It takes of each run its id, its check suite's id, its
+// event, its workflow file and its attempt with that attempt's start. A check run and a check suite
+// name no workflow event; this listing is where GitHub pairs a suite with the event that started
+// its workflow. It gives each run's newest attempt alone. A token without Actions read is answered
+// 403, which is ErrRepositoryUnreadable as every 403 here is.
+func (c *Client) HeadWorkflowRuns(ctx context.Context, token, owner, repo, sha string, maxPages int, before func()) ([]HeadWorkflowRun, error) {
+	var runs []HeadWorkflowRun
+	err := scanObjects(ctx, c, token, owner+"/"+repo, RepoPath(owner, repo)+"/actions/runs?head_sha="+url.QueryEscape(sha),
+		"workflow runs", maxPages, before, appendPage(&runs),
+		func(body []byte) ([]HeadWorkflowRun, error) {
+			var answer struct {
+				Runs []HeadWorkflowRun `json:"workflow_runs"`
+			}
+			err := json.Unmarshal(body, &answer)
+			return answer.Runs, err
+		}, func(*HeadWorkflowRun) string { return "" })
+	if err != nil {
+		return nil, err
+	}
+	return runs, nil
+}
+
 // errStatusListCapped ends CommitStatusList's walk at its page cap, which it answers as a list
 // that is not complete rather than as an error.
 var errStatusListCapped = errors.New("githubapp: the status list reached its page cap")
@@ -299,12 +409,10 @@ var errStatusListCapped = errors.New("githubapp: the status list reached its pag
 // CommitStatusList reads the commit's status list, GET /repos/{owner}/{repo}/commits/{sha}/statuses,
 // newest first, each status with its creator (nil where GitHub names none), following GitHub's
 // next-page links: where want names contexts, until every one of them has been seen; where it
-// names none, to the end; at most maxPages pages either way. Each status carries who set it, which
-// the combined status does not. before, where it is not
-// nil, runs before each page's request. end is whether the read reached the list's last page: only
-// then does the read hold each creator's newest status of each context, since a read that stopped
-// once it saw every wanted context, or at maxPages, may not have reached a creator whose newest
-// status is on a later page. A page GitHub refuses, or one that does not decode, ends the read with
+// names none, to the end; at most maxPages pages either way. Unlike CommitStatuses, whose
+// combined status carries no creator, this list names who set each status. before, where it is not
+// nil, runs before each page's request. end is whether the read reached the list's last page; a
+// read that stopped once it saw every wanted context, or at maxPages, did not. A page GitHub refuses, or one that does not decode, ends the read with
 // its error, beside the statuses the pages before it held.
 func (c *Client) CommitStatusList(ctx context.Context, token, owner, repo, sha string, want map[string]bool, maxPages int, before func()) (statuses []github.RepoStatus, end bool, err error) {
 	if c == nil {
@@ -352,6 +460,37 @@ func missingStatusMember(status *github.RepoStatus) string {
 		return "state"
 	}
 	return ""
+}
+
+func appendPage[Item any](items *[]Item) func([]Item) {
+	return func(page []Item) {
+		if *items == nil {
+			*items = page
+		} else {
+			*items = append(*items, page...)
+		}
+	}
+}
+
+func scanCommitObjects[Item any](ctx context.Context, c *Client, token, owner, repo, sha, endpoint, field string, maxPages int, before func(), visit func([]Item), decode func([]byte) ([]Item, error), missing func(*Item) string) error {
+	return scanObjects(ctx, c, token, owner+"/"+repo, RepoPath(owner, repo)+"/commits/"+url.PathEscape(sha)+endpoint, field, maxPages, before, visit, decode, missing)
+}
+
+func scanObjects[Item any](ctx context.Context, c *Client, token, repoFull, path, field string, maxPages int, before func(), visit func([]Item), decode func([]byte) ([]Item, error), missing func(*Item) string) error {
+	if c == nil {
+		return ErrNoAppKey
+	}
+	return c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages, capped: PageLimitError(maxPages)}, func(target string, _ int) (*github.Response, bool, error) {
+		if before != nil {
+			before()
+		}
+		page, response, err := readCommitPage(ctx, c, token, target, repoFull, field, decode, missing)
+		if err != nil {
+			return nil, false, err
+		}
+		visit(page)
+		return response, false, nil
+	})
 }
 
 func readCommitPage[Item any](ctx context.Context, c *Client, token, target, repoFull, field string, decode func([]byte) ([]Item, error), missing func(*Item) string) ([]Item, *github.Response, error) {
