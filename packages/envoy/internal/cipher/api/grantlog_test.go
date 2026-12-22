@@ -275,8 +275,9 @@ func eventFor(t *testing.T, events []store.GrantLogEvent, kind, requestID string
 // one line per decision and grant end beside those rows, and none per row of this read. The two
 // callers that reach every other named-caller route — Dispatch's server and the Envoy listener —
 // read nothing here at all.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestGrantLog(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	ts, reviewToken, listenerToken := newGrantLogServer(t)
