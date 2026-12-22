@@ -156,7 +156,7 @@ type ConflictRead struct {
 // ask is queued for it: at that launch's ready (workflow's askAgainAtLaunch); at the end of a row
 // of the ask that did not reach it (workflow's MergeForwardAskEnded), since a claim that failed,
 // that an operator stopped or whose agent reported its own exit takes no row of the ask queued
-// after it ended; and, to the merger, at a move into merging (workflow's askMergerAtEntry), since
+// after it ended; and, to the merger, at a move into merging, since
 // a row of its ask that ended while the issue stood outside merging reached no launch. It is
 // stored as the jsonb of pull_requests.merge_forward (migration 20261119003157), null for nil; the
 // jsonb takes Earlier, Role, Withdrawn, SentLaunch and Checks with no migration of their own,
@@ -178,6 +178,9 @@ type MergeForward struct {
 	Earlier    []LandedMergeForward `json:"earlier,omitempty"`
 	Withdrawn  bool                 `json:"withdrawn,omitempty"`
 	SentLaunch uint64               `json:"sentLaunch,omitempty"`
+	// ScopedReceipt is the last delivery of this ask to an exact serving merger entry. Legacy
+	// SentLaunch alone never credits a task sharing the merger with another task.
+	ScopedReceipt *ScopedForwardReceipt `json:"scopedReceipt,omitempty"`
 }
 
 // Asked is the role the ask names: Role, or the implementer for an ask that names none, which a

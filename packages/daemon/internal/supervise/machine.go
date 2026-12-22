@@ -3866,6 +3866,20 @@ func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, publish fu
 	return UpdateAskDelivered, err
 }
 
+// WithMergeForwardClaim orders a task-bound publish with this claim's turn changes. The
+// callback receives a read-only view and must not call back into the machine.
+func (m *Machine) WithMergeForwardClaim(visit func(Claim) error) error {
+	if !m.mu.TryLock() {
+		return ErrMachineBusy
+	}
+	defer m.unlock()
+	m.section = "WithMergeForwardClaim"
+	if err := m.askHeld(); err != nil {
+		return err
+	}
+	return visit(m.claim)
+}
+
 // askHeld is PublishUpdateAsk's answer while the claim's writes are held after a claim write the
 // store refused, nil while they are not: ErrMachineBusy, as for a lock held, and a wait until they
 // reach the store again — the read's next try while a read of the claim's row is owed (rereadWait),

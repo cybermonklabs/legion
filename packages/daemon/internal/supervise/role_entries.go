@@ -6,6 +6,7 @@ import (
 	"maps"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 // RoleEntry is what a claim records of the phase entries of one role other than its own
@@ -124,4 +125,19 @@ func DecodeRoleEntries(raw []byte) (RoleEntries, error) {
 		return nil, nil
 	}
 	return e, nil
+}
+
+// ConfirmedMergeEntry reads actual serving work. Unlike ServingEntry, a first merely given or
+// delivered task is not a fallback: a scoped ask requires a confirmed merger turn.
+func (c Claim) ConfirmedMergeEntry() (uint64, int64) {
+	if p := c.Pending; p != nil && !p.ConfirmedAt.IsZero() {
+		if p == c.pendingOf(claim.RoleMerger) && p.Phase == phase.Merging {
+			return p.Generation, p.Entry
+		}
+		return 0, 0
+	}
+	if c.ServingRetroRun != 0 || c.ServingCheckLook != (CheckLook{}) {
+		return 0, 0
+	}
+	return c.ServingGeneration, c.servedEntryOf(claim.RoleMerger)
 }

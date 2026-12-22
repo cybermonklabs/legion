@@ -17,7 +17,8 @@ import (
 
 // keepEntryCarriers notes which merge moves in this apply have an owed start, agent wait or
 // retro effect still to carry. An earlier end_step may drain the queue but must not write one of
-// those moves before its carrier arrives.
+// those moves before its carrier arrives. It also records which merger starts must read their
+// original wait before the engine ends it.
 func keepEntryCarriers(ctx context.Context, effects []composed.WorkflowEffect) {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
@@ -34,6 +35,12 @@ func keepEntryCarriers(ctx context.Context, effects []composed.WorkflowEffect) {
 			if f.Owe.Phase != workflow.Merging {
 				continue
 			}
+			if f.Kind == workflow.EffectOweTask && f.Owe.FromAgentWait {
+				if q.waitedMerges == nil {
+					q.waitedMerges = make(map[string]int64)
+				}
+				q.waitedMerges[f.Owe.Task] = f.Owe.Place
+			}
 			task = f.Owe.Task
 		case workflow.EffectRetroBesideMerge:
 			task = f.Retro.Task
@@ -45,6 +52,14 @@ func keepEntryCarriers(ctx context.Context, effects []composed.WorkflowEffect) {
 		}
 		q.entryCarriers[task] = true
 	}
+}
+
+// writesWaitedMerge says whether the start carrier will end this exact merge wait, after it
+// has read the saved payload and wait identity. An ended wait with no owed start is still Save's.
+func writesWaitedMerge(ctx context.Context, before, task workflow.Task) bool {
+	q, ok := ctx.Value(startsKey{}).(*starts)
+	return ok && before.Wait == workflow.WaitAgent && task.Wait == "" && task.At > 0 &&
+		task.At == before.At && q.waitedMerges[task.ID] == task.At
 }
 
 // entryWrite joins the commands for one task's merge entry until its writer runs.

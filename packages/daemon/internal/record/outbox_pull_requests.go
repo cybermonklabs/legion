@@ -250,7 +250,7 @@ func MergeForwardOwedAt(asked MergeForward, issue Issue, runs []Run, task string
 // ask reads: the workflow's mergeForward, which asks no second role while it is; the hold at each
 // start and the completion fence (MergeForwardHolds); the landed message (mergeForwardLanded); the
 // delivery of each row (leftMergeForwardAt); the ask sent again at the asked role's next launch
-// (askAgainAtLaunch) and to the merger's launch at the move into merging (askMergerAtEntry); and
+// (askAgainAtLaunch) and to the merger's launch at the move into merging; and
 // the ask queued at a reopen (askAtReopen).
 func OwedMergeForward(pr PullRequest, issue Issue, runs []Run, at phase.Phase) (MergeForward, bool) {
 	asked, open := OpenMergeForward(pr)
@@ -359,6 +359,49 @@ type MergeForwardMessage struct {
 
 func (MergeForwardMessage) OutboxKind() OutboxKind { return OutboxKindMergeForward }
 
+// SavedForwardAsk belongs to the saved start named by Generation, Task, Place, WaitEffect and
+// WaitSince. AskedAt distinguishes a replacement ask at the same head from this entitlement.
+type SavedForwardAsk struct {
+	Repo       string      `json:"repo"`
+	Number     int         `json:"number"`
+	Head       string      `json:"head"`
+	Role       claim.Role  `json:"role"`
+	Recipient  claim.Token `json:"recipient"`
+	AskedAt    time.Time   `json:"askedAt"`
+	Generation uint64      `json:"generation"`
+	Task       string      `json:"task"`
+	Place      TaskPlace   `json:"place"`
+	WaitEffect int64       `json:"waitEffect"`
+	WaitSince  time.Time   `json:"waitSince"`
+	Reask      bool        `json:"reask,omitempty"`
+}
+
+// ScopedForwardEntry identifies the task's serving merger entry. Entry is numbered by issue
+// and role, so a given or queued sibling entry cannot stand for this one.
+type ScopedForwardEntry struct {
+	Generation uint64    `json:"generation"`
+	Task       string    `json:"task"`
+	Place      TaskPlace `json:"place"`
+	Entry      int64     `json:"entry"`
+}
+
+type ScopedForwardReceipt struct {
+	Target    ScopedForwardEntry `json:"target"`
+	Recipient claim.Token        `json:"recipient"`
+	Launch    uint64             `json:"launch"`
+}
+
+// ScopedForwardAsk uses a distinct outbox kind so older executors cannot lease it. SentLaunch
+// is exact when already serving at enqueue; zero lets the as-yet-unconfirmed start choose a
+// launch only when the same target entry actually serves.
+type ScopedForwardAsk struct {
+	MergeForwardMessage
+	Target  ScopedForwardEntry `json:"target"`
+	AskedAt time.Time          `json:"askedAt"`
+}
+
+func (ScopedForwardAsk) OutboxKind() OutboxKind { return OutboxKindScopedForwardAsk }
+
 // RepoOf is the repository of the pull request the merge forward is of, for a row of an issue
 // whose repository is issueRepo: Repo, and issueRepo for a row that names none (repoOrIssues).
 func (p MergeForwardMessage) RepoOf(issueRepo string) string { return repoOrIssues(p.Repo, issueRepo) }
@@ -447,7 +490,7 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // The withdrawal names the head, the base and the phase the issue stands in, and tells the agent
 // of the task's implementation step that the merge forward it was asked for is no longer its work
 // - the merger is asked for that head, or the issue moved where the ask no longer stands
-// (workflow's withdrawUnowed) - and
+// — and
 // to merge and push nothing for that ask, with no handoff and no completion for the message: the
 // daemon asks the role whose merge it is where the next step needs it.
 //
