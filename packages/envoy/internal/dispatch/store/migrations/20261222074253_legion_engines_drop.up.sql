@@ -26,7 +26,8 @@
 -- GET /api/v{1,2}/projects/{key}/legion/observations, which reads it, during this migration's roll;
 -- the release after this one drops it. Kept too: delivery_changes_pending and its functions
 -- delivery_change_log_pending and delivery_changes_drain (20261117100001). Their only writers were
--- the two triggers dropped here, so the outbox stays empty from this migration on.
+-- the two triggers dropped here, so no row is added to the outbox from this migration on; the rows
+-- it holds stay until a later change clears them.
 -- delivery_changes keeps the kinds issue_facts and issue_filings in its check, since rows of those
 -- kinds stay in the log until it is pruned.
 --
@@ -39,16 +40,19 @@
 -- catalog changes alone, but each waits behind every read of its table in flight, within
 -- pgmigrate.LockTimeout. Nothing is restored on a rollback: the release before this one reads none
 -- of the dropped tables and inserts no row into legion_observations. Each table drop says so to
--- Squawk beside it.
+-- Squawk beside it, and so does each function drop: no build from the release before calls them.
 drop trigger legion_observations_current on legion_observations;
+-- squawk-ignore ban-drop-function
 drop function legion_observations_current();
 
 drop trigger issue_facts_changed on issue_facts;
+-- squawk-ignore ban-drop-function
 drop function issue_facts_changed();
 -- squawk-ignore ban-drop-table
 drop table issue_facts;
 
 drop trigger issue_filings_changed on issue_filings;
+-- squawk-ignore ban-drop-function
 drop function issue_filings_changed();
 -- squawk-ignore ban-drop-table
 drop table issue_filings;
