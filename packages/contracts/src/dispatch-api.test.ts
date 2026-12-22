@@ -1075,7 +1075,7 @@ test("the envelope Dispatch publishes for an announcement carries a payload this
   expect(DispatchServerStartedPayloadSchema.parse(JSON.parse(envelope.payload))).toEqual({
     commit: "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
     emits: ["step.recorded", "plan.recorded"],
-    emits_fields: [],
+    emits_fields: ["handoff.recorded:waits_for"],
     started_at: "2026-10-27T12:00:00Z",
   });
 });
