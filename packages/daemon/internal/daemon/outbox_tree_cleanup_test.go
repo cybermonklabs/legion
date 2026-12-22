@@ -894,6 +894,57 @@ func TestTheCloseRowsOfOneTreeReleaseItOnce(t *testing.T) {
 	}
 }
 
+func TestAReservedTreeCloseThatLosesCleanupStillClosesItsClaim(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	until := time.Now().Add(-time.Minute)
+	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until}
+	child := record.Issue{Key: "LEGION-209", Repo: root.Repo, DefaultBranch: root.DefaultBranch, GitHubRepo: root.GitHubRepo,
+		Project: root.Project, Tree: root.Key, Parent: &root.Key, Title: "child", Phase: phase.Done, Generation: 1, Status: "done", Rank: "V"}
+	putOutboxIssue(t, pool, records, root)
+	putOutboxIssue(t, pool, records, child)
+	st := outboxTreeStore(t, pool, root.Key)
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.store, sup.deps.Store = st, st
+	token := mustClaimToken(t, child.Key, claim.RoleImplementer)
+	// Keep the suspended claim in the store only. The reserved action's in-memory lookup
+	// must miss it; only the ordinary close reads it back from the store.
+	if _, err := st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key,
+		Issue: child.Key, Role: claim.RoleImplementer, Generation: 1, State: supervise.StateSuspended,
+		SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
+		t.Fatalf("store the suspended claim: %v", err)
+	}
+	trees := &reserveThen{Store: st}
+	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records,
+		supervisor: sup, trees: trees, project: "legion"}
+	closeOf := func(issue string, role claim.Role) record.OutboxRow {
+		return mustOutboxRow(t, issue, record.SuperviseRequest{Op: "tree_close", Tree: root.Key,
+			Role: role, Generation: 1, Linger: 1}, time.Now())
+	}
+	trees.then = func() {
+		// After the child's row reserves the old tree's cleanup, the child moves. Its
+		// suspended claim still names the old tree but no longer blocks cleanup.
+		child.Tree, child.Parent, child.Generation = child.Key, nil, 2
+		putOutboxIssue(t, pool, records, child)
+		if err := runner.execute(ctx, closeOf(root.Key, claim.RoleArchitect)); err != nil {
+			t.Fatalf("the competing close did not confirm cleanup: %v", err)
+		}
+	}
+	if err := runner.execute(ctx, closeOf(child.Key, claim.RoleImplementer)); err != nil {
+		t.Fatalf("the close that lost cleanup: %v", err)
+	}
+	if releases := len(rt.CallsOf("CleanupTree")); releases != 1 {
+		t.Fatalf("tree cleanups = %d, want one", releases)
+	}
+	held, found, err := st.ClaimOfProject(ctx, "legion", token)
+	if err != nil || !found || held.State != supervise.StateRetired {
+		t.Fatalf("claim after losing the cleanup race: state=%s found=%t err=%v, want retired", held.State, found, err)
+	}
+}
+
 // heldTreeRelease is the fake runtime whose first release of a tree holds until the test lets it
 // go (letGo), having said so (held), so that other close rows of the tree run during it. The fake
 // records that release once it is let go.
