@@ -25,7 +25,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 	database := storetest.Open(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		SettleDelay: 300 * time.Millisecond,
-		Env:         map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_PARENT_STATUS_RULE": "on"},
+		Env:         map[string]string{"DISPATCH_TEST_HOOKS": "1"},
 	})
 	process.waitHealthy(t)
 	t.Cleanup(func() {
