@@ -50,7 +50,7 @@ func (startup *startupState) startGitHubLoops() {
 	mergeGroupCancel, err := boot.mergeGroupCancelClient(ratelimit.New(database.Pool), gitHubCalls)
 	if err != nil {
 		slog.Error("dispatch: build the merge-group cancel App client", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	shownCancels := make([]string, len(boot.MergeGroupCancels))
 	for i, entry := range boot.MergeGroupCancels {
