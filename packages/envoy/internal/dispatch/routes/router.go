@@ -299,8 +299,8 @@ type AppContextOptions struct {
 	// While it is ahead each /api/v1 answer carries a Sunset header naming it, and once it has
 	// passed every path under /api/v1 answers 410 API_V1_ENDED (endAPIV1).
 	APIV1End time.Time
-	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE as the boot read it; the zero value is off.
-	// See api.Deps.ParentStatusRule.
+	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE_PROJECTS as the boot read it
+	// (api.NewParentStatusRule); the zero value holds in no project. See api.Deps.ParentStatusRule.
 	ParentStatusRule api.ParentStatusRule
 	// Telemetry reads the event store's views for the Legion board and each project's Delivery and
 	// Pipeline pages (cmd/dispatch: DISPATCH_CLICKHOUSE_READ_USER beside DISPATCH_CLICKHOUSE_URL);
