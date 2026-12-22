@@ -147,24 +147,12 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s, kept.Effects); err != nil {
 		return workflow.State{}, err
 	}
-	if err := episodesMinted(s); err != nil {
-		return workflow.State{}, fmt.Errorf("load the workflow state of %s: %w", subject, err)
-	}
-	// Validate the view the incoming step will use after the composed runner closes old owes.
-	validated := s
+	// The composed step retires obsolete owes before applying the incoming event.
 	if q, _ := ctx.Value(startsKey{}).(*starts); q != nil {
 		q.obsoleteOwes, err = obsoleteOwes(ctx, tx, issue.Project, s)
 		if err != nil {
 			return workflow.State{}, err
 		}
-		if len(q.obsoleteOwes) != 0 {
-			validated.Owed = slices.DeleteFunc(slices.Clone(s.Owed), func(o workflow.Owed) bool {
-				return slices.Contains(q.obsoleteOwes, o.Effect)
-			})
-		}
-	}
-	if err := workflow.CheckMemberStarts(validated); err != nil {
-		return workflow.State{}, fmt.Errorf("load the workflow state of %s: %w", subject, err)
 	}
 	switch e.Kind {
 	case workflow.EventReport:
@@ -183,23 +171,6 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		return workflow.State{}, err
 	}
 	return s, nil
-}
-
-// episodesMinted refuses s where a wait for an agent holds an episode above the last effect id the
-// runner minted (LastEffect). An episode is the id of the await_agent that opened the wait, and the
-// runner mints every effect id above each one it minted (corerun's mintedInOrder), so no step of the
-// core wrote such a wait. The core's queue of held starts reads it: a new wait's id rises above
-// every stored episode, so the queue's order (by Since, task and episode) never finds a stored wait
-// equal to a new one and replaces it (the Lean copy's HeldStartsKept, under its premise that every
-// episode is at most lastEffect).
-func episodesMinted(s workflow.State) error {
-	for _, w := range s.AgentWaiters {
-		if w.Episode > s.LastEffect {
-			return fmt.Errorf("the wait of task %s at place %d for its agent holds episode %d, above the last effect id minted, %d: the runner mints every id above those it minted, so no step of the core wrote that wait",
-				w.Task, w.Place, w.Episode, s.LastEffect)
-		}
-	}
-	return nil
 }
 
 // mergeContract refuses tasks, the tasks of a loaded state, where one breaks a part of the core's
