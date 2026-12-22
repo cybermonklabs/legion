@@ -23,8 +23,9 @@ import (
 // old consumer before the holds are released; it must then read not found before recreating it.
 // Without that confirmation, AddConsumer reads the old configuration and refuses the new one as
 // ErrConsumerNameAlreadyInUse. No request or reply is fabricated or dropped.
+//
+//nolint:paralleltest // testnats.Hook installs the linked server's process-wide hook.
 func TestForcedOrderTheRemakeConfirmsAnUnansweredDelete(t *testing.T) {
-	// Not parallel: testnats.Hook installs the linked server's process-wide hook.
 	h := startHub(t)
 	h.applied(t, []topology.Store{revisionsRow(t)})
 	hooks := testnats.Hook(t)
