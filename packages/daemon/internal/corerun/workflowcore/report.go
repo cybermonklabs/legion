@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -27,6 +28,11 @@ func ReportOf(key string, fact intake.HandoffComplete) workflow.Report {
 			Attempt: int64(read.Attempt), Head: read.Head, Inputs: inputsOf(read.Inputs)}
 	}
 	if parts := fact.Parts; parts != nil {
+		// The caller reports a joined head, not a verdict. The core checks the
+		// parts read before advancing the stand-in as a passed step.
+		if fact.Role == claim.RoleSubOwner && r.Verdict == "" {
+			r.Verdict = workflow.VerdictPass
+		}
 		r.Parts = &workflow.PartsRead{Head: parts.Head, Missing: parts.Missing}
 		for _, in := range parts.Inputs {
 			r.Parts.Inputs = append(r.Parts.Inputs, workflow.PartInput(in))
