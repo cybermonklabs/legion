@@ -176,6 +176,12 @@ type bootConfig struct {
 	// Only DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE, under the test hooks, sets it.
 	// The loop's period stays CIReconcileInterval, even when a test allows a longer pass.
 	CIReconcilePassDeadline clock.Deadline
+	// IntakeTakeDeadline replaces the bounds of each try the delivery and Legion state intakes make
+	// to take their durables, the hold's read and take (intakeHoldRenew) and the step before a
+	// take-over (takeOverCallTimeout), each from the try's start, with a test's give-up moment
+	// (delivery.WithTakeDeadline). Its zero value keeps production's bounds. Only
+	// DISPATCH_TEST_INTAKE_TAKE_DEADLINE, under the test hooks, sets it.
+	IntakeTakeDeadline clock.Deadline
 	// RedeliveryInterval is how often the webhook redelivery sweep runs, zero for
 	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, under the test
 	// hooks, sets it, since no process-level test can wait two minutes for a sweep.
@@ -324,6 +330,7 @@ type bootConfig struct {
 	// service-account tokens that read a project's repositories (api.Deps.ProjectRepositoryReaders).
 	// Nil, unset or blank, admits none.
 	ProjectRepositoryReaders []api.ServiceSubject
+	ExclusionRosterReaders   map[string]string
 	// AgentSecretsURL is DISPATCH_AGENT_SECRETS_URL, the secrets broker's API; empty means the
 	// credential-request feature is off. AgentSecretsTokenFile is
 	// DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE, the file holding Dispatch's own projected

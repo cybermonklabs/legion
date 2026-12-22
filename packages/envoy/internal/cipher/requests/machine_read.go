@@ -1859,11 +1859,10 @@ func matchingRequests(ctx context.Context, q querier, query string, sorted []str
 // revoked, not expired) of enrollment $1, newest first, each with its request, where that request
 // is $1's too and is granted, and the grant answers the asked lifetime $2, and with that request's
 // secret names and the target and GitHub-field columns of each name the policy did not deny, as
-// requestedSecrets reads them. A grant answers $2 when its request asked for that very lifetime,
-// as a reuse always answered, however little of it is left. When the signed request names no
-// lifetime ($3 false, so $2 is Create's default), a grant that covers $2 answers it too: one with
-// no expiry, lasting until its session ends, or, where $2 is a lifetime, one that lasts at least
-// that long from now. So an ask for no lifetime (until the session ends) is covered only by a
+// requestedSecrets reads them. A grant answers $2 when its request asked for that very lifetime.
+// When the signed request names no lifetime ($3 false, so $2 is Create's default), a grant that
+// covers $2 answers it too: one with no expiry, lasting until its session ends, or one that lasts
+// at least $2 from now. An ask for no lifetime (until the session ends) is covered only by a
 // grant with no expiry or by one whose request asked for no lifetime either. An ask whose signed
 // request names a lifetime (agent-secrets --ttl) is answered by the equal lifetime alone: the
 // answer is the grant's own request, whose lifetime the deployed client compares with its --ttl,
@@ -1878,21 +1877,28 @@ func matchingRequests(ctx context.Context, q querier, query string, sorted []str
 // plain join of the statement. Pulled up, the generic plan a prepared statement settles on reads
 // every request of the enrollment through requests_enrollment and hashes them against the
 // grants, which is the read of every request this statement exists to avoid.
-var reuseLookupQuery = liveGrantsLookup("")
+//
+// For an ordinary request, skip an automatic grant too close to expiry to hand out for another
+// release. Use the database clock and the values route's deadline, capped at half the requested
+// lifetime so short-lived grants can still be reused. Grants with an approval record keep their
+// full reuse window: do not ask for another approval before the first one expires.
+var reuseLookupQuery = liveGrantsLookup(fmt.Sprintf(`
+	and (r.record_id is not null or g.expires_at is null
+		or g.expires_at > clock_timestamp() + make_interval(secs => least(%d, $2::int / 2.0)))`, wire.ReleaseDeadline/time.Second))
 
-// successorLookupQuery is reuseLookupQuery for a successor request (CreateReplacing): only the
-// live grants that end later than $4, the grant it replaces, newest first. A grant that ends with
-// its session ends later than any that has an end, so it is no successor of one that ends with its
-// session too; neither is the replaced grant itself, nor an older grant that ends sooner.
+// successorLookupQuery is for an explicit replacement (CreateReplacing). It matches live grants
+// that end later than $4, the grant it replaces, newest first. A grant that ends with its session
+// ends later than any that has an end, so it is no successor of one that ends with its session
+// too; neither is the replaced grant itself, nor an older grant that ends sooner.
 var successorLookupQuery = liveGrantsLookup(`
 	and coalesce(g.expires_at, 'infinity'::timestamptz) > (select coalesce(p.expires_at, 'infinity'::timestamptz) from grants p where p.id=$4)`)
 
-// liveGrantsLookup is reuseLookupQuery's statement with more, a condition on the grant g, added to
-// its where clause.
+// liveGrantsLookup builds the lookup shared by ordinary and successor requests, with an extra
+// condition for each.
 func liveGrantsLookup(more string) string {
 	return `select r.id, g.id::text, n.names, n.scopes from grants g
 	cross join lateral (
-		select r.id from requests r
+		select r.id, r.record_id from requests r
 		where r.id=g.request_id and r.enrollment_id=$1 and r.state='granted' and (
 			r.lifetime_seconds is not distinct from $2 or (not $3 and (g.expires_at is null or ($2::int is not null and g.expires_at >= now() + make_interval(secs => $2))))
 		)
