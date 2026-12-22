@@ -28,11 +28,14 @@ func evidenceOf(evidence []record.Attestation, task, attester string, position i
 // attesterCovered checks all inputs of all the task's attesting steps. In particular, B is not
 // final while a later re-read of the same joined work can still return it alongside A. A step
 // before the task's last implementation step that left evidence of the task in its run again
-// (R24) attests the task too, at each later passed head, as the workflow core's earlyAttests says.
+// (R24), where no attesting step stands after that implementation step
+// (record.StoredPlan.EarlyAttestersOnly), attests the task too, at each later passed head, as the
+// workflow core's earlyAttests says.
 func attesterCovered(stored *record.StoredPlan, task string, evidence []record.Attestation) bool {
 	for _, step := range stored.Steps[task] {
 		inputs := stored.AttestedInputs(task, step.Position)
-		if _, left := evidenceOf(evidence, task, task, step.Position); left && len(inputs) == 0 && record.AttestingStep(step) && stored.Implements(task) {
+		if _, left := evidenceOf(evidence, task, task, step.Position); left && len(inputs) == 0 && record.AttestingStep(step) && stored.Implements(task) &&
+			stored.EarlyAttestersOnly(task) {
 			inputs = []string{task}
 		}
 		for _, id := range inputs {

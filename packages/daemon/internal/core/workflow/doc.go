@@ -670,8 +670,10 @@
 // again that passes with none owed puts T back at its last step, and the move on goes on from
 // there. A run again is T at such a step entered not moved back while its last step's row holds a
 // completion (rerunning); its fail that names no step returns to T's last implementation step as a
-// return does. Such a step attests T (attestedInputs) where T stands at it with a PassedHead, or
-// where it left evidence of T, so its pass counts at the passed head and the gate waits for it.
+// return does. Where no step of T that attests stands after T's last implementation step, such a
+// step attests T (attestedInputs) where T stands at it with a PassedHead, or where it left evidence
+// of T, so its pass counts at the passed head and the gate waits for it (earlyAttests); where one
+// does, that step alone attests T's work, and such a step attests nothing in its run again.
 // To return the inputs: T waits for attestation, and for each input its evidence of the step's
 // entry failed, the tasks that need that input are told its failed head where its work is not on
 // main (tell, marked in Told under "attestation-input-told" so it is told once; merged work failed is

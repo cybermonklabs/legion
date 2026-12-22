@@ -66,8 +66,10 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 // last implementation step records, so its ordinary run attests nothing. Where the task stands at
 // such a step with its passed head recorded, the step runs once the implementation passed (R24:
 // a failed step that attests its own task runs again once the task's last step passed), so it
-// reads the task's own implementation at that head, as the workflow core's attestedInputs says.
-// The immutable run flag is the only mode selector.
+// reads the task's own implementation at that head and attests it, as the workflow core's
+// attestedInputs says, unless a step after that implementation step attests the task
+// (EarlyAttestersOnly): that step alone then attests its work. The immutable run flag is the only
+// mode selector.
 func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
@@ -86,10 +88,21 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 }
 
 // runsAfterImplementation says whether task stands at the step at position with its passed head
-// recorded: a run of a step before its last implementation step once that step passed (R24).
+// recorded, a run of a step before its last implementation step once that step passed (R24), where
+// no attesting step of task stands after that step (EarlyAttestersOnly).
 func (p *StoredPlan) runsAfterImplementation(task string, position int) bool {
 	row, ok := p.TaskOf(task)
-	return ok && row.PassedHead != "" && row.Place == TaskPlace{Kind: PlaceStep, Position: position}
+	return ok && row.PassedHead != "" && row.Place == TaskPlace{Kind: PlaceStep, Position: position} && p.EarlyAttestersOnly(task)
+}
+
+// EarlyAttestersOnly says whether no attesting step of task (AttestingStep) stands after its last
+// step of the type implementation (StepOfPlace of the retro): R24's fallback, under which its
+// attesting steps before that step attest its own work in their run again once that step passed,
+// as the workflow core's earlyAttests says. A task with an attesting step after it is attested by
+// such steps alone.
+func (p *StoredPlan) EarlyAttestersOnly(task string) bool {
+	last, _ := StepOfPlace(p.Steps[task], TaskPlace{Kind: PlaceRetro})
+	return !slices.ContainsFunc(p.Steps[task], func(step PlanStep) bool { return step.Position > last.Position && AttestingStep(step) })
 }
 
 // PlanAttesters is, for each task of p, the steps whose attested inputs hold it (AttestedInputs,

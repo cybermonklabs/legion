@@ -570,6 +570,43 @@ func assertWentOn(t *testing.T, f *attestationFixture, before record.PlanTask) {
 	}
 }
 
+// R24's fallback in the engine's gate (attesterCovered): a step before its task's last
+// implementation step that left evidence of the task in its run again attests the task at each
+// later passed head only where no attesting step of the task stands after that implementation step
+// (record.StoredPlan.EarlyAttestersOnly), as the workflow core's earlyAttests says. Task a passed at
+// h2 with its first step's pass of a at the old head h1: in `tester implementer` that evidence leaves
+// a uncovered, and in `critic implementer tester` it counts for nothing, so the tester's pass at h2
+// covers a. The faults it catches are an early step's evidence counted where a later step attests
+// (agents-b-red-r24-early-attests-engine.patch: the second case uncovered) and an early step's
+// evidence never counted (agents-b-red-r24-no-fallback.patch: the first case covered).
+func TestAnEarlyStepsEvidenceHoldsTheGateOnlyWhereNoLaterStepAttests(t *testing.T) {
+	t.Parallel()
+	stale := record.Attestation{Task: "a", Attester: "a", Position: 1, SourceHead: "h1", ReadHead: "h1", Verdict: "pass"}
+	for _, tc := range []struct {
+		name     string
+		steps    []record.PlanStep
+		evidence []record.Attestation
+		covered  bool
+	}{
+		{name: "tester implementer", steps: []record.PlanStep{{Position: 1, Role: "tester", Type: plan.TypeTesting},
+			{Position: 2, Role: "implementer", Type: plan.TypeImplementation}}, evidence: []record.Attestation{stale}},
+		{name: "critic implementer tester", steps: []record.PlanStep{{Position: 1, Role: "critic", Type: plan.TypeReview},
+			{Position: 2, Role: "implementer", Type: plan.TypeImplementation}, {Position: 3, Role: "tester", Type: plan.TypeTesting}},
+			evidence: []record.Attestation{stale, {Task: "a", Attester: "a", Position: 3, SourceHead: "h2", ReadHead: "h2", Verdict: "pass"}},
+			covered:  true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stored := &record.StoredPlan{TaskAttestations: true, Tasks: []record.PlanTask{{Task: "a", State: record.TaskPassed, PassedHead: "h2"}},
+				Steps: map[string][]record.PlanStep{"a": tc.steps}}
+			if got := attesterCovered(stored, "a", tc.evidence); got != tc.covered {
+				t.Fatalf("task a passed at h2, step 1's evidence at h1: covered %t, want %t: an early step's evidence counts only where no step after the implementer attests",
+					got, tc.covered)
+			}
+		})
+	}
+}
+
 // An issue in Dispatch backlog stays in the workflow, and its settle moves no task (R36): task a
 // passed and waits for c, a tester of a, to attest it. A person moves the issue to backlog; c's
 // pass of a, which the route records, finishes nothing, and a stays passed. The person's todo, once

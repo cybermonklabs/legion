@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -17,6 +18,10 @@ type earlyLine struct {
 	// early is the first step's role and claim, and its fail and its report in a run again.
 	role, claim string
 	fail, again func(entry int64, verdict string) Report
+	// attests says whether the first step's run again attests a: only where no step after a's
+	// implementer attests (onlyEarlyAttesters), as on `tester implementer`; on `critic implementer
+	// tester` the tester alone attests a.
+	attests bool
 }
 
 func earlyLines() []earlyLine {
@@ -33,7 +38,7 @@ func earlyLines() []earlyLine {
 		{name: "tester implementer", steps: []LineStep{
 			{Phase: Testing, Role: Tester, Claim: cTester, Type: TypeTesting, Attests: true},
 			{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
-		}, role: Tester, claim: cTester, fail: testerAt, again: testerAt},
+		}, role: Tester, claim: cTester, fail: testerAt, again: testerAt, attests: true},
 		{name: "critic implementer tester", steps: []LineStep{
 			{Phase: StepPhase, Role: "critic", Claim: cCritic, Type: TypeReview, Attests: true},
 			{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
@@ -120,24 +125,40 @@ func TestAStepThatFailedBeforeItsTasksImplementationRunsAgainOnceTheLastStepPass
 	}
 }
 
-// The run again of the failed first step that passes records its attestation of the task at the
-// passed head h2, and the task finishes as its last step's pass would have: it stands at its last
-// step, passed or done, and the gate covers it. The fault it catches is a run again that moves the
-// task on to its second step as an ordinary pass does (agents-b-red-revq-r24-rerun-pass.patch).
-func TestAStepsRunAgainThatPassesAttestsTheTaskAndFinishesIt(t *testing.T) {
+// The run again of the failed first step that passes finishes the task as its last step's pass
+// would have: it stands at its last step, passed or done, and the gate covers it. Where no step
+// after a's implementer attests (`tester implementer`, onlyEarlyAttesters), the run again attests a:
+// step 1 attests a while a stands there with its passed head, and its pass records its evidence of a
+// at h2. Where one does (`critic implementer tester`), that step alone attests a: the critic's run
+// again attests nothing and leaves no evidence. The faults it catches are a run again that moves the
+// task on to its second step as an ordinary pass does (agents-b-red-revq-r24-rerun-pass.patch), a
+// run again that never attests (agents-b-red-r24-no-fallback.patch, `tester implementer`), and a run
+// again that attests where a later step attests (agents-b-red-r24-early-attests.patch, `critic
+// implementer tester`).
+func TestAStepsRunAgainThatPassesFinishesTheTaskAndAttestsItOnlyWithNoLaterAttester(t *testing.T) {
 	t.Parallel()
 	for _, l := range earlyLines() {
 		t.Run(l.name, func(t *testing.T) {
 			t.Parallel()
 			_, again, _ := l.toLastStepPass(t)
+			var want []string
+			if l.attests {
+				want = []string{"a"}
+			}
+			if inputs := attestedInputs(again, again.Tasks[0], 1); !slices.Equal(inputs, want) {
+				t.Fatalf("step 1 of task a at its run again attests %v, want %v: it attests a only where no step after a's implementer attests", inputs, want)
+			}
 			done, _ := earlyStep(t, again, 500, l.again(2, VerdictPass), "the run again's pass")
 			a := done.Tasks[0]
 			if a.At != int64(len(l.steps)) || (a.State != TaskPassed && a.State != TaskDone) {
 				t.Fatalf("after the run again's pass task a = at %d, %s; want it at its last step %d, passed or done", a.At, a.State, len(l.steps))
 			}
 			ev, ok := evidenceOf(done.Evidence, "a", "a", 1)
-			if !ok || ev.Verdict != VerdictPass || ev.SourceHead != "h2" || ev.ReadHead != "h2" {
+			if l.attests && (!ok || ev.Verdict != VerdictPass || ev.SourceHead != "h2" || ev.ReadHead != "h2") {
 				t.Fatalf("the run again's evidence of a = %+v (%t), want a pass of step 1 at the passed head h2", ev, ok)
+			}
+			if !l.attests && ok {
+				t.Fatalf("the run again's pass left evidence of a at step 1: %+v; want none, the tester after the implementer alone attests a", ev)
 			}
 			if !attesterCovered(done, a) {
 				t.Fatal("after the run again's pass the gate does not cover task a")
