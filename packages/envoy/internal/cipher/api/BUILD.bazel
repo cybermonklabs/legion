@@ -75,7 +75,7 @@ go_library(
 
 go_test(
     name = "api_test",
-    size = "large",  # keep
+    size = "medium",  # keep
     srcs = [
         "account_google_test.go",
         "account_limit_test.go",
@@ -275,7 +275,7 @@ go_test_part(
         anchored(["TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"]),
     ],
     check = "//packages/envoy/scripts:backend_count_check",  # keep
-    deadline = 900,
+    deadline = 300,
     # Its tests read no server, so it starts none of api_test's.
     services = [],
 )
