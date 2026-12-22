@@ -26,6 +26,21 @@ type moveVWSFake struct {
 	busyMessage string
 }
 
+type waitingMoveStatus struct {
+	*moveVWSFake
+	started, release chan struct{}
+}
+
+func (f waitingMoveStatus) Status(ctx context.Context) (*vwsv1.StatusResult, error) {
+	close(f.started)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-f.release:
+		return f.moveVWSFake.Status(ctx)
+	}
+}
+
 func (f *moveVWSFake) Status(context.Context) (*vwsv1.StatusResult, error) {
 	return f.status, nil
 }
@@ -178,8 +193,10 @@ func TestMoveWindowRequiresThresholdAndDaemonSupport(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
 			owner := &manager{writer: shimwire.NewWriter(&out), movesSupported: tc.supported}
-			fake := &moveVWSFake{status: &vwsv1.StatusResult{State: vwsv1.StatusResult_READY, Mounts: []*vwsv1.MountStatus{{WorkspacePath: tc.path, UpperEntries: tc.entries}}}}
-			mover := &workspaceMover{client: fake, dir: "/vws/workspaces/o/r/issue-1", managers: []*manager{owner}, logf: func(string, ...any) {}}
+			fake := &moveVWSFake{status: &vwsv1.StatusResult{State: vwsv1.StatusResult_READY,
+				Mounts: []*vwsv1.MountStatus{{WorkspacePath: tc.path, UpperEntries: tc.entries, CommitId: bytes.Repeat([]byte{0xaa}, 20)}}}}
+			mover := &workspaceMover{client: fake, dir: "/vws/workspaces/o/r/issue-1", managers: []*manager{owner}, logf: func(string, ...any) {},
+				jj: func(context.Context, ...string) (string, error) { return strings.Repeat("b", 40) + "\n", nil }}
 			mover.poll(context.Background())
 			if !tc.want {
 				if out.Len() != 0 {
@@ -216,8 +233,12 @@ func TestMoveRefusalDoesNotRequestAnotherWindowAtNextPoll(t *testing.T) {
 	var out bytes.Buffer
 	owner := &manager{writer: shimwire.NewWriter(&out), movesSupported: true}
 	dir := t.TempDir()
-	fake := &moveVWSFake{status: &vwsv1.StatusResult{State: vwsv1.StatusResult_READY, Mounts: []*vwsv1.MountStatus{{WorkspacePath: dir, UpperEntries: 10000}}}}
-	mover := &workspaceMover{client: fake, dir: dir, managers: []*manager{owner}, logf: func(string, ...any) {}, jj: func(_ context.Context, _ ...string) (string, error) {
+	fake := &moveVWSFake{status: &vwsv1.StatusResult{State: vwsv1.StatusResult_READY,
+		Mounts: []*vwsv1.MountStatus{{WorkspacePath: dir, UpperEntries: 10000, CommitId: bytes.Repeat([]byte{0xaa}, 20)}}}}
+	mover := &workspaceMover{client: fake, dir: dir, managers: []*manager{owner}, logf: func(string, ...any) {}, jj: func(_ context.Context, args ...string) (string, error) {
+		if args[0] == "log" {
+			return strings.Repeat("b", 40) + "\n", nil
+		}
 		return "", errors.New("refused before replacement")
 	}}
 	mover.poll(t.Context())
@@ -237,6 +258,86 @@ func TestMoveRefusalDoesNotRequestAnotherWindowAtNextPoll(t *testing.T) {
 	mover.poll(t.Context())
 	if out.Len() == 0 {
 		t.Fatal("eligible move was permanently suppressed after the retry delay")
+	}
+}
+
+func TestMoveWindowNotRequestedWhenForkPointMatchesBase(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	dir := t.TempDir()
+	owner := &manager{writer: shimwire.NewWriter(&out), movesSupported: true}
+	fake := &moveVWSFake{status: &vwsv1.StatusResult{State: vwsv1.StatusResult_READY,
+		Mounts: []*vwsv1.MountStatus{{WorkspacePath: dir, UpperEntries: 10000, CommitId: bytes.Repeat([]byte{0xaa}, 20)}}}}
+	fork := strings.Repeat("a", 40)
+	mover := &workspaceMover{client: fake, dir: dir, managers: []*manager{owner}, logf: func(string, ...any) {}, jj: func(_ context.Context, args ...string) (string, error) {
+		if !slices.Contains(args, "--ignore-working-copy") {
+			t.Fatalf("poll did not disable snapshotting: %q", args)
+		}
+		return fork + "\n", nil
+	}}
+	mover.poll(t.Context())
+	if out.Len() != 0 {
+		t.Fatalf("unchanged base requested a disruptive move: %s", out.String())
+	}
+	fork = strings.Repeat("b", 40)
+	mover.poll(t.Context())
+	if out.Len() == 0 {
+		t.Fatal("changed fork point did not request a window")
+	}
+}
+
+func TestMoveRefusalInvalidatesInFlightPoll(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	dir := t.TempDir()
+	owner := &manager{writer: shimwire.NewWriter(&out), movesSupported: true}
+	fake := waitingMoveStatus{
+		moveVWSFake: &moveVWSFake{status: &vwsv1.StatusResult{State: vwsv1.StatusResult_READY,
+			Mounts: []*vwsv1.MountStatus{{WorkspacePath: dir, UpperEntries: 10000, CommitId: bytes.Repeat([]byte{0xaa}, 20)}}}},
+		started: make(chan struct{}), release: make(chan struct{}),
+	}
+	graphReads := 0
+	mover := &workspaceMover{client: fake, dir: dir, managers: []*manager{owner}, logf: func(string, ...any) {}, jj: func(_ context.Context, args ...string) (string, error) {
+		if args[0] == "log" {
+			graphReads++
+			return strings.Repeat("b", 40) + "\n", nil
+		}
+		return "", errors.New("refused before replacement")
+	}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		mover.poll(t.Context())
+	}()
+	<-fake.started
+	result, err := mover.execute(t.Context())
+	close(fake.release)
+	<-done
+	if err != nil || result.Commit != "" {
+		t.Fatalf("expected a safe refusal, got %+v, %v", result, err)
+	}
+	if graphReads != 1 {
+		t.Fatalf("poll never obtained a changed fork point: %d graph reads", graphReads)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("a poll that started before the refusal sent a stale window: %s", out.String())
+	}
+}
+
+func TestMoveStaleGrantDoesNotStartAnotherAttempt(t *testing.T) {
+	t.Parallel()
+	preflights := 0
+	mover := &workspaceMover{logf: func(string, ...any) {}, jj: func(_ context.Context, _ ...string) (string, error) {
+		preflights++
+		return "", errors.New("refused before replacement")
+	}}
+	for range 2 {
+		if result, err := mover.execute(t.Context()); err != nil || result.Commit != "" {
+			t.Fatalf("expected empty safe completion, got %+v, %v", result, err)
+		}
+	}
+	if preflights != 1 {
+		t.Fatalf("stale grant started preflight again: %d attempts", preflights)
 	}
 }
 

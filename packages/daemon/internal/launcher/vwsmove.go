@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -107,12 +108,45 @@ func (m *workspaceMover) poll(ctx context.Context) {
 		if writer == nil || !supported {
 			return
 		}
+		base := mount.GetCommitId()
+		var fork [20]byte
+		if len(base) != len(fork) {
+			return
+		}
+		output, err := m.forkPoint(bounded)
+		if err != nil {
+			m.logf("launcher: workspace move fork point: %v", err)
+			return
+		}
+		id := strings.TrimSpace(output)
+		if len(id) != hex.EncodedLen(len(fork)) {
+			return
+		}
+		if _, err := hex.Decode(fork[:], []byte(id)); err != nil || bytes.Equal(fork[:], base) {
+			return
+		}
+		// Status and the graph read can outlive a refusal. Order publication
+		// against execute setting its retry deadline.
+		if !m.barrier.TryRLock() {
+			return
+		}
+		defer m.barrier.RUnlock()
+		if m.failed != nil || time.Now().Before(m.retryAfter) {
+			return
+		}
 		issue := strings.ToUpper(filepath.Base(m.dir))
-		if err := writer.WriteFrame(shimwire.WorkspaceMoveWindow{Issue: issue, UpperEntries: mount.GetUpperEntries()}); err != nil {
+		if err := writer.WriteFrameContext(bounded, shimwire.WorkspaceMoveWindow{Issue: issue, UpperEntries: mount.GetUpperEntries()}); err != nil {
 			m.logf("launcher: request workspace move window: %v", err)
 		}
 		return
 	}
+}
+
+func (m *workspaceMover) forkPoint(ctx context.Context) (string, error) {
+	// Use the vws-status graph expression without snapshotting or reading the
+	// carry record while roles are still running.
+	return m.jj(ctx, "log", "--ignore-working-copy", "--no-graph", "-r",
+		"fork_point(@ | trunk())", "-T", `commit_id ++ "\n"`)
 }
 
 func (m *workspaceMover) execute(ctx context.Context) (shimwire.WorkspaceMoved, error) {
@@ -120,6 +154,9 @@ func (m *workspaceMover) execute(ctx context.Context) (shimwire.WorkspaceMoved, 
 	defer m.barrier.Unlock()
 	if m.failed != nil {
 		return shimwire.WorkspaceMoved{}, m.failed
+	}
+	if time.Now().Before(m.retryAfter) {
+		return shimwire.WorkspaceMoved{}, nil
 	}
 	started := time.Now()
 	var stopped sync.WaitGroup

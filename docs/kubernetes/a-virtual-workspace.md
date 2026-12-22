@@ -148,7 +148,8 @@ A crawl would walk the tree through vwsd's mount, and the `vws` working copy rea
 ## Following main
 
 A virtual pod's launcher polls vwsd's `Status` every 60 seconds.
-When the issue workspace's upper layer holds at least 10,000 entries, it asks the daemon for a `workspace_move_window`.
+When the issue workspace's upper layer holds at least 10,000 entries, the launcher queries the fork point without snapshotting.
+It asks the daemon for a `workspace_move_window` only when that fork point differs from the mounted base.
 Below that threshold, jj follows main by writing changed paths into the existing upper layer.
 A checkout fallback and a vwsd mount in `CHECKOUT` mode ask for no move.
 
@@ -168,6 +169,7 @@ Every jj command runs behind the same secret and admin-socket covers as a role.
 A successful move writes `launcher: workspace moved to <commit> in <s>s (<n> carried)` and reports the commit, duration and carried count in `workspace_moved`.
 The daemon resumes the roles after that report, including when the base was already the fork point or vwsd refused the move with `BUSY`.
 After a retryable refusal, the launcher waits at least five minutes before requesting another move window, so roles can work between attempts.
+A request already granted during that delay completes without stopping any roles.
 A `BUSY` refusal leaves the mount unchanged.
 For a held mount, the launcher logs the workspace and `holder identity unavailable (other process namespace)` with the sidecar diagnostic.
 The kernel reports `EBUSY` without a PID or session, and the holder can be outside the sidecar's process namespace.
