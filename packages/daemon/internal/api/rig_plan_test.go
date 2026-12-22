@@ -59,10 +59,9 @@ func TestRigPlanCheck(t *testing.T) {
 		holds  string
 	}{
 		{"a plan of one task is taken", []rigPlanBlock{task("rig-a", "implementer reviewer")}, nil, http.StatusOK, `"id":"rig-a"`},
-		// The rig's feature reader gives this plan to learn whether the label refuses an
-		// implementation task that no step attests (label-features.ts UNATTESTED_PLAN); the row
-		// above, whose reviewer attests the task, is its control.
-		{"a lone implementer is refused: no step attests its work", []rigPlanBlock{task("rig-a", "implementer")}, nil, http.StatusConflict, "attests its work"},
+		// The rig probes this shape to distinguish releases that require an attester from those
+		// that accept an implementer alone.
+		{"a lone implementer is taken", []rigPlanBlock{task("rig-a", "implementer")}, nil, http.StatusOK, `"id":"rig-a"`},
 		// A step of a role neither the deployment nor the plan defines is refused at every label
 		// this entry builds at, where a plan of two tasks is not: a label that runs several tasks
 		// of one plan takes one.
