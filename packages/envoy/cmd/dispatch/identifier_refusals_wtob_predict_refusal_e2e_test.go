@@ -216,7 +216,7 @@ var identifierRefusalBuildChosen = map[string]identifierRefusalBuildChoice{
 	"DELETE /api/v1/projects/{key}/proven-sessions": {Choose: identifierNoEventChosen},
 	// An upload into an agent's conversation appends no event: the conversation owns none
 	// (artifactTarget.ownsEvents, api/agent_artifacts.go:79-85; api/artifacts.go:1188 at
-	// 58d974a3).
+	// da72fb0f).
 	"POST /api/v1/agents/{session_id}/artifacts": {Choose: identifierNoEventChosen},
 	"POST /api/v2/agents/{session_id}/artifacts": {Choose: identifierNoEventChosen},
 	// A definition records its run and appends no event (api/definitions.go holds no event write);

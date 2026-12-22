@@ -35460,7 +35460,7 @@
         "recordedActor",
         "bearerSessionActor"
       ],
-      "notes": "New at fd27d708 (#11138): the daemon's attestation write, through requireIssueDaemon (attestations.go:90 at H). A compatible refusal: B refuses each lone-CR form as H does, so it takes no control. W-to-B: list v3 draft WB-31 (the attestation routes W does not mount), pending LINUX-2406's approval."
+      "notes": "New at fd27d708 (#11138): the daemon's attestation write, through requireIssueDaemon (attestations.go:91 at H). A compatible refusal: B refuses each lone-CR form as H does, so it takes no control. W-to-B: list v3 draft WB-31 (the attestation routes W does not mount), pending LINUX-2406's approval."
     },
     {
       "id": "r01-put-api-v2-issues-key-attestations-generation-task-attester-place-actor-id",
@@ -35527,7 +35527,7 @@
         "recordedActor",
         "bearerSessionActor"
       ],
-      "notes": "New at fd27d708 (#11138): the daemon's attestation write, through requireIssueDaemon (attestations.go:90 at H). A compatible refusal: B refuses each lone-CR form as H does, so it takes no control. W-to-B: list v3 draft WB-31 (the attestation routes W does not mount), pending LINUX-2406's approval."
+      "notes": "New at fd27d708 (#11138): the daemon's attestation write, through requireIssueDaemon (attestations.go:91 at H). A compatible refusal: B refuses each lone-CR form as H does, so it takes no control. W-to-B: list v3 draft WB-31 (the attestation routes W does not mount), pending LINUX-2406's approval."
     }
   ]
 }
