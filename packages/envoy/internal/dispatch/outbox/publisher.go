@@ -1660,7 +1660,7 @@ func (d *destinations) addRole(role, label, id, route, reason string) {
 // (addWorkingSession), every other session through addSession, and a role, an issue's role route
 // or an answer's role party, as its role topic, whose holder the batch resolves when it delivers
 // (resolveRoleHolders). The route row is its route's string, and a comment whose mentions have no
-// intents of #10316, whose attempts mentionDeliveries reads, has it suppressed as an event with no
+// delivery intents, whose attempts mentionDeliveries reads, has it suppressed as an event with no
 // mark has its route (suppressesCurrentRoute). Each carries its row's reason and no route arm,
 // which the row does not record.
 func (d *destinations) addRecipients(event model.Event, rows []eventRecipient) {

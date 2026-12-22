@@ -332,7 +332,7 @@ func TestACreditThisReadResolvedTheRoleMentionToKeepsItsCopy(t *testing.T) {
 		}},
 	})
 	// The comment is an older build's, with no mark (unmark), whose mention has an attempt and no
-	// intent of #10316: the batch resolves the role's holder when it reads the credits, which a
+	// delivery intent: the batch resolves the role's holder when it reads the credits, which a
 	// write at its commit cannot.
 	unmark(t, rig.database, created.ID)
 
