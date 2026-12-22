@@ -79,11 +79,14 @@ const (
 // Gap is one entry of Head.Missing: what keeps the names it touches from reading as passed.
 // SuiteID is the check suite it is of (0 where unknown or for a status context); Name the check-run
 // name or status context it touches, "" where its names are not known; Reason one of the Gap
-// reasons.
+// reasons. FromStatus says a commit status alone holds it: a status context's own gap, or the head
+// held as a whole by statuses alone. The check selection leaves such a gap out (Head.Checks), since
+// a commit status proves no check; the merge window and the backfill read it.
 type Gap struct {
-	SuiteID int64
-	Name    string
-	Reason  string
+	SuiteID    int64
+	Name       string
+	Reason     string
+	FromStatus bool
 }
 
 // Head is the CI record of one head (lower(repo), sha): every run the record holds a state of,
@@ -92,14 +95,16 @@ type Gap struct {
 // filter=latest listing that named it (listed_attempt), and no run's attempt inferred from its id;
 // Statuses, the newest status of each context the record holds a status of, in any state, with its
 // creator, by context;
-// Known, whether the record holds any row of the head; Missing, its gaps; and Generation, the
-// stream sequence of the newest stream position among its rows, epoch first.
+// Known, whether the record holds any row of the head; StatusOnly, whether its only rows are
+// commit statuses; Missing, its gaps; and Generation, the stream sequence of the newest stream
+// position among its rows, epoch first.
 type Head struct {
 	Runs       []cievidence.CheckRun
 	Suites     []Suite
 	Placed     map[int64]int
 	Statuses   []cievidence.Status
 	Known      bool
+	StatusOnly bool
 	Missing    []Gap
 	Generation uint64
 
