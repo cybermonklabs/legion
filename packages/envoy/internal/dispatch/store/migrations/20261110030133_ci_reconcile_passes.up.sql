@@ -16,8 +16,9 @@
 --                   ends, and these rows must outlive the process by a day, which a foreign key
 --                   -- on delete cascade or restrict -- would make impossible either way.
 --                   GET /api/v1/ci-reconcile/passes joins the two by this column to ask whether
---                   the process is still live, and reads a pass of a process that has gone as
---                   one that ended without completing.
+--                   the process is still live. It reads a pass with no end time whose process
+--                   has gone as one that ended without completing. A pass that recorded its end
+--                   reads as its outcome, whatever became of its process.
 --   started_at      when the pass started, written by the insert.
 --   ended_at        when it ended, null while it is running and for a pass whose process died
 --                   before it could write its end. The route tells those two apart by the

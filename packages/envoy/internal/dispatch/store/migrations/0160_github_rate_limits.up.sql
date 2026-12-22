@@ -4,9 +4,10 @@
 -- (its JWT calls) and each installation (its token's calls), not a process, and warns that requests
 -- sent while limited may get the integration banned; while each process kept what GitHub answered
 -- to itself, a limit one process met left the other asking GitHub until it met the limit too. Now
--- githubapp.Client reads the row of a request's scope before it sends anything and refuses the
--- request while a limit is in force, and records GitHub's own wait here when an answer is a rate
--- limit (githubapp/ratelimit).
+-- githubapp.Client reads the row of a request's scope before it sends the request, and refuses the
+-- request while a limit is in force. Two requests go out anyway: the rate reading's ReadPastHold
+-- read, which is sent past a recorded limit, and a request whose read of the row failed. The
+-- client records the limit here when an answer is a rate limit (githubapp/ratelimit).
 --
 -- One row per scope:
 --   scope       which of GitHub's budgets the row's limit holds. githubapp.Limits
@@ -26,11 +27,13 @@
 --               strike, and a redelivery sweep deletes its own row once a sweep finishes clear.
 --               Each strike doubles the scope's least wait, from the floor to the ceiling that
 --               ratelimit's strike statement sets; GitHub's own wait holds when it is longer. A
---               redelivery sweep strikes its own scope at each rate-limited answer, and
---               githubapp.Client strikes an installation's scope for a secondary limit, which
---               GitHub shares between that installation's REST calls and its GraphQL queries
---               (recordGraphQLLimit). Every other limit is written by ratelimit.Store.Record,
---               which does not double its wait.
+--               redelivery sweep strikes its own scope at each rate-limited answer (a dry run
+--               only previews the strike). githubapp.Client strikes the scope of a GraphQL
+--               query's token when the query meets a secondary limit: the installation's scope,
+--               or the user's scope for a user access token. GitHub shares that limit between
+--               the token's REST calls and its GraphQL queries (recordGraphQLLimit). Every other
+--               limit, a secondary limit that a REST call meets among them, is written by
+--               ratelimit.Store.Record, which does not double its wait.
 --   updated_at  the database's now() at the last write, so a sweep deletes only the row it read and
 --               never a limit another process recorded after it.
 --

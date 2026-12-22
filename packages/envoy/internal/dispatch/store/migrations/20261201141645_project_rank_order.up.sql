@@ -19,9 +19,11 @@
 -- never runs there: it gets this table, and each value the old column holds, from 20261206233626.
 --
 -- The table has no foreign key to projects: creating one takes SHARE ROW EXCLUSIVE on projects,
--- which waits on its writers. Every read finds a setting by its project's key. A new table holds no
--- row, so nothing existing is refused or rewritten, and no lock is taken on projects. This
--- migration writes no row for a project that exists already.
+-- which waits on its writers. The table's one read, the delivery-rank cutover's check
+-- (api.deliveryRankCutoverMade), asks whether any row holds a value other than one_board_order and
+-- whether each project has a row under its key. A new table holds no row, so nothing existing is
+-- refused or rewritten, and no lock is taken on projects. This migration writes no row for a
+-- project that exists already.
 create table project_rank_orders (
   project_key text primary key,
   rank_order text check (rank_order in ('priority_first', 'board_rank_alone'))

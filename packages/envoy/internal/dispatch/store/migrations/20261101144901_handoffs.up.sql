@@ -17,8 +17,9 @@
 --   in the insert itself, after requireOpenOwner has taken the issue's owner lock (store.LockOwner,
 --   a transaction advisory lock), so two writes to one issue take their versions one after the
 --   other; the unique constraint holds that no two rows ever share one.
--- - body is the exact text the session sent, one JSON object the API checks on write, in a text
---   column rather than jsonb so a read answers the bytes written: jsonb would reorder keys, drop
+-- - body is the text the session sent, with its line endings stored as line feeds
+--   (pmdoc.LineFeeds). It is one JSON object, which the API checks on write. It is in a text
+--   column rather than jsonb, so a read answers the bytes stored: jsonb would reorder keys, drop
 --   duplicates and whitespace, and refuse the \u0000 escape. The API caps it at
 --   contracts.DispatchHandoffBodyMax bytes.
 -- - author is the writing session's actor, as messages.author is.

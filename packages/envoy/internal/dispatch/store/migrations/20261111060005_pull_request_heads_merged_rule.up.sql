@@ -25,19 +25,25 @@
 --                                     rebuilt it on `state = 'merged' and checked_at is null`, so
 --                                     it now holds every unread merged row, whatever its issue.
 --   pull_request_heads_merged_rule    every merged row, keyed by the rule that judged it, which
---                                     serves `attribution_rule < $3`: the rows a raised rule
---                                     re-judges, of which there are none between two deploys that
---                                     raise it.
+--                                     serves the rule term's merged rows: `attribution_rule < $3`
+--                                     in the shipped statement above, `attribution_rule < $1` in
+--                                     ListStalePullRequestHeads' second select now. Those are the
+--                                     rows a raised rule re-judges, of which there are none
+--                                     between two deploys that raise it.
 --
 -- Measured on 16,000 rows (12,000 merged, 640 of them credited to nobody and 160 of those
 -- unread), on PostgreSQL 18: the batch read is a BitmapOr of the three partial indexes, 4.3 ms
 -- and 343 buffers, where the same statement over one index partial on `state = 'merged'` alone
--- reads every row of the table, 8 ms and 743 buffers. The one-off pass that follows the raised
--- rule is a sequential scan whatever is indexed, since it takes every merged row there is.
+-- reads every row of the table, 8 ms and 743 buffers. When this migration shipped, the one-off
+-- pass that followed a raised rule took every merged row there was, a sequential scan whatever was
+-- indexed. That backfill now re-judges at most RejudgedHeadsPerPass rows a reconcile pass
+-- (ListStalePullRequestHeads), so no single pass takes every merged row.
 --
--- Replacing an index leaves the release before this one working, which is what the expand-then-
--- contract rule asks of a drop (`internal/dispatch/store/README.md`).
--- That release's arm is `state = 'merged' and issue_key is null and (checked_at is null or
+-- Replacing an index leaves the release before this one working, as the README asks of each
+-- migration (`internal/dispatch/store/README.md`). The README now also asks that an index the
+-- release before reads be dropped no earlier than the release after the one that stops reading
+-- it, and by the store rather than by a migration.
+-- The earlier release's arm is `state = 'merged' and issue_key is null and (checked_at is null or
 -- attribution_rule < 1)`: its unread rows are in pull_request_heads_merged_unread as this
 -- migration narrows it, and the rows an older rule judged are in pull_request_heads_merged_rule,
 -- which holds every merged row. And an index decides a plan, never an answer: that release would

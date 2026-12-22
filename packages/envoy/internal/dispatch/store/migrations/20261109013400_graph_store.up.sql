@@ -16,10 +16,10 @@
 -- `to_kind = 'value'` marks an attribute: `to_id` then holds the value itself rather than an
 -- address, and a value has no length bound (a block's text is one). A btree key is bounded at
 -- about 2,704 bytes on an 8 KiB page and an insert over that bound fails the statement, so no
--- index below keys a column that may hold a value. The two read indexes that carry `to_id` are
--- partial on `to_kind <> 'value'`, and the index that serves an attribute read keys the node and
--- the attribute name alone. A read of a current value binds `to_kind = 'value'`, so the planner
--- takes `graph_tuples_values` for it.
+-- index below keys a value. The two read indexes that carry `to_id` are partial on
+-- `to_kind <> 'value'`, and the index that serves an attribute read keys the node, the attribute
+-- name and `seq`, but not the value. A read of a current value binds `to_kind = 'value'`, so the
+-- planner takes `graph_tuples_values` for it.
 --
 -- Four read indexes, and none keyed on the far end with the near end after it: when this
 -- migration shipped, an index keyed that way cost a `delivered_to` tuple 8.1 WAL records where

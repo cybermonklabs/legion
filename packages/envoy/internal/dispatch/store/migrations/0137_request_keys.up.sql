@@ -4,14 +4,18 @@
 -- PATCH route took (api/request_keys.go). The dashboard and the agents' client mint one key per
 -- intent and retry under it after a failed fetch, a timeout, or an answer that is no verdict on
 -- the key (retriesUnderKey in packages/contracts), none of which says whether the first attempt
--- ran; this row is what makes that retry safe. A repeat of the key with the same request, once the
--- first has finished, does not run the handler again. It is answered the first request's stored
--- status and body, except where api/request_keys.go answers otherwise: a route of keyedReplays
--- answers what it made, read now from its recovery point (below), and the status change what its
--- steps stored (replayStatusChange); a route of keyedRereads reads its post again; and a stored
--- success that holds a post deleted since, or a document version a delete renamed, is never
--- replayed (answerEndedByDelete). The key with another request is refused 422 KEY_REUSED; a
--- repeat while the first still runs is 409 KEY_IN_FLIGHT.
+-- ran; this row is what makes that retry safe. A repeat of the key with the same request, inside
+-- the key's window (contracts.IdempotencyKeyTTL) and once the first has stored its answer, does not
+-- run the handler again. A first request whose answer is not stored (storedAnswer,
+-- answerHoldsSecret), such as a 401, 408, 429 or most 5xx, and that committed nothing leaves no
+-- row, so its repeat runs the handler. A repeat is answered the first request's stored status and
+-- body, except where api/request_keys.go answers otherwise. A route of keyedReplays answers from
+-- its recovery point (below): what it made, read now. An upload, one of those routes, replays its
+-- kept success as stored instead, and reads its version from the point only when no success is
+-- kept. The status change answers what its steps stored (replayStatusChange). A route of
+-- keyedRereads reads its post again. A stored success that holds a post deleted since, or a
+-- document version a delete renamed, is never replayed (answerEndedByDelete). The key with another
+-- request is refused 422 KEY_REUSED; a repeat while the first still runs is 409 KEY_IN_FLIGHT.
 -- This table replaces two hand-written key tables. One is broadcast_idempotency_keys (migration
 -- 0055), the broadcast's own key table before it; from this release on nothing reads or writes it.
 -- This release kept it so that a deploy of this release could roll back, and
@@ -32,8 +36,10 @@
 -- every transaction the request commits that wrote anything sets it in that same transaction, so
 -- it is set exactly when the write is. A lapsed row without it is taken over, attempt + 1, and the
 -- request runs again; one with it is answered 409 KEY_COMMITTED, since the write landed and its
--- answer was lost. Every write the holder makes to this row is scoped to its own attempt, so the
--- one it no longer holds changes nothing, and a write it would commit after losing the key is
+-- answer was lost. Two cases differ: a row whose recovery point its route replays is answered from
+-- that point, and a lapsed status change with no answer and no finished mark is taken over
+-- whatever it committed. Every write the holder makes to this row is scoped to its own attempt, so
+-- the one it no longer holds changes nothing, and a write it would commit after losing the key is
 -- refused. A null leased_at is a lease released at once (a 5xx after the request committed). status,
 -- headers and response are the stored answer: the headers its handler set (a Content-Type among
 -- them) and its body, response null with a status set being an answer larger than Dispatch keeps
@@ -44,7 +50,8 @@
 -- recovery is the recovery point a keyed write commits with its own rows, in the same transaction
 -- (Brandur Leach's "Implementing Stripe-like Idempotency Keys in Postgres"). The writes that keep
 -- one are those that call bindRequestKeyRecovery or queueRequestKeyRecovery (api/request_keys.go),
--- and the status change, which keeps its steps' progress there (api/status_change_recovery.go). A
+-- and the status change, which keeps the head of its progress there and each step's entry in a row
+-- of request_key_steps (api/status_change_recovery.go). A
 -- write that also delivers to sessions keeps what it made: the message a single-session send or an
 -- issue message made, the broadcast, the comment whose mentions deliver it. A row that holds one of
 -- those points is answered from it - the delivery still owed resumed, then what it made read

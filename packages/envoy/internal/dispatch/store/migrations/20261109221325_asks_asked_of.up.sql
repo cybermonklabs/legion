@@ -2,10 +2,11 @@
 --
 -- 20261109221325_asks_asked_of.up.sql — the person an ask waits on, and who handed it to them.
 --
---   asked_of     the canonical login (model.CanonicalLogin: lower case, trimmed) of the person
---                this ask waits on, null until a person hands the ask on, which is every row
---                this migration leaves. Null means the ask waits on the assignee of its issue,
---                else on the default assignee of its project (api's askedOfPersonExpression).
+--   asked_of     the canonical login (model.CanonicalLogin: trimmed, ASCII letters lowered) of the
+--                person this ask waits on, null until a person names a recipient as the ask is
+--                opened (api/asks.go) or hands the ask on; this migration leaves it null on every
+--                row. Null means the ask waits on the assignee of its issue, else on the default
+--                assignee of its project (api's askedOfPersonExpression).
 --   asked_of_by  the canonical login of the person who last handed the ask on, null until a
 --                person first does. A hand-on to the assignee of the ask's own issue writes it
 --                beside a null asked_of.

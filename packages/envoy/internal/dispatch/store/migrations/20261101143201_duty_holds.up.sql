@@ -6,13 +6,15 @@
 -- which a process holds only while one connection stays open; a publisher holds its role for as
 -- long as it runs, across every connection its pool replaces, so the lease is a row instead.
 --
--- holder is the process instance that holds name, a uuid it draws at boot. expires_at is when the
--- hold lapses, on the database's clock: now() + the hold's TTL, written by the statement that
--- takes or renews it, or now() when its holder lapses it (duty.Hold.Lapse), which keeps the row
--- and its token for the next holder to read. Two processes' wall clocks differ by whatever their
--- hosts' do, so the database's is the one clock a lapse is judged by. A process takes a name whose
--- row is absent, lapsed (expires_at <= now()) or already its own, in one statement. token is free
--- text the holder records (an intake's deliver subject; the outbox's host and process id).
+-- holder is a uuid that the holding duty draws when it is built: the outbox draws one at boot, and
+-- each delivery intake draws its own. It is not the process's server_processes instance.
+-- expires_at is when the hold lapses, on the database's clock: now() + the hold's TTL, written by
+-- the statement that takes or renews it, or now() when its holder lapses it (duty.Hold.Lapse),
+-- which keeps the row and its token for the next holder to read. Two processes' wall clocks differ
+-- by whatever their hosts' do, so the database's is the one clock a lapse is judged by. A holder
+-- takes a name whose row is absent, lapsed (expires_at <= now()) or already its own, in one
+-- statement. token is free text the holder records (an intake's deliver subject; the outbox's
+-- host and process id).
 --
 -- Release deletes the row and sends pg_notify('dispatch_duty_holds', name) in the same statement,
 -- so a standby listening there takes the name at once rather than at the lapse.

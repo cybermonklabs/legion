@@ -22,9 +22,10 @@
 -- nothing a process keeps to itself can say so. No table that existed then had a row for every
 -- leased loop, so this migration adds one.
 --
--- duty.Exclusive alone reads and writes this table, on the connection holding that loop's lease:
--- the decision and the record both sit inside the lease, so no process's tick can read a row the
--- pass it would skip for has not written yet.
+-- duty.Exclusive reads and writes this table on the connection holding that loop's lease: the
+-- decision and the record both sit inside the lease, so no process's tick can read a row the pass
+-- it would skip for has not written yet. duty.PeriodServed also reads it, outside the lease, for a
+-- loop whose Exclusive answered false (delivery's merge window reconcile).
 --
 -- boundary is the aligned start of the period a pass served: floor(due / period) * period from the
 -- Unix epoch, where due is the moment the tick was scheduled for. Go computes it (periodBoundary in

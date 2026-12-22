@@ -1,13 +1,18 @@
 -- replaces: 20261101162254_decision_records.up.sql sha256:6c33bdd10e9fdd277a1f1f2a6dbe2422739dc16ad6b6a78a33f5dae67b428f51
 -- replaces: 20261101162254_decision_records.up.sql sha256:0bfd94caf6bbc620c56b485aeced229054909ca2d51c49431c8fb123cc27fe13
 --
--- Decision records on the block graph: the two tables the Decisions view writes.
+-- Decision records on the block graph: decision_keeps, which a Keep of a decision writes, and
+-- user_document_reads, the read mark the Spec tab writes.
 --
--- decision_keeps is one row per decision a person agreed with: the heading block of a decision of
--- the issue's decisions.md, the sum of the decision's whole text at the moment they pressed Keep,
--- and the changed_version it then stood at. The key is the block rather than the person, because
--- Keep records that the decision has been reviewed and not who reviewed it: a second person's
--- Keep moves the row, and kept_by and kept_at say who last did.
+-- decision_keeps is one row per kept decision. It holds the decision's block: a `decision` block
+-- of any document of the issue or, until the decisions step retires it, the heading block of a
+-- section of the issue's decisions document. At this migration's release it was always such a
+-- heading of the issue's decisions.md. It also holds the sum of the decision's whole text at the
+-- last Keep, and the changed_version the decision then stood at. The key is the block rather than
+-- the person, because Keep records that the decision has been reviewed and not who reviewed it: a
+-- second person's Keep moves the row, and kept_by and kept_at say who last did. The body's comment
+-- "the decision's heading block" on block_id in the create of decision_keeps is out of date:
+-- block_id names either kind of decision block above.
 --
 -- The sum, not the version, is what tells a kept decision from one waiting for review again. A
 -- decision's changed_version is the greatest of the blocks it holds NOW, so it does not move when

@@ -1,9 +1,10 @@
 -- 0121_block_graph.up.sql
 -- replaces: 0121_block_graph.up.sql sha256:85021c47ac4eae83c73e8556df48534f5beae77ed0058197367f6a6f1070c55f
 --
--- Every identified block of a document's latest indexed version is a graph node (kind `block`,
--- id `<ref_key>#<block id>`), part_of its document; a mention written inside a block is an edge
--- out of the innermost block holding it. Additive while the previous build serves: new tables, a
+-- Every identified block of a document's latest indexed version whose id is no longer than
+-- text.MaxBlockIDBytes is a graph node (kind `block`, id `<ref_key>#<block id>`), part_of its
+-- document; a mention written inside a block is an edge out of the innermost such node holding
+-- it. Additive while the previous build serves: new tables, a
 -- function no trigger calls yet (0123-0125 attach it), and the view restated with two more arms.
 -- Nothing writes the artifacts row: the tables are its children, whose writes take only
 -- `for key share` on it.

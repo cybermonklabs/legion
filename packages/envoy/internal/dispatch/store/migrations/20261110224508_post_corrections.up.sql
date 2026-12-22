@@ -12,8 +12,9 @@
 -- comments.deleted_at and comments.deleted_by, and messages.edited_at, messages.deleted_at and
 -- messages.deleted_by, are plain nullable adds with no default: a catalog change that reads and
 -- rewrites no row. A deleted post keeps its row and its place in its thread, with deleted_by
--- the actor that deleted it, in the jsonb every other actor column of this schema holds
--- (comments.author, comments.resolved_by).
+-- the actor that deleted it, in jsonb, the shape comments.author and comments.resolved_by hold.
+-- Some tables, such as write_suggestions, related_checks, near_copy_checks and
+-- writing_check_events, store an actor as actor_kind and actor_id text instead.
 --
 -- Neither body column loses its `not null`. A delete writes '', which is what clearing the body
 -- means everywhere in this change: the search triggers (0057-0061) rewrite the row's vector

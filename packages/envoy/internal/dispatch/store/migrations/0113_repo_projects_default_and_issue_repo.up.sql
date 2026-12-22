@@ -2,18 +2,24 @@
 --
 -- 0113_repo_projects_default_and_issue_repo.up.sql — a project's default repository and an issue's own.
 --
--- A project maps many repositories (0005) and names at most one of them its default, which an issue
--- with no repository of its own and none on its parent chain resolves to. This migration made an
+-- A project maps many repositories (0005), and this migration let it name at most one of them its
+-- default (repo_projects.is_default). Since 20261119000230 the default is projects.default_repo,
+-- which need not be a repository the project maps; an issue with no repository of its own and none
+-- on its parent chain within its project resolves to it. This migration made an
 -- issue's own repository a mapping of its project with the composite foreign key
 -- issues_repo_mapped_to_project, so a mapping an issue named could be neither deleted nor moved to
 -- another project (23503, which the API answered REPO_PROJECT_IN_USE). 20261112004945 dropped that
 -- key, and an issue may now name a repository its project does not map. Resolution through the
--- parent chain is computed on read (refs.IssueRepoTerms), as component attachments are (0038).
+-- parent chain follows one rule (refs.IssueRepoTerms), as component attachments do (0038): the
+-- issue page walks the chain on read, and the listing, once issue_resolved (20261205103100) is
+-- filled, reads each issue's resolution stored there, which that rule wrote.
 --
 -- An issue sits at most 32 links below its root (parentDepthCap, api/issue_parent.go). A release
--- before this one let a create build a chain of any depth; this one refuses to build one and fails
--- every read of an issue past the cap. So the migration first refuses while any issue sits deeper,
--- or in a parent loop, naming up to 20 of them and the repair, and applies nothing.
+-- before this one let a create build a chain of any depth; this one refuses to build one
+-- (refuseParentTooDeep). A chain past the cap fails the read of an issue whose repository walk
+-- reaches the cap with no repository named and links still above it (below). So the migration
+-- first refuses while any issue sits deeper, or in a parent loop, naming up to 20 of them and the
+-- repair, and applies nothing.
 -- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:639bf55a3122813650c267b3824c6d25104485ecff6a4f11124fa6f7d47f5860
 -- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:42860b1e475b759d2ab3af7540f558595cfc01da413e28f535d4991cabce2079
 -- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:5d59d49c63bbb3e94ccd21f5dbfbd6fcdb3e8506fdcbf04e9ccc1df9f92e9739

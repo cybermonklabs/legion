@@ -30,9 +30,11 @@
 --
 -- So, as measured at this release, the planner held two good plans for the comment arm and
 -- picked between them on its own statistics: an exact read of one small project's rows through
--- embeddings_kind_project, and the HNSW iterative scan of embeddings_cosine for a large one. It
--- never chose the HNSW index while the predicate sat above the candidate limit, which is why the
--- predicate had to come down onto the row. No statement now runs the comment arm
+-- embeddings_kind_project, and the HNSW iterative scan of embeddings_cosine for a large one. While
+-- the project predicate stood on a joined table inside the ordered select, the planner could not
+-- use the HNSW index for the comment arm; with that predicate moved above the candidate limit, the
+-- index served the arm but answered other projects' windows, which is why the predicate had to
+-- come down onto the row. No statement now runs the comment arm
 -- (searchMeaningUnindexedKinds), and embeddings_cosine is retired (store.RetiredIndexes).
 --
 -- The column is text and carries no foreign key to projects. A key is what the arms compare

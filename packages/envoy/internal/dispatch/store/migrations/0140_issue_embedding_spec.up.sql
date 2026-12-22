@@ -14,7 +14,8 @@
 -- migration takes one table's lock, artifact_versions', for its trigger, as 0073-0077 each do.
 --
 -- internal/dispatch/embedqueue's coverage pass builds the same text (issueRows), so once an
--- embedder runs it re-queues every existing issue, whose stored text is its title alone.
+-- embedder runs it re-queues each existing issue whose stored title-only text differs from that
+-- text: every issue whose spec holds more than white space.
 --
 -- `issue_embedding_text(title, spec)` joins the title and the latest primary-document markdown with
 -- a blank line, or keeps the title alone if the markdown is missing, empty or all white space.

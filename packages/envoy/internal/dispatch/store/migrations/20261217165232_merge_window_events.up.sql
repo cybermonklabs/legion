@@ -7,10 +7,12 @@
 --                                  it, with GitHub's own time as event_at and GitHub's own
 --                                  identity as source_id where the payload carries one) and
 --                                  dispatch for a change Dispatch made, with Dispatch's clock as
---                                  event_at and the event's, the design-gate change's or the
---                                  staging's id as source_id: a staging's trigger below writes
---                                  its rows, and each pass of the window's evaluator writes the
---                                  others from merge_window_dispatch_changes.
+--                                  event_at and, as source_id, the id of the event, of the
+--                                  design-gate change, of the written workflow node (a plan or
+--                                  an acceptance run, kind result) or of the staging: a
+--                                  staging's trigger below writes its rows, and each pass of the
+--                                  window's evaluator writes the others from
+--                                  merge_window_dispatch_changes.
 --                                  number is 0 for a push to the default branch, which moves
 --                                  every pull request's base. The decision fields stay empty
 --                                  until a pass fills them: decided_at, the verdict (held, free

@@ -32,7 +32,8 @@
 -- another item's row does not wait at all, and one whose row this statement has already marked
 -- waits for the commit. The same seconds then cost concurrency rather than availability.
 --
--- Each statement is written as the anti-joins and the semi-join rather than as the correlated
+-- Each statement is written as left joins - the anti-joins on the window stamp and the window
+-- rows, and a left join to the items holding a positioned block - rather than as the correlated
 -- `exists` and `not exists` probes under an `or`, because that is the cheaper of the two
 -- readings of one predicate: 2.92 s against 13.7 s a pass at that size (INFRA-988). The arm
 -- itself reads a lateral join instead, because an arm reads the few marked rows where this reads

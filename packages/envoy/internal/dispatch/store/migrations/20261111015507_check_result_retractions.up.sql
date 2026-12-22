@@ -10,8 +10,10 @@
 --                route before it.
 --   reason       why the result is wrong, which the person or session who retracted it wrote.
 --   session      the session that retracted it ('' for a person), as check_results records one.
---   actor        the actor that retracted it, in the shape check_results and every other table
---                stores an actor in.
+--   actor        the actor that retracted it, in the jsonb shape check_results stores an actor
+--                in. Some tables, such as write_suggestions, related_checks, near_copy_checks
+--                and writing_check_events, store an actor as actor_kind and actor_id text
+--                instead.
 --   created_at   when the retraction was written.
 --   event_seq    the seq of the result.retracted event on the check's issue, so a reader can
 --                find the event this row was written by.

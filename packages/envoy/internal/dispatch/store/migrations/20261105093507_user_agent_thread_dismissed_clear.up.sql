@@ -8,9 +8,10 @@
 -- has dismissed: one index read a thread, which INFRA-450's a14 measured at 66 ms of the Inbox
 -- read's 69 at 10,000 dismissed Agent threads, growing with the pile for as long as it grows.
 -- This migration and 20261105093505 shipped in one release, so no release made that comparison.
--- With the mark cleared in the reply's own transaction, "dismissed" on this half
--- is what it is on the other one - a mark exists - and no read compares two times or visits a
--- dismissed root at all.
+-- With the mark cleared in the reply's own transaction, "dismissed" on this half is what it is on
+-- the other one - a mark exists - and no read compares two times. The Inbox's own reads drop a
+-- dismissed root before they walk its thread; the Dismissed view walks the threads of the roots it
+-- lists.
 --
 -- Somebody else, on this half, is the session: an Agent row is a one-off message the person sent a
 -- session, and the only writes the Inbox reads in that thread are the session's own replies

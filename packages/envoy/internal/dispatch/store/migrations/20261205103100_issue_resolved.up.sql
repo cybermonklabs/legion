@@ -52,9 +52,10 @@
 -- At this release `priority_members` declared no foreign key and kept a deleted issue's rows,
 -- which its readers skipped by joining each row to its issue.
 --
--- `issue_resolved_recompute` is the table's one writer, for the triggers and for the boot fill
--- (store.FillIssueResolved); no Go code writes a row and no script reconciles it. A row depends on
--- the issue's own row, on the rows of the issues up to 32 links above it, and on the
+-- `issue_resolved_recompute` is the table's one writer outside the tests, for the triggers and for
+-- the boot fill (store.FillIssueResolved); no Go code outside the tests writes a row, and no script
+-- reconciles it. A row depends on the issue's own row, on the rows of the issues up to 32 links
+-- above it, and on the
 -- `issue_components` rows of those issues, so a write recomputes the issues whose climb reads what
 -- it wrote: the written issue and every issue up to 32 links below it. The triggers:
 --   - `issues` (here): after insert, the new issue alone, since every issue a transaction inserts

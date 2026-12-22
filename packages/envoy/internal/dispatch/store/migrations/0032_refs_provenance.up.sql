@@ -2,15 +2,16 @@
 -- replaces: 0032_refs_provenance.up.sql sha256:32d7f01fc244b47da6dc16c3eb53b92ac603bcbc82672f4c92a7e8bfb761ba1e
 -- 0032_refs_provenance.up.sql
 -- Every mention edge written since this migration carries its provenance: the edge type (only
--- 'mentions' is derived from text today), the moment the (from, to) pair first appeared, and its
--- publication position: the events.id of the write that introduced it, or of the
+-- 'mentions' is derived from text today), the moment the (from, to) pair first appeared, and,
+-- once a write stamps it, its publication position: the events.id of that write, or of the
 -- references.published event a late block index appends for a mention no earlier read could list.
 -- source_seq is that global events.id, not the per-owner events.seq: it orders edges across issues
 -- and documents; ?since= compares with it. refs.Stamp sets it on each edge of a source that has
 -- none, after the source's event is appended, and refs.Replacement keeps a surviving edge's
--- created_at and source_seq. An edge stored before this migration took this migration's time as
--- created_at and a null source_seq, which it keeps until a later write of its source stamps it
--- with that write's events.id.
+-- created_at and source_seq. An edge that refs.RebuildAll introduces has no event, so its
+-- source_seq stays null until a later write of its source stamps it. An edge stored before this
+-- migration took this migration's time as created_at and a null source_seq, which it keeps until
+-- a later write of its source stamps it with that write's events.id.
 alter table refs
   add column kind text not null default 'mentions',
   add column created_at timestamptz not null default now(),

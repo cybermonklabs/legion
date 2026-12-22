@@ -3,9 +3,11 @@
 -- vector, keyed by the identity that made it, so the coverage pass finds a vector of another
 -- identity from the first entry on either side of its own, built concurrently.
 --
--- Why it exists. At boot and every ten minutes after it, the coverage pass asks whether any row of
--- the five covered kinds holds a vector another identity made or is dead under another identity
--- (embedqueue's foreignRows), and does more only where one does. No index reads
+-- Why it exists. At boot, and after each wait of embedqueue's identityRecheckInterval (plus up to
+-- a tenth, duty.Jittered), the coverage loop asks whether any row of the five covered kinds holds
+-- a vector another identity made or is dead under another identity (embedqueue's foreignRows). It
+-- runs its identity steps (dropForeignVectors, readmitForeignDead) only where one does; the run's
+-- other steps run whatever foreignRows answers. No index reads
 -- `model is distinct from` the identity, so foreignRows asks the vector arm as three probes of
 -- this index: its first entry below the identity, its first above it, and its first with no
 -- model. Each is one descent of the index. 20261204071105_embeddings_dead_model is the dead
@@ -30,11 +32,13 @@
 -- columns that change after a row's insert. Rule 3 of section 4 of Dispatch's data-architecture
 -- document, which is outside this repository (dispatch://INFRA-4847/artifact/data-architecture-md),
 -- says that a column that changes after insert is not a key or a predicate of an index, so that an
--- update of it stays HOT. No update of these
--- columns is HOT today. Each write of model also writes embedding (the embed commit in
--- embedqueue/queue.go writes the new vector, and dropForeignVectors drops it), which
--- embeddings_cosine indexes, and model is already a key of embeddings_window_embedded_since
--- (20261124011836); kind is a key of the primary key. Every column this index keys or tests is
+-- update of it stays HOT. No update of these columns is HOT: each write of model also writes
+-- embedding (the embed commit in embedqueue/queue.go writes the new vector, and
+-- dropForeignVectors drops it). When this migration shipped, embeddings_cosine indexed embedding.
+-- Since it was retired (store.RetiredIndexes), the per-kind HNSW graphs (20261206023335 to
+-- 20261206023337) index it and embeddings_window_embedded_since's predicate tests it. model is
+-- already a key of embeddings_window_embedded_since (20261124011836); kind is a key of the
+-- primary key. Every column this index keys or tests is
 -- one an index of embeddings already keys or tests, so it adds one entry to a write that already
 -- makes a new row version and an entry in each index of embeddings: it makes no HOT update
 -- non-HOT.

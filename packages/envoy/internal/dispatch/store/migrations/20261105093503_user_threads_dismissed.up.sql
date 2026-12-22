@@ -4,11 +4,12 @@
 -- INFRA-450: the Dismissed view reads a person's dismissed threads
 -- (`GET /api/v1/me/replies?state=dismissed`), newest dismissal first, 200 at a time from a cursor.
 -- Neither user_threads_unread (0095) nor user_threads_inbox (20261105093502) covers a dismissed
--- row, and neither orders by the dismissal, so without this index that read takes every one of
--- the person's rows through user_threads_pkey (login, thread_id) and sorts the ones it keeps. The
--- column order is the read's own: the login it narrows to, then the order it answers in and the
--- cursor it resumes from, which is the same pair (api/replies.go, myRepliesDismissed), so one
--- index scan answers a page with no sort.
+-- row, and neither orders by the dismissal, so before this index that read took every one of the
+-- person's rows through user_threads_pkey (login, thread_id) and sorted the ones it kept. Since
+-- 20261221120305 the read uses user_threads_dismissed_covering, which has this index's key and
+-- predicate. The column order is the read's own: the login it narrows to, then the order it
+-- answers in and the cursor it resumes from, which is the same pair (api/replies.go,
+-- myRepliesDismissed), so one index scan answers a page with no sort.
 --
 -- Building the index takes SHARE on user_threads, which blocks every writer of that table and no
 -- reader. The triggers of 0095-0097 write it, so every comment, answer and issue message and a

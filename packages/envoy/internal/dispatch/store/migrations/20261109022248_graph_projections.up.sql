@@ -23,11 +23,11 @@
 --
 -- Each key is added NOT VALID, which is what keeps this migration off the three tables' rows. A
 -- key added without it validates there and then: the ALTER holds ACCESS EXCLUSIVE on the table
--- while it reads every row of it, and all three run in this migration's one transaction, so
--- every reader and writer of comments, document_blocks and block_refs waits for the slowest of
--- the scans. Measured on this pod over 2,000,000 rows whose new columns are all null: 478 ms
--- validated against 2 ms with NOT VALID, and 1.63 s validated on the review's own reading of
--- document_blocks at that size.
+-- while it reads every row of it, and all three run in this migration's one transaction, so a
+-- reader or writer of comments, document_blocks or block_refs waits for that table's scan and the
+-- scans after it, until the commit. Measured on this pod over 2,000,000 rows whose new columns are
+-- all null: 478 ms validated against 2 ms with NOT VALID, and 1.63 s validated on the review's own
+-- reading of document_blocks at that size.
 --
 -- No scan is owed, and none is run later: a composite foreign key is MATCH SIMPLE, which holds
 -- no row where any of its columns is null, and the two columns of each key are added by this

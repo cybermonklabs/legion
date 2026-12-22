@@ -4,9 +4,10 @@
 -- and whether the pass is finished.
 --
 -- 20261109120000 adds project_key and has both write functions set it from the row's owner from
--- then on. That labels nothing already stored, and an unlabelled row is a row no
--- project-scoped meaning search can return - which is the defect this change exists to end, so
--- the stored rows have to be labelled once. The pass itself is
+-- then on. That labels nothing already stored, and an unlabelled row is a row that the statement
+-- reading `e.project_key = $2` cannot return, so the stored rows have to be labelled once before a
+-- project-scoped meaning search can read the column; until then such a search reads the joined
+-- predicate (below). The pass itself is
 -- store.FillEmbeddingProjectKeys, which the boot starts in the background in committed batches
 -- under the lease embeddings-project-key-fill (api.RunEmbeddingProjectKeyFill,
 -- cmd/dispatch/startup_store_loops.go), so one process of a roll labels and the other skips, and this
@@ -39,9 +40,10 @@
 -- finished costs this one row and no read of embeddings at all.
 --
 -- One row, as 20261101182501's cursor is one row, and the same singleton primary key keeps it
--- one. Two processes filling at once - both releases of a rolling deploy at their boots - take
--- different batches rather than the same one: the fill reads this row `for update`, so the
--- second waits for the first's batch to commit and then reads the cursor it moved.
+-- one. Two processes filling at once - which the lease embeddings-project-key-fill prevents unless
+-- it has expired under a holder that stalled rather than stopped - take different batches rather
+-- than the same one: the fill reads this row `for update`, so the second waits for the first's
+-- batch to commit and then reads the cursor it moved.
 --
 -- Rolling deploy. The column is nullable, so until this pass has run an unlabelled row is
 -- invisible to the statement that reads `e.project_key = $2` - worse than the release before

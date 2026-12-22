@@ -10,8 +10,10 @@
 -- One arm answers the store's tuples of the kinds the stated list below names: for each
 -- (from_kind, from_id, kind, to_kind, to_id) the newest tuple, which is an edge only while that
 -- newest one asserts. `to_kind <> 'value'` keeps an attribute's value out, since a value is no
--- node and is the far end of no edge, and it is also the predicate the store's two read indexes
--- that carry the far end are partial on. The `distinct on` names those five columns far end
+-- node and is the far end of no edge, and it is also the predicate that graph_tuples_current and
+-- graph_tuples_as_of_in, the store's read indexes at this release that carry the far end, are
+-- partial on; graph_tuples_current_in (20261220000107) carries the far end too, under a list of
+-- node kinds that implies it. The `distinct on` names those five columns far end
 -- first - the far end, the kind, then the near end - and the `order by` repeats that order and
 -- ends at `seq desc`. The set of columns is what the newest tuple of a relation is picked by. At
 -- this release a read keyed on the far end - the edges into one node - walked
@@ -23,8 +25,9 @@
 --
 -- It renders a stated list and nothing else: a block's `in_document`, rendered as the `part_of`
 -- to its document the view has always answered; a block's `mentions` and its pointer kinds, the
--- two kinds `block_refs` holds; and a comment's `anchored_to` and `owned_by`. That is what the
--- four arms it joins carry, and was at this release the list `refs.TupleKinds` held in Go, which
+-- two kinds `block_refs` held at this release (it now also holds a decision's `decided_by` and
+-- `from_ask`); and a comment's `anchored_to` and `owned_by`. That is what the four arms it joins
+-- carry, and was at this release the list `refs.TupleKinds` held in Go, which
 -- the announcer writes into `server_build_announcements.tuple_kinds` (migration 20261115051200)
 -- so that the release which deletes an old arm can read whether the release a rollback would
 -- reach writes that arm's kinds as tuples too. Every other kind the store writes - `authored_by`,
@@ -60,8 +63,10 @@
 -- keeps its null columns for good. Each of those rows keeps its answer from the old arm.
 --
 -- The join is what keeps a rollback whole. A build of the release before this one deletes a row
--- and appends no retraction, since this release retracts only what its own deletes return; the
--- tuple stands, but no row names it, so neither arm answers it. That build may also delete a row
+-- and appends no retraction; at this release the store retracted only what this release's own
+-- deletes returned. The tuple stands, but no row names it, so neither arm answers it, until a
+-- version write of a later build finds the store's statement of the document stale and retracts
+-- a block's link that no row holds (refs' unheldLinks). The older build may also delete a row
 -- and write it again with no node; the row then names none, so its old arm answers it once and
 -- the tuple arm not at all. While two releases write the projections and only one writes the
 -- store, the projection row is the one record both keep, so it alone can say an edge still
@@ -114,7 +119,9 @@
 --
 -- `refs.BacklinkCounts` uses the same split for the four arms this migration moved: it reads
 -- rows without a node from their tables and counts current tuples only when the matching row
--- names its node. Counts and lists use the same tests for those relations and for visibility.
+-- names its node. Counts and lists use the same tests for those relations; for visibility a count
+-- binds each source's predicate whole and a list binds it through refs' authorOnlyGate, and the two
+-- agree on every row the store's writers store.
 --
 -- `refs.Edges` for a document's links out and `refs.BlockLinks` use the same pointer target test
 -- through `refs.blockRefListed`. A row that names no node uses the `to_types` its index copied.
@@ -137,11 +144,12 @@
 -- edits.
 --
 -- The block's own type is `document_blocks.type`, as the type of the link's target is inside
--- `block_ref_listed`: a block's node carries the supertag `block`, the one of the closed list
--- that says the node is a block, because a paragraph's type is no supertag at all. From that
--- type the `attribute_of` tuple of migration 20261109051232 names every attribute the type
--- declares, and the attribute's own node holds what it points at. The tuple is followed rather
--- than the attribute id read, since the id's spelling is no reader's business.
+-- `block_ref_listed`: at this release a block's node carried the supertag `block`, the one of the
+-- closed list that says the node is a block, because a paragraph's type is no supertag at all; a
+-- decision's and a reading's node now carry their type's supertag (refs' blockNode). From the
+-- block's type the `attribute_of` tuple of migration 20261109051232 names every attribute the
+-- type declares, and the attribute's own node holds what it points at. The tuple is followed
+-- rather than the attribute id read, since the id's spelling is no reader's business.
 --
 -- It reads the schema much as `pmdoc/schemanodes.Read` installs it: an `attribute_of` counts only
 -- while the newest tuple of its (from, kind, to) asserts, and only from an attribute node whose

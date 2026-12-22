@@ -7,9 +7,10 @@
 --
 -- `people` is everyone who has signed in: the options the assignee picker offers and the names a
 -- request may name as an issue's assignee (api.allowedLogin); the default assignee of a create that
--- names nobody is not checked against it (api.defaultAssignee). For a person signed in through the
--- pool it also holds the pool's refresh token, which Dispatch renews their membership with, and
--- when it last confirmed that membership; a person recorded any other way holds neither.
+-- names nobody is not checked against it (api.defaultAssignee). For a person who signed in under
+-- either rule it also holds the refresh token that sign-in issued, which Dispatch renews their
+-- membership with, and when it last confirmed that membership; a person recorded any other way,
+-- such as by a header identity, holds neither.
 --
 -- `users` held each GitHub login's GitHub OAuth token pair, for the GitHub proxy that acted as the
 -- signed-in person. The proxy reads GitHub as the App now, and no sign-in stores a GitHub token,

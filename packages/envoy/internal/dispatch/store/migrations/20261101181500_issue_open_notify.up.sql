@@ -1,10 +1,11 @@
 -- 20261101181500: every change of an issue's closed_at, closing it or reopening it, wakes every
--- envoy-dispatch process. Each process holds its own room for each document it serves, and a room's
--- browsers are read-only exactly while its issue is closed, a scope ygo fixes when a browser
--- connects; so each process closes its rooms of the issue's documents when it hears this, and
--- their browsers reconnect with the scope the issue now allows (docs.Service.issueOpenChanged, on
--- the room-sync lane of the channel). The payload is the issue's key; the listener reads the
--- issue's state itself rather than trusting the notification's order.
+-- envoy-dispatch process. Each process holds its own room for each document it serves. A room's
+-- browsers are read-only while its issue is closed, and also while the live fleet does not admit
+-- their page's schema; ygo fixes this scope when a browser connects. So each process closes its
+-- rooms of the issue's documents when it hears this notification, and their browsers reconnect
+-- with the scope the issue now allows (docs.Service.issueOpenChanged, on the room-sync lane of
+-- the channel). The payload is the issue's key; the listener reads the issue's state itself rather
+-- than trusting the notification's order.
 --
 -- A trigger rather than a statement in the route that closes an issue, so every writer of
 -- closed_at reaches every listening process, the release before this one's included while it still

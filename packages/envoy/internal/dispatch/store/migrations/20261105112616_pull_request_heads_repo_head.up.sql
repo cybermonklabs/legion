@@ -33,13 +33,13 @@
 -- and no lookup by repository and head commit; the primary key is (repo, number). Without this
 -- index every results read of such a commit would scan the table.
 --
--- A pure addition: nothing existing is read, refused or rewritten, and the release before this
--- one neither reads nor writes it — an index decides a plan, never an answer — so it rolls beside
--- this one (`internal/dispatch/store/README.md`), and rolling back past
--- it is an image rollback alone. `create index` takes SHARE on pull_request_heads while it
--- builds, holding that table's writes — pull request events and read-through heads being
--- recorded — for one read of a table that holds a row per pull request Dispatch has learned of:
--- thousands of rows, not millions.
+-- A pure addition: no existing row is refused or rewritten, though the build reads each row of the
+-- table once, and the release before this one names the index in no statement — an index decides a
+-- plan, never an answer — so it rolls beside this one (`internal/dispatch/store/README.md`), and
+-- rolling back past it is an image rollback alone. `create index` takes SHARE on
+-- pull_request_heads while it builds, holding that table's writes — pull request events and
+-- read-through heads being recorded — for one read of a table that holds a row per pull request
+-- Dispatch has learned of: thousands of rows, not millions.
 -- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:fd7b07c096b9a3963dee80b7d1125d42193de5733d2b87778509588db38cd483
 -- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:a9769bcc29852cad4e52ee5c2dee29ff8ae5c384b81013138a8a6e14989a670e
 -- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:c959b4d016b19179a2f86c8e92959555db15114405c4d484b549434cd654bbb8

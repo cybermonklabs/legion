@@ -22,7 +22,8 @@
 -- it answers index-only. And 20261105093507's trigger deletes by the root alone - the reply that
 -- brings a thread back does not name whoever dismissed it - which only an index with message_id
 -- leading can read: under the other order every session reply would scan the table, one row per
--- person per thread they hold dismissed, 110,000 of them for one person at INFRA-450's a14 seed.
+-- person per Agent thread they hold dismissed, 10,000 of them for the one person of the seed of
+-- TestDismissedScaleHoldsTheInboxsReads (api/inbox_dismissed_scale_test.go).
 --
 -- The index is the Dismissed view's read: the login it narrows to, then the order it answers in
 -- and the cursor it resumes from (newest dismissal first, ties by message id descending), so one
@@ -31,8 +32,9 @@
 -- A create table and its index take ACCESS EXCLUSIVE on a relation no other transaction can see
 -- yet, since the table does not exist until this migration commits: no reader and no writer of any
 -- existing table waits and nothing is backfilled. There is no foreign key to
--- messages, as user_threads has none to the threads it names: nothing deletes a message, and a
--- harness that empties messages empties this table with them.
+-- messages, as user_threads has none to the threads it names: no production code deletes a message
+-- row (only tests do), and a harness that empties messages with `truncate messages cascade` leaves
+-- this table's rows, since no foreign key carries the cascade here.
 --
 -- Measured on this pod's test database: user_threads, the table the Inbox's other half reads, held
 -- 24 rows after the api suite's Inbox seeds, the largest any one test's database held while

@@ -21,9 +21,9 @@
 -- `queueCommentRow`, which the comment route and an issue write's own comment take, and
 -- `replyComment` read `clock_timestamp()` under the owner lock before the insert, plan their writes
 -- on it and write it explicitly, so their comments take the same order. `queueCommentRow` takes
--- the clock from the batch of the comment's reads (`api.readNewComment`); the batch runs after
--- the owner lock, not beside its acquisition, so a wait for an older build's row cannot leave
--- the comment stamped before the write that held that row.
+-- the clock from the batch of the comment's reads (`api.readNewComment`), which runs once the
+-- owner's advisory lock is held, so the clock runs under the lock and the comment is stamped
+-- after every comment committed before the lock was taken.
 --
 -- `0053`'s check guarantees every approval ask a `version` to backfill from; the other two
 -- migrations in `0064`–`0066` change no row.
