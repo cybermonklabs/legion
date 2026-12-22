@@ -542,9 +542,11 @@ func askRead() string { return read(asks) }
 }
 
 // TestATextThatDoesNotParseHoldsItsTablesWhole holds the census to the unparsed rule beside texts
-// that parse: a text of a statement's reading that does not parse holds each schema table it names
-// whole and unclassified, a table that a parsing text holds keyed among them, and the record names
-// the rule; as the control, a statement each text of which parses holds none so.
+// that parse: a text of a statement's reading that does not parse holds each schema table whose
+// name it holds whole and unclassified, wherever the name stands in its SQL, a table that a parsing
+// text holds keyed among them, and the record names the rule; as the controls, a statement each
+// text of which parses holds none so, nor does a name that stands only in a string literal or a
+// comment of the text, which reads no table.
 func TestATextThatDoesNotParseHoldsItsTablesWhole(t *testing.T) {
 	const src = `package p
 
@@ -560,21 +562,27 @@ func askRead() string { return read(asks) }
 	if got, want := siteRules(functionStatements(t, src+"\nvar projects = tables{items: \"projects\"}\n", "read"), columns), []string{"asks keyed id", "projects keyed id"}; !slices.Equal(got, want) {
 		t.Errorf("texts that each parse must read their tables keyed: %q, want %q", got, want)
 	}
-	for _, c := range []struct{ what, items string }{
-		{"a table no parsing text names", "projects where ((("},
-		{"a table a parsing text holds keyed", "asks where ((("},
+	for _, c := range []struct{ what, items, table string }{
+		{"a table no parsing text names", "projects where (((", "projects"},
+		{"a table a parsing text holds keyed", "asks where (((", "asks"},
+		{"a table after a comma", "asks a, projects where (((", "projects"},
+		{"a table after USING", "asks using projects where (((", "projects"},
 	} {
 		stmts := functionStatements(t, src+"\nvar other = tables{items: \""+c.items+"\"}\n", "read")
 		if err := unreadStatements(stmts); err != nil {
 			t.Errorf("%s: a text that does not parse and names its tables must pass: %v", c.what, err)
 		}
-		table := strings.Fields(c.items)[0]
+		table := c.table
 		if got := siteRules(stmts, columns); !slices.Contains(got, table+" whole-unclassified ") || !slices.Contains(got, "asks keyed id") {
 			t.Errorf("%s: a text that does not parse must hold %s whole beside the keyed read: %q", c.what, table, got)
 		}
 		if got := resolve(stmts, columns); len(got) != 1 || !slices.Contains(got[0].Rules, "unparsed") || got[0].Unparsed == "" {
 			t.Errorf("%s: the record must name the unparsed rule and the parser's error: %+v", c.what, got)
 		}
+	}
+	literal := functionStatements(t, src+"\nvar other = tables{items: \"asks where currval(pg_get_serial_sequence('projects', 'id')) /* projects */ (((\"}\n", "read")
+	if got := siteRules(literal, columns); slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, "projects ") }) {
+		t.Errorf("a name only a string literal or a comment holds must hold no table: %q", got)
 	}
 }
 
@@ -600,6 +608,56 @@ func read() string { return "select e.id from events e where " + gated("e.kind =
 	}
 	if !slices.Contains(variants, want) {
 		t.Errorf("a parameter the body appends to must be read with the append: %q, want %q among them", variants, want)
+	}
+	const written = `package p
+
+import "example.com/codec"
+
+func read(table string, b []byte) string {
+	_ = codec.Decode(b, &table)
+	return "select i.id from " + table + " i where i.id = $1"
+}
+
+func issues(b []byte) string { return read("issues", b) }
+`
+	for what, src := range map[string]string{
+		"through its address": written,
+		"by a range":          strings.Replace(written, "_ = codec.Decode(b, &table)", "for _, table = range []string{string(b)} { _ = codec.Decode(b, nil) }", 1),
+		"from a map index":    strings.Replace(written, "_ = codec.Decode(b, &table)", "table, _ = map[string]string{\"x\": codec.Decode(b, nil).Error()}[string(b)]", 1),
+	} {
+		if err := unreadStatements(functionStatements(t, src, "read")); err == nil || !strings.Contains(err.Error(), "p.go:7") {
+			t.Errorf("a parameter the body writes %s, which the census cannot read, must stay unread and fail naming p.go:7: %v", what, err)
+		} else {
+			t.Logf("must-fail control a parameter the body writes %s: %v", what, err)
+		}
+	}
+}
+
+// TestASchemaQualifiedTablePartIsRead holds the census to reading a part written where a table is
+// named after public. as any other table part: as each text the calls pass, each table held as
+// its text reads it; and, as the must-fail control, to failing naming the statement where a call
+// passes a table at run time.
+func TestASchemaQualifiedTablePartIsRead(t *testing.T) {
+	const src = `package p
+
+func notGiven(table string) string { return "select x.id::text from public." + table + " x where x.id = any($1)" }
+
+func comments() string { return notGiven("comments") }
+
+func asks() string { return notGiven("asks") }
+`
+	columns := map[string]map[string]bool{"comments": {"id": true}, "asks": {"id": true}}
+	stmts := functionStatements(t, src, "notGiven")
+	if got, want := siteRules(stmts, columns), []string{"asks keyed id", "comments keyed id"}; !slices.Equal(got, want) {
+		t.Errorf("a table part after public. must be read as each text its calls pass: %q, want %q", got, want)
+	}
+	if err := unreadStatements(stmts); err != nil {
+		t.Errorf("a schema-qualified table part every call passes a text for must pass: %v", err)
+	}
+	if err := unreadStatements(functionStatements(t, src+"\nfunc runtime(names []string) string { return notGiven(names[0]) }\n", "notGiven")); err == nil || !strings.Contains(err.Error(), "p.go:3") {
+		t.Errorf("a schema-qualified table part a call passes at run time must fail naming p.go:3: %v", err)
+	} else {
+		t.Logf("must-fail control a schema-qualified table passed at run time: %v", err)
 	}
 }
 
@@ -645,7 +703,10 @@ func TestAPartAnEmptyTableLeavesWhereATableIsNamedIsReadToo(t *testing.T) {
 // TestANameARunTimePartCompletesReadsEachTableItCanName holds the census to the completion rule: a
 // name in a table position that a part the census cannot read completes, or that ends a text and
 // names no table the schema or the text holds, is read as each schema table it can complete to,
-// held whole, and the record says so; as the control, a name no schema table completes reads none.
+// held whole, and the record says so. As the controls: a text that ends a schema table's whole name
+// reads that table alone, not the longer names it starts; a name the text defines as a common table
+// expression reads none; a name no schema table completes reads none; and, as the must-fail
+// control, a part that starts the name is a table part the census cannot read.
 func TestANameARunTimePartCompletesReadsEachTableItCanName(t *testing.T) {
 	columns := map[string]map[string]bool{"issues": {"id": true}, "meaning_vectors": {"id": true}, "meaning_vectors_fill": {"id": true}}
 	const src = `package p
@@ -672,11 +733,35 @@ func arm() string { return "union all select * from meaning_" }
 	if got := siteRules(stmts, columns); len(got) != 0 {
 		t.Errorf("a name no schema table completes must read none: %q", got)
 	}
+	const ends = `package p
+
+func whole() string { return "union all select * from meaning_vectors" }
+
+func defined() string { return "with meaning_ as (select 1) select * from meaning_" }
+
+func started(k int) string { return "select m.id from " + kinds[k] + "_vectors m where m.id = $1" }
+
+var kinds = map[int]string{}
+`
+	if got, want := siteRules(functionStatements(t, ends, "whole"), columns), []string{"meaning_vectors whole "}; !slices.Equal(got, want) {
+		t.Errorf("a text that ends a schema table's whole name must read that table alone: %q, want %q", got, want)
+	}
+	if got := siteRules(functionStatements(t, ends, "defined"), columns); len(got) != 0 {
+		t.Errorf("a name the text defines as a common table expression must read no table: %q", got)
+	}
+	if err := unreadStatements(functionStatements(t, ends, "started")); err == nil || !strings.Contains(err.Error(), "p.go:7") {
+		t.Errorf("a part that starts a table's name must fail naming p.go:7: %v", err)
+	} else {
+		t.Logf("must-fail control a part that starts a table's name: %v", err)
+	}
 }
 
 // TestThePartRuleReadsEachOtherPart holds the part rule to the parts that name no table: each
 // that is an expression of the statement is read as each text it takes, so a table only such a
-// part joins, whose texts the first reading could not take, is read too.
+// part joins, whose texts the first reading could not take, is read too. As the must-fail control,
+// such a part that joins a table the census cannot name fails the census; as the control, a part
+// one of those texts holds that is no expression of the statement stays unread where it names no
+// table, and the statement passes.
 func TestThePartRuleReadsEachOtherPart(t *testing.T) {
 	var src strings.Builder
 	src.WriteString("package p\n\nfunc joins(k int) string {\n\tswitch k {\n\tcase 0:\n\t\treturn \" join members m on m.issue_id = t.id\"\n")
@@ -700,6 +785,17 @@ func TestThePartRuleReadsEachOtherPart(t *testing.T) {
 	}
 	if res := resolve(stmts, columns); len(res) != 1 || !slices.Contains(res[0].Texts["part joins(k)"], " join members m on m.issue_id = t.id") {
 		t.Errorf("the census must record the texts the other part takes: %+v", res)
+	}
+	const members, one = `return " join members m on m.issue_id = t.id"`, `return " cross join lateral (select 1) x1"`
+	opened := strings.Replace(src.String(), members, `return " join " + hidden() + " x on true"`, 1) + "\nvar hidden func() string\n"
+	if err := unreadStatements(functionStatements(t, opened, "read")); err == nil || !strings.Contains(err.Error(), "hidden()") {
+		t.Errorf("another part that joins a table the census cannot name must fail naming it: %v", err)
+	} else {
+		t.Logf("must-fail control another part that joins a table the census cannot name: %v", err)
+	}
+	held := strings.Replace(src.String(), one, `return " cross join lateral (select " + hidden() + ") x1"`, 1) + "\nvar hidden func() string\n"
+	if err := unreadStatements(functionStatements(t, held, "read")); err != nil {
+		t.Errorf("a part no expression of the statement that names no table must stay unread and pass: %v", err)
 	}
 }
 
@@ -812,6 +908,10 @@ func use(ctx context.Context, err error, b []byte) {
 	held := src + "\nfunc hold(ctx context.Context) context.Context {\n\tvar t tables\n\treturn context.WithValue(ctx, 0, &t)\n}\n"
 	if err := unreadStatements(functionStatements(t, held, "read")); err != nil {
 		t.Errorf("a value a carrier only holds must stay closed: %v", err)
+	}
+	copied := src + "\nfunc send(b []byte) string {\n\tt := asks\n\t_ = codec.Decode(b, t)\n\treturn read(t)\n}\n"
+	if err := unreadStatements(functionStatements(t, copied, "read")); err != nil {
+		t.Errorf("a value a call of another module takes as itself, a copy, must stay closed: %v", err)
 	}
 	for _, c := range []struct{ what, call, why string }{
 		{"goes by reference to a call of another module", "_ = codec.Decode(b, &t)", "the call of example.com/codec.Decode at p.go:26, whose body the census does not read"},
@@ -961,8 +1061,9 @@ func TestEachCallPathBindsItsArgumentsTogether(t *testing.T) {
 
 // TestOneStructValueBindsItsFieldsTogether holds the parameter rule to the struct values a call
 // passes: the arguments one value's fields give are bound together, so a table is read with the
-// key that same value names; as the control, a call that passes two values' fields is read with
-// each pairing.
+// key that same value names, and with no other. The second case checks the test, not the rule: a
+// call that passes two values' fields is read with the pairing the first assertion rules out, so
+// the test's columns show such a pairing where it reaches a site.
 func TestOneStructValueBindsItsFieldsTogether(t *testing.T) {
 	const src = `package p
 
@@ -991,9 +1092,9 @@ func read(kind int) string {
 	}
 	mixed := strings.Replace(src, "holds(t.refs, t.item)", "holds(t.refs, tablesOf(kind+1).item)", 1)
 	if got := siteRules(functionStatements(t, mixed, "holds"), columns); slices.Equal(got, want) {
-		t.Errorf("the control, two values' fields, must pair a table with the other value's key: %q", got)
+		t.Errorf("two values' fields must show the pairing the first assertion rules out: %q", got)
 	} else {
-		t.Logf("control with two values' fields: %q", got)
+		t.Logf("check of the test, two values' fields: %q", got)
 	}
 }
 
