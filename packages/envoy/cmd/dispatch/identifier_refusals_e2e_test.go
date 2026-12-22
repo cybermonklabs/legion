@@ -2520,6 +2520,10 @@ type identifierRoleStack struct {
 	listenerReadyMu    sync.Mutex
 	listenerReadyCount int
 	listenerReadyAt    time.Time
+	// rewriteRuns are the ask rewrite runs whose end a case saw (recordRewriteRun);
+	// rewriteRunsMu guards them.
+	rewriteRunsMu sync.Mutex
+	rewriteRuns   []identifierRewriteRun
 	// readyExposure is how long the stack's last R4 window lay open to its listener's
 	// listener_ready reports, from its settle's last reading of the next one's due time to the
 	// window's count of them, and readyExposureWindow that window's label (r4ListenerReadyLead);
@@ -2819,6 +2823,18 @@ func (s *identifierRoleStack) stop(t testing.TB) {
 	t.Helper()
 	if s == nil || s.stopped {
 		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	late, checked, err := s.lateRewriteEdits(ctx)
+	cancel()
+	if err != nil {
+		t.Errorf("%s stop: %v", s.Role, err)
+	}
+	for _, problem := range late {
+		t.Errorf("%s stop: %s", s.Role, problem)
+	}
+	if checked > 0 {
+		t.Logf("rewrite-runs: role=%s checked=%d late=%d", s.Role, checked, len(late))
 	}
 	s.stopped = true
 	if s.Process != nil {
@@ -6744,8 +6760,11 @@ func (s *identifierRoleStack) logWindowSpan(t testing.TB, span identifierWindowS
 // (identifierKeptCountsSettle). A ctx that ends first fails it naming what was
 // still busy. Where leaveHeldCopies holds, the closing settle of a capture, it waits for no copy the
 // listener holds for its session's own consumer (identifierDurableBusy), which the capture waits
-// for after its closing snapshot (heldWakeGap).
-func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration, waits identifierSettleWaits, kept *identifierKeptCountsSettle, leaveHeldCopies bool) error {
+// for after its closing snapshot (heldWakeGap). It first fails, naming the ask, its case and the
+// event, where an ask a case saw a rewrite run of end was edited after the first quiesce that
+// ended past that run (lateRewriteEdits), and as it ends it marks each run recorded since with the
+// newest event (closeRewriteRuns).
+func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration, waits identifierSettleWaits, kept *identifierKeptCountsSettle, leaveHeldCopies bool) (err error) {
 	if s == nil || s.Pool == nil || s.stopped {
 		return fmt.Errorf("quiesce unavailable stack")
 	}
@@ -6771,6 +6790,20 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 	var hasEvents, hasSettlements, hasArtifactDeletions, hasAskRewrites bool
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.events') IS NOT NULL`).Scan(&hasEvents); err != nil {
 		return fmt.Errorf("%s quiesce (%s) check events table: %w", s.Role, label, err)
+	}
+	if hasEvents {
+		late, _, readErr := s.lateRewriteEdits(ctx)
+		if readErr != nil {
+			return fmt.Errorf("%s quiesce (%s): %w", s.Role, label, readErr)
+		}
+		if len(late) > 0 {
+			return fmt.Errorf("%s quiesce (%s): %s", s.Role, label, strings.Join(late, "; "))
+		}
+		defer func() {
+			if err == nil {
+				err = s.closeRewriteRuns(ctx, label)
+			}
+		}()
 	}
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.doc_settlements_pending') IS NOT NULL`).Scan(&hasSettlements); err != nil {
 		return fmt.Errorf("%s quiesce (%s) check settlement table: %w", s.Role, label, err)
@@ -7118,6 +7151,148 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 		return fmt.Errorf("%s quiesce (%s): %w", s.Role, label, err)
 	}
 	return nil
+}
+
+// identifierRewriteRun is an ask's rewrite run whose end a case saw (actRowHoldRewrite): the ask,
+// the case, and the newest event when the first quiesce that ended past the run ended, once one
+// has (closed). B's run refines an applied rewrite with a second, quiet ask.edited where the
+// asking session answered its side question within sideQuestionWait (api/ask_rewrite.go:390-404
+// and :680-686 at da72fb0f). No case's inputs make that answer (actRowRewriteSideQuestion), so no
+// quiesce waits for a refine, and an edit of the ask past the mark is one no window held.
+type identifierRewriteRun struct {
+	ask, caseID string
+	closed      bool
+	mark        int64
+}
+
+// identifierAskEdit is one ask.edited event: its id and its ask's.
+type identifierAskEdit struct {
+	id  int64
+	ask string
+}
+
+// identifierLateRewriteEdits names each of edits whose ask is a closed run's of runs and whose id
+// is above that run's mark, and answers runs without each run it named, so one late edit fails
+// one check. An edit of an ask no run holds, one at or below the mark, and one of a run not yet
+// closed are none.
+func identifierLateRewriteEdits(runs []identifierRewriteRun, edits []identifierAskEdit) ([]string, []identifierRewriteRun) {
+	var late []string
+	kept := make([]identifierRewriteRun, 0, len(runs))
+	for _, run := range runs {
+		named := false
+		for _, edit := range edits {
+			if run.closed && edit.ask == run.ask && edit.id > run.mark {
+				late = append(late, fmt.Sprintf("ask.edited %d of ask %s (case %s) was appended after the first quiesce that ended past the case's rewrite run, at event %d: a refine (api/ask_rewrite.go:390-404 at da72fb0f) no window waited for",
+					edit.id, run.ask, run.caseID, run.mark))
+				named = true
+			}
+		}
+		if !named {
+			kept = append(kept, run)
+		}
+	}
+	return late, kept
+}
+
+// recordRewriteRun keeps the rewrite run of ask whose end the case caseID saw, for the check each
+// later quiesce and the stack's stop make (lateRewriteEdits).
+func (s *identifierRoleStack) recordRewriteRun(ask, caseID string) {
+	s.rewriteRunsMu.Lock()
+	defer s.rewriteRunsMu.Unlock()
+	s.rewriteRuns = append(s.rewriteRuns, identifierRewriteRun{ask: ask, caseID: caseID})
+}
+
+// lateRewriteEdits reads the ask.edited events of the stack's closed rewrite runs' asks above the
+// lowest mark and answers those identifierLateRewriteEdits names, dropping their runs, and how many
+// closed runs it read for.
+func (s *identifierRoleStack) lateRewriteEdits(ctx context.Context) ([]string, int, error) {
+	if s == nil || s.Pool == nil {
+		return nil, 0, nil
+	}
+	s.rewriteRunsMu.Lock()
+	defer s.rewriteRunsMu.Unlock()
+	var asks []string
+	from := int64(-1)
+	for _, run := range s.rewriteRuns {
+		if run.closed {
+			asks = append(asks, run.ask)
+			if from < 0 || run.mark < from {
+				from = run.mark
+			}
+		}
+	}
+	if len(asks) == 0 {
+		return nil, 0, nil
+	}
+	rows, err := s.Pool.Query(ctx, `SELECT id, payload->>'id' FROM events WHERE type = 'ask.edited' AND id > $1 AND payload->>'id' = ANY($2) ORDER BY id`, from, asks)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read the rewrite runs' ask.edited events: %w", err)
+	}
+	edits, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (identifierAskEdit, error) {
+		var edit identifierAskEdit
+		err := row.Scan(&edit.id, &edit.ask)
+		return edit, err
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("read the rewrite runs' ask.edited events: %w", err)
+	}
+	late, kept := identifierLateRewriteEdits(s.rewriteRuns, edits)
+	s.rewriteRuns = kept
+	return late, len(asks), nil
+}
+
+// closeRewriteRuns closes each of the stack's rewrite runs not yet closed at the newest event, as
+// the quiesce label ends.
+func (s *identifierRoleStack) closeRewriteRuns(ctx context.Context, label string) error {
+	s.rewriteRunsMu.Lock()
+	defer s.rewriteRunsMu.Unlock()
+	if !slices.ContainsFunc(s.rewriteRuns, func(run identifierRewriteRun) bool { return !run.closed }) {
+		return nil
+	}
+	var newest int64
+	if err := s.Pool.QueryRow(ctx, `SELECT coalesce(max(id), 0) FROM events`).Scan(&newest); err != nil {
+		return fmt.Errorf("%s quiesce (%s) read the newest event for the rewrite runs: %w", s.Role, label, err)
+	}
+	for i := range s.rewriteRuns {
+		if !s.rewriteRuns[i].closed {
+			s.rewriteRuns[i].closed, s.rewriteRuns[i].mark = true, newest
+		}
+	}
+	return nil
+}
+
+// TestIdentifierLateRewriteEditFailsByName holds the late-edit check to its runs: an ask.edited of
+// a closed run's ask above its mark fails naming the ask, the case and the event, once; an edit of
+// an ask no run holds, one at or below the mark, and one of a run not yet closed pass.
+func TestIdentifierLateRewriteEditFailsByName(t *testing.T) {
+	t.Parallel()
+	runs := []identifierRewriteRun{
+		{ask: "ask-closed", caseID: "refusal-build/r02-rewrite/ordinary", closed: true, mark: 40},
+		{ask: "ask-open", caseID: "refusal-build/r02-rewrite/lf"},
+	}
+	late, kept := identifierLateRewriteEdits(runs, []identifierAskEdit{{41, "ask-closed"}})
+	if len(late) != 1 || !strings.Contains(late[0], "ask.edited 41 of ask ask-closed (case refusal-build/r02-rewrite/ordinary)") {
+		t.Fatalf("a late edit of a closed run's ask must fail naming the ask, the case and the event, got %q", late)
+	}
+	if len(kept) != 1 || kept[0].ask != "ask-open" {
+		t.Fatalf("the named run must be dropped so its edit fails once, kept %+v", kept)
+	}
+	if again, _ := identifierLateRewriteEdits(kept, []identifierAskEdit{{41, "ask-closed"}}); len(again) != 0 {
+		t.Errorf("a named edit must fail one check, got %q", again)
+	}
+	for _, c := range []struct {
+		name string
+		edit identifierAskEdit
+	}{
+		{"an edit of an ask no run holds", identifierAskEdit{41, "ask-other"}},
+		{"an edit at the mark", identifierAskEdit{40, "ask-closed"}},
+		{"an edit below the mark", identifierAskEdit{39, "ask-closed"}},
+		{"an edit of a run not yet closed", identifierAskEdit{41, "ask-open"}},
+	} {
+		if late, kept := identifierLateRewriteEdits(runs, []identifierAskEdit{c.edit}); len(late) != 0 || len(kept) != len(runs) {
+			t.Errorf("%s must pass and keep every run, got %q and %+v", c.name, late, kept)
+		}
+	}
 }
 
 // identifierSearchIndexBusy is the settle's reading of the search index (api.RunSearchItemsWorker):
