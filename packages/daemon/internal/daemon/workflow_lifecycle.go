@@ -70,7 +70,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
 		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
 		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
-		NakDelay: time.Second, Logger: w.log, Now: w.clockNow, KeptSweepTicks: w.keptSweepTicks,
+		NakDelay: time.Second, Logger: w.log, Clock: daemonIntakeClock{now: w.clockNow}, KeptSweepTicks: w.keptSweepTicks,
 		ReviewPermission:  w.reviewerCanWrite,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
@@ -116,6 +116,17 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	}
 	w.bootID = fmt.Sprintf("%d", time.Now().UnixNano())
 	return nil
+}
+
+// daemonIntakeClock is the daemon's one clock (clockNow) as intake reads its time
+// (intake.ConsumerSpec.Clock). Intake's read bounds stay on the wall clock, since the daemon's
+// clock (supervise.Clock) arms no context deadline.
+type daemonIntakeClock struct{ now func() time.Time }
+
+func (c daemonIntakeClock) Now() time.Time { return c.now() }
+
+func (daemonIntakeClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, d)
 }
 
 // dial opens a NATS connection named name as nc, the credential readBoot chose: the daemon's
@@ -258,8 +269,9 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-		// The start read is the daemon's one read of every issue in the workflow: it covers the
-		// deliveries GitHub made while the daemon was down, which nothing redelivers.
+		// The start read is the daemon's one read of every issue in the workflow, once the GitHub
+		// consumer has applied what the stream held at the start (awaitGitHubBacklog): it covers the
+		// facts no event brought.
 		w.readIssuesAtStart(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})

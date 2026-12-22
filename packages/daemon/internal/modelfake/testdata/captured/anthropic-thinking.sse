@@ -1,0 +1,234 @@
+event: message_start
+data: {"type":"message_start","message":{"model":"claude-sonnet-5-5","id":"msg_011Ci8k1HM57NSCt4sW1NaAv","type":"message","role":"assistant","content":[],"container":null,"stop_reason":null,"stop_sequence":null,"stop_details":null,"usage":{"input_tokens":55,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":8,"service_tier":"standard","inference_geo":"global","speed":"standard"},"diagnostics":null}       }
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}        }
+
+event: ping
+data: {"type": "ping"}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"I'm counting integ"} }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"ers from 1 to 9"}      }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"999 that are divisible by"}            }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" 7 or 11 but"}        }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" not "}          }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"13, using"}     }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" inclusion-exclus"} }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"ion with"}          }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" sets A (mult"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"iples of 7), B ("}               }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"multiples of 11), and"} }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" C (multiples of 13"}      }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"). I've got"}              }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" the"}       }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" count for"}    }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" A"}      }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":": 9999 divided by"}       }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" 7 gives 1428"}       }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":","}   }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" since 7 times 1428"}        }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" is 9996."}         }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" Now I'm working out"}         }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" the count for B,"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" the multiples of 11."}          }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"\n\n"}             }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"I'm checking the p"}   }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"air"}              }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"wise over"}   }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"laps next"}   }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":":"}            }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" mult"}          }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"iples of 77"}    }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" give 129, so"}         }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" the"}     }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" union of"}              }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" 7 and 11 com"}          }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"es to 2208. Then"}     }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" I'm coun"}   }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"ting the multiples of 91"}      }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":", 143, and 1001"}               }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" to"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" subtract those div"}         }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"isible by 13, which le"}            }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"aves 2"}           }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"039."}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"\n\n"}    }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"I'm fin"}  }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"ishing the sub"}      }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"traction to"}          }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" get 169"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":", so"}            }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" 2208 min"}            }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"us 169 gives 2"}          }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"039. I"}              }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" also"}   }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" chec"}    }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"ked that "}           }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"10000 do"}    }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"esn't matter, since it"}         }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"'s div"}          }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"isible by neither 7 "}        }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"nor 11, so the range"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" 1 to 9999 "}       }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hol"} }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"ds. The answer is 2"}           }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"039."}         }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"\n\n"}        }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"CAQSgQ8KEAgkGAI4AUIIdGhpbmtpbmcSDOwbHgRejJEyLNeObRoMpFWij3LO5OtVlR/sIjBCUo32QmHGZ5g3wD4kgpwk/WnGk45p8EUXsEyaYEpCQhanZLL8q6MuxMY8lPATaBwqng4xUqoSD3vpLfbBCVe7WATyL2mtiWSMslG2/Nr0q2IAvrD8e0GSEtKd78uWeFRFtcpEslxcMdndYRUJemRkJP0HffxIJosCPRADKcoXoETq3aOdarL592EMsnPaS3F2eHcIYIeXU8VV7n2EZzvCqtQgvuyFe/NFjlaBrw0Ky6DDxAgSjc7K108yhBrahs0geKTEz6TJnKUTN5S+q2PKvctafL7V8pyu5lFeit6/utXHPymCY/8tw4Hjo/lKE6ezaiYeNPj9aqlHZd6bISUdLqeUvJZLixSFBvrUE2tx72umZMukzXHjv362ihrEFxNID2MpI9bpa4QF2mxp5u+jsEEKk48E1cZZgR0EBIBSAdrTRNbUERGdxbyhsSmbYJKLsQulKyqzpsMFCeiB60tMoc56uJBdbcndQXgYxkGV2zfT40RRHXH7aWBHY8qIhqtMbpr0kq3rN5cqqAzmxxD5ECdCAyoxzjL4o9woJMSMbOwom4qAe92YB+Wa2XQYDK0OdBG53+iMNqyNyXV+uUYSGoeTHBBpAtMKGyEn2Mb3d7DUw3038LEx65V2KCKzkZC+uhLnzF4Mbs36C/qASaAyVHUNFAISNe/1YvZMe4Agit+qzlALeYsnv15fEQwnaxpd2MJBSQ5UQFVGBNG4SG3qc0SNOXueVfhVO2A8d1ck/TDwfMPnkZq/9pXyW0n8oyCHDnDVOusGCOwHi3QeV2ihB5X8bFFTii57fdIQUBX9H4WF0d3BJmdF+CLliBIZQHmkCZ+l195uEt3k2jFqYjnVDiRWfF1gJf7cD1wM9oDtGyrKpN+Q3GpPWYzoNPZgMdWZDGLcGLELpjIsxXpuSC24xfgiV/3JDK0X3VNBtkJnrQMDGvXsVeQXsE7tFtkX6Wqt706nQszzHnF6B/OoMnyLWeaHr7DXWo9EivFDMo1LGooxFdKHWIEA6xgqXgllzPPIBWvVIVL1aLT2fRmcFsDmtv45IpVM1roX6230chEmlYGpvW3DSpGVCuw75Y3/49MOjAyu6J7EmW70HMeFFcTWk6c11I3dONgVruVtnWbNwxmIG2J1N6eMz1QHFCILocK5p2gRXh1R5ZdJbpvNQpY44Kr8NaBPhoV4GE+JOVH/VfxH+EPWlAPktbiHl+NAXuPz5xk06s3sqoytKobzQRI5mD0vF6q1b9MR7hLk+NtxqitTF+VgryWqUC8u0rUOePV1IAzbhwEJGOjQNrXnpZEy7RpfZ0vWJ5vb00iaHBato/lFZAK3sM7F8QZLAwwimSEq0zmhkgfz1g3SS29PE7S17lB4xPclMqIMSDOQRdvP4wPrf/8McZ3T+Ik8WE6qUEoSPiA1PX4Tcg3i0RoTYfcnhWBDzo25pMcazl64y4AAomBovMl93XKBEhrULq6s0oCzJfaVSwsswboMmtCrNYxMZevB0pAvxBjvKxQlAvUapMLXdSbpa6rDViT0QZqSpmbZ0Pj4WFww6ZKso0Ntn7rAxeyIilLJ6+bNqwr3sO7WobiRrkObjAZOFwCRMeq5RklfIVHzHiCfw2RbMP4OHwLJlyPpHoF8dVoUqsaVEqPooElcwBeezFM6fQ713N26von8tFjdaUj00oCQSNExA6yC40D6b+UzSBoZyeSYAoapY8YfNLCScEDAuikU3d32XPQ6GbRGmYOaGO5har3aHujv+DZBSzrDiGIr4LgEw6L6IfkqBmjCZDUxSULeEqdfshjTpEE5Sxp+IzcGcQZ41p1jVMEOYY97ICN5h3j9uGYNub9aLsKQtqJ2jyQXwmIGTks3f9Bq/cA4dUzxdQ3t9zDz3F2g2mt5QYUD2A5/Lc3dYY7YfB3AlBUX3cffkJ9u8PcVG2mNWUqk07sRy24QPthWzkxcfCyaaxa2hdzEKYRHvkmNCwbguYwZ4YN7JM+wKjw9o+a1roJ0fXSe06rwXPgb/Uei4QsKaAyaT3sFHxEjf86w2zjNCq45IMe01ZToB1aZs7KDy/T5fk1s4MySJRgpKh/h7zDHerF+LmyxvbII2U/b8gpuwjh6Aj69NgroxFj6W7nUHSpCrHhRGdsRT3OFfLY4yyDSs5+uPB8MGaxZEju37MlBagvXEcMd2f34tL9pWdT2mlvdoq/XiUJvYNSrs9qvmEO95oMk8MuS3S/EZWHb3WVAN+JkENAMf0mND6vLhZeYS5SB2gLz6YKmxhO/Y7YFwNNJIGd9oj380vmpstuHBHKisF6DOSLCD5tch/stTUMza6hvklJyYyqBsAO0gKrLFa11ig13VHdRREIVyTlKgdaGvTxax4r11kXdoaYxr7+Sl6eB7qZCLJIkrELB8GwCXeeharZ11UCzqJ9dSA71nglW7bsgpGJhIQwIn3JtJFD1r+yCk4irYgIt+uogechv0ly3QxHLpfINdI31z76cm14kPmh5Pf7k/xwLch2wGAE="} }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0   }
+
+event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}     }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"**"}    }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"2039**"}            }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":1    }
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null,"stop_details":null,"container":null},"usage":{"input_tokens":55,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":770,"output_tokens_details":{"thinking_tokens":764}}  }
+
+event: message_stop
+data: {"type":"message_stop"           }
+

@@ -6,7 +6,6 @@ load("//bazel/sh:defs.bzl", "harness_test")  # keep
 go_library(
     name = "workflow",
     srcs = [
-        "accepted_parent.go",
         "adopt.go",
         "architect_start.go",
         "architect_sweep.go",
@@ -78,7 +77,10 @@ go_library(
         "parked_decision.go",
         "plan.go",
         "plan_given.go",
+        "plan_sinks.go",
         "plan_stop.go",
+        "plan_task_work.go",
+        "plan_unattested.go",
         "pullrequest.go",
         "repository.go",
         "request.go",
@@ -116,6 +118,8 @@ go_library(
         "//packages/daemon/internal/classify",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/core",
+        "//packages/daemon/internal/core/jjrevset",
+        "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/experiment",
         "//packages/daemon/internal/ghrepo",
@@ -135,6 +139,7 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/timewords",
         "//packages/daemon/internal/wait",
+        "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
@@ -173,6 +178,7 @@ go_test(
         "awaiting_person_test.go",
         "awaiting_reconcile_test.go",
         "awaiting_slot_rule_test.go",
+        "backfill_readers_test.go",
         "backward_entry_test.go",
         "backward_pair_counts_test.go",
         "backward_reason_test.go",
@@ -258,6 +264,7 @@ go_test(
         "facts_of_a_task_test.go",
         "finished_attester_on_main_test.go",
         "finished_member_handover_test.go",
+        "first_join_rejoin_test.go",
         "first_message_wake_test.go",
         "first_start_test.go",
         "first_step_test.go",
@@ -271,6 +278,7 @@ go_test(
         "gate_log_test.go",
         "gate_messages_test.go",
         "gate_steps_test.go",
+        "handoff_clear_test.go",
         "handoff_line_extract_test.go",
         "handoff_started_step_test.go",
         "handoff_tasks_test.go",
@@ -297,10 +305,12 @@ go_test(
         "issue_phase_computed_test.go",
         "issue_phase_test.go",
         "issue_phase_writes_test.go",
+        "join_merge_words_test.go",
         "join_test.go",
         "join_wait_held_approval_test.go",
         "join_wait_move_glue_test.go",
         "join_wait_move_test.go",
+        "joined_head_signoff_test.go",
         "kept_approval_cleared_test.go",
         "kept_prompt_rows_test.go",
         "late_pull_request_test.go",
@@ -310,6 +320,8 @@ go_test(
         "late_report_taken_test.go",
         "late_report_test.go",
         "late_synchronize_test.go",
+        "left_pull_request_scope_test.go",
+        "left_reads_test.go",
         "left_tree_stops_test.go",
         "line_test.go",
         "linger_member_pod_test.go",
@@ -335,6 +347,7 @@ go_test(
         "look_task_retire_test.go",
         "main_test.go",
         "memory_guard_test.go",
+        "merge_at_closed_pull_test.go",
         "merge_close_test.go",
         "merge_closes_other_tasks_test.go",
         "merge_forward_agree_test.go",
@@ -353,6 +366,7 @@ go_test(
         "merge_forward_task_rows_test.go",
         "merge_forward_task_step_test.go",
         "merge_gate_empty_head_test.go",
+        "merge_gate_merges_of_main_test.go",
         "merge_of_the_run_test.go",
         "merge_pull_request_test.go",
         "merge_snapshot_test.go",
@@ -360,6 +374,7 @@ go_test(
         "merged_chain_close_test.go",
         "merged_child_close_test.go",
         "merged_gate_settle_test.go",
+        "merged_into_issue_base_closes_no_task_test.go",
         "merged_new_work_test.go",
         "merger_owed_beside_read_test.go",
         "move_back_targets_test.go",
@@ -381,7 +396,6 @@ go_test(
         "next_change_withdrawn_test.go",
         "next_change_write_test.go",
         "no_count_gates_test.go",
-        "notice_writers_doc_test.go",
         "nul_test.go",
         "open_change_todo_test.go",
         "owe_leaves_place_test.go",
@@ -402,10 +416,12 @@ go_test(
         "phase_status_test.go",
         "place_readers_test.go",
         "place_return_test.go",
+        "plan_attesters_test.go",
         "plan_change_tasks_test.go",
         "plan_change_test.go",
         "plan_experiment_test.go",
         "plan_give_test.go",
+        "plan_intake_property_test.go",
         "plan_key_names_test.go",
         "plan_merge_passed_test.go",
         "plan_node_join_test.go",
@@ -417,8 +433,10 @@ go_test(
         "plan_role_review_type_change_test.go",
         "plan_roles_test.go",
         "plan_second_group_test.go",
+        "plan_sinks_test.go",
         "plan_slots_test.go",
         "plan_step_names_test.go",
+        "plan_waiting_work_test.go",
         "production_close_read_test.go",
         "production_wait_test.go",
         "publish_wait_test.go",
@@ -438,11 +456,8 @@ go_test(
         "relaunch_sentence_test.go",
         "release_plan_test.go",
         "released_for_wait_cleared_test.go",
-        "removed_task_copy_test.go",
-        "removed_task_pull_request_test.go",
         "removed_task_ready_test.go",
         "reparent_test.go",
-        "replacement_task_relaunch_test.go",
         "repository_test.go",
         "restart_claim_test.go",
         "restart_phase_test.go",
@@ -459,6 +474,7 @@ go_test(
         "retro_hold_r8_test.go",
         "retro_hold_test.go",
         "retro_lingering_tree_test.go",
+        "retro_passed_verify_test.go",
         "retro_task_test.go",
         "return_carry_guard_test.go",
         "return_counts_test.go",
@@ -490,19 +506,26 @@ go_test(
         "scope_helpers_test.go",
         "second_pull_request_test.go",
         "seed_at_test.go",
+        "self_return_report_test.go",
         "session_fault_test.go",
         "settled_heads_test.go",
         "settlement_unnamed_worker_test.go",
         "several_pull_requests_test.go",
         "sign_off_start_test.go",
         "sign_off_tasks_test.go",
+        "signoff_implements_nothing_test.go",
+        "signoff_join_wait_test.go",
         "silence_entry_test.go",
         "silence_test.go",
         "silent_phase_worker_test.go",
         "stack_rebase_test.go",
+        "stacked_carry_answers_test.go",
+        "stacked_carry_read_test.go",
+        "stacked_join_stranded_test.go",
         "stacked_merge_rename_test.go",
         "stacked_merge_test.go",
         "stale_request_planless_test.go",
+        "stall_notice_producer_gap_test.go",
         "start_agent_numbered_test.go",
         "start_append_only_test.go",
         "start_branch_test.go",
@@ -514,6 +537,7 @@ go_test(
         "step_claim_rule_test.go",
         "step_commits_test.go",
         "step_models_test.go",
+        "step_pull_request_test.go",
         "step_role_readers_test.go",
         "step_rollback_test.go",
         "step_rows_test.go",
@@ -530,6 +554,7 @@ go_test(
         "stop_task_test.go",
         "stop_waiting_step_test.go",
         "stranded_test.go",
+        "stream_facts_test.go",
         "sub_architect_catch_up_test.go",
         "sub_architect_failed_test.go",
         "sub_architect_revive_left_phase_test.go",
@@ -551,20 +576,26 @@ go_test(
         "task_text_tasks_test.go",
         "task_text_test.go",
         "task_view_test.go",
+        "task_work_test.go",
         "tasks_start_test.go",
         "two_checks_test.go",
         "two_role_tasks_test.go",
         "typed_refs_test.go",
+        "unattested_plan_test.go",
         "uncounted_runs_test.go",
         "unfinished_handover_test.go",
         "unknown_hold_origin_test.go",
         "verifying_hold_end_test.go",
+        "verifying_hold_standing_test.go",
+        "verifying_returns_lacking_test.go",
+        "verifying_review_return_test.go",
         "verifying_set_test.go",
+        "verifying_split_record_test.go",
         "verifying_tree_test.go",
+        "verifying_wait_test.go",
         "view_task_test.go",
         "volume_test.go",
         "waiting_attester_on_main_test.go",
-        "waiting_line_band_test.go",
         "wake_backstop_test.go",
         "wake_integration_task_test.go",
         "wake_release_teardown_test.go",
@@ -589,15 +620,7 @@ go_test(
     check = ":held_merge_close_check",  # keep
     data = [
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
-        "//packages/daemon/cmd/legion:main.go",  # keep
-        "//packages/daemon/internal/admit:admit.go",  # keep
-        "//packages/daemon/internal/admit:awaiting_person_test.go",  # keep
-        "//packages/daemon/internal/admit:hold_test.go",  # keep
-        "//packages/daemon/internal/api:state.go",  # keep
-        "//packages/daemon/internal/daemon:awaiting_catchup.go",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
-        "//packages/daemon/internal/phase:phase.go",  # keep
-        "//packages/daemon/internal/record:all_files",  # keep
     ],
     deadline = 900,  # keep
     embed = [":workflow"],
@@ -605,13 +628,22 @@ go_test(
     # Its tests use a Postgres server and a pool of JetStream nats-servers of the target's own
     # (services), eight since its pool tests run in parallel, and reach no server a job runs. It
     # inherits no variable: no Go file reads LEGION_E2E_PG_DSN, and only classify's fuzz tests read
-    # LEGION_RUN_FUZZ_ITERS, which a pull request's run sets and a merge group's leaves empty, so its
-    # cache key is one for both. Both servers have arm64 builds, so it needs no x86_64 runner.
+    # LEGION_RUN_FUZZ_ITERS, which CI leaves empty and a developer may set by hand. Both servers
+    # have arm64 builds, so it needs no x86_64 runner.
     services = [
         "nats_jetstream_pool",
         "postgres",
     ],
-    tags = [],  # keep
+    # cpu:4: its Postgres server and its four parallel tests keep four CPUs busy, so it reserves all
+    # four of a leg's runner. Alone on a native arm64 pod of 4 CPUs (build-arm-spot), uncached at
+    # e8e1d26bdf25, it passed in 200.6, 213.2 and 205.3 s (runs 20261220T194737Z-e8e1d26bdf25-48b1,
+    # 20261220T194736Z-e8e1d26bdf25-5d8e and 20261220T194737Z-e8e1d26bdf25-3cd1), and its Postgres
+    # server and test binary used 646 and 147 CPU-seconds of the first: 3.95 of the 4 CPUs.
+    # Scheduled as one CPU, it ran 753 s of its 900 s deadline in group run 50656501393's
+    # test-arm64 (1) (job 156310041952): beside Lean builds at a load of 8.8 to 13.3 on the
+    # runner's 4 CPUs, its 1,287 CPU-seconds came to 1.7 cores. On the pod with its CPUs shared
+    # with two stress-ng workers (--load 2) it ran 855.6 s (run 20261220T194736Z-e8e1d26bdf25-4242).
+    tags = ["cpu:4"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",
@@ -625,6 +657,8 @@ go_test(
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
@@ -651,10 +685,10 @@ go_test(
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/lockwaittest",
-        "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

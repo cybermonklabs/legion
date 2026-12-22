@@ -102,8 +102,8 @@ the job's Postgres service, its images and its command, and the merge group's pr
   3.58 of the four slots `TestMain`'s `-parallel 4` gives, and the 65 tests that run alone sum
   69 s.
   At `-parallel 8` that whole package took 628.3 s (job 138480582657), so more slots did not help it then.
-  Split as it is now, the slots help the target whose tests mostly wait on processes and clocks: `daemon_test` took 913.1 s at 8 against 1183.9 s at 4 (runs 49454919820 and 49450357891), while the two group targets, heavier on the database, slowed (602.5 to 799.5 s, 294.9 to 420.7 s).
-  So `daemon_test` runs at 8 and the groups at 4, and the lever for the rest is more runners.
+  Every target of the package runs at 4, `TestMain`'s `daemonTestParallelism`, the runner's core count; a fixed count bounds the databases and connections its tests open at once on any machine.
+  A long target is cut at its tests' causes or dealt into more groups rather than given more slots.
 
 Three groups, not two: splitting internal/daemon's 1,530 tests by name, as the same scratch run
 measured them, two halves took 392.4 and 450.6 s (jobs 139190707040, 139190707062) and three
@@ -115,10 +115,8 @@ crash-safety-on times they were measured with, and took 293.3, 259.6 and 218.3 s
 Six targets, not three: by run 49637940230 (the INFRA-3570 batch's head) `daemon_test` alone took
 1,181.6 s, its leg's Bazel run 1,305 s (job 152914535869, 27.6 min), against 323.1 and 321.1 s for
 the two groups. INFRA-7828 cut its longest tests at their cause and split `daemon_test`'s tests into
-four eight-slot targets, `daemon_group3_test` to `daemon_group5_test` and `daemon_test`, dealt from
-run 49686203223's logs to about 274 s each. The two four-slot groups keep their tests:
-`daemon_group1_test` carries `daemon_test`'s `slow` tag and `daemon_group2_test` does not, so a
-test moved between them would change which runs, pull request or merge group, run it. The
+four dealt targets, `daemon_group3_test` to `daemon_group5_test` and `daemon_test`, dealt from
+run 49686203223's logs. The two fixed groups keep their tests. The
 heading above keeps its old words because pinned copies of `go_legs.py` and `go_legs_groups.py`
 link to it.
 
@@ -134,7 +132,7 @@ each built its own before (`daemon_test`'s `shared_inner` keeps the args off tha
 Not one target with Bazel's `shard_count`, though rules_go deals a sharded test's cases across its
 shards itself: `.github/scripts/ci-targets/targets.py` packs labels onto legs (`leg_count`, `pack`),
 and a leg runs `bazel test` over its labels, so every shard of a target runs in one leg; and
-`daemon_test` is `exclusive`, so Bazel runs those shards one after another. One sharded target
+`daemon_test` is `exclusive-if-local`, so Bazel runs those shards one after another. One sharded target
 would run the whole package's race tests on one runner, about 2,000 s.
 
 Two rules hold the groups:
@@ -150,12 +148,12 @@ Two rules hold the groups:
   another's runs in its own target only, and each test's subtests run with it.
 
 To rebalance, run `packages/daemon/internal/daemon/deal_test_groups.py` with the `test.log` of each
-eight-slot target of one or more runs (`daemon_test` and `daemon_group3_test` on; the
+dealt target of one or more runs (`daemon_test` and `daemon_group3_test` on; the
 `bazel-bep-test-x86_64-<leg>` artifacts' `ordinary/testlogs/...`; each Go test runs with
-`-test.v=test2json` under `--config=ci`): it deals the eight-slot groups again, heaviest test
+`-test.v=test2json` under `--config=ci`): it deals those groups again, heaviest test
 first, lists every other test the package declares in `daemon_test`'s list, and prints each
 group's modelled time and the size of `daemon_test`'s `-test.skip`, refusing a deal that would pass
-Linux's cap. A new eight-slot group needs a shared `go_test_part` in `BUILD.bazel` and its `GROUPS`
+Linux's cap. A new dealt group needs a shared `go_test_part` in `BUILD.bazel` and its `GROUPS`
 index in `daemon_test`'s skip.
 
 ## Why the question pipeline's packages run under the race detector

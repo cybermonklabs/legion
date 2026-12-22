@@ -269,7 +269,7 @@ func New(c Config) (*Provider, error) {
 		if err := exchange.CheckGrant(where, entry.Person, entry.Project, entry.Job, entry.Session, true); err != nil {
 			return nil, err
 		}
-		if entry.IssueCreate {
+		if entry.IssueCreatePod != "" {
 			switch {
 			case entry.Job.Listed():
 				return nil, fmt.Errorf("exchange: %s: a job entry cannot carry %s", where, oauthwire.ScopeIssueCreate)
@@ -279,6 +279,8 @@ func New(c Config) (*Provider, error) {
 				return nil, fmt.Errorf("exchange: %s: %s cannot be set on an entry that fixes a session (%q)", where, oauthwire.ScopeIssueCreate, entry.Session)
 			case isDefaultServiceAccount(entry.Account):
 				return nil, DefaultAccountRefusal("exchange: "+where, entry.Account)
+			case !PodNameForm(entry.IssueCreatePod):
+				return nil, fmt.Errorf("exchange: %s: the %s pod %q is no Kubernetes object name", where, oauthwire.ScopeIssueCreate, entry.IssueCreatePod)
 			}
 		}
 		if _, listed := p.accounts[entry.Account]; listed {

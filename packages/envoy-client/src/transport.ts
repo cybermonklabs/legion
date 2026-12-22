@@ -11,6 +11,7 @@ import {
   LISTENER_CALL_TIMEOUT_MS,
   MESSAGE_NOT_SENT_PREFIX,
   MINTED_DEDUPE_KEY_PATTERN,
+  normalizeSubscriptionTopic,
 } from "@legion/contracts";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
@@ -20,7 +21,7 @@ import { z } from "zod";
 import { credentialDeadline, type RequestCredential } from "./bearer";
 import { messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
-import { machineID } from "./machine";
+import { machineID, machineLabel } from "./machine";
 import type { TmuxPlace } from "./tmux-place";
 
 /** What names the listener's URL in a text where the URL does not parse (`requestForText`). The
@@ -121,6 +122,9 @@ const SessionWireSchema = z.object({
   // Optional here only for a listener predating the field — the live listener always fills it in,
   // falling back to machine_id itself (session.SessionEntry.HostOrMachine).
   host: z.string().optional(),
+  // The machine a person finds the session under, as its registration named it (machineLabel());
+  // absent for a session whose launch named none, and from a listener predating the field.
+  machine_label: z.string().optional(),
   dir: z.string(),
   port: z.number().int(),
   title: z.string(),
@@ -618,6 +622,8 @@ export type SubscribeInput = {
   readonly sessionID: string;
   readonly directory: string;
   readonly topics: readonly string[];
+  /** The caller already expanded its topics and removed individual entries it no longer follows. */
+  readonly exactTopics?: boolean;
   /** Always 0: the listener refuses a registration whose port is above 0, naming the field. */
   readonly port: number;
   readonly title: string;
@@ -665,6 +671,12 @@ export function newClientInstanceID(): string {
 export type UnsubscribeInput = {
   readonly sessionID: string;
   readonly topics: readonly string[];
+  /** The caller already expanded the topics and removed entries another subscriber still uses. */
+  readonly exactTopics?: boolean;
+  /** Canonical names and their exact short keys from this session's registry row. */
+  readonly shortRegistryKeys?: ReadonlyMap<string, string> | undefined;
+  /** Verbatim registry keys to remove without adding their full names. */
+  readonly exactShortKeys?: Iterable<string> | undefined;
   /**
    * The client instance handing these interests back: the same id its registration carries
    * ({@link SubscribeInput.clientInstanceID}). The listener frees only the role claims that
@@ -683,17 +695,24 @@ export type UnsubscribeInput = {
 };
 
 /**
- * The concrete subjects a registration carries for each topic: a `<base>.>` wildcard, and its
- * base as a subject of its own, since `<base>.>` matches nothing published on the base itself.
+ * The concrete subjects a registration carries for each topic, using the listener's canonical
+ * spelling: a `<base>.>` wildcard and its base, since `<base>.>` matches nothing on the base.
  * The base is carried whether or not the stream subjects this build was compiled with capture it:
  * the listener judges that on a fresh read of the deployed stream's subjects, which a newer build
  * may have widened, and keeps a base nothing captures yet in the session's row and consumer filter
  * with a warning (`registrationTopics` in `stream-topics.ts`).
+ * Configuration readers may keep the user's spelling; validation still checks the wire subject.
  */
-export function expandSubscriptionTopics(topics: readonly string[]): readonly string[] {
+export function expandSubscriptionTopics(
+  topics: readonly string[],
+  options?: { readonly preserveSpelling?: boolean }
+): readonly string[] {
+  const preserveSpelling = options?.preserveSpelling === true;
   const expanded = new Set<string>();
-  for (const topic of topics) {
-    const base = topic.endsWith(".>") ? topic.slice(0, -2) : undefined;
+  for (const supplied of topics) {
+    const wireTopic = normalizeSubscriptionTopic(supplied);
+    const topic = preserveSpelling ? supplied : wireTopic;
+    const base = wireTopic.endsWith(".>") ? wireTopic.slice(0, -2) : undefined;
     if (base === undefined || base.includes("*") || base.includes(">")) {
       expanded.add(topic);
       continue;
@@ -704,7 +723,7 @@ export function expandSubscriptionTopics(topics: readonly string[]): readonly st
         `cannot expand Envoy wildcard topic "${topic}": its concrete base must have at least two non-empty segments`
       );
     }
-    expanded.add(base);
+    expanded.add(preserveSpelling ? supplied.slice(0, -2) : base);
     expanded.add(topic);
   }
   return [...expanded];
@@ -1593,7 +1612,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   const subscribeBody = (input: SubscribeInput) => ({
     session_id: input.sessionID,
     dir: input.directory,
-    topics: expandSubscriptionTopics(input.topics),
+    topics: input.exactTopics ? input.topics : expandSubscriptionTopics(input.topics),
     port: input.port,
     title: input.title,
     ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
@@ -1612,6 +1631,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     // subscription names, else the one it registered through; only the owner relays the
     // session's consumer, and any other listener leaves inbox messages to it silently.
     host: machineID(),
+    // JSON.stringify drops an undefined member, so a launch that names no label sends no key.
+    machine_label: machineLabel(),
     // The pane this session sits in (`readTmuxPlace`), beside the machine holding it. Omitted
     // when the caller reports none, which clears the place the listener holds for this session
     // rather than keeping it: the listener's entry is built fresh from this body, so a session
@@ -1628,12 +1649,25 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     call: "unsubscribe" | "handBack",
     input: UnsubscribeInput
   ): Promise<void> => {
+    const topics = input.exactTopics ? input.topics : expandSubscriptionTopics(input.topics);
+    let shortKeys = input.exactShortKeys === undefined ? undefined : new Set(input.exactShortKeys);
+    // An empty exact-only removal must not become a deregistration.
+    if (topics.length === 0 && shortKeys?.size === 0) return;
+    if (input.shortRegistryKeys !== undefined) {
+      for (const topic of topics) {
+        const key = input.shortRegistryKeys.get(topic);
+        if (key !== undefined) {
+          shortKeys ??= new Set();
+          shortKeys.add(key);
+        }
+      }
+    }
     await post(
       call,
       "/v1/interests/unsubscribe",
       {
         session_id: input.sessionID,
-        topics: expandSubscriptionTopics(input.topics),
+        topics: shortKeys === undefined ? topics : [...topics, ...shortKeys],
         // The process handing the interests back, omitted when the caller names none so an
         // older listener sees an unchanged body. The listener frees the role claims naming
         // this process and no others, and forces none.

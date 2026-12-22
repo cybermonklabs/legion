@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
-# Run named Go tests in a build Job with its own PostgreSQL and NATS.
-# Needs git, jq, python3, gcc, kubectl, gcloud, a manager kubeconfig and the build bucket in LEGION_BUILD_JOB_SETTINGS.
+# Run named Go tests in a build Job with CI's PostgreSQL servers beside them, and NATS.
+# Needs git, jq, python3 (with PyYAML unless --no-nats), gcc, go, kubectl, gcloud, a manager kubeconfig and the build bucket in LEGION_BUILD_JOB_SETTINGS.
 set -euo pipefail
 ref='' out='' patch='' image=''
-timeout=60m deadline=7200 cpu=8 memory=32Gi race=false nats=true dry=false
+# The memory and disk defaults come from the runs of this script that took them, 2026-12-14 to 2026-12-20.
+# Disk: the largest use, 17.6 GiB, plus a tenth, rounded up (20Gi). Memory: the pod's high-water mark
+# (container_memory_max_usage_bytes) reached 28.6 GiB without --race, which plus a tenth gives 32Gi; a run of the
+# same package at 14Gi was killed for memory, though no per-minute sample showed more than 11.8 GiB. Runs under
+# --race reached the 32 GiB limit itself, so their unbounded peak is unmeasured; they keep the same 32Gi, the
+# size they ran at. A run's CPU is its timing condition (cpu-qos: guaranteed), and the 95th-percentile run's
+# one-minute peak, 7.2 cores, nearly fills the 8.
+timeout=60m deadline=7200 cpu=8 memory=32Gi disk=20Gi race=false nats=true dry=false
 wait_slack=${LEGION_DAEMON_GO_JOB_WAIT_SLACK:-3600}
 session=${OMP_SESSION_ID:-} title=''
 steps=() envs=()
@@ -13,11 +20,11 @@ while [ "$#" -gt 0 ]; do
     --race) race=true; shift ;;
     --no-nats) nats=false; shift ;;
     --dry-run) dry=true; shift ;;
-    --ref|--step|--patch|--image|--timeout|--deadline|--cpu|--memory|--env|--session|--session-title|--out)
+    --ref|--step|--patch|--image|--timeout|--deadline|--cpu|--memory|--disk|--env|--session|--session-title|--out)
       [ "$#" -ge 2 ] || refuse "$1 needs a value"
       case "$1" in
         --ref) ref=$2 ;; --step) steps+=("$2") ;; --patch) patch=$2 ;; --image) image=$2 ;;
-        --timeout) timeout=$2 ;; --deadline) deadline=$2 ;; --cpu) cpu=$2 ;; --memory) memory=$2 ;;
+        --timeout) timeout=$2 ;; --deadline) deadline=$2 ;; --cpu) cpu=$2 ;; --memory) memory=$2 ;; --disk) disk=$2 ;;
         --env) envs+=("$2") ;; --session) session=$2 ;; --session-title) title=$2 ;; --out) out=$2 ;;
       esac
       shift 2 ;;
@@ -33,11 +40,16 @@ image=${image:-$(awk '/^# default-image: / {print $3; exit}' "$here/daemon-go-jo
 [[ $timeout = 0 || $timeout =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h)(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))*$ ]] || refuse '--timeout must be a Go duration'
 [[ $cpu =~ ^[0-9]+([.][0-9]+)?m?$ ]] || refuse '--cpu is not a quantity'
 [[ $memory =~ ^[0-9]+([.][0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$ ]] || refuse '--memory is not a quantity'
+# At most four digits, so the GiB count never overflows Bash's arithmetic or a Kubernetes quantity.
+[[ $disk =~ ^[1-9][0-9]{0,3}Gi$ ]] && [ "${disk%Gi}" -ge 3 ] || refuse '--disk must be whole GiB from 3Gi to 9999Gi'
+# The scratch volume takes the disk less 1 GiB for the role-private volume and 1 GiB for the
+# container's own writes and logs.
+scratch=$((${disk%Gi} - 2))Gi
 for pair in "${envs[@]}"; do
   [[ $pair =~ ^LEGION_[A-Z0-9_]+= ]] || refuse "invalid --env: $pair"
   case "${pair%%=*}" in
-    LEGION_TESTPG_DIR|LEGION_TEST_PG_DSN|LEGION_GO_JOB_ARTIFACTS|LEGION_TEST_NATS_URL|LEGION_TEST_NATS_MONITOR_URL|LEGION_PREPUSH_STRACE)
-      refuse 'runner-owned names: LEGION_TESTPG_DIR LEGION_TEST_PG_DSN LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL LEGION_PREPUSH_STRACE' ;;
+    LEGION_TEST_PG_DSN|LEGION_E2E_PG_DSN|LEGION_GO_JOB_ARTIFACTS|LEGION_TEST_NATS_URL|LEGION_TEST_NATS_MONITOR_URL|LEGION_PREPUSH_STRACE)
+      refuse 'runner-owned names: LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL LEGION_PREPUSH_STRACE' ;;
   esac
 done
 root=$(cd "$here/../.." && pwd)
@@ -48,8 +60,24 @@ root=$(cd "$here/../.." && pwd)
 # ../ci-tools.yaml from its own directory, resolves. lib/daemon-go-job.test.ts stages its runner
 # and checkout with this function.
 daemon_go_tools_tar() {
-  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh report-port.sh \
+  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh report-port.sh \
     -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh .github/ci-tools.yaml
+}
+# daemon_go_pg_stat_tests: the tests that the go_test_part targets of the BUILD.bazel text on stdin
+# run on //bazel/postgres:server_pg_stat, one a line: a target that sets
+# DISPATCH_TEST_DATABASE_URL_FROM to DISPATCH_PG_STAT_DATABASE_URL, as api_pg_stat_test does, and
+# names its tests in its -test.run list. It exits 1, naming the target, where such a target names
+# no list it can read, since its tests would then run on the other server with nothing to say so.
+daemon_go_pg_stat_tests() {
+  python3 -c 'import re, sys
+for part in re.findall(r"go_test_part\((.*?)\n\)", sys.stdin.read(), re.S):
+    if not re.search(r"\"DISPATCH_TEST_DATABASE_URL_FROM\":\s*\"DISPATCH_PG_STAT_DATABASE_URL\"", part):
+        continue
+    run = re.search(r"\"-test\.run\",\s*anchored\(\[(.*?)\]\)", part, re.S)
+    if not run:
+        name = re.search(r"name\s*=\s*\"([^\"]+)\"", part)
+        sys.exit("cannot read the tests of %s, which runs on the pg_stat server" % (name.group(1) if name else "a go_test_part"))
+    print("\n".join(re.findall(r"\"(Test\w*)\"", run.group(1))))'
 }
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'
 step_json='[]'
@@ -63,10 +91,33 @@ for step in "${steps[@]}"; do
   for name in "${package_list[@]}"; do [[ $name =~ ^[A-Za-z0-9_./-]+$ && $name != -* ]] || refuse "invalid package: $name"; done
   IFS=, read -r -a test_list <<< "$tests"
   for name in "${test_list[@]}"; do [[ $name =~ ^Test[A-Za-z0-9_]*$ ]] || refuse "invalid test: $name"; done
+  # CI runs a test on //bazel/postgres:server, a server of CI's service settings, unless a target
+  # of its package's BUILD.bazel runs it on server_pg_stat, which also preloads pg_stat_statements
+  # (daemon_go_pg_stat_tests). The Job runs both (daemon-go-job.yaml), and each step on the server
+  # CI runs its tests on: a step that names tests of both is split in two, the pg_stat tests
+  # second, since one test binary reads one server. A package is read by its directory, with or
+  # without a trailing slash, `.` being the module's own; a pattern names no one BUILD.bazel to read.
+  for name in "${package_list[@]}"; do
+    [[ $name != *...* ]] || refuse "invalid package in $step: $name is a pattern, so no BUILD.bazel says which server CI runs its tests on; name the packages"
+  done
+  pg_stat_tests=$(for name in "${package_list[@]}"; do
+    build=$dir/${name#./}
+    build=${build%/}
+    [ "$name" != . ] || build=$dir
+    git -C "$root" show "$ref:$build/BUILD.bazel" 2>/dev/null || true
+  done | daemon_go_pg_stat_tests) || refuse "cannot tell which server CI runs $step on"
+  pg_stat_tests=$(jq -Rsc '[splits("\n") | select(length > 0)]' <<<"$pg_stat_tests")
   # Linux caps one argument or environment string at 128 KiB (MAX_ARG_STRLEN), and the step list
   # of a whole package's tests passes it, so the list travels on stdin and in files, never as one.
-  step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --slurpfile list <(printf '%s' "$step_json") '$list[0] + [{dir:$dir, packages:($pkgs|split(",")), tests:split(",")}]')
+  step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --argjson pg_stat "$pg_stat_tests" --slurpfile list <(printf '%s' "$step_json") '
+    {dir:$dir, packages:($pkgs|split(","))} as $step | split(",") as $tests |
+    ($tests | map(select(. as $t | $pg_stat | index($t) == null))) as $service |
+    ($tests | map(select(. as $t | $pg_stat | index($t) != null))) as $stat |
+    $list[0] + [if ($service | length) > 0 then $step + {tests:$service} else empty end,
+      if ($stat | length) > 0 then $step + {tests:$stat, database:"pg_stat"} else empty end]')
 done
+# The Job's steps, which a split step (above) makes more than the --step flags.
+job_steps=$(jq length <<<"$step_json")
 settings=${LEGION_BUILD_JOB_SETTINGS:-}
 [ -f "$settings" ] || refuse 'LEGION_BUILD_JOB_SETTINGS must name a JSON file'
 jq -e '(.bucket | type == "string" and length > 0) and (.labelDomain | type == "string" and length > 0) and (.managerKubeconfig | type == "string" and length > 0) and (.nodeSelector | type == "object" and length > 0) and (.owner | type == "string" and length > 0) and (.project | type == "string" and length > 0)' "$settings" >/dev/null || refuse 'settings need bucket, labelDomain, managerKubeconfig, nodeSelector, owner and project'
@@ -102,11 +153,13 @@ cleanup() {
     fi
   fi
   if [ -n "$job" ] && [ "$finished" != true ]; then
-    for ((n=1; n<=${#steps[@]}; n++)); do
+    for ((n=1; n<=job_steps; n++)); do
       gcloud storage cp "$output/step-$n.log" "$out/step-$n.log" 2>/dev/null || true
     done
     kubectl --kubeconfig "$kube" -n "$namespace" delete job "$job" --ignore-not-found --wait=false >&2 || true
   fi
+  # A Go toolchain switch while the client made the module cache leaves read-only files there.
+  chmod -R u+w "$work" 2>/dev/null || true
   rm -rf "$work"
   exit "$status"
 }
@@ -136,55 +189,179 @@ for pair in "${envs[@]}"; do env_json=$(jq -cn --argjson env "$env_json" --arg k
 # The leak guard's push tests record with the strace that .github/actions/install-strace builds
 # (LEGION_PREPUSH_STRACE). The worker image has no make, so the Job cannot build it: the bucket
 # keeps a build under the recipe's inputs hash, which changes with install-strace's source.json,
-# install.sh or a patch, and the client copies it into this run's input.
-prepush_strace=null
+# install.sh or a patch, and the client copies it into this run's input. The build depends on
+# those inputs alone, so every project's client reads the same one, outside the project's prefix.
+prepush_strace=null nats_server=null
+# daemon_go_shared <object> <file> <build> [arg…]: prints "<generation> <sha256>" of <object>, a copy
+# every run of the same inputs reads, so the Job fetches it from the bucket and not through the
+# cluster's NAT. Where the bucket holds none, it runs <build> [arg…] <file> and uploads <file> with
+# its SHA-256; a run that loses the race to upload reads the copy that won.
+daemon_go_shared() {
+  local object=$1 file=$2 read sha
+  shift 2
+  if ! read=$(gcloud storage objects describe "$object" --format='value(generation,custom_fields.sha256)' 2>/dev/null) || [ -z "$read" ]; then
+    "$@" "$file" >&2 || return 1
+    sha=$(sha256sum "$file") || return 1
+    sha=${sha%% *}
+    [[ $sha =~ ^[0-9a-f]{64}$ ]] || return 1
+    gcloud storage cp --if-generation-match=0 --custom-metadata="sha256=$sha" "$file" "$object" >&2 || true
+    read=$(gcloud storage objects describe "$object" --format='value(generation,custom_fields.sha256)') || return 1
+  fi
+  [[ $read =~ ^[0-9]+[[:space:]]+[0-9a-f]{64}$ ]] || { echo "$object records no generation and sha256: $read" >&2; return 1; }
+  printf '%s\n' "$read"
+}
+# daemon_go_snapshot <commit> <file>: the pack of <commit>, every object of its tree, and the commits
+# and trees of its history, without their files. It runs under daemon_go_shared with errexit off, so
+# the walks are joined with && to keep a failed first walk from packing a snapshot without its files.
+# shellcheck disable=SC2329 # run by daemon_go_shared
+daemon_go_snapshot() { { git -C "$root" rev-list --objects --no-walk "$1" && git -C "$root" rev-list --objects --filter=blob:none "$1"; } | git -C "$root" pack-objects --stdout -q > "$2"; }
+# daemon_go_modules <file>: the tar of a Go module download cache (cache/download) holding each
+# module the steps' go commands read, made from the tested tree's go.work and go.mod files alone.
+# What this machine's own module cache lacks comes through this machine's GOPROXY.
+# shellcheck disable=SC2329 # run by daemon_go_shared
+daemon_go_modules() {
+  local tree=$work/modules proxy dir want work_file
+  mkdir -p "$tree" "$work/gomod/cache/download" || return 1
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$tree/" -- "${module_files[@]}" || return 1
+  proxy="file://$(go env GOMODCACHE)/cache/download,$(go env GOPROXY)"
+  for dir in "${module_dirs[@]}"; do
+    # The Job's go finds go.work as the default GOWORK=auto does; a GOWORK this shell sets would
+    # download another module set.
+    GOWORK=auto GOMODCACHE="$work/gomod" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' go -C "$tree/$dir" mod download || return 1
+  done
+  # The Go release the tested tree asks for, so a worker image with an older Go switches to it from
+  # the cache and not from the module proxy. A client on that release downloads no toolchain above.
+  # Each step's release is read from the go.work its go uses, or its own go.mod without one. Go runs
+  # the higher of the go line's release and the toolchain line's, where that line is not "default";
+  # a go line of two numbers is that release's .0.
+  for dir in "${module_dirs[@]}"; do
+    work_file=$(GOWORK=auto go -C "$tree/$dir" env GOWORK) || return 1
+    if [ -n "$work_file" ] && [ "$work_file" != off ]; then
+      want=$(go work edit -json "$work_file") || return 1
+    else
+      want=$(go mod edit -json "$tree/$dir/go.mod") || return 1
+    fi
+    want=$(jq -r '"go" + .Go, (.Toolchain // "default" | select(. != "default")) | if test("^go[0-9]+[.][0-9]+$") then . + ".0" else . end' <<<"$want" | sort -V | tail -n 1) || return 1
+    GOMODCACHE="$work/gomod" GOPROXY="$proxy" GOFLAGS=-modcacherw go -C "$tree" mod download "golang.org/toolchain@v0.0.1-$want.linux-amd64" || return 1
+  done
+  tar -C "$work/gomod/cache" -cf "$1" download
+}
 if [ "$dry" = false ]; then
+  # The run pack carries the history this checkout holds, and the Job's checkout has no shallow
+  # boundary, so a shallow checkout would send a history whose walk fails in the Job.
+  [ "$(git -C "$root" rev-parse --is-shallow-repository)" = false ] ||
+    refuse "this checkout is shallow, and the Job needs its whole history: run 'git fetch --unshallow origin' first"
+  # ci-tools.sh reads the nats-server row of .github/ci-tools.yaml with PyYAML.
+  [ "$nats" = false ] || python3 -c 'import yaml' 2>/dev/null ||
+    refuse 'reading the nats-server row of .github/ci-tools.yaml needs python3 with PyYAML (python3-yaml); install it, or pass --no-nats'
   # The recorder is the build of this checkout's install-strace, so the tree the Job tests (REF, with
   # the patch) must hold the same one.
-  GIT_INDEX_FILE="$work/strace.index" git -C "$root" read-tree "$ref"
-  [ -z "$patch" ] || GIT_INDEX_FILE="$work/strace.index" git -C "$root" apply --cached "$patch"
-  GIT_INDEX_FILE="$work/strace.index" git -C "$root" diff --quiet -- .github/actions/install-strace ||
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
+  [ -z "$patch" ] || GIT_INDEX_FILE="$work/tree.index" git -C "$root" apply --cached "$patch"
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" diff --quiet -- .github/actions/install-strace ||
     refuse "the tree the Job tests (--ref with --patch) holds another .github/actions/install-strace than this checkout, whose build the Job would use; run the client from a checkout that holds the tested tree's install-strace"
   strace_identity=$(bash "$root/.github/actions/install-strace/install.sh" --identity) || refuse 'install-strace --identity failed'
   strace_inputs=$(sed -n 's/^inputs=//p' <<<"$strace_identity")
   [[ $strace_inputs =~ ^[0-9a-f]{64}$ ]] || refuse "install-strace --identity printed no inputs hash: $strace_identity"
-  strace_store="gs://$bucket/out/builds/$project/prepush-strace/$strace_inputs"
-  strace_rebuild="Build it on a machine with make and a glibc no newer than the worker image's, and upload it: dir=\$(mktemp -d)/prepush-strace && bash .github/actions/install-strace/install.sh \"\$dir\" && gcloud storage cp --if-generation-match=0 \"\$dir/bin/strace\" \"\$dir/install-identity.json\" $strace_store/"
+  strace_store="gs://$bucket/out/builds/prepush-strace/$strace_inputs"
+  strace_upload="dir=\$(mktemp -d)/prepush-strace && bash .github/actions/install-strace/install.sh \"\$dir\" && gcloud storage cp --if-generation-match=0 \"\$dir/bin/strace\" \"\$dir/install-identity.json\" $strace_store/"
+  strace_rebuild="Build it on a machine with make and a glibc no newer than the worker image's, and upload it: $strace_upload"
+  # A listing of the one name exits 0 with [] when the object is absent, and fails when gcloud
+  # cannot read the bucket, so a denied or failed read is not taken for a missing build. It also
+  # holds the versions a replace or a delete left, which the bucket keeps for a day, each with a
+  # noncurrent_time; only a version without one is the object.
+  strace_listing=$(gcloud storage objects list "$strace_store/install-identity.json" --format=json) ||
+    refuse "could not list $strace_store/install-identity.json (gcloud's error is above), so whether the bucket holds the prepush strace recorder of install-strace inputs $strace_inputs is unknown"
+  jq -e 'any(.[]; .noncurrent_time == null)' <<<"$strace_listing" >/dev/null || case $? in
+    1) refuse "the bucket holds no prepush strace recorder of install-strace inputs $strace_inputs. $strace_rebuild" ;;
+    *) refuse "the listing of $strace_store/install-identity.json is no JSON list of objects: $strace_listing" ;;
+  esac
   gcloud storage cp "$strace_store/install-identity.json" "$work/prepush-strace.json" ||
-    refuse "the bucket holds no prepush strace recorder of install-strace inputs $strace_inputs. $strace_rebuild"
+    refuse "could not read $strace_store/install-identity.json, which the bucket lists (gcloud's error is above)"
   strace_sha=$(jq -er --arg inputs "$strace_inputs" 'select(.inputs_sha256 == $inputs) | .binary_sha256 | select(test("^[0-9a-f]{64}$"))' "$work/prepush-strace.json") ||
-    refuse "$strace_store/install-identity.json does not record a build of install-strace inputs $strace_inputs. $strace_rebuild"
-  gcloud storage cp --if-generation-match=0 "$strace_store/strace" "$input/prepush-strace"
+    refuse "$strace_store/install-identity.json does not record a build of install-strace inputs $strace_inputs. The objects there must be removed before a build of these inputs can be uploaded, from a machine with make and a glibc no newer than the worker image's: $strace_upload"
+  gcloud storage cp --if-generation-match=0 "$strace_store/strace" "$input/prepush-strace" ||
+    refuse "could not copy $strace_store/strace, beside an identity of install-strace inputs $strace_inputs, into the run's input (gcloud's error is above)"
   strace_gen=$(gcloud storage objects describe "$input/prepush-strace" --format='value(generation)')
   prepush_strace=$(jq -cn --arg object "$input/prepush-strace" --arg generation "$strace_gen" --arg sha256 "$strace_sha" --arg inputs "$strace_inputs" \
     '{object:$object,generation:$generation,sha256:$sha256,inputs:$inputs}')
+  # The Job's nats-server is the binary of the release tarball .github/ci-tools.yaml pins, which
+  # fetch-ci-tool.sh holds to the row's digest; the bucket keeps one copy per digest.
+  if [ "$nats" = true ]; then
+    [ "$(uname -m)" = x86_64 ] || refuse "the build nodes are x86_64, and this $(uname -m) machine would fetch another nats-server"
+    # ci-tools.sh reads the row as every reader of the manifest does, in a shell of its own so its
+    # functions stay out of this one.
+    nats_digest=$(CI_TOOLS_MANIFEST="$root/.github/ci-tools.yaml" bash -c '. "$0" && ci_tools_digest nats-server' "$root/.github/scripts/ci-tools.sh") ||
+      refuse '.github/ci-tools.yaml names no nats-server digest'
+    [[ $nats_digest =~ ^[0-9a-f]{64}$ ]] || refuse '.github/ci-tools.yaml names no nats-server digest'
+    nats_object="gs://$bucket/out/builds/$project/nats-server/$nats_digest/nats-server"
+    nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" env CI_TOOLS_MANIFEST="$root/.github/ci-tools.yaml" "$root/.github/scripts/fetch-ci-tool.sh" nats-server) ||
+      refuse "no copy of nats-server at $nats_object"
+    read -r nats_gen nats_sha <<<"$nats_copy"
+    nats_server=$(jq -cn --arg object "$nats_object" --arg generation "$nats_gen" --arg sha256 "$nats_sha" '{object:$object,generation:$generation,sha256:$sha256}')
+  fi
 fi
 patch_sha=none
 [ -z "$patch" ] || patch_sha=$(sha256sum "$patch" | cut -d ' ' -f1)
 echo "patch sha256=$patch_sha"
-jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson prepush_strace "$prepush_strace" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,prepush_strace:$prepush_strace}' <<<"$step_json" > "$work/config.json"
+# The Job's database is CI's Postgres service, beside the tests (daemon-go-job.yaml's postgres
+# container): it runs the command line every CI service runs, which
+# .github/scripts/postgres-service-settings.sh prints, and the runner reads each setting back.
+pg_command=$("$root/.github/scripts/postgres-service-settings.sh" --command)
+pg_settings=$(jq -Rce 'split(" ") as $w
+  | if ($w[0] == "postgres") and (($w | length) % 2 == 1) and ([range(1; $w | length; 2) | $w[.]] | all(. == "-c"))
+    then [range(2; $w | length; 2) | $w[.]] else error("not postgres -c <setting>...") end' <<<"$pg_command") ||
+  refuse "postgres-service-settings.sh --command printed $pg_command, not postgres -c <setting>..."
+# The pg_stat server is //bazel/postgres:server_pg_stat: those settings, then the arguments its
+# target adds, a later setting of a name replacing the earlier, as on postgres' command line.
+pg_stat_settings=$(python3 -c 'import json, re, sys
+target = re.search(r"postgres_server\(\s*name\s*=\s*\"server_pg_stat\",\s*args\s*=\s*\[(.*?)\]", open(sys.argv[1]).read(), re.S)
+words = re.findall(r"\"([^\"]*)\"", target.group(1)) if target else []
+if not words or len(words) % 2 or any(word != "-c" for word in words[::2]):
+    sys.exit("server_pg_stat in %s names no -c <setting> arguments" % sys.argv[1])
+settings = dict(setting.split("=", 1) for setting in json.loads(sys.argv[2]) + words[1::2])
+print(json.dumps([name + "=" + value for name, value in settings.items()]))' "$root/bazel/postgres/BUILD.bazel" "$pg_settings") ||
+  refuse 'cannot read the settings of //bazel/postgres:server_pg_stat'
+jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson postgres "$pg_settings" --argjson pg_stat "$pg_stat_settings" --argjson prepush_strace "$prepush_strace" --argjson nats_server "$nats_server" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,postgres_settings:$postgres,postgres_pg_stat_settings:$pg_stat,prepush_strace:$prepush_strace,nats_server:$nats_server}' <<<"$step_json" > "$work/config.json"
 cp "$work/config.json" "$out/config.json"
 config_sha=$(sha256sum "$work/config.json" | cut -d ' ' -f1)
-bundle_gen=none bundle_sha=none patch_gen=none tools_gen=none tools_sha=none config_gen=none
+main=none source_gen=none source_sha=none snapshot=none snapshot_gen=none snapshot_sha=none modules=none modules_gen=none modules_sha=none
+patch_gen=none tools_gen=none tools_sha=none config_gen=none
 if [ "$dry" = false ]; then
-  if ! git -C "$root" merge-base --is-ancestor "$ref" origin/main; then
-    # A bundle needs a named ref; a raw commit id alone creates no bundle head.
-    git init --bare -q "$work/bundle.git"
-    common=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)
-    objects="$common/objects"
-    if [ -f "$common/shallow" ]; then cp "$common/shallow" "$work/bundle.git/shallow"; fi
-    export GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects"
-    git --git-dir="$work/bundle.git" config remote.origin.url https://github.com/cybermonklabs/legion
-    git --git-dir="$work/bundle.git" config remote.origin.promisor true
-    git --git-dir="$work/bundle.git" config remote.origin.partialclonefilter blob:none
-    git --git-dir="$work/bundle.git" update-ref refs/heads/input "$ref"
-    git --git-dir="$work/bundle.git" update-ref refs/heads/base "$(git -C "$root" rev-parse origin/main)"
-    git --git-dir="$work/bundle.git" bundle create "$work/legion.bundle" refs/heads/input --not refs/heads/base
-    unset GIT_ALTERNATE_OBJECT_DIRECTORIES
-    bundle_sha=$(sha256sum "$work/legion.bundle" | cut -d ' ' -f1)
-    gcloud storage cp --if-generation-match=0 "$work/legion.bundle" "$input/legion.bundle"
-    bundle_gen=$(gcloud storage objects describe "$input/legion.bundle" --format='value(generation)')
-  fi
+  # The Job's checkout comes from the bucket, never from GitHub: a snapshot pack of an anchor commit
+  # of main with its whole tree and the commits and trees of its history, which every run of that
+  # anchor shares, and this run's pack of the commits and trees of REF's and origin/main's history
+  # that the anchor's lacks, with every file REF's tree adds to the anchor's. The two hold what a
+  # clone filtered by blob:none holds, so a history walk limited to a path reads no object from
+  # GitHub. The anchor is the newest
+  # first-parent ancestor of REF's merge base with origin/main that was committed before the start of
+  # the base's six-hour UTC window, so one snapshot serves six hours of main.
+  main=$(git -C "$root" rev-parse --verify 'origin/main^{commit}') || refuse 'this checkout has no origin/main'
+  base=$(git -C "$root" merge-base "$ref" "$main") || refuse 'ref shares no history with origin/main'
+  window=$(( $(git -C "$root" log -1 --format=%ct "$base") / 21600 * 21600 ))
+  anchor=$(git -C "$root" rev-list -1 --first-parent --before="@$window" "$base")
+  anchor=${anchor:-$base}
+  snapshot="gs://$bucket/out/builds/$project/legion-snapshot/$anchor.trees.pack"
+  snapshot_copy=$(daemon_go_shared "$snapshot" "$work/snapshot.pack" daemon_go_snapshot "$anchor") || refuse "no snapshot of $anchor at $snapshot"
+  read -r snapshot_gen snapshot_sha <<<"$snapshot_copy"
+  # The objects REF's tree adds are those of its tree that the anchor's tree lacks, read tree against
+  # tree: a walk of REF --not the anchor would also drop an object an older commit's tree holds, which
+  # the snapshot does not.
+  git -C "$root" rev-list --objects --no-walk "$anchor" | cut -d ' ' -f1 | LC_ALL=C sort > "$work/anchor.objects"
+  { git -C "$root" rev-list --objects --filter=blob:none "$ref" "$main" --not "$anchor"
+    git -C "$root" rev-list --objects --no-walk "$ref" | LC_ALL=C sort -k1,1 | LC_ALL=C join -v1 - "$work/anchor.objects"; } |
+    git -C "$root" pack-objects --stdout -q > "$work/legion.pack"
+  source_sha=$(sha256sum "$work/legion.pack" | cut -d ' ' -f1)
+  gcloud storage cp --if-generation-match=0 "$work/legion.pack" "$input/legion.pack"
+  source_gen=$(gcloud storage objects describe "$input/legion.pack" --format='value(generation)')
+  # The Job's Go module cache comes from the bucket too, one copy per set of the tested tree's
+  # go.work and go.mod files and step directories.
+  mapfile -t module_files < <(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -- ':(glob)**/go.work' ':(glob)**/go.work.sum' ':(glob)**/go.mod' ':(glob)**/go.sum')
+  mapfile -t module_dirs < <(jq -r '.[].dir' <<<"$step_json" | sort -u)
+  modules_key=$({ GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -s -- "${module_files[@]}"; printf 'dir %s\n' "${module_dirs[@]}"; echo 'cache with toolchain'; } | sha256sum | cut -d ' ' -f1)
+  modules="gs://$bucket/out/builds/$project/gomodcache/$modules_key.tar"
+  modules_copy=$(daemon_go_shared "$modules" "$work/gomodcache.tar" daemon_go_modules) || refuse "no Go module cache at $modules"
+  read -r modules_gen modules_sha <<<"$modules_copy"
   if [ -n "$patch" ]; then
     gcloud storage cp --if-generation-match=0 "$patch" "$input/change.patch"
     patch_gen=$(gcloud storage objects describe "$input/change.patch" --format='value(generation)')
@@ -198,8 +375,10 @@ if [ "$dry" = false ]; then
 fi
 # JSON strings are valid YAML scalars and keep input values out of the pod's shell program.
 CALLER_ENV_JSON="$env_json"
-export NAMESPACE="$namespace" OWNER="$owner" PROJECT="$project" LABEL_DOMAIN="$label_domain" RUN_LABEL="$run" SESSION="$session" SESSION_TITLE="$title" DEADLINE="$deadline" NODE_SELECTOR="$node_selector" IMAGE="$image" INPUT="$input" OUTPUT="$output" REF="$ref" BUNDLE_GENERATION="$bundle_gen" BUNDLE_SHA256="$bundle_sha" PATCH_GENERATION="$patch_gen" PATCH_SHA256="$patch_sha" TOOLS_GENERATION="$tools_gen" TOOLS_SHA256="$tools_sha" CONFIG_GENERATION="$config_gen" CONFIG_SHA256="$config_sha" CPU="$cpu" MEMORY="$memory" CALLER_ENV_JSON
-python3 -c 'import json,os,re,sys; s=open(sys.argv[1]).read(); raw={"LABEL_DOMAIN","DEADLINE","NODE_SELECTOR"}; s=re.sub(r"\$\{([A-Z0-9_]+)\}", lambda m: os.environ[m[1]] if m[1] in raw else json.dumps(os.environ[m[1]], ensure_ascii=False), s); env=json.loads(os.environ["CALLER_ENV_JSON"]); entries="\n".join("            - name: "+json.dumps(k)+"\n              value: "+json.dumps(v, ensure_ascii=False) for k,v in env.items()); print(s.replace("            # Caller-provided environment\n", entries+"\n", 1),end="")' "$here/daemon-go-job.yaml" > "$work/job.yaml"
+PG_ARGS=$(jq -c '["postgres"] + [.[] | "-c", .]' <<<"$pg_settings")
+PG_STAT_ARGS=$(jq -c '["postgres"] + [.[] | "-c", .] + ["-c", "port=5433"]' <<<"$pg_stat_settings")
+export NAMESPACE="$namespace" OWNER="$owner" PROJECT="$project" LABEL_DOMAIN="$label_domain" RUN_LABEL="$run" SESSION="$session" SESSION_TITLE="$title" DEADLINE="$deadline" NODE_SELECTOR="$node_selector" IMAGE="$image" INPUT="$input" OUTPUT="$output" REF="$ref" MAIN="$main" SOURCE_GENERATION="$source_gen" SOURCE_SHA256="$source_sha" SNAPSHOT="$snapshot" SNAPSHOT_GENERATION="$snapshot_gen" SNAPSHOT_SHA256="$snapshot_sha" MODULES="$modules" MODULES_GENERATION="$modules_gen" MODULES_SHA256="$modules_sha" PATCH_GENERATION="$patch_gen" PATCH_SHA256="$patch_sha" TOOLS_GENERATION="$tools_gen" TOOLS_SHA256="$tools_sha" CONFIG_GENERATION="$config_gen" CONFIG_SHA256="$config_sha" CPU="$cpu" MEMORY="$memory" DISK="$disk" SCRATCH="$scratch" PG_ARGS PG_STAT_ARGS CALLER_ENV_JSON
+python3 -c 'import json,os,re,sys; s=open(sys.argv[1]).read(); raw={"LABEL_DOMAIN","DEADLINE","NODE_SELECTOR","PG_ARGS","PG_STAT_ARGS"}; s=re.sub(r"\$\{([A-Z0-9_]+)\}", lambda m: os.environ[m[1]] if m[1] in raw else json.dumps(os.environ[m[1]], ensure_ascii=False), s); env=json.loads(os.environ["CALLER_ENV_JSON"]); entries="\n".join("            - name: "+json.dumps(k)+"\n              value: "+json.dumps(v, ensure_ascii=False) for k,v in env.items()); print(s.replace("            # Caller-provided environment\n", entries+"\n", 1),end="")' "$here/daemon-go-job.yaml" > "$work/job.yaml"
 cp "$work/job.yaml" "$out/job.yaml"
 managed=$(kubectl --kubeconfig "$kube" -n "$namespace" create --dry-run=server -f "$work/job.yaml" -o 'jsonpath={.spec.managedBy}') || exit 3
 [ "$managed" = kueue.x-k8s.io/multikueue ] || { echo "manager did not admit MultiKueue: $managed" >&2; exit 3; }
@@ -247,7 +426,7 @@ awk -F '\t' 'NF != 4 { exit 1 }' "$out/verdict.tsv" || { echo 'malformed verdict
 cut -f 1,2 "$out/verdict.tsv" > "$work/actual"
 diff -u "$work/expected" "$work/actual" || { echo 'verdict does not match the requested tests' >&2; exit 3; }
 gcloud storage cp "$output/run.json" "$out/run.json" || exit 3
-for ((n=1; n<=${#steps[@]}; n++)); do
+for ((n=1; n<=job_steps; n++)); do
   gcloud storage cp "$output/step-$n.log" "$out/step-$n.log" || exit 3
   gcloud storage cp "$output/step-$n.stderr.log" "$out/step-$n.stderr.log" || exit 3
 done
@@ -261,7 +440,7 @@ tar -xf "$work/artifacts.tar" -C "$out/artifacts" --strip-components=1 || exit 3
 state=$(kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" -o json) || exit 3
 failed_pods=$(jq -er '(.status.failed // 0) | select(type == "number" and . >= 0 and floor == .)' <<<"$state") || exit 3
 echo "Job failed pods: $failed_pods"
-jq -e --argjson count "${#steps[@]}" '.step_exit_codes | type == "array" and length == $count and all(.[]; type == "number" and . >= 0 and floor == .)' "$out/run.json" >/dev/null || exit 3
+jq -e --argjson count "$job_steps" '.step_exit_codes | type == "array" and length == $count and all(.[]; type == "number" and . >= 0 and floor == .)' "$out/run.json" >/dev/null || exit 3
 jq --arg job "$job" --argjson failed "$failed_pods" '.job=$job | .job_failed_pods=$failed' "$out/run.json" > "$work/run.json"
 mv "$work/run.json" "$out/run.json"
 gcloud storage cp "$out/run.json" "$output/run.json" || exit 3
@@ -280,6 +459,17 @@ done < "$out/verdict.tsv"
 # A requested test that skipped proves nothing, so it is no pass; it did not fail either, so the
 # verdict names it apart, with an exit of its own.
 if [ "$result" = 0 ] && [ "${#skipped[@]}" -gt 0 ]; then result=4; fi
+cache_report=$(jq -er '
+  .go_module_cache_misses as $misses |
+  if $misses == null and .go_module_cache_miss_count == null then "Go module cache misses: not reported"
+  elif ($misses | type) == "array" and all($misses[]; type == "string") and .go_module_cache_miss_count == ($misses | length)
+  then "Go module cache misses: \($misses | length)", ($misses[] | "  \(.)")
+  else empty end
+' "$out/run.json" 2>/dev/null) || {
+  echo 'warning: could not format Go module cache misses' >&2
+  cache_report='Go module cache misses: not reported'
+}
+printf '%s\n' "$cache_report"
 case "$result" in
   0) echo 'VERDICT pass' ;;
   4) echo "VERDICT skip tests=$(IFS=,; echo "${skipped[*]}")" ;;

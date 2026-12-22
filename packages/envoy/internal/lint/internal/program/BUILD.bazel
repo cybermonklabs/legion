@@ -12,11 +12,7 @@ go_library(
         "summarise.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/lint/internal/program",
-    # go_tree_srcs (packages/envoy/BUILD.bazel) names every go_library of the module.
-    visibility = [
-        "//packages/envoy:__pkg__",
-        "//packages/envoy/internal/lint:__subpackages__",
-    ],
+    visibility = ["//packages/envoy/internal/lint:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/graphcensus/censustest",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",

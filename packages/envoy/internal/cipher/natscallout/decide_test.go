@@ -478,6 +478,21 @@ func TestATopologyServiceIsAnsweredWithTheTopologyGrant(t *testing.T) {
 	require.Equal(t, Decision{Name: "topology/" + topologyAccount, Grant: natsgrant.Topology(), Expires: now.Add(50 * time.Minute)}, decision)
 }
 
+func TestAConsumerDrillServiceIsAnsweredWithTheDrillGrant(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const account = "system:serviceaccount:example-ns:consumer-drill"
+	services, err := config.ParseNATSServices("consumer-drill/-/*="+account, boot.Settings{})
+	require.NoError(t, err)
+	expires := now.Add(time.Hour)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"drill-token": {account: account, issued: now, expiry: expires},
+	})}
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("drill-token"))
+	require.NoError(t, err)
+	require.Equal(t, Decision{Name: "consumer-drill/" + account, Grant: natsgrant.ConsumerDrill(), Expires: expires}, decision)
+}
+
 // One account named in a jsread entry and in a stepdown entry, as the deployment names each
 // account its Legion pods run under, is answered by the CONNECT user its connection sends, one
 // entry's grant on each connection: the user stepdown with natsgrant.StepDown as

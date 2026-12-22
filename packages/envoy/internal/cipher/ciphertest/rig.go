@@ -236,6 +236,7 @@ type rigConfig struct {
 	// holdRequiresDeadline is WithHoldRequiresDeadline: the gate's RequireDeadline.
 	holdRequiresDeadline bool
 	profiles             string
+	startAirlock         func(*requests.Machine)
 	edge                 bool
 	// secondPodIssuer is WithSecondPodIssuer.
 	secondPodIssuer bool
@@ -445,10 +446,15 @@ func WithAccessLifetime(d time.Duration) Option {
 // of a deployment that lists it does. Every github-app secret the policy serves is a profile's or
 // an access word's (policy.ReasonGitHubAppByName), so a test that releases an uppercase App names
 // its profile here. With no such option, or with "", the rig has no profiles file, as a deployment
-// that leaves the setting unset has none. The rig wires no proxy rules (requests.Machine.Airlock), so a proxy block the
-// file holds keeps no value back here.
+// that leaves the setting unset has none. Use WithAirlock to serve a profile through a proxy.
 func WithProfiles(file string) Option {
 	return func(c *rigConfig) { c.profiles = file }
+}
+
+// WithAirlock lets the test mount the real proxy and set its URL and roots on the request machine
+// before the first release. The callback owns the listener and its cleanup.
+func WithAirlock(start func(*requests.Machine)) Option {
+	return func(c *rigConfig) { c.startAirlock = start }
 }
 
 // personPod is one WithPersonPod: an account that BROKER_POD_OPERATORS maps to person, and the
@@ -700,6 +706,9 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		Persons: enr, Subjects: identities, Issuers: booted.Issuers,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
+	if config.startAirlock != nil {
+		config.startAirlock(reqMachine)
+	}
 	// The request machine reads a credential's project from the same entries the exchange mints
 	// from, and asks Dispatch about projects on the one client, as main gives it both
 	// (requests.Machine.Exchange and Projects).

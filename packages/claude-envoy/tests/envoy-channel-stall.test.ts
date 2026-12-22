@@ -117,7 +117,7 @@ async function startChannelServer(
     const sessionID = `${sessionPrefix}_${crypto.randomUUID().replaceAll("-", "")}`
     // A start of a row that has ended spawns no server into the row after it.
     ended.signal.throwIfAborted()
-    const server = Bun.spawn(["bun", channelEntry], {
+    const server = Bun.spawn([process.execPath, channelEntry], {
       cwd: home,
       env: {
         PATH: process.env["PATH"] ?? "",

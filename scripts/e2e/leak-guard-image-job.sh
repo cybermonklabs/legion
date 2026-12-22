@@ -79,10 +79,9 @@
 #     remote, which shows it tells a push the guard checked from one the guard never saw.
 #
 # The control is main's published image of the base the change merges onto
-# (`git merge-base <head> origin/main`), driven by the same Job with the same probe. A base need not
-# have an image of its own: main's images come from release.yaml's `worker_image` job, which runs
-# only on a push to main that changes a file release.yaml's `paths` names, so a merge that changed
-# none has none. Pass as `--control`, by digest, main's image of the newest commit at or below the
+# (`git merge-base <head> origin/main`), driven by the same Job with the same probe.
+# Production builds the `sha-` image only for a verified main source.
+# Pass as `--control`, by digest, main's image of the newest commit at or below the
 # base that has one, where no commit after it up to the base changes a file the image build reads:
 # its Bazel target's data. That image was built from the base's own image
 # inputs. Its digest is in that commit's `Release Packages` run (.github/workflows/release.yaml),
@@ -133,7 +132,7 @@
 #                                    head the digest is in the `Record digest` step of the
 #                                    `Worker Image` run a dispatch on that branch starts
 #                                    (`gh workflow run worker-image.yaml --ref <branch>`;
-#                                    docs/kubernetes.md, "Pin by digest, never by tag"). Also the
+#                                    docs/kubernetes/pin-by-digest-never-by-tag.md, "Pin by digest, never by tag"). Also the
 #                                    first positional argument.
 #   --control <ref>@sha256:<64 hex>  optional: main's image of the base the change merges onto, by
 #                                    digest, driven as the negative control: the image of the
@@ -141,7 +140,7 @@
 #                                    commit after it up to the base changes a file the image
 #                                    build reads, read from that commit's `Release Packages` run
 #                                    (above, "The control"). Also the second positional argument.
-#   --node-selector <key=value>[,…]  the deployment's compute class, which docs/kubernetes.md
+#   --node-selector <key=value>[,…]  the deployment's compute class, which docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md
 #                                    requires a workload to select by `nodeSelector`. Its value is
 #                                    in the deployment's own declaration, which this public
 #                                    repository does not carry, so it is an input and never a
@@ -186,7 +185,7 @@
 #   3  the Job's container did not end inside its wait. Nothing is proved either way.
 #
 # This script is synchronous and its clean-up is a trap, so a role that runs it from its own bash
-# tool runs it detached, the way docs/kubernetes.md, "Running a workload in the cluster from a
+# tool runs it detached, the way docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md, "Running a workload in the cluster from a
 # role", sets out — the tool kills a call that runs past its timeout faster than any trap runs:
 #
 #   log=$(mktemp "${TMPDIR:-/tmp}/leak-guard.XXXXXX")
@@ -211,7 +210,7 @@ set -euo pipefail
 # neither, so a run that ends at its deadline is reported by this script rather than waited past.
 # The wait for a MultiKueue manager to place the Job has no bound of this script's own, only
 # kubectl wait's week (above, "Where the Job runs").
-job_deadline=1800        # on the Job and on its pod template; docs/kubernetes.md allows 43200
+job_deadline=1800        # on the Job and on its pod template; docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md allows 43200
 job_ttl=3600             # after it finishes; that section allows 86400
 workload_wait=600        # for a MultiKueue manager to make the Job's Workload, which takes seconds
 pod_wait=600             # for the pod to exist: the compute class makes a machine, about 80 s
@@ -301,7 +300,7 @@ while [ $# -gt 0 ]; do
 done
 
 # A digest and nothing else. A tag is mutable, and a proof of an image nobody can name again is no
-# proof: `legion.yaml` refuses a tag for the same reason (docs/kubernetes.md, "Pin by digest").
+# proof: `legion.yaml` refuses a tag for the same reason (docs/kubernetes/pin-by-digest-never-by-tag.md, "Pin by digest").
 digest_shape='^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$'
 [ -n "$image" ] || refuse "no image: name the worker image to prove, by digest"
 [[ $image =~ $digest_shape ]] || refuse "the image $image is not a digest reference <ref>@sha256:<64 hex>"
@@ -352,7 +351,7 @@ probe=$(dirname -- "${BASH_SOURCE[0]}")/leak-guard-image-probe.sh
 
 # The Job this run has created, and the label it carries. The trap reads both: the name once the
 # create has answered, the label when it has not, which is the window a stop can land in
-# (docs/kubernetes.md, the paragraph on a trap that runs before the name was read).
+# (docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md, the paragraph on a trap that runs before the name was read).
 workload=""
 run_label=""
 cleanup_status=0
@@ -448,7 +447,7 @@ trap 'exit 129' HUP
 bash -n "$probe" || refuse "the probe beside this script, $probe, is not valid bash"
 
 # ---------------------------------------------------------------------------------------------
-# The manifest. Every field below is one of the rules of docs/kubernetes.md, "Running a workload
+# The manifest. Every field below is one of the rules of docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md, "Running a workload
 # in the cluster from a role"; the comments say which.
 # ---------------------------------------------------------------------------------------------
 render_manifest() { # render_manifest <arm> <image> <run label> <file>
@@ -638,7 +637,7 @@ start_follow() {
 
 # run_arm drives one image and leaves its verdict word in arm_verdict: pass, fail, timeout or
 # broken. Everything it prints for a person goes to this script's own output, in the order
-# docs/kubernetes.md asks for: the pod's labels first, then the Job's log, then the verdict.
+# docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md asks for: the pod's labels first, then the Job's log, then the verdict.
 arm_verdict=""
 run_arm() { # run_arm <arm> <image>
   local arm=$1 image=$2
@@ -822,7 +821,7 @@ run_arm() { # run_arm <arm> <image>
 
 # The Job this arm made, gone on its own rather than at the trap: the next arm would otherwise pay
 # for this one's four processors while it runs. A create the server refused leaves no name, and
-# the label is what finds a Job it stored after all (docs/kubernetes.md, the recovery line). What
+# the label is what finds a Job it stored after all (docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md, the recovery line). What
 # is left is listed where it would be: the Job in the current context, and its pods where run_arm
 # read them, since a MultiKueue manager holds no pod and refuses a read of pods.
 delete_arm() {

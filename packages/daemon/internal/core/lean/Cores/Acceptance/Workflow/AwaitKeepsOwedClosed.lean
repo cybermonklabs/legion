@@ -10,8 +10,8 @@ and its `Open` without the moot, and keeps effect 9 owed. The worker proved it s
 all fifteen statements of `Transport.AllC5` as they stood, and that the delivery of effect 9 — the start the busy
 agent kept from being made — then closes as delivered.
 
-CLOSED: `AwaitAgentHoldsStart` (`C5Answers.lean`) now states `Owed` as an equation to the input's list with the
-tasks owed at that place and role filtered out (`doc.go:393-395`), so the kept entry is refused (`refutes`).
+CLOSED: `AwaitAgentHoldsStart` (`C5Answers.lean`) now states `Owed` as an equation to the input's list with the tasks
+owed at that place and role filtered out (doc.go "Rules of Step", AwaitAgent), so the kept entry is refused (`refutes`).
 `case_facts` is the worker's own control: the copy moots effect 9 as entry superseded and owes nothing, while
 `keepsOwed` emits the same two effects and keeps it.
 -/

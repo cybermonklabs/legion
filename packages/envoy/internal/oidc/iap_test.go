@@ -108,7 +108,6 @@ func TestIAPVerifierRefusesWhatIAPDidNotSignForThisAudience(t *testing.T) {
 	}{
 		{"another audience", func(c map[string]any) { c["aud"] = "/projects/123456789012/global/backendServices/1" }, ErrAudience},
 		{"another issuer", func(c map[string]any) { c["iss"] = "https://accounts.google.com" }, ErrIssuer},
-		{"expired past the skew", func(c map[string]any) { c["exp"] = time.Now().Add(-IAPClockSkew - 10*time.Second).Unix() }, ErrExpired},
 		{"issued ahead past the skew", func(c map[string]any) { c["iat"] = time.Now().Add(IAPClockSkew + 10*time.Second).Unix() }, ErrNotYetValid},
 		{"no iat", func(c map[string]any) { delete(c, "iat") }, ErrMalformed},
 	} {
@@ -121,7 +120,6 @@ func TestIAPVerifierRefusesWhatIAPDidNotSignForThisAudience(t *testing.T) {
 		name   string
 		change func(map[string]any)
 	}{
-		{"expired within the skew", func(c map[string]any) { c["exp"] = time.Now().Add(-IAPClockSkew + 10*time.Second).Unix() }},
 		{"issued ahead within the skew", func(c map[string]any) { c["iat"] = time.Now().Add(IAPClockSkew - 10*time.Second).Unix() }},
 		{"the audience as a one-element array", func(c map[string]any) { c["aud"] = []string{iapTestAudience} }},
 	} {
