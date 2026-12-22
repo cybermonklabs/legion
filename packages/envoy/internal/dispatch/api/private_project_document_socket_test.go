@@ -38,7 +38,7 @@ import (
 // access list, and a person whose project is made private, lose their open sockets at the first
 // check after, closed as a socket whose sign-in no longer resolves is closed: with no close frame.
 // The owner's socket stays open through that check and the ones after it. A socket reads its
-// project once each roomReadInterval (roomReadDue), beside its checks, so the row sets its checks
+// project once each roomReadInterval (the read's timer), beside its checks, so the row sets its checks
 // that far apart, each of which starts a read; they are on the server's clock, a fake the test
 // moves one check at a time, each once every socket's check and project read there has returned
 // (checkedThrough).
@@ -104,7 +104,7 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 
 // TestADocumentSocketReadsItsProjectOncePerRoomReadInterval: an open document socket resolves its
 // person at each check, once a second at production's CredentialCheck, and reads the project only
-// once each roomReadInterval (roomReadDue). The listed person is taken off the private project's
+// once each roomReadInterval (the read's timer). The listed person is taken off the private project's
 // list right after the upgrade: the socket stays open through the checks before roomReadInterval
 // has passed, where a read of the project would have closed it, and closes once the check that
 // reaches it starts the read, with no close frame. The checks are on the server's clock, a fake

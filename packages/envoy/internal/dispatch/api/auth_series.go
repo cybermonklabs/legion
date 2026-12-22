@@ -9,7 +9,7 @@ package api
 // issue create is requireAuthenticated, then requireActor), so the series observes the sum of
 // those places and never a span from the first to the last: each resolution (optionalActor, a
 // DPoP presentation's decision in decideBrokerToken, a non-table mount's Identity.Login through
-// TimeSignIn, and the document socket's sign-in in refuseDocumentSocketCredential) and each
+// TimeSignIn, and a sign-in's read in signInLogin, whoever calls it) and each
 // gate (refuseLimitedToken, gateRouteScopes) adds the time it took to the request's authTime, and
 // the request is observed once, however many of them it went through. A gate's time holds the
 // resolution it makes; a span inside another span adds nothing of its own, so no time is counted
@@ -95,9 +95,9 @@ type authTime struct {
 type authTimeKey struct{}
 
 // authTimeOf is the authTime of the request whose context ctx is, or nil for a context that
-// carries none: a server with no registry, a socket's check (whileCallerResolves), or work no
-// request started. Every method of a nil *authTime does nothing, so a caller adds to what it is
-// given without asking first.
+// carries none or a nil one: a server with no registry, a socket's check (whileCallerResolves,
+// observeUpgradeAuth), or work no request started. Every method of a nil *authTime does nothing,
+// so a caller adds to what it is given without asking first.
 func authTimeOf(ctx context.Context) *authTime {
 	timed, _ := ctx.Value(authTimeKey{}).(*authTime)
 	return timed

@@ -1788,10 +1788,12 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // fifteen seconds, so a check each second (defaultCredentialCheck) costs the page no frame. It
 // reads the process's identity cache and a broker token's kept answer, so it costs no statement
 // and no introspection while the entry it reads stands. The document socket's read of its
-// credential's project (readsRoom), which is statements, runs once each roomReadInterval
-// (roomReadDue), on a goroutine of its own, at most one at a time: the checks of the credential
-// go on each second while it runs, and the wake at a broker token's kept answer's end too, and its
-// answer closes the socket as a check's refusal would.
+// credential's project (readsRoom), which is statements, runs on a timer of its own, once each
+// roomReadInterval from the upgrade, which read the project itself, on a goroutine of its own and
+// at most one at a time. The checks go on each second while it runs, and the wake at a broker
+// token's kept answer's end too, and a check that is held delays neither its start nor its answer,
+// which closes the socket as a check's refusal would. One check runs at a time: while a check's
+// answer is pending the loop takes no check tick.
 //
 // A check, and a project read, that has not answered within socketCheckBound on the real clock
 // closes the socket for a reopen (errCheckPastBound), whatever it waits on: a joined identity
@@ -1890,6 +1892,16 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			if kept != nil {
 				next = s.clock().Now().Add(s.deps.CredentialCheck)
 			}
+			// The project read's timer is armed before the checks', so where a read and a check
+			// fall at one moment the read's fires first on a clock that fires a moment's timers in
+			// the order they were armed, as the fake a test moves does.
+			var reads clock.Timer
+			var readDue <-chan time.Time
+			if readsRoom != nil {
+				reads = s.clock().NewTimer(roomReadInterval)
+				defer reads.Stop()
+				readDue = reads.C()
+			}
 			checks := s.clock().NewTimer(s.deps.CredentialCheck)
 			defer checks.Stop()
 			wakeAtKeptEnd := func() {
@@ -1920,12 +1932,34 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				}
 			}
 			wakeAtKeptEnd()
-			// roomRead is the answer of the project read in flight, and nil while none is.
-			var roomRead chan error
+			// roomRead is the answer of the project read in flight, nil while none is; readFrom is
+			// when that read began, and readLate whether its timer fired while it was in flight.
+			var roomRead <-chan error
+			var readFrom time.Time
+			var readLate bool
+			readIsDue := func() {
+				if roomRead != nil {
+					readLate = true
+					return
+				}
+				readFrom = s.clock().Now()
+				reads.ResetAt(readFrom.Add(roomReadInterval))
+				s.roomReadsStarted.Add(1)
+				// A mark of its own for the pool, since the checks go on beside it.
+				roomRead = s.startBoundedCheck(check.WithContext(poolguard.ForConcurrentWorker(check.Context())), readsRoom)
+			}
+			// checked is the answer of the check in flight, nil while none is.
+			var checked <-chan error
 			for {
+				var tick <-chan time.Time
+				if checked == nil {
+					tick = checks.C()
+				}
 				select {
 				case <-ctx.Done():
 					return
+				case <-readDue:
+					readIsDue()
 				case err := <-roomRead:
 					roomRead = nil
 					s.roomReadsAnswered.Add(1)
@@ -1933,7 +1967,18 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 						closeFor(err)
 						return
 					}
-				case <-checks.C():
+					if readLate {
+						readLate = false
+						reads.ResetAt(readFrom.Add(roomReadInterval))
+					}
+				case <-tick:
+					// A read due at this check's moment starts before the check, so each check
+					// counted in heartbeatChecks has started every read due by its moment.
+					select {
+					case <-readDue:
+						readIsDue()
+					default:
+					}
 					if kept != nil {
 						checkedFrom = s.clock().Now()
 						next = checkedFrom.Add(s.deps.CredentialCheck)
@@ -1942,15 +1987,11 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 					// The check resolves the admission's credential from a detached copy of
 					// the request, which for a broker-issued token asks the broker's answer
 					// alone rather than the proof the upgrade already spent
-					// (brokerTokenCheck).
-					err := s.boundedCheck(check, stillResolves)
-					if err == nil && readsRoom != nil && roomRead == nil && s.roomReadDue(check) {
-						s.roomReadsStarted.Add(1)
-						roomRead = make(chan error, 1)
-						// A mark of its own for the pool, since the checks go on beside it.
-						read := check.WithContext(poolguard.ForConcurrentWorker(check.Context()))
-						go func(answer chan<- error) { answer <- s.boundedCheck(read, readsRoom) }(roomRead)
-					}
+					// (brokerTokenCheck). Its context is the socket's child, so a close the
+					// project read decides ends it.
+					checked = s.startBoundedCheck(check, stillResolves)
+				case err := <-checked:
+					checked = nil
 					s.heartbeatChecks.Add(1)
 					if err != nil {
 						closeFor(err)
@@ -2021,6 +2062,14 @@ func (s *server) boundedCheck(r *http.Request, check func(*http.Request) error) 
 	}
 }
 
+// startBoundedCheck runs boundedCheck of r and check on a goroutine of its own and answers the
+// channel its answer comes on, so the socket's loop takes other answers while it waits.
+func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) error) <-chan error {
+	answered := make(chan error, 1)
+	go func() { answered <- s.boundedCheck(r, check) }()
+	return answered
+}
+
 // errCredentialExpired is the cause whileCallerResolves cancels a socket's context with once the
 // credential its upgrade carried has expired (identity.ErrCredentialExpired). ygo reads CloseCode
 // off the cause and sends the document socket's peer that close frame, and the live socket reads
@@ -2046,8 +2095,17 @@ func (credentialExpired) CloseCode() (int, string) {
 // header. With no identity configured it is 500 IDENTITY_ERROR. It is the one read of a sign-in
 // that the API's caller (optionalActor), the document socket's credential rule
 // (refuseDocumentSocketCredential), that socket's checks (documentSocketStillResolves) and its
-// project reads (signInStillReadsRoom) make.
+// project reads (signInStillReadsRoom) make, and it is a span of the request's time on
+// authentication under the browser credential it reads (authTime): inside a caller's own span it
+// adds nothing, and on a check's request, which carries none, it times nothing. It names the
+// credential before it refuses a server with no identity, so that upgrade's time is observed too.
+// It repeats TimeSignIn's span rather than calling it, which names the credential and calls Login
+// on one Identity it is given.
 func (s *server) signInLogin(r *http.Request) (string, error) {
+	timed := authTimeOf(r.Context())
+	timed.start()
+	defer timed.stop()
+	timed.name(credentialSignIn, s.deps.Identity, r)
 	if s.deps.Identity == nil {
 		return "", errorf(apicode.IdentityError, "identity service unavailable")
 	}
@@ -2058,8 +2116,8 @@ func (s *server) signInLogin(r *http.Request) (string, error) {
 // still resolves, the sign-in cookie or, under DISPATCH_IDENTITY=iap, the upgrade's IAP assertion,
 // and whether the person it names still reads the project of the room's document (roomReadBy), the
 // rule the socket was opened by (seenDocumentSocket). It is the project read of a socket no
-// broker-issued token opened (documentSocketStillReadsRoom), at the first check from each
-// roomReadInterval on (roomReadDue), while the checks between resolve the credential alone from
+// broker-issued token opened (documentSocketStillReadsRoom), once each roomReadInterval
+// (whileCallerResolves), while the checks between resolve the credential alone from
 // the process's identity cache (documentSocketStillResolves): so a revoked sign-in closes the
 // socket within the credential's bound, and a lost read of the project at the interval after it,
 // with no statement at the checks between. The api package admits such a socket by that
@@ -2083,44 +2141,10 @@ func (s *server) signInStillReadsRoom(r *http.Request) error {
 
 // roomReadInterval is how often an open document socket reads whether the credential that admitted
 // it still reads the project of the room's document (documentSocketStillReadsRoom): fifteen
-// seconds. The project read is statements, so it keeps that pace beside the checks, which judge
-// the credential every CredentialCheck from memory.
+// seconds from the upgrade, which read the project itself, on a timer of its own
+// (whileCallerResolves). The project read is statements, so it keeps that pace beside the checks,
+// which judge the credential every CredentialCheck from memory.
 const roomReadInterval = 15 * time.Second
-
-// roomReadPaceKey is the request-context key of a document socket's roomReadPace.
-type roomReadPaceKey struct{}
-
-// roomReadPace is when a document socket next starts a read of its credential's project
-// (roomReadDue). Only the socket's one check loop reads and writes it (whileCallerResolves), so it
-// needs no lock.
-type roomReadPace struct{ next time.Time }
-
-// paceRoomReads puts a fresh roomReadPace on each document socket's request, outside
-// whileCallerResolves so its checks' copy of the request carries it, due one roomReadInterval
-// after the upgrade, which read the project itself (seenDocumentSocket). It is on the server's
-// clock, as the checks are.
-func (s *server) paceRoomReads(handler http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		pace := &roomReadPace{next: s.clock().Now().Add(roomReadInterval)}
-		handler(w, r.WithContext(context.WithValue(r.Context(), roomReadPaceKey{}, pace)))
-	}
-}
-
-// roomReadDue answers whether a document socket's check starts a read of the project of its room
-// now: at the first check from each roomReadInterval on, and then not again before the next. A
-// request with no roomReadPace, which the mounted chain never sends, reads it at every check.
-func (s *server) roomReadDue(r *http.Request) bool {
-	pace, ok := r.Context().Value(roomReadPaceKey{}).(*roomReadPace)
-	if !ok {
-		return true
-	}
-	now := s.clock().Now()
-	if now.Before(pace.next) {
-		return false
-	}
-	pace.next = now.Add(roomReadInterval)
-	return true
-}
 
 // apiError is a refusal a handler returns rather than writes: its code, which carries the name
 // and the status each version answers it with, and its message. writeHandlerError writes it for

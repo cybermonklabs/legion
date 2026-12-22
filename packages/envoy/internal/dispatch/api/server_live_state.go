@@ -40,10 +40,11 @@ type serverLiveState struct {
 	// check before it checks its caller, so an armed check does not show that the one before has
 	// returned.
 	heartbeatChecks atomic.Int64
-	// roomReadsStarted counts the document sockets' project reads that have started, each before
-	// its check is counted in heartbeatChecks, and roomReadsAnswered those whose answer reached
-	// their socket's checks (whileCallerResolves). Only a test reads them: the read runs beside
-	// the checks, so a finished check does not show what its read answered.
+	// roomReadsStarted counts the document sockets' project reads that have started, each on its
+	// read timer, which fires before a check at its moment is counted in heartbeatChecks, and
+	// roomReadsAnswered those whose answer reached their socket's loop (whileCallerResolves). Only a
+	// test reads them: the read runs beside the checks, so a finished check does not show what its
+	// read answered.
 	roomReadsStarted  atomic.Int64
 	roomReadsAnswered atomic.Int64
 	// testHooks carries every test hook to every process serving the database

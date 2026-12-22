@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // whoamiTarget is the route the rows below send each credential to: it resolves its caller once
@@ -584,4 +585,160 @@ func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 		t.Fatalf("TimeSignIn on an unwrapped request = %q, %v; want %q, nil", got, err, person)
 	}
 	requireAuthMoved(t, "TimeSignIn without TimeAuth", before, authCounts(t, registry), map[authCredential]int64{})
+}
+
+// authSpent is what timed has spent so far, how many of its spans are open and the credential it
+// is labelled with.
+func authSpent(timed *authTime) (time.Duration, int, authCredential) {
+	timed.mu.Lock()
+	defer timed.mu.Unlock()
+	return timed.spent, timed.open, timed.credential
+}
+
+// sessionCookie is a session cookie naming person, as a sign-in issues one, for a row that reads
+// only whether a request presents one (auth.HasSessionCookie).
+func sessionCookie(t testing.TB, person string) *http.Cookie {
+	t.Helper()
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(person, 1, testSigningKey, false))
+	if err != nil {
+		t.Fatalf("parse the session cookie: %v", err)
+	}
+	return cookie
+}
+
+// passTime lets d pass on a testwait.Bubble's clock, which authTime's spans read (time.Now). The
+// spans arm no timer, so nothing else of the bubble runs while it passes.
+func passTime(t testing.TB, d time.Duration) {
+	t.Helper()
+	testwait.Idle(t, d, "authTime's spans read time.Now and arm no timer of their own, so this span is the only time that passes")
+}
+
+// A span of authentication work that starts while another is open adds nothing of its own: the
+// outer span's time holds it, counted once when the outer span stops, and a span after them adds
+// its own. The spans read the real clock, which only a testwait.Bubble's own clock moves here.
+//
+// Control: a stop that adds its span's time whether or not another is still open fails at the
+// inner span's stop.
+func TestAnAuthSpanInsideAnotherAddsNothingOfItsOwn(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		timed := &authTime{}
+		timed.start()
+		passTime(t, time.Second)
+		timed.start()
+		passTime(t, 2*time.Second)
+		timed.stop()
+		if spent, open, _ := authSpent(timed); spent != 0 || open != 1 {
+			t.Fatalf("after the inner span's stop the request had spent %s with %d spans open, want nothing until the outer span stops, and that one open", spent, open)
+		}
+		passTime(t, 4*time.Second)
+		timed.stop()
+		if spent, open, _ := authSpent(timed); spent != 7*time.Second || open != 0 {
+			t.Fatalf("after the outer span's stop the request had spent %s with %d spans open, want 7s, the outer span's whole time, and none open", spent, open)
+		}
+		timed.start()
+		passTime(t, time.Second)
+		timed.stop()
+		if spent, _, _ := authSpent(timed); spent != 8*time.Second {
+			t.Fatalf("after a later span of 1s the request had spent %s, want 8s", spent)
+		}
+	})
+}
+
+// A request's time is observed under the credential its first resolution named: a later
+// resolution that names another, as a sign-in read after a shared token's names a cookie, leaves
+// the label as it was.
+//
+// Control: a name that labels the request whatever named it before counts it under cookie.
+func TestTheFirstResolutionNamesTheAuthCredential(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	timed := &authTime{seconds: registerAuthSeconds(registry)}
+	signedIn := httptest.NewRequest(http.MethodGet, whoamiTarget, nil)
+	signedIn.AddCookie(sessionCookie(t, documentSocketPerson))
+	before := authCounts(t, registry)
+	timed.name(credentialSharedToken, nil, nil)
+	timed.name(credentialSignIn, identity.CookieIdentity{}, signedIn)
+	timed.observe()
+	requireAuthMoved(t, "a request named a shared token's, then a sign-in's", before, authCounts(t, registry), map[authCredential]int64{authSharedToken: 1})
+}
+
+// Every method of a nil *authTime does nothing, which the socket checks rest on: the request a
+// check resolves carries none, or a nil one (observeUpgradeAuth), and the reads it shares with a
+// request, signInLogin among them, open, name and close their span on whatever it carries.
+//
+// Control: start without its nil guard panics.
+func TestANilAuthTimeDoesNothing(t *testing.T) {
+	t.Parallel()
+	carried := authTimeOf(context.WithValue(context.Background(), authTimeKey{}, (*authTime)(nil)))
+	if carried != nil {
+		t.Fatalf("authTimeOf a context holding a nil *authTime = %p, want nil", carried)
+	}
+	carried.start()
+	carried.name(credentialSharedToken, nil, nil)
+	carried.stop()
+	carried.observe()
+}
+
+// sleepingSignIn is a sign-in whose every read takes two seconds of the bubble t runs in and
+// resolves person.
+type sleepingSignIn struct {
+	person string
+	t      testing.TB
+}
+
+func (s *sleepingSignIn) Login(*http.Request) (string, error) {
+	passTime(s.t, 2*time.Second)
+	return s.person, nil
+}
+
+// signInLogin times its own read of the sign-in, so each of its callers is timed without a span of
+// its own: a request's resolution (optionalActor, inside its span), the document socket's
+// credential rule (refuseDocumentSocketCredential), and the socket checks, whose request carries a
+// nil *authTime. The sign-in takes two seconds of a testwait.Bubble's clock. (a) A request with a
+// session cookie and a fresh authTime spends those two seconds, labelled cookie. (b) Inside an
+// outer span already named shared_token, with a second before and one after, it spends four,
+// still labelled shared_token. (c) A request carrying a nil *authTime is answered.
+//
+// Control: signInLogin that names no credential leaves (a) labelled with none, so it is never
+// observed.
+func TestSignInLoginTimesItsReadOnceWhereverItIsCalled(t *testing.T) {
+	t.Parallel()
+	const person = "alice@d.example"
+	signIn := &sleepingSignIn{person: person}
+	served := directServer(Deps{Identity: signIn})
+	cookie := sessionCookie(t, person)
+	signedIn := func(timed *authTime) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, whoamiTarget, nil)
+		r.AddCookie(cookie)
+		return r.WithContext(context.WithValue(r.Context(), authTimeKey{}, timed))
+	}
+	testwait.Bubble(t, func(t testing.TB) {
+		signIn.t = t
+		alone := &authTime{}
+		if login, err := served.signInLogin(signedIn(alone)); err != nil || login != person {
+			t.Fatalf("signInLogin of a request with a fresh authTime = %q, %v; want %q", login, err, person)
+		}
+		if spent, open, credential := authSpent(alone); spent != 2*time.Second || open != 0 || credential != authCookie {
+			t.Fatalf("(a) a sign-in read alone spent %s with %d spans open, labelled %q, want 2s, none open, labelled %q", spent, open, credential, authCookie)
+		}
+
+		nested := &authTime{}
+		r := signedIn(nested)
+		nested.start()
+		nested.name(credentialSharedToken, nil, r)
+		passTime(t, time.Second)
+		if login, err := served.signInLogin(r); err != nil || login != person {
+			t.Fatalf("signInLogin inside an outer span = %q, %v; want %q", login, err, person)
+		}
+		passTime(t, time.Second)
+		nested.stop()
+		if spent, open, credential := authSpent(nested); spent != 4*time.Second || open != 0 || credential != authSharedToken {
+			t.Fatalf("(b) an outer span around a sign-in read spent %s with %d spans open, labelled %q, want 4s, none open, labelled %q", spent, open, credential, authSharedToken)
+		}
+
+		if login, err := served.signInLogin(signedIn(nil)); err != nil || login != person {
+			t.Fatalf("(c) signInLogin of a request carrying a nil *authTime = %q, %v; want %q", login, err, person)
+		}
+	})
 }

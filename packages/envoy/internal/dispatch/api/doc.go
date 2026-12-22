@@ -177,9 +177,11 @@
 // token the secrets broker issued under DPoP, whose connection is read-only for its whole life; it
 // reads no other Authorization header. During the connection it rechecks only the credential that
 // admitted it, once a second, and reads whether that credential still sees the document's project
-// once each fifteen seconds. A room of a document of a project that credential cannot see answers
-// 404 as a room no document has, and an open socket whose credential can no longer see the project
-// closes within fifteen seconds, at the first project read after.
+// once each fifteen seconds, on a timer of its own whatever check is held. A room of a document
+// of a project that credential cannot see answers 404 as a room no document has, and an open
+// socket whose credential can no longer see the project closes at the first project read after
+// the change, or at that read's bound with code 4412: within roomReadInterval plus
+// socketCheckBound (defaultSocketCheckBound, three seconds), about eighteen seconds.
 //
 // # Live socket: subscriptions and close codes
 //
@@ -284,6 +286,9 @@
 // A broker-issued token's socket also closes with 4001 and reason credential expired when its
 // check has no broker answer one CredentialCheck past the verifier's kept answer
 // (callerStillResolves and ciphertoken.Verifier.LiveKeptUntil).
+// Any socket closes so too when a check has no answer within socketCheckBound
+// (errCheckPastBound), and when a check's identity reads answered too late to hand on
+// (identity.ErrStaleAnswer).
 //
 // The socket closes with 1012 on restart, 1008 when the caller no longer resolves and 1013 when
 // the hub queue fills.

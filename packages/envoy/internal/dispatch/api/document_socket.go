@@ -33,10 +33,8 @@ const docSocketCredentialRefusal = "the document socket takes a sign-in, or an a
 //   - the access-log line, which names the caller the layers inside it decided;
 //   - the process name (nameDocumentSocketProcess), set before any layer inside it answers, so
 //     every answer the api package writes for the socket names the process that wrote it;
-//   - the pace of the checks' project reads (paceRoomReads), outside the checks so the request
-//     they copy carries it;
 //   - a broker-issued token's record of the verifier's kept answer (trackBrokerSocketKept),
-//     outside the checks for the same reason;
+//     outside the checks so the request they copy carries it;
 //   - the upgrade's time on authentication (timeAuth), which the layers inside add to;
 //   - the broker token's decision (decideBrokerToken), made once for the request, since its
 //     proof is single use, which keeps the end of the answer its verification read
@@ -51,11 +49,12 @@ const docSocketCredentialRefusal = "the document socket takes a sign-in, or an a
 //     the caller is decided, since the upgraded request runs for the socket's whole life;
 //   - the checks (whileCallerResolves), which ask each CredentialCheck, a second, whether the
 //     credential that admitted the socket still resolves (documentSocketStillResolves), waking at
-//     a broker token's kept answer's end, and once each roomReadInterval, beside them, whether it
-//     still reads the project of the socket's room (documentSocketStillReadsRoom). They sit inside
-//     the credential rule and the caller's decision, so the request they copy carries the caller
-//     they decided (documentSocketReaderKey), and outside the sight gate, so the request they copy
-//     carries no viewer and each check reads what that caller sees now;
+//     a broker token's kept answer's end, and, on a timer of their own each roomReadInterval,
+//     beside them, whether it still reads the project of the socket's room
+//     (documentSocketStillReadsRoom). They sit inside the credential rule and the caller's
+//     decision, so the request they copy carries the caller they decided
+//     (documentSocketReaderKey), and outside the sight gate, so the request they copy carries no
+//     viewer and each check reads what that caller sees now;
 //   - the sight gate (holdToSight's until-private rule), which reads what the credential that
 //     admitted the socket sees (documentSocketViewer) and refuses a restricted member, since what
 //     the socket relays is held to no viewer yet. It judges the upgrade alone, as the live
@@ -71,12 +70,12 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	if named, ok := socket.(interface{ ProcessName() string }); ok {
 		process = named.ProcessName()
 	}
-	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, s.paceRoomReads(
+	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process,
 		s.trackBrokerSocketKept(s.timeAuth(s.decideBrokerToken(trackTransactions(
 			s.refuseDocumentSocketCredential(s.refuseUnstorableParameters(documentSocketPattern,
 				s.decideDocumentSocketCaller(observeUpgradeAuth(s.whileCallerResolves(s.documentSocketStillResolves, s.documentSocketStillReadsRoom,
 					s.holdUntilPrivate("GET "+documentSocketPattern, s.documentSocketViewer, s.writeHandlerError,
-						s.seenDocumentSocket(socket))))))))))))), s.clock(), s.deps.Logger)
+						s.seenDocumentSocket(socket)))))))))))), s.clock(), s.deps.Logger)
 }
 
 // documentSocketReaderKey carries, on a document socket's request, the caller whose sight decides
@@ -182,7 +181,7 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 // service's own conditions let the socket write, and whose sight is that person's browser's
 // (model.BrowserActor), which the project check reads the room's project by (seenDocumentSocket).
 // A token's caller is handed on by decideDocumentSocketCaller. The read of the sign-in is the
-// upgrade's time on authentication (authTime), under the browser credential it reads
+// upgrade's time on authentication, timed by signInLogin under the browser credential it reads
 // (signInCredential), as the token's decision and its gate are.
 func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.HandlerFunc {
 	token := s.refuseLimitedToken(documentSocketRoute, apiRoute{}, func(w http.ResponseWriter, r *http.Request) {
@@ -196,11 +195,7 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 			return
 		}
 		_, bearer := auth.BearerToken(r)
-		timed := authTimeOf(r.Context())
-		timed.start()
-		timed.name(credentialSignIn, s.deps.Identity, r)
 		login, err := s.signInLogin(r)
-		timed.stop()
 		if err != nil {
 			if bearer {
 				writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)

@@ -413,15 +413,16 @@ func driveHeartbeats(t *testing.T, fake *clocktest.Fake, first time.Time, n int,
 // checkedThrough moves fake through n checks of the sockets open from first, every apart, one at a
 // time as driveHeartbeats moves them, and answers the check after them. After each move it waits
 // until every one of those sockets' checks there has returned, by the server's count of finished
-// checks (server.heartbeatChecks), and every project read a check started has answered
-// (server.roomReadsAnswered against server.roomReadsStarted). driveHeartbeats returns once one
-// socket has armed the check after, and a socket arms it before it checks the one before, so that
-// check may still be running; a project read runs beside the checks and answers later still
-// (whileCallerResolves). A row that moves on before they return has a check or a read read its next
-// change a check early, has a broker-issued token's check that waits for the broker reach its
-// deadline (brokerTokenStillLive) and close the sound socket for a reopen, or has the next check
-// due a project read skip it, since one read runs at a time. The counts are read before each move,
-// so the row calls it with no check running.
+// checks (server.heartbeatChecks), and every project read started by then, whose timer fires before
+// a check at its moment is counted, has answered (server.roomReadsAnswered against
+// server.roomReadsStarted). driveHeartbeats returns once one socket has armed the check after, and
+// a socket arms it before it checks the one before, so that check may still be running; a project
+// read runs beside the checks and answers later still (whileCallerResolves). A row that moves on
+// before they return has a check or a read read its next change a check early, has a
+// broker-issued token's check that waits for the broker reach its deadline (brokerTokenStillLive)
+// and close the sound socket for a reopen, or has a read due at the next check find the one before
+// still in flight and start late, since one read runs at a time. The counts are read before each
+// move, so the row calls it with no check running.
 func checkedThrough(t *testing.T, served *server, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
 	t.Helper()
 	at := first
