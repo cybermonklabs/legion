@@ -13,10 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const receiptNeed = "11"
@@ -70,26 +68,6 @@ type receiptDebt struct {
 	epoch    int64
 	rawSeq   int64
 	delivery string
-}
-
-// A gap for a receipt without a name cannot say which required check it may change. A context whose
-// every uncovered receipt is a commit status's holds only that status (Gap.FromStatus), which the
-// check selection leaves out (Head.Checks).
-func (h *Head) readReceiptGaps(ctx context.Context, q store.Queryer, repo, sha string) error {
-	gaps, err := collect(ctx, q, `select context, bool_and(kind = $3) from ci_receipt_uncovered
-		where repo = lower($1) and head_sha = $2 group by context order by context`,
-		func(g *Gap) []any { return []any{&g.Name, &g.FromStatus} }, repo, sha, contracts.GithubStatusKind)
-	if err != nil {
-		return err
-	}
-	for _, gap := range gaps {
-		gap.Reason = GapCICopyNotApplied
-		h.Missing = append(h.Missing, gap)
-		if gap.Name != "" {
-			h.Statuses = slices.DeleteFunc(h.Statuses, func(st cievidence.Status) bool { return st.Context == gap.Name })
-		}
-	}
-	return nil
 }
 
 // Only a usable answer that the CI projection accepted may cover a receipt. An absent status

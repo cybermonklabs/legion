@@ -77,10 +77,12 @@ func (rig *readerRig) read(t *testing.T, o lanerepair.Object) ([]lanerepair.Answ
 	return reader(t.Context(), rig.client, "ghs_repair", o)
 }
 
-// Readers holds one reader for each kind the repair reads, the check run's being lanerepair's.
+// Readers holds one reader for each kind the repair reads, the check run's being lanerepair's, and
+// a workflow job's for a receipt whose copy Dispatch has not applied.
 func TestReadersHoldOneReaderOfEachRepairKind(t *testing.T) {
 	readers := Readers()
-	want := []string{contracts.GithubCheckRun, contracts.GithubCheckSuite, contracts.GithubStatusKind, contracts.GithubWorkflowRun, lanerepair.SuiteRuns}
+	want := []string{contracts.GithubCheckRun, contracts.GithubCheckSuite, contracts.GithubStatusKind, contracts.GithubWorkflowRun,
+		contracts.GithubWorkflowJob, lanerepair.SuiteRuns}
 	if got := slices.Sorted(maps.Keys(readers)); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
 		t.Fatalf("Readers holds %v, want %v", got, want)
 	}

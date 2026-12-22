@@ -355,10 +355,7 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	}
 	head.StatusOnly = head.Known && !checksKnown
 	if err := head.readGaveUp(ctx, q, repo, sha, held); err != nil {
-		return Head{}, fmt.Errorf("cievents: read the given-up repairs of %s@%s: %w", repo, sha, err)
-	}
-	if err := head.readReceiptGaps(ctx, q, repo, sha); err != nil {
-		return Head{}, fmt.Errorf("cievents: read the receipt gaps of %s@%s: %w", repo, sha, err)
+		return Head{}, fmt.Errorf("cievents: read the given-up repairs and receipt gaps of %s@%s: %w", repo, sha, err)
 	}
 	// The lane's holds follow the record's own gaps, so a name's own gap is the one Touched answers,
 	// and the lane's own gap comes last. The head's hold is a status's (Gap.FromStatus) where only
@@ -376,15 +373,25 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	return head, nil
 }
 
-// headGaveUp reads the objects of head $2 of repository $1 whose repair gave up. It reads only that
-// head's rows of the record (TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows).
-const headGaveUp = `select distinct kind, object_id, object_name, suite_id from ci_repair_needs
-	where lower(repo) = lower($1) and head_sha = $2 and gave_up_at <= now()
-	order by kind, object_id, object_name`
+// headGaveUp reads, in one statement, the objects of head $2 of repository $1 whose repair gave up
+// ('gave_up' rows) and the contexts of its receipts whose copy Dispatch has not applied ('receipt'
+// rows, ci_receipt_uncovered), each with whether a commit status's receipts alone hold it. It reads
+// only that head's rows of the record (TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows).
+const headGaveUp = `select 'gave_up', kind, object_id, object_name, suite_id, false from (
+		select distinct kind, object_id, object_name, suite_id from ci_repair_needs
+		where lower(repo) = lower($1) and head_sha = $2 and gave_up_at <= now()) given
+	union all
+	select 'receipt', '', 0, context, 0, bool_and(kind = '` + contracts.GithubStatusKind + `') from ci_receipt_uncovered
+		where repo = lower($1) and head_sha = $2 group by context
+	order by 1, 2, 3, 4`
 
 // readGaveUp adds a GapRepairGaveUp gap for each object of the head whose repair gave up: a status
 // context touches its own name; a run its own name where the head holds it named, else its suite's
-// names; any other object its suite's names, or every name where it names no suite.
+// names; any other object its suite's names, or every name where it names no suite. It adds a
+// GapCICopyNotApplied gap for each context of a receipt whose copy Dispatch has not applied: a
+// receipt without a name cannot say which required check it may change, so it touches every name;
+// a context whose every such receipt is a commit status's holds only that status (Gap.FromStatus),
+// and Statuses serves no status of it until the receipt is answered.
 func (h *Head) readGaveUp(ctx context.Context, q store.Queryer, repo, sha string, held []runRow) error {
 	rows, err := q.Query(ctx, headGaveUp, repo, sha)
 	if err != nil {
@@ -392,10 +399,18 @@ func (h *Head) readGaveUp(ctx context.Context, q store.Queryer, repo, sha string
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var kind, name string
+		var source, kind, name string
 		var id, suite int64
-		if err := rows.Scan(&kind, &id, &name, &suite); err != nil {
+		var statusReceipt bool
+		if err := rows.Scan(&source, &kind, &id, &name, &suite, &statusReceipt); err != nil {
 			return err
+		}
+		if source == "receipt" {
+			h.Missing = append(h.Missing, Gap{Name: name, Reason: GapCICopyNotApplied, FromStatus: statusReceipt})
+			if name != "" {
+				h.Statuses = slices.DeleteFunc(h.Statuses, func(status cievidence.Status) bool { return status.Context == name })
+			}
+			continue
 		}
 		gap := Gap{SuiteID: suite, Name: name, Reason: GapRepairGaveUp, FromStatus: kind == contracts.GithubStatusKind}
 		if kind == contracts.GithubCheckRun {
