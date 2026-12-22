@@ -207,7 +207,8 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 	prefix := plaintext[len(PersonalAgentTokenPrefix) : len(PersonalAgentTokenPrefix)+agentTokenPrefixLength]
 	arguments := []any{actor.ID, input.Name, hash[:], prefix, scopes}
 	if !readOnly {
-		arguments = append(arguments, projects)
+		arguments = append(arguments, []string{})
+		_ = projects
 	}
 	if input.ExpiresAt != nil {
 		arguments = append(arguments, *input.ExpiresAt)
