@@ -2,7 +2,13 @@ import { expect, test } from "bun:test";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
-import { type WitnessCase, witnessCases, witnessControls } from "../witness/cases";
+import {
+  orderedListItemKeptWhy,
+  ruleOnlyItemKeptWhy,
+  type WitnessCase,
+  witnessCases,
+  witnessControls,
+} from "../witness/cases";
 import { resultFailures, rowExpectation } from "../witness/expectations";
 import { judged, misplaced, named, rowsOf } from "./witness-rows";
 
@@ -25,20 +31,17 @@ function itemWithout(tree: DocumentJSON, text: string, box = true): DocumentJSON
   return visit(tree);
 }
 
-const orderedListAtMain =
-  "as at main under R6: page A's edit is a paragraph delete, no edit of R1, R3 or R4; " +
-  "LINUX-3418 makes the deleted paragraph stay deleted";
-const ruleOnlyAtMain =
-  "as at main under R6: page A's edit is a paragraph delete, no edit of R1, R3 or R4; " +
-  "the item is left without its leading paragraph, out of scope (the repair child); " +
-  "LINUX-3418 makes the deleted paragraph stay deleted";
-
 /** Each list-item case whose deleted paragraph `main` brings back, the paragraph `main` deletes,
  *  and why every row asserts `main`'s result. */
 const itemsAsAtMain = (["plain", "checked", "unchecked"] as const).flatMap((kind) => [
-  { deletedAtMain: "ALPHA", id: `L-${kind}-ordered-list-only`, kind, why: orderedListAtMain },
-  { deletedAtMain: "ALPHA", id: `L-${kind}-ordered-list-siblings`, kind, why: orderedListAtMain },
-  { deletedAtMain: "BRAVO", id: `L-${kind}-rule-only`, kind, why: ruleOnlyAtMain },
+  { deletedAtMain: "ALPHA", id: `L-${kind}-ordered-list-only`, kind, why: orderedListItemKeptWhy },
+  {
+    deletedAtMain: "ALPHA",
+    id: `L-${kind}-ordered-list-siblings`,
+    kind,
+    why: orderedListItemKeptWhy,
+  },
+  { deletedAtMain: "BRAVO", id: `L-${kind}-rule-only`, kind, why: ruleOnlyItemKeptWhy },
 ]);
 
 /** Every row of `witnessCase` of one build, at the head and at the merge base. */

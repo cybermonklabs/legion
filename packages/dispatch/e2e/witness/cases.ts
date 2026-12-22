@@ -522,6 +522,18 @@ const deleteBravo: WitnessStep = {
   writer: "B",
 };
 
+/** Why every row of a list item beside an ordered list asserts `main`'s result. */
+export const orderedListItemKeptWhy =
+  "as at main under R6: page A deletes a paragraph, which y-prosemirror's diff writes as ALPHA's " +
+  "element taking BRAVO's text and block ID, beside the list-order plugin's labels; no edit of " +
+  "R1, R3 or R4; LINUX-3418's R1 makes the deleted paragraph stay deleted";
+
+/** Why every row of the only list item, beside a rule, asserts `main`'s result. */
+export const ruleOnlyItemKeptWhy =
+  "as at main under R6: page B writes its old item back after its redraw throws, no edit of R1, " +
+  "R3 or R4; the item is left without its leading paragraph, out of scope (the repair child); " +
+  "LINUX-3418 makes the deleted paragraph stay deleted";
+
 /** What `main` reads in every order of an item it brings a deleted paragraph back into, and why
  *  this release leaves it so (`keepsMainResult`): beside an ordered list, the item reads BRAVO
  *  with its box and the ordered list; as the only item beside a rule, it reads ALPHA with its
@@ -546,9 +558,7 @@ function itemAsAtMain(
     };
     return {
       atMergeBase: inEveryOrder(pageOrders, { lost: [], placement }),
-      keepsMainResult:
-        "as at main under R6: page A's edit is a paragraph delete, no edit of R1, R3 or R4; " +
-        "LINUX-3418 makes the deleted paragraph stay deleted",
+      keepsMainResult: orderedListItemKeptWhy,
     };
   }
   if (block === "rule" && place === "only") {
@@ -561,10 +571,7 @@ function itemAsAtMain(
     };
     return {
       atMergeBase: inEveryOrder(pageOrders, { lost: [], placement }),
-      keepsMainResult:
-        "as at main under R6: page A's edit is a paragraph delete, no edit of R1, R3 or R4; " +
-        "the item is left without its leading paragraph, out of scope (the repair child); " +
-        "LINUX-3418 makes the deleted paragraph stay deleted",
+      keepsMainResult: ruleOnlyItemKeptWhy,
     };
   }
   return {};
