@@ -301,7 +301,7 @@ func actorAcceptDrive(
 // actorAcceptPrediction is the write_recipients B answers the owner's step of rt with, from the
 // route's class, never from B's answer or rows; nil for a step that answers no write of its own:
 // v1's repeat, refused 409, and the replay, which answers the audience the first accept stored
-// (actorStoredAudience). At B 58d974a3 the first accept appends one message.accepted
+// (actorStoredAudience). At B da72fb0f the first accept appends one message.accepted
 // (acceptDeliveryAs, api/message_delivery.go:238 and :343), which names no attempt and is none of
 // the events the person-inbox reads take, on a direct message no outbox route reaches; v2's repeat
 // finds the attempt accepted and changes nothing (putDeliveryStateV2, api/v2_threads.go:836-846).
@@ -618,7 +618,7 @@ func actorAcceptWarnings(t *testing.T, stack *identifierRoleStack, id, step stri
 // TestActorAcceptStepsTakeTheRecipientsTheirRoutesPredict holds the owner's accept steps of each
 // delivery-acceptance row W-to-B to the write_recipients its route's class predicts
 // (actorAcceptPrediction), through the comparison the family makes of the step (actorCompareStep),
-// with the answers and window events B 58d974a3 gives them: the first accept, which appends one
+// with the answers and window events B da72fb0f gives them: the first accept, which appends one
 // message.accepted and names nobody; v2's repeat, which changes nothing; and the replay, under the
 // audience the first accept's prediction gives. Each recorded step passes and each control fails by
 // name (actorTestHoldsPrediction), and so does a replay whose first accept predicts nothing. Only
