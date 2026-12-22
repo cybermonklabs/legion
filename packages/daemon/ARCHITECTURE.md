@@ -96,16 +96,18 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The plan is the issue's `plan.md`.
   Independent tasks may merge separately. A part merges through its declaring task unless the plan explicitly gives the part a merge.
   A task can name a sub-owner for its inline parts or bind a child issue's workflow with `issue`; a binding without `owner` uses the child's architect.
-  Tasks written under a binding belong to the declaring plan, which records the binding in the same transaction as the plan version.
+  A version that binds a child can remain staged while the transfer settles. Tasks written under a binding belong to the declaring plan, which records the binding in the same transaction as the selected plan version.
   A task may repeat a role; steps with no key start their own agents, and those with the same role and key reuse one agent.
-  Testing and review follow the last implementation step; `acceptance:owner` may stand at any place, including in a task with no pull request.
-  A plan may omit testing and review. When it names them, their stored types determine what they attest; the owner's sign-off does not attest.
+  Testing and review follow the last implementation step. `acceptance:owner` is optional and may stand at any place, including in a task with no pull request. The owner's sign-off does not attest.
   An unnamed return from a test or review of its own task goes to the last prior implementation step; an unnamed return from a non-attesting step goes to the first step.
   The last implementation step's agent does the retro, or the owner if the task has no implementation step.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
   A task that needs others joins their work before its first step starts.
-  An input's pass of its own last step lets that start happen but does not make the input done: in a task with no implementation step, each testing or review step except acceptance records the input commits it read, and a failed attestation sends back only the inputs it names, then joins their corrected work again; in a task with an implementation step, those steps attest only that task's own work.
+  An input's pass of its own steps lets the dependent task start; a need alone does not attest or make the input wait for an attester.
+  In a task with no implementation step, testing and review steps record evidence only for direct needs listed in `attests` that have an implementation step. Without `attests`, those steps attest no task.
+  Testing and review in a task with implementation steps attest only that task's own work. A plan may omit attesters.
+  A failed attestation sends back only the inputs it names, then the attester joins their corrected work again.
 
 - A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
   GitHub keeps a branch and its commits after its task is stopped and removed from the plan, so a generation never gives one name twice.

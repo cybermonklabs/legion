@@ -877,6 +877,10 @@ const (
 	verifyingOverVersion = 20261221042131
 )
 
+// planTaskAttestsVersion adds plan_tasks.attests, which the current plan reader needs even
+// when it reads a fixture from before this migration.
+const planTaskAttestsVersion = 20261221101726
+
 // carriedTaskAttestationsVersion is the version of 20261221181800_carried_task_attestations, which
 // adds issue_plans.carried_task_attestations: record's reads of a plan name it (planTaskAttestations),
 // so a fixture below it that reads a plan through record applies it with the two above

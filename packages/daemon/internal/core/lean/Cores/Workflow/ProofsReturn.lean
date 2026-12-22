@@ -69,6 +69,16 @@ theorem firstIndex_spec (id : String) : ∀ (ids : List String), id ∈ ids →
       obtain ⟨k, hk, hg⟩ := firstIndex_spec id xs hm
       exact ⟨k + 1, by simp [firstIndex, hx, hk], by simpa using hg⟩
 
+theorem firstIndex_mem {id : String} : ∀ {ids : List String} {k : Nat},
+    firstIndex id ids = some k → id ∈ ids
+  | [], _, h => by simp [firstIndex] at h
+  | x :: xs, _, h => by
+    by_cases he : x = id
+    · simp [he]
+    · cases hx : firstIndex id xs with
+      | none => simp [firstIndex, he, hx] at h
+      | some k => exact List.mem_cons_of_mem _ (firstIndex_mem hx)
+
 theorem taskIndex_found {tasks : List Task} {id : String} (h : id ∈ tasks.map (·.id)) :
     (taskIndex tasks id).2 = true ∧ (taskIndex tasks id).1 < tasks.length ∧
       (tasks.getD (taskIndex tasks id).1 default).id = id := by
@@ -169,6 +179,39 @@ theorem implementationInputs_mem (tasks : List Task) (t : Task) :
       exact List.mem_map_of_mem hu
   · exact hacc
 
+theorem taskOf_found_of_ids {a b : List Task} (h : a.map (·.id) = b.map (·.id)) (id : String) :
+    (taskOf a id).2 = (taskOf b id).2 := by
+  unfold taskOf
+  rw [taskIndex_of_ids id h]
+  cases taskIndex b id with
+  | mk i ok => cases ok <;> rfl
+
+theorem integrationAttestationTargets_congr {a b : List Task} {t u : Task}
+    (hids : a.map (·.id) = b.map (·.id)) (hn : t.needs = u.needs)
+    (ht : t.attestationTargets = u.attestationTargets)
+    (hi : ∀ id, implements (taskOf a id).1 = implements (taskOf b id).1) :
+    integrationAttestationTargets a t = integrationAttestationTargets b u := by
+  cases he : u.attestationTargets with
+  | none => simp only [integrationAttestationTargets, ht.trans he, he]
+  | some explicit =>
+    simp only [integrationAttestationTargets, ht.trans he, he, hn]
+    apply List.filter_congr
+    intro id _
+    rw [taskOf_found_of_ids hids id, hi id]
+
+theorem integrationAttestationTargets_mem {tasks : List Task} {t : Task} {id : String}
+    (h : id ∈ integrationAttestationTargets tasks t) : id ∈ tasks.map (·.id) := by
+  cases ht : t.attestationTargets with
+  | none => simp [integrationAttestationTargets, ht] at h
+  | some explicit =>
+    simp only [integrationAttestationTargets, ht, List.mem_filter, Bool.and_eq_true] at h
+    have hok := h.2.2.1
+    unfold taskOf at hok
+    rw [taskIndex_eq] at hok
+    cases hi : firstIndex id (tasks.map (·.id)) with
+    | none => simp [hi] at hok
+    | some k => exact firstIndex_mem hi
+
 theorem failedInputs_mem (s : State) (t : Task) (place entry : Int64) :
     ∀ x ∈ failedInputs s t place entry, x ∈ attestedInputs s t place := by
   unfold failedInputs
@@ -193,8 +236,7 @@ theorem failedInputs_found {s : State} {t : Task} {place entry : Int64} (himp : 
   simp only [himp, Bool.false_eq_true, ↓reduceIte] at ha
   repeat' split at ha
   all_goals first
-    | exact implementationInputs_mem s.tasks t x (List.mem_filter.mp ha).1
-    | exact implementationInputs_mem s.tasks t x ha
+    | exact integrationAttestationTargets_mem (List.mem_filter.mp ha).1
     | exact absurd ha (by simp)
 
 /-! ## What `enter` writes -/

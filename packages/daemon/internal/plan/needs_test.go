@@ -204,15 +204,20 @@ func TestWaitsOfPartsAndAttestersAreCheckedForCycles(t *testing.T) {
 	fNeedsA := under("f", "", "architect")
 	fNeedsA.Attributes["needs"] = needWord("a")
 	attestation := []Block{f, mergingPart("f1"), part("f2", "implementer reviewer", "f1"), part("ft", "tester", "f1", "f2")}
+	attestation[3].Attributes["attests"] = "f1 f2"
 	topAttestation := []Block{stepsNeeding("f1", "implementer acceptance:owner"),
 		stepsNeeding("f2", "implementer reviewer", "f1"), stepsNeeding("ft", "tester acceptance:owner", "f1", "f2")}
 	topAttestation[0].Attributes["merges"] = "true"
+	topAttestation[2].Attributes["attests"] = "f1 f2"
 	inherited := []Block{stepsNeeding("a", "implementer"), fNeedsA, mergingPart("f1"),
 		stepsNeeding("x", "implementer", "f1"), stepsNeeding("t", "tester acceptance:owner", "a", "x")}
+	inherited[4].Attributes["attests"] = "a x"
 	a := stepsNeeding("a", "implementer acceptance:owner")
 	a.Attributes["merges"] = "true"
 	b := Block{ID: "b", Type: TaskBlockType, Attributes: map[string]string{"issue": "dispatch://ACME-2", "needs": needWord("a")}}
 	throughBinding := []Block{a, b, stepsNeeding("t", "tester acceptance:owner", "b")}
+	direct := stepsNeeding("t", "tester acceptance:owner", "a", "b")
+	direct.Attributes["attests"] = "a"
 	for _, tc := range []struct {
 		name  string
 		plan  []Block
@@ -237,8 +242,8 @@ func TestWaitsOfPartsAndAttestersAreCheckedForCycles(t *testing.T) {
 			[]string{"task f1 finish waits for task ft step 1 (tester) report", "task ft start waits for task f2 last-step pass", "task f2 start waits for task f1 merge"}},
 		{"a merging part inherits a wait for its task's input to be attested", inherited, "f1",
 			[]string{"task f1 finish waits for task t step 1 (tester) report", "task t start waits for task x last-step pass", "task x start waits for task f1 merge"}},
-		// Giving b a default implementation line would stop t's attestation at b and miss the cycle.
-		{"an attestation follows the input of a bound workflow with no owner attribute", throughBinding, "a",
+		{"an ordinary need through a bound workflow does not attest its input", throughBinding, "", nil},
+		{"an explicit attester needs a bound workflow blocked on the merge", []Block{a, b, direct}, "a",
 			[]string{"task a finish waits for task t step 1 (tester) report", "task b start waits for task a merge"}},
 		{"attestation can report before the merge it gates",
 			[]Block{f, mergingPart("f1"), part("f2", "implementer reviewer"), attestation[3]}, "", nil},

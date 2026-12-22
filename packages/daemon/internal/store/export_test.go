@@ -18,6 +18,7 @@ const (
 	CoreAgentWaitVersion            = coreAgentWaitVersion
 	EndedUnmergedVersion            = endedUnmergedVersion
 	VerifyingOverVersion            = verifyingOverVersion
+	PlanTaskAttestsVersion          = planTaskAttestsVersion
 	CarriedTaskAttestationsVersion  = carriedTaskAttestationsVersion
 	StartFreshVersion               = startFreshVersion
 	TaskMergerDebtsVersion          = taskMergerDebtsVersion

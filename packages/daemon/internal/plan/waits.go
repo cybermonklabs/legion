@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/core/workflow/attesttarget"
 )
 
 // WaitStep is a selected step with the type its plan or deployment gives it.
@@ -110,10 +112,12 @@ func (t waitInputTask) reportTargets(p int) []int {
 	return nil
 }
 
-func resolveWaits(tasks []Task, needs [][]int, stepsOf func(Task) []WaitStep) []waitInputTask {
+func resolveWaits(tasks []Task, stepsOf func(Task) []WaitStep) []waitInputTask {
 	input := make([]waitInputTask, len(tasks))
+	at := make(map[string]int, len(tasks))
 	needed := neededIDs(tasks)
 	for i, task := range tasks {
+		at[task.ID] = i
 		in := &input[i]
 		in.line, in.lastImplementation = stepsOf(task), -1
 		for p, step := range in.line {
@@ -123,15 +127,19 @@ func resolveWaits(tasks []Task, needs [][]int, stepsOf func(Task) []WaitStep) []
 		}
 		in.merges = TaskMerges(task, needed[task.ID], in.lastImplementation >= 0)
 	}
-	seen := make([]int, len(tasks))
-	var queue []int
-	for i := range input {
+	for i, task := range tasks {
 		in := &input[i]
-		if slices.ContainsFunc(in.line, WaitStep.Attests) {
-			if in.lastImplementation < 0 {
-				in.targets, queue = waitImplementationInputs(i, input, needs, seen, queue)
-			} else {
-				in.targets = []int{i}
+		if !slices.ContainsFunc(in.line, WaitStep.Attests) {
+			continue
+		}
+		targets := attesttarget.Direct(task.ID, in.lastImplementation >= 0, task.Attests, task.Needs, func(id string) bool {
+			j, ok := at[id]
+			return ok && input[j].lastImplementation >= 0
+		})
+		if len(targets) != 0 {
+			in.targets = make([]int, len(targets))
+			for k, id := range targets {
+				in.targets[k] = at[id]
 			}
 		}
 	}
@@ -201,30 +209,11 @@ func newWaitGraph(tasks []Task, needs [][]int, input []waitInputTask) waitGraph 
 	return g
 }
 
-func waitImplementationInputs(task int, input []waitInputTask, needs [][]int, seen, queue []int) ([]int, []int) {
-	stamp := task + 1
-	queue = append(queue[:0], needs[task]...)
-	var inputs []int
-	for head := 0; head < len(queue); head++ {
-		i := queue[head]
-		if seen[i] == stamp {
-			continue
-		}
-		seen[i] = stamp
-		if input[i].lastImplementation >= 0 {
-			inputs = append(inputs, i)
-		} else {
-			queue = append(queue, needs[i]...)
-		}
-	}
-	return inputs, queue
-}
-
 func waitReasons(tasks []Task, needs [][]int, stepsOf func(Task) []WaitStep, found *reasons) {
 	if len(tasks) < 2 {
 		return
 	}
-	g := newWaitGraph(tasks, needs, resolveWaits(tasks, needs, stepsOf))
+	g := newWaitGraph(tasks, needs, resolveWaits(tasks, stepsOf))
 	component, count := components(g.edges)
 	first, members := make([]int, count), make([]int, count)
 	for at, event := range g.events {

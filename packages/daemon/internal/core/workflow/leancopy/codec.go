@@ -669,11 +669,11 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.String(t.PullRepo)
 	w.Int64(t.PullNumber)
 	w.Bool(t.EndedUnmerged)
+	PutForward(w, t.Forward)
 	w.Bool(t.AttestationTargets != nil)
 	if t.AttestationTargets != nil {
 		leancodec.List(w, t.AttestationTargets, (*leancodec.Writer).String)
 	}
-	PutForward(w, t.Forward)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
@@ -686,19 +686,18 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), RetroHeldMovedBack: r.Bool(),
 		PassedHeadOnMain: r.Bool(), ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool(),
-		PullRepo: r.String(), PullNumber: r.Int64(), EndedUnmerged: r.Bool()}
+		PullRepo: r.String(), PullNumber: r.Int64(), EndedUnmerged: r.Bool(), Forward: GetForward(r)}
 	if r.Bool() {
 		t.AttestationTargets = leancodec.ReadList(r, (*leancodec.Reader).String)
 		if t.AttestationTargets == nil {
 			t.AttestationTargets = []string{}
 		}
 	}
-	t.Forward = GetForward(r)
 	return t
 }
 
 func MarkTask(at int64, t workflow.Task) workflow.Task {
-	targets := leancodec.MarkList(at+28, t.AttestationTargets, leancodec.MarkString)
+	targets := leancodec.MarkList(at+29, t.AttestationTargets, leancodec.MarkString)
 	if t.AttestationTargets != nil && targets == nil {
 		targets = []string{}
 	}
@@ -723,8 +722,8 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		PullRepo:                leancodec.MarkString(at+25, t.PullRepo),
 		PullNumber:              leancodec.MarkInt64(at+26, t.PullNumber),
 		EndedUnmerged:           leancodec.MarkBool(at+27, t.EndedUnmerged),
-		AttestationTargets:      targets,
-		Forward:                 MarkForward(at+29, t.Forward)}
+		Forward:                 MarkForward(at+28, t.Forward),
+		AttestationTargets:      targets}
 }
 
 func PutForward(w *leancodec.Writer, f workflow.Forward) {

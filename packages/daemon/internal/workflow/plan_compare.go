@@ -71,6 +71,8 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 	if reasons := plan.OwnershipRefusals(held, fact.Plan, given.taskDiff.Changed, fact.Giver); len(reasons) != 0 {
 		return intake.PlanRefused(reasons), nil
 	}
+	comparedHeld := attestsForComparison(held, given.stored)
+	comparedNext := attestsForComparison(fact.Plan, given.stored)
 	var running []plan.Refusal
 	for _, id := range given.taskDiff.Changed {
 		task, ok := given.stored.TaskOf(id)
@@ -99,7 +101,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 			given.changed = append(given.changed, id)
 			continue
 		}
-		if refusal := plan.RunningChange(held, fact.Plan, id); refusal != nil && !e.definesRefusedRole(*fact, given.stored, task, held) {
+		if refusal := plan.RunningChange(comparedHeld, comparedNext, id); refusal != nil && !e.definesRefusedRole(*fact, given.stored, task, comparedHeld, comparedNext) {
 			running = append(running, *refusal)
 			continue
 		}
@@ -128,7 +130,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 // (plan.RunningChange of the version with held's definition of the role). A version that runs the
 // step as another role still changes the running task beyond its text and is refused, since the
 // start the core owes names the role, and so is one whose definition leaves the step lost.
-func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.StoredPlan, task record.PlanTask, held plan.Plan) bool {
+func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.StoredPlan, task record.PlanTask, held, next plan.Plan) bool {
 	if task.State != record.TaskRunning {
 		return false
 	}
@@ -142,8 +144,8 @@ func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.Stored
 		return false
 	}
 	named := func(r plan.PlanRole) bool { return r.Name == role }
-	kept := fact.Plan
-	kept.Roles = slices.DeleteFunc(slices.Clone(fact.Plan.Roles), named)
+	kept := next
+	kept.Roles = slices.DeleteFunc(slices.Clone(next.Roles), named)
 	if i := slices.IndexFunc(held.Roles, named); i >= 0 {
 		kept.Roles = append(kept.Roles, held.Roles[i])
 	}

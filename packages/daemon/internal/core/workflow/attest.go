@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/core/workflow/attesttarget"
 )
 
 // Attestation is one step's evidence about one implementation input, as task_attestations holds
@@ -388,6 +389,13 @@ func implementationInputs(tasks []Task, t Task) []string {
 }
 
 // An ordinary need supplies work for a join, not an attestation target.
+func attestationTargets(tasks []Task, t Task, implementing bool) []string {
+	return attesttarget.Direct(t.ID, implementing, t.AttestationTargets, t.Needs, func(id string) bool {
+		u, ok := taskOf(tasks, id)
+		return ok && !u.EndedUnmerged && implements(u)
+	})
+}
+
 func attestedInputs(s State, t Task, place int64) []string {
 	if !s.Attests {
 		return nil
@@ -408,19 +416,7 @@ func plannedAttestedInputs(tasks []Task, t Task, place int64) []string {
 	if place < last {
 		return nil
 	}
-	var inputs []string
-	if last != 0 {
-		inputs = append(inputs, t.ID)
-	}
-	for _, id := range t.AttestationTargets {
-		if id == t.ID || !slices.Contains(t.Needs, id) {
-			continue
-		}
-		if input, found := taskOf(tasks, id); found && !input.EndedUnmerged {
-			inputs = append(inputs, id)
-		}
-	}
-	return inputs
+	return attestationTargets(tasks, t, last != 0)
 }
 
 // currentAttestationPass says whether a, a recorded attestation, is a pass at passedHead that its

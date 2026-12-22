@@ -23,18 +23,16 @@ import (
 )
 
 // attestationBlockIdentityStamp is the stamp of 20261221211005_attestation_block_identity, which
-// adds plan_tasks.block_id and step_starts.block_id with defaults. record's plan writes name them,
-// so a fixture that seeds through record below that stamp applies it first, out of order.
+// adds plan_tasks.block_id and step_starts.block_id.
 const attestationBlockIdentityStamp = 20261221211005
 
-// storeBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
-// conversion of legacy waits left it: every embedded migration stamped below
-// legacyAgentWaitsMigration, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. The test
-// seeds it through this release's record, whose reads of plan_tasks name the columns of
-// planColumnMigrations, so those migrations, which add columns and touch no wait, are applied too.
-// Its Migrate is the deploy of this release: it applies what the binary embeds that the database
-// lacks, and a release that ships no conversion of legacy waits embeds none of it.
+// planTaskAttestsMigration adds the plan_tasks.attests column used by the fixture's plan writer.
+const planTaskAttestsMigration = 20261221101726
+
+// storeBeforeTheLegacyWaitConversion applies the migrations below legacyAgentWaitsMigration,
+// leaving legacy waits with agent_wait_effect = 0. It also applies the later schema migrations
+// in planColumnMigrations so the fixture can use the current record reader and writer.
+// Migrate applies the wait conversion at deploy.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -76,7 +74,7 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 
 // The current reader needs these columns and tables even on the legacy rows.
 var planColumnMigrations = map[int]bool{
-	20261221042130: true, 20261221042131: true, 20261221181800: true, 20261221211005: true,
+	20261221042130: true, 20261221042131: true, planTaskAttestsMigration: true, 20261221181800: true, attestationBlockIdentityStamp: true,
 	20261222023602: true, 20261222033749: true, 20261222033750: true, 20261222034520: true, 20261222043544: true,
 	20261222052603: true, 20261222053219: true, 20261222060122: true, 20261222064132: true,
 }

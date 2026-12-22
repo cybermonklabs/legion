@@ -352,6 +352,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.PartOf, t.Branch = l.task.PartOf, l.task.Branch
 	t.Needs = slices.Clone(l.task.Needs)
+	t.AttestationTargets = l.task.Attests
 	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
 	t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
 	t.EndedUnmerged = l.task.EndedUnmerged

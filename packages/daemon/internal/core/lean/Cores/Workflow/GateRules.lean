@@ -24,11 +24,10 @@ namespace SettleAttest
 
 /-! ## What the join readers read of a task -/
 
-/-- The fields of a task the join readers read: its id, needs, line and heads, whether its steps passed, and whether it
-was carried from an ended change whose work did not merge (`endedUnmerged`, which the join's `joinIds` and the
-attesters' `attestedInputs` read). -/
-def view (u : Task) : String × List String × List LineStep × String × String × Bool × Bool :=
-  (u.id, u.needs, u.line, u.passedHead, u.joinedHead, stepsPassed u, u.endedUnmerged)
+/-- The fields that the join and attestation readers compare: the task's id, needs, line, heads, whether it passed,
+its carried mark, and its explicit attestation targets. -/
+def view (u : Task) : String × List String × List LineStep × String × String × Bool × Bool × Option (List String) :=
+  (u.id, u.needs, u.line, u.passedHead, u.joinedHead, stepsPassed u, u.endedUnmerged, u.attestationTargets)
 
 /-! ## A task whose attestation is complete -/
 

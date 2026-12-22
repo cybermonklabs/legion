@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	core "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/core/workflow/attesttarget"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -513,6 +514,32 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
 	return given, nil, nil
+}
+
+// Only selections the run uses can change the work of an existing step. The original list is
+// still written to the plan so a fresh run can read it.
+func attestsForComparison(p plan.Plan, stored *record.StoredPlan) plan.Plan {
+	var tasks []plan.Task
+	for i, task := range p.Tasks {
+		if task.Attests == nil {
+			continue
+		}
+		var targets []string
+		if stored.TaskAttestations && !stored.Implements(task.ID) && slices.ContainsFunc(stored.Steps[task.ID], record.AttestingStep) {
+			targets = attesttarget.Direct(task.ID, false, task.Attests, task.Needs, stored.Implements)
+		}
+		if targets != nil && len(targets) == len(task.Attests) {
+			continue
+		}
+		if tasks == nil {
+			tasks = slices.Clone(p.Tasks)
+		}
+		tasks[i].Attests = targets
+	}
+	if tasks != nil {
+		p.Tasks = tasks
+	}
+	return p
 }
 
 // nameClaims is issue's stored claims by name, each with its role and the key whose agent's
@@ -1032,7 +1059,7 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 			}
 		}
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
-			BlockID: blockID, BlockText: task.Text, Needs: task.Needs, Merges: task.Merges,
+			BlockID: blockID, BlockText: task.Text, Needs: task.Needs, Attests: task.Attests, Merges: task.Merges,
 			Owner: task.SubOwnerRole(), PartOf: task.PartOf, StepsByDefault: !task.NamesSteps(), State: record.TaskWaiting})
 		if task.IssueRef != "" && !task.NamesSteps() {
 			continue

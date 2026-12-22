@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/core/workflow/attesttarget"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
@@ -25,9 +26,14 @@ func AttestingStep(step PlanStep) bool {
 // task occurs once, in plan order. An implementing task's own review reads its own diff, not its
 // upstream tasks' diffs.
 func (p *StoredPlan) ImplementationInputs(task string) []string {
-	if p == nil {
+	row, ok := p.TaskOf(task)
+	if !ok {
 		return nil
 	}
+	return p.implementationInputs(row.Needs)
+}
+
+func (p *StoredPlan) implementationInputs(needs []string) []string {
 	seen := map[string]bool{}
 	inputs := map[string]bool{}
 	var visit func(string)
@@ -46,10 +52,8 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 			}
 		}
 	}
-	if row, ok := p.TaskOf(task); ok {
-		for _, need := range row.Needs {
-			visit(need)
-		}
+	for _, need := range needs {
+		visit(need)
 	}
 	var result []string
 	for _, row := range p.Tasks {
@@ -60,14 +64,22 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 	return result
 }
 
+// AttestationTargets is the work the task's attesting steps read (attesttarget.Direct).
+func (p *StoredPlan) AttestationTargets(task PlanTask) []string {
+	return p.attestationTargets(task, p.Implements(task.Task))
+}
+
+func (p *StoredPlan) attestationTargets(task PlanTask, implementing bool) []string {
+	return attesttarget.Direct(task.Task, implementing, task.Attests, task.Needs, func(id string) bool {
+		input, ok := p.TaskOf(id)
+		return ok && !input.EndedUnmerged && p.Implements(id)
+	})
+}
+
 // AttestedInputs is the work this step reads: its own implementation, once the task's last step
-// of the type implementation (StepOfPlace of the retro) is behind it, or the resolved needs of a
-// task with no implementation. A testing or review step before that step, such as a deployment's
-// critic before the implementer, reads no implementation of its task yet, whose passed head the
-// last implementation step records, so it attests nothing. The immutable run flag is the only
-// mode selector. A task carried from an ended change whose work did not merge (EndedUnmerged) is
-// no attested input, as no join reads it once its steps passed (JoinInputs): the step attests what
-// its task joined, the base where nothing merged. The workflow core's attestedInputs reads the same.
+// of type implementation is behind it, or the direct implementing needs a task lists in attests.
+// A need carried from an ended change whose work did not merge is not an attested input: the join
+// reads its base, not its work. The run's immutable flag selects this attestation mode.
 func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
@@ -80,20 +92,15 @@ func (p *StoredPlan) plannedAttestedInputs(task string, position int) []string {
 	if !ok || !AttestingStep(step) {
 		return nil
 	}
-	if p.Implements(task) {
-		if last, _ := StepOfPlace(p.Steps[task], TaskPlace{Kind: PlaceRetro}); position < last.Position {
-			return nil
-		}
-		return []string{task}
+	last, implementing := StepOfPlace(p.Steps[task], TaskPlace{Kind: PlaceRetro})
+	if implementing && position < last.Position {
+		return nil
 	}
-	var inputs []string
-	for _, id := range p.ImplementationInputs(task) {
-		if input, ok := p.TaskOf(id); ok && input.EndedUnmerged {
-			continue
-		}
-		inputs = append(inputs, id)
+	row, ok := p.TaskOf(task)
+	if !ok {
+		return nil
 	}
-	return inputs
+	return p.attestationTargets(row, implementing)
 }
 
 // CurrentAttestationPass reports whether a still applies to its input at passedHead.

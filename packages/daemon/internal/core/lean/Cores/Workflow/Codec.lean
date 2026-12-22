@@ -213,6 +213,20 @@ instance : Wire LineStep where
     pure (⟨phase, role, claim, implements, attests, type, owner, agent, claimAgent, key⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+private instance : Wire (Option (List String)) where
+  put targets rest :=
+    match targets with
+    | none => Wire.put false rest
+    | some targets => Wire.put true (Wire.put targets rest)
+  get bs := do
+    let (present, bs) ← Wire.get (α := Bool) bs
+    if present then
+      let (targets, bs) ← Wire.get (α := List String) bs
+      pure (some targets, bs)
+    else
+      pure (none, bs)
+  get_put targets rest := by cases targets <;> simp [bind, Option.bind]
+
 instance : Wire Forward where
   put x rest := Wire.put x.from <| Wire.put x.to <| Wire.put x.carries rest
   get bs := do
@@ -230,7 +244,7 @@ instance : Wire Task where
     Wire.put x.pullState <| Wire.put x.pullHead <| Wire.put x.pullMergeForward <| Wire.put x.pullMergedIntoIssueBase <|
     Wire.put x.agentHeldByChildren <| Wire.put x.retroHeldMovedBack <| Wire.put x.passedHeadOnMain <|
     Wire.put x.readCompared <| Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber <|
-    Wire.put x.endedUnmerged <| Wire.put x.forward rest
+    Wire.put x.endedUnmerged <| Wire.put x.forward <| Wire.put x.attestationTargets rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
     let (line, bs) ← Wire.get (α := List LineStep) bs
@@ -260,10 +274,11 @@ instance : Wire Task where
     let (pullNumber, bs) ← Wire.get (α := Int64) bs
     let (endedUnmerged, bs) ← Wire.get (α := Bool) bs
     let (forward, bs) ← Wire.get (α := Forward) bs
+    let (attestationTargets, bs) ← Wire.get (α := Option (List String)) bs
     pure (⟨id, line, at_, state, pass, ownersRetro, retroHeldTold, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
       pullMergedIntoIssueBase, agentHeldByChildren, retroHeldMovedBack, passedHeadOnMain, endedUnmerged, readCompared,
-      readComparedKnown, pullRepo, pullNumber, forward⟩, bs)
+      readComparedKnown, pullRepo, pullNumber, forward, attestationTargets⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 /-- Go's `putAuxiliaryRead` and `getAuxiliaryRead` (`workflow/leancopy/codec.go:1233–1257`). -/
@@ -1078,7 +1093,7 @@ instance : Mark Task where
     Mark.mark (p + 20) x.agentHeldByChildren, Mark.mark (p + 21) x.retroHeldMovedBack,
     Mark.mark (p + 22) x.passedHeadOnMain, Mark.mark (p + 27) x.endedUnmerged, Mark.mark (p + 23) x.readCompared,
     Mark.mark (p + 24) x.readComparedKnown, Mark.mark (p + 25) x.pullRepo, Mark.mark (p + 26) x.pullNumber,
-    Mark.mark (p + 29) x.forward⟩
+    Mark.mark (p + 28) x.forward, x.attestationTargets.map (Mark.mark (p + 29))⟩
 
 /-- Go's `markAuxiliaryRead` (`workflow/leancopy/codec.go:1259–1270`). -/
 instance : Mark (Option AuxiliaryRead) where

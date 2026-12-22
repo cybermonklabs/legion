@@ -31,7 +31,7 @@ const takeInPath = "/legion/v1/children/take-in"
 func newTakeInRig(t *testing.T, roots int, proxy func(*scratchDispatch) string, configure ...func(*tasksRig)) *tasksRig {
 	t.Helper()
 	bus := workflowNATS(t)
-	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: bus})
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: bus, env: createsStagedAttests})
 	proof := newLiveProofWith(t, bus, false, true)
 	r := newTasksPodRig(t, &proof, false)
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, roots, config.Project{}, nil)

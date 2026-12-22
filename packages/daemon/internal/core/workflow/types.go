@@ -231,10 +231,13 @@ type Task struct {
 	ReadComparedKnown bool
 	// PullRepo and PullNumber name the task's own pull request: the merge its move into merging takes
 	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
-	PullRepo           string
-	PullNumber         int64
+	PullRepo   string
+	PullNumber int64
+	// Forward is the loader's answer to whether only merges of main lead from one pull request
+	// head to another. From is empty where no read answered.
+	Forward Forward
+	// AttestationTargets is the task's attests list: nil or empty attests no other task.
 	AttestationTargets []string
-	Forward            Forward
 }
 
 type LineStep struct {
