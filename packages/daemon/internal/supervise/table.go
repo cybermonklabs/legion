@@ -119,7 +119,7 @@ type TaskPublished struct {
 	send       *sending
 }
 
-// TaskPublishFailed leaves the task owed: the listener did not store it for the claim's session.
+// TaskPublishFailed leaves the task owed: it was refused or the publish outcome is unknown.
 type TaskPublishFailed struct {
 	Claim      claim.Token
 	Generation uint64
@@ -1426,7 +1426,7 @@ func fillTable(t *builder) {
 	t.ignore(onPublished, noSend, unready...)
 	t.ignore(onPublished, noSend, gone...)
 
-	t.row(onRefused, "the task was not published: it waits for the next trigger, charged nothing", refused,
+	t.row(onRefused, "the publish was refused or its outcome is unknown: keep the task, charged nothing", refused,
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, StateReady, StateIdle, StateWorking)
 	t.ignore(onRefused, noSend, unready...)
 	t.ignore(onRefused, noSend, gone...)
@@ -1845,12 +1845,9 @@ func (b *builder) ignore(kind eventKind, reason string, states ...ClaimState) {
 
 // The actions. Each runs under the machine's lock, after the event passed its fences.
 
-// observe is the runtime's sweep. A live process is also the retry of a delivery that is waiting —
-// after a refused or lost publish, or a missing connection — when nothing else will come: the
-// retry is bounded by the sweep's interval and by the prompt budget, never made on the spot. A
-// working claim is sent its task as a ready one is, since the agent reads its card at its next
-// step; the sweep first asks the agent of a working claim whose turn's end may be lost whether
-// that turn is over (askTurnOver).
+// The runtime's sweep gives a task that is still waiting another chance to publish, including
+// when an earlier attempt's answer was lost. A working agent can read the card at its next step.
+// A restored working claim's sweep first asks whether its turn has ended (askTurnOver).
 func observe(m *Machine, ctx context.Context, ev Event) error {
 	return m.judge(ctx, ev.(RuntimeObservation).Observation, func(ctx context.Context) error {
 		if err := m.ensureEnrolled(ctx); err != nil {
@@ -1978,13 +1975,18 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	p := m.claim.Pending
 	p.SendFailures++
 	p.LastSendFailureAt = m.deps.Clock.Now()
-	p.LastSendError = m.logFarSideError(ctx, slog.LevelWarn, "supervise: the task was not published; the delivery waits", r.Err, "delivery", r.DeliveryID)
+	var other errOtherHolder
+	holderRefused := errors.Is(r.Err, notify.ErrNoHolder) || errors.As(r.Err, &other)
+	message := "supervise: the task publish outcome is unknown; the delivery waits"
+	if holderRefused {
+		message = "supervise: the task was not published; the delivery waits"
+	}
+	p.LastSendError = m.logFarSideError(ctx, slog.LevelWarn, message, r.Err, "delivery", r.DeliveryID)
 	if err := m.putPending(ctx); err != nil {
 		m.log.Warn("supervise: the failed send was not recorded on the delivery; settle writes it again",
 			"delivery", r.DeliveryID, "error", err)
 	}
-	var other errOtherHolder
-	if errors.Is(r.Err, notify.ErrNoHolder) || errors.As(r.Err, &other) {
+	if holderRefused {
 		m.armPublishRetry(p.ID)
 	} else {
 		m.resetPublishRetry()

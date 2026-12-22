@@ -39,7 +39,14 @@ func TestAFailedPublishUnderTheHandoffStaysOwedThroughAnotherTurnAndAnIdleReleas
 	if err := <-compacted; err != nil {
 		t.Fatalf("compact: %v", err)
 	}
-	h.m.Wait()
+	// The compaction's end tries the still-owed task again. Let that attempt reach the
+	// fake publisher's failure instead of leaving it blocked behind the gate.
+	if got := waitFor(t, "the publish after the handoff", gate.entered); got != owed.ID {
+		t.Fatalf("published %s after the handoff, want the still-owed task %s", got, owed.ID)
+	}
+	gate.release <- struct{}{}
+	h.settle(h.m)
+	h.wantPrompts(2)
 	h.must(RequestSuspend{Claim: testToken, By: SuspendedByReleased})
 	h.wantState(StateSuspended)
 

@@ -1478,8 +1478,8 @@ type Timeouts struct {
 	// from its registration to say it is ready, before it is retired
 	// (worker_boot_registration_deadline_intervals).
 	RegistrationIntervals int
-	// RPC bounds each request on the worker stream, the publish of a task to the listener and the
-	// wait for the agent's take of a published task (worker_rpc_timeout_seconds).
+	// RPC bounds requests on the worker stream and the wait for the agent's take of a
+	// published task (worker_rpc_timeout_seconds). The Envoy client bounds the publish itself.
 	RPC time.Duration
 	// Probe is how soon an uncertain process is probed again (probe_interval_seconds).
 	// It also caps the wait to retry a task publish without the claim's holder.
@@ -2194,10 +2194,8 @@ type Machine struct {
 	// (publicationStands). Both are memory only: a machine built from the store over a delivery
 	// that keeps an event id holds its publication standing.
 	published, lapsed string
-	// cards is the Envoy cards the agent took while a publish of the pending task was in flight,
-	// whose event ids no answer of this machine's named yet (cardTaken, seenCard), so the answer that
-	// names one takes the task (taskPublished). A take, a let-go and a retirement clear it. It is
-	// memory only.
+	// cards holds possible takes until a publish answer names the stored copy, including
+	// after a lost answer (seenCard). A take, a let-go and a retirement clear it.
 	cards []seenCard
 	// runStopReason is the last answer's stop reason in the current run (answered). The terminal
 	// end uses it to decide whether to retry the task or retire it (classifyTaskTurnEnd).
@@ -6969,8 +6967,8 @@ const (
 // with the process too (cutTurnOf), and so does the mark of a task sent again to it after a read
 // found it running (EndedWork.SentAgain): the next process is sent the task anew, and its message
 // says nothing of a process read wrongly as ended. So do the marks of the sentences a message to
-// it carried (carried): the next process has been sent nothing yet. So do the cards a publish
-// in flight may name (Machine.cards), and what the last run's answers said (runStopReason).
+// it carried (carried): the next process has been sent nothing yet. So do unmatched cards
+// (Machine.cards) and the last run's stop reason (runStopReason).
 //
 // The pending task's publication stands no more (Machine.lapsed): the next process is published
 // the task again under its key, which reaches a fresh session's new holder as a message of its

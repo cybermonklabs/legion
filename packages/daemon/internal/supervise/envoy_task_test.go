@@ -21,18 +21,18 @@ type taskPublish struct {
 	Message   string
 	Payload   map[string]any
 	DedupeKey string
+	Deadline  time.Time
 	// EventID is the event id of the message the publish stored, "" for a repeat or a refusal.
 	EventID string
-	// Answer is what the publisher answered the publish with, zero for a refusal.
+	// Answer is what the publisher answered, zero if no usable answer reached the caller.
 	Answer notify.Stored
 }
 
 // taskPublisher stands in for the Envoy listener's publish route (notify.HTTPPublisher.PublishStored):
 // it records each publish and answers what the listener stores, for the harness's session unless
 // answer says otherwise. A first publish of a key to a holder stores a message under a fresh event
-// id; a repeat of that key to that holder stores nothing and is answered, as the listener answers a
-// sender that names no session of its own, with a fresh event id no stored message carries and the
-// repeat mark (notify.Stored.Duplicate).
+// id; a repeat of that key to that holder stores nothing and answers with the stored message's
+// event id and the repeat mark (notify.Stored.Duplicate).
 type taskPublisher struct {
 	mu        sync.Mutex
 	publishes []taskPublish
@@ -44,7 +44,8 @@ type taskPublisher struct {
 	stored map[string]string
 	minted int
 	// next is the event id the next stored message takes, "" for a minted one (storeNextAs).
-	next string
+	next       string
+	loseAnswer error
 }
 
 func (p *taskPublisher) PublishStored(ctx context.Context, topic, message string, payload any, dedupeKey string) (notify.Stored, error) {
@@ -57,6 +58,7 @@ func (p *taskPublisher) PublishStored(ctx context.Context, topic, message string
 		return notify.Stored{}, err
 	}
 	published := taskPublish{Topic: topic, Message: message, Payload: fields, DedupeKey: dedupeKey}
+	published.Deadline, _ = ctx.Deadline()
 	p.mu.Lock()
 	gate := p.gate
 	p.mu.Unlock()
@@ -70,6 +72,7 @@ func (p *taskPublisher) PublishStored(ctx context.Context, topic, message string
 		}
 	}
 	p.mu.Lock()
+	at := len(p.publishes)
 	p.publishes = append(p.publishes, published)
 	answer := p.answer
 	p.mu.Unlock()
@@ -84,18 +87,24 @@ func (p *taskPublisher) PublishStored(ctx context.Context, topic, message string
 	if p.stored == nil {
 		p.stored = map[string]string{}
 	}
+	last := &p.publishes[at]
+	key := holder + "\x00" + dedupeKey
+	if event, repeat := p.stored[key]; repeat {
+		last.Answer = notify.Stored{Holder: holder, EventID: event, Duplicate: true}
+		return last.Answer, nil
+	}
 	p.minted++
 	event := fmt.Sprintf("event-%d", p.minted)
 	if p.next != "" {
 		event, p.next = p.next, ""
 	}
-	last := &p.publishes[len(p.publishes)-1]
-	if _, repeat := p.stored[holder+"\x00"+dedupeKey]; repeat {
-		last.Answer = notify.Stored{Holder: holder, EventID: event, Duplicate: true}
-		return last.Answer, nil
+	p.stored[key], last.EventID = event, event
+	if p.loseAnswer != nil {
+		err := p.loseAnswer
+		p.loseAnswer = nil
+		return notify.Stored{}, err
 	}
-	p.stored[holder+"\x00"+dedupeKey] = event
-	last.EventID, last.Answer = event, notify.Stored{Holder: holder, EventID: event}
+	last.Answer = notify.Stored{Holder: holder, EventID: event}
 	return last.Answer, nil
 }
 
@@ -109,6 +118,12 @@ func (p *taskPublisher) answerWith(answer func(taskPublish) (string, error)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.answer = answer
+}
+
+func (p *taskPublisher) loseNextStoredAnswer(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.loseAnswer = err
 }
 
 // storeNextAs makes event the event id of the next message the publisher stores, so a test can
@@ -297,7 +312,7 @@ func TestATaskIsPublishedToItsClaimsRoleUnderItsDeliveryIDAndPublicationIsNoTake
 	if !last[1].Answer.Duplicate || last[1].Answer.EventID == "" {
 		t.Fatalf("the second publish was answered %+v, want a repeat naming an event id", last[1].Answer)
 	}
-	renewed := "row-1." + last[1].Answer.EventID
+	renewed := "row-1.again." + last[1].Answer.EventID
 	for i, p := range last {
 		if p.Payload["delivery_id"] != "row-1" {
 			t.Fatalf("publish %d carried delivery id %v, want row-1 on every publish", i, p.Payload["delivery_id"])
@@ -844,6 +859,85 @@ func TestATurnThatTookTheTaskAndGotNoAnswerKeepsIt(t *testing.T) {
 	}
 }
 
+func TestARepeatRecoversTheStoredCardAfterALostPublishAnswer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		cardBeforeRepeat bool
+	}{
+		{name: "card before the repeat answer", cardBeforeRepeat: true},
+		{name: "card after the repeat answer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := readyHarness(t)
+			h.tasks.loseNextStoredAnswer(errBoom)
+			event := publishedTask(h, "row-1")
+			if p := h.pending(); p.EventID != "" || p.SendFailures != 1 {
+				t.Fatalf("pending %+v after the lost answer, want one failure and no known event id", p)
+			}
+			h.wantBudgets(Budgets{})
+			h.must(StreamTurnStart{Claim: h.token})
+			take := StreamCardTaken{Claim: h.token, EventID: event}
+			if tc.cardBeforeRepeat {
+				h.must(take)
+				wantTaskUnsettled(h, "row-1", false, "the card before its event id was known")
+			}
+
+			h.observe(runtime.Alive)
+			if sent := h.tasks.all(); len(sent) != 2 || sent[1].DedupeKey != "row-1" ||
+				!sent[1].Answer.Duplicate || sent[1].Answer.EventID != event || sent[1].EventID != "" {
+				t.Fatalf("publishes %+v, want the sweep to repeat the first publish and learn %q without storing another message", sent, event)
+			}
+			if !tc.cardBeforeRepeat {
+				h.must(take)
+			}
+			wantTaskUnsettled(h, "row-1", true, "the stored card and the sweep's repeat answer")
+
+			h.must(StreamTurnEnd{Claim: h.token})
+			wantTaskSettled(h, "row-1", "the terminal end of the turn that took the stored card")
+			h.wantBudgets(Budgets{})
+			h.wantPrompts(2)
+		})
+	}
+}
+
+func TestAnAgainPublishCanStillBeTakenByItsEarlierCard(t *testing.T) {
+	t.Parallel()
+	h := readyHarness(t)
+	h.must(RequestDeliver{Claim: h.token, Task: queuedTask, ID: "row-1", Generation: 7, News: []byte(queuedNews)})
+	first := h.tasks.eventOf("row-1")
+	if first == "" {
+		t.Fatal("the first publish stored no message")
+	}
+	h.advance(testRPC)
+	h.advance(testRPC)
+	sent := h.tasks.all()
+	if len(sent) != 3 || !sent[1].Answer.Duplicate || sent[2].EventID == "" || sent[2].EventID == first {
+		t.Fatalf("publishes %+v, want the repeat to be followed by an again copy of its own", sent)
+	}
+
+	h.must(StreamTurnStart{Claim: h.token})
+	h.must(StreamCardTaken{Claim: h.token, EventID: first})
+	wantTaskUnsettled(h, "row-1", true, "the take of the earlier card after renewal")
+	if p := h.pending(); string(p.Carried) != queuedNews {
+		t.Fatalf("the earlier card credited %s, want the news from its publish", p.Carried)
+	}
+	h.must(StreamTurnEnd{Claim: h.token})
+	wantTaskSettled(h, "row-1", "the end of the turn that took the earlier card")
+	if got := sent[2].DedupeKey; got != "row-1.again."+first {
+		t.Fatalf("the again copy used key %q, want it named separately from a take-back key for %s", got, first)
+	}
+}
+
+func TestTaskPublishKeepsTheWorkerContextWithoutAnRPCDeadline(t *testing.T) {
+	t.Parallel()
+	h := readyHarness(t)
+	publishedTask(h, "row-1")
+	if deadline := h.tasks.all()[0].Deadline; !deadline.IsZero() {
+		t.Fatalf("the publisher context has deadline %v, want the worker context without a worker RPC bound", deadline)
+	}
+}
+
 // A relaunch that resumes the session keeps its Envoy holder. The task's publish to it again under
 // the same key is a repeat, which stores nothing. Where the holder has not shown the first card,
 // the stream shows it now, and the take of that card, under its own event id, settles the task with
@@ -878,7 +972,7 @@ func TestATaskRepeatedToItsHolderGoesUnderAKeyOfItsOwnOnlyWhereTheBoundRunsOut(t
 		h.advance(testRPC)
 		h.advance(testRPC)
 		sent := h.tasks.all()
-		if len(sent) != 3 || sent[2].DedupeKey != "row-1."+sent[1].Answer.EventID || sent[2].EventID == "" ||
+		if len(sent) != 3 || sent[2].DedupeKey != "row-1.again."+sent[1].Answer.EventID || sent[2].EventID == "" ||
 			sent[2].Payload["delivery_id"] != "row-1" {
 			t.Fatalf("published %+v once a bound passed after a repeat, want row-1 under a key of its own, stored as a message of its own", sent)
 		}

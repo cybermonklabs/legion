@@ -208,31 +208,21 @@ type Delivery struct {
 	Phase       phase.Phase
 	QueuedAt    time.Time
 	DeliveredAt time.Time
-	// EventID is the event id of the Envoy message a publish of this task stored for the holder of
-	// the claim's role (taskPublished): the id the card the holder's session writes for it names,
-	// so a card naming it is the agent's take of this task (cardTaken). A repeat of the publish
-	// stores nothing new and leaves it, and so does a send that fails; a publish under a new key or
-	// to a new holder stores a new message and replaces it. It is persisted, so a daemon started
-	// again matches the card the shim's backlog replays, and does not publish again a task whose
-	// message still waits on its holder's subject (publicationStands). "" for a task never
-	// published.
+	// EventID names the current copy of the task. A repeat answer can recover an id lost with the
+	// first answer. The id persists so a restarted daemon can match the card replayed by the shim
+	// without resending a publication that still stands (publicationStands).
 	EventID string
-	// PublishKey is the dedupe key this task is published under where it is not its id (taskKey):
-	// the key a take that was undone gave it (renewPublishKey). The listener and the stream drop a
-	// repeat of a key to the same holder for 72 hours, and the session that took the message holds
-	// it already, so a task taken and then taken back (a provider error, an interruption) must reach
-	// that holder again as a message of its own. It is built from the taken message's event id, so
-	// each take that is undone gives a new key, and it is persisted with the take-back, so a daemon
-	// started again publishes under it. "" is the delivery id.
+	// PublishKey distinguishes a new copy from one the listener would drop as a repeat. A
+	// take-back, an expired repeat's take bound, or revised text gives the copy a new key. The
+	// key persists so a restart can repeat that same copy. "" uses the delivery id.
 	PublishKey string
 	// PublishedHash is the hash of the text the stored publication carried (textHash, without the
 	// sentence a copy opens with). A send whose composed text differs from it — a relaunch's
 	// sentence, a working copy that moved — goes under a key of its own (startSend): a repeat of the
-	// key would show the holder the earlier text. "" for a task never published.
+	// key would show the holder the earlier text. "" where the text of the stored copy is unknown.
 	PublishedHash string
-	// EarlierEventID is the event id of the copy of this task that a copy under a text's own key
-	// took the place of (startSend): the holder may still be shown that earlier card, and a take of
-	// either card is the take of the task (cardTaken). "" where the task has one copy.
+	// EarlierEventID names a superseded copy, which the holder may still show to the agent. Its
+	// card can take the task even when a later copy exists (cardTaken).
 	EarlierEventID string
 	// EarlierCarried is the approved design news the earlier card showed. Its take credits
 	// that news rather than the replacement's.
@@ -1299,14 +1289,15 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	if m.staleRefusesClaim(ctx) {
 		return nil
 	}
-	// Nor is a claim whose plugin registered below the contract whose session reads its tasks from
-	// Envoy cards (Deps.EnvoyTaskContract): such a session could take no card of it the daemon can
-	// read, so the task waits, charged nothing, for the process the stale-plugin refresh starts on
-	// this daemon's plugin, whose registration records a contract it is sent to.
+	// A plugin below the Envoy card contract cannot take the task. The task waits, charged
+	// nothing, for the process that replaces it: the stale-plugin refresh's where the daemon can
+	// relaunch the claim onto its plugin, and otherwise the update round that replaces a pod
+	// made below the daemon's floor (api.DaemonAPIFloor). The new process's registration supplies
+	// the contract used to decide whether to send.
 	if m.claim.PluginContract < m.deps.EnvoyTaskContract {
 		if m.belowEnvoyContract != p.ID {
 			m.belowEnvoyContract = p.ID
-			m.log.Warn("supervise: the claim's plugin reads no task from an Envoy card; the task waits for the plugin's refresh",
+			m.log.Warn("supervise: the claim's plugin reads no task from an Envoy card; the task waits for the process that replaces it",
 				"delivery", p.ID, "pluginContract", m.claim.PluginContract, "envoyTaskContract", m.deps.EnvoyTaskContract)
 		}
 		return nil
@@ -2344,7 +2335,7 @@ func (m *Machine) startSend(ctx context.Context) error {
 		m.unsaved = true
 		d = *p
 	}
-	if d.EarlierEventID != "" {
+	if d.EarlierEventID != "" && !d.Again {
 		message = prefix + copyTask(d.ID) + body
 	}
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
@@ -2359,13 +2350,13 @@ func (m *Machine) startSend(ctx context.Context) error {
 	m.goroutines++
 	go func() {
 		working := m.worker()
-		publishing, cancel := context.WithTimeout(working, m.deps.Timeouts.RPC)
-		stored, err := publishTask(publishing, m.deps.Tasks, session, key, payload)
-		cancel()
-		var ev Event = TaskPublished{Claim: token, Generation: generation, DeliveryID: payload.DeliveryID, Stored: stored, Key: key,
-			Hash: hash, News: news, send: send}
+		stored, err := publishTask(working, m.deps.Tasks, session, key, payload)
+		var ev Event
 		if err != nil {
 			ev = TaskPublishFailed{Claim: token, Generation: generation, DeliveryID: payload.DeliveryID, Err: err, send: send}
+		} else {
+			ev = TaskPublished{Claim: token, Generation: generation, DeliveryID: payload.DeliveryID, Stored: stored, Key: key,
+				Hash: hash, News: news, send: send}
 		}
 		if err := m.Handle(working, ev); err != nil {
 			m.log.Error("supervise: send outcome", "delivery", payload.DeliveryID, "error", err)

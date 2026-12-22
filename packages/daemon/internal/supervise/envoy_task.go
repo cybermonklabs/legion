@@ -82,21 +82,19 @@ func replacesTask(replaced string) string {
 	return "This task replaces the earlier task " + replaced + ". Stop work on that earlier task. Do this task.\n\n"
 }
 
-// seenCard is an Envoy card the agent took while a publish of the pending task was in flight,
-// whose event id names no publication the machine has been answered for yet (cardTaken): the
-// card can reach the machine before the send's goroutine posts the answer that names it.
-// Keep the turn's result so that a late publish answer settles the task as the turn's end would.
+// seenCard keeps a card whose event id the machine cannot yet match to the pending task. The
+// listener's answer can arrive after the card, or be lost and recovered by a repeat. Keep the
+// turn's result so the answer can settle the task as that turn's end would.
 type seenCard struct {
 	eventID  string
 	answered bool
 	result   taskTurnResult
 }
 
-// seenCardsKept is how many such cards a machine keeps. A send is in flight for one RPC bound at
-// most, and a session takes a handful of cards in that time at the most.
+// Bound memory even when the publish answer is lost and cards keep arriving.
 const seenCardsKept = 8
 
-// noteCard keeps the card eventID as one a publish in flight may name (Machine.cards).
+// noteCard keeps an event id a later publish answer may name (Machine.cards).
 func (m *Machine) noteCard(eventID string) {
 	m.cards = append(m.cards, seenCard{eventID: eventID})
 	if len(m.cards) > seenCardsKept {
@@ -104,8 +102,7 @@ func (m *Machine) noteCard(eventID string) {
 	}
 }
 
-// cardNamesIt is whether a card naming eventID is a take of d: the card of its stored publication
-// (EventID), or of the copy a copy under its text's own key took the place of (EarlierEventID).
+// cardNamesIt identifies the current publication or an earlier copy that can still be taken.
 func (d *Delivery) cardNamesIt(eventID string) bool {
 	return eventID != "" && (eventID == d.EventID || eventID == d.EarlierEventID)
 }
@@ -221,13 +218,10 @@ func publishRetryDue(m *Machine, ctx context.Context, _ Event) error {
 // from now on, so the task is marked read (Delivery.DeliveredAt). Only a ready or idle claim
 // starts the bound here: a working claim can read its cards only at its next step.
 //
-// The answer of a first publish names the stored message's event id, which the card the
-// session writes for it names (cardTaken), so it is kept on the delivery, with what the task
-// said of the approved design, which the take of it credits (Delivery.Carried). The answer of a
-// repeat names an envelope built for the repeat, whose event id no stored message carries, so a
-// repeat keeps the event id and the news it holds. A card read before this answer came is matched
-// here (Machine.cards), and so is the end of the turn that read it: the take and the end are
-// decided as they would have been had this answer come first.
+// First and repeat answers both name the stored message's event id. A repeat can recover an id
+// the machine never learned, but credits no design news from the retry: only a first publish
+// stored that attempt's text. A card read before the answer is matched here (Machine.cards),
+// along with any terminal end that followed it.
 func taskPublished(m *Machine, ctx context.Context, ev Event) error {
 	pub := ev.(TaskPublished)
 	m.helloDuringSend = false
@@ -254,9 +248,8 @@ func taskPublished(m *Machine, ctx context.Context, ev Event) error {
 		}
 	default:
 		m.repeatEventID = pub.Stored.EventID
-		if p.EventID == "" {
-			m.log.Warn("supervise: the listener answered the task's publish as a repeat of a message whose event id this daemon never kept; no card can be matched to it, and the bound for its take decides",
-				"delivery", p.ID, "key", pub.Key)
+		if p.EventID == "" && p.ConfirmedAt.IsZero() {
+			p.EventID = pub.Stored.EventID
 		}
 	}
 	m.log.Info("supervise: the task was published to the claim's role", "delivery", p.ID, "key", pub.Key,
@@ -281,12 +274,9 @@ func taskPublished(m *Machine, ctx context.Context, ev Event) error {
 	return m.putPending(ctx)
 }
 
-// cardTaken is the agent writing an Envoy card into its session. A card naming the event id the
-// pending task's publication was stored under is the agent taking that task (takeTask). A card
-// read while a publish of the task is in flight may name the message that publish stored, whose
-// answer has not reached the machine yet, so it is kept for that answer to match
-// (Machine.cards). Every other card is another message's, or a task's the claim holds no more,
-// and settles nothing.
+// cardTaken confirms the task whose copy the agent took. If a send is in flight or a publish was
+// attempted but its stored event id is unknown, a card may belong to that attempt. Keep it until
+// an answer names the stored copy; other cards settle nothing.
 func cardTaken(m *Machine, ctx context.Context, ev Event) error {
 	c := ev.(StreamCardTaken)
 	p := m.claim.Pending
@@ -294,7 +284,7 @@ func cardTaken(m *Machine, ctx context.Context, ev Event) error {
 	case p == nil || !p.ConfirmedAt.IsZero():
 	case p.cardNamesIt(c.EventID):
 		return m.takeTask(ctx, seenCard{eventID: c.EventID})
-	case m.send != nil && m.send.id == p.ID:
+	case p.Prompted && p.EventID == "", m.send != nil && m.send.id == p.ID:
 		m.noteCard(c.EventID)
 		return nil
 	}
@@ -408,14 +398,13 @@ func noTake(m *Machine, ctx context.Context, _ Event) error {
 	m.log.Warn("supervise: the agent took no card of the published task within the wait; it is charged as a missed turn and published again",
 		"wait", m.deps.Timeouts.RPC, "delivery", p.ID, "eventID", p.EventID)
 	m.lapsed = p.ID
-	// A repeat stores nothing for its holder, which took the earlier message already or holds it
-	// still unshown. Unshown, the stream shows it within the bound, so a bound that runs out after
-	// a repeat is a holder that took a card whose take never reached this daemon (its process
-	// ended before its stream carried it); no repeat reaches that session again. The task goes
-	// under a key of its own, built from the repeat's event id, which no stored message carries,
-	// and says it is the same task again (Delivery.Again). Its id, and the payload's, stay.
+	// Repeating the key does not create a card, so send a new copy if the take bound expires
+	// after a repeat. Keep the previous copy matchable: its take can still arrive.
 	if m.repeatEventID != "" {
-		p.PublishKey, p.EventID, p.Again, p.EarlierEventID, p.EarlierCarried = p.ID+"."+m.repeatEventID, "", true, "", nil
+		if p.EventID != "" {
+			p.EarlierEventID, p.EarlierCarried = p.EventID, p.Carried
+		}
+		p.PublishKey, p.EventID, p.Again = p.ID+".again."+m.repeatEventID, "", true
 		m.repeatEventID, m.unsaved = "", true
 	}
 	if err := m.chargePrompt(ctx, runtime.OutcomeNoTurnStarted); err != nil {
@@ -424,22 +413,18 @@ func noTake(m *Machine, ctx context.Context, _ Event) error {
 	return m.sendPending(ctx)
 }
 
-// publishTask is the publish a send makes (startSend), on the send's own goroutine: the task's
-// message to the role the claim's token names, under its key (taskKey), answered with what the
-// listener stored (notify.Stored). A 200 that names another holder than the claim's session
-// stored the task for a session that is not this claim's agent, so it is a send that reached no
-// one this claim can hear take it: it is refused (errOtherHolder), as a publish no live session
-// holds (notify.ErrNoHolder) is, charged nothing, and the next trigger publishes it again.
+// publishTask compares holders only when the publisher gives a usable answer. An error may
+// mean the answer was lost after storage; it is not evidence of another holder.
 func publishTask(ctx context.Context, tasks notify.TaskPublisher, session, key string, payload taskPayload) (notify.Stored, error) {
 	if tasks == nil {
 		return notify.Stored{}, errNoTaskPublisher
 	}
 	stored, err := tasks.PublishStored(ctx, notify.RoleTopicPrefix+string(payload.Claim), payload.Task, payload, key)
 	if err != nil {
-		return stored, err
+		return notify.Stored{}, err
 	}
 	if storetext.Text(stored.Holder) != session {
-		return stored, errOtherHolder{holder: stored.Holder, session: session}
+		return notify.Stored{}, errOtherHolder{holder: stored.Holder, session: session}
 	}
 	return stored, nil
 }

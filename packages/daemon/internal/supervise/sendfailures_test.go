@@ -22,7 +22,7 @@ const agentRefusalWithNUL = "the model provider refused the request:\x00 the pro
 // provider whose answer is not text at all gives it.
 const agentRefusalWithRawByte = "the model provider refused the request:\xff the prompt is too long for the model's context"
 
-const failedPublishLine = "supervise: the task was not published; the delivery waits"
+const unknownPublishLine = "supervise: the task publish outcome is unknown; the delivery waits"
 
 func readyHarness(t *testing.T) *harness {
 	t.Helper()
@@ -31,7 +31,7 @@ func readyHarness(t *testing.T) *harness {
 	return h
 }
 
-// The listener's refusal and a publication to another session say nothing about the agent.
+// An unknown outcome or a publication to another session says nothing about the agent.
 func TestFailedTaskPublishesChargeNoBudget(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -44,11 +44,11 @@ func TestFailedTaskPublishesChargeNoBudget(t *testing.T) {
 		logged string
 		text   string
 	}{
-		{name: "the listener refuses the publish",
+		{name: "the publish outcome is unknown",
 			fail: func(h *harness) {
 				h.tasks.answerWith(func(taskPublish) (string, error) { return "", errBoom })
 			},
-			logged: `msg="supervise: the task was not published; the delivery waits"`, text: errBoom.Error()},
+			logged: `msg="supervise: the task publish outcome is unknown; the delivery waits"`, text: errBoom.Error()},
 		{name: "the listener stores the task for another session than the claim's",
 			fail: func(h *harness) {
 				h.tasks.answerWith(func(taskPublish) (string, error) { return "other-session", nil })
@@ -173,9 +173,9 @@ func TestFailedTaskPublishesChargeNoBudget(t *testing.T) {
 					t.Fatalf("stored delivery's text = %.300q (held %t), want the recorded text persisted with it",
 						stored.LastSendError, ok)
 				}
-				records := h.records.of(failedPublishLine)
+				records := h.records.of(unknownPublishLine)
 				if len(records) != 1 || records[0].level != slog.LevelWarn {
-					t.Fatalf("logged %d records of %q, want one warning however long its text", len(records), failedPublishLine)
+					t.Fatalf("logged %d records of %q, want one warning however long its text", len(records), unknownPublishLine)
 				}
 				warned, _ := records[0].attr("error")
 				delivery, _ := records[0].attr("delivery")
@@ -189,9 +189,9 @@ func TestFailedTaskPublishesChargeNoBudget(t *testing.T) {
 					partDelivery, _ := part.attr("delivery")
 					text, _ := part.attr("error")
 					if part.level != slog.LevelInfo || number.Kind() != slog.KindInt64 || number.Int64() != int64(i+1) ||
-						of.String() != failedPublishLine || partDelivery.String() != delivery.String() {
+						of.String() != unknownPublishLine || partDelivery.String() != delivery.String() {
 						t.Fatalf("part record %d is %s part %v of %q for delivery %v, want part %d at INFO of %q for delivery %v",
-							i+1, part.level, number, of, partDelivery, i+1, failedPublishLine, delivery)
+							i+1, part.level, number, of, partDelivery, i+1, unknownPublishLine, delivery)
 					}
 					whole.WriteString(text.String())
 				}
@@ -249,5 +249,22 @@ func TestDeliveryRecordsItsFailures(t *testing.T) {
 	if stored, ok := h.store.delivery(testToken); !ok || stored.SendFailures != 0 ||
 		!stored.LastSendFailureAt.IsZero() || stored.LastSendError != "" {
 		t.Fatalf("stored delivery = %+v (held %t), want the cleared record persisted", stored, ok)
+	}
+}
+
+func TestPlainPublishErrorLeavesTheOutcomeUnknown(t *testing.T) {
+	t.Parallel()
+	h := readyHarness(t)
+	failPublishes(h, errBoom)
+	h.must(RequestDeliver{Claim: h.token, Task: "the task", ID: "row-1", Generation: 7})
+
+	h.advance(time.Second)
+	h.wantPrompts(1)
+	h.wantBudgets(Budgets{})
+	if p := h.pending(); p.EventID != "" || !p.ConfirmedAt.IsZero() || p.LastSendError != errBoom.Error() {
+		t.Fatalf("pending %+v, want an untaken task with the original publish error", p)
+	}
+	if lines := h.logs.lines("level=WARN", "the task publish outcome is unknown", errBoom.Error()); len(lines) != 1 {
+		t.Fatalf("unknown-outcome warnings = %v, want one carrying the publish error", lines)
 	}
 }
