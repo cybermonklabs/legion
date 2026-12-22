@@ -177,7 +177,9 @@ func (r *run) makersBeneath(w *walk, entry *node) []maker {
 }
 
 // counts reports whether the walk counts refusal: not where a route stop of its route holds it
-// (made.cut), nor, on a write's walk, a read's not-found whose writer it does not run (made.by).
+// (made.cut), nor, on a write's walk, a read's not-found whose writer it does not run (made.by). A
+// writer the write's walk runs through any of its calls counts: a write's rules are what its judge
+// must reach, so a wider reading asks more of the judge and never less.
 func (w *walk) counts(refusal made) bool {
 	return !slices.Contains(refusal.cut, w.route) && (!w.answers || refusal.by == nil || w.visited[refusal.by] || w.dropped[refusal.by])
 }

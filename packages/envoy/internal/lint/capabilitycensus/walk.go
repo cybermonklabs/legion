@@ -40,9 +40,12 @@ type rule struct {
 // reach is what one route's capability check reaches: judge from the judge declareCapabilityJudge
 // names for it, layers from judgeStep, each with every rule named at-call (atCall, each with every
 // code the judge gives it), which counts as reached; Census.Held pins what each such rule holds.
+// judgeDrops and layerDrops are, by name, the calls of each walk that bring a function and do not
+// carry (carryReach.dropped).
 type reach struct {
-	judge, layers map[string]bool
-	atCall        map[string][]code
+	judge, layers          map[string]bool
+	atCall                 map[string][]code
+	judgeDrops, layerDrops map[string][]string
 }
 
 // run is one reading of the program under one set of stops; walks is the walk from each route's
@@ -236,7 +239,9 @@ func (r *run) callees(c *call) []*node {
 // one no route walks, or a package-level declaration converts to an interface, implicitly or not
 // (program.Converted); every type while run.startup is read. converted is each module type a
 // function the walk ran converts, and pending each such call the walk met, by each type of its
-// callee not admitted yet.
+// callee not admitted yet. A type is admitted for the whole walk, also where only a call whose
+// result a judge drops converts it: the value can still reach a later call through another result
+// or a store, so what a call that carries can run is read from every conversion the walk ran.
 type typeGate[E any] struct {
 	run       *run
 	converted map[string]bool
@@ -572,13 +577,14 @@ func (r *run) judgeReach(judges map[string]judge, judgeStep *node) (map[string]r
 	step := r.judgeWalkFrom(judgeStep)
 	cut := !r.stepCarries(step)
 	layers := step.reached()
-	reaches[""] = reach{layers: layers, atCall: step.atCallCodes()}
+	layerDrops := step.carried().dropped
+	reaches[""] = reach{layers: layers, atCall: step.atCallCodes(), layerDrops: layerDrops}
 	faults = append(faults, r.atCallFaults(step)...)
 	r.atCalled(step)
 	for _, route := range slices.Sorted(maps.Keys(judges)) {
 		w := r.judgeWalkFrom(judges[route].node)
 		w.cut = cut
-		reaches[route] = reach{judge: w.reached(), layers: layers, atCall: w.atCallCodes()}
+		reaches[route] = reach{judge: w.reached(), layers: layers, atCall: w.atCallCodes(), judgeDrops: w.carried().dropped, layerDrops: layerDrops}
 		faults = append(faults, r.atCallFaults(w)...)
 		r.atCalled(w)
 	}
@@ -621,7 +627,7 @@ func (r *run) census(rows []row, inventory map[string][]rule, reaches map[string
 		for _, found := range inventory[route] {
 			switch {
 			case found.origin == fromHandler && !judged.judge[found.node.name]:
-				message := fmt.Sprintf("%s: %s, from its handler, is not reached from its judge", route, found.String(r.c))
+				message := fmt.Sprintf("%s: %s, from its handler, is not reached from its judge", route, found.String(r.c)) + droppedText(judged.judgeDrops[found.node.name])
 				if found.inline {
 					message += "; the handler makes it inline, so it fails until it moves into a predicate that the handler and the judge both call"
 				}
@@ -633,13 +639,13 @@ func (r *run) census(rows []row, inventory map[string][]rule, reaches map[string
 		}
 	}
 	for n, routes := range unreached {
-		text := layerRules[n].String(r.c)
+		text, drops := layerRules[n].String(r.c), droppedText(reaches[""].layerDrops[n.name])
 		if len(routes) == len(inventory) {
-			findings = append(findings, r.c.findingAt(n, checkRule, fmt.Sprintf("each covered route: %s, from routeLayers, is not reached from judgeStep. %s", text, layerAdvice)))
+			findings = append(findings, r.c.findingAt(n, checkRule, fmt.Sprintf("each covered route: %s, from routeLayers, is not reached from judgeStep%s. %s", text, drops, layerAdvice)))
 			continue
 		}
 		for _, route := range routes {
-			findings = append(findings, r.c.findingAt(n, checkRule, fmt.Sprintf("%s: %s, from routeLayers, is not reached from judgeStep. %s", route, text, layerAdvice)))
+			findings = append(findings, r.c.findingAt(n, checkRule, fmt.Sprintf("%s: %s, from routeLayers, is not reached from judgeStep%s. %s", route, text, drops, layerAdvice)))
 		}
 	}
 	for route, held := range judges {

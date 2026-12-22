@@ -27,10 +27,12 @@ type corpusTable struct {
 	noStatus        map[string]string
 	serveHTTP       map[corpusSite]string
 	// carryHelpers name each carry helper, translations judgeStep's admitted
-	// translations and guard its named guard, joins the named errors.Join uses, and results the
-	// named second-result and struct-result sites, each by site and with its reason.
+	// translations and guard its named guard, later the later call each translation leaves its
+	// dropped error to, joins the named errors.Join uses, and results the named second-result and
+	// struct-result sites, each by site and with its reason.
 	carryHelpers map[string]string
 	translations map[corpusSite]string
+	later        map[corpusSite]string
 	guard        map[corpusSite]string
 	joins        map[corpusSite]string
 	results      map[corpusSite]string
@@ -288,6 +290,12 @@ var corpusTables = map[string]corpusTable{
 		carryHelpers: map[string]string{
 			"api.claimAtCall": "it names the claim rule at-call where the claim cannot be read, and answers any other error as it stands",
 			"api.ownerAtCall": "it answers the owner rule's error as it stands",
+		},
+		translations: map[corpusSite]string{
+			{"api.laterProbe", "err != nil || !equal", 1}: "a plan the probe cannot make leaves its answer to laterPlanMove, which the judge runs next",
+		},
+		later: map[corpusSite]string{
+			{"api.laterProbe", "err != nil || !equal", 1}: "api.laterPlanMove",
 		},
 		results: map[corpusSite]string{
 			{"api.closureJudged", "api.laterRefusal", 1}: "the function laterRefusal answers is called at once, and its error returned",
