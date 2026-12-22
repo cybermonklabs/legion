@@ -3043,6 +3043,9 @@ type IssueEventPayload struct {
 	// bearer records its actor as a session even when a person writes with it, so the actor's kind
 	// alone cannot tell the proven daemon's acceptance undo that a person closed this issue.
 	ClosedByPerson bool `json:"closed_by_person,omitempty"`
+	// StatusByPerson marks an actual status change made with a credential that IsPerson.
+	// For a session actor, Owner is the person who made the change.
+	StatusByPerson bool `json:"status_by_person,omitempty"`
 	// Cause is present only on an issue.updated that another issue's write appended on this one: a
 	// board move between equal neighbours rewrites the rank of each issue of their run, in any
 	// project, and appends one issue.updated on each, whose Changed is ["rank"], whose actor is the

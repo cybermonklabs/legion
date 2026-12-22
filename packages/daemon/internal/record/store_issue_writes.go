@@ -45,7 +45,7 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 		return "", fmt.Errorf("put issue %s: next change %d, tree generation %d or re-admitted generation %d does not fit a bigint",
 			issue.Key, issue.NextChange, issue.TreeGeneration, issue.ReadmittedGeneration)
 	}
-	noteIssueWrite(ctx, issue.Key)
+	noteIssueChanges(ctx, issue.Key, settleAndRefresh)
 	// A hold whose origin the record does not know (Hold.From "") writes held_from as null, as the
 	// release before it left the hold, and never the empty text, which names no phase the table
 	// takes; the trigger issues_hold_reason_follows_hold keeps its reason while the issue stands in
@@ -212,24 +212,25 @@ func lockedIssueBeforeWrite(ctx context.Context, tx pgx.Tx, key string, withObse
 	return issueBeforeWrite{existed: true, high: high, observed: observed}, nil
 }
 
-// The workflow evaluates the decision after its input writes. A null column still needs the
-// first evaluation after upgrade, but is the same as false on the wire.
-func (s *Postgres) SetObservedCloseWaits(ctx context.Context, tx pgx.Tx, issue Issue, waits bool, requester string) error {
+// SetObservedCloseWaits writes the decision after its inputs have been written.
+// A null column still needs its first evaluation but is the same as false on the wire.
+func (s *Postgres) SetObservedCloseWaits(ctx context.Context, tx pgx.Tx, key string, waits bool, requester string) error {
 	var due time.Time
 	var before bool
 	var priorRequester string
+	var project string
 	err := tx.QueryRow(ctx, `with prior as (
 		select observed_close_waits, observed_close_wait_requester from issues where key = $1 and
 			(observed_close_waits is distinct from $2 or observed_close_wait_requester is distinct from nullif($3, ''))
 		for update
 	) update issues set observed_close_waits = $2, observed_close_wait_requester = nullif($3, '') from prior where key = $1
-		returning coalesce(prior.observed_close_waits, false), coalesce(prior.observed_close_wait_requester, ''), now()`,
-		issue.Key, waits, requester).Scan(&before, &priorRequester, &due)
+		returning issues.project, coalesce(prior.observed_close_waits, false), coalesce(prior.observed_close_wait_requester, ''), now()`,
+		key, waits, requester).Scan(&project, &before, &priorRequester, &due)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("record whether the close of %s waits: %w", issue.Key, err)
+		return fmt.Errorf("record whether the close of %s waits: %w", key, err)
 	}
 	state := s.state.Load()
 	if state == nil || before == waits && priorRequester == requester {
@@ -243,29 +244,74 @@ func (s *Postgres) SetObservedCloseWaits(ctx context.Context, tx pgx.Tx, issue I
 		changes = append(changes, StateFieldChange{Field: StateFieldCloseWaitRequester,
 			Old: closeWaitRequesterValue(priorRequester), New: closeWaitRequesterValue(requester)})
 	}
-	return s.queueStateChange(ctx, tx, state, issue.Project, issue.Key, changes, due)
+	return s.queueStateChange(ctx, tx, state, project, key, changes, due)
 }
 
-func (s *Postgres) IssuesWithoutCloseWaits(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
-	// Backfill reads only the close decision's inputs. The full issue projection also
-	// computes running steps from claims, which is not work the backfill needs to do.
-	rows, err := tx.Query(ctx, `select key, tree, project, phase, generation, status, coalesce(merge_number, 0),
-		coalesce(merge_repo, ''), coalesce(next_change, 0), coalesce(next_change_follows, 0),
-		coalesce(next_change_follows_repo, ''), coalesce(next_change_request_id, 0)
-		from issues where project = $1 and observed_close_waits is null order by key`, project)
+// CloseWaitInput is the issue-row input of the status guard and observed close decision.
+// The two merge identities name pull requests; the decision does not read their heads,
+// bases, or times from the issue row.
+type CloseWaitInput struct {
+	Key, Tree, Project    string
+	Phase                 phase.Phase
+	Status                string
+	Generation            uint64
+	MergeNumber           int
+	MergeRepo             string
+	NextChange            uint64
+	NextChangeFollows     int
+	NextChangeFollowsRepo string
+	NextChangeRequestID   int64
+}
+
+func CloseWaitInputOf(issue Issue) CloseWaitInput {
+	return CloseWaitInput{
+		Key: issue.Key, Tree: issue.Tree, Project: issue.Project, Phase: issue.Phase, Status: issue.Status,
+		Generation: issue.Generation, MergeNumber: issue.Merge.Number, MergeRepo: issue.Merge.Repo,
+		NextChange: issue.NextChange, NextChangeFollows: issue.NextChangeFollows,
+		NextChangeFollowsRepo: issue.NextChangeFollowsRepo, NextChangeRequestID: issue.NextChangeRequestID,
+	}
+}
+
+func (i CloseWaitInput) OnNextChange() bool {
+	return onNextChange(i.NextChange, i.Generation)
+}
+
+const closeWaitInputColumns = `key, tree, project, phase, generation, status, coalesce(merge_number, 0),
+	coalesce(merge_repo, ''), coalesce(next_change, 0), coalesce(next_change_follows, 0),
+	coalesce(next_change_follows_repo, ''), coalesce(next_change_request_id, 0)`
+
+func scanCloseWaitInput(row pgx.Row) (CloseWaitInput, error) {
+	var input CloseWaitInput
+	err := row.Scan(&input.Key, &input.Tree, &input.Project, &input.Phase, &input.Generation, &input.Status,
+		&input.MergeNumber, &input.MergeRepo, &input.NextChange, &input.NextChangeFollows,
+		&input.NextChangeFollowsRepo, &input.NextChangeRequestID)
+	return input, err
+}
+
+func (s *Postgres) CloseWaitInput(ctx context.Context, tx pgx.Tx, key string) (*CloseWaitInput, error) {
+	input, err := scanCloseWaitInput(tx.QueryRow(ctx, "select "+closeWaitInputColumns+" from issues where key = $1", key))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read close decision input for %s: %w", key, err)
+	}
+	return &input, nil
+}
+
+func (s *Postgres) IssuesWithoutCloseWaits(ctx context.Context, tx pgx.Tx, project string) ([]CloseWaitInput, error) {
+	rows, err := tx.Query(ctx, "select "+closeWaitInputColumns+
+		" from issues where project = $1 and observed_close_waits is null order by key", project)
 	if err != nil {
 		return nil, fmt.Errorf("read close decision inputs for project %s: %w", project, err)
 	}
-	issues, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Issue, error) {
-		var issue Issue
-		err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Phase, &issue.Generation, &issue.Status,
-			&issue.Merge.Number, &issue.Merge.Repo, &issue.NextChange, &issue.NextChangeFollows, &issue.NextChangeFollowsRepo, &issue.NextChangeRequestID)
-		return issue, err
+	inputs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (CloseWaitInput, error) {
+		return scanCloseWaitInput(row)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read close decision inputs for project %s: %w", project, err)
 	}
-	return issues, nil
+	return inputs, nil
 }
 
 // MarkIssueMoved records at as when the daemon last saw key move. It is the one writer of

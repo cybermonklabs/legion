@@ -334,19 +334,13 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	kept := slices.IndexFunc(open, func(d record.Defect) bool {
 		return d.Kind == record.DefectKindRequest && d.Role == request.Requester && d.Person == request.Person && d.Text == request.Text
 	})
-	switch {
-	case kept >= 0:
+	hasKept := kept >= 0
+	if hasKept {
 		place.requestID = open[kept].ID
-	case request.Recorded:
-		// With no new event, the kept todo can supply the initiator only if there is one
-		// candidate. Several kept requests are carried, but their IDs cannot prove who
-		// started the change.
-		kept = slices.IndexFunc(open, keptRequest)
-		if kept >= 0 && !slices.ContainsFunc(open[kept+1:], keptRequest) {
-			place.requestID = open[kept].ID
-		}
+	} else if request.Recorded {
+		place.requestID, hasKept = keptRequestForStart(open)
 	}
-	if kept >= 0 {
+	if hasKept {
 		now := e.now()
 		place.WaitsSince = &now
 	} else {
@@ -402,6 +396,20 @@ func (e *Engine) KeepRequest(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // uncarried.
 func keptRequest(d record.Defect) bool {
 	return d.Kind == record.DefectKindRequest && d.CarriedBy == 0
+}
+
+// keptRequestForStart identifies a single kept todo without choosing between several.
+func keptRequestForStart(reasons []record.Defect) (id int64, found bool) {
+	for _, reason := range reasons {
+		if !keptRequest(reason) {
+			continue
+		}
+		if found {
+			return 0, true
+		}
+		id, found = reason.ID, true
+	}
+	return id, found
 }
 
 // requestCarriedOn says whether d is an open request (record.DefectKindRequest) that a run of its

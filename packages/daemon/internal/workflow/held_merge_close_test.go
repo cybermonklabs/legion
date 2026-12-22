@@ -312,6 +312,37 @@ func TestAnArchitectsDoneEndsAHeldControllerChangeThatMergedNothingOfItsOwn(t *t
 	}
 }
 
+func TestAHeldChangeWithoutAPullRequestNamesItsRequesterInTheSetBack(t *testing.T) {
+	t.Parallel()
+	rig := heldChild(t, stoppedBeforeItsFirstStep)
+	child := rig.issue(waitChild)
+	const requester = "the-asker"
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.DeletePullRequest(t.Context(), tx, waitRepo, waitChildNumber); err != nil {
+			return err
+		}
+		id, err := records.PutDefect(t.Context(), tx, record.Defect{Issue: child.Key, Generation: child.Generation,
+			Kind: record.DefectKindRequest, Role: record.RequesterPerson, Person: requester, Text: "Please revise the change.",
+			ReportedAt: rig.now, CarriedBy: child.Generation})
+		child.NextChangeRequestID = id
+		return err
+	})
+	child.NextChange, child.NextChanges = child.Generation, 1
+	seedIssue(t, rig.pool, child)
+
+	rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.closed", Status: "done",
+		Title: waitChild, Parent: waitRoot, Rank: "V", PersonActor: "another-person", PreviousStatus: child.Status})
+	rig.stands(waitChild, phase.Held, child.Status)
+	if got := rig.reassertions(waitChild, child.Status); got != 1 {
+		t.Fatalf("the other person's done queued %d set-backs, want one", got)
+	}
+	if notice := setBack(rig, waitChild); !strings.Contains(notice.Reason, "Only "+requester+"'s own close") ||
+		strings.Contains(notice.Reason, "Its pull request merged") {
+		t.Fatalf("set-back notice = %q, want it to name %s as the requester, not claim a merge", notice.Reason, requester)
+	}
+}
+
 // A child its owning architect's done stood in verifying closes on its checks, as any merged child
 // does: the read of its checks, each with a pass, closes it, done on the record and in Dispatch.
 func TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingClosesOnItsChecks(t *testing.T) {

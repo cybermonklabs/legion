@@ -353,6 +353,30 @@ func TestASetBackFinishedWithoutWritingQueuesTheWaitingSeeds(t *testing.T) {
 		}
 	})
 
+	t.Run("the person's bearer writes retro", func(t *testing.T) {
+		t.Parallel()
+		w := newSetBackWorld(t)
+		w.showThrough(w.moves.personsRetro)
+		log := w.rig.client.eventLog
+		var event map[string]any
+		if err := json.Unmarshal(log[len(log)-1], &event); err != nil {
+			t.Fatal(err)
+		}
+		event["actor"] = map[string]any{"kind": "session", "id": "person-cli", "owner": w.moves.personsRetro.actor.ID}
+		event["payload"].(map[string]any)["status_by_person"] = true
+		raw, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		log[len(log)-1] = raw
+
+		w.drain(basisSeedAncestor, record.OutboxKindDispatchStatus)
+		w.wroteNothing()
+		if seeds := pendingBasisSeedsOf(t, w.rig.pool, basisSeedRoot); len(seeds) != 1 || seeds[0] != basisSeedPending(1) {
+			t.Fatalf("pending-basis seeds after the person's bearer wrote retro = %v; want the waiting step's seed", seeds)
+		}
+	})
+
 	t.Run("person-done-between-read-and-write", func(t *testing.T) {
 		t.Parallel()
 		w := newSetBackWorld(t)

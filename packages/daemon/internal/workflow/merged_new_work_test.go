@@ -142,6 +142,99 @@ func TestOnlyTheInitiatorClosesTheNextChangeAfterRestart(t *testing.T) {
 	}
 }
 
+func TestAControllerChangeStillWaitsForACarriedPersonRequest(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	closedChild(t, rig, true)
+	issue := rig.issue(waitChild)
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.engine.KeepRequest(ctx, tx, issue, Request{
+			Requester: record.RequesterPerson, Person: "older-person", Text: "Carry this work too.",
+		})
+	})
+	rig.fact(todoBy("controller", 2))
+	change := rig.started(waitChild, changeGeneration, 1)
+	requests := rig.requests(waitChild)
+	if len(requests) != 2 || requests[0].person != "older-person" || requests[0].carriedBy != changeGeneration ||
+		requests[1].role != claim.RoleController || change.NextChangeRequestID != requests[1].id {
+		t.Fatalf("the controller's change does not carry both requests: %+v", requests)
+	}
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		waits, requester, err := rig.engine.CloseWaits(t.Context(), tx, change)
+		if err == nil && (!waits || requester != "") {
+			t.Errorf("a controller-started change carrying a person's open request gives (%t, %q), want (true, \"\")", waits, requester)
+		}
+		return err
+	})
+}
+
+func TestAChangeStartedByTheCloseJudgeNamesItsKeptRequester(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	mergedChild(t, rig)
+	issue := rig.issue(waitChild)
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.engine.KeepRequest(ctx, tx, issue, Request{
+			Requester: record.RequesterPerson, Person: "initiating-person", Text: "Work requested while the child cannot re-enter.",
+		})
+	})
+	rig.read(waitChild, answerOf(waitChild, nil, noResult("c-child", waitChildMerge)))
+	change := rig.started(waitChild, changeGeneration, 1)
+	requests := rig.requests(waitChild)
+	if len(requests) != 1 || change.NextChangeRequestID != requests[0].id {
+		t.Errorf("the judge started change with request ID %d and carried %+v; want the kept request's ID", change.NextChangeRequestID, requests)
+	}
+	restarted := newWaitRigOn(t, rig.pool, "")
+	changed := restarted.issue(waitChild)
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		waits, requester, err := restarted.engine.CloseWaits(t.Context(), tx, changed)
+		if err == nil && (!waits || requester != "initiating-person") {
+			t.Errorf("the judge's change gives (%t, %q), want (true, \"initiating-person\")", waits, requester)
+		}
+		return err
+	})
+}
+
+func TestAPersonsBearerCanCloseAnIssueWaitingWithoutARequester(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{waitRoot, waitChild} {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			if key == waitRoot {
+				mergedRoot(t, rig)
+			} else {
+				mergedChild(t, rig)
+			}
+			issue := rig.issue(key)
+			if !issue.ObservedCloseWaits || issue.ObservedCloseWaitRequester != "" {
+				t.Fatalf("premise: observed close = (%t, %q), want waiting without a requester", issue.ObservedCloseWaits, issue.ObservedCloseWaitRequester)
+			}
+			raw, err := json.Marshal(map[string]any{
+				"type": "issue.closed", "project": "LEGION", "issue_key": key, "seq": issue.LastDispatchSeq + 1,
+				"id": issue.LastDispatchSeq + 1, "notify": true,
+				"actor": map[string]any{"kind": "session", "id": "person-cli", "owner": "a-person"},
+				"payload": map[string]any{"key": key, "title": issue.Title, "rank": issue.Rank, "parent": issue.Parent,
+					"status": "done", "closed_by_person": true, "resolved_repo": issue.Repo},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			fact, _, err := intake.DecodeDispatchEvent("LEGION", key, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rig.fact(fact)
+			if got := rig.issue(key); got.Phase != phase.Done || got.Status != "done" {
+				t.Fatalf("after the person's close the issue is %s with status %s, want done", got.Phase, got.Status)
+			}
+			if got := rig.reassertions(key, issue.Status); got != 0 {
+				t.Fatalf("the daemon queued %d set-backs of a person's close; want none", got)
+			}
+		})
+	}
+}
+
 // pendingRead is the issue's standing merge_read row, and whether one stands. It fails the test
 // where more than one stands: one row stands for an issue at a time.
 func (r *waitRig) pendingRead(issue string) (record.MergeRead, bool) {

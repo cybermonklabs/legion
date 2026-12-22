@@ -1968,11 +1968,9 @@ const statusWriteReads = 3
 // asker another route recorded below its reading. ISSUE_CHANGED and errOwnWriteFenced both ask
 // the loop to read again and apply the same rule to the new reading.
 func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule, read dispatch.Issue) error {
-	send := func(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
-		return rule.patch(ctx, r, row, payload, read)
-	}
+	var nextChange *nextChangeWrite
 	if payload.Kind == record.NextChangeStatusRow {
-		send = (&nextChangeWrite{r: r, rule: rule}).send
+		nextChange = &nextChangeWrite{r: r, rule: rule}
 	}
 	for range statusWriteReads {
 		// A status Dispatch already shows is this row's work, done: the write is not made again,
@@ -1984,7 +1982,13 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 				"row", row.ID, "issue", row.Issue, "status", payload.Status)
 			return nil
 		}
-		changed, err := send(ctx, row, payload, read)
+		var changed bool
+		var err error
+		if nextChange != nil {
+			changed, err = nextChange.send(ctx, row, payload, read)
+		} else {
+			changed, err = rule.patch(ctx, r, row, payload, read)
+		}
 		if err != nil || !changed {
 			return err
 		}
@@ -2323,21 +2327,10 @@ type reassertRule struct{}
 // ISSUE_CHANGED by the write, which is fenced on the read's sequence (writeStatus), and stillWanted
 // asks setBackOwed then.
 func (reassertRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
-	if issue.LastSeq > payload.ObservedSeq {
-		if stands, err := r.setBackStands(ctx, row, payload); err != nil || !stands {
-			return stands, err
-		}
+	if issue.LastSeq <= payload.ObservedSeq {
+		return true, nil
 	}
-	if row.CloseUndoRefused && issue.Status == record.DoneStatus && payload.ObservedStatus == issue.Status {
-		waits, err := r.closeSetBackStillWaits(ctx, row)
-		if err != nil {
-			return false, err
-		}
-		if !waits {
-			return false, &closeSetBackRefusal{cause: errors.New("the close no longer waits in the daemon")}
-		}
-	}
-	return true, nil
+	return r.setBackStands(ctx, row, payload)
 }
 
 func (reassertRule) stillWanted(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, _ dispatch.Issue) (bool, error) {
@@ -2350,6 +2343,15 @@ func (reassertRule) stillWanted(ctx context.Context, r *outbox, row record.Outbo
 }
 
 func (reassertRule) patch(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+	if row.CloseUndoRefused && read.Status == record.DoneStatus {
+		waits, err := r.closeSetBackStillWaits(ctx, row)
+		if err != nil {
+			return false, err
+		}
+		if !waits {
+			return false, &closeSetBackRefusal{cause: errors.New("the close no longer waits in the daemon")}
+		}
+	}
 	_, err := r.sendFencedStatus(ctx, row, read, payload.Status)
 	switch {
 	case err == nil:
@@ -2491,7 +2493,7 @@ func (r *outbox) finishUnwritten(ctx context.Context, row record.OutboxRow, even
 			"row", row.ID, "issue", row.Issue, "error", err)
 		return nil
 	}
-	if change == nil || !change.Actor.Person() || !record.AcceptedStatus(change.Status) {
+	if change == nil || !change.ByPerson() || !record.AcceptedStatus(change.Status) {
 		return nil
 	}
 	var deleted bool

@@ -29,7 +29,7 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 
 	contract := api.NumberedEntries()
 	current := contract[len(contract)-1].Number
-	assertView := func(key, want string, caller int) {
+	assertView := func(t *testing.T, key, want string, caller int) {
 		t.Helper()
 		var state struct {
 			Issues map[string]map[string]json.RawMessage `json:"issues"`
@@ -43,7 +43,7 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 			t.Fatalf("contract %d: %s found=%t, closeWaits=%q, want %q", caller, key, found, issue["closeWaits"], want)
 		}
 	}
-	assertRequester := func(key, want string, caller int) {
+	assertRequester := func(t *testing.T, key, want string, caller int) {
 		t.Helper()
 		var state struct {
 			Issues map[string]struct {
@@ -57,7 +57,7 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 			t.Fatalf("%s's closeWaitRequester = %q (present %t), want %q at contract %d", key, issue.Requester, ok, want, caller)
 		}
 	}
-	assertChanges := func(key, want string) {
+	assertChanges := func(t *testing.T, key, want string) {
 		t.Helper()
 		var changes string
 		err := st.Pool().QueryRow(ctx, `select coalesce(string_agg((change->'old')::text || '->' || (change->'new')::text, ',' order by id), '')
@@ -67,7 +67,7 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 			t.Fatalf("%s's closeWaits changes = %q, %v; want %q", key, changes, err, want)
 		}
 	}
-	commit := func(write func(context.Context, pgx.Tx) error) {
+	commit := func(t *testing.T, write func(context.Context, pgx.Tx) error) {
 		t.Helper()
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			ctx = engine.OpenFact(ctx)
@@ -83,6 +83,7 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 	for i, tc := range []struct {
 		name            string
 		verifying, next bool
+		at              phase.Phase
 		pull            record.PullRequestState
 		request         claim.Role
 		person          string
@@ -93,9 +94,11 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 		{name: "ordinary issue"},
 		{name: "verifying", verifying: true, waits: true},
 		{name: "own merge before verifying", pull: record.PullRequestMerged, waits: true},
+		{name: "a closed issue does not wait for its own merge", at: phase.Done, pull: record.PullRequestMerged},
 		{name: "controller's next change before a pull request", next: true, request: claim.RoleController},
 		{name: "controller's next change after a pull request opens", next: true, request: claim.RoleController, pull: record.PullRequestOpen, waits: true},
 		{name: "the person's next change before a pull request", next: true, request: record.RequesterPerson, person: "the-asker", waits: true},
+		{name: "a held change still names its requester", at: phase.Held, next: true, request: record.RequesterPerson, person: "the-asker", waits: true},
 		{name: "the operator's unnamed request before a pull request", next: true, request: record.RequesterPerson, waits: true},
 		{name: "next change with no requester or pull request", next: true},
 		{name: "boot backfills a change with a recorded initiator", boot: true, next: true, request: record.RequesterPerson, person: "the-asker", waits: true},
@@ -106,14 +109,20 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 			key := fmt.Sprintf("LEGION-%d", 570+i)
 			issue := record.Issue{Key: key, Tree: key, Project: pullRequestsProject, Title: key, Phase: phase.Implementing,
 				Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
+			if tc.at != "" {
+				issue.Phase = tc.at
+			}
+			if tc.at == phase.Done {
+				issue.Status, issue.DispatchStatus = "done", "done"
+			}
 			if tc.next {
 				issue.NextChange = issue.Generation
 			}
-			commit(func(ctx context.Context, tx pgx.Tx) error {
+			commit(t, func(ctx context.Context, tx pgx.Tx) error {
 				return records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: issue.Phase})
 			})
-			assertView(key, "", current)
-			assertChanges(key, "")
+			assertView(t, key, "", current)
+			assertChanges(t, key, "")
 			write := func(ctx context.Context, tx pgx.Tx) error {
 				if tc.verifying {
 					issue.OwnState = record.IssueVerifying
@@ -152,25 +161,25 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				assertView(key, "", current)
-				assertChanges(key, "")
-				commit(func(ctx context.Context, tx pgx.Tx) error {
+				assertView(t, key, "", current)
+				assertChanges(t, key, "")
+				commit(t, func(ctx context.Context, tx pgx.Tx) error {
 					return engine.BackfillCloseWaits(ctx, tx, issue.Project)
 				})
 			} else {
-				commit(write)
+				commit(t, write)
 			}
 			want, changes := "", ""
 			if tc.waits {
 				want, changes = "true", "null->true"
 			}
-			assertView(key, want, current)
-			assertChanges(key, changes)
+			assertView(t, key, want, current)
+			assertChanges(t, key, changes)
 			wantRequester := tc.person
 			if tc.legacy {
 				wantRequester = ""
 			}
-			assertRequester(key, wantRequester, current)
+			assertRequester(t, key, wantRequester, current)
 			if wantRequester != "" {
 				var published string
 				if err := st.Pool().QueryRow(ctx, `select change->>'new'
@@ -182,8 +191,8 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 			}
 			for _, entry := range contract {
 				if entry.Slug == "close-waits" {
-					assertView(key, "", entry.Number-1)
-					assertRequester(key, "", entry.Number-1)
+					assertView(t, key, "", entry.Number-1)
+					assertRequester(t, key, "", entry.Number-1)
 				}
 			}
 			if tc.request == record.RequesterPerson {
@@ -191,20 +200,20 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 				if closer == "" {
 					closer = "another-person"
 				} else {
-					commit(func(ctx context.Context, tx pgx.Tx) error {
+					commit(t, func(ctx context.Context, tx pgx.Tx) error {
 						_, _, err := records.CloseDefectsByPerson(ctx, tx, key, "another-person", pullRequestsNow)
 						return err
 					})
-					assertView(key, "true", current)
-					assertChanges(key, "null->true")
+					assertView(t, key, "true", current)
+					assertChanges(t, key, "null->true")
 				}
-				commit(func(ctx context.Context, tx pgx.Tx) error {
+				commit(t, func(ctx context.Context, tx pgx.Tx) error {
 					_, _, err := records.CloseDefectsByPerson(ctx, tx, key, closer, pullRequestsNow)
 					return err
 				})
-				assertView(key, "", current)
-				assertChanges(key, "null->true,true->null")
-				assertRequester(key, "", current)
+				assertView(t, key, "", current)
+				assertChanges(t, key, "null->true,true->null")
+				assertRequester(t, key, "", current)
 			}
 		})
 	}

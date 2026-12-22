@@ -58,6 +58,42 @@ func TestEachWriterOfAnEndInputKeepsItsIssue(t *testing.T) {
 	})
 }
 
+func TestCloseWaitWritesAreCoalescedWithoutSettlingCloseOnlyIssues(t *testing.T) {
+	st := migratedStore(t)
+	records := NewStore()
+	const requestIssue, handoverIssue, standingIssue = "LEGION-311", "LEGION-312", "LEGION-313"
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, key := range []string{requestIssue, handoverIssue, standingIssue} {
+			must(t, writeIssue(t.Context(), tx, records, issueFixture(key)))
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		ctx := WithIssueWrites(t.Context())
+		request := Defect{Issue: requestIssue, Generation: 1, Kind: DefectKindRequest, Role: RequesterPerson,
+			Text: "Please revise the change.", Person: "the-asker", ReportedAt: time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC), CarriedBy: 1}
+		for range 2 {
+			_, err := records.PutDefect(ctx, tx, request)
+			must(t, err)
+		}
+		if keys := CloseWaitsInputsWritten(ctx); !slices.Equal(keys, []string{requestIssue}) {
+			t.Errorf("close inputs after two requests: %v, want [%s]", keys, requestIssue)
+		}
+		if keys := IssuesWritten(ctx); len(keys) != 0 || RecordsWritten(ctx) {
+			t.Errorf("requests alone must not trigger settlement or admission, got %v and %t", keys, RecordsWritten(ctx))
+		}
+		must(t, records.PutHandover(ctx, tx, Handover{Issue: handoverIssue, Tree: handoverIssue, Generation: 1}))
+		for _, key := range []string{standingIssue, requestIssue} {
+			must(t, writeIssue(ctx, tx, records, issueFixture(key)))
+		}
+		if keys := CloseWaitsInputsWritten(ctx); !slices.Equal(keys, []string{requestIssue, standingIssue}) {
+			t.Errorf("close inputs after the standing writes: %v, want [%s %s]", keys, requestIssue, standingIssue)
+		}
+		if keys := IssuesWritten(ctx); !slices.Equal(keys, []string{handoverIssue, standingIssue, requestIssue}) || !RecordsWritten(ctx) {
+			t.Errorf("settlement after the standing writes: %v, want [%s %s %s] and admission", keys, handoverIssue, standingIssue, requestIssue)
+		}
+	})
+}
+
 // A fact runs the admission pass only where its transaction wrote a record of the project that
 // admission reads (RecordsWritten). Every writer of those rows keeps the mark in a ctx that keeps
 // writes when its statement matches a row, a row set to the value it held among them, and only

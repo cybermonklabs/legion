@@ -506,7 +506,7 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 	if err != nil || pr == nil {
 		return true, err
 	}
-	return e.followedMerge(issue, pr), nil
+	return e.followedMerge(pr, issue.NextChangeFollowsRepo, issue.NextChangeFollows), nil
 }
 
 // followedMerge says whether pr, a pull request row of issue, is the merged pull request issue's
@@ -519,9 +519,8 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 // it back, so such a row is no pull request of the change. It is the one rule of an open
 // change's end with no pull request (changeOpenedNoPullRequest) and of a held child's move on its
 // owning architect's done (stoppedMergeVerifies).
-func (e *Engine) followedMerge(issue record.Issue, pr *record.PullRequest) bool {
-	return pr.State == record.PullRequestMerged && pr.Number == issue.NextChangeFollows &&
-		e.sameRepository(pr.Repo, issue.NextChangeFollowsRepo)
+func (e *Engine) followedMerge(pr *record.PullRequest, repo string, number int) bool {
+	return pr.State == record.PullRequestMerged && pr.Number == number && e.sameRepository(pr.Repo, repo)
 }
 
 // changeCause is why an open next change stays open, as its stays-open log names it
@@ -825,7 +824,9 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return false, err
 	}
-	started, err := e.StartNextChange(ctx, tx, *issue, reasons, ChangeInPlace(*issue))
+	place := ChangeInPlace(*issue)
+	place.requestID, _ = keptRequestForStart(reasons)
+	started, err := e.StartNextChange(ctx, tx, *issue, reasons, place)
 	return started != nil, err
 }
 

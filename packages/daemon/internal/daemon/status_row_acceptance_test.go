@@ -155,6 +155,7 @@ func TestAForbiddenCloseSetBackRetriesOnlyWhileItCanLand(t *testing.T) {
 		name, key, code                 string
 		lastErrorAfterFirst             string
 		waits, acceptsOnRetry, waitEnds bool
+		daemonClosed                    bool
 		writes                          int
 		finished, notice                bool
 	}{
@@ -167,6 +168,8 @@ func TestAForbiddenCloseSetBackRetriesOnlyWhileItCanLand(t *testing.T) {
 			waitEnds: true, writes: 1, finished: true, notice: true, lastErrorAfterFirst: "the saved diagnostic was replaced"},
 		{name: "credential failure does not acquire an undo retry", key: "LEGION-818", code: "FORBIDDEN", writes: 3,
 			lastErrorAfterFirst: "STATUS_WRITE_NOT_PERMITTED: this diagnostic is not a policy"},
+		{name: "the daemon's committed close supersedes the retry", key: "LEGION-819", code: "STATUS_WRITE_NOT_PERMITTED",
+			waits: true, waitEnds: true, daemonClosed: true, writes: 1, finished: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -178,6 +181,8 @@ func TestAForbiddenCloseSetBackRetriesOnlyWhileItCanLand(t *testing.T) {
 				issue.OwnState, issue.Phase = "", phase.Admitted
 				if waits {
 					issue.OwnState, issue.Phase = record.IssueVerifying, phase.Verifying
+				} else if tc.daemonClosed {
+					issue.Phase, issue.Status = phase.Done, record.DoneStatus
 				}
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 					return engine.WriteIssue(ctx, tx, issue)
@@ -264,7 +269,7 @@ func testSetBackRestoresPriorStatus(t *testing.T, priorFromEvent bool) {
 		Generation: 1, Status: "testing", DispatchStatus: "done"}
 	putOutboxIssue(t, pool, records, issue)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.SetObservedCloseWaits(ctx, tx, issue, true, "")
+		return records.SetObservedCloseWaits(ctx, tx, issue.Key, true, "")
 	}); err != nil {
 		t.Fatal(err)
 	}

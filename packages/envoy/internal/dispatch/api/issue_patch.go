@@ -1148,9 +1148,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if eventType == "issue.closed" {
 		payload.PreviousStatus = before.Status
 	}
-	// A person's pod's token holds the person scope, but its close is no person's close
-	// (model.Credential.IsPerson).
-	payload.ClosedByPerson = closing && call.writer.credential.IsPerson()
+	// Attribute only a real status change made with a person's own credential,
+	// not a person's pod token. Keep the close-specific marker for the fenced undo.
+	byPerson := call.writer.credential.IsPerson()
+	payload.StatusByPerson = statusChanged && byPerson
+	payload.ClosedByPerson = closing && byPerson
 	// nil on a write that left the assignee alone, which is what names the status move's logins
 	// and nobody else. A move names the person the issue's questions reached before it and the
 	// person they reach after it: the assignee on each side, and the project's default, read

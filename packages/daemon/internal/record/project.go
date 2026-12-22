@@ -174,7 +174,11 @@ func RunsAgain(issue Issue) bool {
 // change takes no earlier generation's plan (workflow's planFirstStep). The closed-tree adoption
 // rule also refuses it (workflow's closedTreesMember).
 func OnNextChange(issue Issue) bool {
-	return issue.NextChange != 0 && issue.NextChange == issue.Generation
+	return onNextChange(issue.NextChange, issue.Generation)
+}
+
+func onNextChange(next, generation uint64) bool {
+	return next != 0 && next == generation
 }
 
 // CarriedNow says whether a change's carry of defect still holds, so that defect is no reason of

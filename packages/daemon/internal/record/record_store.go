@@ -85,9 +85,10 @@ type Store interface {
 	// (Issue.NextChangeStart) only where it records a new issue, and leaves a recorded issue's to
 	// PutNextChangeStart and FillNextChangeStartHead.
 	PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) error
-	SetObservedCloseWaits(ctx context.Context, tx pgx.Tx, issue Issue, waits bool, requester string) error
-	// IssuesWithoutCloseWaits reads only the issue fields the workflow needs for a close decision.
-	IssuesWithoutCloseWaits(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
+	SetObservedCloseWaits(ctx context.Context, tx pgx.Tx, key string, waits bool, requester string) error
+	// CloseWaitInput and IssuesWithoutCloseWaits read no running steps or claims.
+	CloseWaitInput(ctx context.Context, tx pgx.Tx, key string) (*CloseWaitInput, error)
+	IssuesWithoutCloseWaits(ctx context.Context, tx pgx.Tx, project string) ([]CloseWaitInput, error)
 	// PutStandingNotingGatewayClass writes issue as PutStanding does, and answers the outbox key
 	// (OutboxRow.Issue) of the gateway_class row the write queued, where it is a first write of an
 	// issue that starts now (Issue.StartsNow) or a write that moves the issue's gateway class, or ""
@@ -984,8 +985,8 @@ type Store interface {
 	// of kind DefectKindRequest whose role is RequesterPerson, as OpenDefects would answer it),
 	// true by its key, in one read.
 	OpenPersonRequests(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error)
-	// OpenCarriedPersonRequest reads the initiating request if it is an open person request
-	// carried by this change. If its ID is unknown, it reports whether any such request is open.
+	// OpenCarriedPersonRequest reads the initiating request if it is an open person's request
+	// carried by this change. Otherwise it reads the first such carried request, if any.
 	OpenCarriedPersonRequest(ctx context.Context, tx pgx.Tx, key string, generation uint64, requestID int64) (*Defect, error)
 	// Defects is every reason of a next change the issue holds, of any kind and whatever its
 	// state, oldest first: the judge of the close reads it before it records a check's fail as a

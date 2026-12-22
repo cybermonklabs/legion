@@ -1247,9 +1247,11 @@ that run after the merge.
 It reads that work in the comment that begins `Reopened after an early close:`, or else in the
 reason of whoever asked.
 A request of a person ends with no pull request only on that person's `done`.
-Another person's `done` closes the issue and leaves that request open; a session's is set back.
-Legion's message on the issue names each request left open and who ends it: that person sets the
-issue to `icebox`, then to `done`, which starts no change.
+If the daemon names the person whose Todo started a change that has no pull request, Dispatch
+refuses another person's `done` and names the requester.
+The initiating person's close can leave an older request from a different person open.
+Legion's message names each request left open and who can end it: that person sets the issue to
+`icebox`, then to `done`, which does not start another change.
 The next request on the issue carries an open request on.
 A request that waits for its merge read, or that Legion keeps for a child its tree cannot place
 yet, ends the same way.

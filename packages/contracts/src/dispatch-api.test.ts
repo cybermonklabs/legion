@@ -836,6 +836,7 @@ test("an issue event parses with status-write fields and without them", () => {
       "a person's close through a bearer",
       { status: "done", closed_at: issue.updated_at, closed_by_person: true },
     ],
+    ["a person's status move through a bearer", { status_by_person: true }],
     [
       "a close records the status it replaced",
       { status: "done", closed_at: issue.updated_at, previous_status: "testing" },
@@ -862,6 +863,9 @@ test("an issue event parses with status-write fields and without them", () => {
     WrittenIssueEventPayloadSchema.safeParse({ ...issue, write_id: "write-1" }).success,
     "WrittenIssueEventPayloadSchema, a write_id that is no UUID"
   ).toBe(false);
+  expect(WrittenIssueEventPayloadSchema.safeParse({ ...issue, status_by_person: false }).success).toBe(
+    false
+  );
 });
 
 test("an issue event keeps a board move cause and rejects malformed causes", () => {

@@ -70,11 +70,9 @@ func editEvent(seq int64, by, status string) json.RawMessage {
 	return childEvent(seq, by, status, "", "title")
 }
 
-// childEvent is one issue.updated event of the child's Dispatch event log, as EventsAfter serves
-// it, at seq: by the daemon's own session where by is "daemon", another session where it is
-// "session", the person b-person where it is "b-person", and the person a-person otherwise. It
-// leaves the child at status, names changed as the field changed (none where empty), and carries
-// writeID where it is set.
+// childEvent is one event from the child's Dispatch log. It leaves the child at status,
+// names changed as the field changed, and carries writeID where it is set. The bearer fixtures
+// name a-person as their owner, and only the person's own bearer stamps the status change.
 func childEvent(seq int64, by, status, writeID, changed string) json.RawMessage {
 	actor := map[string]string{"kind": "user", "id": "a-person"}
 	switch by {
@@ -84,15 +82,24 @@ func childEvent(seq int64, by, status, writeID, changed string) json.RawMessage 
 		actor = map[string]string{"kind": "session", "id": "ses_worker"}
 	case "b-person":
 		actor = map[string]string{"kind": "user", "id": "b-person"}
+	case "person-bearer", "session-with-owner":
+		actor = map[string]string{"kind": "session", "id": "person-cli", "owner": "a-person"}
+	}
+	typ := "issue.updated"
+	if status == record.DoneStatus && (by == "person-bearer" || by == "session-with-owner") {
+		typ = "issue.closed"
 	}
 	payload := map[string]any{"key": writeChild, "status": status, "title": writeChild, "external_links": []any{}}
+	if by == "person-bearer" {
+		payload["status_by_person"] = true
+	}
 	if changed != "" {
 		payload["changed"] = []string{changed}
 	}
 	if writeID != "" {
 		payload["write_id"] = writeID
 	}
-	raw, err := json.Marshal(map[string]any{"id": seq, "issue_key": writeChild, "seq": seq, "type": "issue.updated", "actor": actor, "notify": true,
+	raw, err := json.Marshal(map[string]any{"id": seq, "issue_key": writeChild, "seq": seq, "type": typ, "actor": actor, "notify": true,
 		"payload": payload})
 	if err != nil {
 		panic(err)
@@ -588,6 +595,8 @@ func TestABootListingsRequestNamesThePersonWhoseTodoTheLogShows(t *testing.T) {
 		name, by, person string
 	}{
 		{name: "a person's todo", by: "person", person: "a-person"},
+		{name: "a person's bearer todo", by: "person-bearer", person: "a-person"},
+		{name: "an unstamped session with an owner", by: "session-with-owner"},
 		{name: "a session's todo", by: "session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -664,6 +673,8 @@ func TestABootListingsPersonsDoneEndsThatPersonsRequest(t *testing.T) {
 		icebox              bool
 	}{
 		{name: "the asker's done", by: "person", withdrawn: record.DefectClosedByPerson},
+		{name: "the asker's bearer done", by: "person-bearer", withdrawn: record.DefectClosedByPerson},
+		{name: "an unstamped session with an owner", by: "session-with-owner"},
 		{name: "another person's done", by: "b-person"},
 		{name: "the asker's icebox, then done", by: "person", withdrawn: record.DefectClosedByPerson, icebox: true},
 	} {
@@ -720,6 +731,79 @@ func TestABootListingsPersonsDoneEndsThatPersonsRequest(t *testing.T) {
 			}
 			if requests[0].person != "a-person" {
 				t.Fatalf("the request of %s after the listing's done names %q, want a-person, whose todo it was", writeChild, requests[0].person)
+			}
+		})
+	}
+}
+
+func TestABootListingTakesAPersonsBearerCloseOfAVerifyingChild(t *testing.T) {
+	t.Parallel()
+	w, client, _ := writeBoard(t, noIdentity, "", record.DoneStatus, 2,
+		[]json.RawMessage{writeEvent(2, "person-bearer", record.DoneStatus, "")}, nil)
+	child := closedWriteChild()
+	child.Phase, child.Status, child.DispatchStatus = phase.Verifying, "testing", "testing"
+	putOutboxIssue(t, w.pool, w.records, child)
+
+	if err := w.reconcile(t.Context()); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if got := client.logReads[writeChild]; got != 1 {
+		t.Fatalf("the event log of %s was read %d times, want once", writeChild, got)
+	}
+	if got := readIssue(t, w.pool, writeChild); got == nil || got.Phase != phase.Done || got.Status != record.DoneStatus {
+		t.Fatalf("after the listing, the child = %+v, want it closed", got)
+	}
+	if got := writeReasserts(t, w.pool); len(got) != 0 {
+		t.Fatalf("the daemon queued set-backs of a person's done: %+v", got)
+	}
+}
+
+func TestABootListingJudgesTheNamedRequestersBearerClose(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, requester string
+		taken           bool
+	}{
+		{"same requester", "a-person", true},
+		{"same requester with ASCII capitals and surrounding space", " A-PERSON\t", true},
+		{"another person", "b-person", false},
+		{"a different login with a Unicode long s", "a-perſon", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, client, _ := writeBoard(t, noIdentity, "", record.DoneStatus, 2,
+				[]json.RawMessage{writeEvent(2, "person-bearer", record.DoneStatus, "")}, nil)
+			child := readIssue(t, w.pool, writeChild)
+			if child == nil {
+				t.Fatalf("%s has no record before the listing", writeChild)
+			}
+			seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+				id, err := records.PutDefect(ctx, tx, record.Defect{
+					Issue: writeChild, Generation: child.Generation, CarriedBy: child.Generation,
+					Kind: record.DefectKindRequest, Text: "more work", Role: record.RequesterPerson,
+					Person: tc.requester, ReportedAt: catchUpClock(),
+				})
+				if err != nil {
+					return err
+				}
+				_, err = tx.Exec(ctx, `update issues set next_change_request_id = $2 where key = $1`, writeChild, id)
+				return err
+			})
+			if err := w.reconcile(t.Context()); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+			if got := client.logReads[writeChild]; got != 1 {
+				t.Fatalf("the event log of %s was read %d times, want once", writeChild, got)
+			}
+			got := readIssue(t, w.pool, writeChild)
+			if got == nil {
+				t.Fatalf("%s has no record after the listing", writeChild)
+			}
+			if done := got.Phase == phase.Done && got.Status == record.DoneStatus; done != tc.taken {
+				t.Fatalf("after a-person's done with requester %q the child is %s at %s; want close taken: %t",
+					tc.requester, got.Phase, got.Status, tc.taken)
+			}
+			if reasserts := writeReasserts(t, w.pool); (len(reasserts) == 0) != tc.taken {
+				t.Fatalf("after a-person's done with requester %q set-backs = %+v; want close taken: %t", tc.requester, reasserts, tc.taken)
 			}
 		})
 	}

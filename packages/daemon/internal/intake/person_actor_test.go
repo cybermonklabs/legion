@@ -117,3 +117,49 @@ func TestADecodedIssuePreservesItsPersonActor(t *testing.T) {
 		}
 	}
 }
+
+func TestAStatusEventAndItsHistoryAgreeOnThePersonBehindABearer(t *testing.T) {
+	t.Parallel()
+	const key = "ACME-1"
+	const session = `"kind":"session","id":"person-cli","owner":"a-person"`
+	for _, tc := range []struct {
+		name, typ, actor, fields, person, actorSession string
+	}{
+		{"personal todo", "issue.updated", session, `,"changed":["status"],"status_by_person":true`, "a-person", ""},
+		{"personal done", "issue.closed", session, `,"status_by_person":true`, "a-person", ""},
+		{"legacy personal done", "issue.closed", session, `,"closed_by_person":true`, "a-person", ""},
+		{"unproved owner", "issue.updated", session, `,"changed":["status"]`, "", "person-cli"},
+		{"unproved close", "issue.closed", session, "", "", "person-cli"},
+		{"not a status change", "issue.updated", session, `,"changed":["title"],"status_by_person":true`, "", "person-cli"},
+		{"legacy stamp on an update", "issue.updated", session, `,"changed":["status"],"closed_by_person":true`, "", "person-cli"},
+		{"no owner", "issue.updated", `"kind":"session","id":"person-cli"`, `,"changed":["status"],"status_by_person":true`, "", "person-cli"},
+		{"own daemon", "issue.updated", `"kind":"session","id":"legion-daemon:ACME","owner":"a-person"`, `,"changed":["status"],"status_by_person":true`, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status := "todo"
+			if tc.typ == "issue.closed" {
+				status = "done"
+			}
+			raw := json.RawMessage(`{"id":2,"issue_key":"` + key + `","seq":2,"type":"` + tc.typ +
+				`","actor":{` + tc.actor + `},"notify":true,"payload":{"key":"` + key + `","status":"` + status + `"` + tc.fields + `}}`)
+			fact, _, err := DecodeDispatchEvent("ACME", key, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			issue, ok := fact.(DispatchIssue)
+			if !ok {
+				t.Fatalf("decoded %T, want DispatchIssue", fact)
+			}
+			if issue.DispatchUser() != tc.person || issue.ActorSession != tc.actorSession {
+				t.Errorf("live person/session = %q/%q, want %q/%q", issue.DispatchUser(), issue.ActorSession, tc.person, tc.actorSession)
+			}
+			change, err := StatusChangeOf(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := change.Person(); got != tc.person {
+				t.Errorf("history person = %q, want %q", got, tc.person)
+			}
+		})
+	}
+}

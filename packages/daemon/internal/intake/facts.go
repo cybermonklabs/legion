@@ -68,10 +68,8 @@ type DispatchIssue struct {
 	// of Dispatch's issues writes them with the rest of the observation (blockers.Mirror), and
 	// nothing else reads them: a decision reads HandedOver.
 	Labels []string
-	// ActorSession is the id of a non-daemon session that wrote a delivered event, or, for a
-	// listing, the session that made the status change the listing's preparation read from the
-	// issue's log (the daemon's listedWrite), so the engine sets that change back as it sets back
-	// the change's own event.
+	// ActorSession is the non-daemon session that wrote the event or the listed status change.
+	// It is empty when Dispatch proved the session acted as a person (PersonActor).
 	ActorSession string
 	// DaemonActor classifies the status source: a decoded event's delivered actor at its own Seq,
 	// or a listing's recovered status-change actor. The status change's sequence is at or below
@@ -85,15 +83,10 @@ type DispatchIssue struct {
 	// CloseAncestors is the chain in the event itself, independent of admission's ancestry read.
 	CloseAncestors []string
 	ParentChanged  bool
-	// PersonActor is the person who asked for the state the event shows: a Dispatch user actor's
-	// nonempty id as decoded, or the name a route's own write through the operator's grant gives
-	// (api's recordOwnStatusWrite). A later request of either takes over a request that waits for
-	// its merge read (workflow's pendingRequestEvent). It is empty for a session, for Dispatch's own
-	// system actor, for an event naming no actor, for a view, and for a listing whose issue's event
-	// log shows no person's status change; a listing whose log shows a person's newest status change
-	// carries that person (the daemon's reconcileListing). A Dispatch user's own event is
-	// DispatchUser: a confirmation that work never merged and the asker of a request need that,
-	// never PersonActor alone.
+	// PersonActor names a Dispatch user, the owner of a session Dispatch proved made a personal
+	// status change, or the person a route's own write names through the operator's grant.
+	// A listing takes this from its newest status change, when the issue's log shows who made it.
+	// Use DispatchUser for a person's own Dispatch write: that excludes the daemon's route writes.
 	PersonActor string
 	// WriteID is the UUID of the marked status write that made the event: the `write_id` that
 	// Dispatch's POST /api/v2/issues/{key}/status-writes stores on the issue of its own event and
@@ -227,9 +220,8 @@ type DispatchIssue struct {
 	// transaction that decides, has not applied the event at StatusMoveSeq (workflow's
 	// statusMoved): the consumer can apply that change while a preparation reads the log, and a
 	// proof at or below the record's sequence is spent however new the observation that carries
-	// it. History grants this proof only to a change dispatch.Actor.Person() made, never to
-	// another session or a historical daemon echo, and comments, edits and same-status writes
-	// prove no move. No other decoded event sets it.
+	// it. History grants this proof to a person's move (StatusChange.Person), never to another
+	// session or a historical daemon echo. Comments, edits and same-status writes prove no move.
 	StatusMoveSeq int64
 	// StatusChanged says the event changed the issue's status, by the rule StatusChangeOf reads the
 	// same event by (statusChanged): an issue.closed, or an issue.updated whose changed list holds
@@ -241,9 +233,6 @@ type DispatchIssue struct {
 	// retireSupersededSetBacks), and to end a step's wait at a person's fresh retro (workflow's
 	// endPendingOnLeave). It is no field of any stored payload.
 	StatusChanged bool
-	// ClosedBy names the owner of a bearer credential Dispatch recorded as a person's own close.
-	// It is empty if Dispatch did not prove the closer's identity.
-	ClosedBy string
 	// PreviousStatus is the board status the exact close event replaced, empty for an old event.
 	PreviousStatus string
 	// LabelSetter is the kind of the Dispatch actor (`user`, `session` or `system`) that added
@@ -348,10 +337,8 @@ func (i DispatchIssue) LabelSetByPerson() bool {
 	return dispatch.Actor{Kind: i.LabelSetter}.Person()
 }
 
-// DispatchUser is the Dispatch user whose own event wrote the state (PersonActor), and empty for
-// the daemon's own write (DaemonActor), whose PersonActor the operator's grant gives and no
-// Dispatch user wrote. Only a Dispatch user's own event confirms that work never merged, names the
-// asker of a request, and is the person of a done that ends a request.
+// DispatchUser names the person who wrote the state in Dispatch, including through a bearer
+// that Dispatch proved was their own. It is empty for the daemon's write on the person's behalf.
 func (i DispatchIssue) DispatchUser() string {
 	if i.DaemonActor {
 		return ""

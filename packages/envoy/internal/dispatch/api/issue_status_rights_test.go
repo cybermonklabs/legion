@@ -885,3 +885,44 @@ func TestAPersonsPodTokenHasNoPersonsStatusRights(t *testing.T) {
 	requireTaken(t, "the person's own token parks the child", rig.serve(caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, "person-token",
 		map[string]any{"status": "backlog"})), http.StatusOK)
 }
+
+func TestStatusEventsIdentifyAPersonsOwnBearerWrites(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	caller := newBrokerCaller(t)
+	own := personScopedTokenAnswer(caller.jkt)
+	own.Person = strings.ToUpper(brokerTestPerson)
+	pod := own
+	pod.PersonPod = true
+	rig.broker.Says("person-token", own)
+	rig.broker.Says("pod-token", pod)
+
+	issue := rig.issue(t, nil, "", "triage")
+	for _, tc := range []struct {
+		name, token, status, typ string
+		personMove, personClose  string
+		expectPreviousStatus     string
+	}{
+		{"the person moves to todo", "person-token", "todo", "issue.updated", "true", "", ""},
+		{"the person writes the same status", "person-token", "todo", "issue.updated", "", "", ""},
+		{"the person's pod moves to in progress", "pod-token", "in_progress", "issue.updated", "", "", ""},
+		{"the person closes", "person-token", "done", "issue.closed", "true", "true", "in_progress"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requireTaken(t, tc.name, rig.serve(caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+issue, tc.token,
+				map[string]any{"status": tc.status})), http.StatusOK)
+			var kind, owner, personMove, personClose, previousStatus string
+			if err := rig.database.Pool.QueryRow(t.Context(), `select actor->>'kind', actor->>'owner',
+				coalesce((payload->'status_by_person')::text, ''), coalesce((payload->'closed_by_person')::text, ''),
+				coalesce(payload->>'previous_status', '')
+				from events where issue_key = $1 and type = $2 and seq = (select last_seq from issues where key = $1)`,
+				issue, tc.typ).Scan(&kind, &owner, &personMove, &personClose, &previousStatus); err != nil {
+				t.Fatalf("read %s's event: %v", issue, err)
+			}
+			if kind != "session" || owner != brokerTestPerson || personMove != tc.personMove || personClose != tc.personClose || previousStatus != tc.expectPreviousStatus {
+				t.Errorf("event = %s owned by %q, status_by_person %q, closed_by_person %q, previous_status %q; want session owned by %q, %q, %q, %q",
+					kind, owner, personMove, personClose, previousStatus, brokerTestPerson, tc.personMove, tc.personClose, tc.expectPreviousStatus)
+			}
+		})
+	}
+}

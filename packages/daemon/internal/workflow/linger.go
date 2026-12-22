@@ -696,7 +696,7 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil {
 		return nil, nil, err
 	}
-	snapshot := e.snapshotRow(issue, own, set)
+	snapshot := e.snapshotRow(issue.Merge.Repo, issue.Merge.Number, own, set)
 	var merges []*record.PullRequest
 	if own != nil && own.State == record.PullRequestMerged && madeInRun(own, true, issue, run) {
 		merges = append(merges, own)
@@ -711,7 +711,7 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		merges = append(merges, pr)
 	}
 	if len(merges) == 0 {
-		if held := e.heldSnapshotMerge(ctx, issue, snapshot, reader); held != nil {
+		if held := e.heldSnapshotMerge(ctx, issue.Key, issue.Tree, snapshot, reader); held != nil {
 			merges = append(merges, held)
 		}
 	}
@@ -741,12 +741,12 @@ func (e *Engine) newestMergeOfRun(ctx context.Context, tx pgx.Tx, issue record.I
 }
 
 // heldSnapshotMerge is the merged row issue's merge snapshot names, for a run where no merge counts.
-func (e *Engine) heldSnapshotMerge(ctx context.Context, issue record.Issue, snapshot *record.PullRequest, reader string) *record.PullRequest {
+func (e *Engine) heldSnapshotMerge(ctx context.Context, key, tree string, snapshot *record.PullRequest, reader string) *record.PullRequest {
 	if snapshot == nil || snapshot.State != record.PullRequestMerged {
 		return nil
 	}
 	e.logOnCommit(ctx, "workflow: no merge of the issue's run counts, so the merge its snapshot names, which the record holds merged, is its merge as on main (D10)",
-		"issue", issue.Key, "tree", issue.Tree, "reader", reader, "pullRequest", prName(snapshot.Repo, snapshot.Number), "mergeCommit", snapshot.MergeSHA,
+		"issue", key, "tree", tree, "reader", reader, "pullRequest", prName(snapshot.Repo, snapshot.Number), "mergeCommit", snapshot.MergeSHA,
 		"mergedAt", snapshot.MergedAt)
 	return snapshot
 }
@@ -770,12 +770,12 @@ func (e *Engine) runStart(ctx context.Context, tx pgx.Tx, issue record.Issue, st
 
 // snapshotRow is the row of own, the issue's own pull request, or of set that issue's merge
 // snapshot names (record.Issue.Merge: the same repository and number), nil for none.
-func (e *Engine) snapshotRow(issue record.Issue, own *record.PullRequest, set []record.PullRequest) *record.PullRequest {
-	if !issue.Merge.Merged() {
+func (e *Engine) snapshotRow(repo string, number int, own *record.PullRequest, set []record.PullRequest) *record.PullRequest {
+	if number <= 0 {
 		return nil
 	}
 	names := func(pr record.PullRequest) bool {
-		return pr.Number == issue.Merge.Number && e.sameRepository(pr.Repo, issue.Merge.Repo)
+		return pr.Number == number && e.sameRepository(pr.Repo, repo)
 	}
 	if own != nil && names(*own) {
 		return own
@@ -809,11 +809,15 @@ func madeInRun(pr *record.PullRequest, own bool, issue record.Issue, run *record
 
 // changedInRun says whether a change GitHub made at made to a pull request of issue's set is of its run.
 func changedInRun(made time.Time, own bool, issue record.Issue, run *record.RunRetro) bool {
+	return changedInRunAt(made, own, issue.Phase, run)
+}
+
+func changedInRunAt(made time.Time, own bool, at phase.Phase, run *record.RunRetro) bool {
 	if made.IsZero() {
 		return true
 	}
 	if run == nil {
-		return own || !closableAtPhase(issue.Phase)
+		return own || !closableAtPhase(at)
 	}
 	return !madeBeforeStart(made, run.StartedAt)
 }

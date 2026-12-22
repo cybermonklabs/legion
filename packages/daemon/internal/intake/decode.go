@@ -694,7 +694,6 @@ func decodeDispatchEvent(event dispatchEvent, project string, unread *[]string) 
 			// (issueEventResolved). Changed is the event's list of the fields it changed.
 			ResolvedPriority json.RawMessage `json:"resolved_priority"`
 			PriorityFrom     *string         `json:"priority_from"`
-			Changed          []string        `json:"changed"`
 			Labels           []string        `json:"labels"`
 			ResolvedRepo     json.RawMessage `json:"resolved_repo"`
 			// An event retained from a Dispatch that did not yet send blocked_by decodes to no
@@ -706,11 +705,7 @@ func decodeDispatchEvent(event dispatchEvent, project string, unread *[]string) 
 			Claim json.RawMessage `json:"claim"`
 			// ExternalLinks is the issue's links (issueEventLinks).
 			ExternalLinks json.RawMessage `json:"external_links"`
-			// WriteID is on the issue of the event of a marked status write alone
-			// (DispatchIssue.WriteID), and absent from every other event.
-			WriteID        string `json:"write_id"`
-			ClosedByPerson bool   `json:"closed_by_person"`
-			PreviousStatus string `json:"previous_status"`
+			statusEventPayload
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)
@@ -736,15 +731,15 @@ func decodeDispatchEvent(event dispatchEvent, project string, unread *[]string) 
 			}
 			parent = *issue.Parent
 		}
-		actorSession := ""
 		daemonActor := event.daemonActor()
-		if event.Actor.Kind == "session" && !daemonActor {
-			actorSession = event.Actor.ID
-		}
+		changed := statusChanged(event.Type, issue.Changed)
 		personActor := personOf(event.actor())
-		closedBy := ""
-		if event.Type == "issue.closed" && !daemonActor && event.Actor.Kind == "session" && issue.ClosedByPerson {
-			closedBy = event.Actor.Owner
+		actorSession := ""
+		if event.Actor.Kind == "session" && !daemonActor {
+			personActor = issue.bearerPerson(event, changed, daemonActor)
+			if personActor == "" {
+				actorSession = event.Actor.ID
+			}
 		}
 		previousStatus := ""
 		if event.Type == "issue.closed" && issue.Status == "done" {
@@ -761,10 +756,10 @@ func decodeDispatchEvent(event dispatchEvent, project string, unread *[]string) 
 		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
-			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ClosedBy: closedBy, ResolvedRepo: deref(resolved),
+			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
 			PreviousStatus:      previousStatus,
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
-			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed),
+			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: changed,
 			CloseAncestors: issue.Ancestors, ParentChanged: slices.Contains(issue.Changed, "parent"),
 			ParentReopened: event.actor().ParentStatusReopen()}, nil
 	}

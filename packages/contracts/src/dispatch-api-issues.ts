@@ -255,6 +255,9 @@ export const issueEventChangesFields = {
    *  pod's token: a person's close that the proven daemon's undo keeps, though a bearer records
    *  its actor as a session. */
   closed_by_person: z.literal(true).optional(),
+  /** Present only when a person's own credential changed the status. A session actor's owner
+   *  names the person; a person's pod token does not qualify. */
+  status_by_person: z.literal(true).optional(),
   /** Revision of this issue's delivery-rank inputs at the event. */
   rank_revision: z.number().int().nonnegative().optional(),
   /** The board move that rewrote this issue's rank without changing its place. */

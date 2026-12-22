@@ -311,10 +311,8 @@ func (e *Engine) ApplyRepositoryChange(ctx context.Context, tx pgx.Tx, issue rec
 	if err := e.reopenEndsWhileLeft(ctx, tx, issue.Key, resolution.GitHubRepo); err != nil {
 		return err
 	}
-	if !record.TracksIssueWrites(ctx) {
-		return e.RefreshCloseWaits(ctx, tx, issue.Key)
-	}
-	return nil
+	// Correction changes repository and pull request rows, not the issue fields in the close input.
+	return e.refreshCloseWaitsOutsideFact(ctx, tx, &issue)
 }
 
 // reopenEndsWhileLeft is the return of issue to repo, a repository it worked on before, under

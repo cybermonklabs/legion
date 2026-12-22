@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -249,14 +250,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if echoUnderClose(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
-	if issue.ObservedCloseWaitRequester != "" && fact.ClosedBy != "" {
-		fact.PersonActor, fact.ActorSession = fact.ClosedBy, ""
-	}
-	// A daemon undo records the reopened board status without requesting new work or
-	// parking the run. A status request the daemon relays still names its requester.
-	if issue.DispatchStatus == record.DoneStatus && fact.Status != record.DoneStatus &&
-		issue.ObservedCloseWaits && (issue.Phase == phase.Verifying || record.InWorkflow(*issue)) &&
-		fact.DaemonActor && fact.Requester == "" && fact.PersonActor == "" {
+	if echoOfCloseUndo(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if setBack, err := e.closeWaitDoor(ctx, tx, *issue, fact); err != nil || setBack {
@@ -395,7 +389,7 @@ func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issu
 		if waits, requester, err = e.CloseWaits(ctx, tx, issue); err != nil {
 			return false, err
 		}
-		if person := fact.DispatchUser(); person != "" && (requester == "" || requester == person) {
+		if person := fact.DispatchUser(); person != "" && (requester == "" || sameCloseRequester(requester, person)) {
 			return false, nil
 		}
 	} else if fact.ActorSession == "" {
@@ -408,6 +402,26 @@ func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return false, err
 	}
 	return true, e.setBackAndJudge(ctx, tx, issue.Key, fact, requester)
+}
+
+// sameCloseRequester matches Dispatch's fold.Login: trim space and fold only ASCII letters.
+func sameCloseRequester(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if len(a) != len(b) {
+		return false
+	}
+	lower := func(c byte) byte {
+		if 'A' <= c && c <= 'Z' {
+			return c + ('a' - 'A')
+		}
+		return c
+	}
+	for i := range len(a) {
+		if lower(a[i]) != lower(b[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func controllerStatusWrite(fact intake.DispatchIssue) bool {
@@ -633,6 +647,14 @@ func echoUnderClose(recorded *record.Issue, fact intake.DispatchIssue) bool {
 		}
 	}
 	return false
+}
+
+// echoOfCloseUndo records the restored board status without starting or parking work.
+// A status request the daemon relays still names who asked for it.
+func echoOfCloseUndo(recorded *record.Issue, fact intake.DispatchIssue) bool {
+	return recorded.DispatchStatus == record.DoneStatus && fact.Status != record.DoneStatus &&
+		recorded.ObservedCloseWaits && (recorded.Phase == phase.Verifying || record.InWorkflow(*recorded)) &&
+		fact.DaemonActor && fact.Requester == "" && fact.PersonActor == ""
 }
 
 // askAncestorsReadOnShownChange asks each issue above issue in verifying to read its checks

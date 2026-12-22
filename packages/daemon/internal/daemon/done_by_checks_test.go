@@ -15,6 +15,9 @@ package daemon
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -30,6 +33,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -992,6 +997,16 @@ func TestAWriteToItsOwnIssueIsTakenWhileTheIssueWaits(t *testing.T) {
 
 func TestDispatchTakesOnlyTheInitiatingPersonsCloseAfterDaemonRestart(t *testing.T) {
 	t.Parallel()
+	testDispatchTakesOnlyTheInitiatingPersonsCloseAfterDaemonRestart(t, false)
+}
+
+func TestDispatchTakesOnlyTheInitiatingPersonsBearerCloseAfterDaemonRestart(t *testing.T) {
+	t.Parallel()
+	testDispatchTakesOnlyTheInitiatingPersonsCloseAfterDaemonRestart(t, true)
+}
+
+func testDispatchTakesOnlyTheInitiatingPersonsCloseAfterDaemonRestart(t *testing.T, bearer bool) {
+	t.Helper()
 	const older, initiator = "older-person", "initiating-person"
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{issues: []doneByChecksIssueSpec{
 		{title: doneByChecksTitle, verification: doneByChecksVerification, number: doneByChecksPull, head: stepRecordsHead},
@@ -1015,7 +1030,18 @@ func TestDispatchTakesOnlyTheInitiatingPersonsCloseAfterDaemonRestart(t *testing
 		t.Fatal(err)
 	}
 	path := "/api/v2/issues/" + key
-	status, response := r.dispatchRequest(http.MethodPatch, path, map[string]string{"status": "todo"}, "X-Dispatch-User", initiator)
+	patchAs := func(login string, move map[string]string) (int, []byte) {
+		return r.dispatchRequest(http.MethodPatch, path, move, "X-Dispatch-User", login)
+	}
+	if bearer {
+		sign := map[string]func(*http.Request){
+			older: personStatusBearer(t, older), initiator: personStatusBearer(t, initiator),
+		}
+		patchAs = func(login string, move map[string]string) (int, []byte) {
+			return dispatchAnswerWith(t, r.dispatch.base, http.MethodPatch, path, move, sign[login])
+		}
+	}
+	status, response := patchAs(initiator, map[string]string{"status": "todo"})
 	if status != http.StatusOK {
 		t.Fatalf("the initiating Todo = %d %s, want 200", status, response)
 	}
@@ -1053,11 +1079,11 @@ func TestDispatchTakesOnlyTheInitiatingPersonsCloseAfterDaemonRestart(t *testing
 		err := board.QueryRow(t.Context(), `select coalesce(max(value::text) filter (where field = 'close_waits'), ''),
 			coalesce(max(value #>> '{}') filter (where field = 'close_wait_requester'), '')
 			from legion_current where project = $1 and issue_key = $2`, r.cfg.Project, key).Scan(&waits, &requester)
-		return err == nil && waits == "true" && requester != ""
+		return err == nil && waits == "true" && requester == initiator
 	})
 
 	move := map[string]string{"status": "done"}
-	status, response = r.dispatchRequest(http.MethodPatch, path, move, "X-Dispatch-User", older)
+	status, response = patchAs(older, move)
 	if status != http.StatusForbidden || !strings.Contains(string(response), "STATUS_WRITE_NOT_PERMITTED") ||
 		!strings.Contains(string(response), initiator) {
 		t.Fatalf("older requester's close = %d %s, want 403 naming %s", status, response, initiator)
@@ -1065,12 +1091,45 @@ func TestDispatchTakesOnlyTheInitiatingPersonsCloseAfterDaemonRestart(t *testing
 	if shown, err := r.dispatchStatus(key); err != nil || shown == "done" {
 		t.Fatalf("after refusal Dispatch shows %q (%v), want the issue still open", shown, err)
 	}
-	status, response = r.dispatchRequest(http.MethodPatch, path, move, "X-Dispatch-User", initiator)
+	status, response = patchAs(initiator, move)
 	if status != http.StatusOK {
 		t.Fatalf("initiator's close after restart = %d %s, want 200", status, response)
 	}
 	awaitParentBoardStatus(r, "done")
 	r.awaitIssue(key, "the initiator's close after restart", inPhase(phase.Done))
+	for login, want := range map[string]string{older: "", initiator: record.DefectClosedByPerson} {
+		var got string
+		if err := r.st.Pool().QueryRow(t.Context(), `select coalesce(withdraw_reason, '') from defects
+			where issue = $1 and kind = 'request' and carried_by = $2 and person = $3`,
+			key, before.Generation+1, login).Scan(&got); err != nil || got != want {
+			t.Errorf("withdrawal of %s's request = %q (%v), want %q", login, got, err, want)
+		}
+	}
+}
+
+// personStatusBearer mints a person's own credential at the fixture broker. Dispatch still
+// verifies the proof and resolves the person and their scopes itself.
+func personStatusBearer(t *testing.T, login string) func(*http.Request) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := sharedScratchBroker().store(ciphertest.Introspection{
+		Active: true, Session: "person-status:" + login, Person: login, ProjectScope: "person",
+		ClientID: "dispatch-token-exchange", Thumbprint: keyThumbprint(t, key), ExpiresAt: time.Now().Add(time.Hour).Unix(),
+	})
+	signer := cipherclient.NewDPoPTransport(key, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Request: req}, nil
+	}))
+	return func(req *http.Request) {
+		req.Header.Set("Authorization", "DPoP "+token)
+		signed, err := signer.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("sign %s %s: %v", req.Method, req.URL, err)
+		}
+		req.Header.Set("DPoP", signed.Request.Header.Get("DPoP"))
+	}
 }
 
 // editOpenItems is c's edit of the issue's open items, which Dispatch must take while the issue
