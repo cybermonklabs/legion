@@ -249,6 +249,26 @@ func TestAttestationInputsFollowNonImplementingChainsAndExcludeAcceptance(t *tes
 	}
 }
 
+func TestCarriedNeedLeavesLiveAttestationButKeepsPlannedEvidence(t *testing.T) {
+	t.Parallel()
+	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
+		{Task: "a", State: TaskDone, PassedHead: "a1"}, {Task: "t", Needs: []string{"a"}},
+	}, Steps: map[string][]PlanStep{
+		"a": {{Position: 1, Role: "implementer", Type: "implementation"}},
+		"t": {{Position: 1, Role: "tester", Type: "testing"}},
+	}}
+	evidence := Attestation{Task: "a", Attester: "t", Position: 1, SourceHead: "a1", Verdict: "pass"}
+	if got := p.AttestedInputs("t", 1); !reflect.DeepEqual(got, []string{"a"}) || !p.CurrentAttestationPass(evidence, "a1") {
+		t.Fatalf("unmarked input: live targets %v, applicable evidence %t; want [a] and true",
+			got, p.CurrentAttestationPass(evidence, "a1"))
+	}
+	p.Tasks[0].EndedUnmerged = true
+	if got := p.AttestedInputs("t", 1); len(got) != 0 || !p.CurrentAttestationPass(evidence, "a1") {
+		t.Fatalf("marked input: live targets %v, applicable evidence %t; want [] and true",
+			got, p.CurrentAttestationPass(evidence, "a1"))
+	}
+}
+
 // A testing or review step that comes before its task's last implementation step attests no
 // input: the task's own passed head is recorded only at that implementation step, so its completion
 // is taken with the task's joined inputs alone. The steps after it attest the task's own work. In
