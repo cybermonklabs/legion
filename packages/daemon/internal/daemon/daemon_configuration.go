@@ -485,7 +485,7 @@ type plan struct {
 	recordStartFailure   func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error)
 	waitHolds            func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
 	waitTaskCurrent      func(context.Context, supervise.Claim, string) (bool, error)
-	lookHolds            func(ctx context.Context, issue string, look supervise.CheckLook, lookID string) (bool, error)
+	lookHolds            func(ctx context.Context, issue string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error)
 	retroWakeHolds       func(ctx context.Context, issue string) (bool, error)
 	retroAfterCloseHolds func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
 	rootHears            func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
