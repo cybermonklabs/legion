@@ -1846,10 +1846,12 @@ func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, gen
 // stopped task and names the place the task stands at, and the wait of the step it stood at
 // (StepWait), whose start it no longer waits to deliver, with what that start kept for after the
 // wait (WaitedStart): the start that follows the move writes its own where its step waits.
-// A move keeps reruns, and why they are owed, only when it leaves the task running at the same
-// merge, and the pull request its merge stands on (MergePull) only when it leaves the task at the
-// merge: the workflow core's save writes that binding before the move into the merge. A place no task
-// can stand at, a step the task does not have, or a task the plan no longer holds or can move are refused.
+// A move keeps reruns, and why they are owed, only when it leaves the task running at its merge,
+// and the pull request its merge stands on (MergePull) only when it leaves the task at the merge:
+// the workflow core's save writes both before the move into the merge, reruns among them that the
+// entry itself bound (the core's afterEntry), and a task that stands anywhere else holds none. A
+// place no task can stand at, a step the task does not have, or a task the plan no longer holds or
+// can move are refused.
 func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error {
 	describe := fmt.Sprintf("move task %s of %s at generation %d to %s %d, %s", task.id, task.issue, task.generation, place.Kind, place.Position, state)
 	if task.zero() {
@@ -1869,8 +1871,8 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	}
 	tag, err := tx.Exec(ctx, `update plan_tasks set running_kind = $4, position = $5, state = $6,
 		stopped_reason = case when $6 = 'left' then stopped_reason else '' end, hold_reason = '', hold_origin_unknown = false,
-		reruns = case when running_kind = 'merge' and $4 = 'merge' and $6 = 'running' then reruns else '{}' end,
-		rerun_why = case when running_kind = 'merge' and $4 = 'merge' and $6 = 'running' then rerun_why end,
+		reruns = case when $4 = 'merge' and $6 = 'running' then reruns else '{}' end,
+		rerun_why = case when $4 = 'merge' and $6 = 'running' then rerun_why end,
 		merge_pull = case when $4 = 'merge' then merge_pull end,
 		`+endsStepWait+`, `+endsJoin+`
 		where issue = $1 and generation = $2 and task = $3 and state <> 'left'
