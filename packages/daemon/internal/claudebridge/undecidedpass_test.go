@@ -38,8 +38,8 @@ func unknownVersion(t *testing.T) func(*Config) {
 // its step on, once the test releases "ends", without echoing or writing it: a result names it
 // alone with no turn, which decides nothing, so the read of the transcript after that step finds no
 // row of it and leaves it undecided, before its evidence bound. Claude Code then runs a turn of its
-// own and goes quiet until the test releases "thaw": it then echoes the frame, which takes it, and
-// ends that turn.
+// own and goes quiet until the test releases "thaw": it then writes the frame's row and echoes it,
+// either of which takes it (takenByEchoOrRow), and ends that turn.
 const quietScript = "script init:self,gate:ends,result:self:0,init,gate:thaw,echo,assistant,result:none:1"
 
 // quietRig starts a fresh session on clock whose Claude Code is of unknown version and reports no

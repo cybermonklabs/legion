@@ -761,7 +761,7 @@ func TestNativeOwnFinalRowEndsStepThroughRun(t *testing.T) {
 				// The waiting Send stays undecided, unanswered, and the inbox writes each answer in the
 				// order of its lines, so the next Send's take is read from the log: its answer is
 				// written behind the waiting one's.
-				r.logged("Envoy delivery next is taken: its echo")
+				r.takenByEchoOrRow("next")
 				d.noAnswer()
 			})
 		}

@@ -4185,7 +4185,7 @@ func TestABoundDurableStopGivesBackEveryKindOfLineInItsQueue(t *testing.T) {
 			stop.stopAnswer("stop", "not_taken")
 			receipts := r.receiptClient("receipts")
 			r.release("thaw")
-			r.logged("Envoy delivery frozen is taken: its echo")
+			r.takenByEchoOrRow("frozen")
 			receipts.receipt(JournalAckSettled, "frozen", dispatchUUID, 0)
 			r.waitFor("Claude Code to read G, C and P", func() bool { return r.writes(cancelN) == 1 })
 			writtenInOrder(t, r, dispatchUUID, gUUID, heldTag(releasedCardEvent), cancelN)
