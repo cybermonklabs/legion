@@ -1470,7 +1470,9 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// recordBusyTurn), and the turn's end sends it again: sending again is the lesser fault of the
 	// two. Its phase check always holds — such a task names no phase — so a dropped task is never
 	// this one.
-	if m.asksRoot(*p) {
+	// A phase-less retro has its own persisted run fence. It can be owed to the
+	// architect of an issue that is no longer the root, or whose tree has stopped.
+	if p.RetroRun == 0 && m.asksRoot(*p) {
 		m.askFirst = false
 		hears, err := m.rootHears(ctx, *p)
 		if err != nil {
