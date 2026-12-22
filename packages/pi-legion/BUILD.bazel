@@ -160,7 +160,6 @@ _RIG_DATA = _PLUGIN_DATA + [
     # scripts/skill-scenarios/rig.test.ts's judge-omp rows (rig.sh's judge_profiles) and its
     # controller profile row (cmd_profile) copy this repository's Oh My Pi pin.
     "//:.omp-pin",
-    "//docs/site:src/content/docs/legion/concepts.md",
     "//packages/dispatch:e2e_files",
     # rig.sh reads the worker image's ARG OMP_SHA256 for the Oh My Pi it installs.
     "//packages/daemon:docker/worker.Dockerfile",
@@ -658,8 +657,9 @@ harness_test(
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# The guides' layout target reads this package's architecture.
+# The guides' line-break test (//scripts:bun_test_semantic_line_breaks_guides) reads this package's
+# architecture.
 exports_files(
     ["ARCHITECTURE.md"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//scripts:__pkg__"],
 )

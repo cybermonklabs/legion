@@ -139,8 +139,9 @@ func createConsumer(t *testing.T, conn *natsgo.Conn, js natsgo.JetStreamContext,
 // 30 s after Hosts begins to wait. The row holds every member before it applies the consumer's
 // assignment (testnats.MetaApply), and lets them go lateBy after a member takes the first read of
 // the consumer's info that Hosts sends.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (see the Stores row below).
 func TestForcedOrderHostsWaitsForAReplicaGroupThatFormsLate(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (see the Stores row below).
 	const stream, consumer = "HOSTS", "formed"
 	servers := forcedorder.Start(t, forcedorder.Topologies[2])
 	conn := testnats.Connect(t, servers.URL)
@@ -179,8 +180,9 @@ func TestForcedOrderHostsWaitsForAReplicaGroupThatFormsLate(t *testing.T) {
 // On one copy, forcedorder.AwaitStoredFloor returns when the consumer's o.dat comes to hold the
 // ack floor more than 30 s after it begins to wait. The row holds the state write that carries the
 // floor at its I/O (testnats.WritePreIO), and lets it go lateBy after it calls AwaitStoredFloor.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (see the Stores row below).
 func TestForcedOrderAwaitStoredFloorWaitsForAWriteThatLandsLate(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (see the Stores row below).
 	const stream, consumer = "FLOOR", "floor"
 	servers := forcedorder.Start(t, forcedorder.Topologies[0])
 	conn := testnats.Connect(t, servers.URL)
@@ -231,10 +233,9 @@ func TestForcedOrderAwaitStoredFloorWaitsForAWriteThatLandsLate(t *testing.T) {
 // meta group before it applies the consumer's assignment (testnats.MetaApply), so that member has
 // loaded no store of the consumer when the other two answer the create, and lets it go lateBy
 // after Stores's first read of that member's store finds none.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderStoresWaitsForAFollowerThatLoadsItsStoreLate(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
-	// forcedorder.Start), a process-wide CompareAndSwap that refuses a second test hooking the
-	// server at once.
 	const stream, consumer = "STORES", "late"
 	servers := forcedorder.Start(t, forcedorder.Topologies[2])
 	conn := testnats.Connect(t, servers.URL)

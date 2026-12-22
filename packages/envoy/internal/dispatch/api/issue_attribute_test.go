@@ -22,8 +22,9 @@ const qualifiedIssuePlan = ":::plan_task{#child steps=\"implementer\" issue=\"di
 // fixtures are. Each service stops before a different build's manifest is installed: the build
 // that creates issue, the build that first reads it, and the release before that one. Each version
 // is read off the manifest, so the test holds whatever version this build is.
+//
+//nolint:paralleltest // each process installs its build's process-wide manifest.
 func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
-	// Not parallel: each process installs its build's process-wide manifest.
 	versions, declared := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "issue"}.Versions()
 	if !declared {
 		t.Fatal("the manifest declares no plan_task.issue")
@@ -114,8 +115,9 @@ func TestThisBuildWritesATasksIssueIntoAPlanThatHoldsNone(t *testing.T) {
 // issue and plan_role staged one version further, as that release's migration would leave them.
 // Install reads those real nodes, and that release's document writes must keep refusing both,
 // while the elements this build creates stay creatable there.
+//
+//nolint:paralleltest // it installs the schema read from a real store.
 func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
-	// Not parallel: it installs the schema read from a real store.
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
 	restore, err := pmdoc.UseManifestForTest(pmdoc.SchemaJSON())

@@ -21,8 +21,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -162,7 +162,7 @@ type servedBlock struct {
 	From, To       int
 }
 
-func servedBlocks(answer model.ItemBlocks) []servedBlock {
+func servedBlocks(answer displaymodel.ItemBlocks) []servedBlock {
 	blocks := make([]servedBlock, len(answer.Blocks))
 	for index, block := range answer.Blocks {
 		blocks[index] = servedBlock{Position: index, ID: block.ID, Type: block.Type, Text: block.Text, From: block.From, To: block.To}
@@ -264,7 +264,7 @@ func requireBothBuildsReadTheBlocks(t *testing.T, builds *twoBuilds, item markIt
 	label := item.label(builds)
 	path := "/api/v1/" + item.kind.route + "/" + item.id + "/blocks"
 	readers := []*dispatchProcess{builds.previous(), builds.current()}
-	answers := make([]model.ItemBlocks, len(readers))
+	answers := make([]displaymodel.ItemBlocks, len(readers))
 	indexed := true
 	for index, reader := range readers {
 		getJSON(t, reader, path, &answers[index])

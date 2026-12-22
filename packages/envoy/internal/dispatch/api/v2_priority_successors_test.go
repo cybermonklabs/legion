@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // GET /api/v2/issues takes own=true as GET /api/v1/issues does: of the issues an advances value
@@ -42,7 +41,7 @@ func TestTheV2IssueListTakesOwnAsTheV1ListDoes(t *testing.T) {
 			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 		}
 		keys := []string{}
-		for _, row := range decodeBody[page[model.IssueSummary]](t, response).Items {
+		for _, row := range decodeBody[page[displaymodel.IssueSummary]](t, response).Items {
 			keys = append(keys, row.Key)
 		}
 		slices.Sort(keys)
