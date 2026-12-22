@@ -2840,6 +2840,27 @@ def signedOffRow (s : State) (t : Task) (at_ : Core.Time) : Row :=
   let row := rowAt s.rows t.id t.«at» (stepAt t t.«at»).1.role
   if row.completed == 0 then { row with completed := at_ } else row
 
+/-- The direct sign-off re-reads the group after marking the acceptance taken. Only stale members and the
+companion failures returned with them rerun (`core/workflow/signoff.go:23–39`,
+`core/workflow/group.go:146–160,658–686,760–795`). -/
+def signOffRerunMember (s : State) (at_ : Core.Time) (i : Nat) (t : Task) (p : Int64) : Bool :=
+  let q := joinedAcceptance t
+  let head := groupHead s t
+  let row := rowAt s.rows t.id q (stepAt t q).1.role
+  let signed := if row.completed == 0 || row.commit != head then { row with completed := at_, commit := head } else row
+  let u := { t with groupTaken := put t.groupTaken q compare }
+  let before : Stepping := {
+    s := { s with tasks := putTask s.tasks i u, rows := putRow s.rows signed }
+    effects := [], «at» := at_ }
+  let pre := forgetMember before u.id q
+  let members := groupOf u
+  let reports := members.map (readMember pre u)
+  let wanted := groupHead pre.s u
+  let stale := reports.filter fun m => wanted != "" && (m.head != wanted || m.invalidated)
+  t.state == TaskRunning && t.wait == "" && grouped t && !s.lingers && q != 0 &&
+    members.all (tookReport u) && !(reports.any (·.onItsWay)) && !stale.isEmpty &&
+    (rerunsOf reports stale "" "").any (·.1.place == p)
+
 /-- The owner's sign-off of `task` (`EventSignOff`, INFRA-6532 S4; Go's `signOff`, `core/workflow/signoff.go`):
 refused, 409, by its judgement (`signOffJudged`), changing nothing but the effect counter; otherwise the acceptance's
 row completes at the event's time, keeping a completion it holds (the store's `MarkSignedOff` keeps the first moment),

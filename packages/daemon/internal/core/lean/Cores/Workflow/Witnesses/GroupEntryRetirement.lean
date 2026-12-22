@@ -509,3 +509,65 @@ theorem two_absent_keys :
 #guard_msgs in #print axioms two_absent_keys
 
 end Workflow.SettleAttest.GroupRows
+
+namespace Workflow.SignOffEventRetirementBoundary
+
+private def acceptance : LineStep :=
+  { (default : LineStep) with role := Architect, phase := Accepting, owner := true }
+
+private def tester : LineStep :=
+  { (default : LineStep) with role := Tester, phase := Testing, claim := "t" }
+
+private def reviewer : LineStep :=
+  { (default : LineStep) with role := Reviewer, phase := Reviewing, claim := "v", together := true }
+
+private def a : Task :=
+  { (default : Task) with id := "a", «at» := 1, state := TaskRunning, line := [acceptance, tester, reviewer] }
+
+private def old : OpenRun :=
+  { (default : OpenRun) with task := "a", place := 3, role := Reviewer, claim := "v", entry := 2, generation := 3 }
+
+private def owed : Owed :=
+  { (default : Owed) with task := "a", place := 3, role := Reviewer, claim := "v", entry := 2, effect := 4 }
+
+private def s : State :=
+  { (default : State) with
+    issue := "L-7", tree := "L-1", generation := 3, lastEffect := 10,
+    tasks := [a], owed := [owed], openRuns := [old] }
+
+private def retires (f : Effect) : Bool :=
+  f.kind == EffectEndStep && f.step.result == ResultStopped && namesRun f.step old &&
+    f.step.generation == old.generation && f.step.claim == old.claim
+
+private def withdraws (f : Effect) : Bool :=
+  f.kind == EffectMoot && f.moot.kind == ObligationStep && f.moot.by_ == Core.RunEnd && f.moot.episode == 4
+
+private def mismatched : Event := NewSignOff 200 "missing"
+private def matched : Event := NewSignOff 200 "a"
+private def signed : Stepping :=
+  { s := { s with rows := putRow s.rows (signedOffRow s a 200) }, effects := [], «at» := 200 }
+
+/-- The raw sign-off and raw settle retire the old run, but the mismatched event's sign-off judge refuses. -/
+theorem mismatched_task_refutes_admitted_context :
+    mismatched.kind = EventSignOff ∧ (signOffJudged s mismatched.signOffTask).1 ≠ "" ∧
+    (signOff s 200 "a").2.any retires = true ∧ (signOff s 200 "a").2.any withdraws = true ∧
+    (settleSignOffs signed).effects.any retires = true ∧ (settleSignOffs signed).effects.any withdraws = true ∧
+    (settleAttestations signed).out = signOff s 200 "a" := by
+  decide +kernel
+
+/-- The matching event admits the task and produces the same retirement effects. -/
+theorem matched_task_control :
+    s.tasks[0]? = some a ∧ signOffJudged s matched.signOffTask = ("", "", 0) ∧
+    (Workflow.step s matched).2.any retires = true ∧ (Workflow.step s matched).2.any withdraws = true := by
+  decide +kernel
+
+/-- info: 'Workflow.SignOffEventRetirementBoundary.mismatched_task_refutes_admitted_context' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms mismatched_task_refutes_admitted_context
+/-- info: 'Workflow.SignOffEventRetirementBoundary.matched_task_control' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms matched_task_control
+
+end Workflow.SignOffEventRetirementBoundary
