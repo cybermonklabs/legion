@@ -811,6 +811,36 @@ http_archive(
     urls = ["https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_arm64.tar.gz"],
 )
 
+# Zig supplies CC for tests that run cgo inside a Bazel test.
+http_archive(
+    name = "zig_linux_amd64",
+    build_file_content = 'exports_files(["zig"])\nfilegroup(name = "lib", srcs = glob(["lib/**"]), visibility = ["//visibility:public"])',
+    sha256 = "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a",
+    strip_prefix = "zig-x86_64-linux-0.17.1",
+    urls = [
+        "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz",
+        "https://pkg.hexops.org/zig/zig-x86_64-linux-0.17.1.tar.xz",
+    ],
+)
+
+http_archive(
+    name = "zig_linux_arm64",
+    build_file_content = 'exports_files(["zig"])\nfilegroup(name = "lib", srcs = glob(["lib/**"]), visibility = ["//visibility:public"])',
+    sha256 = "a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795",
+    strip_prefix = "zig-aarch64-linux-0.17.1",
+    urls = [
+        "https://ziglang.org/download/0.17.1/zig-aarch64-linux-0.17.1.tar.xz",
+        "https://pkg.hexops.org/zig/zig-aarch64-linux-0.17.1.tar.xz",
+    ],
+)
+
+prepush_strace_source = use_repo_rule("//bazel/tools:prepush_strace.bzl", "prepush_strace_source")
+
+prepush_strace_source(
+    name = "prepush_strace_source",
+    pin = "//bazel/tools:prepush-strace/source.json",
+)
+
 chromium = use_extension("//bazel:chromium.bzl", "chromium")
 use_repo(chromium, "playwright_chromium_linux_amd64")
 
@@ -904,12 +934,24 @@ dispatch_readme_revisions = use_repo_rule("//packages/envoy/cmd/dispatch-readme-
 
 dispatch_readme_revisions(name = "dispatch_readme_revisions")
 
-# tmux, Ubuntu 24.04's build that the runner images install, with the libevent and libutempter it
-# links, without a host apt install (bazel/tools/defs.bzl's tmux tool).
+# Ubuntu 24.04's tmux with its pinned libevent, libtinfo and libutempter packages.
 deb_package(
     name = "tmux",
     executables = {"tmux": "usr/bin/tmux"},
     package = "tmux",
+)
+
+# Git, with its pinned libraries and templates.
+alpine_tools = use_repo_rule("//bazel/tools:alpine_tools.bzl", "alpine_tools")
+
+alpine_tools(
+    name = "alpine_tools_linux_amd64",
+    arch = "x86_64",
+)
+
+alpine_tools(
+    name = "alpine_tools_linux_arm64",
+    arch = "aarch64",
 )
 
 # The commits of the earlier Dispatch builds the two-build tests run beside this tree, as

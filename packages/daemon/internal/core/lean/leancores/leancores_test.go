@@ -159,6 +159,33 @@ func TestVerdict(t *testing.T) {
 	}
 }
 
+func TestVerdictRequiresReplayPassFromFuzzPackage(t *testing.T) {
+	const pkg = "packages/daemon/internal/core/x"
+	const theorem = `{"Action":"pass","Package":"packages/daemon/internal/core/x","Test":"TestLean_a"}` + "\n"
+	const pass = `{"Action":"pass","Package":"packages/daemon/internal/core/x","Test":"FuzzX/seed-one"}` + "\n"
+	const skip = `{"Action":"skip","Package":"packages/daemon/internal/core/x","Test":"FuzzX/seed-one"}` + "\n"
+	const log = `{"Action":"output","Package":"packages/daemon/internal/core/x","Test":"TestLean_a","Output":"--- PASS: FuzzX/seed-one (0.00s)\n"}` + "\n"
+	for _, tc := range []struct {
+		name, replay string
+		pass         bool
+	}{
+		{"pass", pass, true},
+		{"skip with pass-looking log", skip + log, false},
+		{"pass in another package", strings.Replace(pass, pkg, pkg+"/other", 1), false},
+		{"pass followed by skip", pass + skip, false},
+		{"missing result", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeProject(t, map[string]string{"step-x.json": stepEntry, "events": theorem + tc.replay})
+			var out bytes.Buffer
+			err := runVerdict(&out, []string{filepath.Join(dir, "step-x.json"), filepath.Join(dir, "events"), pkg, "--replay", "seed-one"})
+			if (err == nil) != tc.pass || (!tc.pass && !strings.Contains(out.String(), "FuzzX/seed-one did not pass")) {
+				t.Fatalf("verdict = %v, want pass=%v; output:\n%s", err, tc.pass, out.String())
+			}
+		})
+	}
+}
+
 const stepEntry = `{
   "id": "step-x",
   "limit": "5m",
