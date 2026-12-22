@@ -12,5 +12,7 @@ export function subscriptionTopics(options: SubscriptionTopicsOptions): readonly
     .map((topic) => topic.trim())
     .filter((topic) => topic.length > 0)
 
-  return expandSubscriptionTopics([legacyAgentSubject(options.sessionId), ...(additional ?? [])])
+  return expandSubscriptionTopics([legacyAgentSubject(options.sessionId), ...(additional ?? [])], {
+    preserveSpelling: true,
+  })
 }

@@ -109,7 +109,7 @@ func reads[T any](read func(*yaml.Node, string) (T, error), keep func(*fileConfi
 	}
 }
 
-// roundCap reads one of the two pod-update round caps and the review round cap: a positive integer
+// roundCap reads one of the two pod-update round caps: a positive integer
 // with no upper bound, whose absent key is no limit rather than a number nobody chose.
 func roundCap(value *yaml.Node, key string) (*int, error) { return readPositiveInteger(value, key, 0) }
 
@@ -186,8 +186,13 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.Controller = v }),
 		},
 		{
+			Name: "consumer_names", Default: "`fixed`", RequiredBy: "no",
+			Description: "How the daemon names its durable consumers: `fixed`, the fixed names `legion-go-<project>-dispatch`, `-github`, `-wake` and the hand-off consumer's `legion-go-<token>-answers`, or `fresh`, a new physical name at each creation of each, which the logical name's row of the daemon's `intake_consumers` table selects. An absent key, or one with no value (null), is the default; an empty string or any other value is refused. On `fresh` the daemon refuses every consumer call until the operator's cutover has marked that table done; on `fixed` it stops, at its start or at the first reconnect of its NATS connection, once the cutover has.",
+			Read:        reads(readString, func(f *fileConfig, v *string) { f.ConsumerNames = v }),
+		},
+		{
 			Name: "controller_p0", Default: "`false`: Dispatch refuses the controller a write that makes work P0, as it refuses every other role", RequiredBy: "no",
-			Description: "Whether the project's controller may make work of its own project P0 in Dispatch with its own credential, with no person's token: the daemon publishes the registered controller's session to Dispatch, which then takes a P0 write from a broker credential that proves that session; off, each publication clears the session. It takes effect only under `dispatch_token_broker: true`, and the loader warns where it is on without it.",
+			Description: "Whether the project's controller may make work in its own project P0 with its own broker credential. It requires `dispatch_token_broker: true`. Turning it off does not revoke the controller's status authority.",
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.ControllerP0 = v }),
 		},
 		{
@@ -197,7 +202,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "plan_guidance", Default: "an owner's system prompt gains no guidance", RequiredBy: "no",
-			Description: "A Markdown file of the deployment's guidance for the plans its owners write — which steps a task takes, which agent takes each, what a review and a test must be — appended to the system prompt of each owner alone, after its addressing and before `instructions`; Legion requires none of it and refuses no plan that does not follow it; it must hold no secret. Boot refuses a file that is missing, unreadable or blank, a path that is not a regular file, and a file over 64 KiB. The daemon reads it at boot and again before each launch, so an edit reaches the next owner's launch with no restart, and an edit that leaves the file unusable in any of these ways keeps the text last read.",
+			Description: "A Markdown file of the deployment's guidance for the plans its owners write — which steps a task takes, which agent takes each, what a review and a test must be — appended to the system prompt of each owner alone, after its addressing and before `instructions`; Legion requires none of this guidance, and refuses a plan for its own rules alone; it must hold no secret. Boot refuses a file that is missing, unreadable or blank, a path that is not a regular file, and a file over 64 KiB. The daemon reads it at boot and again before each launch, so an edit reaches the next owner's launch with no restart, and an edit that leaves the file unusable in any of these ways keeps the text last read.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.PlanGuidance = v }),
 		},
 		{
@@ -232,17 +237,17 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "dispatch_url", Default: "the daemon runs no workflow", RequiredBy: "when runtime is kubernetes: the workflow is what launches every pod",
-			Description: "Dispatch's service base URL, never its `/mcp` endpoint, which its clients append themselves; setting it configures the workflow, which then requires `nats_urls`, a `projects` entry for the daemon's own project and a Dispatch credential: `dispatch_token_file`, or `dispatch_token_broker: true` under `runtime: kubernetes`.",
+			Description: "Dispatch's service base URL, never its `/mcp` endpoint, which its clients append themselves; setting it configures the workflow, which then requires `nats_urls`, a `projects` entry for the daemon's own project and `dispatch_token_broker: true` (the daemon's boot refuses it without the setting), beside `dispatch_token_file` under `runtime: tmux`.",
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.DispatchURL = v }),
 		},
 		{
-			Name: "dispatch_token_file", Default: "none: a configured `dispatch_url` is refused without it unless `dispatch_token_broker` is true", RequiredBy: "when `dispatch_url` is configured and `dispatch_token_broker` is not true",
-			Description: "The file holding the bearer token Legion's agents present to Dispatch; the daemon hands each pod its own copy, and no pod reads the operator's file.",
+			Name: "dispatch_token_file", Default: "none: a configured `dispatch_url` is refused without it unless `dispatch_token_broker` is true under `runtime: kubernetes`", RequiredBy: "when `dispatch_url` is configured, unless `dispatch_token_broker` is true under `runtime: kubernetes`",
+			Description: "The file holding the bearer token Legion's agents present to Dispatch; the daemon hands each pane or pod its own copy, and no pane or pod reads the operator's file. Under `dispatch_token_broker: true` the daemon's own calls never present it: `runtime: tmux` takes it there as the panes' bearer alone, and `runtime: kubernetes` refuses it.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.DispatchTokenFile = v }),
 		},
 		{
-			Name: "dispatch_token_broker", Default: "`false`: the daemon presents the bearer `dispatch_token_file` names and hands each launch a copy", RequiredBy: "no",
-			Description: "Whether the daemon's Dispatch credential is its own pod identity, traded at the secrets broker for a token of its own project, in place of `dispatch_token_file`, which it is refused beside; a launch then carries no Dispatch token, since each role trades its pod's exchange identity for its own, so only `runtime: kubernetes` takes it, with `dispatch_url` and `runtime.kubernetes.agent_secrets.exchange_audience`.",
+			Name: "dispatch_token_broker", Default: "`false`: the daemon's boot refuses a configured `dispatch_url`, since Dispatch takes a step's handoff record only from the issue project's own proven daemon", RequiredBy: "when `dispatch_url` is configured",
+			Description: "Whether the daemon's Dispatch credential is its own machine identity, traded at the secrets broker (`AGENT_SECRETS_URL` and `AGENT_SECRETS_MACHINE_IDENTITY` in its environment) for a token of the session `legion-daemon:<project>`; it needs `dispatch_url`. Under `runtime: kubernetes` a launch then carries no Dispatch token, since each role trades its pod's exchange identity for its own, so it needs `runtime.kubernetes.agent_secrets.exchange_audience` and is refused beside `dispatch_token_file`. Under `runtime: tmux` it needs `dispatch_token_file`, the bearer every pane presents, which the daemon's own calls never present.",
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.DispatchTokenBroker = v }),
 		},
 		{
@@ -251,18 +256,13 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.DispatchTokenTransitionFile = v }),
 		},
 		{
-			Name: "controller_only_exchange", Default: "`false`: where `runtime.kubernetes.agent_secrets.exchange_audience` is set every enrolled pod carries its identity, and the controller presents the same kind of Dispatch credential as an issue pod", RequiredBy: "no",
-			Description: "Whether only the daemon-launched controller receives the exchange identity of `runtime.kubernetes.agent_secrets.exchange_audience` and trades it for a Dispatch credential of its actual session, including after resume and replacement. Issue pods and the daemon keep their existing credentials, and every pod keeps broker enrollment. Requires `runtime: kubernetes`, `runtime.kubernetes.pod.controller_service_account` naming another account than the issue pods run as, `exchange_audience` and, without `dispatch_token_broker`, `envoy_token_file`. Beside `dispatch_token_broker: true` it changes nothing.",
-			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.ControllerOnlyExchange = v }),
-		},
-		{
 			Name: "envoy_url", Default: "`http://127.0.0.1:9020`", RequiredBy: "when runtime is kubernetes: a pod cannot reach the loopback listener it defaults to",
 			Description: "The Envoy listener the daemon and every agent reach each other through.",
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.EnvoyURL = v }),
 		},
 		{
-			Name: "envoy_token_file", Default: "none: the pods receive no Envoy bearer, and the daemon presents the listener its own broker token under `runtime.kubernetes.agent_secrets.exchange_audience` and no credential elsewhere", RequiredBy: "when runtime is kubernetes and `runtime.kubernetes.agent_secrets.exchange_audience` is unset, or `controller_only_exchange` is true while `dispatch_token_broker` is not: every pod receives the Envoy bearer",
-			Description: "The file holding the Envoy listener's API token; the daemon presents it to the listener and hands each pod its own copy. Under `runtime: kubernetes` with `runtime.kubernetes.agent_secrets.exchange_audience` set it may be left out, except where `controller_only_exchange` gives that identity to the controller alone: each pod's sessions then trade their own broker tokens, and the daemon trades its own pod identity at the secrets broker (`AGENT_SECRETS_MACHINE_IDENTITY`, `AGENT_SECRETS_MACHINE_TOKEN_FILE`, `AGENT_SECRETS_URL`) for a token of its session `legion-daemon:<project>`, which it presents as `Authorization: DPoP` beside a proof of each request's URL, so `envoy_url` must be the listener's own `ENVOY_PUBLIC_URL`.",
+			Name: "envoy_token_file", Default: "none: the pods receive no Envoy bearer, and the daemon presents the listener its own broker token under `runtime.kubernetes.agent_secrets.exchange_audience` and no credential elsewhere", RequiredBy: "when runtime is kubernetes and `runtime.kubernetes.agent_secrets.exchange_audience` is unset: every pod receives the Envoy bearer",
+			Description: "The file holding the Envoy listener's API token; the daemon presents it to the listener and hands each pod its own copy. Under `runtime: kubernetes` with `runtime.kubernetes.agent_secrets.exchange_audience` set it may be left out: each pod's sessions then trade their own broker tokens, and the daemon trades its own pod identity at the secrets broker (`AGENT_SECRETS_MACHINE_IDENTITY`, `AGENT_SECRETS_MACHINE_TOKEN_FILE`, `AGENT_SECRETS_URL`) for a token of its session `legion-daemon:<project>`, which it presents as `Authorization: DPoP` beside a proof of each request's URL, so `envoy_url` must be the listener's own `ENVOY_PUBLIC_URL`.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.EnvoyTokenFile = v }),
 		},
 		{
@@ -326,7 +326,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "github_apps", Default: "none: a file that configures the workflow is refused without it", RequiredBy: "when any of `dispatch_url`, `dispatch_token_file` and `projects` is set or `dispatch_token_broker` is true, and when runtime is kubernetes: every pod's workspace is cloned with the implement App's token",
-			Description: "The implement App (the identity of the implementer, the merger, each role of `roles` whose `github_app` is `implement` and each role of an issue's plan of the type implementation) and the review App (every other role's), each with its id and exactly one credential: a private key, from which the daemon mints every agent's GitHub token, or a `token_command` that prints those tokens. Each token carries that App's permissions over every repository its installation holds (INFRA-2543).",
+			Description: "The implement App and the review App, each with its id and a private key or token_command. Each role's token holds its App's permissions over every repository the installation reaches.",
 			Read:        reads(readGitHubApps, func(f *fileConfig, v *GitHubApps) { f.GitHubApps = v }),
 		},
 		{
@@ -403,12 +403,12 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_silence_minutes", Default: "`30`", RequiredBy: "no",
-			Description: "How many minutes a phase worker that is up, between turns and holding no task may go with no recorded step before the daemon sends it its phase's task again; decimals allowed, and a value under 16 is refused, since a healthy worker that says it is waiting stays quiet for 15 minutes before its own reminder comes again.",
+			Description: "How many minutes a phase worker that is up, between turns and holding no task may go with no recorded step before the daemon sends it its phase's task again; decimals allowed, and a value under 6 is refused, since a healthy worker that has not completed its phase stays quiet for 5 minutes before its own reminder comes again.",
 			Read:        reads(readMinutes, func(f *fileConfig, v *time.Duration) { f.WorkerSilence = v }),
 		},
 		{
 			Name: "worker_background_hours", Default: "`4`", RequiredBy: "no",
-			Description: "Hours before the daemon notifies the architect of a running activity report or a turn/send hold on working-copy adoption. The notice does not release the hold. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
+			Description: "Hours before the daemon notifies the architect of background work a session has reported running in every report since it began. A report that nothing runs ends that count. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.WorkerBackground = v }),
 		},
 		{
@@ -440,11 +440,6 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "pod_update_rounds_per_minute", Default: "no limit at all: a sweep opens as many rounds as it has issues for", RequiredBy: "no",
 			Description: "How many pod-update rounds one sweep of the daemon opens; a sweep within 50 seconds of the last opening opens none.",
 			Read:        reads(roundCap, func(f *fileConfig, v *int) { f.PodUpdateRoundsPerMinute = v }),
-		},
-		{
-			Name: "review_round_cap", Default: "`3`", RequiredBy: "no",
-			Description: "How many counted review rounds an issue's task takes (`recordRound` in `internal/workflow/review.go` counts them, less the conflict rounds) before the daemon posts a message on the issue and prompts each agent of the task's planning, implementation, testing and review steps, on its role topic, to stop the rounds, agree one new plan at the root cause and work through it together in one pass, once for each value the cap holds, and sends the architect a `pr-blocked` notice at that round and at each counted round after it; the prompt is kept for its agent as a hook's words are, waking a role whose pod was released. The cap moves nothing: the role prompts carry the rule, and the architect diagnoses the root cause.",
-			Read:        reads(roundCap, func(f *fileConfig, v *int) { f.ReviewRoundCap = v }),
 		},
 		{
 			Name: "github_graphql_share", Default: "`0.5`: each query is followed by a pause as long as it took", RequiredBy: "no",
@@ -513,7 +508,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "slow_command_timeout_seconds", RequiredBy: "no",
-			Description: "How long the daemon's slow commands run: the cluster check, a runtime's adoption of a recorded process, the read of an issue pod's workspace before its update round replaces it or a release takes it, and each attempt of the boot's image probe, which takes `worker_boot_timeout_seconds` plus 60 seconds instead wherever that is larger.",
+			Description: "How long the daemon's slow commands run: the cluster check, each operation of the pane-user probe (at most one minute), the read of an issue pod's workspace before a release or a launch's own replacement takes the pod, and each attempt of the boot's image probe, which takes `worker_boot_timeout_seconds` plus 60 seconds instead wherever that is larger. A pod update round's workspace read has at least 30 minutes, or this setting when it is longer.",
 			Positive:    &positiveKey{Value: 300, Duration: func(c *Config) *time.Duration { return &c.SlowCommandTimeout }},
 		},
 		{
@@ -658,7 +653,7 @@ var nestedKeys = []memberGroup{
 		{Name: "commit_issue_trailer_repos", Default: "a pane stamps no commit with its issue key", RequiredBy: "no",
 			Description: "The repositories whose commits carry their issue key, as the `Dispatch: <KEY>` trailer the pane's jj appends, so a squash landing the branch carries the key; the load checks each name's shape and refuses two names of one repository, and a pane working any other repository stamps nothing."},
 		{Name: "default_steps", Default: "`[" + strings.Join(plan.DefaultStepWords, ", ") + "]`, today's line up to the owner's acceptance, the tester before the reviewer", RequiredBy: "no",
-			Description: "The steps a task runs when its plan block names neither steps nor a sub-owner, and the steps of the one task of an issue whose owner gives no plan or whose experiment's group takes none, each entry one step: a role, or a role and the key of its agent, as `acceptance:owner`; Legion's merge, with its retro beside it, follows them, and the loader refuses an empty list and each list this release would refuse as a task's steps, with the reason. Joins written with `+` remain in the grammar but this release refuses them through the same plan check. A key keeps its agent's name on each issue that runs these steps, as a plan's key does. A later plan's unkeyed step of that name's role gets a separate agent name, the role's first free numbered name (`<role>-2`), and leaves the key its name. The agent runs on its own claim and in its own session. Legion does not refuse the plan for this collision of agent names. Name it only once every daemon that reads the file runs this release: an earlier daemon refuses the whole file (`Unknown key \"projects.<KEY>.default_steps\"`), and a daemon of the release before the one that takes keys refuses a key on a step but `acceptance:owner`, so remove each such key before a rollback past it."},
+			Description: "The steps a task runs when its plan block names neither steps nor a sub-owner, and the steps of the one task of an issue whose owner gives no plan or whose experiment's group takes none, each entry one step: a role, or a role and the key of its agent, as `acceptance:owner`; Legion's merge, with its retro beside it, follows them, and the loader refuses an empty list and each list this release would refuse as a task's steps whatever the plan in force, with the reason. A list that leaves the task's work with no step that attests it, such as `[implementer]`, loads, and boot and `legion config check` warn of it with the reason; a later release refuses it. Joins written with `+` remain in the grammar but this release refuses them through the same plan check. A key keeps its agent's name on each issue that runs these steps, as a plan's key does. A later plan's unkeyed step of that name's role gets a separate agent name, the role's first free numbered name (`<role>-2`), and leaves the key its name. The agent runs on its own claim and in its own session. Legion does not refuse the plan for this collision of agent names. Name it only once every daemon that reads the file runs this release: an earlier daemon refuses the whole file (`Unknown key \"projects.<KEY>.default_steps\"`), and a daemon of the release before the one that takes keys refuses a key on a step but `acceptance:owner`, so remove each such key before a rollback past it."},
 		{Name: "deploys", Default: "", RequiredBy: "no",
 			Description: "Removed: the daemon no longer wakes a production check from a deploy run, so the workflows this key names configure nothing; a project that still sets it is warned about once at boot and the key is read for nothing."},
 		{Name: "experiments", Default: "every tree and issue of the project runs on the deployment's own settings", RequiredBy: "no",
@@ -667,6 +662,8 @@ var nestedKeys = []memberGroup{
 			Description: "What each tree this project opens runs with: which new trees are drawn into the memory group, and the overlays and instructions a drawn tree's roles then carry."},
 		{Name: "production_check", Default: "`tester`", RequiredBy: "no",
 			Description: "Who works the production check a merge closing one of this project's issues opens: `tester`, who takes its first look in the live session while the issue's other claims retire, or `off`, which opens none."},
+		{Name: "review_on_github", Default: "`approve`", RequiredBy: "no",
+			Description: "The review this project's reviewer submits on GitHub: `approve`, whose APPROVE or REQUEST_CHANGES decides its review round, or `comment`, a COMMENT that decides nothing, under which the reviewer's completion carries its verdict, the merger asks the reviewer for no approval and no review of the review App decides a round. This release refuses `comment`: its reviewer cannot yet send a verdict at its completion, so no review would decide a round."},
 		{Name: "slack_channels", Default: "no channel's mentions reach the project", RequiredBy: "no",
 			Description: "The Slack channels whose mentions of the Legion app reach this project's controller, which answers in the thread; it needs `controller: daemon` and the secrets broker, and a channel belongs to one project."},
 		{Name: "watched_workflows", Default: "`[]`: no workflow is watched", RequiredBy: "no",
@@ -756,7 +753,7 @@ var nestedKeys = []memberGroup{
 		{Name: "repository_cache", Default: "every cache runs on the daemon's own sizes and intervals", RequiredBy: "no",
 			Description: "The cache pod of each repository a live record names, which workspace-init uses to fill an issue pod's clone before GitHub supplies its delta."},
 		{Name: "setup", Default: "a role starts its Oh My Pi with nothing run first", RequiredBy: "no",
-			Description: "A command, as an argv, every role runs in its working directory with its own environment before each start of its Oh My Pi, which starts only once the command exits 0. It may install an Oh My Pi plugin marketplace from GitHub: such an install renames a directory in the role's home overlay, and gVisor's opaque mark on that directory stopped the pod's sandbox until legion-v19.18.1 mounted the overlay with `userxattr` (dispatch://INFRA-1262); a command that must stop no role skips the daemon-launched controller and exits 0 whatever step fails, as this short form does: `[/bin/sh, -c, '[ -z \"$LEGION_CONTROLLER\" ] || exit 0; cd ~ || exit 0; omp plugin marketplace remove <name> >/dev/null 2>&1; timeout 120 omp plugin marketplace add <owner>/<repo> && timeout 60 omp plugin install <plugin>@<name> --force && omp plugin enable <plugin>@<name> || echo \"skills install failed\" >&2; omp plugin marketplace remove <name> >/dev/null 2>&1; exit 0']` (docs/kubernetes.md, Configuration, gives the full example, which names the step that failed, and explains each step)."},
+			Description: "A command, as an argv, every role runs in its working directory with its own environment before each start of its Oh My Pi, which starts only once the command exits 0. It may install an Oh My Pi plugin marketplace from GitHub: such an install renames a directory in the role's home overlay, and gVisor's opaque mark on that directory stopped the pod's sandbox until legion-v19.18.1 mounted the overlay with `userxattr` (dispatch://INFRA-1262); a command that must stop no role skips the daemon-launched controller and exits 0 whatever step fails, as this short form does: `[/bin/sh, -c, '[ -z \"$LEGION_CONTROLLER\" ] || exit 0; cd ~ || exit 0; omp plugin marketplace remove <name> >/dev/null 2>&1; timeout 120 omp plugin marketplace add <owner>/<repo> && timeout 60 omp plugin install <plugin>@<name> --force && omp plugin enable <plugin>@<name> || echo \"skills install failed\" >&2; omp plugin marketplace remove <name> >/dev/null 2>&1; exit 0']` (docs/kubernetes/configuration.md, Configuration, gives the full example, which names the step that failed, and explains each step)."},
 		{Name: "skills_repository", Default: "", RequiredBy: "no",
 			Description: "Removed: a role installs its skills with Oh My Pi's own commands in `setup`; the loader refuses a file that still sets it."},
 		{Name: "test_postgres", Default: "`false`", RequiredBy: "no",
@@ -960,7 +957,7 @@ var nestedKeys = []memberGroup{
 		{Name: "token_expiry_seconds", Default: "`3600`", RequiredBy: "no",
 			Description: "How long a worker's broker token lives, between 600 and 3600 seconds, the API server issuing none under 600."},
 		{Name: "exchange_audience", Default: "no pod carries an identity the broker's exchange trades", RequiredBy: "no",
-			Description: "The audience of a second projected token each enrolled pod carries for an hour at a time (the daemon-launched controller's pod alone under `controller_only_exchange` without `dispatch_token_broker`), which each role of such a pod is told of as `AGENT_SECRETS_MACHINE_IDENTITY=kubernetes` and `AGENT_SECRETS_MACHINE_TOKEN_FILE`, so the pod's sessions trade it at the broker's exchange (`BROKER_EXCHANGE_K8S_AUDIENCE`) for a broker token of their own; never `audience` itself, and never `runtime.kubernetes.sandbox.microvm.metadata.workload_pool` while that `metadata` is set and an issue pod runs in a microVM. A pod's own trade waits for three changes of plan E, and this release holds all three: in its daemon and its worker image, t-e-53, which makes a role trade with its own key, and t-e-39, which has the daemon choose each Oh My Pi role's session id rather than take its agent's report; and in its broker, t-e-41, which binds each session name registered at `POST /v1/oauth/exchange/pod-sessions` to the daemon that registered it, since before it any `BROKER_SERVICE_LOGINS` account can register a pod, its own daemon's among them, for another claim's session. Set `exchange_audience` only once your daemon, its worker image and its broker run this release or a later one, and only once the broker's `BROKER_POD_REGISTRARS` pairs the daemon's login account with its pods' account, since a broker with that list unset refuses every registration. The worker image must also carry an Oh My Pi that takes `--session-id`, which each new Oh My Pi role of a pod carrying the token starts with: the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261117-074351 take it, the Oh My Pi this release pins among them. While the key is set, the boot refuses a worker image whose Oh My Pi does not take the flag. The daemon already holds each session id to the claim of its project that first recorded it (t-e-54) and registers no session another of its claims holds."},
+			Description: "The audience of a second projected token each enrolled pod carries for an hour at a time, which each role of such a pod is told of as `AGENT_SECRETS_MACHINE_IDENTITY=kubernetes` and `AGENT_SECRETS_MACHINE_TOKEN_FILE`, so the pod's sessions trade it at the broker's exchange (`BROKER_EXCHANGE_K8S_AUDIENCE`) for a broker token of their own; never `audience` itself, and never `runtime.kubernetes.sandbox.microvm.metadata.workload_pool` while that `metadata` is set and an issue pod runs in a microVM. A pod's own trade waits for three changes of plan E, and this release holds all three: in its daemon and its worker image, t-e-53, which makes a role trade with its own key, and t-e-39, which has the daemon choose each Oh My Pi role's session id rather than take its agent's report; and in its broker, t-e-41, which binds each session name registered at `POST /v1/oauth/exchange/pod-sessions` to the daemon that registered it, since before it any `BROKER_SERVICE_LOGINS` account can register a pod, its own daemon's among them, for another claim's session. Set `exchange_audience` only once your daemon, its worker image and its broker run this release or a later one, and only once the broker's `BROKER_POD_REGISTRARS` pairs the daemon's login account with its pods' account, since a broker with that list unset refuses every registration. The worker image must also carry an Oh My Pi that takes `--session-id`, which each new Oh My Pi role of a pod carrying the token starts with: the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261117-074351 take it, the Oh My Pi this release pins among them. While the key is set, the boot refuses a worker image whose Oh My Pi does not take the flag. The daemon already holds each session id to the claim of its project that first recorded it (t-e-54) and registers no session another of its claims holds."},
 	}},
 	{Path: pluginsKey, Members: []member{
 		{Name: "pi_legion", Default: "the pair the release workflow linked into this binary, which `legion version`'s second line names", RequiredBy: "when `pi_envoy` is set: a relaunch installs the pair together or not at all",

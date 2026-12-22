@@ -36,9 +36,9 @@ var censusAuthorKinds = []string{
 // and no `author` node; the author finds both. A lens_kind is written at
 // `project` and read by both, and a write of one at `author` is refused, naming the kind, and
 // stores nothing. The registry's author flag is on for exactly the five kinds above, which are
-// the kinds it hands the store (authorOnlyKinds, AdmitAuthorOnly), and Node is one of the reads
-// that take the acting person as an argument (storeReads), so no read of a node learns its reader
-// from anywhere else.
+// the kinds it hands the store (authorOnlyKinds, AdmitAuthorOnly). The storereads analyzer
+// (internal/lint/storereads) holds Node to taking the acting person as an argument, so no read of
+// a node learns its reader from anywhere else.
 func requireEachAuthorKindAnswersItsAuthorAlone(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	for _, kind := range VisibilityKinds() {
@@ -58,9 +58,6 @@ func requireEachAuthorKindAnswersItsAuthorAlone(t *testing.T, ctx context.Contex
 		if !slices.Contains(graphstore.AuthorOnlyKinds(), kind) {
 			t.Errorf("the store takes no node of %s reserved for its author: it takes %v", kind, graphstore.AuthorOnlyKinds())
 		}
-	}
-	if viewing, _ := storeReads(t); !slices.Contains(viewing, "Node") {
-		t.Errorf("Node is no read of the graph that takes the acting person as an argument: the reads that do are %v", viewing)
 	}
 
 	alice, bob := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}

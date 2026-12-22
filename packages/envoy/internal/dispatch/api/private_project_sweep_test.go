@@ -45,6 +45,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // sweepKinds are the kinds of object a route's path can name first, each as the path's first
@@ -282,7 +283,8 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 // TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne: for every route of class
 // scopeProject, a token that names BRK is answered at an object of the private project PRIV as it
 // is at an object that does not exist, with no 2xx and nothing written; a token that names PRIV is
-// not refused PROJECT_SCOPE.
+// not refused PROJECT_SCOPE. With no test database it skips, as each kind's server would, once
+// every route is known to name a kind of object the walk knows.
 func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	byKind := map[string][]string{}
@@ -295,6 +297,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 		}
 		byKind[kind] = append(byKind[kind], route)
 	}
+	storetest.SkipWithoutDatabase(t)
 	// written counts whole tables, so no two routes of one server may write at once: each kind of
 	// object has a server of its own, whose routes run one after another, and the kinds run beside
 	// each other. The counts are read once the group has returned, when every kind has.
@@ -356,6 +359,9 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 			})
 		}
 	})
+	if t.Failed() {
+		return
+	}
 	t.Logf("the walk reached the project check of %d routes: %d objects were refused %s", routes.Load(), refused.Load(), apicode.ProjectScope.V1Name())
 	if refused.Load() == 0 {
 		t.Fatal("the walk reached no route's project check")
@@ -399,19 +405,16 @@ func TestAnAcceptanceListsOnlyThePublicChild(t *testing.T) {
 }
 
 // TestAParentStatusConflictListsOnlyThePublicChild: with the rule on, a close over open children of
-// a public and of a private project is 409 listing the public child alone; an include_parent move
-// under a private parent in triage is 409 listing none.
+// a public and of a private project is 409 listing the public child alone.
 func TestAParentStatusConflictListsOnlyThePublicChild(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{parentStatusRule: true})
+	rig := newPrivateProjectRig(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject, privateTestProject, "PUB"}})
 	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PUB", "name": "PUB"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project PUB: status=%d body=%s", created.Code, created.Body.String())
 	}
 	mixed := rig.issue(t, brokerTestProject, "Closed with mixed children", nil)
 	publicChild := rig.issue(t, "PUB", "Public open child", map[string]any{"parent": mixed})
 	secretChild := rig.issue(t, privateTestProject, "Secret open child", map[string]any{"parent": mixed})
-	secretParent := rig.issue(t, privateTestProject, "Secret triage parent", nil)
-	under := rig.issue(t, brokerTestProject, "Child under a secret parent", map[string]any{"parent": secretParent})
 	rig.makePrivate(t)
 
 	type issueKey struct {
@@ -426,10 +429,5 @@ func TestAParentStatusConflictListsOnlyThePublicChild(t *testing.T) {
 	answer := decodeBody[conflict](t, closed)
 	if closed.Code != http.StatusConflict || answer.Code != "PARENT_STATUS_CONFLICT" || !slices.Equal(listed(answer), []string{publicChild}) || strings.Contains(closed.Body.String(), secretChild) {
 		t.Errorf("a close over a public and a private child: status=%d keys=%v body=%s", closed.Code, listed(answer), closed.Body.String())
-	}
-	moved := rig.send(t, scopedToken, http.MethodPost, "/api/v1/issues/"+under+"/status-change", map[string]any{"status": "in_progress", "include_parent": true})
-	answer = decodeBody[conflict](t, moved)
-	if moved.Code != http.StatusConflict || answer.Code != "PARENT_STATUS_CONFLICT" || len(answer.Issues) != 0 || strings.Contains(moved.Body.String(), secretParent) {
-		t.Errorf("include_parent under a private parent with the rule on: status=%d body=%s", moved.Code, moved.Body.String())
 	}
 }

@@ -85,7 +85,7 @@ So each of the 136 rows prints `DISAGREE`, and the run exits 1:
 mkdir -p "$TMPDIR/base-src"
 git --git-dir=<the checkout's git directory> archive 8d2eb38266121b187acf5710b430b5fb2e18a838 packages/envoy |
   tar -x -C "$TMPDIR/base-src"
-go -C "$TMPDIR/base-src/packages/envoy" build -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
+go -C "$TMPDIR/base-src/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-base" bash scripts/e2e/typed-block-parity.sh
 # → DISAGREE | R1: a typed opening then two spaces, as the document's first line, inside 0 typed
 #   blocks | server refuses (…): … | strict reader reads …

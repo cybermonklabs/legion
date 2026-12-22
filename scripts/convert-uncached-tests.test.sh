@@ -19,7 +19,8 @@ convert() {
   for in in "$fixtures/$category"/*/*.in; do
     rel=${in#"$fixtures/$category/"}
     mkdir -p "$ws/$(dirname "$rel")"
-    cp "$in" "$ws/${rel%.in}"
+    cp "$in" "$ws/${rel%.in}" &&
+      chmod u+w "$ws/${rel%.in}" || return 1
   done
   python3 "$program" --category "$category" --census "$fixtures/census.tsv" --skip "$fixtures/skip.tsv" \
     --workspace "$ws" --buildozer "$buildozer" > "$ws.report" 2> "$ws.stderr" || status=$?
@@ -64,7 +65,8 @@ done
 # buildozer prints {} where a package holds no part.
 mkdir -p "$work/lone/t"
 : > "$work/lone/MODULE.bazel"
-cp "$fixtures/stale/t/BUILD.bazel.in" "$work/lone/t/BUILD.bazel"
+cp "$fixtures/stale/t/BUILD.bazel.in" "$work/lone/t/BUILD.bazel" &&
+  chmod u+w "$work/lone/t/BUILD.bazel" || exit 1
 status=0
 python3 "$script" --category stale --labels "$fixtures/lone.txt" --workspace "$work/lone" \
   --buildozer "$buildozer" > "$work/lone.report" 2> "$work/lone.stderr" || status=$?

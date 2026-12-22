@@ -1,8 +1,10 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/md5"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,11 +20,13 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/gitfs"
+	"github.com/sjawhar/envoy/internal/testbaseline"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -530,6 +535,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"agent_read_tokens.scopes": {meets: "agent_read_tokens_scopes_check", literal: "'{read}'"},
 	"artifact_reviews.state":   {meets: "artifact_reviews_state_check", literal: "'approved'"},
+	"artifact_version_forms": {
+		meets: "artifact_version_forms_shape, a whole version's row, which records its schema version, and a delta row",
+		rows: []map[string]string{
+			{"text_form": "null", "delta_base": "null", "delta": "null", "text_sha256": "null", "text_length": "null", "schema_version": "1"},
+			{"text_form": "2", "delta_base": "2", "delta": "'[[0, 1]]'", "text_sha256": "sha256(''::bytea)", "text_length": "1", "schema_version": "1"},
+		},
+	},
 	"artifacts": {
 		meets: "artifacts_kind_check; artifacts_one_owner, a project's document with no session; artifacts_role_check and " +
 			"artifacts_role_is_an_issue_document, an issue's plan; the second row's project named here since the seed leaves its nullable columns null",
@@ -539,8 +551,15 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"ask_blocks": {
-		meets: "ask_blocks_check, a block at a position and a block removed",
-		rows:  []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},
+		meets: "ask_blocks_check, a block at a position and a block removed; backlink_mark_ask_blocks, which refuses a row whose node id is not " +
+			"ask/<ask_id>#<block_id>, by each node id the ask the seed's key gives its row (parentKeys: the asks by id text, the first for row 1 and the second, " +
+			"where there is one, for row 2), which leaves ask_id to that key so the table comes after asks",
+		rows: []map[string]string{
+			{"removed_at": "null", "block_id": "'seed-1'",
+				"node_id": "'ask/' || (select id::text from asks order by id::text limit 1) || '#seed-1'"},
+			{"removed_at": "'2026-01-03 00:00:00+00'", "block_id": "'seed-2'",
+				"node_id": "'ask/' || coalesce((select id::text from asks order by id::text offset 1 limit 1), (select id::text from asks order by id::text limit 1)) || '#seed-2'"},
+		},
 	},
 	"ask_rewrites": {
 		meets: "ask_rewrites_state_check and ask_rewrites_finished, a finished run and one still rewriting",
@@ -588,6 +607,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
+	"core_outage_effects.operation":        {meets: "core_outage_effects_operation_check", literal: "'join'"},
+	"dashboard_builds.owner_lock_protocol": {meets: "dashboard_builds_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
 	"definitions": {
 		meets: "definitions_one_subject, document subjects; the second row's artifact named here since the seed leaves nullable columns null",
 		rows: []map[string]string{
@@ -653,9 +674,15 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
-	"merge_bot_outcomes.kind":      {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
-	"merge_bot_run_causes.verdict": {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
-	"merge_bot_stagings.members":   {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
+	"merge_bot_merges.action":       {meets: "merge_bot_merges_action_check", literal: "'merge'"},
+	"merge_bot_merges.refused_kind": {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
+	"merge_bot_outcomes.kind":       {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
+
+	"merge_bot_pull_request_claims.body_issue_key": {meets: "merge_bot_pull_request_claims_body_issue_key_check", literal: "'ACME-1'"},
+
+	"merge_bot_queue_actions.action": {meets: "merge_bot_queue_actions_action_check", literal: "'enqueue'"},
+	"merge_bot_run_causes.verdict":   {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
+	"merge_bot_stagings.members":     {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
 	"merge_group_cancel_calls": {
 		meets: "merge_group_cancel_calls_state_check, merge_group_cancel_calls_check, " +
 			"merge_group_cancel_calls_check1 and merge_group_cancel_calls_check2, an answered call and one still attempting",
@@ -670,6 +697,18 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		rows: []map[string]string{
 			{"action": "'checks_requested'", "decided_at": "null", "outcome": "null"},
 			{"action": "'destroyed'", "decided_at": "'2026-01-03 00:00:00+00'", "outcome": "'seed outcome'"},
+		},
+	},
+	"merge_window_decisions": {
+		meets: "merge_window_decisions_verdict_check, a verdict of held, free or unread",
+		rows:  []map[string]string{{"verdict": "'held'"}, {"verdict": "'free'"}},
+	},
+	"merge_window_stack_lending": {
+		meets: "merge_window_stack_lending_check, whose lower layer and lender are different pull requests, " +
+			"where the seed gives every integer column of a row the row's own number",
+		rows: []map[string]string{
+			{"lender_pr": "101"},
+			{"lender_pr": "102"},
 		},
 	},
 	"merge_window_verdicts.conclusion": {meets: "merge_window_verdicts_conclusion_check", literal: "'success'"},
@@ -772,6 +811,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"search_text_versions.body_from":        {meets: "search_text_versions_body_from_check", literal: "'row'"},
 	"search_text_versions.kind":             {meets: "search_text_versions_kind_check", literal: "'issue'"},
 	"search_text_versions_spec.spec_vector": {meets: "search_text_versions_spec_spec_vector_check", literal: "'row'"},
+	"server_processes.owner_lock_protocol":  {meets: "server_processes_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
 	"spec_check_results.commit_sha":         {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
 	"spec_check_results.verdict":            {meets: "spec_check_results_verdict_check", literal: "'pass'"},
 	"spec_check_run_reads": {
@@ -783,7 +823,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"spec_check_run_reads.head_sha": {meets: "spec_check_run_reads_head_sha_check", literal: seedCommitSHA},
-	"user_threads.kind":             {meets: "user_threads_kind_check", literal: "'comment'"},
+	"text_trees.version": {meets: "text_trees' partitions, of which only text_trees_legacy covers a version on a database no boot ensured, every version below its bound H, " +
+		"which is 1 on a database whose text_trees and text_tree_builds held no row when 20261221081300 ran", literal: "0"},
+	"text_trees_legacy.version": {meets: "text_trees_legacy_versions, version below H, and text_trees_legacy's bound as a partition", literal: "0"},
+	"user_threads.kind":         {meets: "user_threads_kind_check", literal: "'comment'"},
 	"word_questions": {
 		meets: "word_questions_source_check, word_questions_verdict_check, word_questions_event and word_questions_verdict, a done event record and a pending Define record",
 		rows: []map[string]string{
@@ -1178,8 +1221,8 @@ func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(f
 				_, err := savepoint.Exec(ctx, statement, args...)
 				return err
 			})
-			var refusal *pgconn.PgError
-			if err != nil && landed > 0 && errors.As(err, &refusal) && (refusal.Code == "23505" || refusal.Code == "23514") &&
+			state := ReadSQLState(err)
+			if refusal := state.PgError(); landed > 0 && state.Is(pgerrcode.UniqueViolation, pgerrcode.CheckViolation) &&
 				refusal.ConstraintName != "" && refusal.SchemaName == table.schema && refusal.TableName == table.relname {
 				logf("seed: %s drops its row %d, which the constraint %s refuses once an earlier row of the table has landed: %v",
 					table.name, ordinal, refusal.ConstraintName, err)
@@ -1529,7 +1572,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			t.Errorf("the seed refuses: %v", seeded)
 		}
 		requireSeedRows(t, store, map[string]int{"seed_probe_singleton": 1})
-		requireSeedLine(t, lines, "seed: seed_probe_singleton drops its row 2,", "the constraint seed_probe_singleton_pkey", "(SQLSTATE 23505)")
+		requireSeedLine(t, lines, "seed: seed_probe_singleton drops its row 2,", "the constraint seed_probe_singleton_pkey", "(SQLSTATE "+pgerrcode.UniqueViolation+")")
 		requireSeedLine(t, lines, "seed: seed_probe_singleton is left with the one row the seed wrote into it",
 			"compared on that row alone, with no null row for its nullable columns")
 	})
@@ -1543,7 +1586,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			t.Errorf("the seed refuses: %v", seeded)
 		}
 		requireSeedRows(t, store, map[string]int{"seed_probe_check": 1})
-		requireSeedLine(t, lines, "seed: seed_probe_check drops its row 2,", "the constraint seed_probe_check_id_check", "(SQLSTATE 23514)")
+		requireSeedLine(t, lines, "seed: seed_probe_check drops its row 2,", "the constraint seed_probe_check_id_check", "(SQLSTATE "+pgerrcode.CheckViolation+")")
 		requireSeedLine(t, lines, "seed: seed_probe_check is left with the one row the seed wrote into it")
 	})
 
@@ -1579,7 +1622,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 				"create table seed_probe_null (n integer not null default nullif(nextval('seed_probe_null_n'), 2), note text not null)",
 			},
 			rows:    map[string]int{"seed_probe_null": 0},
-			refusal: []string{`null value in column "n"`, "(SQLSTATE 23502)"},
+			refusal: []string{`null value in column "n"`, "(SQLSTATE " + pgerrcode.NotNullViolation + ")"},
 		},
 		{
 			reason: "a foreign key", table: "seed_probe_fk_child",
@@ -1589,7 +1632,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 				"create table seed_probe_fk_child (parent_id integer not null default nextval('seed_probe_fk_child_parent_id') references seed_probe_fk_parent (id))",
 			},
 			rows:    map[string]int{"seed_probe_fk_parent": 2, "seed_probe_fk_child": 0},
-			refusal: []string{"(SQLSTATE 23503)", "the constraint is seed_probe_fk_child_parent_id_fkey"},
+			refusal: []string{"(SQLSTATE " + pgerrcode.ForeignKeyViolation + ")", "the constraint is seed_probe_fk_child_parent_id_fkey"},
 		},
 		{
 			reason: "a trigger that raises", table: "seed_probe_raise",
@@ -1606,7 +1649,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 				"create trigger seed_probe_raise_one_row before insert on seed_probe_raise for each row execute function seed_probe_raise_one_row()",
 			},
 			rows:    map[string]int{"seed_probe_raise": 0},
-			refusal: []string{"seed_probe_raise takes one row (SQLSTATE P0001)"},
+			refusal: []string{"seed_probe_raise takes one row (SQLSTATE " + pgerrcode.RaiseException + ")"},
 		},
 		{
 			reason: "a trigger that raises a check violation", table: "seed_probe_raise_check",
@@ -1623,7 +1666,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 				"create trigger seed_probe_raise_check_one_row before insert on seed_probe_raise_check for each row execute function seed_probe_raise_check_one_row()",
 			},
 			rows:    map[string]int{"seed_probe_raise_check": 0},
-			refusal: []string{"seed_probe_raise_check takes one row (SQLSTATE 23514)"},
+			refusal: []string{"seed_probe_raise_check takes one row (SQLSTATE " + pgerrcode.CheckViolation + ")"},
 		},
 		{
 			reason: "a trigger's insert that another table's key refuses", table: "seed_probe_other_b_source",
@@ -1639,7 +1682,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 				"create trigger seed_probe_other_b_source_fills_a after insert on seed_probe_other_b_source for each row execute function seed_probe_other_b_source_fills_a()",
 			},
 			rows:    map[string]int{"seed_probe_other_b_source": 0, "seed_probe_other_a_target": 2},
-			refusal: []string{"(SQLSTATE 23505)", "the constraint is seed_probe_other_a_target_pkey"},
+			refusal: []string{"(SQLSTATE " + pgerrcode.UniqueViolation + ")", "the constraint is seed_probe_other_a_target_pkey"},
 		},
 		{
 			reason: "a trigger's insert that the key of a table of its name in another schema refuses", table: "seed_probe_twin",
@@ -1656,7 +1699,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 				"create trigger seed_probe_twin_fills_other after insert on seed_probe_twin for each row execute function seed_probe_twin_fills_other()",
 			},
 			rows:    map[string]int{"seed_probe_twin": 0, "seed_probe_twin_other.seed_probe_twin": 2},
-			refusal: []string{"(SQLSTATE 23505)", "the constraint is seed_probe_twin_pkey"},
+			refusal: []string{"(SQLSTATE " + pgerrcode.UniqueViolation + ")", "the constraint is seed_probe_twin_pkey"},
 		},
 	} {
 		t.Run("a second row refused by "+refused.reason+" fails the table", func(t *testing.T) {
@@ -1687,7 +1730,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			$$`,
 			"create trigger seed_probe_named_raise_one_row before insert on seed_probe_named_raise for each row execute function seed_probe_named_raise_one_row()")
 		requireSeedError(t, seeded, "seed_probe_named_raise holds no row after the seed: seed_probe_named_raise refuses the seed in its row 2: ",
-			"seed_probe_named_raise takes one row (SQLSTATE 23505)")
+			"seed_probe_named_raise takes one row (SQLSTATE "+pgerrcode.UniqueViolation+")")
 		requireSeedRows(t, store, map[string]int{"seed_probe_named_raise": 0})
 		requireNoSeedLine(t, lines, "seed_probe_named_raise drops")
 	})
@@ -1708,7 +1751,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			end
 			$$`,
 			"create constraint trigger seed_probe_deferred_one_row after insert on seed_probe_deferred deferrable initially deferred for each row execute function seed_probe_deferred_one_row()")
-		requireSeedError(t, seeded, "seed_probe_deferred holds no row after the seed: seed_probe_deferred refuses the seed at its commit", "(SQLSTATE 23505)")
+		requireSeedError(t, seeded, "seed_probe_deferred holds no row after the seed: seed_probe_deferred refuses the seed at its commit", "(SQLSTATE "+pgerrcode.UniqueViolation+")")
 		requireSeedRows(t, store, map[string]int{"seed_probe_deferred": 0})
 		requireNoSeedLine(t, lines, "seed_probe_deferred drops")
 	})
@@ -1864,66 +1907,130 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 }
 
 // The base the run's tree lands onto and the run's head agree in both orders over the seed's rows.
-// The base is DISPATCH_MIGRATION_BASE where a caller sets it, else the change base CI names in
-// LEGION_BASE_SHA (.github/scripts/with-legion-base.sh), which the test leg holds in its checkout;
-// the head is DISPATCH_MIGRATION_HEAD where set, else the checkout's HEAD, the commit the leg
-// tests. Both sets are read with git from the real checkout, not Bazel's runfiles tree.
+// The base is DISPATCH_MIGRATION_BASE where a caller sets it, else the change base's migrations
+// that @dispatch_migrations_base holds (changeBaseMigrations). The head is DISPATCH_MIGRATION_HEAD
+// where set, else the migrations this binary embeds, the tree the run tests. A commit either
+// variable names is read with git from the real checkout, not Bazel's runfiles tree. Bazel passes
+// neither, so its run reads declared inputs alone and its key holds the two sets, not the base's
+// commit id.
 func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 	t.Parallel()
-	commit := os.Getenv("DISPATCH_MIGRATION_BASE")
-	if commit == "" {
-		commit = os.Getenv("LEGION_BASE_SHA")
-	}
-	if commit == "" {
-		testdb.SkipOutsideCI(t, "neither DISPATCH_MIGRATION_BASE nor LEGION_BASE_SHA names a commit: set one to the base the run's tree lands onto (in a checkout, git merge-base HEAD origin/main)")
-	}
-	head := os.Getenv("DISPATCH_MIGRATION_HEAD")
-	if head == "" {
-		head = "HEAD"
-	}
-	ctx := context.Background()
 	// This comparison reads the fetched commits, so every git child stands in the checkout
 	// rather than Bazel's runfiles directory and writes nothing there.
-	gitRevParse := func(dir string, args ...string) string {
-		var stderr strings.Builder
-		cmd := exec.Command("git", append([]string{"rev-parse"}, args...)...)
-		cmd.Dir = dir
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("git rev-parse %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-		}
-		return strings.TrimSpace(string(out))
-	}
-	root := gitRevParse(testcheckout.Dir(t), "--show-toplevel")
-	head = gitRevParse(root, "--verify", head+"^{commit}")
-	const dir = "packages/envoy/internal/dispatch/store"
-	migrationsAt := func(which, revision string, historical bool) fs.FS {
-		files, err := gitfs.Read(root, revision, dir+"/migrations")
+	migrationsAt := func(which, revision string, historical bool) (fs.FS, string) {
+		root := testbaseline.Git(t, testcheckout.Dir(t), "rev-parse", "--show-toplevel")
+		commit := testbaseline.Git(t, root, "rev-parse", "--verify", revision+"^{commit}")
+		files, err := gitfs.Read(root, commit, applyOrderPackage+"/migrations")
 		if err != nil {
 			t.Fatalf("read the %s's migrations: %v", which, err)
 		}
-		// A base predating the census removal still holds companions its loader accepted.
-		// Leave only those historical companions out; the head must satisfy today's loader.
 		if historical {
-			for name := range files {
-				if strings.HasSuffix(name, ".census.sql") {
-					delete(files, name)
-				}
-			}
+			dropCensusCompanions(files)
 		}
-		set, err := fs.Sub(files, dir)
+		set, err := fs.Sub(files, applyOrderPackage)
 		if err != nil {
 			t.Fatalf("serve the %s's migrations as migrations/: %v", which, err)
 		}
-		return set
+		return set, commit + ", read with git"
 	}
-	base, headSet := migrationsAt("base", commit, true), migrationsAt("head", head, false)
-	t.Logf("apply order: base %s, head %s; both sets read with git from %s/migrations", commit, head, dir)
-	result := compareApplyOrders(t, ctx, base, headSet, seedEveryTable(t.Logf), nil)
+	var baseSet fs.FS
+	var base string
+	if revision := os.Getenv("DISPATCH_MIGRATION_BASE"); revision != "" {
+		baseSet, base = migrationsAt("base", revision, true)
+	} else {
+		baseSet, base = changeBaseMigrations(t)
+	}
+	headSet, head := fs.FS(migrationFiles), "the migrations this binary embeds"
+	if revision := os.Getenv("DISPATCH_MIGRATION_HEAD"); revision != "" {
+		headSet, head = migrationsAt("head", revision, false)
+	}
+	t.Logf("apply order: base %s (%s); head %s (%s)", base, migrationSetDigest(t, baseSet), head, migrationSetDigest(t, headSet))
+	result := compareApplyOrders(t, context.Background(), baseSet, headSet, seedEveryTable(t.Logf), nil)
 	if result.difference != "" {
 		t.Error(result.difference)
 	}
+}
+
+// applyOrderPackage is this package's directory below the repository's root, where a commit and
+// the change base's repository hold its migrations/.
+const applyOrderPackage = "packages/envoy/internal/dispatch/store"
+
+// migrationSetDigest is the count of the files of set's migrations/ and the sha256 of the lines
+// `<the file's sha256>  <its name>`, one a file in name order, as sha256sum writes them, so a
+// reader recomputes it with git and sha256sum for the commit it expects the test to have compared.
+func migrationSetDigest(t *testing.T, set fs.FS) string {
+	t.Helper()
+	entries, err := fs.ReadDir(set, "migrations")
+	if err != nil {
+		t.Fatalf("list the migrations whose digest the log names: %v", err)
+	}
+	var lines strings.Builder
+	for _, entry := range entries {
+		data, err := fs.ReadFile(set, "migrations/"+entry.Name())
+		if err != nil {
+			t.Fatalf("read migration %s for its digest: %v", entry.Name(), err)
+		}
+		fmt.Fprintf(&lines, "%x  %s\n", sha256.Sum256(data), entry.Name())
+	}
+	return fmt.Sprintf("%d files, sha256 %x", len(entries), sha256.Sum256([]byte(lines.String())))
+}
+
+// dropCensusCompanions leaves out of a base's files the census companions that a base predating
+// their removal still holds, which its loader accepted; the head must satisfy today's loader.
+func dropCensusCompanions(files fstest.MapFS) {
+	for name := range files {
+		if strings.HasSuffix(name, ".census.sql") {
+			delete(files, name)
+		}
+	}
+}
+
+// changeBaseMigrations reads the change base's migrations from @dispatch_migrations_base
+// (bazel/change_base.bzl), the repository that MODULE.bazel fills from LEGION_BASE_SHA, the change
+// base CI names (.github/scripts/with-legion-base.sh), and whose state file
+// DISPATCH_MIGRATION_BASE_STATE names in the test's runfiles: under state base, each file of the
+// base's migrations/, served as migrations/, and a line naming it for the log. A run with no such
+// repository, or whose repository holds no base (state none or unset), named no base, which skips
+// the test outside CI and fails it in CI.
+func changeBaseMigrations(t *testing.T) (fs.FS, string) {
+	t.Helper()
+	const noBase = "the run names no change base: give bazel test LEGION_BASE_SHA=<commit>, or go test DISPATCH_MIGRATION_BASE=<commit>, the base the run's tree lands onto (in a checkout, git merge-base HEAD origin/main)"
+	rel, root := os.Getenv("DISPATCH_MIGRATION_BASE_STATE"), cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
+	switch {
+	case rel == "":
+		testdb.SkipOutsideCI(t, "DISPATCH_MIGRATION_BASE_STATE is unset: %s", noBase)
+	case !filepath.IsLocal(filepath.FromSlash(rel)):
+		t.Fatalf("DISPATCH_MIGRATION_BASE_STATE must name a relative path inside the test's runfiles, got %q", rel)
+	case root == "":
+		t.Fatalf("DISPATCH_MIGRATION_BASE_STATE is set, but neither RUNFILES_DIR nor TEST_SRCDIR is set")
+	}
+	stateFile := filepath.Join(root, filepath.FromSlash(rel))
+	text, err := os.ReadFile(stateFile)
+	if err != nil {
+		t.Fatalf("read @dispatch_migrations_base's state: %v", err)
+	}
+	switch state := strings.TrimSpace(string(text)); state {
+	case "base":
+	case "none", "unset":
+		testdb.SkipOutsideCI(t, "@dispatch_migrations_base's state is %s: %s", state, noBase)
+	default:
+		t.Fatalf("@dispatch_migrations_base's state is %q, none of base, none and unset", state)
+	}
+	dir := filepath.Join(filepath.Dir(stateFile), "files", filepath.FromSlash(applyOrderPackage), "migrations")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read the change base's migrations: %v", err)
+	}
+	files := fstest.MapFS{}
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			t.Fatalf("read the change base's migration %s: %v", entry.Name(), err)
+		}
+		files["migrations/"+entry.Name()] = &fstest.MapFile{Data: data}
+	}
+	dropCensusCompanions(files)
+	return files, "the change base's migrations in @dispatch_migrations_base"
 }
 
 // The divergent pair of the spec: the base creates t (n) and doubles n at a higher version, and

@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The role prompts no longer send a role to the `legion-pr-state` skill, which is removed. The
+  prompt every role reads says that GitHub starts no pull-request CI on a head that conflicts with
+  its base, so a missing check there means the conflict and not a broken CI, and that a base that
+  moved is no reason to merge it unless the repository's rules require an up-to-date head. The
+  tester's and the reviewer's neutral-cleanup procedure, which the skill held, is now a part of
+  "In an issue's pod" that their prompts and the architect's acceptance name. The live proof
+  `scripts/e2e/merger-queued-conflict.sh` (the check `c-queued-live`), which measured the merger
+  following the skill's merge-queue reference, is removed with it. The merger takes no entry out of
+  the merge queue: it waits while an entry ahead conflicts with its head, and reports an entry that
+  stays `UNMERGEABLE` to the architect, where the skill told it to take the entry out and enqueue
+  the same head again.
+time: 2026-12-17T22:13:04Z
+custom:
+    Issue: INFRA-6469

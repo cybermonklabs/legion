@@ -20,8 +20,6 @@ WEB_LANE = [":web_unit_closure_srcs"]
 # cannot resolve. Each also has an entry in WEB_READS: a path the walk does resolve is still held
 # to it. Every module here must read no file of the tree by any path.
 WEB_OUTSIDE = [
-    # Reads /proc/self/mountinfo, or the file its caller names, and tests the directories it makes.
-    "../test-fixtures/src/temporary-directories.ts",
     # Lists and removes the temporary trees its arguments name.
     "../test-fixtures/src/remove-trees.ts",
     # Lists and sizes the directory its caller names: in its test, temporary trees it makes.
@@ -49,6 +47,7 @@ WEB_READS = {
     "web/src/__tests__/setup.ts": _STYLES,
     "web/src/features/delivery/lib/colorScale.test.ts": _STYLES,
     "web/src/features/doc/requirement-marks.test.tsx": _STYLES,
+    "web/src/features/issue-page/issue-page-drawn.test.tsx": _STYLES,
     "web/src/features/issue-page/words-scroll-fixtures.ts": _STYLES,
     "web/src/theme/color-tokens.test.ts": _STYLES,
     "web/src/theme/css-source.test.ts": _STYLES,
@@ -58,6 +57,7 @@ WEB_READS = {
     "web/src/fonts/inter/subset-script.ts": ["web/src/fonts/inter/subset.sh"],
     "web/src/fonts/inter/subset.test.ts": _STYLES + ["web/src/fonts/inter/InterVariable-subset.woff2"],
     # Fixtures of other packages, by the filegroups that export them to this package.
+    "../proof-editor/src/lib.css": ["//packages/proof-editor:style_imports"],
     "web/src/__tests__/pmdoc-fixtures.ts": ["//packages/envoy/internal/dispatch/pmdoc:reads_dispatch"],
     "web/src/features/credentials/logic/signins.test.ts": ["//packages/contracts:reads_dispatch_web"],
     "web/src/features/doc/decision-blocks.test.ts": ["//packages/contracts:reads_dispatch_web"],
@@ -97,6 +97,9 @@ WEB_READS = {
     "web/src/features/issue-page/shared-controls.tooltips.test.tsx": WEB_LANE,
     "web/src/features/refs/dashboard-pages-file.test.ts": WEB_LANE,
     "web/src/features/refs/surface-lists.test.ts": WEB_LANE,
+    # Bun's lazy-load plugins read each module path the loader hands them.
+    "web/src/features/margin/MarginColumn.load.test.tsx": WEB_LANE,
+    "web/src/features/shell/DeploymentResilience.engine.test.tsx": WEB_LANE,
     "web/src/features/shell/keymap.test.ts": WEB_LANE,
     "web/src/theme/no-raw-colors.test.ts": WEB_LANE,
     "web/src/theme/text-on-background.test.ts": WEB_LANE,

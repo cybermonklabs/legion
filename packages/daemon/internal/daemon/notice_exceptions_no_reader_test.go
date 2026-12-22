@@ -38,7 +38,7 @@ func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_arch")
 	rig.runner = &outbox{log: quietLogger(), pool: rig.pool, dispatchProject: "LEGION", records: rig.records, notices: publisher,
-		supervisor: sup, project: "legion", now: func() time.Time { return rig.clock }}
+		supervisor: sup, project: "legion", now: func() time.Time { return rig.clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return rig.clock }}
 	st, err := store.Open(ctx, rig.pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)

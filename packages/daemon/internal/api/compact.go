@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -78,22 +77,12 @@ const (
 // prompt carries (shimwire.Handoff). The handoff writes text whatever the instructions say, so
 // what they are for is what the document keeps.
 //
-// They keep word for word the reviewer's entry (reviewround.EntryLabel): the reviewer copies its
-// number into the footer of its review, and a summary that dropped it leaves the reviewer no entry
-// to write, so its review moves no commit (workflow's review). Only the last sentence of a task is
-// the daemon's (reviewround.Sentences, supervise's Delivery.message): a task's own text can quote
-// `Review entry: 2.` above it, and a task can end with `Review entry: none.`, which does not change
-// the entry of the round. So the instruction first takes the last sentence of each task, and then
-// keeps the newest of those that names a number.
-//
 // A model reads it, so it follows ASD-STE100: one instruction per sentence, active voice, and no
 // word with a second reading.
 const compactInstructions = "Write the summary as text. " +
 	"Keep what the rest of this task needs: the task itself, the decisions you made, the files you changed, " +
 	"the commands you ran and what they answered, and what is still open. " +
 	"Keep every issue key, file path, branch name, commit id and pull request number you still need. " +
-	"Find the last sentence of each task you were given. " +
-	"Of these sentences, keep word for word the newest that starts \"" + reviewround.EntryLabel + ":\" and names a number. " +
 	"Drop the full text of a file you read and the full output of a command that passed."
 
 // compactOp is the compaction in the words its own refusals name it by, which both of its doors
@@ -128,6 +117,7 @@ func (s *server) claimCompact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	defer target.release()
 	answer, ok := s.compact(w, target.request, target.machine, target.token, target.by)
 	if !ok {
 		return
@@ -147,11 +137,11 @@ func (s *server) claimCompact(w http.ResponseWriter, r *http.Request) {
 // shaped to a contract this door never declared.
 func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 	token := claim.Token(r.PathValue("token"))
-	m, ok := s.supervisor.Machine(token)
+	m, release, ok := s.operatorMachine(w, r, token)
 	if !ok {
-		s.refuse(w, r, http.StatusNotFound, "no claim "+string(token))
 		return
 	}
+	defer release()
 	answer, ok := s.compact(w, r, m, token, supervise.SuspendedByOperator)
 	if !ok {
 		return

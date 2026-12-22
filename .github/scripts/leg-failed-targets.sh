@@ -30,9 +30,10 @@ rm -rf "$out" "$work"
 mkdir -p "$out" "$work/inputs"
 [ -f "$verdict" ] || fail "no verdict names this leg's failed targets: $verdict is missing"
 [ -f "$executed" ] || fail "no list of what ci.yaml executes: $executed is missing"
-n=0
+n=0 labels=
 while IFS= read -r label; do
   n=$((n + 1))
+  labels="$labels \"$label\""
   {
     printf '%s\n' "$label"
     rc_query "the inputs of $label" "let t = \"$label\" in kind(\"source file\", deps(\$t)) + buildfiles(deps(\$t))"
@@ -43,6 +44,16 @@ if [ -n "$tools" ]; then
   rc_query "the inputs of the tools ci.yaml executes" \
     "let t = set($tools) in kind(\"source file\", deps(\$t)) + buildfiles(deps(\$t))" > "$work/tools.txt"
 fi
+# The failed targets' own tags and local attribute, which say whether each ran in the sandbox with
+# no server the job's tests share (merge-bot-check failed-targets --rules).
+: > "$work/rules.jsonl"
+if [ -n "$labels" ]; then
+  printf 'set(%s)\n' "${labels# }" > "$work/rules.query"
+  bazel --bazelrc="$rc" query --query_file="$work/rules.query" --output=streamed_jsonproto \
+    --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=tags,local \
+    > "$work/rules.jsonl" || fail "the query of the failed targets' rules failed"
+fi
 bazel --bazelrc="$rc" run --config=ci //packages/envoy/cmd/merge-bot-check -- failed-targets \
   --verdict "$verdict" --inputs "$work/inputs" --tools "$work/tools.txt" \
-  --executed "$executed" --workspace "$PWD" --out "$out/failed-targets.json"
+  --executed "$executed" --rules "$work/rules.jsonl" --oom-kills "$temp/leg/ordinary/oom-kills.json" \
+  --workspace "$PWD" --out "$out/failed-targets.json"

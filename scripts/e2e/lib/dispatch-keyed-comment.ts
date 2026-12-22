@@ -1,5 +1,5 @@
-// The production check of Dispatch's keyed writes (packages/envoy/cmd/dispatch/README.md,
-// "Checking a deploy"): a comment whose first answer is lost lands once, and the repeat under its
+// The production check of Dispatch's keyed writes (docs/site/src/content/docs/dispatch/server/checking-a-deploy.md):
+// a comment whose first answer is lost lands once, and the repeat under its
 // key is Dispatch's stored answer (`Idempotency-Replayed: ?1`).
 //
 //   bun scripts/e2e/lib/dispatch-keyed-comment.ts --url <dispatch> --bearer-file <file> --issue <KEY> [--session <id>] [--cli]

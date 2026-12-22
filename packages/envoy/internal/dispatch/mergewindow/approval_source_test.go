@@ -21,10 +21,9 @@ func TestReadinessApprovalSource(t *testing.T) {
 	beforeCutover := []string{"ci-ok", CheckRunName}
 	afterCutover := []string{"ci-ok", CheckRunName, approval.Name}
 	reviewedAt, completedAt := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC), time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	// reviewed is an approving review of commit whose proof the evaluator made ready: one standing
-	// at Head, or one carried there.
+	// reviewed is a standing approving review of commit.
 	reviewed := func(commit string) []Approval {
-		return []Approval{{Reviewer: "alice", Commit: commit, At: reviewedAt, Proof: Readiness{Ready: true}}}
+		return []Approval{{Reviewer: "alice", Commit: commit, At: reviewedAt}}
 	}
 	// passed is a run of the approval check by app at commit that concluded success.
 	passed := func(commit string, app int64) *ApprovalCheckRun {
@@ -39,6 +38,8 @@ func TestReadinessApprovalSource(t *testing.T) {
 	}{
 		{"review mode before cutover", beforeCutover, func(p *PullRequest) { p.Approvals = reviewed(head) },
 			Readiness{Ready: true, Basis: "approved at abcdef0", Since: reviewedAt}},
+		{"review mode before cutover, a review of an earlier head", beforeCutover, func(p *PullRequest) { p.Approvals = reviewed(older) },
+			Readiness{Ready: true, Basis: "approved at fedcba9", Since: reviewedAt}},
 		{"check mode current head check", afterCutover, func(p *PullRequest) { p.ApprovalCheck = passed(head, 7) },
 			Readiness{Ready: true, Basis: "approval check dispatch-approval passed at abcdef0", Since: completedAt}},
 		// The other App's run is in the CI view, which keys it by its name alone.
@@ -51,8 +52,8 @@ func TestReadinessApprovalSource(t *testing.T) {
 			p.Queued, p.QueueHead = true, head
 			p.PassedChecks, p.FailedChecks = nil, []string{"ci-ok"}
 		}, Readiness{Ready: true, Basis: "queued"}},
-		// Head merged the base and resolved a conflict: the evaluator's proof carries the review of
-		// the earlier head, and the approval check passed there, but no check ran at Head.
+		// Head merged the base and resolved a conflict: the review of the earlier head would count
+		// at Head in review mode, and the approval check passed there, but no check ran at Head.
 		{"check mode conflict resolution", afterCutover, func(p *PullRequest) {
 			p.Approvals, p.ApprovalCheck = reviewed(older), passed(older, 7)
 		}, noRun},
@@ -96,5 +97,22 @@ func TestReadinessApprovalCheckRun(t *testing.T) {
 				t.Fatalf("Ready = %+v, want %+v", got, row.want)
 			}
 		})
+	}
+}
+
+func TestApprovalCheckStillRequiresOtherPinnedApps(t *testing.T) {
+	t.Parallel()
+	const head = "abcdef0123456789"
+	approval := ApprovalCheck{Name: "dispatch-approval", AppID: 7}
+	required := []string{approval.Name}
+	apps := map[string][]int64{approval.Name: {7, 99}}
+	p := PullRequest{Number: 7, Head: head, FactsHead: head, BaseRef: "main", ChecksHead: head,
+		ApprovalCheck: &ApprovalCheckRun{Head: head, AppID: 7, ID: 41, Conclusion: "success"}}
+	if got := ReadyWithChecks(p, required, required, apps, approval); got.Ready || got.Failed != approval.Name {
+		t.Errorf("only the configured App passed: got %+v, want the other App required", got)
+	}
+	p.CheckRuns = []CheckRun{{Name: approval.Name, App: 99, Conclusion: "neutral"}}
+	if got := ReadyWithChecks(p, required, required, apps, approval); !got.Ready {
+		t.Errorf("the configured App passed and the other App was neutral: got %+v, want ready", got)
 	}
 }

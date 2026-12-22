@@ -12,8 +12,7 @@ import { DISPATCH_AGENT_HISTORY_PROBE_HEADER } from "@legion/contracts/dispatch-
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-
-import { mockFirstScreen } from "../../__tests__/first-screen-timing";
+import { mockFirstScreen, spyOnTimingMarks } from "../../__tests__/first-screen-timing";
 import { nextFrame } from "../../__tests__/frames";
 import {
   errorFrame,
@@ -426,7 +425,7 @@ test.each([true, false])(
 
 test("only a new valid reply in the front live view gives a display mark", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const mark = spyOnTimingMarks();
   const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
   const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
   const hidden = Object.getOwnPropertyDescriptor(document, "hidden");

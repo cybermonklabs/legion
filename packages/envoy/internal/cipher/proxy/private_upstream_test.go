@@ -145,6 +145,8 @@ func newDispatchStandIn(t *testing.T, key *ecdsa.PrivateKey) *dispatchStandIn {
 		Origins:   []string{"https://" + privateHost},
 		Replay:    &spentProofs{spent: map[string]bool{}},
 		Address:   func(r *http.Request) string { return r.RemoteAddr },
+		// The proxy's tests read what the broker answers, not its five-second bound.
+		WaitArm: testwait.BoundArm(t),
 	})
 	if err != nil {
 		t.Fatalf("Dispatch's verifier: %v", err)

@@ -84,7 +84,7 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:host:Watchdog", "envoy-infra:host:Adopt",
 		"envoy-infra:aws:Authorization", "envoy-infra:aws:User", "envoy-infra:aws:TaskClient", "envoy-infra:nats:Rules", "envoy-infra:nats:AuthCallout",
 		"envoy-infra:gcp:NatsUser", "envoy-infra:gcp:Permissions", "envoy-infra:gcp:HubListener", "envoy-infra:gcp:SessionUser",
-		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization",
+		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization", "envoy-infra:gcp:ClusteredHubWebsocket",
 		"envoy-infra:gcp:TailnetIdentity",
 		"envoy-infra:gcp:DispatchCluster", "envoy-infra:gcp:DispatchLegionStateToken",
 		"envoy-infra:aws:DispatchPeer", "envoy-infra:aws:DispatchDatabaseServer", "envoy-infra:aws:DispatchListener",
@@ -100,8 +100,8 @@ func TestSchemaTypes(t *testing.T) {
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, slices.Collect(maps.Keys(callout.Properties)))
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, callout.Required)
 	// A Legion state token names its project, the daemon URL it is presented to and its secret,
-	// and the secret's path is marked secret, as chatTokenSecret is (daemon API contract entry
-	// 20261130025255); the URL is plain, since Dispatch's own setting shows it.
+	// and the secret's path is marked secret (daemon API contract entry 20261130025255); the URL is
+	// plain, since Dispatch's own setting shows it.
 	token := s.Types["envoy-infra:gcp:DispatchLegionStateToken"]
 	require.ElementsMatch(t, []string{"project", "stateUrl", "secret"}, token.Required)
 	require.True(t, token.Properties["secret"].Secret)
@@ -172,6 +172,9 @@ func TestSchemaServesTheNatsHubComponentWithASecretAuthKey(t *testing.T) {
 	require.Contains(t, user.Properties, "dispatchMachineId")
 	require.Contains(t, user.Properties, "listenerMachineId")
 	require.Equal(t, "boolean", user.Properties["daemon"].Type)
+	// clickHouse is one kind among the others, so a user that names another kind leaves it unset.
+	require.Equal(t, "boolean", user.Properties["clickHouse"].Type)
+	require.NotContains(t, user.Required, "clickHouse")
 	// githubWebhook goes with listenerMachineId alone, so the schema takes it as an optional flag.
 	require.Equal(t, "boolean", user.Properties["githubWebhook"].Type)
 	require.NotContains(t, user.Required, "githubWebhook")
@@ -190,9 +193,9 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.True(t, hub.IsComponent)
 	require.ElementsMatch(t, []string{
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage",
-		"natsReplicas", "streamMaxBytes", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
+		"natsReplicas", "streamMaxBytes", "notificationsRetention", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
 		"priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
-		"authCallout", "privateProjects", "routeAuthorization", "listener", "tailnet", "tailnetAuthKey", "tailnetIdentity",
+		"authCallout", "websocket", "privateProjects", "routeAuthorization", "listener", "tailnet", "tailnetAuthKey", "tailnetIdentity",
 	}, slices.Collect(maps.Keys(hub.InputProperties)))
 	require.ElementsMatch(t, []string{
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "clientNamespaces",
@@ -203,9 +206,19 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	for _, input := range []string{"natsReplicas", "streamMaxBytes", "maxFileStoreGb", "diskSizeGb"} {
 		require.Equal(t, "integer", hub.InputProperties[input].Type, input)
 	}
+	// The stream's retention is an optional plain string, "limits" or "interest", which a
+	// consumer's stack values give.
+	require.Equal(t, "string", hub.InputProperties["notificationsRetention"].Type)
+	require.True(t, hub.InputProperties["notificationsRetention"].Plain)
 	require.Equal(t, "#/types/envoy-infra:gcp:NatsUser", hub.InputProperties["users"].Items.Ref)
 	require.Equal(t, "#/types/envoy-infra:gcp:SessionUser", hub.InputProperties["sessionUser"].Ref)
 	require.Equal(t, "#/types/envoy-infra:nats:AuthCallout", hub.InputProperties["authCallout"].Ref)
+	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubWebsocket", hub.InputProperties["websocket"].Ref)
+	websocket := s.Types["envoy-infra:gcp:ClusteredHubWebsocket"]
+	require.ElementsMatch(t, []string{"hostname", "tlsSecretName"}, websocket.Required)
+	require.ElementsMatch(t, []string{"hostname", "tlsSecretName"}, slices.Collect(maps.Keys(websocket.Properties)))
+	require.Equal(t, "string", websocket.Properties["hostname"].Type)
+	require.Equal(t, "string", websocket.Properties["tlsSecretName"].Type)
 	require.Equal(t, "boolean", hub.InputProperties["privateProjects"].Type)
 	// Generated SDKs append Args to an object type's name for its input type, so the Go names
 	// ClusteredHubTailnetArgs and ClusteredHubListenerArgs would reach consumers doubled.
@@ -319,21 +332,18 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
+	// The stream's retention is the session listener's to switch (gcp:ClusteredNatsHub): the
+	// listener beside Dispatch holds no retention durable, so Dispatch takes no such input.
+	require.NotContains(t, dispatch.InputProperties, "notificationsRetention")
 	require.NotContains(t, dispatch.InputProperties, "azureEmbedKey")
-	// The answerer's inputs are references and identifiers too, with one exception: chatTokenSecret
-	// names a Secret Manager secret whose value is a bearer token, so it carries provider:"secret".
-	// The Azure chat form takes no key at all.
+	// The component renders no chat model: the command bar's model group is the consumer's own
+	// setting, so none of the answerer's old inputs is in the schema.
 	for _, input := range []string{
 		"azureChatEndpoint", "azureChatDeployment", "azureChatApiVersion", "azureChatScope",
-		"azureChatTokensPerMinute", "chatEndpoint", "chatModel",
+		"azureChatTokensPerMinute", "chatEndpoint", "chatModel", "chatTokenSecret",
 	} {
-		require.Contains(t, dispatch.InputProperties, input)
-		require.False(t, dispatch.InputProperties[input].Secret, input)
-		require.NotContains(t, dispatch.RequiredInputs, input)
+		require.NotContains(t, dispatch.InputProperties, input)
 	}
-	require.True(t, dispatch.InputProperties["chatTokenSecret"].Secret)
-	require.NotContains(t, dispatch.RequiredInputs, "chatTokenSecret")
-	require.NotContains(t, dispatch.InputProperties, "chatToken")
 	// The profiler's port is an optional plain integer.
 	require.Equal(t, "integer", dispatch.InputProperties["pprofPort"].Type)
 	require.False(t, dispatch.InputProperties["pprofPort"].Secret)
@@ -390,6 +400,12 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, dispatch.InputProperties["issueCreateScope"].Plain)
 	require.False(t, dispatch.InputProperties["issueCreateScope"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "issueCreateScope")
+	// The native removal step is an optional plain boolean, so a stack that sets nothing sends no
+	// property, and the component renders off.
+	require.Equal(t, "boolean", dispatch.InputProperties["nativeRemovalStep"].Type)
+	require.True(t, dispatch.InputProperties["nativeRemovalStep"].Plain)
+	require.False(t, dispatch.InputProperties["nativeRemovalStep"].Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "nativeRemovalStep")
 	// existingCluster, the GKE cluster the component runs Dispatch in rather than one of its own,
 	// is an optional object, not secret: the component looks the cluster up before it registers
 	// anything, so it is a plain Go field, which Construct refuses as another resource's output

@@ -111,6 +111,7 @@ var removedSettings = []struct{ Name, Replacement string }{
 	{"DISPATCH_REPO_PROJECTS", "a project's default repository: `PUT /api/v1/projects/{key}/default-repository`, or Settings → Projects"},
 	{"DISPATCH_DEFAULT_PROJECT", "an import names its project in the create's `project`"},
 	{"DISPATCH_LEGION_STATUS_SCOPE", "Dispatch no longer refuses a status write of a Legion issue for its credential's scope; the scope legion-status still proves a daemon's own token for its step records, plans and role-holder publications"},
+	{"DISPATCH_PARENT_STATUS_RULE", "the parent-status rule holds in the projects that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, separated by commas"},
 }
 
 // retiredSettings are no longer read, but an older deployment may still set them when a
@@ -316,6 +317,17 @@ func mergeBotGroupSizes(env settingValues, repos []string, modes mergebot.Modes)
 		return nil, fmt.Errorf("DISPATCH_MERGE_BOT_GROUP_SIZES: %w", err)
 	}
 	return sizes, nil
+}
+
+// mergeBotStacks is DISPATCH_MERGE_BOT_STACKS as the boot takes it, each repository one of repos,
+// DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergebot.ParseStacks): unset, no
+// repository's stack route is proven, and a refused entry refuses the start, naming the setting.
+func mergeBotStacks(env settingValues, repos []string) (mergebot.Stacks, error) {
+	stacks, err := mergebot.ParseStacks(env.get("DISPATCH_MERGE_BOT_STACKS"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_BOT_STACKS: %w", err)
+	}
+	return stacks, nil
 }
 
 // mergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and

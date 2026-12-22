@@ -10,6 +10,8 @@ import {
   duplicateRows,
   type ListedRow,
   listedProjects,
+  nestingLayoutProjectName,
+  nestingLayoutSpecs,
   outOfDefaultProjectNames,
   projectConfigurations,
   projectsOnCommandLine,
@@ -45,8 +47,7 @@ const ambientProcessCount: Record<string, string> =
 // The third names the clock, on-demand view timing and bus projects (`outOfDefaultProjectNames`
 // in e2e/configurations.ts). They carry `default: false`, so a listing that names no project
 // holds none of their rows. One listing accounts for all three groups without another
-// subprocess for each. A listing of the full config uses 300 to 500 MiB
-// (e2e/__tests__/shard-split.test.ts).
+// subprocess for each. A listing of the full config uses 300 to 500 MiB.
 //
 // It is taken only where the run has one Dispatch process, because the ambient count reaches
 // these listings and two-process mode declares one project, the multiprocess one: measured at
@@ -169,6 +170,12 @@ test(
           .map((row) => row.project),
         "the Dismissed timing runs once, only in Chromium on its own worker"
       ).toEqual(["chromium-alone"]);
+      const layoutRows = rows.filter((row) => nestingLayoutSpecs.test(row.file));
+      expect(layoutRows.length, "the nesting-layout rows").toBeGreaterThan(0);
+      expect(
+        [...new Set(layoutRows.map((row) => row.project))],
+        "the complete nesting-layout specs run in their separate Chromium project alone"
+      ).toEqual([nestingLayoutProjectName]);
     }
 
     // The config as it stands has no repeat - that is what this run found when it was first

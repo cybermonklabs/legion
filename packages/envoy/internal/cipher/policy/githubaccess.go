@@ -6,23 +6,24 @@ import (
 )
 
 const (
-	// ReasonGitHubAppByName: a github-app secret asked for by its own name, or named by a file
-	// profile of a dotted App's own name, or an uppercase github-app secret that no profile names,
-	// or a dotted one of a first label other than github that none does. A dotted github-app
-	// secret of the first label github is served through its five access words (AccessWords)
+	// ReasonGitHubAppByName: a github-app or github-app-kms secret (ActsAsGitHubApp) asked for by
+	// its own name, or named by a file profile of a dotted App's own name, or an uppercase one that
+	// no profile names, or a dotted one of a first label other than github that none does. A dotted
+	// such secret of the first label github is served through its five access words (AccessWords)
 	// rather than by its own name, so its own-name refusal lives in profileRefused alone and never
 	// enters Set.Refused; an uppercase one, or a dotted one of another first label, keeps the rule
 	// that refuses it in Set.Refused while no profile names it.
 	ReasonGitHubAppByName = "github-app-by-name"
 	// ReasonNameIsAccessWord: a stored secret or a profiles-file entry whose name has the shape of
 	// a GitHub access word (WordName): dotted, first label github, three or more labels, and last
-	// label one of AccessWords. Those names are reserved for a dotted github-app secret's access
-	// words, whatever else the store holds.
+	// label one of AccessWords. Those names are reserved for a dotted github-app or github-app-kms
+	// secret's access words, whatever else the store holds.
 	ReasonNameIsAccessWord = "name-is-access-word"
 )
 
 // accessWordKind is the first label, the Dotted.Kind, of a name that holds a GitHub access word:
-// WordName reserves a name of it, and a github-app secret of it gets the words (hasAccessWords).
+// WordName reserves a name of it, and a github-app or github-app-kms secret of it gets the words
+// (hasAccessWords).
 const accessWordKind = "github"
 
 // accessWord is one GitHub access word and the permission map it asks GitHub for, in GitHub's

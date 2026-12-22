@@ -14,6 +14,7 @@ import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
 import { resetTextareaHistory, useTextareaHistory } from "../../conversation/textarea-history";
+import { textareaListNewline } from "../../conversation/textarea-list-keys";
 import { textareaListKey } from "../../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";
 import {
@@ -186,6 +187,7 @@ export function MessageBox({
           onKeyDown={(event) => {
             if (textareaListKey(event, event.currentTarget)) return;
             if (submitOnModifiedEnter(event)) return;
+            if (textareaListNewline(event, event.currentTarget, "Enter")) return;
             if (event.key === "Escape" && onLeave !== undefined && !inputMethodKey(event)) {
               event.preventDefault();
               event.stopPropagation();

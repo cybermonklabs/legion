@@ -1,27 +1,31 @@
 -- 20261105112616_pull_request_heads_repo_head.up.sql
+-- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:d44bbc895de22e5fff4656dd44749a50a3d5bd549fb1589aec8252ece31b1ada
 --
 -- The index behind the question the results read asks before it reads GitHub about a commit: is
 -- any open or merged stored pull request's head this commit of this repository
 -- (delivery.HeadStoredAt)?
 --
--- A `before_merge` result whose commit heads no row attributed to the check's own issue is read
--- through GitHub once every delivery.CommitPullReadStaleAfter, which is how a result recorded
--- before its pull request opened stops reading `older` (INFRA-1240). That read can repair nothing
--- for a commit Dispatch already holds an open or merged pull request for, whatever issue that row
--- is attributed to: the reconcile re-reads an open row every five minutes and offers a merged one
--- once per attribution rule (ListStalePullRequestHeads), so asking GitHub again from a read
--- teaches nothing. So the read asks this first, and a child's result on its parent's tab — whose
--- commit heads the child's own pull request, attributed to the child — costs no GitHub call at all
--- (api/results_comparison.go, comparisonReader.readThroughHead). A closed-unmerged row is counted for
--- nothing: the reconcile keeps none, and a pull request closed at a commit does not stop another
--- being opened from the same head.
+-- A `before_merge` result recorded before its pull request opened can learn its head through
+-- GitHub (`api/results_comparison.go`, `comparisonReader.readThroughHead`). The process-local
+-- `delivery.CommitPullReads` cache bounds when a writer may apply an answer; it uses
+-- `delivery.CommitPullReadStaleAfter` for claim deadlines. Speculative fetches can precede the
+-- claim (`comparisonReader.prefetchCommitPulls`), so this does not bound all GitHub requests.
+-- The stored-head lookup suppresses read-through for an open or merged row, except a row an
+-- incomplete write left crediting another issue than the asking one, or none
+-- (`attribution_complete` false), which may be the asking issue's pull request.
+-- Pull request events update that row; `delivery.ListStalePullRequestHeads` defines the
+-- reconcile's rereads and their limits, with no elapsed-time rereads. A child's result on its
+-- parent's tab asks as the parent, whose check it is, so the child's stored head row needs no
+-- read-through once a complete write stored it; one an incomplete write left is read through.
+-- A closed-unmerged row does not suppress read-through: the reconcile skips it, and another
+-- pull request can open at the same head.
 --
 -- The key is (lower(repo), head_sha), because that read compares the repository without case: a
 -- row written from a `pull_request` envelope carries GitHub's own spelling (`Acme/Widgets`) while
--- the read is passed the lowercased spelling the repository-to-project mapping stores, as every
--- other comparison of a repository here allows for (refs.CanonicalRepoSQL). The state is left out
--- of the key: pull_request_heads holds a row per pull request Dispatch has seen an event for, so
--- a commit's rows are one or two and the state is read from them.
+-- the read is passed the lowercased spelling an issue's own repository or a project's default
+-- repository is stored under, as every other comparison of a repository here allows for. The
+-- state is left out of the key: pull_request_heads holds a row per pull request Dispatch has seen
+-- an event for, so a commit's rows are one or two and the state is read from them.
 --
 -- No index served that lookup. pull_request_heads_issue_head (20261102122300) is keyed
 -- (issue_key, head_sha) and partial on `issue_key is not null`, which answers the results read
@@ -30,9 +34,18 @@
 --
 -- A pure addition: nothing existing is read, refused or rewritten, and the release before this
 -- one neither reads nor writes it — an index decides a plan, never an answer — so it rolls beside
--- this one (cmd/dispatch/README.md, "Database migrations"), and rolling back past it is an image
--- rollback alone. `create index` takes SHARE on pull_request_heads while it builds, holding that
--- table's writes — pull request events being recorded — for one read of a table that holds a row
--- per pull request Dispatch has seen an event for: thousands of rows, not millions. The census
--- answers 0.
+-- this one (`internal/dispatch/store/README.md`), and rolling back past
+-- it is an image rollback alone. `create index` takes SHARE on pull_request_heads while it
+-- builds, holding that table's writes — pull request events being recorded — for one read of a
+-- table that holds a row per pull request Dispatch has seen an event for: thousands of rows, not
+-- millions.
+-- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:fd7b07c096b9a3963dee80b7d1125d42193de5733d2b87778509588db38cd483
+-- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:a9769bcc29852cad4e52ee5c2dee29ff8ae5c384b81013138a8a6e14989a670e
+-- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:c959b4d016b19179a2f86c8e92959555db15114405c4d484b549434cd654bbb8
+-- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:bbb1e39efc09344f604c7df934d94dae9dd03f7ef1bb09ec949c036b66c569f9
+-- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:ddf302e621578fe916aebb3479aaa57b7648432265dd68b634cdcb0633f2ba80
+--
+-- The index is `pull_request_heads_repo_head`. Pull request events update the row. A
+-- closed-unmerged row is no basis for a result. Counting it would prevent a later pull request at
+-- the same head from becoming a result's basis through read-through.
 create index pull_request_heads_repo_head on pull_request_heads (lower(repo), head_sha);

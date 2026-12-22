@@ -28,10 +28,11 @@ import (
 // One case is different, so that a plan of one task goes on on the issue's branch: where the plan
 // holds this task alone and the generation gave each name it gave to the one task of a plan of one
 // (plan_branches.one_task), the names the generation gave are not counted, and the task takes the
-// issue's branch again. That is the one task a later version of a plan of one task gives in place
-// of its stopped task, which goes on on the issue's branch and its pull request, as the task before
-// it did. Once the generation gave a name to a task of a plan of several, no name is given twice in
-// it, whatever its plan holds later.
+// issue's branch again. It serves a task that started on the issue's branch before tasks held
+// branches on their rows, and the one task of a plan of one whose task before it left the plan
+// under a release before this one: this release refuses a version that removes a task holding a
+// branch (workflow's compareVersion). Once the generation gave a name to a task of a plan of
+// several, no name is given twice in it, whatever its plan holds later.
 //
 // Every generation from the issue's newest next change on (issues.newest_next_change, the
 // generation that change opened, which the end of the change and a re-admission keep) also counts
@@ -131,21 +132,6 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	}
 	noteRecordWrite(ctx)
 	return branch, nil
-}
-
-// GaveBranchesToOneTask says whether each branch name the generation of issue gave went to the task
-// a plan of one held alone (plan_branches.one_task), true where it gave none: the rule by which
-// AssignTaskBranch counts no name the generation gave, and gives the issue's own branch again, to
-// the task a plan holds alone. A version that replaces the one task of a plan of one reads it
-// before the task it gives starts (the workflow's closeRemovedPullRequests), to know that task
-// goes on on the issue's branch and its pull request.
-func (s *Postgres) GaveBranchesToOneTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
-	var alone bool
-	if err := tx.QueryRow(ctx, `select not exists (select 1 from plan_branches where issue = $1 and generation = $2 and not one_task)`,
-		issue, int64(generation)).Scan(&alone); err != nil {
-		return false, fmt.Errorf("read whether each branch %s gave at generation %d went to the one task of a plan of one: %w", issue, generation, err)
-	}
-	return alone, nil
 }
 
 // SetJoinResult writes what the end of a join of task of the plan of issue at generation found, in
@@ -262,19 +248,28 @@ func (s *Postgres) WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, gen
 // generation waits for, since at: StepWaitAgent with the moment its wait began, and StepWaitNone
 // with a nil at, which ends a wait, the wait for a join (WaitForJoin) among them. A step that waits
 // is one whose start was not delivered, which only a running task's place holds, and a later wait
-// takes its own moment. A wait with no moment, no wait with one, a wait of no kind (the wait for a
-// join is WaitForJoin's, which counts its attempt), a task that is not running and a task the plan
+// takes its own moment. A passed task waits only for the verifying of another task
+// (StepWaitVerifying), and StepWaitNone ends that wait too; a running task waits for that verifying
+// in place of its attestation. A held task that waited for a verifying gets its attestation wait
+// back from the settle that finds none verifying (the core's releaseVerifying), which its hold keeps
+// for its release (HoldTask, ReleaseTask), and is written no other wait. A wait with no moment, no
+// wait with one, a wait of no kind (the wait for a join is WaitForJoin's, which counts its attempt),
+// another wait of a passed or a held task, a wait of a task of another state and a task the plan
 // does not hold are refused, naming it.
 func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error {
 	describe := fmt.Sprintf("write what the step of task %s of %s at generation %d waits for, %q", task, issue, generation, wait)
 	switch {
-	case wait != StepWaitNone && wait != StepWaitAgent && wait != StepWaitAttestation:
+	case wait != StepWaitNone && wait != StepWaitAgent && wait != StepWaitAttestation && wait != StepWaitVerifying:
 		return fmt.Errorf("%s: a step waits for no such thing", describe)
 	case (wait == StepWaitNone) != (at == nil):
 		return fmt.Errorf("%s: a wait names the moment it began, and no wait names one", describe)
 	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait = $4, step_wait_since = $5
-		where issue = $1 and generation = $2 and task = $3 and state = 'running'`, issue, int64(generation), task, string(wait), at)
+	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait = $4, step_wait_since = $5,
+		agent_wait_effect = case when $6 then 0 else agent_wait_effect end
+		where issue = $1 and generation = $2 and task = $3
+		and (state = 'running' or state = 'passed' and $4 in ('', $7)
+			or state = 'held' and step_wait = $7 and $4 = $8)`,
+		issue, int64(generation), task, string(wait), at, wait == StepWaitNone, string(StepWaitVerifying), string(StepWaitAttestation))
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -296,11 +291,11 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error {
 	describe := fmt.Sprintf("keep the start of the step of task %s of %s at generation %d for after its wait", task, issue, generation)
 	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait_from = $4, start_report = $5, start_reason = $6, start_task = $7, start_moved_back = $8,
-		start_readmission = $9, start_pull_known = $10, start_pull_repo = $11, start_pull_number = $12, start_first = $13
+		start_readmission = $9, start_pull_known = $10, start_pull_repo = $11, start_pull_number = $12, start_first = $13, agent_wait_effect = $18
 		where issue = $1 and generation = $2 and task = $3 and state = $14 and step_wait in ($15, $16, $17)`,
 		issue, int64(generation), task, string(start.StepWaitFrom), start.StartReport, start.StartReason, start.StartTask, start.StartMovedBack,
 		readmissionColumn(start.Readmission), start.StartPull.Known, start.StartPull.Repo, start.StartPull.Number, start.StartFirst,
-		string(TaskRunning), string(StepWaitJoin), string(StepWaitAgent), string(StepWaitAttestation))
+		string(TaskRunning), string(StepWaitJoin), string(StepWaitAgent), string(StepWaitAttestation), start.AgentWaitEffect)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}

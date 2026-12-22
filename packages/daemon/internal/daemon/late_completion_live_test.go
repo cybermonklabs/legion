@@ -2,21 +2,21 @@
 
 // The live proof that a completion the `legion` tool sends after the issue moved on is answered
 // for the phase the role left (dispatch://INFRA-3146): a finished implementer that completes
-// again while the issue is in testing, with the tester's commit as the commit the shared
-// workspace stands on, is answered by the daemon and not by the tool's push checks, which a phase
-// the role left runs none of: `409 HANDOFF_NOT_CURRENT_PHASE` in one request, naming its own
-// implement record; a finished tester that completes again, naming its own test record, is
-// refused the same in one request; and a reviewer whose own approval moved the issue to
-// accepting before it completed has its completion taken, naming its own review record.
+// again with its report while the issue is in testing, with the tester's commit as the commit the
+// shared workspace stands on, is answered by the daemon and not by the tool's push checks, which a
+// phase the role left runs none of: `409 HANDOFF_ALREADY_RECORDED`, the answer of every retry of
+// a completion taken (contract 20261218082832), in one request, at the head its report names,
+// with no second record written; a finished tester that completes again is answered the same in
+// one request; and a reviewer whose own approval moved the issue to accepting before it
+// completed has its completion taken, and the daemon writes its review record.
 // scripts/e2e/late-completion.sh builds this driver with `-tags e2e`, starts the nats-server it
 // runs against and takes the PostgreSQL its caller names (LEGION_TEST_PG_DSN); its `--claude`
-// opt-in runs TestLateCompletionsThroughTheRealClaudeLegionToolLive the same way. CI's
-// step-models-chain job selects that Claude Code test through Bazel with no script: with
-// LEGION_E2E_NATS_URL unset it takes the package's own broker (workflowNATS), and the job's
-// PostgreSQL service is its store.
+// opt-in runs TestLateCompletionsThroughTheRealClaudeLegionToolLive the same way. The Bazel
+// step-models chain runs the Claude Code test on the target's own NATS and PostgreSQL, with
+// LEGION_E2E_NATS_URL unset.
 //
-// The unit tests already hold each half: pi-shared's handoff-record.test.ts the record the tool's
-// findHandoffReport reads once the issue has moved on, and internal/api's handoff_test.go and
+// The unit tests already hold each half: pi-shared's handoff-record.test.ts the commit the tool
+// sends for a phase its claim has left, and internal/api's handoff_test.go and
 // internal/workflow's handoff_test.go what the route and the engine answer such a completion.
 // None of them runs the tool a pane loads against the daemon a pane talks to, so none says that
 // the call a real agent makes is answered so. This driver makes that call. Each pane is a real
@@ -24,12 +24,12 @@
 // runtime with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` in an Oh My Pi
 // profile of the run's own, and the model stand-in that pane talks to (completionStandin)
 // answers the turn a step arms with a `tool_use` block calling `legion` with
-// `{op: "handoff_complete", ...}`, in the events the plugins' own pane harness scripts for one
-// (packages/pi-shared/test/omp-harness.ts, messageStream). So the request the daemon answers is
-// the one the shipped plugin builds: its record lookup, its grant and its post. The tool's answer
-// comes back to the stand-in as the next request's tool_result, which is what the step records,
-// and the stand-in answers that with a WAITING line, so the phase-stall reminder adds no turn of
-// its own (packages/pi-shared/src/phase-stall.ts).
+// `{op: "handoff_complete", ..., report}`, in the events the plugins' own pane harness scripts for
+// one (packages/pi-shared/test/omp-harness.ts, messageStream). So the request the daemon answers
+// is the one the shipped plugin builds: its grant and its post. The tool's answer comes back to
+// the stand-in as the next request's tool_result, which is what the step records, and the
+// stand-in answers that with a line of prose; the completion owes the claim nothing more, so the
+// phase-stall reminder adds no turn.
 //
 // The Claude Code proof uses the shipped launcher, `legion claude-bridge` and the selected
 // tree's claude-envoy MCP plugin. Only model endpoints are stood in for: the plugin must redeem
@@ -42,10 +42,9 @@
 // handoff_records_live_test.go runs it (startHandoffDispatch), and the daemon and every pane are
 // pointed at it: the daemon through dispatch_url, each pane through DISPATCH_URL and
 // DISPATCH_TOKEN_FILE, which the local runtime tells a pane as the tmux runtime does. Each
-// handoff record is written to Dispatch's own route as the pane's own Oh My Pi session, the
-// session its claim registered, with a body naming the pull request's head under `head`; the
-// tool reads it back through Dispatch's `/handoffs/<word>/latest`, and the daemon reads the
-// record a completion names through `/handoffs/<id>` and holds it to that session.
+// completion carries its report, a body naming the pull request's head under `head`, and the
+// daemon writes it to Dispatch as the handoff record under the session the claim registered;
+// the proof reads that record back through Dispatch's `/handoffs/<word>/latest`.
 //
 // The daemon is the whole daemon (run, through startDaemonLogging). What the proof reads is the
 // tool's answer, the daemon's own line for each completion it answers (api's handoffComplete,
@@ -54,11 +53,11 @@
 // GitHub is the harness's REST stand-in for the one pull request (liveGitHub, in live_issue_proof_test.go),
 // which this driver starts itself (serveGitHub): the pull request at its head, mergeable and clean, with no
 // reviews, and listed open on the issue's branch, which the implementer's completion reads. The
-// review that moves reviewing on is published as the GitHub envelope Envoy relays, written as the
-// review App submits one: approved, by the App's bot login, with the Legion footer naming the
-// reviewer's own session and the head it read. The two Apps' tokens are workflowTokenRecorder's
-// placeholders, and Envoy's listener is the package's noticeListener, with each pane registering
-// at a listener of its own (newPaneListener).
+// review that moves reviewing on is the reviewer's own: its turn calls the `legion` tool's
+// submit_review, and the daemon posts it as the review App at the head its record holds, on the
+// stand-in's reviews route (githubReviews), and records it as the reviewer's. The two Apps' tokens
+// are workflowTokenRecorder's placeholders, and Envoy's listener is the package's noticeListener,
+// with each pane registering at a listener of its own (newPaneListener).
 package daemon
 
 import (
@@ -79,17 +78,19 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -100,6 +101,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The panes, by the provider name each one's stand-in is given in the run's models.yml. The spare
@@ -119,11 +121,9 @@ const (
 // queued, never another start such as a child architect's revival.
 const lateCompletionAnswered = "api: handoff completion answered"
 
-// lateWaitingReply is the text a stand-in answers every turn it makes no call in, the tool's
-// result among them: a WAITING line, which the phase-stall reminder takes as a worker that said
-// what it waits on and answers with its quiet wait rather than another turn
-// (packages/pi-shared/src/phase-stall.ts, WAITING_REPLY).
-const lateWaitingReply = "WAITING on the daemon's next task: the legion tool has answered."
+// lateReply is the text a stand-in answers every turn it makes no call in, the tool's result
+// among them.
+const lateReply = "Standing by for the daemon's next task: the legion tool has answered."
 
 // The words of the operator's task that starts a finished role's second turn (lateRepeatTask),
 // which that turn's call is armed on: the implementer's and the tester's.
@@ -171,11 +171,12 @@ type lateCompletionLive struct {
 	workspace, testerCommit string
 	// run is the runner of every git and jj command the driver makes (initWorkspace).
 	run fixturegit.Runner
-	// implementerCall, testerCall and reviewerCall are the calls armed before the boot, on the
-	// task each pane's first turn is started with.
-	implementerCall, testerCall, reviewerCall *paneCall
-	// implementRecord, testRecord and reviewRecord are the records steps 1, 3 and 5 wrote as each
-	// pane's own session.
+	// implementerCall, testerCall and reviewerApproval are the calls armed before the boot, on the
+	// task each pane's first turn is started with; reviewerCall is the completion the reviewer's
+	// turn makes once its approval's result is back (then).
+	implementerCall, testerCall, reviewerApproval, reviewerCall *paneCall
+	// implementRecord, testRecord and reviewRecord are the records the daemon wrote from the
+	// reports of steps 1, 3 and 5, under each pane's own session.
 	implementRecord, testRecord, reviewRecord handoffRecord
 	// implementerRepeat, testerRepeat and late are what the finished implementer's repeat (step
 	// 2), the finished tester's (step 4) and the reviewer's late completion (step 5) were
@@ -190,25 +191,29 @@ type lateAnswer struct {
 	lines  []loggedRecord
 }
 
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestLateCompletionsThroughTheRealLegionToolLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
-	proveLateCompletionPairing(t, runtime.BackendOmp)
+	proveLateCompletionPairing(t, runtime.BackendOmp, "")
 }
 
+//nolint:paralleltest // fixtureenv.Live restores the script's environment outside Bazel, and the proof can set LEGION_E2E_DAEMON_LOG with t.Setenv. Outside Bazel that environment can name LEGION_OMP_PATH; the Bazel run keeps TestMain's guard and its gh stand-in instead of restoring the runner's.
 func TestLateCompletionsThroughTheRealClaudeLegionToolLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live restores the process environment, including LEGION_OMP_PATH, with t.Setenv.
-	fixtureenv.Live(t)
-	proveLateCompletionPairing(t, runtime.BackendClaude)
+	if os.Getenv("LEGION_TEST_BUILD_BAZEL") == "" {
+		fixtureenv.Live(t)
+	}
+	runOwnedOmpProof(t, func(homeRoot string) {
+		proveLateCompletionPairing(t, runtime.BackendClaude, homeRoot)
+	})
 }
 
 // proveLateCompletionPairing runs the proof once, or, with OLD plugins, once for each OLD turn the
 // swap to the selected server keeps (oldSubcase), each on a store, issue and evidence directory of
 // its own, and writes the row's one receipt once every run passed.
-func proveLateCompletionPairing(t *testing.T, backend runtime.Backend) {
+func proveLateCompletionPairing(t *testing.T, backend runtime.Backend, homeRoot string) {
 	inputs := loadTwoTreeInputs(t)
 	if inputs == nil || inputs.Old == nil {
-		r := newLateCompletionLive(t, backend, inputs, "")
+		r := newLateCompletionLive(t, backend, inputs, "", homeRoot)
 		r.proveLateCompletions()
 		r.recordTwoTreePairing()
 		return
@@ -232,7 +237,7 @@ func proveLateCompletionPairing(t *testing.T, backend runtime.Backend) {
 				testnats.Empty(t, os.Getenv(liveNATSURLEnv))
 			}
 			fmt.Printf("== subcase %s\n", subcase)
-			r := newLateCompletionLive(t, backend, inputs, string(subcase))
+			r := newLateCompletionLive(t, backend, inputs, string(subcase), homeRoot)
 			r.proveLateCompletions()
 			runs = append(runs, r.twoTreeRun())
 		})
@@ -250,11 +255,11 @@ func (r *lateCompletionLive) proveLateCompletions() {
 	r.step("step3-the-tester-pane-completes-testing-through-the-real-tool-naming-its-own-test-record", r.testerCompletes)
 	r.step("step4-the-finished-tester-calls-handoff-complete-again-and-one-request-reaches-the-daemon", r.finishedTesterRepeats)
 	r.step("step5-the-reviewer-pane-completes-after-its-own-approval-moved-the-issue-to-accepting", r.reviewerCompletesLate)
-	r.step("step6-each-repeat-is-refused-not-current-phase-in-one-request-and-the-late-completion-is-taken-naming-the-review-record", r.eachAnswerIsTheBranchs)
+	r.step("step6-each-repeat-is-answered-already-recorded-in-one-request-and-the-late-completion-is-taken-naming-the-review-record", r.eachAnswerIsTheBranchs)
 	r.step("step7-the-merger-completes-after-the-merge-in-verifying", r.mergerCompletesLate)
 }
 
-func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTreeInputs, subcase string) *lateCompletionLive {
+func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTreeInputs, subcase, homeRoot string) *lateCompletionLive {
 	t.Helper()
 	omp := os.Getenv(liveOmpPathEnv)
 	if omp == "" {
@@ -267,13 +272,15 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	if backend == runtime.BackendClaude {
 		claude.Binary = testbin.Claude(t)
 	}
-	for _, tool := range []string{"bun", "jj", "git"} {
-		path, err := exec.LookPath(tool)
-		if err != nil {
-			t.Fatalf("%s is not on PATH: %v", tool, err)
-		}
-		if tool == "bun" {
-			claude.Bun = path
+	// The Claude Code panes run this bun.
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claude.Bun = bun
+	for _, tool := range []string{"jj", "git"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Fatal(err)
 		}
 	}
 	var proof liveProof
@@ -305,7 +312,6 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 			claim.RoleImplementer: backend, claim.RoleTester: backend, claim.RoleReviewer: backend, claim.RoleMerger: backend,
 		}
 	}
-	var err error
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
 		t.Fatal(err)
 	}
@@ -356,9 +362,14 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	} else {
 		r.legion = buildProofLegion(t, root, work)
 	}
-	r.home = filepath.Join(work, "omp-home")
 	r.profile = "legion-late-completion-" + strings.ToLower(r.cfg.Project)
-	installProofPlugins(t, root, work, r.home, r.profile, omp)
+	if homeRoot == "" {
+		r.home = filepath.Join(work, "omp-home")
+		installProofPlugins(t, root, work, r.home, r.profile, omp)
+	} else {
+		r.home = filepath.Join(homeRoot, r.profile)
+		packProofPlugins(t, root, work, r.home, r.profile, omp)
+	}
 	if backend == runtime.BackendClaude {
 		claude.PluginDir = buildClaudeEnvoy(t, root, work, claude.Bun)
 		r.note("built the claude-envoy plugin this checkout ships into %s", claude.PluginDir)
@@ -413,15 +424,20 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	r.serveGitHub()
 
 	// Each pane's first turn is armed before the boot, since the task that starts it is sent the
-	// moment the pane reports ready. The implementer's is held until step 1 has written the record
-	// it reads; the tester's until step 3 has; the reviewer's until step 5's approval has moved the
-	// issue to accepting.
+	// moment the pane reports ready. The implementer's is held until step 1 releases it; the
+	// tester's until step 3 does; the reviewer's turn holds its approval until step 5 releases it,
+	// and then its completion until step 5 has seen that approval move the issue to accepting.
 	r.implementerCall = r.panes[r.token(claim.RoleImplementer)].arm("Phase: implementing.",
-		map[string]any{"op": "handoff_complete", "summary": "Implemented the change at the head the implement record names, pushed to the branch."}, true)
+		map[string]any{"op": "handoff_complete", "summary": "Implemented the change at the head the implement report names, pushed to the branch.",
+			"report": r.report("implement")}, true)
 	r.testerCall = r.panes[r.token(claim.RoleTester)].arm("Phase: testing.",
-		map[string]any{"op": "handoff_complete", "summary": "Tested the head the test record names: it passes.", "verdict": "pass"}, true)
-	r.reviewerCall = r.panes[r.token(claim.RoleReviewer)].arm("Phase: reviewing.",
-		map[string]any{"op": "handoff_complete", "summary": "Reviewed the head the review record names and approved it."}, true)
+		map[string]any{"op": "handoff_complete", "summary": "Tested the head the test report names: it passes.", "verdict": "pass",
+			"report": r.report("test")}, true)
+	r.reviewerApproval = r.panes[r.token(claim.RoleReviewer)].arm("Phase: reviewing.",
+		map[string]any{"op": "submit_review", "event": "approve", "body": "Approved: the head is the code this review read."}, true)
+	r.reviewerCall = r.reviewerApproval.then(
+		map[string]any{"op": "handoff_complete", "summary": "Reviewed the head the review report names and approved it.",
+			"report": r.report("review")}, true)
 	r.mergerCall = r.panes[r.token(claim.RoleMerger)].arm("Phase: merging.",
 		map[string]any{"op": "handoff_complete", "summary": "Merged the reviewed head; reporting after the merge."}, true)
 	r.seedLateCompletionFixture()
@@ -535,8 +551,8 @@ func (r *lateCompletionLive) seed() {
 	t.Helper()
 	ctx := context.Background()
 	listed := r.dispatch.issue(r.key)
-	engine := workflow.New(r.records, engineConfig(r.cfg, "", nil), quietLogger())
-	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	engine := workflow.New(r.records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 			Title: listed.Title, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
@@ -577,27 +593,27 @@ func (r *lateCompletionLive) seed() {
 
 // ---- the steps -----------------------------------------------------------------------------------
 
-// Step 1. The implementer's pane takes its implementing task, its turn held at the stand-in; the
-// driver writes the implementer's implement record as that pane's own session, naming the
-// workspace's `@-`, which `legion/<issue>@origin` carries; then the turn calls handoff_complete;
-// the completion is taken, naming that record at that head, and the issue moves to testing. The
-// tool and the daemon answer it alike on this tree and the negative control's: the implementer
-// works the issue's phase, and its round is pushed and named.
+// Step 1. The implementer's pane takes its implementing task, its turn held at the stand-in; then
+// the turn calls handoff_complete with its report, which names the workspace's `@-` that
+// `legion/<issue>@origin` carries; the completion is taken at that head, the daemon writes the
+// report as the implement record under the pane's own session, and the issue moves to testing.
+// The tool and the daemon answer it alike on this tree and the negative control's: the
+// implementer works the issue's phase, and its round is pushed and named.
 func (r *lateCompletionLive) implementerCompletes() {
 	t := r.t
 	implementer := r.token(claim.RoleImplementer)
 	held := r.heldTurn(claim.RoleImplementer, phase.Implementing, r.implementerCall)
-	r.implementRecord = r.writeRecord(held.Session, "implement")
 	mark := time.Now()
 	r.implementerCall.release()
 	result := r.implementerCall.awaitResult(t, 2*time.Minute)
 	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(r.implementerCall), result.isError, result.text)
 	line := r.settledAnswer("the implementer's completion", mark, implementer)
 	r.note("daemon: %s", answeredLine(line))
-	if result.isError || line.Attrs["status"] != float64(http.StatusOK) || line.Attrs["handoffId"] != r.implementRecord.ID || line.Attrs["commit"] != r.head {
-		t.Fatalf("the implementer's completion of implementing was answered %v %v naming record %v at commit %v, and its tool answered %q; want 200 naming its own implement record %s at its pushed head %s",
-			line.Attrs["status"], line.Attrs["code"], line.Attrs["handoffId"], line.Attrs["commit"], result.text, r.implementRecord.ID, r.head)
+	if result.isError || line.Attrs["status"] != float64(http.StatusOK) || line.Attrs["commit"] != r.head {
+		t.Fatalf("the implementer's completion of implementing was answered %v %v at commit %v, and its tool answered %q; want 200 at its pushed head %s",
+			line.Attrs["status"], line.Attrs["code"], line.Attrs["commit"], result.text, r.head)
 	}
+	r.implementRecord = r.recorded(held.Session, "implement", line)
 	got := r.waitPhase(phase.Testing)
 	r.note("read back: %s is in %s; the implementer's phases row holds record %s", r.key, got.Phase, heldRecord(got, claim.RoleImplementer))
 }
@@ -606,16 +622,17 @@ func (r *lateCompletionLive) implementerCompletes() {
 // step 1, while the issue is in testing. The driver first makes the tester's commit in the shared
 // workspace (commitAsTester), so the commit the workspace stands on is one `legion/<issue>@origin`
 // does not carry; then the operator's own task (`legion claims deliver`) gives the implementer a
-// second turn, and the stand-in's turn calls handoff_complete again. The step records the tool's
-// answer and every line the daemon wrote for the implementer's claim from the delivery until a
-// settle after the tool answered, and holds that the issue is still in testing. Step 6 judges
-// both, the number of requests among them: the negative control's tool refuses this call itself,
-// naming the push of the tester's commit, so its run reaches step 6 with no line for the call.
+// second turn, and the stand-in's turn calls handoff_complete again with the same report. The
+// step records the tool's answer and every line the daemon wrote for the implementer's claim from
+// the delivery until a settle after the tool answered, and holds that the issue is still in
+// testing and that Dispatch still holds the one implement record. Step 6 judges the answers, the
+// number of requests among them: the negative control's tool refuses this call itself, naming the
+// push of the tester's commit, so its run reaches step 6 with no line for the call.
 func (r *lateCompletionLive) finishedImplementerRepeats() {
 	t := r.t
 	r.testerCommit = r.commitAsTester()
 	result, mark := r.repeatCompletion(claim.RoleImplementer, lateImplementerRepeat,
-		map[string]any{"op": "handoff_complete", "summary": "Implementing is done; reporting it again."})
+		map[string]any{"op": "handoff_complete", "summary": "Implementing is done; reporting it again.", "report": r.report("implement")})
 	implementer := r.token(claim.RoleImplementer)
 	lines := r.settledAnswers(mark, implementer)
 	for _, line := range lines {
@@ -625,72 +642,71 @@ func (r *lateCompletionLive) finishedImplementerRepeats() {
 	if after := r.issue(r.key); after.Phase != phase.Testing {
 		t.Fatalf("%s is in %s after the finished implementer's repeat, want testing: a completion of a phase the issue left moves nothing", r.key, after.Phase)
 	}
+	r.oneRecord("implement", r.implementRecord)
 	r.note("read back: %s is still in %s", r.key, phase.Testing)
 	r.implementerRepeat = lateAnswer{result: result, lines: lines}
 }
 
 // Step 3. The tester the implementer's completion started takes its testing task, its turn held
-// at the stand-in; the driver writes the tester's test record as that pane's own session; then
-// the turn calls handoff_complete with verdict pass; the completion is taken, naming that record,
-// and the issue moves to reviewing. The tool and the daemon answer it alike on this tree and the
-// negative control's: the tester works the issue's phase.
+// at the stand-in; then the turn calls handoff_complete with verdict pass and its report; the
+// completion is taken, the daemon writes the report as the test record under the pane's own
+// session, and the issue moves to reviewing. The tool and the daemon answer it alike on this tree
+// and the negative control's: the tester works the issue's phase.
 func (r *lateCompletionLive) testerCompletes() {
 	t := r.t
 	tester := r.token(claim.RoleTester)
 	held := r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
-	r.testRecord = r.writeRecord(held.Session, "test")
 	mark := time.Now()
 	r.testerCall.release()
 	result := r.testerCall.awaitResult(t, 2*time.Minute)
 	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(r.testerCall), result.isError, result.text)
 	line := r.settledAnswer("the tester's completion", mark, tester)
 	r.note("daemon: %s", answeredLine(line))
-	if result.isError || line.Attrs["status"] != float64(http.StatusOK) || line.Attrs["handoffId"] != r.testRecord.ID {
-		t.Fatalf("the tester's completion of testing was answered %v %v naming record %v, and its tool answered %q; want 200 naming its own test record %s",
-			line.Attrs["status"], line.Attrs["code"], line.Attrs["handoffId"], result.text, r.testRecord.ID)
+	if result.isError || line.Attrs["status"] != float64(http.StatusOK) {
+		t.Fatalf("the tester's completion of testing was answered %v %v, and its tool answered %q; want 200",
+			line.Attrs["status"], line.Attrs["code"], result.text)
 	}
+	r.testRecord = r.recorded(held.Session, "test", line)
 	got := r.waitPhase(phase.Reviewing)
 	r.note("read back: %s is in %s; the tester's phases row holds record %s", r.key, got.Phase, heldRecord(got, claim.RoleTester))
 }
 
 // Step 4. The finished tester, whose testing phase already holds the completion of step 3, is
 // given a second turn by the operator's own task (`legion claims deliver`), and the stand-in's
-// turn calls handoff_complete again with verdict pass. The step records the tool's answer and the
-// daemon's line for it, and holds that the call made one request: the daemon wrote exactly one
-// line for the tester's claim from the delivery until a settle after the tool answered, so the
-// plugin's retry, which runs only while the daemon gives no answer, sent nothing more. Step 6
-// judges the answer.
+// turn calls handoff_complete again with verdict pass and the same report. The step records the
+// tool's answer and the daemon's line for it, and holds that the call made one request: the daemon
+// wrote exactly one line for the tester's claim from the delivery until a settle after the tool
+// answered, so the plugin's retry, which runs only while the daemon gives no answer, sent nothing
+// more; and that Dispatch still holds the one test record. Step 6 judges the answer.
 func (r *lateCompletionLive) finishedTesterRepeats() {
 	result, mark := r.repeatCompletion(claim.RoleTester, lateTesterRepeat,
-		map[string]any{"op": "handoff_complete", "summary": "Testing is done; reporting it again.", "verdict": "pass"})
+		map[string]any{"op": "handoff_complete", "summary": "Testing is done; reporting it again.", "verdict": "pass", "report": r.report("test")})
 	line := r.settledAnswer("the finished tester's repeat", mark, r.token(claim.RoleTester))
 	r.note("daemon: %s", answeredLine(line))
 	r.note("read back: the daemon answered the tester's claim once between the delivery and %s after the tool's answer", liveSettle)
+	r.oneRecord("test", r.testRecord)
 	r.testerRepeat = lateAnswer{result: result, lines: []loggedRecord{line}}
 }
 
 // Step 5. The reviewer the tester's pass started takes its reviewing task, and its turn is held
-// at the stand-in. Meanwhile the driver writes the reviewer's review record as that pane's own
-// session and publishes the review App's approval of the head, its footer naming the reviewer's
-// session and that head, as Envoy relays a GitHub review; the daemon moves the issue to
-// accepting. Then the turn goes on and calls handoff_complete. The step records the tool's answer
-// and the daemon's one line for it, and holds that the issue stays in accepting. Step 6 judges
-// the answer.
+// at the stand-in. The driver releases it: the turn calls the `legion` tool's submit_review with
+// an approval, which the daemon posts as the review App at the head its record holds and records
+// as the reviewer's, and the daemon moves the issue to accepting. Then the same turn goes on and
+// calls handoff_complete with its report. The step records the tool's answer and the daemon's one
+// line for it, holds that the issue stays in accepting, and reads back the review record the
+// daemon wrote. Step 6 judges the answer.
 func (r *lateCompletionLive) reviewerCompletesLate() {
 	t := r.t
 	reviewer := r.token(claim.RoleReviewer)
-	session := r.heldTurn(claim.RoleReviewer, phase.Reviewing, r.reviewerCall).Session
-	r.reviewRecord = r.writeRecord(session, "review")
-	login, err := r.tokens.AppLogin(context.Background(), appauth.Review)
-	if err != nil {
-		t.Fatalf("read the review App's login: %v", err)
+	session := r.heldTurn(claim.RoleReviewer, phase.Reviewing, r.reviewerApproval).Session
+	r.reviewerApproval.release()
+	approved := r.reviewerApproval.awaitResult(t, 2*time.Minute)
+	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(r.reviewerApproval), approved.isError, approved.text)
+	if approved.isError {
+		t.Fatalf("the reviewer's submit_review was refused: %s", approved.text)
 	}
-	event := r.publishApproval(login, session)
-	r.waitProcessed(event)
-	r.note("published the review App's approval of head %s on pull request #%d as %s, its footer naming session %s (event %s), and the daemon processed it",
-		r.head, r.number, login, session, event)
 	moved := r.waitPhase(phase.Accepting)
-	r.note("read back: %s is in %s while the reviewer's turn is still held; the reviewer's phases row holds record %s",
+	r.note("read back: the reviewer's own approval moved %s to %s while its turn holds its completion; the reviewer's phases row holds record %s",
 		r.key, moved.Phase, heldRecord(moved, claim.RoleReviewer))
 	r.rollbackLatePaneAtSupport(claim.RoleReviewer)
 	mark := time.Now()
@@ -703,24 +719,25 @@ func (r *lateCompletionLive) reviewerCompletesLate() {
 		t.Fatalf("%s is in %s after the reviewer's late completion, want accepting: a completion of a phase the issue left moves nothing", r.key, after.Phase)
 	}
 	r.note("read back: %s is still in %s", r.key, phase.Accepting)
+	r.reviewRecord = r.recorded(session, "review", line)
 	r.late = lateAnswer{result: result, lines: []loggedRecord{line}}
 }
 
-// Step 6. The three late answers are this branch's. Each finished role's repeat made one request,
-// naming its own record at the head that record names, and was refused
-// `409 HANDOFF_NOT_CURRENT_PHASE`, the refusal the tool passes to the agent: the implementer's
-// carried the implementer's head and not the tester's commit its workspace stands on, so the tool
-// ran none of its push checks and the daemon answered it. The reviewer's late completion names its
-// own review record and is taken, which GET /legion/v1/state shows as that record on the
-// reviewer's phases row. Every mismatch is named in one failure, so a negative control's run
-// reads every answer.
+// Step 6. The three late answers are this branch's. Each finished role's repeat made one request
+// at the head its report names and was answered `409 HANDOFF_ALREADY_RECORDED`, the answer of
+// every retry of a completion taken, which the tool passes to the agent, naming no record since
+// the daemon wrote none for it: the implementer's carried the implementer's head and not the
+// tester's commit its workspace stands on, so the tool ran none of its push checks and the daemon
+// answered it. The reviewer's late completion is taken and names the review record the daemon
+// wrote, which GET /legion/v1/state shows on the reviewer's phases row. Every mismatch is named in
+// one failure, so a negative control's run reads every answer.
 func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 	t := r.t
 	var wrong []string
-	if problem := refusedNotCurrent("the finished implementer's repeat", r.implementerRepeat, r.implementRecord, r.head); problem != "" {
+	if problem := answeredAsTaken("the finished implementer's repeat", r.implementerRepeat, r.head); problem != "" {
 		wrong = append(wrong, problem)
 	}
-	if problem := refusedNotCurrent("the finished tester's repeat", r.testerRepeat, r.testRecord, r.head); problem != "" {
+	if problem := answeredAsTaken("the finished tester's repeat", r.testerRepeat, r.head); problem != "" {
 		wrong = append(wrong, problem)
 	}
 	late := r.late.lines[0].Attrs
@@ -739,51 +756,66 @@ func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 	if len(wrong) > 0 {
 		t.Fatal(strings.Join(wrong, "; "))
 	}
-	r.note("the finished implementer's repeat: 409 HANDOFF_NOT_CURRENT_PHASE, naming its own implement record %s (version %d) at its head %s, not the tester's commit %s its workspace stands on, in one request",
-		r.implementRecord.ID, r.implementRecord.Version, r.head, r.testerCommit)
-	r.note("the finished tester's repeat: 409 HANDOFF_NOT_CURRENT_PHASE, naming its own test record %s (version %d), in one request", r.testRecord.ID, r.testRecord.Version)
+	r.note("the finished implementer's repeat: 409 HANDOFF_ALREADY_RECORDED at its head %s, not the tester's commit %s its workspace stands on, in one request, no record written beside implement version %d",
+		r.head, r.testerCommit, r.implementRecord.Version)
+	r.note("the finished tester's repeat: 409 HANDOFF_ALREADY_RECORDED, in one request, no record written beside test version %d", r.testRecord.Version)
 	r.note("the reviewer's late completion: 200, naming its own review record %s (version %d), in one request", r.reviewRecord.ID, r.reviewRecord.Version)
 	r.note("read back: GET /legion/v1/state shows the reviewer's handoffRecord %s version %d", held.ID, held.Version)
 }
 
-// refusedNotCurrent says how what, a finished role's repeat, was answered other than this branch
-// answers it: one request, naming want at head, refused 409 HANDOFF_NOT_CURRENT_PHASE, with that
-// code in the tool's answer. It is "" for a repeat answered so.
-func refusedNotCurrent(what string, answer lateAnswer, want handoffRecord, head string) string {
+// answeredAsTaken says how what, a finished role's repeat, was answered other than this branch
+// answers it: one request at head, answered 409 HANDOFF_ALREADY_RECORDED with no record written,
+// with that code in the tool's answer. It is "" for a repeat answered so.
+func answeredAsTaken(what string, answer lateAnswer, head string) string {
 	if len(answer.lines) != 1 {
-		return fmt.Sprintf("%s made %d requests to the daemon, and its tool answered %q; want one request, refused 409 HANDOFF_NOT_CURRENT_PHASE naming record %s version %d at commit %s",
-			what, len(answer.lines), answer.result.text, want.ID, want.Version, head)
+		return fmt.Sprintf("%s made %d requests to the daemon, and its tool answered %q; want one request, answered 409 HANDOFF_ALREADY_RECORDED at commit %s",
+			what, len(answer.lines), answer.result.text, head)
 	}
 	got := answer.lines[0].Attrs
-	if got["status"] != float64(http.StatusConflict) || got["code"] != "HANDOFF_NOT_CURRENT_PHASE" ||
-		got["handoffId"] != want.ID || got["handoffVersion"] != float64(want.Version) || got["commit"] != head ||
-		!answer.result.isError || !strings.Contains(answer.result.text, "409 HANDOFF_NOT_CURRENT_PHASE") {
-		return fmt.Sprintf("%s was answered %v %v naming record %q version %v at commit %q, and its tool answered %q; want 409 HANDOFF_NOT_CURRENT_PHASE naming record %s version %d at commit %s",
-			what, got["status"], got["code"], got["handoffId"], got["handoffVersion"], got["commit"], answer.result.text, want.ID, want.Version, head)
+	if got["status"] != float64(http.StatusConflict) || got["code"] != "HANDOFF_ALREADY_RECORDED" ||
+		got["handoffId"] != "" || got["handoffVersion"] != float64(0) || got["commit"] != head ||
+		!answer.result.isError || !strings.Contains(answer.result.text, "409 HANDOFF_ALREADY_RECORDED") {
+		return fmt.Sprintf("%s was answered %v %v naming record %q version %v at commit %q, and its tool answered %q; want 409 HANDOFF_ALREADY_RECORDED naming no record at commit %s",
+			what, got["status"], got["code"], got["handoffId"], got["handoffVersion"], got["commit"], answer.result.text, head)
 	}
 	return ""
 }
 
 // ---- what a step drives and reads ----------------------------------------------------------------
 
-// writeRecord writes the issue's handoff of word to Dispatch's own route as session, the pane's
-// registered session, with a body naming the pull request's head, reads it back as the newest
-// record of word, and prints it.
-func (r *lateCompletionLive) writeRecord(session, word string) handoffRecord {
+// report is the report a completion of word carries: a body naming the pull request's head.
+func (r *lateCompletionLive) report(word string) string {
+	return string(headBody(r.key, word, r.head))
+}
+
+// recorded is the newest record of word on the issue, which the daemon wrote from the report the
+// completion line answers carried: it fails unless that record is the session's, its body is the
+// report, and the line names it.
+func (r *lateCompletionLive) recorded(session, word string, line loggedRecord) handoffRecord {
 	t := r.t
 	t.Helper()
-	status, answer := r.dispatch.agentPost("/api/v1/issues/"+r.key+"/handoffs/"+word, map[string]any{
-		"actor": map[string]string{"kind": "session", "id": session}, "body": string(headBody(r.key, word, r.head)),
-	})
-	if status != http.StatusCreated {
-		t.Fatalf("the write of %s's %s handoff as session %s = %d %s, want 201", r.key, word, session, status, answer)
-	}
 	written := r.dispatch.latest(r.key, word)
-	if written.Author.Kind != "session" || written.Author.ID != session || recordHeadOf(written.Body) != r.head {
-		t.Fatalf("the newest %s record of %s = %+v, want one by session %s naming head %s", word, r.key, written, session, r.head)
+	if !writtenForStep(written.Author.Kind, written.Author.ID, written.StepSession, r.key, session) || written.Body != r.report(word) {
+		t.Fatalf("the newest %s record of %s = %+v, want the %s report the completion carried, written by %s for session %s",
+			word, r.key, written, word, dispatch.DaemonSession(r.key), session)
 	}
-	r.note("wrote %s's %s record as session %s: version %d (id %s), head %s", r.key, word, session, written.Version, written.ID, r.head)
+	if line.Attrs["handoffId"] != written.ID || line.Attrs["handoffVersion"] != float64(written.Version) {
+		t.Fatalf("the daemon's line names record %v version %v, want the %s record it wrote, %s version %d",
+			line.Attrs["handoffId"], line.Attrs["handoffVersion"], word, written.ID, written.Version)
+	}
+	r.note("read back %s's %s record, written by the daemon for session %s: version %d (id %s), its body the report the completion carried",
+		r.key, word, session, written.Version, written.ID)
 	return written
+}
+
+// oneRecord fails unless the newest record of word on the issue is still want: a refused
+// completion writes none.
+func (r *lateCompletionLive) oneRecord(word string, want handoffRecord) {
+	r.t.Helper()
+	if got := r.dispatch.latest(r.key, word); got.ID != want.ID || got.Version != want.Version {
+		r.t.Fatalf("the newest %s record of %s is %s version %d, want %s version %d: a refused completion writes no record",
+			word, r.key, got.ID, got.Version, want.ID, want.Version)
+	}
 }
 
 // recordHeadOf is the `head` a record's body names, "" when it names none.
@@ -793,26 +825,6 @@ func recordHeadOf(body string) string {
 	}
 	_ = json.Unmarshal([]byte(body), &named)
 	return named.Head
-}
-
-// publishApproval publishes the review App's approval of the head as Envoy relays a GitHub review
-// (intake's decodeReview reads it): submitted by login, at the head, with the Legion footer
-// naming session and that head (legionFooter), which is what lets a review App's review decide
-// the round (workflow's DecidesRound and refusesRound). It returns the event id.
-func (r *lateCompletionLive) publishApproval(login, session string) string {
-	r.t.Helper()
-	n := strconv.Itoa(r.number)
-	payload, err := json.Marshal(map[string]string{
-		"kind": "review", "action": "submitted", "repo": liveRepo, "number": n, "title": r.title, "parent_kind": "pr",
-		"author": login, "url": "https://github.com/" + liveRepo + "/pull/" + n + "#review", "state": "approved",
-		"review_id": n, "submitted_at": time.Now().UTC().Format(time.RFC3339), "commit_id": r.head, "head_sha": r.head,
-		"body": "Approved: the head is the code this review read." + legionFooter(session, r.head),
-	})
-	if err != nil {
-		r.t.Fatalf("encode the review payload: %v", err)
-	}
-	subject := fmt.Sprintf("%s.pr.%d.review", r.githubSubjectPrefix(), r.number)
-	return r.publish(subject, "github", fmt.Sprintf("review-%d-approved", r.number), string(payload))
 }
 
 // waitPhase waits for the issue to reach want.
@@ -896,8 +908,7 @@ func (r *lateCompletionLive) repeatCompletion(role claim.Role, marker string, in
 func (r *lateCompletionLive) commitAsTester() string {
 	t := r.t
 	t.Helper()
-	// The tester's testing task adopts the shared working copy, moving it to the branch head, before
-	// its turn starts; a commit made before that adoption is left off the working copy it moves.
+	// The tester commits in the turn its testing task began, as a tester commits its notes.
 	r.testerCall.awaitReached(t, paneReady)
 	writeProofFile(t, filepath.Join(r.workspace, "test-notes.txt"), "The tester's notes on "+r.head+".\n")
 	r.workspaceJJ("commit", "-m", "test "+r.key+": notes on the head under test", "test-notes.txt")
@@ -1058,9 +1069,10 @@ func (r *lateCompletionLive) writeOverlays(work string) {
 // completionStandin is the model endpoint of one pane that a step can have call the `legion` tool:
 // it answers the turn whose task carries the marker a step armed (arm) with one tool_use block
 // calling `legion` with that call's input, held first while the call is held; it answers the
-// next request, which carries the tool's result, with lateWaitingReply, handing that result to the
-// call; and it answers every other turn, and the plugin's own side question, with text alone, as
-// paneStandin does. Where Claude Code offers the tool only as deferred, the armed turn's answer is
+// next request, which carries the tool's result, with the call the step chained to it (then), or
+// else with lateReply, handing that result to the call; and it answers every other turn, and the
+// plugin's own side question, with text alone, as paneStandin does. Where Claude Code offers the
+// tool only as deferred, the armed turn's answer is
 // a ToolSearch call selecting it, and the `legion` call is the answer to the search's result once
 // that request offers the tool. A turn is matched on what starts it rather than on its count,
 // because Oh My Pi's own requests and the reminders a settle earns are turns too. What starts it
@@ -1072,8 +1084,9 @@ type completionStandin struct {
 
 	mu sync.Mutex
 	// armed is the calls no turn has made yet, in the order they were armed; made the ones a turn
-	// has, which a tool_result names by id.
+	// has, which a tool_result names by id; calls counts every call, which names each one's id.
 	armed, made []*paneCall
+	calls       int
 }
 
 // paneCall is one call of the `legion` tool a stand-in makes: the marker of the task whose turn
@@ -1100,6 +1113,8 @@ type paneCall struct {
 	task    string
 	// result receives the tool's answer once.
 	result chan toolResult
+	// next is the call the same turn makes once this call's result is back, nil for none.
+	next *paneCall
 }
 
 // toolResult is the tool's answer as the pane sent it back: its text and whether the host marked
@@ -1121,8 +1136,27 @@ func newCompletionStandin(t *testing.T, name string, harness runtime.Backend) *c
 func (s *completionStandin) arm(marker string, input map[string]any, held bool) *paneCall {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	call := s.newCall(marker, input, held)
+	s.armed = append(s.armed, call)
+	return call
+}
+
+// then has the turn that makes c go on, once c's result is back, to call the `legion` tool with
+// input, held until the returned call's release where held: one turn that makes two calls.
+func (c *paneCall) then(input map[string]any, held bool) *paneCall {
+	s := c.pane
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c.next = s.newCall(c.marker, input, held)
+	return c.next
+}
+
+// newCall is one call of the stand-in's, its id the next of the stand-in's count. The caller
+// holds s.mu.
+func (s *completionStandin) newCall(marker string, input map[string]any, held bool) *paneCall {
+	s.calls++
 	call := &paneCall{
-		pane: s, marker: marker, input: input, id: fmt.Sprintf("toolu_%s_%d", s.name, len(s.armed)+len(s.made)+1),
+		pane: s, marker: marker, input: input, id: fmt.Sprintf("toolu_%s_%d", s.name, s.calls),
 		release: func() {}, reached: make(chan struct{}), result: make(chan toolResult, 1), refused: make(chan string, 1),
 	}
 	if held {
@@ -1130,8 +1164,21 @@ func (s *completionStandin) arm(marker string, input map[string]any, held bool) 
 		var once sync.Once
 		call.held, call.release = hold, func() { once.Do(func() { close(hold) }) }
 	}
-	s.armed = append(s.armed, call)
 	return call
+}
+
+// goOn is the call the turn that made call makes next (then), now made, or nil for none.
+func (s *completionStandin) goOn(call *paneCall) *paneCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := call.next
+	if next == nil || slices.Contains(s.made, next) {
+		return nil
+	}
+	next.tool, next.task = call.tool, call.task
+	s.made = append(s.made, next)
+	close(next.reached)
+	return next
 }
 
 // awaitReached waits for the turn that makes the call, and answers the line of that turn's text
@@ -1210,7 +1257,7 @@ func (s *completionStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	}
 	var request messagesRequest
 	if err := json.Unmarshal([]byte(body), &request); err != nil || len(request.Messages) == 0 {
-		streamAnthropicText(w, s.name, lateWaitingReply)
+		streamAnthropicText(w, s.name, lateReply)
 		return
 	}
 	turn := turnOf(request)
@@ -1219,7 +1266,11 @@ func (s *completionStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		case call.result <- result:
 		default:
 		}
-		streamAnthropicText(w, s.name, lateWaitingReply)
+		if next := s.goOn(call); next != nil {
+			s.makeCall(w, req, next)
+			return
+		}
+		streamAnthropicText(w, s.name, lateReply)
 		return
 	}
 	if call, search, searched := s.searchedIn(request, turn); searched {
@@ -1229,7 +1280,7 @@ func (s *completionStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 				call.search, search.IsError, search.Content, offeredNames(request.Tools)):
 			default:
 			}
-			streamAnthropicText(w, s.name, lateWaitingReply)
+			streamAnthropicText(w, s.name, lateReply)
 			return
 		}
 		s.makeCall(w, req, call)
@@ -1246,7 +1297,7 @@ func (s *completionStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		s.makeCall(w, req, call)
 		return
 	}
-	streamAnthropicText(w, s.name, lateWaitingReply)
+	streamAnthropicText(w, s.name, lateReply)
 }
 
 // makeCall answers with the call's tool_use of the `legion` tool under the name the request

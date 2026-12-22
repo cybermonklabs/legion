@@ -17,7 +17,7 @@ import (
 //     WebhookListenerHost). That listener's webhook route and its CI summary loop publish every
 //     GitHub event. The Legion daemon applies a merge and a deciding review from an event there.
 //   - The CI lane (contracts.CITopicPrefix): the same user. That listener's webhook route
-//     publishes each workflow_job delivery there, and the CI events stream
+//     publishes each workflow_job and workflow_run delivery there, and the CI events stream
 //     (topology.CIEventsStream) stores it.
 //
 // No other program publishes any of the three. A listener without GitHub's webhook publishes
@@ -31,20 +31,29 @@ import (
 // The deny is in PublishDeny, so a hub's static user (packages/envoy/infra/core renders it) and a
 // connection the auth service admits (internal/cipher/natscallout encodes it) both carry it.
 //
-// The deny alone does not stop a session on a shared host user from posing as Dispatch, as GitHub
-// or as the CI lane's publisher. listenerGrant allows the notification stream's create and update
-// ($JS.API.STREAM.CREATE and STREAM.UPDATE on ENVOY_NOTIFICATIONS), so every grant built on it but
-// Edge holds both: Listener, ListenerHost, WebhookListener, WebhookListenerHost, Dispatch and Host.
-// Edge takes both off its list. No session shares the user of the first five. Host is the grant of
-// the user that a host's listener and every session on the host share. Such a session can update
-// the stream to add a subject transform, or a Sources entry with transforms, and then publish on a
-// subject the deny allows: the stream stores that message under Dispatch's lane or GitHub's, and
-// the Legion daemon trusts it there. It can instead add a republish whose destination is under
-// notifications.ci.: the CI events stream captures the republished message and stores it as the
-// CI lane's. No other session can: SessionPattern and Session hold no stream call, so neither a
-// session of a hub's shared session user nor a session the auth service admits can change the
-// stream. The gap stays open until each session of a host connects through the auth service with
-// its own broker token, holding Session in place of the host user it shares with the listener.
+// The deny alone does not stop a user that may create or update a stream from putting a message on
+// a lane. Either call carries the stream's whole configuration, and the server acts on it with no
+// client, so no publish permission refuses what follows: a subject transform, or a Sources entry
+// with transforms, stores a publish the deny allows under Dispatch's lane or GitHub's, where the
+// Legion daemon trusts it, and a republish whose destination is under notifications.ci. has the CI
+// events stream (topology.CIEventsStream) store what the stream stores. listenerGrant allows the
+// create and the update of the notification stream and of each of its buckets, since a listener
+// owns the notification stream and raises the buckets it opens (cmd/listener's
+// connectListenerBus, bus.ConnectOwningStream, bus.EnsureKeyValue). Listener, ListenerHost,
+// WebhookListener, WebhookListenerHost and Dispatch keep them, and no session shares their users:
+// the webhook listener's user and Dispatch's may publish on the CI lane anyway, and a listener's
+// own user, which can still republish onto it, is held by that listener alone. Edge takes them off,
+// and so does Host (configuresStream), the grant of the user a host's listener and every session on
+// the host share, so that listener owns no stream. SessionPattern and Session hold no stream call.
+// So no session can configure a stream, whether it connects as a host's shared user, as a hub's
+// shared session user or through the auth service.
+//
+// A session on a host can still have the server store its bytes under Dispatch's lane or GitHub's,
+// with no stream call: the answer to a JetStream request of its own, a direct get of its own key,
+// with its reply subject on that lane, which the notification stream captures and stores (route 3
+// of the CI lane's plan), and the Legion daemon applies no header or message-id check to it. That
+// gap stays open until every reader of the notification stream on those lanes applies the CI
+// lane's reader rules (2) to (4) through one shared rule (W1-A6 of INFRA-3663's lane plan v32).
 const (
 	dispatchLane = bus.DispatchTopicPrefix + ">"
 	githubLane   = contracts.GithubTopicPrefix + ">"
@@ -54,9 +63,9 @@ const (
 // WebhookListener is the grant of the listener that receives GitHub's webhook (its ENVOY_WEBHOOKS
 // names github), as machine machineID: Listener as webhookListener changes it for the stores
 // topology declares. That listener's webhook route and CI summary loop publish every GitHub event,
-// and its webhook route each workflow_job delivery on the CI lane; no other listener may. The set
-// still denies Dispatch's lane. The auth service answers a service of the kind webhook-listener
-// with it (internal/cipher/natscallout).
+// and its webhook route each workflow_job and workflow_run delivery on the CI lane; no other
+// listener may. The set still denies Dispatch's lane. The auth service answers a service of the
+// kind webhook-listener with it (internal/cipher/natscallout).
 func WebhookListener(machineID string) Permissions {
 	return webhookListener(Listener(machineID), topology.Declared())
 }
@@ -74,14 +83,17 @@ func WebhookListenerHost(machineID string) Permissions {
 // for the stores of table: GitHub's lane and the CI lane (githubLane, ciLane) taken off its
 // publish deny, then, last in its publish, the CI events stream's info and create
 // ($JS.API.STREAM.INFO.ENVOY_CI_EVENTS, $JS.API.STREAM.CREATE.ENVOY_CI_EVENTS) and the calls of
-// each durable table's row of that stream declares (declaredConsumerCalls). The listener's start
-// reads the stream's info and creates the stream when it is absent, and reads and creates each
-// declared durable, so the CI lane has a stream before the provisioning Job applies the table. It
-// holds no update of the stream, so it changes nothing of a stream the provisioning Job made, and
-// no stored-message get. A create carries a configuration of the caller's choosing, so these
-// calls reach what Topology's comment, "What its names do not hold back", says the same calls
-// reach. A CI publish that draws "no responders" reads ENVOY_CI_EVENTS's info, which this grant
-// adds, and the stream names ($JS.API.STREAM.NAMES), which listenerGrant holds.
+// each durable table's row of that stream declares (declaredConsumerCalls): for the table
+// topology.Declared() gives, ClickHouse's durable topology.ClickHouseCIDurable's info, its create
+// and its create with a filter subject. The listener's start reads the stream's info and creates
+// the stream when it is absent, and reads and creates each declared durable, so the CI lane has a
+// stream before the provisioning Job applies the table. It holds no update of the stream, so it
+// changes nothing of a stream the provisioning Job made, and no stored-message get. A durable's
+// update goes on its create subject, so the grant cannot refuse it; the listener sends none
+// (internal/topology.CreateOnly). A create carries a configuration of the caller's choosing, so
+// these calls reach what Topology's comment, "What its names do not hold back", says the same
+// calls reach. A CI publish that draws "no responders" reads ENVOY_CI_EVENTS's info, which this
+// grant adds, and the stream names ($JS.API.STREAM.NAMES), which listenerGrant holds.
 func webhookListener(grant Permissions, table []topology.Store) Permissions {
 	grant = publishing(grant, githubLane, ciLane)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+topology.CIEventsStream, jsAPI+"STREAM.CREATE."+topology.CIEventsStream)

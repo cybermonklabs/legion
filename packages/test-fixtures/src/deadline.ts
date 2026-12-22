@@ -16,6 +16,9 @@ export interface Runner {
 export interface Deadline {
   /** The moment on `performance.now()`'s clock; Infinity under `bun test --timeout 0`. */
   readonly at: number;
+  /** The milliseconds from the wait's start to `at`: with no mark, exactly the guard less the
+   *  margin, since the wait's own start is then the mark. */
+  readonly left: number;
   readonly source: string;
 }
 
@@ -28,11 +31,12 @@ export interface Deadline {
  * kill (measured on Bun 1.4.4), so the declared guard is the length Bun enforces and the one these
  * waits must end before. A package that declares none takes the command line's last `--timeout=<ms>`
  * or `--timeout <ms>`, else Bun's default. This matters most under `bun test --parallel`, whose
- * worker command line carries `--timeout=5000` whether or not the person set one (measured on Bun
- * 1.4.4): without the declared guard that 5000 ms, not the preload's `setDefaultTimeout`, would set
- * these waits' deadline.
+ * worker command line carries the parent's `--timeout`, and `--timeout=5000` when the parent sets
+ * none (measured on Bun 1.4.4: a parent's `--timeout=150000` reaches its workers as is): without
+ * the declared guard, that worker value, not the preload's `setDefaultTimeout`, would set these
+ * waits' deadline.
  */
-export function runnerFrom(args: readonly string[], declaredGuardMs?: number): Runner {
+export function runnerFrom(args: readonly string[], declaredGuardMs: number | undefined): Runner {
   const inBunTest = args.slice(1).find((arg) => !arg.startsWith("-")) === "test";
   if (declaredGuardMs !== undefined) return { inBunTest, guardMs: declaredGuardMs };
   let timeout: string | undefined;
@@ -50,15 +54,13 @@ export function runnerFrom(args: readonly string[], declaredGuardMs?: number): R
 
 /**
  * A process's command line as `ps` prints it, for a host with no `/proc` (macOS). `-ww` asks for
- * the whole line, which a `ps` that sizes its output to a terminal would otherwise cut. `ps` is
- * the program asked: its test hands it a stand-in, since procps-ng's `ps -p` reads every process
- * on the machine (docs/testing.md, "A test that looks for a process it started").
+ * the whole line, which a `ps` that sizes its output to a terminal would otherwise cut.
  */
-export function psCommandLine(pid: number, ps = "ps"): string[] {
-  const run = Bun.spawnSync([ps, "-ww", "-o", "args=", "-p", String(pid)]);
+function psCommandLine(pid: number): string[] {
+  const run = Bun.spawnSync(["ps", "-ww", "-o", "args=", "-p", String(pid)]);
   if (run.exitCode !== 0) {
     throw new Error(
-      `could not read the command line of process ${pid}: \`${ps} -ww -o args= -p ${pid}\` ` +
+      `could not read the command line of process ${pid}: \`ps -ww -o args= -p ${pid}\` ` +
         `exited ${run.exitCode}: ${run.stderr.toString().trim()}`
     );
   }
@@ -84,8 +86,8 @@ function ownCommandLine(): string[] {
  * reloads the preload, so the declaration reaches them all. A `--parallel` run of a single file
  * takes no worker and so keeps the non-parallel behaviour.
  */
-export function isParallelWorker(args: readonly string[] = ownCommandLine()): boolean {
-  return args.includes("--test-worker");
+export function isParallelWorker(): boolean {
+  return ownCommandLine().includes("--test-worker");
 }
 
 let runner: Runner | undefined;
@@ -254,15 +256,23 @@ export function deadlineFor(start: number, caller: string): Deadline {
   if (runner.inBunTest) {
     const guard = rowGuardMs ?? runner.guardMs;
     if (guard === 0) {
-      return { at: Number.POSITIVE_INFINITY, source: "with no deadline (bun test --timeout 0)" };
+      return {
+        at: Number.POSITIVE_INFINITY,
+        left: Number.POSITIVE_INFINITY,
+        source: "with no deadline (bun test --timeout 0)",
+      };
     }
     const margin = Math.max(1_000, guard / 20);
     const counted =
       newestMark === undefined
         ? ", counted from the wait's own start because no row-deadline preload took a mark"
         : "";
+    const at = (newestMark ?? start) + guard - margin;
     return {
-      at: (newestMark ?? start) + guard - margin,
+      at,
+      // With no mark the wait counts from its own start, so its time left is exactly the guard
+      // less the margin: `at - start` would land a rounding step either side of it.
+      left: newestMark === undefined ? guard - margin : at - start,
       source:
         `${margin} ms before the row's guard of ${guard} ms ` +
         `(${rowGuardMs !== undefined ? "useRowGuard" : "bun test --timeout"})${counted}`,
@@ -280,8 +290,10 @@ export function deadlineFor(start: number, caller: string): Deadline {
   if (Number.isNaN(deadline.getTime())) {
     throw new Error(`LEGION_PROOF_DEADLINE_MS is ${JSON.stringify(proof)}, not epoch milliseconds`);
   }
+  const at = deadline.getTime() - performance.timeOrigin;
   return {
-    at: deadline.getTime() - performance.timeOrigin,
+    at,
+    left: at - start,
     source: `at the proof's deadline ${deadline.toISOString()} (LEGION_PROOF_DEADLINE_MS)`,
   };
 }

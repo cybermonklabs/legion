@@ -272,6 +272,7 @@ export type {
 } from "@legion/contracts/dispatch-api-documents";
 export type { DispatchEvent, EventType } from "@legion/contracts/dispatch-api-events";
 export type { GraphEdge, IssueReferencesAnswer } from "@legion/contracts/dispatch-api-graph";
+export type { GoingBlockData, GoingEndEvent, GoingEvent, GoingItemEvent } from "@legion/contracts/going";
 export type {
   InboxDismissSeen,
   InboxListState,

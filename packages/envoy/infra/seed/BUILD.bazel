@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
+# gazelle:build_tags natslive
+
 go_library(
     name = "seed",
     srcs = [
@@ -42,7 +44,6 @@ go_test(
         "gcpfake_test.go",
         "gcpstore_test.go",
         "main_test.go",
-        "oauthenv_test.go",
         "seed_live_test.go",
         "seed_test.go",
         "seededname_test.go",
@@ -58,6 +59,7 @@ go_test(
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2_service_secretsmanager//:secretsmanager",
         "@com_github_aws_aws_sdk_go_v2_service_sts//:sts",

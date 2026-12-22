@@ -167,26 +167,27 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 	}
 }
 
-// A database main migrated before the step runs merged recorded 20261208143936_step_commits, and
-// every other migration that main held, before 20261207052831_step_runs reached it, so the daemon
-// that merges the two applies the step runs, out of the order of their stamps, over rows that hold
-// their commits, and then the migrations above them that that main never ran and that change the
-// step runs' rows or schema (notOnMainVersions): 20261210084214_legacy_reviewer_runs, which reads
-// the rows the step runs make, and 20261215102522_plan_run_generation_bounds, which replaces their
-// check on step_starts. The step runs change step_starts in place (they rename agent to claim, add
-// each run's columns and key a row by its run), so each run they find keeps the commits its start
-// and its end named, and the record reads them (record.Run.StartCommit and EndCommit). A rollback
-// to that main runs the way back of each migration it does not hold, newest first: the generation
-// bounds', which puts back the step runs' check, the legacy reviewer runs', which deletes its
-// version row alone, then the step runs'.
-// The step-run way back folds step_starts back to one row for each place, the latest run of each,
-// and touches neither commit column, so each row keeps its commits there, and the three run again
-// with no error; the roll forward applies the three again, and each run reads its commits once
-// more. A rollback past the step commits runs those three ways back, then the step-commits way
-// back, as docs/rollbacks/20261207052831_step_runs.md#release-rollback-order orders the releases
-// rather than their migration stamps. The step-run way back folds the rows and keeps their commits;
-// the step-commits way back drops the commits. The roll forward applies the four in stamp order, as
-// a fresh database does, over the rows left, which read with no commit and keep their claims.
+// A database main migrated recorded 20261208143936_step_commits, and every other migration of
+// main's, before 20261207052831_step_runs reached it, so the daemon that merges the two applies the
+// step runs, out of the order of their stamps, over rows that hold their commits, and then the
+// migrations above them that were never on main and change the step runs' rows or schema
+// (notOnMainVersions): 20261210084214_legacy_reviewer_runs, which reads the rows the step runs make,
+// 20261215102522_plan_run_generation_bounds, which replaces their check on step_starts, and
+// 20261217084900_step_sign_off_time, which adds a column to their step_sign_offs. The
+// step runs change step_starts in place (they rename agent to claim, add each run's columns and key
+// a row by its run), so each run they find keeps the commits its start and its end named, and the
+// record reads them (record.Run.StartCommit and EndCommit). A rollback to main runs the way back of
+// each migration main does not hold, newest first: the sign-off moment's, which drops its column,
+// the generation bounds', which puts back the step runs' check, the legacy reviewer runs', which
+// deletes its version row alone, then the step runs'. The step-run way back folds step_starts back
+// to one row for each place, the latest run of each, and touches neither commit column, so each
+// row keeps its commits there, and the four run again with no error; the roll forward applies the
+// four again, and each run reads its commits once more. A rollback past the step commits runs those
+// four ways back, then the step-commits way back, as
+// docs/rollbacks/20261207052831_step_runs.md#release-rollback-order orders the releases rather than
+// their migration stamps. The step-run way back folds the rows and keeps their commits; the
+// step-commits way back drops the commits. The roll forward applies the five in stamp order, as a
+// fresh database does, over the rows left, which read with no commit and keep their claims.
 //
 // The faults it catches are a step-run migration or way back that names a commit column, which a
 // database of one order lacks when it runs, and one that drops or rewrites a row's commits as it
@@ -268,7 +269,8 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		"4 1 " + reviewer + " open '" + reviewStart + "' ''",
 	}
 	for run := 1; run <= 2; run++ {
-		execAll(t, store, wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
+		execAll(t, store, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease), wayBackOf(t, noRoundCountVersion, noRoundCountRelease),
+			wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 			wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease))
 		if got := rowsAsText(t, store, folded); !reflect.DeepEqual(got, foldedRows) {
 			t.Fatalf("the rows after step-run way back run %d = %q, want %q: each row keeps its commits", run, got, foldedRows)
@@ -286,13 +288,16 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	readsCommits("after the roll forward", testing3, testStart, testEnd)
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
 
+	execAll(t, store, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease))
+	execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
+	execAll(t, store, wayBackOf(t, signOffTimeVersion, signOffTimeRelease))
 	execAll(t, store, wayBackOf(t, generationBoundsVersion, generationBoundsRelease))
 	execAll(t, store, wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
 	execAll(t, store, wayBackOf(t, stepRunsVersion, stepRunsRelease))
 	execAll(t, store, wayBackOf(t, stepCommitsVersion, stepCommitsRelease))
 	for _, column := range []string{"start_commit", "end_commit"} {
 		if shape := columnShape(t, store, "step_starts", column); shape != "" {
-			t.Fatalf("step_starts.%s after the four ways back is %q, want it dropped", column, shape)
+			t.Fatalf("step_starts.%s after the ways back is %q, want it dropped", column, shape)
 		}
 	}
 	if applied, err := store.migrate(ctx, all); err != nil || applied != len(notOnMainVersions)+1 {

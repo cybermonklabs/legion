@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "specgraphimports",
+    srcs = ["specgraphimports.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/specgraphimports",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/report",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "specgraphimports_test",
+    srcs = ["specgraphimports_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":specgraphimports",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

@@ -4,8 +4,8 @@ go_control_test: one control patch of a driver, applied to a copy of the Go pack
 compiled, with no run. A driver's control mutates a private copy of the tree and builds it before
 it runs the mutant, so a patch that no longer applies, or a mutant that no longer compiles, ends the
 driver's run at that control, after every step before it ran. This test makes the same apply and
-compile in the build graph, so a pull request that changes the patch, its driver, the package or
-anything the package's compile reads runs it, and fails, naming the control.
+compile in the build graph, so a merge group whose change touches the patch, its driver, the
+package or anything the package's compile reads runs it, and fails, naming the control.
 
 The patch applies to a copy of the package's sources and embedded files, each at its path from the
 repository root, with `patch --batch --forward --fuzz=0 -p1`: no fuzz, as each driver applies its
@@ -24,7 +24,7 @@ control rule gives as ControlPatchInfo, not for a patch its runfiles merely hold
 """
 
 load("@rules_go//go:def.bzl", "GoInfo", "go_context", "go_rule")
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 
 ControlPatchInfo = provider(
     doc = "The control patch a control test applies: the one file its apply step reads.",
@@ -172,8 +172,9 @@ _control_patch = rule(
 def ts_control_test(name, patch, driver, command, data, checks = "", **kwargs):
     """A TypeScript control: its patch applied to a bun_script_test's copy, and the mutant checked.
 
-    The test's `before` script runs contracts' gen-api.ts, then applies the patch with
-    `patch --batch --forward --fuzz=0 -p1`, failing with the control's name where it does not apply.
+    The test's copy holds contracts' generated API modules (API_GENERATED, its overlay), and its
+    `before` script applies the patch with `patch --batch --forward --fuzz=0 -p1`, failing with the
+    control's name where it does not apply.
     The apply line and the `name`_patch target, which the inventory reads, are both written from
     the one `patch` here, so a test cannot carry a patch the inventory counts and apply another.
 
@@ -191,10 +192,10 @@ def ts_control_test(name, patch, driver, command, data, checks = "", **kwargs):
         fail("ts_control_test %s: patch %s must be a file of this package, named by its path from it" % (name, patch))
     bun_script_test(
         name = name,
-        before = GEN_API + """
-patch --batch --forward --fuzz=0 -p1 < {path} ||
+        before = """patch --batch --forward --fuzz=0 -p1 < {path} ||
   {{ echo 'control {control}: the patch does not apply' >&2; exit 1; }}
 """.format(path = native.package_name() + "/" + patch, control = patch.split("/")[-1].removesuffix(".patch")) + checks,
+        overlay = API_GENERATED,
         command = command,
         data = [driver, patch] + data,
         **kwargs

@@ -7,7 +7,7 @@
 # sandbox holds nothing. The copy's real paths stay in $TEST_TMPDIR/ws.
 #
 # Usage (the macros write it):
-#   runner.sh <bun> <@bun_deps package.json, or -> <directory> [option...] -- <command...>
+#   runner.sh <bun> <@bun_deps workspaces.txt, or -> <directory> [option...] -- <command...>
 # The first two are runfiles paths; `-` runs with no install (no node_modules). The directory is
 # the one, from the root, the command runs in. A command whose first word is `bun` runs the
 # pinned Bun. Options:
@@ -29,8 +29,17 @@
 #   --git-index PATH      make the copy a git repository whose index holds each path the runfiles
 #                         file PATH lists that the copy holds: the target's declared source files
 #                         (bazel/bun/defs.bzl's <name>_tracked), for tests that ask git which files
-#                         the checkout tracks (`git ls-files`), where a copy is no repository. The
-#                         checkout's own index is never read
+#                         the checkout tracks (`git ls-files`), where a copy is no repository, and
+#                         for a $BUN_RUNNER_BEFORE that commits the copy (git add writes each file's
+#                         object). The checkout's own index is never read
+#   --git-index-ids       with --git-index, index each file by its object id and stat data alone
+#                         and write no object (git update-index --add --info-only): what git reads
+#                         from the index and the copy's files (ls-files, ls-files -s, a work-tree
+#                         grep, status, diff-files) works; what reads a blob back (show, cat-file,
+#                         diff of a changed file in any form, grep --cached, which exits 1 as for
+#                         no match, stash, write-tree, a commit) fails. For a target that only
+#                         lists or greps a large tree, where git add's compressed object of each
+#                         file is the setup's largest cost (INFRA-7852)
 #   --runfile-kinds PATH  the runfiles file PATH lists, a line each, `<rlocationpath>\t<kind>` of
 #                         each file a BUN_RUNNER_RUNFILE_ONLY_ variable names, its kind `source` or
 #                         `generated` as Bazel's File.is_source gave it (bazel/bun/defs.bzl's
@@ -61,6 +70,7 @@ check=
 tmpdir_left_empty=false
 checkout=false
 git_index=
+git_index_ids=false
 runfile_kinds=
 store_in_copy=false
 output_files=()
@@ -89,6 +99,7 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
       shift
       git_index=$TEST_SRCDIR/$1
       ;;
+    --git-index-ids) git_index_ids=true ;;
     --runfile-kinds)
       [ "$#" -gt 1 ] && [ -n "$2" ] || { echo "runner.sh: --runfile-kinds needs a runfiles path" >&2; exit 2; }
       shift
@@ -113,6 +124,10 @@ done
 [ "$#" -gt 1 ] || { echo "runner.sh: no command after --" >&2; exit 2; }
 if [ -n "$check" ] && [ "$junit" != true ]; then
   echo "runner.sh: --check reads the run's JUnit report, so it takes --junit" >&2
+  exit 2
+fi
+if [ "$git_index_ids" = true ] && [ -z "$git_index" ]; then
+  echo "runner.sh: --git-index-ids says how --git-index indexes the copy, so it takes --git-index" >&2
   exit 2
 fi
 shift
@@ -184,12 +199,23 @@ fi
 
 if [ -n "$git_index" ]; then
   [ -f "$git_index" ] || { echo "runner.sh: --git-index: no list at $git_index" >&2; exit 2; }
+  # A linked worktree's .git is a file naming the checkout's own git directory: `git init` here
+  # would reinitialize that repository and the index below would be the checkout's. //:all_files
+  # leaves it out; a copy that holds one anyway is refused.
+  if [ -e "$ws/.git" ] || [ -L "$ws/.git" ]; then
+    echo "runner.sh: --git-index: the copy holds .git, which would make it the checkout's own repository" >&2
+    exit 2
+  fi
   git -C "$ws" init -q
   tr '\n' '\0' < "$git_index" |
     (cd "$ws" && while IFS= read -r -d '' path; do
       if [ -e "$path" ] || [ -L "$path" ]; then printf '%s\0' "$path"; fi
     done) |
-    git -C "$ws" add -f --pathspec-from-file=- --pathspec-file-nul
+    if [ "$git_index_ids" = true ]; then
+      git -C "$ws" update-index --add --info-only -z --stdin
+    else
+      git -C "$ws" add -f --pathspec-from-file=- --pathspec-file-nul
+    fi
 fi
 
 # node_modules of the install (bazel/bun/repositories.bzl). Its links are relative: those into
