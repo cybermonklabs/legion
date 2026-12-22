@@ -996,7 +996,7 @@ func heldParentReaders() []heldParentReader {
 				h.r.written(t, key, stop, h.r.applying(laterPlan(t, issue.Generation, givenTask(t, "Build the widget.", "implementer", "tester", "reviewer")))),
 			}
 		}},
-		{"workflow merged and closeMerged: GitHub's merge of the held parent's pull request, and of the pull request of the parent its owner then stopped", func(t *testing.T, h heldParent) any {
+		{"workflow merged and takeMerge: GitHub's merge of the held parent's pull request, and of the pull request of the parent its owner then stopped", func(t *testing.T, h heldParent) any {
 			merged := h.r.applying(intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"})
 			return []string{
 				h.r.written(t, key, merged),

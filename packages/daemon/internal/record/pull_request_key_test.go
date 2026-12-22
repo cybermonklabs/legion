@@ -466,3 +466,120 @@ func TestPullRequestDraftObservationsAreFencedAndSurviveOtherWrites(t *testing.T
 		}
 	})
 }
+
+func TestANextChangeReadsItsOpenPullRequestWhenTheMergeItFollowsReturns(t *testing.T) {
+	t.Parallel()
+	ctx, tx, records := t.Context(), runFixtureTx(t), NewStore()
+	issue := issueFixture(planIssue)
+	predecessor := keyedPullRequest(issue.Repo, 41, issue.DefaultBranch)
+	predecessor.State, predecessor.MergedAsOwn = PullRequestMerged, true
+	predecessor.MergeSHA, predecessor.MergedAt = "merge-41", planGivenAt
+	issue.NextChange, issue.NextChanges = issue.Generation, 1
+	issue.NextChangeFollows, issue.NextChangeFollowsRepo = predecessor.Number, "ACME/WIDGETS"
+	must(t, writeIssue(ctx, tx, records, issue))
+	place := TaskPlace{Kind: PlaceMerge}
+	putPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
+		ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt},
+		[]PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1,
+			BlockText: "Build the widget.", Merges: true, State: TaskRunning, Place: place}}, nil)
+	task := taskOf(t, tx, issue.Key, issue.Generation, "a").ID
+	branch, err := records.AssignTaskBranch(ctx, tx, task)
+	must(t, err)
+	if branch != predecessor.Branch {
+		t.Fatalf("the merging task holds %q, want %q, the predecessor's branch", branch, predecessor.Branch)
+	}
+	readOwn := func(stage, repo string, number int) {
+		t.Helper()
+		for _, reader := range []struct {
+			name string
+			read func() (*PullRequest, error)
+		}{
+			{"MergePullRequestRow", func() (*PullRequest, error) { return records.MergePullRequestRow(ctx, tx, issue.Key) }},
+			{"MergeRunPullRequestRow", func() (*PullRequest, error) { return records.MergeRunPullRequestRow(ctx, tx, issue.Key) }},
+			{"PullRequestRowOfTask", func() (*PullRequest, error) { return records.PullRequestRowOfTask(ctx, tx, task) }},
+			{"PullRequestRowOnBranch", func() (*PullRequest, error) { return records.PullRequestRowOnBranch(ctx, tx, issue.Key, branch) }},
+		} {
+			got, err := reader.read()
+			must(t, err)
+			if got == nil || got.Repo != repo || got.Number != number {
+				t.Errorf("%s: %s = %+v, want %s#%d", stage, reader.name, got, repo, number)
+			}
+		}
+	}
+
+	must(t, records.PutPullRequest(ctx, tx, predecessor))
+	const token claim.Token = "legion-legion-legion-208-merger"
+	run, err := records.StartRun(ctx, tx, task, place, runStart(place.StepPlace("a"), token, planGivenAt))
+	must(t, err)
+	end(t, tx, run.Ref)
+	readOwn("the predecessor is the only row", issue.Repo, 41)
+
+	// The ended run still names #41 when that row returns after #42 has opened on the same base.
+	must(t, records.DeletePullRequest(ctx, tx, predecessor.Repo, predecessor.Number))
+	current := keyedPullRequest(issue.Repo, 42, issue.DefaultBranch)
+	unrelated := keyedPullRequest("acme/gadgets", 41, issue.DefaultBranch)
+	for _, pr := range []PullRequest{current, unrelated, predecessor} {
+		must(t, records.PutPullRequest(ctx, tx, pr))
+	}
+	readOwn("both rows after the predecessor returns", issue.Repo, 42)
+
+	const renamed = "acme/renamed"
+	_, err = RenameIssueRepository(ctx, tx, issue.Key, issue.Repo, renamed)
+	must(t, err)
+	readOwn("both rows after a repository rename", renamed, 42)
+	history, err := records.PullRequestRowOfRun(ctx, tx, run.Ref)
+	must(t, err)
+	if history == nil || history.Repo != renamed || history.Number != 41 || !history.MergedAsOwn {
+		t.Errorf("the ended run's historical row = %+v, want %s#41 with its original merge flag", history, renamed)
+	}
+	for _, want := range []PullRequest{predecessor, current, unrelated} {
+		if want.Repo == issue.Repo {
+			want.Repo = renamed
+		}
+		got, err := records.PullRequestByNumber(ctx, tx, strings.ToUpper(want.Repo), want.Number)
+		must(t, err)
+		if got == nil || got.Repo != want.Repo || got.Number != want.Number || got.State != want.State ||
+			got.MergedAsOwn != want.MergedAsOwn {
+			t.Errorf("lookup of %s#%d = %+v, want its own %s row (merged as own: %t)",
+				want.Repo, want.Number, got, want.State, want.MergedAsOwn)
+		}
+	}
+}
+
+func TestTheMergeItFollowsRanksLastOnlyForTheCurrentNextChange(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		generation  uint64
+		followsRepo string
+		follows     int
+		otherBranch bool
+		want        int
+	}{
+		{name: "an unflagged predecessor cannot suppress an open row on the same base", generation: 3, followsRepo: "ACME/WIDGETS", follows: 41, want: 42},
+		{name: "a root prefers an eligible row off its own branch to its predecessor", generation: 3, followsRepo: "acme/widgets", follows: 41, otherBranch: true, want: 42},
+		{name: "same number in an unrelated repository", generation: 3, followsRepo: "acme/gadgets", follows: 41, want: 41},
+		{name: "different number in the same repository", generation: 3, followsRepo: "acme/widgets", follows: 40, want: 41},
+		{name: "ordinary run after a next change", generation: 2, followsRepo: "acme/widgets", follows: 41, want: 41},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := issueFixture(planIssue)
+			issue.Parent = nil
+			issue.NextChange, issue.NextChangeFollowsRepo, issue.NextChangeFollows = tc.generation, tc.followsRepo, tc.follows
+			first := keyedPullRequest(issue.Repo, 41, issue.DefaultBranch)
+			first.State = PullRequestMerged
+			second := keyedPullRequest(issue.Repo, 42, issue.DefaultBranch)
+			if tc.otherBranch {
+				second.Branch = "work/current"
+			}
+			rows := []pullRequestRow{{PullRequest: first}, {PullRequest: second}}
+			for i := range rows {
+				rows[i].classify(issue, nil)
+			}
+			at := ownPullRequest(rows, "")
+			if at < 0 || rows[at].Number != tc.want {
+				t.Fatalf("ownPullRequest chose index %d from #41 and #42, want #%d", at, tc.want)
+			}
+		})
+	}
+}

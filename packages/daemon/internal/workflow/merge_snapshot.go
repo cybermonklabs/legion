@@ -29,7 +29,7 @@ func (e *Engine) snapshotNames(issue record.Issue, repo string, number int) bool
 // completeSnapshotFromRow fills the fields issue's merge snapshot lacks (record.Merge.Complete)
 // from pr, the merged row of its task that merges. A release before recorded a merge made outside
 // merging on the pull request's row alone and wrote no snapshot, so an entry into verifying on that
-// row (closeMerged, the door every entry into verifying from a merge takes), or an issue such a
+// row (takeMerge, the door every entry into verifying from a merge takes), or an issue such a
 // release left in verifying (sweepMerged), would wait on a close whose reads of the merge never
 // count: the read at the merge head needs its head (record.CloseFacts.checkAtMergeHead), and the
 // basis on the merge's branch its commit, base and repository (record.CloseFacts.mergeBranchBasis).
@@ -38,7 +38,7 @@ func (e *Engine) snapshotNames(issue record.Issue, repo string, number int) bool
 // snapshot names (snapshotNames: another number, or another repository), and nothing where the
 // snapshot is complete; the store replaces no field the snapshot names
 // (record.Store.CompleteMergeSnapshot). Where it wrote, it sets issue.Merge alone, to the snapshot
-// the store answers: the caller's copy carries changes of its own not written yet (closeMerged's
+// the store answers: the caller's copy carries changes of its own not written yet (takeMerge's
 // clear of a hold among them), which a whole copy read back would drop.
 func (e *Engine) completeSnapshotFromRow(ctx context.Context, tx pgx.Tx, issue *record.Issue, pr *record.PullRequest) error {
 	if !record.IssueMerged(pr) || issue.Merge.Complete() || (issue.Merge.Merged() && !e.snapshotNames(*issue, pr.Repo, pr.Number)) {

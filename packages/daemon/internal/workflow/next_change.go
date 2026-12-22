@@ -517,7 +517,7 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 // row that is not open (record.Store.ClearChangeGeneration) but a row whose end was written while
 // its issue worked elsewhere (record's notOpen), and its opened and its merge delivered again write
 // it back, so such a row is no pull request of the change. Both verification after the change's
-// own merge (ownMergeTakes) and the change's end without a pull request (changeOpenedNoPullRequest)
+// own merge (takeRecordedMerge) and the change's end without a pull request (changeOpenedNoPullRequest)
 // exclude that earlier merge.
 func (e *Engine) followedMerge(pr *record.PullRequest, repo string, number int) bool {
 	return pr.State == record.PullRequestMerged && pr.Number == number && e.sameRepository(pr.Repo, repo)
@@ -720,7 +720,7 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 // merge of s's task (an entry's task stands on its run, read on s's walk, entryRunOn), and its
 // completion has not landed, and with the check an earlier run of the issue left open closed,
 // replaced by this merge (closeEarlierCheck). Both entries into verifying from a merge take it, the
-// table's (enterVerifying) and a lingering tree's (closeMerged). It answers the change's end
+// table's (enterVerifying) and a lingering tree's (takeMerge). It answers the change's end
 // (changeMerged), nil where the merge ended no open change.
 func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *record.PullRequest, now time.Time) (*record.WaitChangeEnd, error) {
 	issue := s.issue

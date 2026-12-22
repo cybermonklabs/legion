@@ -364,7 +364,7 @@ func lateMergeRecordedNothing(t *testing.T, r *retroRig, what string, standing p
 // The faults it catches: a read or a merge event that records the merge of an earlier run, of a
 // row the record holds open or closed, under which the row stands merged for every reader of a
 // merged row (the leave, PhaseFinished, pickOwnRow), the architect is told of it, and the entry
-// into merging takes a merge that counts for no leave of the run (closeMerged with
+// into merging takes a merge that counts for no leave of the run (takeMerge with
 // newestMergeOfRun finding none) as main does, under which the issue waits in verifying on that
 // merge and the read there opens the check of #43; and a merge event with no merged_at placed by
 // the head's last change, under which it records nothing of the run's own merge and the issue waits
@@ -624,7 +624,7 @@ func checkOf43(t *testing.T, r *retroRig, after string) {
 // dispatch://INFRA-5910/comment/a846b6dc-2461-4a95-8b68-654e77f96dc4,
 // dispatch://INFRA-5910/comment/43272276-9769-4e4d-8951-a7841325e1ee and
 // dispatch://INFRA-5910/comment/8fb0bf13-1fca-4ec7-ab04-13330c71b03c), so there main's rule
-// decides: the merge in hand moves the issue as on main (closeMerged), and a leave that finds no
+// decides: the merge in hand moves the issue as on main (takeMerge), and a leave that finds no
 // merge of the run, and the door of an architect's done on a child, take the merge the issue's
 // snapshot names, where the record still holds its row merged (heldSnapshotMerge). Four rows:
 //
@@ -645,7 +645,7 @@ func checkOf43(t *testing.T, r *retroRig, after string) {
 //     and the architect told so, and LEGION-209 stays in reviewing, as on main.
 //
 // The faults it catches: an entry into merging that takes that merge in hand with no merge of the
-// run (closeMerged with newestMergeOfRun finding none) and reads no merge, under which the fact
+// run (takeMerge with newestMergeOfRun finding none) and reads no merge, under which the fact
 // fails, or moves the issue nowhere, under which it waits in merging with no way out; a leave that
 // finds no merge of the run and takes none, under which the done opens no check; a leave that
 // takes the snapshot's merge whatever the record holds, under which the done on the next change

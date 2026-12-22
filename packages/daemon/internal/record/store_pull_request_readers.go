@@ -29,12 +29,12 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinke
 	conflicting_head, merge_sha, conflict_read, merge_forward, forward_read, conflict_notice, merged_at, merged_into_issue_base, merged_as_own, review_decision`
 
 // pullRequestPlan is the issue of a pull_requests row as one JSON object: its repository, as
-// GitHub spells it and as the record keeps it, its default branch, and the tasks of its plan at
-// its generation, each as its id, its branch, its needs, its state and its place, in task id
-// order: the facts StoredPlan.TaskOfBranch and StoredPlan.MergingTask read from. An issue with no
-// plan rows there reads tasks null, which json_agg gives for no row, so a read tells no plan from
-// a plan by its presence and never by its count of tasks (scanPullRequest).
-const pullRequestPlan = `(select json_build_object('githubRepo', i.github_repo, 'repo', i.repo, 'defaultBranch', i.default_branch, 'tasks',
+// GitHub spells it and as the record keeps it, its default branch, the current next change and
+// the merge it follows, and the tasks of the plan at its generation, in task ID order. When
+// there are no plan rows, json_agg returns null for tasks, which scanPullRequest reads as no plan.
+const pullRequestPlan = `(select json_build_object('githubRepo', i.github_repo, 'repo', i.repo, 'defaultBranch', i.default_branch,
+	'generation', i.generation, 'nextChange', i.next_change, 'nextChangeFollows', i.next_change_follows,
+	'nextChangeFollowsRepo', i.next_change_follows_repo, 'tasks',
 	(select json_agg(json_build_object('task', t.task, 'branch', t.branch, 'needs', t.needs, 'state', t.state,
 	'place', json_build_object('kind', t.running_kind, 'position', t.position)) order by t.task)
 	from plan_tasks t where t.issue = i.key and t.generation = i.generation))
@@ -50,10 +50,12 @@ const pullRequestLinked = `exists (select 1 from pull_request_links l where lowe
 // whether a task of its issue's plan holds its branch in its issue's repository (held,
 // StoredPlan.HoldsBranch), whether it is of its issue's repository (ownRepo), whether its issue
 // has no plan rows at its generation (noPlan), its task's base (taskBase, the issue's default
-// branch on main), and the issue's merging task (mergeTask, hasMerge).
+// branch on main), the issue's merging task (mergeTask, hasMerge), and whether it is the merged
+// pull request the current next change follows (predecessor).
 type pullRequestRow struct {
 	PullRequest
 	held, ownRepo, noPlan bool
+	predecessor           bool
 	taskBase              string
 	mergeTask             string
 	hasMerge              bool
@@ -61,10 +63,10 @@ type pullRequestRow struct {
 
 // classify sets what row's reads choose by from issue and plan, its issue's plan at a generation
 // (nil for a generation with no plan rows): its task (PullRequest.Task, StoredPlan.TaskOfBranch),
-// held, ownRepo, noPlan, taskBase and the merging task. scanPullRequest classifies each row by its
-// issue's plan at the issue's generation; a clear classifies them again by the plan of the
-// generation it leaves (clearedMerge). A generation with no plan rows gives every row the task ""
-// and the rule of the issue's own branch (StoredPlan.HoldsBranch of a nil plan), and has a merge.
+// held, ownRepo, noPlan, taskBase, the merging task and predecessor. scanPullRequest classifies
+// each row at the issue's generation; a clear classifies it again at the generation it leaves
+// (clearedMerge). A generation with no plan rows gives every row the task "" and the rule of the
+// issue's own branch (StoredPlan.HoldsBranch of a nil plan), and has a merge.
 func (row *pullRequestRow) classify(issue Issue, plan *StoredPlan) {
 	row.Task, row.mergeTask, row.hasMerge = "", "", true
 	if plan != nil {
@@ -75,6 +77,7 @@ func (row *pullRequestRow) classify(issue Issue, plan *StoredPlan) {
 	row.ownRepo = inIssueRepository(issue, row.Repo)
 	row.noPlan = plan == nil
 	row.taskBase = issue.DefaultBranch
+	row.predecessor = row.State == PullRequestMerged && OnNextChange(issue) && issue.nextChangeFollows(row.Repo, row.Number)
 }
 
 // ofTask says whether the reads of an issue's task pull requests answer row (TaskPullRequests): a
@@ -94,20 +97,23 @@ func (row pullRequestRow) ofSet() bool {
 
 // ownPullRequest is the place among rows of task's own pull request, -1 for none: of the rows on
 // the branch task holds in the issue's repository (held, Task), linked or not, the one pickOwnRow
-// chooses. A pull request that merged as its task's own (PullRequest.MergedAsOwn) keeps its place
-// there against every other row, onto any base; a merge that carries no flag keeps the place the
-// ranking gives it against each pull request that opens or reopens from its branch onto its base
-// after that merge (followsMerge); against any other row the ranking decides, as it does where
-// none merged. An issue with no plan rows holds its own branch there
-// (StoredPlan.HoldsBranch), so the pull request of its run is the one on that branch, linked or
-// not, beside any other row of its repository (dispatch://INFRA-5910 D2, which holds in every run);
-// only where no row stands on that branch is it chosen among its unlinked rows of its repository on
-// any branch (noPlan).
+// chooses. The merge the current next change follows ranks last. Every other merge that carries
+// PullRequest.MergedAsOwn keeps its place against rows onto any base. An unflagged merge keeps
+// the place the ranking gives it against a pull request that opens or reopens from its branch
+// onto its base after it merged (followsMerge). Without plan rows, the issue holds its own branch
+// (StoredPlan.HoldsBranch). Where that branch holds no current row, the ranking also considers
+// the issue's unlinked rows of its repository on any branch.
 func ownPullRequest(rows []pullRequestRow, task string) int {
-	if at := pickOwnRow(rows, func(row pullRequestRow) bool { return row.Task == task && row.held }); at >= 0 {
+	onBranch := pickOwnRow(rows, func(row pullRequestRow) bool { return row.Task == task && row.held })
+	if onBranch >= 0 && !rows[onBranch].predecessor {
+		return onBranch
+	}
+	if at := pickOwnRow(rows, func(row pullRequestRow) bool {
+		return row.Task == task && row.noPlan && row.ownRepo && !row.Linked
+	}); at >= 0 {
 		return at
 	}
-	return pickOwnRow(rows, func(row pullRequestRow) bool { return row.Task == task && row.noPlan && row.ownRepo && !row.Linked })
+	return onBranch
 }
 
 // pickOwnRow picks one row from the rows that match by the ranking of a task's own pull request
@@ -115,9 +121,10 @@ func ownPullRequest(rows []pullRequestRow, task string) int {
 // no pull request of its branch that opens or reopens after that merge takes it, onto any base
 // (dispatch://INFRA-5910/comment/3d9ee635-9b7a-4303-a5c6-67f9107b0cc9), and of several such rows
 // the ranking picks among them alone. Where no row that matches merged as its task's own, the
-// ranking picks among all of them (rankOwnRows).
+// ranking picks among all of them (rankOwnRows). The merge the next change follows is a fallback
+// only, even if it carries the flag.
 func pickOwnRow(rows []pullRequestRow, match func(pullRequestRow) bool) int {
-	if at := rankOwnRows(rows, func(row pullRequestRow) bool { return row.MergedAsOwn && match(row) }); at >= 0 {
+	if at := rankOwnRows(rows, func(row pullRequestRow) bool { return !row.predecessor && row.MergedAsOwn && match(row) }); at >= 0 {
 		return at
 	}
 	return rankOwnRows(rows, match)
@@ -127,11 +134,19 @@ func pickOwnRow(rows []pullRequestRow, match func(pullRequestRow) bool) int {
 // It passes over a row that follows the issue's merge (followsMerge), which takes that merge's
 // place in nothing. Of the others: among rows not closed unmerged, the lowest number whose base is
 // the task's base (taskBase, the issue's default branch), else the lowest number on any base; where
-// every row closed unmerged, the highest number.
+// every row closed unmerged, the highest number. If none of those rows match, it falls back to
+// the merge the next change follows, if that row matches.
 func rankOwnRows(rows []pullRequestRow, match func(pullRequestRow) bool) int {
-	own, open, onBase := -1, -1, -1
+	own, open, onBase, predecessor := -1, -1, -1, -1
 	for at, row := range rows {
-		if !match(row) || followsMerge(rows, match, &rows[at]) {
+		if !match(row) {
+			continue
+		}
+		if row.predecessor {
+			predecessor = at
+			continue
+		}
+		if followsMerge(rows, match, &rows[at]) {
 			continue
 		}
 		if row.State == PullRequestClosed {
@@ -152,8 +167,10 @@ func rankOwnRows(rows []pullRequestRow, match func(pullRequestRow) bool) int {
 		return onBase
 	case open >= 0:
 		return open
+	case own >= 0:
+		return own
 	}
-	return own
+	return predecessor
 }
 
 // followsMerge says whether row, an open pull request, opened or reopened after the issue's merge
@@ -168,14 +185,15 @@ func rankOwnRows(rows []pullRequestRow, match func(pullRequestRow) bool) int {
 // stands open is no merge of the task (workflow's mergedNotOwn). A row whose base the record does
 // not hold follows none, since nothing says the two share a base. A merge into another issue's
 // branch (PullRequest.MergedIntoIssueBase) is no merge of the issue, whose work a later pull
-// request may still carry, so no row follows it.
+// request may still carry, so no row follows it. The merge the current next change follows
+// likewise cannot displace any row of that change.
 func followsMerge(rows []pullRequestRow, match func(pullRequestRow) bool, row *pullRequestRow) bool {
 	if row.State != PullRequestOpen || row.Base == "" {
 		return false
 	}
 	for at := range rows {
 		merged := &rows[at]
-		if IssueMerged(&merged.PullRequest) && merged.Branch == row.Branch && merged.Base == row.Base &&
+		if !merged.predecessor && IssueMerged(&merged.PullRequest) && merged.Branch == row.Branch && merged.Base == row.Base &&
 			strings.EqualFold(merged.Repo, row.Repo) && match(*merged) {
 			return true
 		}
@@ -920,10 +938,11 @@ func rowNamed(rows []pullRequestRow, named *RunPullRequest) int {
 
 // MergeRunPullRequestRow reads the row alone of the own pull request of issue's merging task: the
 // one the latest run of that task's place names at the issue's generation, open or ended
-// (taskRunPullRequests), none where that run names none or the record no longer holds it; where
-// that place has no run of the generation, or the issue has no plan rows, the row
-// MergePullRequestRow ranks for the merge (ownPullRequest). It reads the issue's rows once
-// (issueRows), and the run of the merging task's place only where the plan names a merging task.
+// (taskRunPullRequests), none where that run names none or the record no longer holds it. Where
+// the run names the merge the current next change follows, prefer the row the ranking chooses
+// for the merge, without changing what that run names. Where that place has no run of the
+// generation, or the issue has no plan rows, use the same ranking (ownPullRequest). It reads the
+// issue's rows once and the run of the merging task's place only where the plan names one.
 func (s *Postgres) MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
 	describe := fmt.Sprintf("read the merge pull request row of %s by its merging task's run", issue)
 	byIssue, err := issueRows(ctx, tx, []string{issue}, describe, "MergeRunPullRequestRow")
@@ -946,8 +965,10 @@ func (s *Postgres) MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue 
 			at = rowNamed(rows, named)
 		}
 	}
-	if !ran {
-		at = ownPullRequest(rows, task)
+	if !ran || at >= 0 && rows[at].predecessor {
+		if own := ownPullRequest(rows, task); own >= 0 {
+			at = own
+		}
 	}
 	if at < 0 {
 		return nil, nil
@@ -1057,10 +1078,14 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	}
 	pr.DraftAt, pr.DraftChangedAt = utcOrZero(draftAt), utcOrZero(draftChangedAt)
 	var of struct {
-		GitHubRepo    string `json:"githubRepo"`
-		Repo          string `json:"repo"`
-		DefaultBranch string `json:"defaultBranch"`
-		Tasks         *[]struct {
+		GitHubRepo            string `json:"githubRepo"`
+		Repo                  string `json:"repo"`
+		DefaultBranch         string `json:"defaultBranch"`
+		Generation            uint64 `json:"generation"`
+		NextChange            uint64 `json:"nextChange"`
+		NextChangeFollows     int    `json:"nextChangeFollows"`
+		NextChangeFollowsRepo string `json:"nextChangeFollowsRepo"`
+		Tasks                 *[]struct {
 			Task   string    `json:"task"`
 			Branch string    `json:"branch"`
 			Needs  []string  `json:"needs"`
@@ -1083,7 +1108,11 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 		}
 		stored = &StoredPlan{Tasks: tasks}
 	}
-	scanned.classify(Issue{Key: pr.Issue, Repo: of.Repo, GitHubRepo: of.GitHubRepo, DefaultBranch: of.DefaultBranch}, stored)
+	scanned.classify(Issue{
+		Key: pr.Issue, Repo: of.Repo, GitHubRepo: of.GitHubRepo, DefaultBranch: of.DefaultBranch,
+		Generation: of.Generation, NextChange: of.NextChange, NextChangeFollows: of.NextChangeFollows,
+		NextChangeFollowsRepo: of.NextChangeFollowsRepo,
+	}, stored)
 	if err := json.Unmarshal(failing, &pr.Failing); err != nil {
 		return nil, fmt.Errorf("decode failing checks: %w", err)
 	}

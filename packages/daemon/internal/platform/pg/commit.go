@@ -341,6 +341,14 @@ func ObserveIssueWrites(ctx context.Context, observe IssueWriteObserver) {
 	writingScope(ctx, "pg.ObserveIssueWrites").observeIssue = observe
 }
 
+type quietUnobservedIssueWritesKey struct{}
+
+// QuietUnobservedIssueWrites suppresses the missing-observer warning for startup writes that
+// deliberately run before state publication. It does not disable an installed observer.
+func QuietUnobservedIssueWrites(ctx context.Context) context.Context {
+	return context.WithValue(ctx, quietUnobservedIssueWritesKey{}, true)
+}
+
 // TouchIssue names an issue whose stored inputs a write changed. In an open write transaction
 // without an observer, it warns once instead. A failed savepoint drops only its new keys.
 func TouchIssue(ctx context.Context, key string) {
@@ -349,7 +357,7 @@ func TouchIssue(ctx context.Context, key string) {
 		return
 	}
 	if scope.observeIssue == nil {
-		if !scope.warnedNoObserver && scope.options.AccessMode != pgx.ReadOnly {
+		if !scope.warnedNoObserver && scope.options.AccessMode != pgx.ReadOnly && ctx.Value(quietUnobservedIssueWritesKey{}) == nil {
 			scope.warnedNoObserver = true
 			LoggerOf(ctx).WarnContext(ctx, "store: no issue write observer is installed", "issue", key)
 		}

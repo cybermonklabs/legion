@@ -215,3 +215,37 @@ func TestANextChangeFollowsTheMergeByRepositoryAndNumber(t *testing.T) {
 		}
 	})
 }
+
+func TestAnOpenNextChangePullRequestKeepsTheCloseWaitingAfterItsPredecessorReplays(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	mergedRoot(t, rig)
+	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
+	rig.started(waitRoot, changeGeneration, 1)
+	rig.standIn(waitRoot, phase.Merging, "retro")
+
+	open := func(number int, head string) {
+		rig.fact(intake.PullRequestOpened{Repo: waitRepo, Number: number, Branch: claim.IssueBranch(waitRoot), Base: "main", HeadSHA: head})
+	}
+	const current = 45
+	open(current, headTwo)
+	if pr := storedPullRequest(t, rig.pool, waitRepo, current); pr == nil || pr.State != record.PullRequestOpen {
+		t.Fatalf("the next change's pull request = %+v, want #%d open", pr, current)
+	}
+	if before := rig.issue(waitRoot); !before.ObservedCloseWaits || before.Phase != phase.Merging {
+		t.Fatalf("before replay the change stands in %s with waits=%t, want merging with a close wait", before.Phase, before.ObservedCloseWaits)
+	}
+
+	open(waitRootNumber, headOne)
+	rig.mergeRoot()
+
+	history := storedPullRequest(t, rig.pool, waitRepo, waitRootNumber)
+	if history == nil || history.State != record.PullRequestMerged || history.MergedAsOwn {
+		t.Errorf("the replayed predecessor = %+v, want merged history without the own-merge mark", history)
+	}
+	after := rig.issue(waitRoot)
+	if after.Generation != changeGeneration || after.NextChange != changeGeneration || after.Phase != phase.Merging || !after.ObservedCloseWaits {
+		t.Errorf("after replay phase=%s generation=%d change=%d waits=%t, want the same waiting change still in merging",
+			after.Phase, after.Generation, after.NextChange, after.ObservedCloseWaits)
+	}
+}

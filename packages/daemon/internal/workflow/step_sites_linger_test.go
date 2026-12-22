@@ -39,15 +39,7 @@ func TestALingeringTreesMergeEndsTheMergeStep(t *testing.T) {
 	}
 	seedChildPR(t, pool, record.PullRequestMerged)
 	onStored(t, pool, engine, "LEGION-209", func(ctx context.Context, tx pgx.Tx, member record.Issue) error {
-		pr, err := engine.store.PullRequestOnBranch(ctx, tx, "LEGION-209", claim.IssueBranch("LEGION-209"))
-		if err != nil {
-			return err
-		}
-		s, err := firstScope(ctx, tx, engine, member)
-		if err != nil {
-			return err
-		}
-		_, err = engine.closeMerged(ctx, tx, s, pr, pr)
+		_, err := engine.takeRecordedMerge(ctx, tx, member, nil)
 		return err
 	})
 	var ends []record.StepRecord
@@ -69,7 +61,7 @@ func TestALingeringTreesMergeEndsTheMergeStep(t *testing.T) {
 }
 
 // A merge event closes a held merging phase too, both in a live tree and after its root parks.
-// Calling closeMerged directly would miss the event handler's choice of which phases it closes.
+// Calling takeRecordedMerge directly would miss the event handler's choice of which phases it closes.
 func TestAMergeEventEndsAHeldMergeStep(t *testing.T) {
 	t.Parallel()
 	for _, lingering := range []bool{false, true} {

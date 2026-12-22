@@ -365,11 +365,9 @@ type Store interface {
 	PullRequestRowOfRun(ctx context.Context, tx pgx.Tx, ref StepRef) (*PullRequest, error)
 	PullRequestRowOfLatestRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*PullRequest, bool, error)
 	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
-	// MergeRunPullRequestRow is the row alone of the own pull request of the task of issue that
-	// merges as the run of that task's place names it at the issue's generation, open or ended
-	// (PullRequestRowOfLatestRun), and MergePullRequestRow's where that place has no run there or
-	// the issue has no plan rows: the merge a reader of the merging task's work judges
-	// (workflow's PhaseFinished, MergingAt, closeMerged's callers; FillIdleClaimsAt's MergedInMerging).
+	// MergeRunPullRequestRow reads the merging task's own pull request as a row, without its
+	// settled heads. Postgres.MergeRunPullRequestRow describes when the run's recorded pull
+	// request takes precedence over the branch ranking.
 	// PutPullRequest refuses its record, naming the read.
 	MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)

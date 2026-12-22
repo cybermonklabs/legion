@@ -82,7 +82,7 @@ type Walk struct {
 	// HoldOriginUnknown says that the hold of a held or stopped task at no act came from no phase the
 	// record knows (record.PlanTask.HoldOriginUnknown), so the task stands held from no phase
 	// (taskStanding). A new reason of the hold and a stop keep it (holdTask, stopTask); the end of
-	// the hold ends it on the walk as on the row (releaseTask, moveTask, closeMerged), and so does a
+	// the hold ends it on the walk as on the row (releaseTask, moveTask, takeMerge), and so does a
 	// walk that stands the task at another place (retroWalk). False where the run has no plan rows.
 	HoldOriginUnknown bool
 	// Wait and WaitSince are what the step at the task's place waits for before its start is
@@ -526,7 +526,7 @@ func mergeForwardStands(w Walk, place record.TaskPlace) bool {
 // A move to verifying is refused as a move to done is: its place and state must derive done
 // (record.PhaseAt, which derives no verifying), the task done or left there, and the issue then
 // stands in verifying over that done, its own state verifying once every task is done
-// (ownStateAfter). A direct move to verifying at a merge (closeMerged, enterVerifying) moves
+// (ownStateAfter). A direct move to verifying at a merge (takeMerge, enterVerifying) moves
 // the task that merges, done at its merge, the row's own place (Row.ToPlace). The end of a next
 // change with no pull request (endChange) moves every task of the change's run where it stands
 // (Walk.Place), as a leave does, in the state leaveState gives: done, except that a task already

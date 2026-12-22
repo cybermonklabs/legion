@@ -500,7 +500,7 @@ func TestAMergeStandsAStoppedChildInVerifyingUntilItsChecksPass(t *testing.T) {
 	closedOnChecks(t, rig, waitChild)
 }
 
-func TestBothMergeWaitJudgesReportBootDeferral(t *testing.T) {
+func TestRecordedMergeReportsBootDeferralForOrdinaryAndStoppedTasks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, key, head, sha string
@@ -539,6 +539,27 @@ func TestBothMergeWaitJudgesReportBootDeferral(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAStoppedChildReportsItsLinkHoldBeforeBoot(t *testing.T) {
+	t.Parallel()
+	rig := heldChild(t, stoppedBeforeItsFirstStep)
+	link := linkOpenPullRequestToStoppedChild(rig)
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: waitChild, Repo: waitRepo, Number: waitChildNumber,
+		Branch: claim.IssueBranch(waitChild), Base: "main", HeadSHA: headTwo, MergeSHA: waitChildMerge, MergedAt: waitMergedAt,
+		Failing: []string{}})
+	rig.engine.AwaitBoot("api", "boot-not-yet-applied")
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		got, err := rig.engine.judgeMergeWait(ctx, tx, waitChild, nil, "check a linked hold before boot")
+		if err != nil {
+			return err
+		}
+		if got.waits || got.moved || len(got.holds) != 1 {
+			t.Fatalf("merge judge before boot = %+v; want the hold for %s#%d, not boot or a move", got, link.Repo, link.Number)
+		}
+		return nil
+	})
+	staysHeld(rig, phase.Admitted, "todo", "the link that still holds the merge before boot")
 }
 
 func TestBootStandsAStoppedChildInVerifyingAtItsRecordedMerge(t *testing.T) {
@@ -684,6 +705,32 @@ func TestAStoppedChildWaitsAtItsMergeWhileAnotherTaskIsStopped(t *testing.T) {
 	told := noticesOf(t, rig.pool, waitChild, "pr-merged")
 	if len(told) != 1 || !strings.Contains(told[0].Reason, `task "b" is not done`) || strings.Contains(told[0].Reason, "not merging") {
 		t.Fatalf("the merge notices = %+v, want one naming b as the task that holds verification", told)
+	}
+}
+
+func TestAMergingTaskStoppedAtItsMergeNamesTheTaskThatHoldsIt(t *testing.T) {
+	t.Parallel()
+	a, b := stoppedBeforeItsFirstStep, stoppedBeforeItsFirstStep
+	a.place, a.needs = record.TaskPlace{Kind: record.PlaceMerge}, []string{"b"}
+	b.id, b.place = "b", stepPlace(1)
+	rig := heldChild(t, a, b)
+	issue := rig.issue(waitChild)
+	pr := recordedPullRequestOf(t, rig.pool, waitChild, "a")
+	if pr == nil {
+		t.Fatal("the merging task has no recorded pull request")
+	}
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		scope, err := pullRequestScope(ctx, rig.engine.store, tx, issue, *pr)
+		if err == nil && !scope.awaitsMerge() {
+			t.Fatal("the fixture's stopped task does not stand at its merge")
+		}
+		return err
+	})
+	rig.mergeChild()
+	staysHeld(rig, phase.Implementing, "todo", "the other stopped task")
+	told := noticesOf(t, rig.pool, waitChild, "pr-merged")
+	if len(told) != 1 || !strings.Contains(told[0].Reason, `task "b" is not done`) {
+		t.Fatalf("the stopped merging task's notices are %+v, want one naming b as the task that holds verification", told)
 	}
 }
 

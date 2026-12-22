@@ -714,7 +714,7 @@ func (h heldLink) named() string {
 // the earlier run (D3) or one GitHub made before the run began (D6). It is the one
 // statement of which links hold a close, a read of the store alone under the deployment's renames
 // (renames, the engine's Config.RepositoryRenames), as PhaseFinished reads it outside the engine:
-// the move into verifying asks it (closeMerged), and so does the close in verifying, whose
+// the move into verifying asks it (takeMerge), and so does the close in verifying, whose
 // predicate takes it as a term (closeWaitFrom, record.CloseFacts.PullRequests).
 func setHolds(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue string) ([]heldLink, error) {
 	links, err := store.PullRequestLinksOf(ctx, tx, issue)
@@ -775,7 +775,7 @@ func (e *Engine) issuePullRequests(ctx context.Context, tx pgx.Tx, issue record.
 // that no notice named yet (record.PullRequestLink.ToldAt, dispatch://INFRA-5910 decision 10), in
 // one `pr-holds-close` that names each such pull request as owner/name#number, why it holds the
 // close and the way out of the hold (heldLink.why), and marks each link it named told, so no later
-// pass names it again: the close of a merge in hand (closeMerged), at the merge, at a child's
+// pass names it again: the close of a merge in hand (takeMerge), at the merge, at a child's
 // leave and at each boot, and the judge of the close in verifying (judgeCloseNoting) call it while
 // the close waits, and the architect hears each link once. A new generation clears the marks
 // (record.Store.ClearGeneration). Holds whose links were all named tell nothing.

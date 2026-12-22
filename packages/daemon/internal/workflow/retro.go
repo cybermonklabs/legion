@@ -337,7 +337,7 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // the retro without changing the stored task or rewriting the issue's phase. The task says what the move
 // into merging does with a merge already made (mergeClosesAtMove): a pull request that merged
 // before that move, into no other issue's branch, leaves no merger to start, and the move takes
-// the merge at once (closeMerged), so the issue waits in verifying for its close while the retro
+// the merge at once (takeRecordedMerge), so the issue waits in verifying for its close while the retro
 // goes on (retroMergedTask), unless a link of the issue's set holds that close, or this process's
 // boot has not yet taken the running issues' links (AwaitBoot), and then the move starts the
 // merger (retroClosePlan.linkHolds, retroBesideMergeTask); one that merged into another issue's
@@ -570,7 +570,7 @@ func retroBesideMergeTask(stood record.Issue, at Standing) string {
 
 // retroMergedTask is the task of the retro beside the merge of stood's issue (retroTask) where its
 // pull request already merged, into no other issue's branch, before the move into merging
-// (mergeClosesAtMove): no merger starts, the move takes the merge (closeMerged), so the issue is
+// (mergeClosesAtMove): no merger starts, the move takes the merge (takeRecordedMerge), so the issue is
 // not closed and waits in verifying until the terms of its close are met (record.CloseWait), and
 // the retro moves the issue nowhere and holds no close.
 func retroMergedTask(stood record.Issue, at Standing) string {

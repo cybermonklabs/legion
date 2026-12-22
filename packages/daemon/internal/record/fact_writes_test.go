@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -189,21 +190,43 @@ func TestStoredRequesterReadsFoldLegacyLogins(t *testing.T) {
 func TestCloseWaitBackfillReadsPreviouslyObservedIssues(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
-	const observed, unobserved = "LEGION-316", "LEGION-317"
+	const (
+		observed       = "LEGION-316"
+		unobserved     = "LEGION-317"
+		clearDone      = "LEGION-318"
+		requesterDone  = "LEGION-319"
+		waitingDone    = "LEGION-320"
+		unobservedDone = "LEGION-321"
+		activeClear    = "LEGION-322"
+		emptyRequester = "LEGION-323"
+	)
 	inTx(t, st, func(tx pgx.Tx) {
 		ctx := t.Context()
-		for _, key := range []string{observed, unobserved} {
+		for _, key := range []string{observed, unobserved, activeClear} {
 			must(t, writeIssue(ctx, tx, records, issueFixture(key)))
+		}
+		for _, key := range []string{clearDone, requesterDone, waitingDone, unobservedDone, emptyRequester} {
+			issue := issueFixture(key)
+			issue.Status, issue.DispatchStatus = DoneStatus, DoneStatus
+			must(t, records.PutStanding(ctx, tx, issue, PhaseCopy{Phase: phase.Done}))
 		}
 		other := issueFixture("OTHER-316")
 		other.Project, other.Parent = "OTHER", nil
 		must(t, writeIssue(ctx, tx, records, other))
 		must(t, records.SetObservedCloseWaits(ctx, tx, observed, true, "requester"))
+		must(t, records.SetObservedCloseWaits(ctx, tx, clearDone, false, ""))
+		must(t, records.SetObservedCloseWaits(ctx, tx, requesterDone, false, "requester"))
+		must(t, records.SetObservedCloseWaits(ctx, tx, waitingDone, true, ""))
+		must(t, records.SetObservedCloseWaits(ctx, tx, activeClear, false, ""))
+		// The current writer uses NULL for an unnamed requester. A legacy non-NULL value still needs a recheck.
+		_, err := tx.Exec(ctx, `update issues set observed_close_waits = false, observed_close_wait_requester = '' where key = $1`, emptyRequester)
+		must(t, err)
 
 		inputs, err := records.IssuesForCloseWaitBackfill(ctx, tx, "LEGION")
 		must(t, err)
-		if len(inputs) != 2 || inputs[0].Key != observed || inputs[1].Key != unobserved {
-			t.Errorf("backfill inputs = %+v, want [%s %s] and no other project", inputs, observed, unobserved)
+		want := []string{observed, unobserved, requesterDone, waitingDone, unobservedDone, activeClear, emptyRequester}
+		if !slices.EqualFunc(inputs, want, func(input CloseWaitInput, key string) bool { return input.Key == key }) {
+			t.Errorf("backfill inputs = %+v, want %v", inputs, want)
 		}
 
 		rowVersion := func() string {
@@ -223,6 +246,14 @@ func TestCloseWaitBackfillReadsPreviouslyObservedIssues(t *testing.T) {
 	})
 }
 
+type loggedIssueWritePool struct{ *pg.Pool }
+
+func (p loggedIssueWritePool) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	return p.BeginRaw(ctx, opts)
+}
+
+func (p loggedIssueWritePool) PG() *pg.Pool { return p.Pool }
+
 func TestMissingIssueWriteObserverWarnsOncePerOpenTransaction(t *testing.T) {
 	st := migratedStore(t)
 	var logs bytes.Buffer
@@ -230,24 +261,32 @@ func TestMissingIssueWriteObserverWarnsOncePerOpenTransaction(t *testing.T) {
 	pool, err := pg.Open(ctx, st.Pool().Config().ConnString(), pg.WithLog(slog.New(slog.NewTextHandler(&logs, nil))))
 	must(t, err)
 	t.Cleanup(pool.Close)
+	raw := loggedIssueWritePool{pool}
+	records := NewStore()
+	withStart := issueFixture("LEGION-318")
+	withStart.NextChangeStart = Merge{Number: 41, Base: "main"}
 
-	// Touch different issues, and repeat one, to distinguish one warning per transaction
-	// from one per key. The typed pool has no configured project or observer.
+	// Write different issues, and repeat one, to distinguish one warning per transaction
+	// from one per key. These writes take no project barrier and have no observer.
 	for range 2 {
 		var finished context.Context
-		must(t, pool.Write(ctx, func(ctx context.Context, _ pg.Tx) error {
+		must(t, store.Transact(ctx, raw, func(ctx context.Context, tx pgx.Tx) error {
 			finished = ctx
-			pg.TouchIssue(ctx, "LEGION-318")
-			pg.TouchIssue(ctx, "LEGION-319")
-			pg.TouchIssue(ctx, "LEGION-318")
+			for _, issue := range []Issue{withStart, issueFixture("LEGION-319"), withStart} {
+				if err := writeIssue(ctx, tx, records, issue); err != nil {
+					return err
+				}
+			}
 			return nil
 		}))
 		pg.TouchIssue(finished, "LEGION-320")
 	}
-	must(t, pool.Write(ctx, func(ctx context.Context, _ pg.Tx) error {
+	must(t, store.Transact(ctx, raw, func(ctx context.Context, tx pgx.Tx) error {
 		pg.ObserveIssueWrites(ctx, func(context.Context, pgx.Tx, string) error { return nil })
-		pg.TouchIssue(ctx, "LEGION-321")
-		return nil
+		return writeIssue(ctx, tx, records, issueFixture("LEGION-321"))
+	}))
+	must(t, store.Transact(pg.QuietUnobservedIssueWrites(ctx), raw, func(ctx context.Context, tx pgx.Tx) error {
+		return writeIssue(ctx, tx, records, issueFixture("LEGION-324"))
 	}))
 	warnings := 0
 	for line := range strings.SplitSeq(logs.String(), "\n") {
@@ -259,7 +298,23 @@ func TestMissingIssueWriteObserverWarnsOncePerOpenTransaction(t *testing.T) {
 		}
 	}
 	if warnings != 2 {
-		t.Errorf("got %d missing observer warnings, want one in each of two transactions:\n%s", warnings, &logs)
+		t.Fatalf("got %d missing observer warnings, want one in each of two transactions:\n%s", warnings, &logs)
+	}
+
+	logs.Reset()
+	must(t, store.Transact(ctx, raw, func(ctx context.Context, tx pgx.Tx) error {
+		ctx = WithIssueWrites(ctx)
+		written, err := records.FillNextChangeStartHead(ctx, tx, withStart.Key, 41, strings.Repeat("a", 40))
+		if err != nil || !written {
+			t.Fatalf("FillNextChangeStartHead wrote %t, %v; want true, nil", written, err)
+		}
+		if got := IssuesWritten(ctx); !slices.Equal(got, []string{withStart.Key}) || !RecordsWritten(ctx) {
+			t.Errorf("head fill kept issues %v and admission %t; want [%s] and admission", got, RecordsWritten(ctx), withStart.Key)
+		}
+		return nil
+	}))
+	if strings.Contains(logs.String(), "issue write observer") {
+		t.Errorf("head-only write warned about the observer:\n%s", &logs)
 	}
 }
 

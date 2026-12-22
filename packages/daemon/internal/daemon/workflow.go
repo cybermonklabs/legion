@@ -764,7 +764,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	}()
 	// The boot writes through the bare records, so it asks for no follow of a record it fills:
 	// backfillRepositories says why.
-	left, err := backfillRepositories(ctx, repositoryBackfill{
+	// These scoped writes can change which pull request belongs to the issue. Leave their
+	// close decisions to the backfill after state publication is on, so it can publish changes.
+	left, err := backfillRepositories(pg.QuietUnobservedIssueWrites(ctx), repositoryBackfill{
 		pool: w.pool, records: w.records, client: w.dispatch, project: cfg.Project, stateDir: cfg.StateDir,
 		acts: w.acts, named: w.defaultBranches, renames: cfg.RepositoryRenames, reads: w.reads(), log: log,
 	})

@@ -99,7 +99,7 @@ type moveStart struct {
 //     work. A merge GitHub has made while a link of the issue's set holds its close, or before this
 //     process's boot has taken the links of the running issues (AwaitBoot), starts the merger
 //     instead, as any move into merging does: its close waits for those pull requests
-//     (closeMerged), and the merger keeps working them (setHolds). Every other move starts what a
+//     (takeMerge), and the merger keeps working them (setHolds). Every other move starts what a
 //     move into its phase starts (start): the phase's worker, and for accepting, whose role is the
 //     architect, a child's failed architect started again and the accepting step. The merger's
 //     start that the first move into merging after the owner's latest sign-off owes carries that
@@ -117,7 +117,7 @@ type moveStart struct {
 //     next or where an ask made at the implementation step no longer covers the step the task
 //     stands at. It comes after the start, so the worker of the phase entered is started before
 //     the hold that tells it to wait for the merge.
-//   - The take of a merge already made where the move takes it (mergeClosesAtMove, closeMerged):
+//   - The take of a merge already made where the move takes it (mergeClosesAtMove, takeRecordedMerge):
 //     the merge's own move, into verifying, where the close waits, or into done, where it waits
 //     for nothing. A merge into another issue's branch takes nothing, and the issue stays in
 //     merging until a person for a root, or a person or its architect for a child, writes done and
@@ -198,14 +198,14 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	if !mergeClosesAtMove(pr, move.into) {
 		return nil
 	}
-	_, err = e.closeMerged(ctx, tx, s, pr, nil)
+	_, err = e.takeRecordedMerge(ctx, tx, s.issue, nil)
 	return err
 }
 
 // mergeClosesAtMove is whether a move into into takes the merge of its issue on pr, its pull
 // request row, nil for none: pr merged before the move into merging (record.MergedInMerging), into
 // no other Legion issue's branch (record.PullRequest.MergedIntoIssueBase). The move takes it
-// (closeMerged): the issue waits in verifying for its close, or closes where its close waits for
+// (takeRecordedMerge): the issue waits in verifying for its close, or closes where its close waits for
 // nothing. A merge into such a branch takes nothing, at the move as at the merge (merged) and the
 // boot's sweep (sweepMerged): the issue stays in merging. It is the statement that the move's take
 // (startMove) and the task of the retro beside the merge (handRetroTask) read, so that the task

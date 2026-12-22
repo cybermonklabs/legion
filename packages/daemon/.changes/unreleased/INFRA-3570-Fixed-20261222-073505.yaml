@@ -10,3 +10,5 @@ body: |-
   restore the issue's status, the daemon stops retrying and tells the architect the close stayed.
   The daemon credits a status change made with a person's own bearer credential to that person
   when Dispatch stamps the event with `status_by_person`. A person's pod does not get that credit.
+  A replay of an earlier merge stays in ordinary pull-request history without hiding the next
+  change's own pull request. For a stopped child, an earlier replay cannot block its own merge.

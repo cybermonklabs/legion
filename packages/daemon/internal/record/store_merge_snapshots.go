@@ -130,9 +130,9 @@ func (s *Postgres) PutNextChangeStart(ctx context.Context, tx pgx.Tx, issue stri
 // startMergedHead), outside the lock a fact's PutStanding holds, and PutStanding's update names none of
 // the start merge's columns, so a copy of the issue a fact read before the fill never writes the
 // head away. An empty head or a number below 1 names no head of a merge, and is refused before
-// anything is written. A written head keeps the issue among those its transaction wrote
-// (noteIssueWrite); false, which an issue with no start merge or no record answers as well, names
-// no issue.
+// anything is written. A written head marks the issue for settlement, but does not ask for
+// a close-wait observation: that decision does not read the start merge's head. A fill that
+// writes nothing marks no issue.
 func (s *Postgres) FillNextChangeStartHead(ctx context.Context, tx pgx.Tx, issue string, number int, head string) (bool, error) {
 	if head == "" || number < 1 {
 		return false, fmt.Errorf("record the merged head of %s's pull request #%d: a head is the final head of a pull request that merged", issue, number)
@@ -145,7 +145,7 @@ func (s *Postgres) FillNextChangeStartHead(ctx context.Context, tx pgx.Tx, issue
 	if tag.RowsAffected() == 0 {
 		return false, nil
 	}
-	noteIssueWrite(ctx, issue)
+	noteIssueSettlement(ctx, issue)
 	return true, nil
 }
 

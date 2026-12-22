@@ -300,11 +300,14 @@ func (s *Postgres) CloseWaitInput(ctx context.Context, tx pgx.Tx, key string) (*
 	return &input, nil
 }
 
-// IssuesForCloseWaitBackfill includes already observed issues: writes before the observer was
-// installed can leave their stored decisions stale.
+// IssuesForCloseWaitBackfill rechecks old observations too: writes before the observer was
+// installed can leave them stale. A done issue never waits, so skip it only if its stored
+// decision already says it does not wait and names no requester.
 func (s *Postgres) IssuesForCloseWaitBackfill(ctx context.Context, tx pgx.Tx, project string) ([]CloseWaitInput, error) {
 	rows, err := tx.Query(ctx, "select "+closeWaitInputColumns+
-		" from issues where project = $1 order by key", project)
+		` from issues where project = $1
+		and not (phase = 'done' and observed_close_waits is false and observed_close_wait_requester is null)
+		order by key`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read close decision inputs for project %s: %w", project, err)
 	}

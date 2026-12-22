@@ -53,7 +53,7 @@ func (e *Engine) closeWait(ctx context.Context, tx pgx.Tx, issue record.Issue) (
 // stored's too (UnlistedTold). The caller's issue can hold a more recent merge than the stored
 // row. The pull requests of the issue's set that hold its close are setHolds' own, so a link added
 // while the issue waits in verifying holds its close there as it held the move into verifying
-// (dispatch://INFRA-5910 D4); a move into verifying reads none, since closeMerged makes it only
+// (dispatch://INFRA-5910 D4); a move into verifying reads none, since takeMerge makes it only
 // where none holds. The production term reads every check of the generation and leaves out
 // replaced assessments in the judge. The unmerged heads come from the newest read that counts; a
 // stale read cannot start a change.
@@ -573,7 +573,7 @@ func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 // stood accepted in merging counts), stores that wait on the issue (enterWait, ended as the merge
 // ended its change) and writes the issue with it (putScope), answering the issue as written and
 // the wait read. Both entries into verifying from a merge store it so, after the move's write:
-// the table's (enterVerifying) and a lingering tree's (closeMerged).
+// the table's (enterVerifying) and a lingering tree's (takeMerge).
 func (e *Engine) storeEnteredWait(ctx context.Context, tx pgx.Tx, s *TaskScope, ended *record.WaitChangeEnd, now time.Time) (record.Issue, closeView, error) {
 	entering, err := enteredAt(s.issue, now)
 	if err != nil {
@@ -619,7 +619,7 @@ func (e *Engine) EnterCarriedVerification(ctx context.Context, tx pgx.Tx, issue 
 // view (waitOf, over the wait the issue stored), entered at now in its generation and ended as the
 // merge ended its change (ended, mergedEntry), and, where the issue names no time since which its
 // close waits, the time of its merge snapshot (GitHub's merged_at). Both entries into verifying
-// from a merge write it, the table's (enterVerifying) and a lingering tree's (closeMerged), through
+// from a merge write it, the table's (enterVerifying) and a lingering tree's (takeMerge), through
 // storeEnteredWait.
 func (e *Engine) enterWait(issue *record.Issue, view closeView, ended *record.WaitChangeEnd, now time.Time) error {
 	old, err := storedWaitOf(*issue)

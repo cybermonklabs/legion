@@ -71,6 +71,11 @@ func noteRowsWritten(ctx context.Context, tag pgconn.CommandTag) {
 // noteIssueWrite names an issue for observation and, if the fact keeps writes, for settlement.
 func noteIssueWrite(ctx context.Context, key string) {
 	pg.TouchIssue(ctx, key)
+	noteIssueSettlement(ctx, key)
+}
+
+// noteIssueSettlement keeps an issue for settlement without asking the observer to read it.
+func noteIssueSettlement(ctx context.Context, key string) {
 	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
 	if !ok {
 		return

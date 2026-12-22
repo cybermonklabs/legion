@@ -256,7 +256,7 @@ type StepResult string
 
 const (
 	// ResultPassed is a run whose step's work was done: the move that ended it went forward, or
-	// its merge landed in a lingering tree (closeMerged).
+	// its merge landed in a lingering tree (takeMerge).
 	ResultPassed StepResult = steprecord.ResultPassed
 	// ResultFailed is a run a role or a report sent back: the tester's fail, a review's request
 	// for changes, a role's or the architect's backward move.
@@ -764,7 +764,7 @@ func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Is
 // before any merger started (upgradedStart's ""), where the release before left issue in merging:
 // a pull request merged into no other issue's branch (mergeClosesAtMove) at a place with no run of
 // issue's generation. This release moves such an issue out of merging in the transaction that
-// moves it into merging (startMove, closeMerged) or that records the merge (merged), so none of its
+// moves it into merging (startMove, takeRecordedMerge) or that records the merge (merged), so none of its
 // own stands there at a boot. The record is written whole (recordMadeMerge), its end at the head of
 // task's own pull request, no run is opened, and the next fact moves the issue on (sweepMerged). A
 // merge into another issue's branch, where the issue stays in merging and this release's move wrote
@@ -874,7 +874,7 @@ func reviewedCommitOf(trigger TriggerKind, handoff record.PhaseRow) string {
 
 // headOf is where a task stands on pr, its own pull request: pr's head while it is open, and once
 // the issue's own merge merged it (record.IssueMerged), the head the merge step's run ends at,
-// since the merge's move names no commit (closeMerged). It is "" for no pull request, for one that
+// since the merge's move names no commit (takeMerge). It is "" for no pull request, for one that
 // closed without a merge, and for one merged into another issue's branch.
 func headOf(pr *record.PullRequest) string {
 	if pr == nil || (pr.State != record.PullRequestOpen && !record.IssueMerged(pr)) {
