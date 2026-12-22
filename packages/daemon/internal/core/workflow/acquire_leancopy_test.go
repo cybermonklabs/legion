@@ -25,14 +25,19 @@ var acquirePlants = []struct {
 	rule func(AcquireRequest) AcquireDecision
 }{
 	{"ignoreSilent", func(r AcquireRequest) AcquireDecision {
-		r.Claims = slices.DeleteFunc(slices.Clone(r.Claims), func(c AcquireClaim) bool { return !c.Unstarted && c.State != "ready" })
+		r.Claims = slices.Clone(r.Claims)
+		for i := range r.Claims {
+			if r.Claims[i].State != "ready" {
+				r.Claims[i].Kind = AcquireWorks
+			}
+		}
 		return Acquire(r)
 	}},
 	{"ignoreActing", func(r AcquireRequest) AcquireDecision {
 		r.Starts = slices.Clone(r.Starts)
 		for i := range r.Starts {
 			if r.Starts[i].Kind == AcquireManages {
-				r.Starts[i].Acting = false
+				r.Starts[i].Kind = AcquireWorks
 			}
 		}
 		return Acquire(r)
@@ -49,6 +54,9 @@ var acquirePlants = []struct {
 		return Acquire(r)
 	}},
 	{"ignoreRevision", func(r AcquireRequest) AcquireDecision {
+		if _, stale := staleAcknowledgement(r); stale {
+			return Acquire(r)
+		}
 		r.Acknowledgements = slices.Clone(r.Acknowledgements)
 		for i := range r.Acknowledgements {
 			r.Acknowledgements[i].Revision = r.Revision
@@ -85,13 +93,42 @@ var acquirePlants = []struct {
 	}},
 }
 
+var acknowledgementPlants = []struct {
+	name string
+	rule func(AcquireRequest, string, uint64) AcknowledgeOutcome
+}{
+	{"ackIgnoreStaleRevision", func(r AcquireRequest, session string, _ uint64) AcknowledgeOutcome {
+		return AcknowledgeTakeover(r, session, r.Revision)
+	}},
+	{"ackAllowEmptySession", func(r AcquireRequest, session string, revision uint64) AcknowledgeOutcome {
+		if revision == r.Revision && session == "" && slices.ContainsFunc(r.Claims, func(c AcquireClaim) bool {
+			return c.Kind == AcquireManages && !c.Unstarted && c.Live && c.Session == session
+		}) {
+			return AcknowledgeRecord
+		}
+		return AcknowledgeTakeover(r, session, revision)
+	}},
+	{"ackIgnoreManager", func(r AcquireRequest, session string, revision uint64) AcknowledgeOutcome {
+		if revision == r.Revision && session != "" {
+			return AcknowledgeRecord
+		}
+		return AcknowledgeTakeover(r, session, revision)
+	}},
+	{"ackRejectRecord", func(r AcquireRequest, session string, revision uint64) AcknowledgeOutcome {
+		if outcome := AcknowledgeTakeover(r, session, revision); outcome != AcknowledgeRecord {
+			return outcome
+		}
+		return AcknowledgeNotManager
+	}},
+}
+
 // startUnselected is TakenInMayStart with its check dropped, the plant of the same name in
 // Cores/Workflow/Faults/Acquire.lean: a taken-in issue starts before a plan is selected for it.
 func startUnselected(bool, bool) bool { return true }
 
-// Acquire, MayAcknowledge and TakenInMayStart agree with their Lean copy in Cores/Workflow/Acquire.lean.
+// Acquire, AcknowledgeTakeover and TakenInMayStart agree with their Lean copy in Cores/Workflow/Acquire.lean.
 // The comparison covers the take-in and takeover table, a finite domain, seeded random requests,
-// the acknowledgement eligibility cases, and TakenInMayStart's four inputs. Each plant must differ from the
+// the three acknowledgement outcomes, and TakenInMayStart's four inputs. Each plant must differ from the
 // copy somewhere, or the comparison could not catch it; LEANCOMPARE_PLANT=1 counts those differences
 // too, so the run fails. The last line is the counted runner's: seeds counts every compared input,
 // and first_seed and last_seed name the random seeds.
@@ -147,13 +184,35 @@ func TestAcquireAgreesWithLean(t *testing.T) {
 	}
 	compare("an acknowledgement of another issue is no acknowledgement", wrongIssue)
 	fmt.Printf("compared %d acquisition table rows and one additional issue-mismatch case\n", cases-1)
+	oldReceipt := acquireAck(wrongIssue, "ses-b")
+	oldReceipt.Revision--
+	otherSession := acquireAck(wrongIssue, "other")
+	wrongRevision := wrongIssue
+	wrongRevision.Acknowledgements = []AcquireAcknowledgement{oldReceipt}
+	compare("an old acknowledgement with no current receipt is stale", wrongRevision)
+	wrongRevision.Acknowledgements = append(wrongRevision.Acknowledgements, otherSession)
+	compare("a current receipt for a different session does not authorize the manager", wrongRevision)
 	forEachAcquireRequest(func(r AcquireRequest) { compare("domain", r) })
-	compareAcknowledgement := func(r AcquireRequest, session string) {
+	ackCaught := make([]int, len(acknowledgementPlants))
+	compareAcknowledgement := func(where string, r AcquireRequest, session string, revision uint64) AcknowledgeOutcome {
 		cases++
-		got, want := mayAcknowledgeWithLean(t, r, session), MayAcknowledge(r, session)
-		if got != want {
-			differ("MayAcknowledge(%+v, %q): Go %t, Lean %t", r, session, want, got)
+		lean := acknowledgeTakeoverWithLean(t, r, session, revision)
+		goOutcome := AcknowledgeTakeover(r, session, revision)
+		if lean != goOutcome {
+			differ("AcknowledgeTakeover %s: Go %q, Lean %q", where, goOutcome, lean)
 		}
+		for i, p := range acknowledgementPlants {
+			if got := p.rule(r, session, revision); got != lean {
+				ackCaught[i]++
+				if ackCaught[i] == 1 {
+					fmt.Printf("plant %s, %s: Go %q, Lean %q, plant %q\n", p.name, where, goOutcome, lean, got)
+				}
+				if planted {
+					differ("plant %s, %s: plant %q, Lean %q", p.name, where, got, lean)
+				}
+			}
+		}
+		return goOutcome
 	}
 	manager := AcquireClaim{Kind: AcquireManages, Session: "live", Live: true}
 	failed, unstarted, worker, empty := manager, manager, manager, manager
@@ -161,20 +220,42 @@ func TestAcquireAgreesWithLean(t *testing.T) {
 	unstarted.Session, unstarted.Unstarted = "queued", true
 	worker.Session, worker.Kind = "worker", AcquireWorks
 	empty.Session = ""
-	eligibility := AcquireRequest{Claims: []AcquireClaim{manager, failed, unstarted, worker, empty}}
-	for _, session := range []string{"live", "failed", "queued", "worker", "other", ""} {
-		compareAcknowledgement(eligibility, session)
+	eligibility := AcquireRequest{Revision: 1 << 63, Claims: []AcquireClaim{manager, failed, unstarted, worker, empty}}
+	ackRows := []struct {
+		name, session string
+		revision      uint64
+		want          AcknowledgeOutcome
+	}{
+		{"stale manager", "live", eligibility.Revision - 1, "stale"},
+		{"stale unknown session", "other", eligibility.Revision - 1, "stale"},
+		{"stale empty session", "", eligibility.Revision - 1, "stale"},
+		{"current live manager", "live", eligibility.Revision, "record"},
+		{"current failed manager", "failed", eligibility.Revision, "not_manager"},
+		{"current unstarted manager", "queued", eligibility.Revision, "not_manager"},
+		{"current worker", "worker", eligibility.Revision, "not_manager"},
+		{"current unknown session", "other", eligibility.Revision, "not_manager"},
+		{"current empty session", "", eligibility.Revision, "not_manager"},
+	}
+	for _, row := range ackRows {
+		if got := compareAcknowledgement(row.name, eligibility, row.session, row.revision); got != row.want {
+			differ("AcknowledgeTakeover %s: Go %q, want %q", row.name, got, row.want)
+		}
 	}
 	for seed := range uint64(acquireSeeds) {
 		r := randomAcquireRequest(rand.New(rand.NewPCG(seed, 0)))
-		compare(fmt.Sprintf("seed %d", seed), r)
+		where := fmt.Sprintf("seed %d", seed)
+		compare(where, r)
 		session := "unknown"
 		if len(r.Claims) != 0 {
 			session = r.Claims[seed%uint64(len(r.Claims))].Session
 		}
-		compareAcknowledgement(r, session)
+		revision := r.Revision
+		if seed%2 != 0 {
+			revision ^= 1
+		}
+		compareAcknowledgement(where, r, session, revision)
 	}
-	fmt.Printf("compared %d acquisition random requests and %d acknowledgement eligibility inputs\n", acquireSeeds, acquireSeeds+6)
+	fmt.Printf("compared %d acquisition random requests and %d acknowledgement inputs\n", acquireSeeds, acquireSeeds+len(ackRows))
 
 	unselectedCaught := 0
 	for _, takenIn := range []bool{false, true} {
@@ -197,6 +278,11 @@ func TestAcquireAgreesWithLean(t *testing.T) {
 
 	for i, p := range acquirePlants {
 		if caught[i] == 0 {
+			t.Errorf("the plant %s agrees with the copy on every input, so the comparison cannot catch it", p.name)
+		}
+	}
+	for i, p := range acknowledgementPlants {
+		if ackCaught[i] == 0 {
 			t.Errorf("the plant %s agrees with the copy on every input, so the comparison cannot catch it", p.name)
 		}
 	}
@@ -270,22 +356,23 @@ func acquireWithLean(t *testing.T, r AcquireRequest) AcquireDecision {
 	return AcquireDecision{Outcome: outcome, Holder: holder}
 }
 
-// mayAcknowledgeWithLean checks a request and session: type number 2 of Cores.Workflow.Acquire.Link.
-func mayAcknowledgeWithLean(t *testing.T, r AcquireRequest, session string) bool {
+// acknowledgeTakeoverWithLean checks a request, session and revision: type number 2 of Cores.Workflow.Acquire.Link.
+func acknowledgeTakeoverWithLean(t *testing.T, r AcquireRequest, session string, revision uint64) AcknowledgeOutcome {
 	t.Helper()
 	var w leancodec.Writer
 	writeAcquireRequest(&w, r)
 	w.String(session)
+	w.Int64(int64(revision))
 	b, err := acquirelean.Copy.RoundTrip(2, w.Bytes())
 	if err != nil {
-		t.Fatalf("the copy's MayAcknowledge(%+v, %q): %v", r, session, err)
+		t.Fatalf("the copy's AcknowledgeTakeover(%+v, %q, %d): %v", r, session, revision, err)
 	}
 	rd := leancodec.NewReader(b)
-	may := rd.Bool()
+	outcome := AcknowledgeOutcome(rd.String())
 	if err := rd.Done(); err != nil {
-		t.Fatalf("read the copy's MayAcknowledge(%+v, %q): %v", r, session, err)
+		t.Fatalf("read the copy's AcknowledgeTakeover(%+v, %q, %d): %v", r, session, revision, err)
 	}
-	return may
+	return outcome
 }
 
 // takenInMayStartWithLean is the copy's TakenInMayStart: type number 1 of Cores.Workflow.Acquire.Link.

@@ -143,18 +143,34 @@ func TestAcquireDecidesTakeInAndTakeover(t *testing.T) {
 	}
 }
 
-func TestOnlyALiveStartedManagerMayAcknowledge(t *testing.T) {
+func TestAcknowledgementRequiresTheCurrentRevisionAndALiveStartedManager(t *testing.T) {
 	t.Parallel()
 	live := AcquireClaim{Issue: acquireIssue, Role: Architect, Session: "ses-b", Live: true, Kind: AcquireManages}
 	failed, unstarted, worker := live, live, live
 	failed.Session, failed.Live = "ses-f", false
 	unstarted.Session, unstarted.Unstarted = "ses-u", true
 	worker.Session, worker.Kind = "ses-w", AcquireWorks
-	r := AcquireRequest{Issue: acquireIssue, Tree: acquireTree, Claims: []AcquireClaim{live, failed, unstarted, worker}}
-	for session, want := range map[string]bool{"ses-b": true, "ses-f": false, "ses-u": false, "ses-w": false, "ses-other": false, "": false} {
-		if got := MayAcknowledge(r, session); got != want {
-			t.Errorf("MayAcknowledge(%q) = %v, want %v", session, got, want)
-		}
+	r := AcquireRequest{Issue: acquireIssue, Tree: acquireTree, Revision: 3, Claims: []AcquireClaim{live, failed, unstarted, worker}}
+	for _, tc := range []struct {
+		name, session string
+		revision      uint64
+		want          AcknowledgeOutcome
+	}{
+		{"current manager", "ses-b", 3, AcknowledgeRecord},
+		{"earlier revision", "ses-b", 2, AcknowledgeStale},
+		{"future revision", "ses-b", 4, AcknowledgeStale},
+		{"freshness comes first", "ses-other", 2, AcknowledgeStale},
+		{"failed manager", "ses-f", 3, AcknowledgeNotManager},
+		{"unstarted manager", "ses-u", 3, AcknowledgeNotManager},
+		{"worker", "ses-w", 3, AcknowledgeNotManager},
+		{"unrelated session", "ses-other", 3, AcknowledgeNotManager},
+		{"empty session", "", 3, AcknowledgeNotManager},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := AcknowledgeTakeover(r, tc.session, tc.revision); got != tc.want {
+				t.Fatalf("AcknowledgeTakeover(session %q, revision %d) = %s, want %s", tc.session, tc.revision, got, tc.want)
+			}
+		})
 	}
 }
 
