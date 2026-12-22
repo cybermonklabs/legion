@@ -52,6 +52,7 @@ var listsRoutes = []struct {
 // big issue and big document name them by the keys the list seed gives them, and every line
 // renders with no placeholder left. The lines add up to 297.4, the rate the Job's step requests.
 func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
+	t.Parallel()
 	mix, err := loadRouteMix(listsMixName)
 	if err != nil {
 		t.Fatal(err)
@@ -116,6 +117,7 @@ func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
 // the identity header alone, and an agent's with the stack's shared bearer; the tokens file is
 // written readable by its owner alone, and one that lacks a person is refused by that person.
 func TestATokenRouteSendsItsPersonsToken(t *testing.T) {
+	t.Parallel()
 	mix := mustMix(t, "1 cli token GET /api/v1/whoami\n1 browser person GET /api/v1/me/state\n1 pod agent GET /api/v2/me\n")
 	tokens := personTokens{}
 	for n := range routePeople {
@@ -212,6 +214,7 @@ func mustMix(t *testing.T, text string) routeMix {
 // rows already there keep their events and counters, and the stored roster is stale, so Dispatch
 // asks the listener's front for its own. listSeedSizes are c-limits' sizes.
 func TestTheListSeedWritesTheSizesItIsAsked(t *testing.T) {
+	t.Parallel()
 	got := listSeedSizes()
 	if got.Sessions != 22890 || got.IssueComments != 10000 || got.IssueEvents != 10000 || got.DocumentComments != 10000 ||
 		len(got.People) != 7 || got.People[0].Threads != 10000 || got.People[0].IssueMarks != 10000 ||

@@ -360,6 +360,119 @@ describe("keepNatsCredential", () => {
     }
   });
 
+  test("while the token in hand is live, the retries after renewals that land no new token halve toward its expiry, so a token landed late is taken before it lapses", async () => {
+    // The token client keeps the token in hand through a broker it cannot reach, so each renewal
+    // lands no new token until the client's own trade lands one, here 7 s before the lapse.
+    // Doubling to a minute alone, the retries from the renewal at 450 s would come at 872 s and
+    // then at 932 s, after the lapse; halving what is left, the last ones come seconds apart.
+    const start = Date.now();
+    const lapses = start + 900_000;
+    let expiresAt = lapses;
+    const renewals: number[] = [];
+    const credential = standIn({
+      ready: async () => {},
+      renew: async () => {
+        renewals.push(Date.now() - start);
+        if (Date.now() >= lapses - 7_000) expiresAt = Date.now() + 900_000;
+      },
+      authenticator: () => undefined,
+      expiresAt: () => new Date(expiresAt),
+      needsReconnect: () => false,
+      drop: () => {},
+      tokenGeneration: () => 0,
+      tokenSession: () => "ses_stand_in",
+    });
+    const stop = keepNatsCredential(fakeConnection(() => {}).connection, credential, () => {});
+    try {
+      for (let step = 0; step < 200 && expiresAt === lapses && Date.now() < lapses; step++) {
+        jest.advanceTimersToNextTimer();
+        await turn();
+      }
+      expect(expiresAt).not.toBe(lapses);
+      // The first renewal at the token's half life, then retries 2 s doubling, then halving.
+      expect(renewals.slice(0, 6)).toEqual([450_000, 452_000, 456_000, 464_000, 480_000, 512_000]);
+      expect(renewals.slice(-4)).toEqual([856_000, 878_000, 889_000, 894_500]);
+    } finally {
+      stop();
+    }
+  });
+
+  test("a token the authenticator took meanwhile is a renewal that landed one: no warning, and the next renewal reckoned from it", async () => {
+    // The server closed the connection at the old token's lapse, and the authenticator took the
+    // token the session's token client had renewed for another caller (`adopt`) before the
+    // keeper's renewal came. That renewal is answered the same token, which is new to the keeper.
+    const start = Date.now();
+    let expiresAt = start + 900_000;
+    let generation = 0;
+    const renewals: number[] = [];
+    const credential = standIn({
+      ready: async () => {},
+      renew: async () => {
+        renewals.push(Date.now() - start);
+      },
+      authenticator: () => undefined,
+      expiresAt: () => new Date(expiresAt),
+      needsReconnect: () => false,
+      drop: () => {},
+      tokenGeneration: () => generation,
+      tokenSession: () => "ses_stand_in",
+    });
+    const warnings: string[] = [];
+    const stop = keepNatsCredential(fakeConnection(() => {}).connection, credential, (text) =>
+      warnings.push(text)
+    );
+    try {
+      // The authenticator takes a renewed token at 300 s, before the keeper's renewal at 450 s.
+      jest.advanceTimersByTime(300_000);
+      expiresAt = Date.now() + 900_000;
+      generation = 1;
+      jest.advanceTimersByTime(150_000);
+      await turn();
+      expect(renewals).toEqual([450_000]);
+      expect(warnings).toEqual([]);
+      // The next renewal comes at half of what that token had left at 450 s: 375 s on.
+      jest.advanceTimersByTime(375_000 - 1);
+      await turn();
+      expect(renewals).toEqual([450_000]);
+      jest.advanceTimersByTime(1);
+      await turn();
+      expect(renewals).toEqual([450_000, 825_000]);
+    } finally {
+      stop();
+    }
+  });
+
+  test("a keeper that attaches after its token landed renews when the token client does", async () => {
+    // The session's other callers took the token 200 s before the keeper attached. Half of what
+    // is left when it attaches would come 100 s after the token client's own renewal moment.
+    const start = Date.now();
+    const renewals: number[] = [];
+    const credential = standIn({
+      ready: async () => {},
+      renew: async () => {
+        renewals.push(Date.now() - start);
+      },
+      authenticator: () => undefined,
+      expiresAt: () => new Date(start + 700_000),
+      renewsAt: () => new Date(start + 250_000),
+      needsReconnect: () => false,
+      drop: () => {},
+      tokenGeneration: () => 0,
+      tokenSession: () => "ses_stand_in",
+    });
+    const stop = keepNatsCredential(fakeConnection(() => {}).connection, credential, () => {});
+    try {
+      jest.advanceTimersByTime(250_000 - 1);
+      await turn();
+      expect(renewals).toEqual([]);
+      jest.advanceTimersByTime(1);
+      await turn();
+      expect(renewals).toEqual([250_000]);
+    } finally {
+      stop();
+    }
+  });
+
   // A transient failure's words change at every retry (its counts and its seconds), so its warning
   // waits out the half hour whatever its words: a warner that compared them would warn at every
   // retry through a broker outage, and pi-envoy shows each warning as a notice.

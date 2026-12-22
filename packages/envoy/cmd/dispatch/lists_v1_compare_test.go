@@ -509,6 +509,8 @@ func storedRosterSentAt(t *testing.T, conn *pgx.Conn) time.Time {
 // and the first differing byte, with a window around it. With V1_SAME_NEGATIVE_CONTROL=1, one
 // comment of the seed's big issue is given other text between the head's reads and the base's, and
 // the run must fail naming the bodies that carry it.
+//
+//nolint:paralleltest // it starts the base build's Dispatch while the head's runs, and reserves no slots (process_slots_test.go).
 func TestEveryChangedV1ReadAnswersTheBaseBytes(t *testing.T) {
 	ctx := context.Background()
 	started := time.Now()

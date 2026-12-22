@@ -29,6 +29,7 @@ import (
 // a registration, with its body - passes through, and so does a listener's refusal, a refill's
 // 503 with its Retry-After. A pad at or below the listener's own count adds nothing.
 func TestTheRosterFrontPadsTheListenersAnswerAndPassesTheRest(t *testing.T) {
+	t.Parallel()
 	var fixture []listenerwire.SessionInfo
 	if err := json.Unmarshal(rosterFrontFixture, &fixture); err != nil {
 		t.Fatal(err)
@@ -149,6 +150,7 @@ func TestTheRosterFrontPadsTheListenersAnswerAndPassesTheRest(t *testing.T) {
 // them, then synthetic ones that decode as the fixture's copies, with a Content-Length that is its
 // length.
 func TestTheRosterFrontsSyntheticSessionsHeartbeatOnceEachCycle(t *testing.T) {
+	t.Parallel()
 	var fixture []listenerwire.SessionInfo
 	if err := json.Unmarshal(rosterFrontFixture, &fixture); err != nil {
 		t.Fatal(err)
