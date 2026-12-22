@@ -11,7 +11,6 @@
 // refusal, once for the session across passes.
 
 import { afterAll, beforeAll, describe, expect, jest, test } from "bun:test";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { recordTimers } from "@legion/test-fixtures/timer-record";
 import { type ConnectionOptions, connect, Events, type NatsConnection } from "nats";
@@ -767,14 +766,10 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
   };
 }
 
-/** The outage hook's own guard: Bun's kill of the hook and the outage clock's waits end at it. */
-const OUTAGE_GUARD_MS = 90_000;
-
 describe("broker-token sessions a hub refuses three times each and then admits, on real nats.js", () => {
   const fixture: OutageFixture = { hub: undefined, connections: [] };
   let outage: Outage | undefined;
   beforeAll(async () => {
-    useRowGuard(OUTAGE_GUARD_MS);
     jest.useFakeTimers();
     const time = outageClock();
     try {
@@ -783,7 +778,7 @@ describe("broker-token sessions a hub refuses three times each and then admits, 
       time.stop();
       jest.useRealTimers();
     }
-  }, OUTAGE_GUARD_MS);
+  }, 90_000);
   afterAll(async () => {
     for (const connection of fixture.connections) {
       await connection.close().catch(() => {});

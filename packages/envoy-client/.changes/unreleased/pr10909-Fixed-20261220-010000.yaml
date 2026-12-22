@@ -3,8 +3,7 @@ body: |-
   CI result tests wait for positive log and exit-marker observations until the row's deadline.
   Every way out of the gated step's release stops its process group, each wait for the step ends
   at the row's deadline, and the first error is the one thrown; output-read failures are observed
-  without replacing the caller's promise. The two-copy delivery row waits for both copies under
-  its command's guard, and the redial outage's waits end at its hook's own guard.
+  without replacing the caller's promise.
 time: 2026-12-20T01:00:00Z
 custom:
   Issue: pr10909
