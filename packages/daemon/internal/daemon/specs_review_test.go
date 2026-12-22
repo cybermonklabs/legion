@@ -1078,8 +1078,8 @@ type commitsBetweenReads struct {
 	done   bool
 }
 
-func (c *commitsBetweenReads) MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*record.PullRequest, error) {
-	pr, err := c.Store.MergePullRequestRow(ctx, tx, issue)
+func (c *commitsBetweenReads) MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue, task string) (*record.PullRequest, error) {
+	pr, err := c.Store.MergePullRequestRow(ctx, tx, issue, task)
 	if !c.done && len(c.writes) > 0 {
 		c.done = true
 		writeRecords(c.t, c.pool, c.writes...)

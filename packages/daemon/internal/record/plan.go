@@ -151,6 +151,12 @@ type PlanVersion struct {
 	GivenAt       time.Time
 	EarlierGivers []claim.Token
 	Added         []string
+	// NeedsUnrecorded marks a version stored before intake recorded the needs of a plan's tasks
+	// (issue_plans.needs_unrecorded, store migration 20261222060122_plan_needs_recorded): the
+	// version in force of its generation at the upgrade with two or more task rows and every needs
+	// array empty. No later writer marks a version (PutPlan writes false), and a carry copies the
+	// mark (CarryPlan), so the hold of such a plan (HoldPlanSinks) holds it alone.
+	NeedsUnrecorded bool
 }
 
 // Givers is every owner that gave v, the giver the store added last (GivenBy) first, and none for a
@@ -620,8 +626,8 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 }
 
 // Sinks is each task of p that no task of p needs (plan.Sinks), in id order: none where p is nil
-// or holds no task. A plan the daemon carries out holds exactly one, or one that takes its issue's
-// merge (MergingTask, SinksHold).
+// or holds no task. Each of them that has work merges by itself (TaskMerges), beside each task that
+// says it merges.
 func (p *StoredPlan) Sinks() []string {
 	if p == nil {
 		return nil
@@ -638,68 +644,26 @@ func sinksOf(tasks []PlanTask) []string {
 	return plan.Sinks(shape)
 }
 
-// MergingTask is the task of p whose work is the issue's that merges (MergingTaskOf): none where p
-// is nil. It is the one rule by which the record reads the task that merges: the read of an issue's
-// merge pull request (MergePullRequest), the task that takes the issue's branch before its start
-// (takesIssueBranch), the merge a clear saves (clearedMerge) and the line of each task (Line), whose
-// retro and merge are that task's alone (Running, and the workflow's walk of each task,
-// Walk.Merges).
-func (p *StoredPlan) MergingTask() (string, bool) {
-	if p == nil {
-		return "", false
-	}
-	return MergingTaskOf(p.Tasks)
-}
-
-// MergingTaskOf is the task of a plan of tasks whose work is the issue's that merges: the one task
-// no task needs (plan.Sinks), whatever the plan's count of tasks. Of a plan of more than one such
-// task, which intake refuses (plan.Supported) and only rows written past the plan's writers hold,
-// it is the one of them that stands at its merge, running, held or done there, where every other
-// one is done or left: its merge is under way or taken and nothing else of the plan will merge, so
-// the issue's merge is that task's, and a merged pull request of it moves the issue on. It is none
-// (false) where the plan holds no task, where none of several such tasks stands at its merge, where
-// two do, or where another still has work, and such a plan holds its issue until its change has
-// merged (SinksHold).
-func MergingTaskOf(tasks []PlanTask) (string, bool) {
-	sinks := sinksOf(tasks)
-	if len(sinks) == 1 {
-		return sinks[0], true
-	}
-	merging := ""
-	for _, task := range tasks {
-		if !slices.Contains(sinks, task.Task) {
-			continue
-		}
-		switch {
-		case task.Place.Kind == PlaceMerge && merging == "":
-			merging = task.Task
-		case task.Place.Kind == PlaceMerge, task.State != TaskDone && task.State != TaskLeft:
-			return "", false
-		}
-	}
-	return merging, merging != ""
-}
-
 // VerifyingTask is the task of p the issue's verifying stands over, as the workflow core's loader
 // reads it while the issue's close waits (corerun/workflowcore's line.verifiesOver): the done task
 // the record names so (PlanTask.VerifyingOver, which every entry into verifying writes), else the
 // done task at its merge place, where the merge's move into verifying leaves its task, else, only on
-// rows that name no task (a release before the name, or an older daemon after its migration), the
-// plan's one task no task needs (MergingTask) where it is done. It answers none (false) where no
-// task fits, as where such a daemon's version moved the sink off the done tasks, which the loader
-// reads as no task verifying. It is the one rule by which a reader names the task a held task waits
-// for: the state's waitsFor of a task that waits for the verifying (projection) and the completion
-// refusal of such a task (api's attestationWaitingMessage), never the plan's sink, which a version
-// that adds a task needing the task the verifying stands over moves. The loader's one other
-// reading, a task whose own pull request merged as the issue's work, is of pull request rows that p
-// does not hold.
+// rows that name no task (a release before the name, or an older daemon after its migration, each
+// of which merged one task alone), the plan's one task no task needs where it is done. It answers
+// none (false) where no task fits, as where such a daemon's version moved the sink off the done
+// tasks, which the loader reads as no task verifying. It is the one rule by which a reader names the
+// task a held task waits for: the state's waitsFor of a task that waits for the verifying
+// (projection) and the completion refusal of such a task (api's attestationWaitingMessage), never
+// the plan's sink, which a version that adds a task needing the task the verifying stands over
+// moves. The loader's one other reading, a task whose own pull request merged as the issue's work,
+// is of pull request rows that p does not hold.
 func (p *StoredPlan) VerifyingTask() (string, bool) {
 	named := slices.ContainsFunc(p.Tasks, func(task PlanTask) bool { return task.VerifyingOver })
-	merging, one := p.MergingTask()
+	sinks := p.Sinks()
 	for _, over := range []func(PlanTask) bool{
 		func(task PlanTask) bool { return task.VerifyingOver },
 		func(task PlanTask) bool { return task.Place.Kind == PlaceMerge },
-		func(task PlanTask) bool { return !named && one && task.Task == merging },
+		func(task PlanTask) bool { return !named && len(sinks) == 1 && task.Task == sinks[0] },
 	} {
 		if at := slices.IndexFunc(p.Tasks, func(task PlanTask) bool { return task.State == TaskDone && over(task) }); at >= 0 {
 			return p.Tasks[at].Task, true
@@ -709,9 +673,10 @@ func (p *StoredPlan) VerifyingTask() (string, bool) {
 }
 
 // BaseOf returns the base of a task's pull request: the default branch for a task with no needs,
-// the task that merges and a task with no step of the type implementation, the need's branch for a
-// task with one need, and the task's join branch (JoinBranchOf) for any other. A task the plan
-// does not hold, or a need of the task it does not hold, is an error naming it.
+// a task that merges by itself (TaskMerges) and a task with no step of the type implementation,
+// the need's branch for a task with one need, and the task's join branch (JoinBranchOf) for any
+// other. A task the plan does not hold, or a need of the task it does not hold, is an error naming
+// it.
 func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 	task, ok := p.TaskOf(id)
 	if !ok {
@@ -727,9 +692,8 @@ func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 			first = need
 		}
 	}
-	merging, _ := p.MergingTask()
 	switch {
-	case len(task.Needs) == 0 || id == merging || !p.Implements(id):
+	case len(task.Needs) == 0 || p.TaskMerges(task) || !p.Implements(id):
 		return issue.DefaultBranch, nil
 	case len(task.Needs) == 1:
 		return first.BranchOf(issue.Key), nil
@@ -769,9 +733,8 @@ func OwnersRetro(steps []PlanStep) bool {
 // other task that has not started was given no branch, and its first start can give it another
 // than the issue's, so it holds none: no pull request on the issue's branch is its own before
 // then. A started task holds the branch before one that has not. In the daemon a row of a started
-// task holds no branch only for that task of the release before, which ran plans of one task
-// (plan.Supported); where several such started tasks hold the branch, it is no one task's, and the
-// answer is none.
+// task holds no branch only for that task of the release before, which ran plans of one task;
+// where several such started tasks hold the branch, it is no one task's, and the answer is none.
 func (p StoredPlan) TaskOfBranch(issue Issue, repo, branch string) (string, bool) {
 	if branch == "" || !inIssueRepository(issue, repo) {
 		return "", false
@@ -784,7 +747,6 @@ func (p StoredPlan) TaskOfBranch(issue Issue, repo, branch string) (string, bool
 	if branch != claim.IssueBranch(issue.Key) {
 		return "", false
 	}
-	merging, merges := p.MergingTask()
 	var started, takes string
 	var starts int
 	for _, task := range p.Tasks {
@@ -793,7 +755,7 @@ func (p StoredPlan) TaskOfBranch(issue Issue, repo, branch string) (string, bool
 		}
 		if !task.unstarted() {
 			started, starts = task.Task, starts+1
-		} else if takesIssueBranch(task, merging, merges) {
+		} else if takesIssueBranch(p.Tasks) {
 			takes = task.Task
 		}
 	}
@@ -833,14 +795,13 @@ func inIssueRepository(issue Issue, repo string) bool {
 	return of == "" || strings.EqualFold(repo, of)
 }
 
-// takesIssueBranch says whether task, a task of a plan whose task that merges is merging (ok false
-// where it holds none, StoredPlan.MergingTask), takes the issue's own branch at its first start
-// before any other task can start: it is the task that merges and needs none, so it is the whole
-// of the issue's work and its first start is the generation's first, which AssignTaskBranch gives
-// the issue's branch. A plan whose task that merges needs another starts that other first, and
-// which of its tasks starts first is not known before then.
-func takesIssueBranch(task PlanTask, merging string, ok bool) bool {
-	return ok && merging == task.Task && len(task.Needs) == 0
+// takesIssueBranch says whether the task of tasks, a plan's tasks, that has not started takes the
+// issue's own branch at its first start before any other task can start: the plan holds that one
+// task alone, so it is the whole of the issue's work and its first start is the generation's
+// first, which AssignTaskBranch gives the issue's branch. Of a plan of several tasks, which of them
+// starts first is not known before then.
+func takesIssueBranch(tasks []PlanTask) bool {
+	return len(tasks) == 1
 }
 
 // unstarted says whether t has not started its work: it waits, or a stop took it before its first
@@ -880,7 +841,7 @@ func (t *PlanTask) Block() plan.Task {
 
 // Line is the line of phases a task on steps walks (plan.Line): the phase each step's role runs
 // as (plan.RunsAs) in the steps' order, step for a role the deployment defines, then the retro and
-// the merge where the task merges (merges: it is its plan's task that merges, MergingTask). A run
+// the merge where the task merges (merges: it merges by itself, StoredPlan.MergesTask). A run
 // whose row of run_retros holds retro_beside_merge false, or that has no such row, walks it to its
 // end. The line of the retro beside the merge, the steps then the merge alone, is the workflow's
 // (Walk.walkLine), its one reader: no reader here reads it otherwise, since PlaceOn answers the
@@ -1190,7 +1151,7 @@ func (s *Postgres) PlanRoleDefinitions(ctx context.Context, tx pgx.Tx, issue str
 	return roles, nil
 }
 
-const planVersionColumns = `issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers`
+const planVersionColumns = `issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers, needs_unrecorded`
 
 // planRetroBesideMerge is the run's line, which Plan and PlansOf both read, so they cannot drift.
 const planRetroBesideMerge = `coalesce((select run_retros.retro_beside_merge from run_retros
@@ -1741,8 +1702,9 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			where issue = $1 and generation = $3 and generation <> $2 and step_wait = '`+string(StepWaitAgent)+`'`)
 	}
 	for _, statement := range append([]string{
-		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers, added)
-			select issue, $3, version, source, artifact_id, given_by, given_at, earlier_givers, added from issue_plans where issue = $1 and generation = $2`,
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers, added, needs_unrecorded)
+			select issue, $3, version, source, artifact_id, given_by, given_at, earlier_givers, added, needs_unrecorded
+			from issue_plans where issue = $1 and generation = $2`,
 		tasks,
 		`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent, together)
 			select issue, $3, task, position, role, type, agent_key, agent, together
@@ -2128,7 +2090,8 @@ type planVersionScan struct {
 }
 
 func (s *planVersionScan) targets() []any {
-	return []any{&s.read.Issue, &s.generation, &s.read.Version, &s.read.Source, &s.read.ArtifactID, &s.givenBy, &s.read.GivenAt, &s.earlier}
+	return []any{&s.read.Issue, &s.generation, &s.read.Version, &s.read.Source, &s.read.ArtifactID, &s.givenBy, &s.read.GivenAt, &s.earlier,
+		&s.read.NeedsUnrecorded}
 }
 
 func (s *planVersionScan) version() PlanVersion {

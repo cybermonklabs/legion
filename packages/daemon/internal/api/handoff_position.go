@@ -254,7 +254,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			case pos.taskID.String() != "":
 				pos.pullRequest, err = s.records.PullRequestRowOfTask(ctx, tx, pos.taskID)
 			default:
-				pos.pullRequest, err = s.records.MergePullRequestRow(ctx, tx, key)
+				pos.pullRequest, err = s.records.MergePullRequestRow(ctx, tx, key, "")
 			}
 			if err != nil {
 				return err
@@ -378,9 +378,8 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 		if task, ok := completingTask(stored, run, ran); !ok {
 			pos.noStep = true
 		} else {
-			merging, merges := stored.MergingTask()
 			pos.task, pos.taskID, pos.taskState, pos.branch, counts = task.Task, task.ID, task.State, task.BranchOf(key), task.Counts
-			pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], merges && task.Task == merging
+			pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], stored.MergesTask(task.Task)
 			// A completion is keyed and judged where its task stands, whatever the plan's
 			// count of tasks, by the rule the workflow reads its task's standing with
 			// (workflow's TaskScope.standing, over record.StandingOfTask), on the line that
@@ -473,13 +472,16 @@ func servedRetroEntry(c supervise.Claim) (uint64, int64) {
 // completingTask is the task of stored whose step a completion is of. Where ran is true, it is the
 // task of run, the run the caller read for the completing claim (record.Store.RunOfClaim): that
 // claim's open run at the issue's generation, else its latest run there, which a completion reports
-// that arrives after its run ended or its task was stopped. Where ran is false, it is the task that
-// merges (record.StoredPlan.MergingTask). ok is false where that task is not a task of stored: the
-// completion is of no step of the plan.
+// that arrives after its run ended or its task was stopped. Where ran is false, it is the plan's one
+// task that merges by itself (record.StoredPlan.MergingTasks). ok is false where that task is not a
+// task of stored, or several tasks merge: the completion is of no step of the plan.
 func completingTask(stored *record.StoredPlan, run record.Run, ran bool) (record.PlanTask, bool) {
 	id := run.Ref.Task().String()
 	if !ran {
-		id, _ = stored.MergingTask()
+		id = ""
+		if merging := stored.MergingTasks(); len(merging) == 1 {
+			id = merging[0]
+		}
 	}
 	return stored.TaskOf(id)
 }

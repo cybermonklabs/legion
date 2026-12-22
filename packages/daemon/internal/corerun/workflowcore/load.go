@@ -874,7 +874,7 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, store
 	row, ok := stored.TaskOf(task)
 	switch {
 	case stored == nil:
-		return c.store.MergePullRequestRow(ctx, tx, issue)
+		return c.store.MergePullRequestRow(ctx, tx, issue, "")
 	case !ok:
 		return nil, nil
 	}

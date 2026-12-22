@@ -616,7 +616,7 @@ func (r *ownerStepsRig) restartStateOf(key string) restartState {
 		if got.retro, err = r.records.RetroOfTask(ctx, tx, record.TaskRetroKey{Issue: key, Generation: issue.Generation, Task: "a"}); err != nil {
 			return err
 		}
-		got.pull, err = r.records.MergePullRequestRow(ctx, tx, key)
+		got.pull, err = r.records.MergePullRequestRow(ctx, tx, key, "")
 		return err
 	}); err != nil {
 		r.t.Fatalf("read the restart identity of %s: %v", key, err)

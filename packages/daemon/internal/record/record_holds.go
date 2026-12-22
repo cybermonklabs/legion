@@ -56,22 +56,20 @@ const HoldTaskStopped HoldReason = "task-stopped"
 const HoldForChildren HoldReason = "children"
 
 // HoldPlanSinks is the hold of an issue whose change has not merged (ChangeMerged) and whose plan
-// of its generation is two or more tasks with every stored needs array empty (NeedsUnrecorded),
-// with no one task that merges (SinksHold, MergingTaskOf: not one standing at its merge with every
-// other done). No writer of this release stores such a plan, since intake holds a plan of two or
-// more tasks to one task that no task needs (plan.Supported), so this release holds it. Every task
-// of such a plan is needed by no task, and this release takes an issue's merge only from the one
-// such task, so its work would end done with no merge, or each task passed with no merge to wait
-// for. At merging, such a plan has two tasks at their merges, or one there while another has work:
-// the hold starts no merger, and a pull request of one of them that merges anyway moves that task
-// alone on (workflow's takeHeldTaskMerge). It holds its issue at the daemon's
-// boot, at the load of its state and at a carry of it (Store.CarryPlan), and the workflow core steps
-// none of its work. Its architect is told the plan's version and the version that ends the hold
-// (PlanSinksWords). Any later version intake takes records the needs of a plan of two or more tasks,
-// or holds one task, so it ends the hold: the issue's standing derives from its tasks again. A plan
-// whose needs are recorded is not held, whatever number of its tasks no task needs: intake holds
-// such a version to one (plan.Supported), and the work that makes several legal keeps this hold. The
-// wire value names the release that first took it: plan-sinks.
+// in force at its generation is a version stored before intake recorded the needs of a plan's tasks
+// (StoredPlan.NeedsUnrecorded, the mark store migration 20261222060122_plan_needs_recorded writes
+// once), with no one task that takes the issue's merge (SinksHold, HeldPlanTakesMerge: not one
+// standing at its merge with every other done). Such a plan's needs arrays are all empty because
+// they were never written, so the daemon cannot tell which of its tasks merge by themselves: read as
+// stored, each would. At merging, such a plan has two tasks at their merges, or one there while
+// another has work: the hold starts no merger, and a pull request of one of them that merges anyway
+// moves that task alone on (workflow's takeHeldTaskMerge). It holds its issue at the daemon's boot,
+// at the load of its state and at a carry of it (Store.CarryPlan, which copies the mark), and the
+// workflow core steps none of its work. Its architect is told the plan's version and that a new
+// version ends the hold (PlanSinksWords). No writer marks a version, so any later version intake
+// takes ends the hold: the issue's standing derives from its tasks again. A plan intake took, of any
+// number of tasks with or without needs, is never held. The wire value names the release that first
+// took it: plan-sinks.
 const HoldPlanSinks HoldReason = "plan-sinks"
 
 // ChangeUnmerged says whether an issue that stands at at with hold has not merged its change: it
@@ -100,72 +98,63 @@ func ChangeMerged(issue Issue) bool {
 	return issue.OwnState == IssueVerifying || issue.OwnState == IssueDone
 }
 
-// NeedsUnrecorded says whether tasks, the tasks of one version of a plan, each with its needs
-// (needs), are the shape the hold of a plan's unrecorded needs holds (HoldPlanSinks): two or more
-// tasks, and no needs among them. A plan of one task records no needs and needs none, and no
-// writer of this release stores a plan of two or more tasks without needs, since intake holds it to
-// one task that no task needs (plan.Supported). It reads no plan source, and it holds rows of this
-// shape whatever their source: an omitted needs value and an empty one are stored alike
-// (plan_tasks.needs is text[] not null default '{}').
-func NeedsUnrecorded[T any](tasks []T, needs func(T) []string) bool {
-	if len(tasks) < 2 {
-		return false
-	}
-	for _, task := range tasks {
-		if len(needs(task)) > 0 {
-			return false
-		}
-	}
-	return true
-}
-
-// NeedsUnrecorded says whether p's tasks are the shape the hold of a plan's unrecorded needs holds
-// (NeedsUnrecorded): two or more task rows, and every needs array empty. A run with no plan rows
-// holds none.
+// NeedsUnrecorded says whether p, a plan in force, is a version stored before intake recorded the
+// needs of a plan's tasks (PlanVersion.NeedsUnrecorded), which the hold of a plan's unrecorded needs
+// holds (HoldPlanSinks). A run with no plan rows holds none.
 func (p *StoredPlan) NeedsUnrecorded() bool {
-	return p != nil && NeedsUnrecorded(p.Tasks, func(task PlanTask) []string { return task.Needs })
+	return p != nil && p.Version.NeedsUnrecorded
 }
 
 // SinksHold says whether issue, whose plan in force at its generation is stored, is held for that
 // plan's unrecorded needs (HoldPlanSinks), and answers the plan's tasks, each needed by no task: a
-// plan of two or more tasks with every stored needs array empty (StoredPlan.NeedsUnrecorded) with
-// no one task that merges (StoredPlan.MergingTask), of an issue whose change has not merged
-// (ChangeMerged), at merging included (LEGION's ruling of 2026-12-20). A plan whose needs are
-// recorded is never held, whatever number of its tasks no task needs. Such a plan of which one task
-// stands at its merge and every other is done gives that one the issue's merge (MergingTaskOf), so
-// its issue is not held and a merged pull request of it moves the issue on; an issue in verifying
-// or at done is left as it stands.
+// version stored before intake recorded needs (StoredPlan.NeedsUnrecorded) with no one task that
+// takes the issue's merge (HeldPlanTakesMerge), of an issue whose change has not merged
+// (ChangeMerged), at merging included (LEGION's ruling of 2026-12-20). A plan intake took is never
+// held, whatever number of its tasks merge. Such a plan of which one task stands at its merge and
+// every other is done gives that one the issue's merge, so its issue is not held and a merged pull
+// request of it moves the issue on; an issue in verifying or at done is left as it stands.
 func SinksHold(issue Issue, stored *StoredPlan) ([]string, bool) {
-	if stored == nil || ChangeMerged(issue) || !stored.NeedsUnrecorded() {
-		return nil, false
-	}
-	if _, merges := stored.MergingTask(); merges {
+	if stored == nil || ChangeMerged(issue) || !stored.NeedsUnrecorded() ||
+		HeldPlanTakesMerge(stored.Tasks, func(task PlanTask) (TaskPlace, TaskState) { return task.Place, task.State }) {
 		return nil, false
 	}
 	return stored.Sinks(), true
 }
 
+// HeldPlanTakesMerge says whether tasks, the tasks of a plan whose needs were not recorded
+// (StoredPlan.NeedsUnrecorded), give the issue's merge to one of them, where
+// stands says where a task stands and in what state: one stands at its merge, running, held or done
+// there, and every other is done or left, so its merge is under way or taken and nothing else of
+// the plan will merge. It is the one rule of that exception to the hold (SinksHold, and the
+// workflow's sinksHeld over its walks).
+func HeldPlanTakesMerge[T any](tasks []T, stands func(T) (TaskPlace, TaskState)) bool {
+	atMerge := 0
+	for _, task := range tasks {
+		place, state := stands(task)
+		switch {
+		case place.Kind == PlaceMerge:
+			atMerge++
+		case state != TaskDone && state != TaskLeft:
+			return false
+		}
+	}
+	return atMerge == 1
+}
+
 // PlanSinksWords is what the hold of issue for the unrecorded needs of stored, its plan, says
-// (HoldPlanSinks): the version of the plan, its tasks (sinks: with no needs recorded, each is
-// needed by no task), and the version that ends the hold, which its architect registers. It names
-// a version the plan's rules take: one that keeps every task of stored with its steps and no
-// needs, which a later version may not change for a task that started (plan.RunningChange) or
-// finished (intake.FinishedTask), and adds one task that needs every one of sinks, so that task
-// alone is needed by no task. The needs are the rows' own, never the plan document's, whatever its
-// blocks say. The held notice to the architect carries it with what the hold does to the agents'
-// reports (PlanSinksNoticeWords), and the refusal of a completion with what its worker does
-// (PlanSinksHeldInstruction).
+// (HoldPlanSinks): the version of the plan, its tasks (sinks: with no needs recorded, each reads as
+// needed by no task), and that a new version its architect registers ends the hold. A later version
+// may change only the text of a task that started (plan.RunningChange) and nothing of a task that
+// finished (intake.FinishedTask). The held notice to the architect carries it with what the hold
+// does to the agents' reports (PlanSinksNoticeWords), and the refusal of a completion with what its
+// worker does (PlanSinksHeldInstruction).
 func PlanSinksWords(issue string, stored *StoredPlan, sinks []string) string {
-	return fmt.Sprintf("Version %d of the plan of %s at generation %d holds %d tasks (%s) and records no needs for any of them. "+
-		"This release takes an issue's merge "+
-		"only from the one task of its plan that no task needs, so it cannot tell which task of this plan merges. Legion holds %s "+
-		"and steps none of its work until its architect registers a new version of the plan (register_plan) that keeps every task "+
-		"of version %d with its steps and no needs, even where the plan's document names needs for them, and adds one new task "+
-		"that needs %s, so that new task alone is needed by no task. A later version can change only the text of a task that has "+
-		"started, and nothing of a task that is done, so a version that gives one of them needs is refused. That version ends "+
-		"the hold.",
-		stored.Version.Version, issue, stored.Version.Generation, len(stored.Tasks), strings.Join(sinks, ", "), issue,
-		stored.Version.Version, strings.Join(sinks, " and "))
+	return fmt.Sprintf("Version %d of the plan of %s at generation %d holds %d tasks (%s) and was stored before Legion recorded "+
+		"the needs of a plan's tasks, so Legion cannot tell which of them need which, or which merge by themselves. Legion holds %s "+
+		"and steps none of its work until its architect registers a new version of the plan (register_plan), whose needs Legion "+
+		"records; each task that no task needs then merges as its own pull request. A later version can change only the text of a "+
+		"task that has started, and nothing of a task that is done. That version ends the hold.",
+		stored.Version.Version, issue, stored.Version.Generation, len(stored.Tasks), strings.Join(sinks, ", "), issue)
 }
 
 // PlanSinksNoticeWords is the held notice's summary for the hold words says (PlanSinksWords): the
@@ -293,11 +282,10 @@ func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
 	if stored == nil {
 		return nil
 	}
-	merging, _ := stored.MergingTask()
 	var held []HeldTask
 	for _, task := range stored.Tasks {
 		steps := stored.Steps[task.Task]
-		at, hold := StandingOfTask(issue, task, Line(steps, task.Task == merging))
+		at, hold := StandingOfTask(issue, task, Line(steps, stored.MergesTask(task.Task)))
 		if at != phase.Held || hold == nil {
 			continue
 		}

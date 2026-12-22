@@ -485,13 +485,16 @@ type keptPulls struct {
 // keptSQL narrows a clear's delete of the pull requests to the rows not of keptPulls ($2, $3).
 const keptSQL = " and (lower(repo), number::bigint) not in (select r, n from unnest($2::text[], $3::bigint[]) as kept(r, n))"
 
-// keptAtMerge is the own pull request of each member of tree that stands at its merge (StandsIn,
-// the reading the workflow's judge of a merge wait takes, awaitsMerge) and that is not open: the
-// row the merging task's run names, else the one the record ranks its own (MergeRunPullRequestRow,
-// which the workflow's merge reads as the issue's merge). A tree clear keeps it (ClearTreeGeneration):
-// the member keeps its generation and still stands at its merge, so its merge or close is the
-// task's, as an earlier run's clear keeps it (workflow's earlierRunChange). The root is re-admitted
-// at the generation the clear starts and stands at no merge of the old one.
+// keptAtMerge is the own pull request of each task of each member of tree that stands at its merge
+// and that is not open: of a member with no plan rows that stands in merging (StandsIn, the reading
+// the workflow's judge of a merge wait takes, awaitsMerge), its one task's, and of a member with a
+// plan, each task of it that merges by itself (StoredPlan.MergesTask) and stands, running or held,
+// at its merge place; the row that task's run names, else the one the record ranks its own
+// (MergeRunPullRequestRow, which the workflow's merge reads as that task's merge). A tree clear
+// keeps it (ClearTreeGeneration): the member keeps its generation and the task still stands at its
+// merge, so its merge or close is the task's, as an earlier run's clear keeps it (workflow's
+// earlierRunChange). The root is re-admitted at the generation the clear starts and stands at no
+// merge of the old one.
 func (s *Postgres) keptAtMerge(ctx context.Context, tx pgx.Tx, tree string) (keptPulls, error) {
 	issues, err := s.TreeIssues(ctx, tx, tree)
 	if err != nil {
@@ -499,16 +502,33 @@ func (s *Postgres) keptAtMerge(ctx context.Context, tx pgx.Tx, tree string) (kep
 	}
 	kept := keptPulls{repos: []string{}, numbers: []int64{}}
 	for _, issue := range issues {
-		if issue.Key == tree || !StandsIn(issue, phase.Merging) {
+		if issue.Key == tree {
 			continue
 		}
-		pr, err := s.MergeRunPullRequestRow(ctx, tx, issue.Key)
+		plan, err := s.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
-			return keptPulls{}, fmt.Errorf("read the own pull request of %s, which stands at its merge: %w", issue.Key, err)
+			return keptPulls{}, err
 		}
-		if pr != nil && pr.State != PullRequestOpen {
-			kept.repos = append(kept.repos, strings.ToLower(pr.Repo))
-			kept.numbers = append(kept.numbers, int64(pr.Number))
+		var atMerge []string
+		switch {
+		case plan == nil && StandsIn(issue, phase.Merging):
+			atMerge = []string{""}
+		case plan != nil:
+			for _, task := range plan.Tasks {
+				if task.Place.Kind == PlaceMerge && task.State.RunningOrHeld() && plan.MergesTask(task.Task) {
+					atMerge = append(atMerge, task.Task)
+				}
+			}
+		}
+		for _, task := range atMerge {
+			pr, err := s.MergeRunPullRequestRow(ctx, tx, issue.Key, task)
+			if err != nil {
+				return keptPulls{}, fmt.Errorf("read the own pull request of %s, whose task %q stands at its merge: %w", issue.Key, task, err)
+			}
+			if pr != nil && pr.State != PullRequestOpen {
+				kept.repos = append(kept.repos, strings.ToLower(pr.Repo))
+				kept.numbers = append(kept.numbers, int64(pr.Number))
+			}
 		}
 	}
 	return kept, nil
@@ -535,20 +555,20 @@ func (s *Postgres) keptAtMerge(ctx context.Context, tx pgx.Tx, tree string) (kep
 // in an order nothing fixes. The one row saved is the same in any order (clearedMerge): the newest
 // merge of the issue's set, as the move into verifying takes the merge snapshot (workflow's
 // newestMergeOfRun), by the moment GitHub made it (CompareMergeTimes: its merged_at, else the
-// moment GitHub last changed the pull request). A merge of the set is a row on the branch
-// of the task that merges in the plan of the generation the clear leaves (StoredPlan.MergingTask,
-// as MergePullRequest reads it), or, where that generation has no plan rows, on the issue's own
-// branch in its repository (StoredPlan.HoldsBranch); the task's own row where it merged as its
+// moment GitHub last changed the pull request). A merge of the set is a row on the branch of a task
+// that merges by itself in the plan of the generation the clear leaves (StoredPlan.MergesTask, as
+// MergePullRequest reads it), or, where that generation has no plan rows, on the issue's own branch
+// in its repository (StoredPlan.HoldsBranch); each such task's own row where it merged as its
 // task's own (PullRequest.MergedAsOwn), as the shared rule takes it among every row of the issue,
 // open ones and those the clear keeps included, by that plan (ownPullRequest), which, of an issue
 // with no plan rows, can stand on another branch of its repository; and a row the issue links on no
-// task's branch. A row of another task of the plan, or one neither held nor linked, is no merge of
-// the set. Of a generation with plan rows it is never saved, so a sibling task's externally merged
-// pull request is no merge of the issue, and a clear that deletes no merge of the set saves no
-// snapshot; of a generation with no plan rows it is saved only where the clear deletes no merge of
-// the set. At one moment the task's
-// own row is the newer, then the higher number, then the repository's name: that row alone where
-// it merged as its task's own, and every row on the branch of the task that merges where none did.
+// task's branch. A row of a task of the plan that does not merge by itself, or one neither held nor
+// linked, is no merge of the set. Of a generation with plan rows it is never saved, so a pull request
+// of such a task merged outside the plan is no merge of the issue, and a clear that deletes no merge
+// of the set saves no snapshot; of a generation with no plan rows it is saved only where the clear
+// deletes no merge of the set. At one moment a task's own row is the newer, then the higher number,
+// then the repository's name: that row alone where it merged as its task's own, and every row on
+// the branch of a task that merges where none of that task's did.
 // That generation is generation for issue key and the current one for every other issue: a
 // re-admission writes its root's next generation before its tree's clear and passes the one before
 // (ClearTreeGeneration, admit's readmit), and a next change, written before its clear too, passes
@@ -652,10 +672,9 @@ func (s *Postgres) clearedMerge(ctx context.Context, tx pgx.Tx, rows []clearedRo
 	if plan == nil && len(rows) == 1 {
 		return rows[0], true, nil
 	}
-	var merging string
-	var merges bool
+	var merging []string
 	if plan != nil {
-		merging, merges = plan.MergingTask()
+		merging = plan.MergingTasks()
 	}
 	// taskOf is the task of the plan whose branch row stands on, none for every row of a
 	// generation with no plan rows.
@@ -665,38 +684,45 @@ func (s *Postgres) clearedMerge(ctx context.Context, tx pgx.Tx, rows []clearedRo
 		}
 		return plan.TaskOfBranch(issue, row.pr.Repo, row.pr.Branch)
 	}
-	// onMergingBranch says whether row stands on the branch of the task that merges, or, of a
-	// generation with no plan rows, on the issue's own branch in its repository.
+	// onMergingBranch says whether row stands on the branch of a task that merges by itself, or, of
+	// a generation with no plan rows, on the issue's own branch in its repository.
 	onMergingBranch := func(row clearedRow) bool {
 		if plan == nil {
 			return plan.HoldsBranch(issue, row.pr.Repo, row.pr.Branch)
 		}
 		task, held := taskOf(row)
-		return held && merges && task == merging
+		return held && slices.Contains(merging, task)
 	}
-	// recorded is the own pull request of the task that merges as the shared rule takes it
-	// (ownPullRequest) among every row of the issue, an open row and a row this clear does not
+	// recorded is, by task, the own pull request of each task that merges as the shared rule takes
+	// it (ownPullRequest) among every row of the issue, an open row and a row this clear does not
 	// delete included, each classified again by the plan of the generation the clear leaves
-	// (classify), where that row merged as its task's own (PullRequest.MergedAsOwn); nil where it
-	// did not, and then every row on the branch of the task that merges is its own
-	// (onMergingBranch).
-	var recorded *PullRequest
-	if plan == nil || merges {
+	// (classify), where that row merged as its task's own (PullRequest.MergedAsOwn); a task with no
+	// entry has none, and then every row on that task's branch is its own (onMergingBranch). The
+	// one task of a generation with no plan rows is "".
+	recorded := make(map[string]PullRequest)
+	owners := merging
+	if plan == nil {
+		owners = []string{""}
+	}
+	if len(owners) > 0 {
 		byIssue, err := issueRows(ctx, tx, []string{issue.Key}, fmt.Sprintf("read the pull requests of %s to find its own", issue.Key), "clearedMerge")
 		if err != nil {
 			return clearedRow{}, false, err
 		}
 		every := byIssue[issue.Key]
 		for at := range every {
-			every[at].classify(issue, plan)
+			every[at].classify(issue, plan, merging)
 		}
-		if at := ownPullRequest(every, merging); at >= 0 && every[at].MergedAsOwn {
-			recorded = &every[at].PullRequest
+		for _, task := range owners {
+			if at := ownPullRequest(every, task); at >= 0 && every[at].MergedAsOwn {
+				recorded[task] = every[at].PullRequest
+			}
 		}
 	}
 	own := func(row clearedRow) bool {
-		if recorded != nil {
-			return row.pr.Number == recorded.Number && strings.EqualFold(row.pr.Repo, recorded.Repo)
+		task, _ := taskOf(row)
+		if mine, ok := recorded[task]; ok {
+			return row.pr.Number == mine.Number && strings.EqualFold(row.pr.Repo, mine.Repo)
 		}
 		return onMergingBranch(row)
 	}

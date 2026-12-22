@@ -249,7 +249,7 @@ type assignmentRefusal struct{ code, message string }
 // OwnPullRequest).
 func (s *server) assignmentRefusalOf(ctx context.Context, tx pgx.Tx, issue string, repository ghrepo.Repository, number int) (
 	refusal *assignmentRefusal, own int, err error) {
-	ownRow, err := s.records.MergePullRequestRow(ctx, tx, issue)
+	ownRow, err := s.records.MergePullRequestRow(ctx, tx, issue, "")
 	if err != nil {
 		return nil, 0, err
 	}

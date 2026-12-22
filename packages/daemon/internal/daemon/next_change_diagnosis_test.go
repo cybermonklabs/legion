@@ -476,7 +476,7 @@ func nextChangeDiagnosisSnapshot(r *doneByChecksRig) nextChangeDiagnosisState {
 		if err := json.Unmarshal(issue.CloseWait, &state.wait); err != nil {
 			return err
 		}
-		if state.pull, err = r.records.MergePullRequestRow(ctx, tx, r.key); err != nil {
+		if state.pull, err = r.records.MergePullRequestRow(ctx, tx, r.key, ""); err != nil {
 			return err
 		}
 		if state.plan, err = r.records.Plan(ctx, tx, r.key, issue.Generation); err != nil {
