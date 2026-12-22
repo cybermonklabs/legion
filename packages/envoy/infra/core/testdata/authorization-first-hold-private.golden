@@ -18,6 +18,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "notifications.legion.*.state"}
       {"accounts": ["CLIENTS"], "service": "notifications.legion.*.agents.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.legion.*.controller"}
+      {"accounts": ["CLIENTS"], "service": "notifications.legion.*.reports"}
       {"accounts": ["CLIENTS"], "service": "notifications.ghostwispr.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.whatsapp.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.team.>"}
@@ -98,6 +99,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.state"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.agents.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.controller"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.reports"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.ghostwispr.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.whatsapp.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.team.>"}}

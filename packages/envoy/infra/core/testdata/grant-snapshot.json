@@ -100,6 +100,7 @@
           "operator/-/*",
           "probe/-/*",
           "consumer-age/-/*",
+          "consumer-drill/-/*",
           "capture-read/-/*"
         ],
         "clickhouse": true
