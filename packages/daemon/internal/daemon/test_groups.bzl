@@ -2549,7 +2549,7 @@ GROUPS = [
         "TestControllerTickOfABootedWorkflowNamesTheSilentWorker",
         "TestControllerTickReadsChildrenOfAnotherProject",
         "TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood",
-        "TestCountingLateFinalsWaitsForTheFactTurnWithoutHoldingAPoolConnection",
+        "TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection",
         "TestCustomReviewWorkKeepsTheWorkspaceUntilItsClaimRetires",
         "TestDaemonBootDeliversWorkWhenTheSavedSessionIsMissing",
         "TestDaemonBootRecoversACompletionWithNoWorkRevision",

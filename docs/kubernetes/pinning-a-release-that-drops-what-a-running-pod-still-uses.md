@@ -553,6 +553,11 @@ In the transaction that queues that write, the daemon reads whether the parent i
 A seed that the same event queued can run after the write and read the parent at work, so without this end such a wait would outlive the acceptance.
 A step already open on that approval stays open.
 
+cybermonklabs/legion#9231 adds the store migration `20261212082621_tree_locks` (the functions `legion_tree_scope`, `legion_take_trees` and `legion_take_exclusive`) and the `legion.yaml` key `fact_scope`, `tree` (the default) or `serial`, read once at boot.
+In #9231 the two values behave the same: every write the daemon makes takes the project barrier exclusive, as every earlier release took its one fact lock; `tree` lets writes of different issue trees run together only from the release that scopes facts to their trees (INFRA-9065 C3), and `serial` is then the way back to one write at a time without a rollback of the image.
+A rollback to an image before #9231 takes `fact_scope` out of `legion.yaml` before that image is pinned, since such an image refuses a key it does not know by name.
+It takes no step for the migration: no earlier release calls its functions, and the migration's way back, the last paragraph of its header, drops them, with the daemons stopped, where an operator wants them gone.
+
 To roll this release back, re-pin the earlier image: the release before this change, which is whichever release of `main` precedes this change's entry.
 `main` holds twelve contract entries before this change's: `20261125161436` (`role-identities`), `20261125181543` (`look-names-its-check`), `20261125211005` (`wake-due-earliest-moment`), `20261125174608` (`cyber-policy`), `20261125180842` (`launcher-workspace-read`), `20261125161152` (`gate-basis`), `20261125182642` (`agent-actions`), `20261125181047` (`p-0-bound`), `20261125170509` (`replaces`), `20261126071719` (`workspace-init-direct-clone`), `20261125170906` (`drop-unserved-state-keys`) and `20261125174131` (`state-seq`), in that merge order.
 The rollback image speaks contract 287, the contract of cybermonklabs/legion#4432, the release whose daemon publishes its state changes as events and whose Dispatch takes them in place of a minute poll.
