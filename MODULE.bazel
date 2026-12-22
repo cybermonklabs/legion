@@ -874,6 +874,13 @@ deb_package(
     package = "postgresql",
 )
 
+# Bubblewrap for tests that create their own user namespace, without a host install.
+deb_package(
+    name = "bubblewrap",
+    executables = {"bwrap": "usr/bin/bwrap"},
+    package = "bubblewrap",
+)
+
 # The bytes a test compares at the change base, LEGION_BASE_SHA, read in a repository keyed on it
 # (bazel/change_base.bzl), so the test reads them in the sandbox and its key holds them: the
 # clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to, the
