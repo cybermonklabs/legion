@@ -31,7 +31,7 @@ func TestTheUpgradeRecordsTheBootRelaunchOwedOfAClaim(t *testing.T) {
 	block := wayBackOf(t, relaunchOwedVersion, "the boot relaunch owed")
 	held := tmuxClaim("legion-LEGION-209-implementer")
 	held.RelaunchOwedAt = time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC)
-	if err := st.PutClaim(ctx, held); err != nil {
+	if _, err := st.PutClaim(ctx, held); err != nil {
 		t.Fatal(err)
 	}
 	if err := runWayBack(t, st, block); err != nil {
@@ -49,7 +49,7 @@ func TestTheUpgradeRecordsTheBootRelaunchOwedOfAClaim(t *testing.T) {
 	owed := time.Date(2026, 12, 20, 16, 0, 0, 0, time.UTC)
 	for _, at := range []time.Time{owed, {}} {
 		c.RelaunchOwedAt = at
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 		got, found, err := st.ReadClaim(ctx, c.Token)
@@ -105,7 +105,7 @@ func TestARollBackWithoutTheWayBackRelaunchesAStoppedClaimAtTheRollForward(t *te
 			c := tmuxClaim(token)
 			c.State, c.Locator = supervise.StateQueued, nil
 			c.RelaunchOwedAt = time.Date(2026, 12, 20, 16, 0, 0, 0, time.UTC)
-			if err := st.PutClaim(ctx, c); err != nil {
+			if _, err := st.PutClaim(ctx, c); err != nil {
 				t.Fatal(err)
 			}
 

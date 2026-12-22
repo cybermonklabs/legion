@@ -33,7 +33,7 @@ func TestALiveReadNamesTheClaimsTheDesiredStateCanStillWant(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: issue, Role: role,
+		if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: issue, Role: role,
 			Generation: 1, State: state, Session: "ses-" + string(token)}); err != nil {
 			t.Fatalf("seed the %s claim of %s: %v", state, issue, err)
 		}
@@ -46,7 +46,7 @@ func TestALiveReadNamesTheClaimsTheDesiredStateCanStillWant(t *testing.T) {
 	iced := put("LEGION-5", claim.RoleImplementer, supervise.StateQueued)
 	working := put("LEGION-3", claim.RoleTester, supervise.StateWorking)
 	controller := claim.ControllerToken("legion")
-	if err := st.PutClaim(ctx, supervise.Claim{Token: controller, Project: "legion", Role: claim.RoleController, Generation: 1,
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: controller, Project: "legion", Role: claim.RoleController, Generation: 1,
 		State: supervise.StateQueued, Session: "ses-controller"}); err != nil {
 		t.Fatalf("seed the queued controller: %v", err)
 	}

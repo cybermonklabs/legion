@@ -39,7 +39,7 @@ func newOwedRelaunchRig(t *testing.T) *ownedWaitRig {
 	r.sup, r.rt = r.boot()
 	row := supervise.Claim{Token: r.token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: 1, LaunchFrom: supervise.LaunchFrom{Origin: "asked"}}
-	if err := r.store.PutClaim(r.ctx, row); err != nil {
+	if _, err := r.store.PutClaim(r.ctx, row); err != nil {
 		t.Fatalf("store the unfinished launch: %v", err)
 	}
 	if _, err := r.sup.restore(r.ctx, []supervise.Claim{row}); err != nil {

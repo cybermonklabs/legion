@@ -36,7 +36,7 @@ func taskTextHarness(t *testing.T, answer *taskTextAnswer) *harness {
 	h := newBareHarness(t)
 	h.deps.TaskText = answer.answer
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -175,7 +175,7 @@ func TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask(t *testing.T) {
 				return d.Phase == phase.Implementing && d.Generation == 7 && (d.Entry == 0 || d.Entry >= 2), nil
 			}
 			c := queuedClaim()
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)
@@ -362,7 +362,7 @@ func TestAHeldTaskWithNewsTakesALaterTextOnlyWithItsRender(t *testing.T) {
 				return "rendered from " + string(d.News), d.News, nil
 			}
 			c := queuedClaim()
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)

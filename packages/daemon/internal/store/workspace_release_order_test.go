@@ -103,7 +103,7 @@ func TestAnOlderNoReaderReadSavedLastKeepsTheNewerReadsCheckAndWork(t *testing.T
 		st := migratedStore(t)
 		openRunningTree(t, st)
 		implementer := claim.Token("legion-legion-legion-208-implementer")
-		if err := st.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+		if _, err := st.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateFailed}); err != nil {
 			t.Fatal(err)
 		}

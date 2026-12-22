@@ -240,15 +240,15 @@ func (w planWorld) notTaken(t *testing.T) []string {
 // judged as any version is. Here the sub-architect gives version 1 for LEGION-209, its own issue
 // then stands in a tree of its own, so LEGION-209's first step passes the version over and runs
 // the default steps; then version 1 is given again at the same generation by the root's
-// architect, or by the sub-architect once its issue is in the tree again. Judged, the version
-// removes the running task default, so it is refused PLAN_REFUSED naming that task, and the store
-// still holds the default steps alone.
+// architect, or by the sub-architect once its issue is in the tree again. Its task a would replace
+// the default task, whose branch and run are implementation work, so the judgement refuses it
+// and the store still holds the default steps alone.
 //
-// The fault it catches is a give answered as taken for its id alone, 200 with nothing stored (its
-// control: intake.ApplyFact answering a PlanGiven whose id is marked as a duplicate, under which
-// each row is answered 200). The second row's fault is an id that names the giver (its control:
-// the route's id naming the giver's claim, with intake.ApplyFact answering a marked id as a
-// duplicate, under which the first row passes and the second is answered 200).
+// The fault it catches is a give answered as taken for its id alone, which judges nothing (its
+// control: intake.ApplyFact answering a PlanGiven whose id is marked as a duplicate, under which the
+// give is answered 200). The second row's fault is an id that names the giver (its control: the
+// route's id naming the giver's claim, with intake.ApplyFact answering a marked id as a duplicate,
+// under which the first row passes and the second is answered 200).
 func TestAPlanVersionPassedOverIsJudgedWhenGivenAgain(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -271,20 +271,14 @@ func TestAPlanVersionPassedOverIsJudgedWhenGivenAgain(t *testing.T) {
 			}
 			giver := tc.giver(w)
 
-			answer := registerPlan(w.h, giver.grant(t), "LEGION-209", childDoc, 1)
-			if answer.Code != http.StatusConflict {
-				t.Fatalf("version 1 given again by %s = %d %s, want 409 PLAN_REFUSED: the version passed over is judged again", giver.token, answer.Code, answer.Body)
-			}
-			var refusal PlanRefusal
-			decodeInto(t, answer, &refusal)
-			if refusal.Code != "PLAN_REFUSED" || !slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool { return reason.Task == plan.DefaultTask }) {
-				t.Fatalf("version 1 given again by %s is refused %+v, want PLAN_REFUSED naming the running task %s", giver.token, refusal, plan.DefaultTask)
-			}
+			refused := registerPlan(w.h, giver.grant(t), "LEGION-209", childDoc, 1)
+			work := intake.TaskWorkRemoved(plan.DefaultTask, []string{"the branch legion/LEGION-209", "a run of step 1"})
+			assertPlanRefused(t, refused, PlanReason{Task: work.Task, Reason: work.Reason})
 			if got := w.versionsOf(t, 1); !reflect.DeepEqual(got, []versionRow{defaultVersion}) {
-				t.Errorf("LEGION-209 holds %+v at generation 1, want the default steps alone", got)
+				t.Errorf("LEGION-209 holds %+v at generation 1 after the refusal, want the default steps alone", got)
 			}
 			if got := w.tasksOf(t, 1); !slices.Equal(got, []string{plan.DefaultTask}) {
-				t.Errorf("LEGION-209 holds the tasks %q at generation 1, want [%s]: the refused version changed nothing", got, plan.DefaultTask)
+				t.Errorf("LEGION-209 holds the tasks %q at generation 1, want [default]: its work stays", got)
 			}
 		})
 	}
@@ -659,9 +653,8 @@ func daemonHandlers(engine *workflow.Engine) []intake.Handler {
 // reached it, no outbox row, no message on the issue and no row changed in place, which every
 // table's rows, read whole before and after (testdb.TableRows), hold. Its id stays marked, so a
 // daemon of the release before, after a way back, reads it as a give already applied. The give is
-// the root's architect's version 2, after LEGION-209's first step took its version 1 and started
-// task a: version 2 changes nothing of task a but its text, which a running task takes, so its
-// first delivery stores the version and tells the task's worker, which writes rows.
+// the root's architect's version 1, which changes only the text of the default task that
+// LEGION-209's first step started, so its first delivery stores the version and the new text.
 //
 // The faults it catches: a second delivery applied as a first one (its control: planGiven writing
 // a give of the version in force as a later version, under which the second delivery's write is
@@ -671,12 +664,10 @@ func daemonHandlers(engine *workflow.Engine) []intake.Handler {
 // does not see).
 func TestASecondDeliveryOfAStoredGiveWritesNothing(t *testing.T) {
 	w := newPlanWorld(t, true)
-	w.taken(t, w.root, 1, "premise: the root's architect's version 1")
 	w.firstStep(t)
-	const id = "plan:LEGION-209:1:" + childDoc + ":2"
-	fact := intake.PlanGiven{Issue: "LEGION-209", Generation: 1, GivenBy: w.root.token, Plan: plan.Plan{ArtifactID: childDoc, Version: 2,
-		Tasks: []plan.Task{{ID: "a", Steps: implementerReviewer, Text: "Do the change, and say why in the pull request."}}},
-		Held: intake.HeldPlan{ArtifactID: childDoc, Version: 1, Tasks: []intake.HeldBlock{{ID: "a"}}}}
+	const id = "plan:LEGION-209:1:" + childDoc + ":1"
+	fact := intake.PlanGiven{Issue: "LEGION-209", Generation: 1, GivenBy: w.root.token, Plan: plan.Plan{ArtifactID: childDoc, Version: 1,
+		Tasks: []plan.Task{{ID: plan.DefaultTask, Text: "Do the change."}}}}
 	deliver := func(what string) map[string]string {
 		t.Helper()
 		result, err := intake.ApplyFact(context.Background(), w.h.store.Pool(), "api", id, fact, daemonHandlers(w.engine)...)

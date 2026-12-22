@@ -93,8 +93,8 @@ func TestARequestedPodUpdateCountsOpenRoundsOverLiveClaims(t *testing.T) {
 // another issue's live claim whose locator scanClaim refuses, over a store that traces each
 // statement, every claims read names the path's issue and none the other issue. Each sweep's list of
 // claims is read outside the trace, so nothing the trace holds is left out before it is held. The
-// control: a keep that reads every claim of the project (store.EveryClaimOfProject in
-// keepPodForRound) fails the kept pod's case.
+// control: a keep that reads the project's live claims (store.LiveClaims in keepPodForRound) fails
+// the kept pod's case.
 func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 	t.Parallel()
 	t.Run("the sweep's replacement", func(t *testing.T) {
@@ -146,7 +146,7 @@ func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 		}
 		queued := time.Now().UTC().Add(-time.Hour)
 		work := runtime.WorkspaceWork{Head: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128", Commits: []string{"4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"}, Count: 1}
-		if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+		if _, err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateQueued}); err != nil {
 			t.Fatal(err)
 		}
@@ -180,10 +180,10 @@ var idleCandidateReads = []string{"internal/store Store.LeftPods 1", "internal/s
 // the runtime holds: one whose one claim failed, which the release of a pod no claim owns
 // releases, and a parked child's, whose close queues its workspace check. Each pass queues what
 // main queues, reads each candidate list once, and reads no other claims than the pod's issue's
-// (requireOneIssueReads): no read of every claim of the project, of its live claims or of a page of
-// its claims. The controls: a read of every claim of the project (store.EveryClaimOfProject), of
-// its live claims (store.LiveClaims) or of a page of its claims (store.ClaimsPage) where each rule
-// reads the pod the runtime holds (runningPod) fails each case.
+// (requireOneIssueReads): no read of the project's live claims or of a page of its claims. The
+// controls: a read of its live claims (store.LiveClaims) or of a page of its shown claims
+// (store.ShownClaimsPage) where each rule reads the pod the runtime holds (runningPod) fails each
+// case.
 func TestTheIdleTickReadsOnlyItsCandidatesAndEachPodsOwnClaims(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

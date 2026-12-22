@@ -155,13 +155,14 @@ func (r *launchMarkRig) spawnFailing(key string) claim.Token {
 	return token
 }
 
-// awaitFailed waits until token's claim failed: its launches spent its budget.
+// awaitFailed waits until token's claim failed: its launches spent its budget, and the operator's
+// view serves it the word of a failed claim (api.ClaimWordOf).
 func (r *launchMarkRig) awaitFailed(token claim.Token) {
 	r.t.Helper()
 	testwait.Eventually(r.t, string(token)+" failed at its launch budget", func() bool {
 		for _, c := range r.d.claims() {
 			if c.Token == token {
-				return c.State == "failed"
+				return c.State == string(api.ClaimFailedToStart)
 			}
 		}
 		return false

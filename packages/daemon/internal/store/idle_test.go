@@ -35,7 +35,7 @@ func TestTheIdleViewReadsTheStoredActivityReportAndTheQueuedRows(t *testing.T) {
 	c := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
 		State: supervise.StateIdle, PluginContract: 47}
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.Pool().Exec(ctx, `insert into pending_task_deliveries
@@ -119,7 +119,7 @@ func TestTheIdleViewReadsTheDeclinedReleaseTheTurnStartAndTheRunningHoldStreak(t
 	openRunningTree(t, st)
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	turn := now.Add(-2 * time.Hour)
-	if err := st.PutClaim(ctx, supervise.Claim{Token: "legion-legion-legion-208-architect", Project: "legion", Tree: rootIssue,
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: "legion-legion-legion-208-architect", Project: "legion", Tree: rootIssue,
 		Issue: rootIssue, Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
 		State: supervise.StateIdle, LastStartRow: 12, LastTurnStart: turn}); err != nil {
 		t.Fatal(err)
@@ -190,7 +190,7 @@ func TestAClaimWriteAfterAReportLeavesTheReportStanding(t *testing.T) {
 	token := claim.Token("legion-legion-legion-208-implementer")
 	c := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateWorking}
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	reported := claim.SessionActivity{At: time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)}
@@ -199,7 +199,7 @@ func TestAClaimWriteAfterAReportLeavesTheReportStanding(t *testing.T) {
 	}
 	// The machine, which never read the report, persists its next state.
 	c.State = supervise.StateIdle
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	view := idleViewOf(t, st, rootIssue)
@@ -220,7 +220,7 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 	ctx := context.Background()
 	openRunningTree(t, st)
 	token := claim.Token("legion-legion-legion-208-implementer")
-	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateQueued}); err != nil {
 		t.Fatal(err)
 	}
@@ -481,7 +481,7 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 		{Token: claim.Token("legion-legion-legion-313-tester"), Issue: checkParked, Tree: checkParked, Role: claim.RoleTester, State: supervise.StateQueued},
 	} {
 		c.Project, c.TreeEpoch, c.Generation = "legion", 1, 1
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -521,7 +521,7 @@ func TestAStartQueuedForNewsAloneHoldsNoPod(t *testing.T) {
 	ctx := context.Background()
 	openRunningTree(t, st)
 	token := claim.Token("legion-legion-legion-208-architect")
-	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}); err != nil {
 		t.Fatal(err)
 	}
@@ -637,7 +637,7 @@ func TestAKeptRoleMessageHoldsThePodOnlyWhileItsClaimIsOneThisPodAnswers(t *test
 						State: tc.state})
 				}
 				for _, c := range claims {
-					if err := st.PutClaim(ctx, c); err != nil {
+					if _, err := st.PutClaim(ctx, c); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -805,7 +805,7 @@ func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 					{Token: keyed, Role: message.role, State: tc.keyed},
 				} {
 					c.Project, c.Tree, c.Issue, c.TreeEpoch, c.Generation, c.ServingGeneration = "legion", rootIssue, rootIssue, 1, 1, 1
-					if err := st.PutClaim(ctx, c); err != nil {
+					if _, err := st.PutClaim(ctx, c); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -855,7 +855,7 @@ func TestOpenRunsKeepTaskOrder(t *testing.T) {
 				{Token: keyed, Role: claim.RoleImplementer, State: supervise.StateIdle},
 			} {
 				c.Project, c.Tree, c.Issue, c.TreeEpoch, c.Generation, c.ServingGeneration = "legion", rootIssue, rootIssue, 1, 1, 1
-				if err := st.PutClaim(ctx, c); err != nil {
+				if _, err := st.PutClaim(ctx, c); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -912,7 +912,7 @@ func TestAHookPromptNamingAClaimIsDecidedByTheClaimItNames(t *testing.T) {
 					{Token: named, Role: claim.RoleImplementer, State: tc.nState},
 				} {
 					c.Project, c.Tree, c.Issue, c.TreeEpoch, c.Generation, c.ServingGeneration = "legion", rootIssue, rootIssue, 1, 1, 1
-					if err := st.PutClaim(ctx, c); err != nil {
+					if _, err := st.PutClaim(ctx, c); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -969,7 +969,7 @@ func TestAKeptRowIsHeldByNoClaimOfAnotherProjectOnItsIssue(t *testing.T) {
 				}
 				for _, c := range claims {
 					c.Issue, c.TreeEpoch, c.Generation, c.ServingGeneration = rootIssue, 1, 1, 1
-					if err := st.PutClaim(ctx, c); err != nil {
+					if _, err := st.PutClaim(ctx, c); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -1004,7 +1004,7 @@ func TestAPhaseEndedMessageToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRu
 			st := migratedStore(t)
 			ctx := context.Background()
 			openRunningTree(t, st)
-			if err := st.PutClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-tester"), Project: "legion",
+			if _, err := st.PutClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-tester"), Project: "legion",
 				Tree: rootIssue, Issue: rootIssue, Role: claim.RoleTester, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
 				State: supervise.StateQueued}); err != nil {
 				t.Fatal(err)
@@ -1149,7 +1149,7 @@ func TestAPendingStepRecordHoldsNoIdlePod(t *testing.T) {
 			st := migratedStore(t)
 			ctx := context.Background()
 			openRunningTree(t, st)
-			if err := st.PutClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"),
+			if _, err := st.PutClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"),
 				Project: "legion", Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, TreeEpoch: 1,
 				Generation: 1, ServingGeneration: 1, State: supervise.StateIdle}); err != nil {
 				t.Fatal(err)

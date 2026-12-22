@@ -86,3 +86,77 @@ func TestAJoinCompletionWaitsForTheTasksHoldToRelease(t *testing.T) {
 		assertStartOf(t, starts[0], "d")
 	})
 }
+
+// heldChildAwaitingAttestation is the wait rig's tree, in a project that runs no production check,
+// with its child LEGION-209 held where its tasks put it, and the child's run takes task
+// attestations: task b's own step passed, so b stands passed on the child's own branch, waiting
+// for the run's final attestation, its run naming #45, its own pull request there, open, where
+// bOpened says so. Task a, which merges and needs b, started after it on legion/LEGION-209.a, its
+// join ended on b's passed head, and its implementer's step ran with #43 as its own pull request;
+// its implementer's failed claim then held it there, with no reason (record.Store.HoldTask), so the
+// child stands held from implementing. The root stands in implementing, and the root's architect
+// holds its claim as session-architect. Its rows are written through the store in the daemon's
+// order.
+func heldChildAwaitingAttestation(t *testing.T, bOpened bool) *waitRig {
+	t.Helper()
+	pool := attestationPool(t)
+	// The child's run started at its first phase, before either step ran, as a run of this release
+	// starts (record.Store.MarkRunStarted), so it takes task attestations.
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().MarkRunStarted(t.Context(), tx, waitChild, waitGeneration, waitRoot, waitMergedAt.Add(-time.Hour), true)
+	})
+	needed := planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskPassed, place: stepPlace(1)}
+	merges := planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"b"}, state: record.TaskRunning,
+		place: stepPlace(1)}
+	rig := newWaitRigOn(t, pool, "")
+	rig.seedRoot(phase.Implementing, "in_progress")
+	// a's arrival at its implementer's step showed the child in implementing's status.
+	parent, status := waitRoot, PhaseStatus(phase.Implementing)
+	seedIssue(t, pool, record.Issue{Key: waitChild, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+		Title: waitChild, Parent: &parent, Phase: phase.Implementing, Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "V",
+		LastDispatchSeq: 1})
+	seedTasks(t, pool, waitChild, waitGeneration, needed, merges)
+	// b started first, on the child's own branch, and a after it, on a branch of its own.
+	seedTaskBranch(t, pool, waitChild, "b", claim.IssueBranch(waitChild))
+	seedTaskBranch(t, pool, waitChild, "a", claim.IssueBranch(waitChild)+".a")
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitChild, Repo: waitRepo, Number: waitChildNumber,
+		Branch: claim.IssueBranch(waitChild) + ".a", Base: "main", HeadSHA: headTwo, Failing: []string{}})
+	seedArchitectClaim(t, pool, waitRoot)
+	assertAttestationRun(t, pool, waitChild, waitGeneration)
+	ran := waitMergedAt.Add(-time.Hour)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		// a's start waited for the join of b, which ended on b's passed head (the workflow's taskJoined).
+		if _, err := records.WaitForJoin(ctx, tx, waitChild, waitGeneration, "a", ran); err != nil {
+			return err
+		}
+		if err := records.SetJoinedHeads(ctx, tx, waitChild, waitGeneration, "a", "joined-a", map[string]string{"b": "head-b"}); err != nil {
+			return err
+		}
+		if err := records.SetJoinResult(ctx, tx, waitChild, waitGeneration, "a", nil, false); err != nil {
+			return err
+		}
+		return records.SetStepWait(ctx, tx, waitChild, waitGeneration, "a", record.StepWaitNone, nil)
+	})
+	if bOpened {
+		// A run names the own pull request its branch holds at its start (record.Store.StartRun):
+		// #45, b's own, on the child's own branch, at head-b.
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitChild, Repo: waitRepo, Number: 45,
+			Branch: claim.IssueBranch(waitChild), Base: "main", HeadSHA: "head-b", Failing: []string{}})
+	}
+	// The ended run of a's step names #43 (record.Store.MergeRunPullRequestRow), and b's ended run is
+	// the entry its attestation read takes.
+	for _, task := range []planTask{needed, merges} {
+		seedRunAt(t, pool, waitChild, waitGeneration, record.StepPlace{Task: task.id, Kind: record.PlaceStep, Place: 1},
+			agentClaim(t, waitChild, task.agents[0]), record.RunEntry{Entry: 1}, ran, false)
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, waitChild, waitGeneration, "a"), "")
+	})
+	standAsRows(t, pool, waitChild)
+	if child := rig.issue(waitChild); child.Phase != phase.Held || child.Hold == nil || child.Hold.From != phase.Implementing || child.Hold.Reason != "" {
+		t.Fatalf("%s after a's hold stands in %s with hold %+v, want held from implementing with no reason: the fixture's premise", waitChild, child.Phase, child.Hold)
+	}
+	return rig
+}

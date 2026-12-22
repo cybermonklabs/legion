@@ -195,7 +195,7 @@ func TestOpenRunsKeepEachClaimsOwnRole(t *testing.T) {
 		t.Fatalf("seed the issue, its plan and its runs: %v", err)
 	}
 	for token, role := range map[claim.Token]claim.Role{keyed: claim.RoleTester, other: claim.RoleImplementer} {
-		if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 			Role: role, Generation: 1, State: supervise.StateIdle}); err != nil {
 			t.Fatal(err)
 		}
@@ -284,7 +284,7 @@ func TestOpenRunKeepsItsClaimBesideANewerSibling(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, token := range []claim.Token{own, sibling} {
-				if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
+				if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
 					Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle}); err != nil {
 					t.Fatal(err)
 				}

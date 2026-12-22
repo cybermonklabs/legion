@@ -91,7 +91,7 @@ func TestRoleRunsNeverReportsARetiredClaimBesideAStartItsOwnRunHasTakenAway(t *t
 	token := claim.Token("legion-legion-legion-208-implementer")
 	stopped := supervise.Claim{Token: token, Project: "LEGION", Tree: issue, Issue: issue, Role: claim.RoleImplementer,
 		Generation: 1, State: supervise.StateQueued, Session: "ses_implementer", SessionFile: "/tmp/implementer.jsonl"}
-	if err := st.PutClaim(ctx, stopped); err != nil {
+	if _, err := st.PutClaim(ctx, stopped); err != nil {
 		t.Fatalf("record the stopped claim: %v", err)
 	}
 	records := NewStore()

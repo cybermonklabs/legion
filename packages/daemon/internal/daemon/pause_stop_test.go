@@ -50,7 +50,7 @@ func newPauseRig(t *testing.T, roles ...claim.Role) *pauseRig {
 	putOutboxIssue(t, pool, records, podIssueRecord())
 	r := &pauseRig{t: t, ctx: ctx, pool: pool, st: st, logs: &testlog.Buffer{}}
 	for _, role := range roles {
-		if err := st.PutClaim(ctx, r.claim(role, supervise.StateIdle)); err != nil {
+		if _, err := st.PutClaim(ctx, r.claim(role, supervise.StateIdle)); err != nil {
 			t.Fatalf("seed the %s's claim: %v", role, err)
 		}
 	}
@@ -267,7 +267,7 @@ func TestTheBootOfAPausedProjectStopsALiveClaimOfAnotherProjectsIssue(t *testing
 	machine, _ := sup.Machine(foreign)
 	held := r.pauseLegion()
 	live := machine.Claim()
-	if err := r.st.PutClaim(r.ctx, live); err != nil {
+	if _, err := r.st.PutClaim(r.ctx, live); err != nil {
 		t.Fatalf("store the live claim of %s: %v", other, err)
 	}
 	if !pausable(live, held) {
@@ -330,7 +330,7 @@ func TestAnOperatorsPauseEndsTheControllersSessionAtItsTurnsEnd(t *testing.T) {
 		sup, rt := r.supervisor()
 		r.pauses.supervisor = sup
 		machine := launchedClaimAs(t, sup, "", "", claim.RoleController, "ses-controller", controller)
-		if err := r.st.PutClaim(r.ctx, machine.Claim()); err != nil {
+		if _, err := r.st.PutClaim(r.ctx, machine.Claim()); err != nil {
 			t.Fatalf("store the controller's claim: %v", err)
 		}
 		return sup, rt, machine
@@ -457,18 +457,67 @@ func TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers(t *testing.T) {
 // A pause's stop of a claim the store holds and the supervisor holds no machine for reads that
 // claim from the store (supervisor.MachineOf) and ends its stop row by what the claim answers: the
 // tester, stored queued with its session kept after that session ended, runs nothing, so its stop
-// ends `stopped`. The control is a supervisor with no store, which finds no claim and ends the row
-// `failed`, as TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers reads of its tester.
+// ends `stopped`. What the supervisor keeps of the machine the read built is the claim's to say: a
+// claim of an issue in the workflow keeps it, and an over claim, its issue done
+// (supervise.ClaimOver), leaves the supervisor once the stop lets go of it, so the stop leaves no
+// machine in memory. The control is a supervisor with no store, which finds no claim and ends the
+// row `failed`, as TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers reads of its tester.
 func TestAPauseStopReadsAStoredClaimTheSupervisorHoldsNoMachineFor(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		over bool
+	}{
+		{"a claim of an issue in the workflow keeps its machine", false},
+		{"an over claim leaves no machine", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPauseRig(t, claim.RoleTester)
+			held := r.pauseLegion()
+			ended := r.claim(claim.RoleTester, supervise.StateQueued)
+			if tc.over {
+				putOverClaim(t, r.st, r.pool, ended)
+			} else if _, err := r.st.PutClaim(r.ctx, ended); err != nil {
+				t.Fatal(err)
+			}
+			sup, _ := r.supervisor()
+			sup.store, sup.deps.Store = r.st, r.st
+			runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
+				dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(r.logs, nil)), now: time.Now}
+			row := mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,
+				Role: claim.RoleTester, Generation: 1, Pause: held.ID, Reason: "project LEGION is paused"}, time.Now())
+			if err := runner.execute(r.ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			if got := r.stops(held.ID, claim.RoleTester); len(got) != 1 || got[0].end != store.PauseStopStopped {
+				t.Fatalf("the stored queued claim's stop = %+v, want stopped", got)
+			}
+			if !strings.Contains(r.logs.String(), "the claim runs nothing and no launch is under way") {
+				t.Fatalf("the stop did not read the stored queued claim: %s", r.logs.String())
+			}
+			if tc.over {
+				awaitOverMachines(t, sup, false)
+			} else if got := sup.count(); got != 1 {
+				t.Fatalf("the queued claim of an issue in the workflow left %d machines in memory, want its own", got)
+			}
+		})
+	}
+}
+
+// pauseStopOverOutcome runs a pause's stop of the tester's over claim (putOverClaim) on a supervisor
+// that keeps the machine of an over claim where keep holds and evicts it otherwise, once a lookup
+// has built that machine (loadOverMachine), and answers how the stop ended its stop row and why. It
+// fails unless the supervisor holds the machine exactly where keep holds, before the stop and after.
+func pauseStopOverOutcome(t *testing.T, keep bool) (store.PauseStopEnd, string) {
+	t.Helper()
 	r := newPauseRig(t, claim.RoleTester)
 	held := r.pauseLegion()
-	ended := r.claim(claim.RoleTester, supervise.StateQueued)
-	if err := r.st.PutClaim(r.ctx, ended); err != nil {
-		t.Fatal(err)
-	}
+	over := putOverClaim(t, r.st, r.pool, r.claim(claim.RoleTester, supervise.StateQueued))
 	sup, _ := r.supervisor()
-	sup.store, sup.deps.Store = r.st, r.st
+	onTheClaimsStore(sup, r.st, keep)
+	loadOverMachine(t, sup, over.Token)
+	awaitOverMachines(t, sup, keep)
 	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
 		dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(r.logs, nil)), now: time.Now}
 	row := mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,
@@ -476,11 +525,32 @@ func TestAPauseStopReadsAStoredClaimTheSupervisorHoldsNoMachineFor(t *testing.T)
 	if err := runner.execute(r.ctx, row); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.stops(held.ID, claim.RoleTester); len(got) != 1 || got[0].end != store.PauseStopStopped {
-		t.Fatalf("the stored queued claim's stop = %+v, want stopped", got)
+	stops := r.stops(held.ID, claim.RoleTester)
+	if len(stops) != 1 {
+		t.Fatalf("keep=%t: stop rows = %+v, want one", keep, stops)
 	}
-	if !strings.Contains(r.logs.String(), "the claim runs nothing and no launch is under way") {
-		t.Fatalf("the stop did not read the stored queued claim: %s", r.logs.String())
+	lines := loggedLines(t, r.logs.String(), "outbox pause stop ended its stop row")
+	if len(lines) != 1 {
+		t.Fatalf("keep=%t: stop log = %v, want one line", keep, lines)
+	}
+	awaitOverMachines(t, sup, keep)
+	why, _ := lines[0]["why"].(string)
+	return stops[0].end, why
+}
+
+// A pause's stop of an over claim ends its stop row the same way whether the supervisor kept the
+// claim's machine or let it go and builds it again from its row for the stop: `stopped`, since an
+// over claim is queued and runs nothing. Without eviction the evicted run fails, since the
+// supervisor still holds the machine there (awaitOverMachines).
+func TestPauseStopMatchesBeforeAndAfterEviction(t *testing.T) {
+	t.Parallel()
+	keptEnd, keptWhy := pauseStopOverOutcome(t, true)
+	evictedEnd, evictedWhy := pauseStopOverOutcome(t, false)
+	if keptEnd != evictedEnd || keptWhy != evictedWhy {
+		t.Fatalf("kept: %s %q; evicted: %s %q", keptEnd, keptWhy, evictedEnd, evictedWhy)
+	}
+	if evictedEnd != store.PauseStopStopped || evictedWhy != "the claim runs nothing and no launch is under way" {
+		t.Fatalf("over stop = %s %q, want stopped and the queued reason", evictedEnd, evictedWhy)
 	}
 }
 
@@ -497,7 +567,7 @@ func TestAPauseStopEndsTheStopOfTheClaimItsRowNames(t *testing.T) {
 	const checker claim.Token = "legion-legion-legion-208-checker"
 	keyed := r.claim(claim.RoleTester, supervise.StateIdle)
 	keyed.Token, keyed.Session = checker, "ses-checker"
-	if err := r.st.PutClaim(r.ctx, keyed); err != nil {
+	if _, err := r.st.PutClaim(r.ctx, keyed); err != nil {
 		t.Fatalf("seed the keyed claim: %v", err)
 	}
 	held := r.pauseLegion()

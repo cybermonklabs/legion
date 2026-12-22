@@ -452,7 +452,7 @@ func TestARelaunchSentenceGoesAloneWhenTheHeldTaskIsDropped(t *testing.T) {
 	h := newBareHarness(t)
 	holds := true
 	h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return holds, nil }
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())

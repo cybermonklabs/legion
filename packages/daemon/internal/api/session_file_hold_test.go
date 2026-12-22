@@ -71,7 +71,7 @@ func TestAnOhMyPiSessionFileIsHeldToItsClaim(t *testing.T) {
 		// Oh My Pi session file, which a resume continues.
 		stored := h.stored(taker)
 		stored.SessionFile = holderFile
-		if err := h.store.PutClaim(h.ctx, stored); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, stored); err != nil {
 			t.Fatal(err)
 		}
 		h.supervisor.restart(t, taker)

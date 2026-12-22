@@ -60,7 +60,7 @@ func TestTheClaimStartFenceSurvivesBootAndItsWayBackKeepsTheLaunch(t *testing.T)
 	c.RelaunchOwedAt = time.Date(2026, time.November, 2, 12, 0, 0, 0, time.UTC)
 	c.Start = supervise.StartWork{Generation: 5, Fence: supervise.StartFence{Role: claim.RoleTester, Special: supervise.StartCheckLook,
 		CheckLook: supervise.CheckLook{Look: 2, OpenedAt: c.RelaunchOwedAt.Add(-time.Hour)}, LookID: "second-look"}}
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatalf("record the check look of the owed boot relaunch: %v", err)
 	}
 	assertStart(token, 7, c.Start)

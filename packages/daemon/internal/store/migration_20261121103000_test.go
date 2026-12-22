@@ -60,7 +60,7 @@ func putSlotsReadingClaim(t *testing.T, st *Store, role claim.Role, state superv
 	if shape != nil {
 		shape(&c)
 	}
-	if err := st.PutClaim(t.Context(), c); err != nil {
+	if _, err := st.PutClaim(t.Context(), c); err != nil {
 		t.Fatalf("record the claim %s: %v", state, err)
 	}
 	var claims []record.HolderClaim
@@ -129,7 +129,7 @@ func TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "acme", Tree: issue.Key, Issue: issue.Key,
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "acme", Tree: issue.Key, Issue: issue.Key,
 		Role: claim.RoleImplementer, Generation: 1, TreeEpoch: 1, State: supervise.StateQueued}); err != nil {
 		t.Fatalf("record the queued claim: %v", err)
 	}

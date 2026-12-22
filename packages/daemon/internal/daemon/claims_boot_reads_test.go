@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -88,7 +89,7 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 	suspended, _ := claim.NewToken(project, "LEGION-2", claim.RoleImplementer)
 	stored := earlierBootClaim(project, suspended, "LEGION-2", "ses_suspended", supervise.StateQueued, 2)
 	stored.Locator = nil
-	if err := st.PutClaim(ctx, stored); err != nil {
+	if _, err := st.PutClaim(ctx, stored); err != nil {
 		t.Fatalf("store the suspended claim: %v", err)
 	}
 	rt := fake.NewRuntime()
@@ -128,7 +129,7 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutClaim(ctx, supervise.Claim{Token: unadded, Project: project, Tree: "LEGION-1", Issue: "LEGION-6",
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: unadded, Project: project, Tree: "LEGION-1", Issue: "LEGION-6",
 		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle, Locator: &locator,
 		Session: "ses-unadded", SessionFile: "/tmp/unadded.jsonl"}); err != nil {
 		t.Fatalf("write the claim no machine holds: %v", err)
@@ -153,48 +154,66 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 	})
 }
 
-// A restart restores every project claim once, and reads no page of them. A repeated stop of the
-// stopped claim after the restart answers, and the retry resumes its recorded session.
+// A stopped claim whose issue is then done is over: a restart builds no machine of it and reads the
+// live claims in one statement (store.LiveClaims), and the operator's repeated stop and retry after
+// the restart load the claim from the store on demand (supervisor.MachineOf). The repeated stop
+// answers, and the retry resumes the claim's recorded session.
 func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	t.Parallel()
+	ctx := context.Background()
 	cfg := testConfig(t)
 	rt := fake.NewRuntime()
 	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
 	root := d.spawn(architect())
 	reviewer := architect()
 	reviewer.Issue, reviewer.Role = "LEGION-3", claim.RoleReviewer
-	retired := d.spawn(reviewer)
+	over := d.spawn(reviewer)
 	readyClaim(t, d, rt, root)
-	readyClaim(t, d, rt, retired)
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(retired)+"/stop", nil, true); status != http.StatusOK {
+	readyClaim(t, d, rt, over)
+	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(over)+"/stop", nil, true); status != http.StatusOK {
 		t.Fatalf("stop = %d; body %s", status, body)
 	}
-	stopped := d.claim(retired)
+	stopped := d.claim(over)
 	if !claimHeldIn(stopped, supervise.StateQueued, nil) || stopped.Session == "" {
-		t.Fatalf("the stopped reviewer is %s on session %q, want it retired with its session recorded", stopped.State, stopped.Session)
+		t.Fatalf("the stopped reviewer is %s on session %q, want it queued with its session recorded", stopped.State, stopped.Session)
 	}
 	d.stop()
+	// The stopped reviewer's issue is done while no daemon runs: the store marks the claim over.
+	st := openTestStore(t, cfg)
+	putIssueRow(t, st.Pool(), cfg.Project, "LEGION-1", "LEGION-3", record.DoneStatus)
+	if c, found, err := st.ClaimOfProject(ctx, claimProjectOf(t, cfg), over); err != nil || !found || !supervise.ClaimOver(&c) {
+		t.Fatalf("UNKNOWN: the stopped reviewer reads state %s, over %t (found %t, %v) once its issue is done, want it queued and over",
+			c.State, c.Over, found, err)
+	}
 	rebindHeldPorts(t, &cfg)
 	seedProjectHistory(t, cfg, false)
 
 	trace := &claimsTrace{}
 	o := fakeRuntime(rt, &built{})
 	o.storeTracer = trace
+	type bootResult struct {
+		supervisor *supervisor
+		reads      []tracedStatement
+	}
+	booted := make(chan bootResult, 1)
+	o.bootSupervisor = func(s *supervisor) {
+		booted <- bootResult{s, trace.since(0)}
+	}
 	restarted := startDaemon(t, cfg, o)
-	reads := claimsReads(t, trace.since(0))
-	if every := countReads(reads, "internal/store Store.EveryClaimOfProjectTx 1"); every != 1 {
-		t.Errorf("the boot read every claim of the project in %d statements, want one, the supervisor's restore", every)
+	boot := <-booted
+	if _, ok := boot.supervisor.Machine(over); ok {
+		t.Fatalf("boot restored over claim %s", over)
 	}
-	if pages := countReads(reads, "internal/store Store.ClaimsPage 1"); pages != 0 {
-		t.Errorf("the boot read %d pages of the project's claims, want none", pages)
+	if live := countReads(claimsReads(t, boot.reads), "internal/store Store.LiveClaimsTx 1"); live != 1 {
+		t.Errorf("boot read live claims in %d statements, want one", live)
 	}
-	if status, body := restarted.request(http.MethodPost, "/legion/v1/operator/claims/"+string(retired)+"/stop", nil, true); status != http.StatusOK {
+	if status, body := restarted.request(http.MethodPost, "/legion/v1/operator/claims/"+string(over)+"/stop", nil, true); status != http.StatusOK {
 		t.Fatalf("the repeated stop of the stopped reviewer after the restart = %d; body %s", status, body)
 	}
-	if status, body := restarted.request(http.MethodPost, "/legion/v1/operator/claims/"+string(retired)+"/retry", nil, true); status/100 != 2 {
-		t.Fatalf("the retry of the retired reviewer after the restart = %d; body %s", status, body)
+	if status, body := restarted.request(http.MethodPost, "/legion/v1/operator/claims/"+string(over)+"/retry", nil, true); status/100 != 2 {
+		t.Fatalf("the retry of the over reviewer after the restart = %d; body %s", status, body)
 	}
-	retried := restarted.claim(retired)
+	retried := restarted.claim(over)
 	if claimHeldIn(retried, supervise.StateQueued, nil) || retried.Session != stopped.Session {
 		t.Errorf("the retried reviewer is %s on session %q, want it brought back on its recorded session %q", retried.State, retried.Session, stopped.Session)
 	}
@@ -222,7 +241,7 @@ func TestTheControllerWatchReadsItsOwnClaimAmongTenThousandRetired(t *testing.T)
 		t.Fatal(err)
 	}
 	token := claim.ControllerToken(project)
-	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: project, Role: claim.RoleController,
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: project, Role: claim.RoleController,
 		Generation: 1, State: supervise.StateQueued,
 		Session: "ses_controller", SessionFile: "/tmp/controller.jsonl"}); err != nil {
 		t.Fatalf("store the controller's claim: %v", err)

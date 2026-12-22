@@ -66,7 +66,7 @@ func TestAClaimsSessionRunIsStoredWith20261125021636(t *testing.T) {
 		State: supervise.StateIdle, Generation: 2, Session: "ses_controller", SessionFile: "/sessions/controller.jsonl",
 		SessionRun: supervise.SessionRun{Ends: 2, Endings: []string{"its process died before the controller was ready: OOMKilled",
 			"its turn stayed open longer than 1h30m0s, from 2026-11-24T22:53:47Z"}, TurnFinished: true}}
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put the claim: %v", err)
 	}
 	claims, err := everyStoredClaim(ctx, store)

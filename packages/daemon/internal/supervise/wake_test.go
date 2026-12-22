@@ -67,7 +67,7 @@ func pacedHarness(t *testing.T, rate int, tune ...func(*Deps)) *harness {
 		set(&h.deps)
 	}
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -107,7 +107,7 @@ func (h *harness) machineFor(c Claim) *Machine {
 // harness's own.
 func (h *harness) machineUnder(ctx context.Context, c Claim) *Machine {
 	h.t.Helper()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		h.t.Fatal(err)
 	}
 	m, err := NewMachine(ctx, h.deps, c)

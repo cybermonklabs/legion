@@ -107,7 +107,7 @@ func (r *idleRig) closedIssuesWithStoppedClaims(t *testing.T, count int) {
 			Title: "a finished issue", Phase: phase.Done, Generation: 1, Status: "done",
 			Rank: "U", LastDispatchSeq: 1})
 		token := mustClaimToken(t, key, claim.RoleImplementer)
-		if err := r.st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key,
+		if _, err := r.st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key,
 			Issue: key, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
 			State: supervise.StateQueued, Session: "ses-" + key, SessionFile: "/tmp/" + key + ".jsonl",
 			PluginContract: api.DaemonAPIVersion()}); err != nil {

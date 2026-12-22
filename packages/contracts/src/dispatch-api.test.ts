@@ -362,6 +362,28 @@ test("preserves a coarse priority on an issue update event payload", () => {
   expect(IssueEventPayloadSchema.parse({ priority: null })).toEqual({ priority: null });
 });
 
+test("only a true status authority mark survives the issue event decoder", () => {
+  const status = { status: "todo" };
+  expect(IssueEventPayloadSchema.parse({ ...status, status_rights: true })).toEqual({
+    ...status,
+    status_rights: true,
+  });
+  expect(IssueEventPayloadSchema.parse(status)).toEqual(status);
+  expect(IssueEventPayloadSchema.parse({ ...status, status_rights: "true" }).status_rights).toBe(
+    undefined
+  );
+});
+
+test("only controller survives the status role event decoder", () => {
+  expect(IssueEventPayloadSchema.parse({ status: "todo", status_role: "controller" })).toEqual({
+    status: "todo",
+    status_role: "controller",
+  });
+  expect(
+    IssueEventPayloadSchema.parse({ status: "todo", status_role: "architect" }).status_role
+  ).toBe(undefined);
+});
+
 test("reads the proven mark of an actor and of its act's session, only as true", () => {
   const session = {
     kind: "session",
@@ -1014,6 +1036,25 @@ test("models Dispatch's announcement of its fleet's build and the subject it is 
   expect(
     DispatchServerStartedPayloadSchema.safeParse({ ...payload, started_at: "noon" }).success
   ).toBe(false);
+  // A build says what it emits: the step and plan events it publishes, and the fields it adds to
+  // events that existed before it. A list left out, null or empty names none.
+  const emitting = {
+    ...payload,
+    emits: ["step.recorded", "plan.recorded"],
+    emits_fields: ["result.recorded:observed"],
+  };
+  expect(DispatchServerStartedPayloadSchema.parse(emitting)).toEqual(emitting);
+  for (const none of [{ emits_fields: [] }, { emits: null, emits_fields: null }, { emits: [] }]) {
+    expect(DispatchServerStartedPayloadSchema.safeParse({ ...payload, ...none }).success).toBe(
+      true
+    );
+  }
+  // A field is named by its event type and its name.
+  for (const field of ["observed", "result.recorded:", ":observed", "result.recorded: observed"]) {
+    expect(
+      DispatchServerStartedPayloadSchema.safeParse({ ...payload, emits_fields: [field] }).success
+    ).toBe(false);
+  }
 });
 
 test("the envelope Dispatch publishes for an announcement carries a payload this schema reads", async () => {
@@ -1027,6 +1068,8 @@ test("the envelope Dispatch publishes for an announcement carries a payload this
   expect(envelope.topic).toBe(DISPATCH_SERVER_STARTED_SUBJECT);
   expect(DispatchServerStartedPayloadSchema.parse(JSON.parse(envelope.payload))).toEqual({
     commit: "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+    emits: ["step.recorded", "plan.recorded"],
+    emits_fields: [],
     started_at: "2026-10-27T12:00:00Z",
   });
 });

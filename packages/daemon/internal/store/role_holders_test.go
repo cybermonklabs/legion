@@ -117,7 +117,7 @@ func TestAClaimWriteThatChangesTheRoleHolderQueuesThePublicationWithIt(t *testin
 		sentRoleHolders(t, s)
 	}
 	queued, none := []string{holderIssue}, []string{}
-	put := func(c supervise.Claim) func() error { return func() error { return s.PutClaim(ctx, c) } }
+	put := func(c supervise.Claim) func() error { return func() error { return claimWritten(s.PutClaim(ctx, c)) } }
 
 	step("the admission of a claim that has not launched", func() error {
 		_, err := s.AdmitClaim(ctx, holderClaim(supervise.StateLaunching, ""))
@@ -136,24 +136,24 @@ func TestAClaimWriteThatChangesTheRoleHolderQueuesThePublicationWithIt(t *testin
 
 	task := supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1), DeliveredAt: at(2), ConfirmedAt: at(3), Generation: 1}
 	step("a confirmed task", func() error {
-		return s.PutClaimAndDelivery(ctx, holderClaim(supervise.StateWorking, "ses-2"), task)
+		return claimWritten(s.PutClaimAndDelivery(ctx, holderClaim(supervise.StateWorking, "ses-2"), task))
 	}, none)
 	step("a failure written with its task", func() error {
-		return s.PutClaimAndDelivery(ctx, holderClaim(supervise.StateFailed, "ses-2"), task)
+		return claimWritten(s.PutClaimAndDelivery(ctx, holderClaim(supervise.StateFailed, "ses-2"), task))
 	}, queued)
 	step("a registration over the failure", put(holderClaim(supervise.StateRegistered, "ses-3")), queued)
 	step("a failure written with the retirement of its task", func() error {
-		return s.RetireDelivery(ctx, holderClaim(supervise.StateFailed, "ses-3"), task.ID)
+		return claimWritten(s.RetireDelivery(ctx, holderClaim(supervise.StateFailed, "ses-3"), task.ID))
 	}, queued)
 	step("a second write of the failed claim", put(holderClaim(supervise.StateFailed, "ses-3")), none)
 	step("a registration over the failure", put(holderClaim(supervise.StateRegistered, "ses-4")), queued)
 	step("the end of the session, which keeps it", put(holderClaim(supervise.StateQueued, "ses-4")), none)
 
 	// Two changes before the lane sends either leave one row.
-	if err := s.PutClaim(ctx, holderClaim(supervise.StateRegistered, "ses-5")); err != nil {
+	if _, err := s.PutClaim(ctx, holderClaim(supervise.StateRegistered, "ses-5")); err != nil {
 		t.Fatalf("the registration after the end: %v", err)
 	}
-	if err := s.PutClaim(ctx, holderClaim(supervise.StateFailed, "ses-5")); err != nil {
+	if _, err := s.PutClaim(ctx, holderClaim(supervise.StateFailed, "ses-5")); err != nil {
 		t.Fatalf("the failure after it: %v", err)
 	}
 	if got := queuedRoleHolders(t, s); !slices.Equal(got, queued) {
@@ -192,7 +192,7 @@ func TestAMoveIntoOrOutOfOverQueuesThePublication(t *testing.T) {
 		sentRoleHolders(t, s)
 	}
 	queued, none := []string{holderIssue}, []string{}
-	put := func(c supervise.Claim) func() error { return func() error { return s.PutClaim(ctx, c) } }
+	put := func(c supervise.Claim) func() error { return func() error { return claimWritten(s.PutClaim(ctx, c)) } }
 
 	step("the issue in the workflow", issue("in_progress"), none)
 	step("the admission", func() error {
@@ -216,12 +216,12 @@ func TestAClaimOfNoIssueRoleQueuesNoPublication(t *testing.T) {
 	s := publishingStore(t)
 	controller := supervise.Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController,
 		Generation: 1, State: supervise.StateRegistered, Session: "ses-controller"}
-	if err := s.PutClaim(ctx, controller); err != nil {
+	if _, err := s.PutClaim(ctx, controller); err != nil {
 		t.Fatalf("the controller's registration: %v", err)
 	}
 	noIssue := supervise.Claim{Token: "legion-operator-tree-implementer", Project: "legion", Tree: "operator-tree",
 		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateRegistered, Session: "ses-operator"}
-	if err := s.PutClaim(ctx, noIssue); err != nil {
+	if _, err := s.PutClaim(ctx, noIssue); err != nil {
 		t.Fatalf("the registration of a claim on no issue: %v", err)
 	}
 	if got := queuedRoleHolders(t, s); len(got) != 0 {
@@ -265,7 +265,7 @@ func TestAClaimOfAnotherProjectsIssueQueuesNoPublication(t *testing.T) {
 		spawn(supervise.StateRegistered, "ses-1"), spawn(supervise.StateFailed, "ses-1"),
 		spawn(supervise.StateRegistered, "ses-2"), spawn(supervise.StateFailed, "ses-2"),
 	} {
-		if err := s.PutClaim(ctx, c); err != nil {
+		if _, err := s.PutClaim(ctx, c); err != nil {
 			t.Fatalf("write the %s claim of %s: %v", c.State, theirs, err)
 		}
 		if after := held(); after != before {
@@ -282,7 +282,7 @@ func TestAClaimOfAnotherProjectsIssueQueuesNoPublication(t *testing.T) {
 		}
 	}
 	status("in_progress")
-	if err := s.PutClaim(ctx, spawn(supervise.StateQueued, "ses-2")); err != nil {
+	if _, err := s.PutClaim(ctx, spawn(supervise.StateQueued, "ses-2")); err != nil {
 		t.Fatalf("the end of the session of the claim of %s: %v", theirs, err)
 	}
 	status("done")
@@ -299,7 +299,7 @@ func TestAClaimOfAnotherProjectsIssueQueuesNoPublication(t *testing.T) {
 	if _, err := s.AdmitClaim(ctx, holderClaim(supervise.StateLaunching, "")); err != nil {
 		t.Fatalf("admit the claim of %s: %v", holderIssue, err)
 	}
-	if err := s.PutClaim(ctx, holderClaim(supervise.StateRegistered, "ses-1")); err != nil {
+	if _, err := s.PutClaim(ctx, holderClaim(supervise.StateRegistered, "ses-1")); err != nil {
 		t.Fatalf("the registration of the claim of %s: %v", holderIssue, err)
 	}
 	if got, want := queuedRoleHolders(t, s), []string{theirs, holderIssue}; !slices.Equal(got, want) {
@@ -324,7 +324,7 @@ func TestAStoreThatDoesNotPublishQueuesNothing(t *testing.T) {
 			t.Fatalf("admit the claim: %v", err)
 		}
 		for _, c := range []supervise.Claim{holderClaim(supervise.StateRegistered, "ses-1"), holderClaim(supervise.StateFailed, "ses-1")} {
-			if err := s.PutClaim(ctx, c); err != nil {
+			if _, err := s.PutClaim(ctx, c); err != nil {
 				t.Fatalf("write the %s claim: %v", c.State, err)
 			}
 		}
@@ -401,7 +401,7 @@ func TestEveryClaimWriteOpensOneTransaction(t *testing.T) {
 		{"the tester's failure on a store that publishes", publishing, publishingBegun, holderClaim(supervise.StateFailed, "ses-1"), 1},
 	} {
 		before := write.begun.begun.Load()
-		if err := write.store.PutClaim(ctx, write.claim); err != nil {
+		if _, err := write.store.PutClaim(ctx, write.claim); err != nil {
 			t.Fatalf("%s: %v", write.name, err)
 		}
 		if got := write.begun.begun.Load() - before; got != write.want {
@@ -447,20 +447,20 @@ func TestTheStoreTellsTheIssueOnceItsQueuedPublicationCommits(t *testing.T) {
 		told = append(told, tell{issue, visible})
 	})
 
-	if err := s.PutClaim(ctx, holderClaim(supervise.StateRegistered, "ses-1")); err != nil {
+	if _, err := s.PutClaim(ctx, holderClaim(supervise.StateRegistered, "ses-1")); err != nil {
 		t.Fatalf("the registration: %v", err)
 	}
 	if want := []tell{{holderIssue, 1}}; !slices.Equal(told, want) {
 		t.Fatalf("the registration told %+v, want %+v: the issue once, with its row committed", told, want)
 	}
 	sentRoleHolders(t, s)
-	if err := s.PutClaim(ctx, holderClaim(supervise.StateReady, "ses-1")); err != nil {
+	if _, err := s.PutClaim(ctx, holderClaim(supervise.StateReady, "ses-1")); err != nil {
 		t.Fatalf("the ready: %v", err)
 	}
 	// A generation no bigint holds: the delivery's write is refused inside the transaction that
 	// queued the end's publication, so both roll back.
 	refused := supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1), Generation: 1 << 63}
-	if err := s.PutClaimAndDelivery(ctx, holderClaim(supervise.StateFailed, "ses-1"), refused); err == nil {
+	if _, err := s.PutClaimAndDelivery(ctx, holderClaim(supervise.StateFailed, "ses-1"), refused); err == nil {
 		t.Fatal("wrote a delivery whose generation no bigint holds")
 	}
 	if len(told) != 1 {
@@ -497,27 +497,29 @@ func TestAClaimWriteAndThePublicationItQueuesCommitTogether(t *testing.T) {
 	openHolderTree(t, s)
 	idle := holderClaim(supervise.StateIdle, "ses-1")
 	task := supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1), DeliveredAt: at(2), ConfirmedAt: at(3), Generation: 1}
-	if err := s.PutClaimAndDelivery(ctx, idle, task); err != nil {
+	if _, err := s.PutClaimAndDelivery(ctx, idle, task); err != nil {
 		t.Fatalf("seed the idle claim with its task: %v", err)
 	}
 	sentRoleHolders(t, s)
 	refuseRoleHoldersQueue(t, s)
 
-	if err := s.PutClaim(ctx, holderClaim(supervise.StateWorking, "ses-1")); err != nil {
+	if _, err := s.PutClaim(ctx, holderClaim(supervise.StateWorking, "ses-1")); err != nil {
 		t.Fatalf("a turn's start, which changes no holder, failed on the refused queue: %v", err)
 	}
-	if err := s.PutClaim(ctx, idle); err != nil {
+	if _, err := s.PutClaim(ctx, idle); err != nil {
 		t.Fatalf("a turn's end, which changes no holder, failed on the refused queue: %v", err)
 	}
 	for _, write := range []struct {
 		name string
 		call func() error
 	}{
-		{"PutClaim", func() error { return s.PutClaim(ctx, holderClaim(supervise.StateFailed, "ses-1")) }},
+		{"PutClaim", func() error { return claimWritten(s.PutClaim(ctx, holderClaim(supervise.StateFailed, "ses-1"))) }},
 		{"PutClaimAndDelivery", func() error {
-			return s.PutClaimAndDelivery(ctx, holderClaim(supervise.StateFailed, "ses-1"), task)
+			return claimWritten(s.PutClaimAndDelivery(ctx, holderClaim(supervise.StateFailed, "ses-1"), task))
 		}},
-		{"RetireDelivery", func() error { return s.RetireDelivery(ctx, holderClaim(supervise.StateFailed, "ses-1"), task.ID) }},
+		{"RetireDelivery", func() error {
+			return claimWritten(s.RetireDelivery(ctx, holderClaim(supervise.StateFailed, "ses-1"), task.ID))
+		}},
 		{"AdmitClaim", func() error {
 			_, err := s.AdmitClaim(ctx, holderClaim(supervise.StateLaunching, ""))
 			return err

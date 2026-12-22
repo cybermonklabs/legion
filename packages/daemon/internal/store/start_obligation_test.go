@@ -17,7 +17,7 @@ func TestAClaimKeepsItsOriginalStartObligationAcrossReload(t *testing.T) {
 	want.Start = supervise.StartWork{Phase: phase.Testing, Generation: 3, PlanTask: "a", Obligation: supervise.StartObligation{
 		Project: "LEGION", Issue: "LEGION-208", Generation: 2, Kind: "step", Subject: "LEGION-208/a/2/tester/4", Episode: 17,
 	}}
-	if err := st.PutClaim(ctx, want); err != nil {
+	if _, err := st.PutClaim(ctx, want); err != nil {
 		t.Fatal(err)
 	}
 	got := onlyClaim(t, st)
@@ -26,7 +26,7 @@ func TestAClaimKeepsItsOriginalStartObligationAcrossReload(t *testing.T) {
 	}
 	partial := want
 	partial.Start.Obligation.Subject = ""
-	if err := st.PutClaim(ctx, partial); err == nil {
+	if _, err := st.PutClaim(ctx, partial); err == nil {
 		t.Fatal("a partial original obligation was accepted")
 	}
 	if got := onlyClaim(t, st); got.Start != want.Start {
@@ -34,7 +34,7 @@ func TestAClaimKeepsItsOriginalStartObligationAcrossReload(t *testing.T) {
 	}
 	// Clearing a finished start must clear its identity too, not let a later start inherit it.
 	want.Start = supervise.StartWork{}
-	if err := st.PutClaim(ctx, want); err != nil {
+	if _, err := st.PutClaim(ctx, want); err != nil {
 		t.Fatal(err)
 	}
 	if got := onlyClaim(t, st); got.Start != want.Start {

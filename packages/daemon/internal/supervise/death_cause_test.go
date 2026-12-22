@@ -214,7 +214,7 @@ func TestAClaimCauseTimeIsRecordedAgainForTheSameText(t *testing.T) {
 	// Two deaths and two refused starts with no ready between them charge four launch failures,
 	// more than the harness's limit of three allows.
 	h.deps.Limits = Limits{LaunchFailures: 10, PromptFailures: 3, PromptRetires: 2}
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())

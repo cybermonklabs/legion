@@ -209,35 +209,70 @@ func TestAHookPromptNoSessionHeldForAnHourEndsWithAMessageOnTheIssue(t *testing.
 	requireDueAt(t, held[0], ended.Add(time.Hour), "the message")
 }
 
-// A role whose claim failed has no session coming back for it (record.ClaimEnded), so its prompt
-// ends at its first refusal, inside the hour, with the message on the issue naming that end. A
-// queued claim, whose session ended and was kept, holds its role and is relaunched, so it is not
-// such a role. The control is the base, which finishes the row with no message.
+// A role whose claim failed (record.ClaimEnded), or whose claim is over (queued on an issue that
+// left the workflow for good, the store's mark claims.over), has no session coming back for it, so
+// its prompt ends at its first refusal, inside the hour, before anything publishes, with the
+// message on the issue naming that end. An over claim's prompt ends so whether the daemon holds
+// the claim's machine or evicted it and reads the stored claim (keptRoleMessageEnded). A queued
+// claim of an issue in the workflow, whose session ended and was kept, holds its role and is
+// relaunched, so it is not such a role: its prompt publishes and waits for a session to hold the
+// role, with no message on the issue. Each row is the others' control: a rule that ended no queued
+// claim's prompt fails the over rows, and one that ended every queued claim's prompt fails the
+// queued row.
 func TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue(t *testing.T) {
 	t.Parallel()
-	for _, state := range []supervise.ClaimState{supervise.StateFailed} {
-		t.Run(string(state), func(t *testing.T) {
-			runner, sup, pool, _, _ := unheldHookRunner(t)
-			if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleImplementer),
-				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1,
-				State: state}, ""); err != nil {
-				t.Fatalf("create the %s implementer's claim: %v", state, err)
-			}
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	for _, tc := range []struct {
+		name string
+		// claim makes the implementer's claim on the runner's issue.
+		claim func(t *testing.T, runner *outbox, sup *supervisor, pool *store.Pool)
+		// ended is what the message on the issue says of the claim, "" for a prompt that waits.
+		ended string
+	}{
+		{name: "failed", ended: "failed to start", claim: func(t *testing.T, _ *outbox, sup *supervisor, _ *store.Pool) {
+			failedClaim(t, sup, claim.RoleImplementer)
+		}},
+		{name: "over", ended: "is over", claim: func(t *testing.T, _ *outbox, sup *supervisor, pool *store.Pool) {
+			overClaim(t, sup, pool, token, claim.RoleImplementer, true)
+		}},
+		{name: "over, its machine evicted", ended: "is over", claim: func(t *testing.T, _ *outbox, sup *supervisor, pool *store.Pool) {
+			overClaim(t, sup, pool, token, claim.RoleImplementer, false)
+		}},
+		{name: "queued, its issue in the workflow", claim: func(t *testing.T, runner *outbox, _ *supervisor, _ *store.Pool) {
+			recordedQueuedClaim(t, runner, claim.RoleImplementer)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			runner, sup, pool, publisher, _ := unheldHookRunner(t)
+			tc.claim(t, runner, sup, pool)
 			hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Minute))
 
 			if err := runner.RunOnce(context.Background()); err != nil {
 				t.Fatalf("drain the hook prompt: %v", err)
 			}
 
-			if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
+			attempts, _ := publisher.snapshot()
+			left := rowsOf(t, pool, record.OutboxKindHookPrompt)
+			posted := issueMessages(t, pool)
+			if tc.ended == "" {
+				if attempts != 1 || left != 1 || len(posted) != 0 {
+					t.Fatalf("publish attempts = %d, hook-prompt rows left = %d, messages on the issue %q; want one publish, the row waiting for a session to hold the role and no message",
+						attempts, left, posted)
+				}
+				return
+			}
+			if attempts != 0 {
+				t.Fatalf("publish attempts = %d, want none to a role whose claim %s", attempts, tc.ended)
+			}
+			if left != 0 {
 				t.Fatalf("hook-prompt rows left = %d, want the row finished at once", left)
 			}
-			posted := issueMessages(t, pool)
 			if len(posted) != 1 {
 				t.Fatalf("messages on the issue = %q, want one", posted)
 			}
-			requireSays(t, issueMessages(t, pool)[0], "Legion hook back-to-implementing", "LEGION-208",
-				"the implementer's claim failed to start, so no session of it will hold the role again", firedHook.Prompt)
+			requireSays(t, posted[0], "Legion hook back-to-implementing", "LEGION-208",
+				"the implementer's claim "+tc.ended+", so no session of it will hold the role again", firedHook.Prompt)
 		})
 	}
 }

@@ -67,8 +67,9 @@ import (
 // model the deployment no longer defines: a step already at work goes on in its own session, and a
 // step that comes due later is refused at its start (refuseLostStart). It holds each issue not at
 // done whose plan of two or more tasks records no needs (holdSinksAtBoot), so it starts no role of
-// one and its line counts it, hands back refused starts the deployment can now satisfy, and then
-// reads the queued owners for status repair.
+// one and its line counts it, hands back refused starts the deployment can now satisfy, except on
+// issues under the plan sinks hold, whose starts stay owed until a plan version ends the hold, and
+// then reads the queued owners for status repair.
 func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted) (intake.Result, error) {
 	if err := e.takeBootLinks(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
@@ -175,10 +176,11 @@ func (e *Engine) startQueuedOwners(ctx context.Context, tx pgx.Tx, owners phaseO
 // handBackRefusedStarts has the workflow core start again each start of a step of the project's
 // issues in the workflow that the engine refused because the deployment no longer defined the
 // step's role or model (refuseLostStart), and that the core still owes (CoreEvents.HandBack): the
-// deployment is set when the engine is built, so a boot is where a role or a model comes back. Each
-// starts once, on the refused start's own obligation, where this deployment defines its role or
-// lists its model; the pass over the runs no start counted opened none for it
-// (OpenUncountedRuns). A start the deployment still refuses starts nothing and tells nothing again.
+// deployment is set when the engine is built, so a boot is where a role or a model comes back.
+// Each starts once on its own obligation if the deployment restores the role or model and the
+// issue is not under the plan sinks hold. A held issue's start stays owed until the plan version
+// that ends the hold retries it (endSinksHold, afterVersion). OpenUncountedRuns opens no run for
+// a refused start, and a start the deployment still refuses starts nothing and tells nothing again.
 //
 // Each issue's hand-back runs under a savepoint of its own (pg.Savepoint). One that fails, on a
 // kept effect that does not decode or a start whose run holds another entry than the one the core
@@ -193,6 +195,11 @@ func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {
 	}
 	for _, issue := range issues {
 		if issue.Project != e.cfg.Project || issue.Phase == phase.Done || record.OutOfWorkflow(issue.Status) {
+			continue
+		}
+		// Read the recorded hold after holdSinksAtBoot has run in this transaction.
+		// Keep the owed start for the plan version that ends the hold.
+		if record.HeldFor(issue, record.HoldPlanSinks) {
 			continue
 		}
 		if err := pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {

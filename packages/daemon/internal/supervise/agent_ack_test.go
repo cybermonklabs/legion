@@ -19,7 +19,7 @@ func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {
 
 	t.Run("a refused prompt records no agent", func(t *testing.T) {
 		h := newBareHarness(t)
-		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}
 		h.start(queuedClaim())
@@ -37,7 +37,7 @@ func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {
 
 	t.Run("control: an acknowledged prompt records the agent", func(t *testing.T) {
 		h := newBareHarness(t)
-		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}
 		h.start(queuedClaim())
@@ -54,7 +54,7 @@ func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {
 
 	t.Run("an acknowledgement after its turn started records the agent", func(t *testing.T) {
 		h := newBareHarness(t)
-		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}
 		h.start(queuedClaim())
@@ -85,7 +85,7 @@ func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {
 
 	t.Run("an acknowledgement after its turn ended records the agent", func(t *testing.T) {
 		h := newBareHarness(t)
-		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}
 		h.start(queuedClaim())
@@ -115,7 +115,7 @@ func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {
 
 	t.Run("a prompt result before the acknowledgement records the agent", func(t *testing.T) {
 		h := newBareHarness(t)
-		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}
 		h.start(queuedClaim())
@@ -143,7 +143,7 @@ func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {
 
 	t.Run("a prompt result with a provider error records the agent", func(t *testing.T) {
 		h := newBareHarness(t)
-		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}
 		h.start(queuedClaim())

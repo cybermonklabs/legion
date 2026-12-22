@@ -143,7 +143,7 @@ func otherProjectsStep(t *testing.T, h *harness) supervise.Claim {
 	}); err != nil {
 		t.Fatalf("seed the implementer's row of ACME-7: %v", err)
 	}
-	if err := h.store.PutClaim(h.ctx, supervise.Claim{Token: acmeImplementer, Project: "acme", Tree: "ACME-7", Issue: "ACME-7",
+	if _, err := h.store.PutClaim(h.ctx, supervise.Claim{Token: acmeImplementer, Project: "acme", Tree: "ACME-7", Issue: "ACME-7",
 		Role: claim.RoleImplementer, Generation: 1, Session: "ses-acme", State: supervise.StateIdle}); err != nil {
 		t.Fatalf("put ACME's claim: %v", err)
 	}

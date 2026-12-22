@@ -259,7 +259,7 @@ func workingUnderAParkedRefresh(t *testing.T, h *harness) claim.Token {
 	m, _ := h.supervisor.Machine(token)
 	stale := m.Claim()
 	stale.PluginContract = DaemonAPIVersion() - 1
-	if err := h.store.PutClaim(h.ctx, stale); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, stale); err != nil {
 		t.Fatalf("seed %s at an earlier plugin contract: %v", token, err)
 	}
 	m = h.supervisor.restart(t, token)
@@ -957,9 +957,9 @@ type failingClaimWriteStore struct {
 	refuse atomic.Pointer[func(supervise.Claim) bool]
 }
 
-func (s *failingClaimWriteStore) PutClaim(ctx context.Context, c supervise.Claim) error {
+func (s *failingClaimWriteStore) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	if refuse := s.refuse.Load(); refuse != nil && (*refuse)(c) {
-		return fmt.Errorf("write the claim %s: the store did not answer", c.Token)
+		return false, fmt.Errorf("write the claim %s: the store did not answer", c.Token)
 	}
 	return s.Store.PutClaim(ctx, c)
 }

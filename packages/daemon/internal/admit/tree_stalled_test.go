@@ -227,7 +227,7 @@ func seedClaimForProject(t *testing.T, records *store.Store, dispatchProject, tr
 	if err != nil {
 		t.Fatalf("%s token of %s: %v", role, issue, err)
 	}
-	if err := records.PutClaim(context.Background(), supervise.Claim{Token: token, Project: project, Tree: tree,
+	if _, err := records.PutClaim(context.Background(), supervise.Claim{Token: token, Project: project, Tree: tree,
 		Issue: issue, Role: role, TreeEpoch: 1, Generation: 1, State: state}); err != nil {
 		t.Fatalf("record the %s claim of %s in state %s: %v", role, issue, state, err)
 	}

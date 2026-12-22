@@ -44,8 +44,8 @@ type reasonRun struct {
 	localEnded func() error
 }
 
+//nolint:paralleltest // each case exclusively takes and empties the external testnats broker.
 func TestANewCheckJoinsTheSameChangeProcessLive(t *testing.T) {
-	// Not parallel: each case exclusively takes and empties the external testnats broker.
 	if os.Getenv("NEXT_CHANGE_REASONS_EXTERNAL") != "1" {
 		t.Skip("run scripts/e2e/next-change-reasons.sh in an isolated external Job")
 	}

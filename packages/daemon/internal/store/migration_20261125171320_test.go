@@ -153,7 +153,7 @@ func TestTheLaunchTotalsWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	testing3 := record.StepPlace{Task: "default", Kind: "step", Place: 3}
 	agent := tmuxClaim("legion-LEGION-208-tester")
 	agent.Issue, agent.Role = "LEGION-208", claim.RoleTester
-	if err := store.PutClaim(ctx, agent); err != nil {
+	if _, err := store.PutClaim(ctx, agent); err != nil {
 		t.Fatalf("record the tester's launch: %v", err)
 	}
 	read := record.LaunchRead{Totals: shimwire.Totals{Read: 3, SetModel: "anthropic/claude-opus-5",

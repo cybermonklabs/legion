@@ -76,9 +76,9 @@ type decisionOwedStore struct {
 	owing *atomic.Bool
 }
 
-func (s decisionOwedStore) PutClaim(ctx context.Context, c Claim) error {
+func (s decisionOwedStore) PutClaim(ctx context.Context, c Claim) (bool, error) {
 	if s.owing.Load() && c.DeathCharged {
-		return brokenConnection()
+		return false, brokenConnection()
 	}
 	return s.memStore.PutClaim(ctx, c)
 }

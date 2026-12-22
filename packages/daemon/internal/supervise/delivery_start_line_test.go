@@ -131,7 +131,7 @@ func restoredStartTask(t *testing.T) *harness {
 	restored.Pending = &Delivery{ID: "outbox:47", Task: "implement the next change", Phase: phase.Implementing, Generation: 6,
 		QueuedAt: epoch, StartAt: nextChangeAt}
 	h := newBareHarness(t)
-	if err := h.store.PutClaim(h.ctx, restored); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {

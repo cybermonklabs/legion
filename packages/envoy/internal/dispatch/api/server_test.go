@@ -92,7 +92,8 @@ const apiTestParallelism = 8
 // built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
 // run. Once the tests end it removes the counted test binary that the walks of the list of terms
-// share (removeCountedWalkBuild).
+// share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the
+// binary their target declares and leave it in place.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {

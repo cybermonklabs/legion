@@ -331,7 +331,7 @@ func TestATaskOfARetroAfterACloseIsSentOnlyWhileThatRetroIsOpen(t *testing.T) {
 					return answer.open, nil
 				}
 				c := queuedClaim()
-				if err := h.store.PutClaim(h.ctx, c); err != nil {
+				if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 					t.Fatal(err)
 				}
 				h.start(c)
@@ -1202,7 +1202,7 @@ func TestALateForeignTurnResendsTheTaskUnlessTheIssueLeftThePhase(t *testing.T) 
 			holds := true
 			h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return holds, nil }
 			c := queuedClaim()
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)
@@ -2188,7 +2188,7 @@ func sendGatedReady(t *testing.T) (*harness, *sendGate, func(Event)) {
 	h := newBareHarness(t)
 	gate := &sendGate{entered: make(chan struct{}, 1), release: make(chan struct{}, 1)}
 	h.deps.Worker = gate.worker
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -2924,7 +2924,7 @@ func TestARootArchitectsTaskIsHeldUntilItsRootHasAnArchitectToHearIt(t *testing.
 		return hears, nil
 	}
 	c := rootClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -2961,7 +2961,7 @@ func TestAnOperatorsTaskIsPromptedWhileTheRootHasNoArchitectToHearOne(t *testing
 	h.token = rootToken
 	h.deps.RootHears = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
 	c := rootClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)

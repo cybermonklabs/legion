@@ -263,7 +263,7 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 			c := supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue,
 				Issue: rootIssue, Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: tc.state,
 				LastStartRow: tc.lastStart}
-			if err := st.PutClaim(ctx, c); err != nil {
+			if _, err := st.PutClaim(ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			if tc.change != "" {
@@ -303,7 +303,7 @@ func TestTheTeardownIsCancelledByAPhaseStartQueuedAfterTheReleaseAndNotByAStartO
 	ctx := context.Background()
 	openRunningTree(t, st)
 	markRelease(t, st, 5, 6, 10, 0)
-	if err := st.PutClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue,
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue,
 		Issue: rootIssue, Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateQueued}); err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +406,7 @@ func TestAWorkspaceCheckOfAReleaseGivenWorkSinceItsMarkIsCancelled(t *testing.T)
 			st := migratedStore(t)
 			ctx := context.Background()
 			openRunningTree(t, st)
-			if err := st.PutClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion",
+			if _, err := st.PutClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion",
 				Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1,
 				State: supervise.StateIdle}); err != nil {
 				t.Fatal(err)
@@ -636,7 +636,7 @@ func TestALeftPodCloseDeclineRecordsWithNoMark(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	openRunningTree(t, st)
-	if err := st.PutClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion",
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion",
 		Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1,
 		State: supervise.StateIdle, LastStartRow: 7}); err != nil {
 		t.Fatal(err)
@@ -691,7 +691,7 @@ func TestADeclineToAnotherRoleIsToldAndAFailedReadKeepsTheWork(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	openRunningTree(t, st)
-	if err := st.PutClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion",
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion",
 		Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}); err != nil {
 		t.Fatal(err)
 	}
@@ -791,7 +791,7 @@ func TestAFailedReadInAnotherPodKeepsNoWork(t *testing.T) {
 			st := migratedStore(t)
 			ctx := context.Background()
 			openRunningTree(t, st)
-			if err := st.PutClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion",
+			if _, err := st.PutClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion",
 				Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}); err != nil {
 				t.Fatal(err)
 			}
@@ -821,7 +821,7 @@ func TestAFailedReadInAnotherPodKeepsNoWork(t *testing.T) {
 // rootClaim records the root issue's claim of role in state.
 func rootClaim(t *testing.T, st *Store, role claim.Role, state supervise.ClaimState) {
 	t.Helper()
-	if err := st.PutClaim(context.Background(), supervise.Claim{
+	if _, err := st.PutClaim(context.Background(), supervise.Claim{
 		Token: claim.Token("legion-legion-legion-208-" + string(role)), Project: "legion", Tree: rootIssue,
 		Issue: rootIssue, Role: role, TreeEpoch: 1, Generation: 1, State: state}); err != nil {
 		t.Fatalf("seed the %s %s: %v", state, role, err)

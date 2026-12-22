@@ -102,18 +102,18 @@ func TestTheGuardCheckSeesTheShapesItRefuses(t *testing.T) {
 		body       string
 		want       string
 	}{
-		{name: "the guard first", body: "\tfixtureenv.MustGuard()\n\tos.Exit(m.Run())\n"},
+		{name: "the guard first", body: "\tfixtureenv.MustGuard()\n\tos.Exit(testwait.Run(m))\n"},
 		{
 			name: "the guard after a helper child's branch",
-			body: "\tif os.Getenv(\"HELPER\") != \"\" {\n\t\tos.Exit(m.Run())\n\t}\n\tfixtureenv.MustGuard()\n\tos.Exit(m.Run())\n",
+			body: "\tif os.Getenv(\"HELPER\") != \"\" {\n\t\tos.Exit(testwait.Run(m))\n\t}\n\tfixtureenv.MustGuard()\n\tos.Exit(testwait.Run(m))\n",
 		},
 		{
 			name: "the guard after a helper child's LookupEnv branch",
-			body: "\tif _, ok := os.LookupEnv(\"HELPER\"); ok {\n\t\tos.Exit(m.Run())\n\t}\n\tfixtureenv.MustGuard()\n\tos.Exit(m.Run())\n",
+			body: "\tif _, ok := os.LookupEnv(\"HELPER\"); ok {\n\t\tos.Exit(testwait.Run(m))\n\t}\n\tfixtureenv.MustGuard()\n\tos.Exit(testwait.Run(m))\n",
 		},
 		{
 			name: "the guard after a loop over the package's helper-child markers",
-			body: "\tfor _, name := range []string{\"HELPER\"} {\n\t\tif os.Getenv(name) != \"\" {\n\t\t\tos.Exit(m.Run())\n\t\t}\n\t}\n\tfixtureenv.MustGuard()\n\tos.Exit(m.Run())\n",
+			body: "\tfor _, name := range []string{\"HELPER\"} {\n\t\tif os.Getenv(name) != \"\" {\n\t\t\tos.Exit(testwait.Run(m))\n\t\t}\n\t}\n\tfixtureenv.MustGuard()\n\tos.Exit(testwait.Run(m))\n",
 		},
 		{
 			name: "no guard at all",

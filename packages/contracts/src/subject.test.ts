@@ -5,6 +5,7 @@ import { PROJECT_KEY_PATTERN } from "./dispatch-tools";
 import {
   agentSubject,
   dispatchIssueSubject,
+  dispatchRecordSubject,
   legacyAgentSubject,
   legacyDispatchIssueSubject,
   legionControllerNoticeSubject,
@@ -40,6 +41,8 @@ interface BuilderCase {
 const builders: Record<string, (...args: string[]) => string> = {
   dispatchIssueSubject: (project = "", key = "", type = "") =>
     dispatchIssueSubject(project, key, type),
+  dispatchRecordSubject: (project = "", key = "", type = "") =>
+    dispatchRecordSubject(project, key, type),
   agentSubject: (project = "", session = "") => agentSubject(project, session),
   legacyAgentSubject: (session = "") => legacyAgentSubject(session),
   roleSubject: (project = "", role = "") => roleSubject(project, role),

@@ -282,7 +282,7 @@ func TestARealConstraintRefusalOfAnEndLeavesTheClaimAndItsProcessAsStored(t *tes
 	}
 	enrollment := supervise.Enrollment{ID: "enr-refused-end", Incarnation: seeded.Locator.Incarnation}
 	seeded.Enrollment = &enrollment
-	if err := rig.st.PutClaim(ctx, seeded); err != nil {
+	if _, err := rig.st.PutClaim(ctx, seeded); err != nil {
 		t.Fatalf("record the claim's enrollment: %v", err)
 	}
 

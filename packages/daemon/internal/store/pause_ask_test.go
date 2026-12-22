@@ -53,7 +53,7 @@ func TestThePausesCatchUpAsksOnlyTheStopsItHasNotAsked(t *testing.T) {
 	}
 	late := supervise.Claim{Token: "legion-legion-legion-212-tester", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-212",
 		Role: claim.RoleTester, Generation: 3, State: supervise.StateLaunching}
-	if err := st.PutClaim(ctx, late); err != nil {
+	if _, err := st.PutClaim(ctx, late); err != nil {
 		t.Fatal(err)
 	}
 	asked, err = st.AskLivePauseStops(ctx, pause.ID, pausedAt.Add(2*time.Minute), pauseStopRow)
@@ -86,7 +86,7 @@ func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(
 	seedPauseClaims(t, st)
 	foreign := supervise.Claim{Token: "legion-legion-infra-5-implementer", Project: "legion", Tree: "INFRA-5", Issue: "INFRA-5",
 		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle}
-	if err := st.PutClaim(ctx, foreign); err != nil {
+	if _, err := st.PutClaim(ctx, foreign); err != nil {
 		t.Fatal(err)
 	}
 

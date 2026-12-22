@@ -41,7 +41,7 @@ func workingClaimOf(t *testing.T, c Claim, set ...func(*Deps)) *harness {
 	for _, change := range set {
 		change(&h.deps)
 	}
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -527,7 +527,7 @@ func TestAQuestionTheLadderKeptForAnOlderDaemonIsDroppedRatherThanSentAgain(t *t
 	t.Parallel()
 	h := newBareHarness(t)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -578,7 +578,7 @@ func TestAQuestionWhoseTurnEndedInAProviderErrorIsDroppedWhenTheLaddersWaitPasse
 	t.Parallel()
 	h := newBareHarness(t)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -879,7 +879,7 @@ func TestAStopLeavesTheRoundsQuestionTheLadderKeptToTheRoundsEnd(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)

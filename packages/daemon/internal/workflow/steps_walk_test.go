@@ -339,9 +339,10 @@ func ownersNode(version int) record.PlanRecord {
 // work starts is the node the start writes: the source owner, the document, version 1 and the
 // task a with its steps; a version given before the start writes no node of its own, since the
 // start writes the version then in force. A version 2 taken while a runs writes the node again,
-// whole, at version 2, under the run's one id. An issue whose owner gave no plan writes the source
-// default, with no document and no version, and the project's default_steps as the task default.
-// Each task's needs are written, [] for a task that needs none, so Dispatch records them.
+// whole, at version 2, under the run's one id. A version that changes only the text of the running
+// task default writes the owner's node of default. An issue whose owner gave no plan writes the
+// source default, with no document and no version, and the project's default_steps as the task
+// default. Each task's needs are written, [] for a task that needs none, so Dispatch records them.
 func TestThePlanNodeIsTheOwnersAndIsWrittenAgainAtEachVersionTaken(t *testing.T) {
 	t.Parallel()
 	t.Run("the owner's plan: version 1 at the start, and version 2 again when it is taken", func(t *testing.T) {
@@ -358,6 +359,23 @@ func TestThePlanNodeIsTheOwnersAndIsWrittenAgainAtEachVersionTaken(t *testing.T)
 		assertPlanNodes(t, pool, root.Key, "after version 2", ownersNode(1), ownersNode(2))
 	})
 
+	t.Run("a version that changes the running task default's text writes the owner's node", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := returnEngine()
+		apply := applyFacts(t, pool, engine)
+		root := stepRoot(t, pool, phase.Admitted)
+		firstStep(t, pool, engine, root.Key)
+		steps := []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
+		defaults := record.PlanRecord{ID: PlanID(root.Key, 1), Generation: 1, Source: record.PlanSourceDefault,
+			Tasks: []record.PlanRecordTask{{ID: plan.DefaultTask, Steps: steps, Needs: &[]string{}}}}
+		assertPlanNodes(t, pool, root.Key, "at the start on the default steps", defaults)
+		mustTake(t, "version 1, which changes default's text", apply(planID(root.Key, root.Generation, 1),
+			ownersPlan(t, root.Key, root.Generation, 1, plan.Task{ID: plan.DefaultTask, Text: "Build the widget."})))
+		owners := record.PlanRecord{ID: PlanID(root.Key, 1), Generation: 1, Source: record.PlanSourceOwner,
+			PlanDocument: &record.PlanDocument{ArtifactID: planArtifact, Version: 1},
+			Tasks:        []record.PlanRecordTask{{ID: plan.DefaultTask, Steps: steps, Needs: &[]string{}}}}
+		assertPlanNodes(t, pool, root.Key, "after version 1", defaults, owners)
+	})
 	t.Run("an issue whose owner gave no plan: the source default with the project's default_steps", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := engineRunningByDefault(t, "implementer", "reviewer")

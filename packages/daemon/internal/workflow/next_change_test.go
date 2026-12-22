@@ -1112,11 +1112,11 @@ func issuePhaseRow(t *testing.T, rig *waitRig, key string, role claim.Role) stru
 // with no plan rows, the retro's return names the defect in the implementer's start, and the merge
 // marks it merged, so no next change starts and the issue closes when the rest of the close passes.
 // On a plan whose task a needs task b, done, and returns out of its retro: a version that changes
-// only a's text keeps the carry and the entry of the return; a version that instead removes a and
-// keeps b gives the carry back, so the defect stands open and uncarried, the merge leaves it open,
-// and the change after the merge carries it, started once the retro beside the merge reports (an
-// open run holds the change, R22). Two returns out of a's merge keep both defects on a, and the
-// second return's start names both. No start of another task names a defect carried for a.
+// only a's text keeps the carry and the entry of the return. A separate version removes a
+// never-started task that carries a defect and gives the carry back. The merge leaves the defect
+// open, and the next change carries it once the retro beside that merge ends. Two returns out of
+// a's merge keep both defects on a, and the second return's start names both. No start of another
+// task names a defect carried for a.
 func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 	t.Parallel()
 	const text = "The retry never stops past its budget."
@@ -1230,10 +1230,27 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 
 	})
 
-	t.Run("the retro's return, then a version that removes its task and keeps another", func(t *testing.T) {
+	t.Run("a version that removes a task that never started and carries a defect, and keeps another", func(t *testing.T) {
 		t.Parallel()
-		rig, id, _ := returnedFromRetro(t)
-		endAttemptBeforeReplan(t, rig, waitGeneration, "a")
+		rig := newWaitRig(t, "")
+		rig.seedRoot(phase.Retro, "retro")
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			return record.NewStore().DeletePlan(t.Context(), tx, waitRoot, waitGeneration)
+		})
+		seedTasks(t, rig.pool, waitRoot, waitGeneration,
+			planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskDone, place: stepPlace(1)},
+			planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, needs: []string{"b"}, state: record.TaskWaiting})
+		var id int64
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, waitRoot, waitGeneration, "b")); err != nil {
+				return err
+			}
+			var err error
+			id, err = records.PutDefect(t.Context(), tx, record.Defect{Issue: waitRoot, Generation: waitGeneration, Kind: record.DefectKindDefect,
+				Text: text, Role: claim.RoleImplementer, Head: headOne, ReportedAt: rig.now, CarriedBy: waitGeneration, CarriedTask: "a"})
+			return err
+		})
 		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, block("b", ""), keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "b"))))
 
 		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].id != id || rows[0].carriedBy != 0 || rows[0].merged || rows[0].withdrawn {
@@ -1850,7 +1867,7 @@ func TestAProductionReasonHoldsItsChangeUntilItsChecksPass(t *testing.T) {
 					implementer, worker, ours, task.Task)
 			}
 			st := openStore(t, rig)
-			if err := st.PutClaim(t.Context(), supervise.Claim{Token: worker, Project: "legion", Tree: waitRoot, Issue: waitRoot,
+			if _, err := st.PutClaim(t.Context(), supervise.Claim{Token: worker, Project: "legion", Tree: waitRoot, Issue: waitRoot,
 				Role: claim.RoleImplementer, TreeEpoch: waitGeneration, Generation: changeGeneration, ServingGeneration: changeGeneration,
 				State: supervise.StateWorking, Session: "change-implementer"}); err != nil {
 				t.Fatalf("record the implementing claim: %v", err)
@@ -2283,7 +2300,7 @@ func putMemberClaim(t *testing.T, st *store.Store, key string, state supervise.C
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutClaim(t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: waitRoot, Issue: key, Role: claim.RoleArchitect,
+	if _, err := st.PutClaim(t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: waitRoot, Issue: key, Role: claim.RoleArchitect,
 		TreeEpoch: waitGeneration, Generation: waitGeneration, State: state}); err != nil {
 		t.Fatalf("record the claim of %s: %v", key, err)
 	}

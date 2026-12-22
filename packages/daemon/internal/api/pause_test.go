@@ -656,7 +656,7 @@ func TestThePauseContractIsTheContractThatAddedTheKeys(t *testing.T) {
 func TestPauseStateTxReadsThePauseThroughTheStatesSnapshot(t *testing.T) {
 	h := newPauseHarness(t)
 	ctx := context.Background()
-	if err := h.store.PutClaim(ctx, supervise.Claim{Token: "legion-legion-legion-208-implementer", Project: testProject,
+	if _, err := h.store.PutClaim(ctx, supervise.Claim{Token: "legion-legion-legion-208-implementer", Project: testProject,
 		Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle}); err != nil {
 		t.Fatal(err)
 	}

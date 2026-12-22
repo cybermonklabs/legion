@@ -516,15 +516,20 @@ func (m *Machine) spendStart() bool {
 // persistSpentStart writes only the end of a queued start, including after a refused take-back.
 // As with persistEndedObservation, the durable snapshot keeps tentative notification and task
 // decisions out of this write, and this write does not settle a full-claim write the machine owes.
+// Its write answers the over mark it left on the row, as every claim write does (writeClaim); one
+// it does not make answers the mark of the row it read, or memory's where the store holds no row.
 func (m *Machine) persistSpentStart(ctx context.Context) error {
 	token, generation := m.claim.Token, m.claim.Generation
-	err := m.writeClaim(ctx, func(ctx context.Context) error {
+	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) {
 		stored, found, err := m.deps.Store.ReadClaim(ctx, token)
 		if err != nil {
-			return err
+			return false, err
 		}
-		if !found || stored.Generation != generation || stored.OwedStartSince().IsZero() {
-			return nil
+		if !found {
+			return m.claim.Over, nil
+		}
+		if stored.Generation != generation || stored.OwedStartSince().IsZero() {
+			return stored.Over, nil
 		}
 		stored.StartOwedSince, stored.StartOwedGeneration = time.Time{}, 0
 		return m.deps.Store.PutClaim(ctx, StoredClaim(stored))

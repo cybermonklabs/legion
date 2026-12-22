@@ -80,7 +80,7 @@ func newCountedRootHarness(t *testing.T) (*harness, *countingStore) {
 	h.deps.Store = counted
 	h.token = rootToken
 	c := rootClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)

@@ -124,7 +124,7 @@ func TestANarrowedRootTaskIsSentWithTheNewsItCarriesAndCreditsOnlyThat(t *testin
 	h.deps.DesignNews = func(_ context.Context, _ Claim, d Delivery) (string, []byte, error) {
 		return renderFakeNews(t, d.News), d.News, nil
 	}
-	if err := h.store.PutClaim(h.ctx, rootClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, rootClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(rootClaim())

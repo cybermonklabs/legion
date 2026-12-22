@@ -19,8 +19,9 @@ import (
 )
 
 // A queued start rechecks the task after the project pause clears.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestATaskThatLeftCannotTakeAFirstMessageQueuedDuringPause(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-revalidate.sh", "First-message revalidation proof", nil)
 	// The rig names the Kubernetes runtime at the shipped wake pacing; it still runs local worker processes.
 	firstMessagePauseRuntime(t, r)

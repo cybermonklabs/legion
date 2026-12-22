@@ -36,7 +36,7 @@ func TestAWaitingCheckerUnownedReleaseKeepsUnpushedWork(t *testing.T) {
 	ctx := context.Background()
 	rig := newIdleRig(t)
 	checker := mustClaimToken(t, rig.issue.Key, claim.RoleTester)
-	if err := rig.st.PutClaim(ctx, supervise.Claim{Token: checker, Project: "legion", Tree: rig.issue.Tree,
+	if _, err := rig.st.PutClaim(ctx, supervise.Claim{Token: checker, Project: "legion", Tree: rig.issue.Tree,
 		Issue: rig.issue.Key, Role: claim.RoleTester, TreeEpoch: 1, Generation: 1,
 		State: supervise.StateQueued, Session: "ses-checker"}); err != nil {
 		t.Fatalf("store the waiting checker: %v", err)

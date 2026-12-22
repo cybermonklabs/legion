@@ -310,7 +310,7 @@ func TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt(t *testing
 	at := time.Now().UTC()
 	confirmed := supervise.Delivery{ID: "outbox:900", Task: "Read the design.\n\nThe approved design changed.", QueuedAt: at,
 		News: copied, Carried: copied, ConfirmedAt: at}
-	if err := st.PutClaimAndDelivery(r.ctx, holder, confirmed); err != nil {
+	if _, err := st.PutClaimAndDelivery(r.ctx, holder, confirmed); err != nil {
 		t.Fatalf("write the confirmed task of the tree the issue left: %v", err)
 	}
 

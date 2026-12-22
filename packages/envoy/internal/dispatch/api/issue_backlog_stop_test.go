@@ -121,9 +121,11 @@ func (rig stopRig) requireStopRefused(t *testing.T, what string, answer *httptes
 }
 
 // TestOnlyAPersonOrTheControllerStopsAnIssue: a move to backlog and a removal of the legion label
-// are taken from a person on every client and from the project's controller with P0 not granted,
-// and refused 403 LEGION_STOP_WRITER to a pod's broker session, another project's controller and
-// the project's own daemon writing a plain PATCH.
+// are taken from a person on every client and from the project's controller with P0 not granted.
+// A pod's broker session, another project's controller and the project's own daemon writing a
+// plain PATCH are refused: the move 403 LEGION_STOP_WRITER, and the label removal 403
+// LEGION_LABEL_NOT_PERMITTED, since the legion label rights refuse it before it moves the issue
+// (checkLegionLabelRemoval).
 func TestOnlyAPersonOrTheControllerStopsAnIssue(t *testing.T) {
 	t.Parallel()
 	rig := newStopRig(t)
@@ -156,9 +158,9 @@ func TestOnlyAPersonOrTheControllerStopsAnIssue(t *testing.T) {
 		t.Run("refused/"+writer.name, func(t *testing.T) {
 			kept := rig.legionIssue("Kept running against "+writer.name, "")
 			rig.requireStopRefused(t, "backlog by "+writer.name, writer.patch(t, kept, map[string]any{"status": "backlog"}), kept, "todo", nil)
-			rig.requireStopRefused(t, "label removal by "+writer.name, writer.patch(t, kept, map[string]any{"labels": []string{}}), kept, "todo", nil)
-			if _, _, labels := rig.stored(kept); !slices.Equal(labels, []string{"legion"}) {
-				t.Errorf("the refused label removal left %s with labels %q, want [legion]", kept, labels)
+			requireRefused(t, writer.patch(t, kept, map[string]any{"labels": []string{}}), http.StatusForbidden, apicode.LegionLabelNotPermitted.V1Name())
+			if status, _, labels := rig.stored(kept); status != "todo" || !slices.Equal(labels, []string{"legion"}) {
+				t.Errorf("the refused label removal left %s %s with labels %q, want todo with [legion]", kept, status, labels)
 			}
 		})
 	}

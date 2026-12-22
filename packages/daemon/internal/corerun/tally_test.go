@@ -16,9 +16,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_corerun_test", m.Run)) }
+func TestMain(m *testing.M) {
+	os.Exit(testpg.Main("legion_corerun_test", func() int { return testwait.Run(m) }))
+}
 
 // The tally core is the smallest core that has every kind of effect the runner handles: an answer
 // it neither carries nor keeps, and an ask it carries into a queue and keeps until its result names

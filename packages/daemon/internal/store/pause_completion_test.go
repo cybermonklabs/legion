@@ -18,7 +18,7 @@ func TestAPauseClaimKeepsACompletionCommittedWhileItWaits(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-tester")
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	retirement, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
@@ -39,7 +39,7 @@ func TestAPauseClaimKeepsACompletionCommittedWhileItWaits(t *testing.T) {
 	c.State = supervise.StateQueued
 	c.Locator = nil
 	done := make(chan error, 1)
-	go func() { done <- st.PutClaim(ctx, c) }()
+	go func() { done <- claimWritten(st.PutClaim(ctx, c)) }()
 	testwait.Eventually(t, "the pause upsert to wait on the retirement's row lock", func() bool {
 		var waiting bool
 		err := st.Pool().QueryRow(ctx, `select exists (select 1 from pg_stat_activity where $1::int = any(pg_blocking_pids(pid)))`, pid).Scan(&waiting)
@@ -61,7 +61,7 @@ func TestAPauseClaimKeepsACompletionCommittedWhileItWaits(t *testing.T) {
 	// An explicit invalidation may clear the completion in the same pause transaction.
 	c.WorkAdvance = supervise.WorkAdvance{Base: 0, IDs: []string{"pause-loss"}}
 	c.WorkRevision = 1
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	got, found, err = st.ReadClaim(ctx, c.Token)
@@ -76,7 +76,7 @@ func TestAWorkInvalidationCanClearACompletionDuringPause(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-tester")
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	tag, err := st.Pool().Exec(ctx, `update claims set work_revision=1, work_revision_op='fixture',
@@ -87,7 +87,7 @@ func TestAWorkInvalidationCanClearACompletionDuringPause(t *testing.T) {
 	}
 	c.WorkAdvance = supervise.WorkAdvance{Base: 1, IDs: []string{"pause-loss"}}
 	c.WorkRevision = 2
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	got, found, err := st.ReadClaim(ctx, c.Token)

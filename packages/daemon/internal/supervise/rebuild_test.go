@@ -49,7 +49,7 @@ func refusingHarness(t *testing.T, c Claim, tune ...func(h *harness)) (*harness,
 		set(h)
 	}
 	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -98,9 +98,9 @@ func (s *refusingStore) since(mark int) []string {
 	return slices.Clone(s.calls[mark:])
 }
 
-func (s *refusingStore) PutClaim(ctx context.Context, c Claim) error {
+func (s *refusingStore) PutClaim(ctx context.Context, c Claim) (bool, error) {
 	if err := s.asked("PutClaim", c); err != nil {
-		return err
+		return false, err
 	}
 	return s.memStore.PutClaim(ctx, c)
 }
@@ -112,16 +112,16 @@ func (s *refusingStore) PutDelivery(ctx context.Context, token claim.Token, d De
 	return s.memStore.PutDelivery(ctx, token, d)
 }
 
-func (s *refusingStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
+func (s *refusingStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) (bool, error) {
 	if err := s.asked("PutClaimAndDelivery", c); err != nil {
-		return err
+		return false, err
 	}
 	return s.memStore.PutClaimAndDelivery(ctx, c, d)
 }
 
-func (s *refusingStore) RetireDelivery(ctx context.Context, c Claim, deliveryID string) error {
+func (s *refusingStore) RetireDelivery(ctx context.Context, c Claim, deliveryID string) (bool, error) {
 	if err := s.asked("RetireDelivery", c); err != nil {
-		return err
+		return false, err
 	}
 	return s.memStore.RetireDelivery(ctx, c, deliveryID)
 }
@@ -140,9 +140,9 @@ func (s *refusingStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) 
 	return s.memStore.AdmitClaim(ctx, c)
 }
 
-func (s *refusingStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, error) {
+func (s *refusingStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, bool, error) {
 	if err := s.asked("ReleaseHolds", c); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	return s.memStore.ReleaseHolds(ctx, c, holds)
 }

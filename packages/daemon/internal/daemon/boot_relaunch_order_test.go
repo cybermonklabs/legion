@@ -26,13 +26,13 @@ type releaseRefusingStore struct {
 	refuse map[claim.Token]bool
 }
 
-func (s *releaseRefusingStore) PutClaim(ctx context.Context, c supervise.Claim) error {
+func (s *releaseRefusingStore) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	s.mu.Lock()
 	refuse := c.State == supervise.StateQueued && s.refuse[c.Token]
 	delete(s.refuse, c.Token)
 	s.mu.Unlock()
 	if refuse {
-		return &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_state_check"`,
+		return false, &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_state_check"`,
 			Severity: "ERROR", ConstraintName: "claims_state_check"}
 	}
 	return s.outboxClaimStore.PutClaim(ctx, c)
@@ -91,7 +91,7 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 	// The store holds each claim and its delivery as the boot reads them back, so a machine that
 	// reads its row again after a refused write (supervise's settleRefusal) finds the task it holds.
 	for _, c := range r.claims {
-		if err := store.PutClaim(context.Background(), supervise.StoredClaim(c)); err != nil {
+		if _, err := store.PutClaim(context.Background(), supervise.StoredClaim(c)); err != nil {
 			t.Fatal(err)
 		}
 		if c.Pending != nil {

@@ -36,7 +36,7 @@ func TestABootWritesBackTheDeathChargeItsNormalizationClears(t *testing.T) {
 	suspended := earlierBootClaim(project, token, "LEGION-951", "ses_951", supervise.StateQueued, 1)
 	suspended.Locator, suspended.CapabilityHash = nil, nil
 	suspended.DeathCharged = true
-	if err := st.PutClaim(ctx, suspended); err != nil {
+	if _, err := st.PutClaim(ctx, suspended); err != nil {
 		t.Fatalf("record %s: %v", token, err)
 	}
 

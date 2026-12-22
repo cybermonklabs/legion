@@ -42,7 +42,7 @@ func TestTheLaunchGateRefusesAStartWhoseRolesRunEndedBesideAnotherRolesOpenRun(t
 	c.State, c.Locator, c.LaunchFrom = supervise.StateLaunching, nil, supervise.WorkflowLaunch(7)
 	c.Start = supervise.StartWork{Phase: phase.Step, Generation: 1, PlanTask: "a",
 		Fence: supervise.StartFence{Role: editor, Entry: 2}}
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatalf("record the start's launch: %v", err)
 	}
 	exec(`insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch, role) values

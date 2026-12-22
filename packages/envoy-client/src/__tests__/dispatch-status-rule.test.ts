@@ -484,22 +484,6 @@ describe("dispatch issue-update with an option of the status change", () => {
     expect(stdout).toContain(`ACME-4: reason posted as message ${MESSAGE_ID}`);
   });
 
-  // A status change with no reason posts nothing before it, so it is sent with no dry run.
-  test("a status change with an option and no reason sends no dry run", async () => {
-    statusChange = movedTo(dryRun, "backlog");
-    const { code } = await run([
-      "issue-update",
-      "--issue",
-      "ACME-4",
-      "--status",
-      "backlog",
-      "--include-children",
-    ]);
-
-    expect(code).toBe(0);
-    expect(statusChanges("ACME-4").map((body) => body.dry_run)).toEqual([undefined]);
-  });
-
   // A refusal lists every problem of the call, so its caller fixes all of them and calls once, and
   // so it does when the call names no owner: with no --issue and no LEGION_ISSUE, a document named
   // rows.jsonl breaks the owner part of dispatch artifact's rule and its Markdown-name part.

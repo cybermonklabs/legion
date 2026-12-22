@@ -130,7 +130,7 @@ func TestAHelloOrRegistrationAtALaunchThatRecordsNoProcessPromotesNothing(t *tes
 				h := newBareHarness(t)
 				gated := &gatedSpawn{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
 				h.deps.Runtime = gated
-				if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+				if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 					t.Fatal(err)
 				}
 				h.start(queuedClaim())

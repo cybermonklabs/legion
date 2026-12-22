@@ -46,7 +46,7 @@ func (s *countingStore) failNext(n int, err error) {
 	s.fails, s.err = n, err
 }
 
-func (s *countingStore) PutClaim(ctx context.Context, c Claim) error {
+func (s *countingStore) PutClaim(ctx context.Context, c Claim) (bool, error) {
 	s.record("PutClaim")
 	s.mu.Lock()
 	failing, err := s.fails > 0, s.err
@@ -55,12 +55,12 @@ func (s *countingStore) PutClaim(ctx context.Context, c Claim) error {
 	}
 	s.mu.Unlock()
 	if failing {
-		return err
+		return false, err
 	}
 	return s.Store.PutClaim(ctx, c)
 }
 
-func (s *countingStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, error) {
+func (s *countingStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, bool, error) {
 	s.record("ReleaseHolds")
 	return s.Store.ReleaseHolds(ctx, c, holds)
 }
@@ -70,12 +70,12 @@ func (s *countingStore) PutDelivery(ctx context.Context, token claim.Token, d De
 	return s.Store.PutDelivery(ctx, token, d)
 }
 
-func (s *countingStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
+func (s *countingStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) (bool, error) {
 	s.record("PutClaimAndDelivery")
 	return s.Store.PutClaimAndDelivery(ctx, c, d)
 }
 
-func (s *countingStore) RetireDelivery(ctx context.Context, c Claim, deliveryID string) error {
+func (s *countingStore) RetireDelivery(ctx context.Context, c Claim, deliveryID string) (bool, error) {
 	s.record("RetireDelivery")
 	return s.Store.RetireDelivery(ctx, c, deliveryID)
 }
@@ -109,7 +109,7 @@ func newCountedHarness(t *testing.T) (*harness, *countingStore) {
 	counted := &countingStore{Store: h.store}
 	h.deps.Store = counted
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)

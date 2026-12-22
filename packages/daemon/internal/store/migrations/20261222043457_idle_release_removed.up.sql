@@ -103,6 +103,26 @@
 -- create unique index if not exists project_pause_pod_holds_one_open on project_pause_pod_holds (project, issue) where ended_at is null;
 -- create index if not exists pause_holds_pause_issue on project_pause_pod_holds (pause_id, issue);
 -- create index if not exists pause_holds_recent_end on project_pause_pod_holds (project, ended_at) where ended_at is not null;
+-- do $restore_tree_fence$
+-- declare
+--   fenced text;
+-- begin
+--   if to_regprocedure('legion_tree_fence()') is not null then
+--     foreach fenced in array array['pod_release_give_ups', 'pod_resumes', 'pod_wake_backstops', 'project_pause_pod_holds'] loop
+--       execute format('create or replace trigger %I after insert or update or delete on %I for each row execute function legion_tree_fence(''issue'', ''issue'')',
+--         fenced || '_tree_fence', fenced);
+--     end loop;
+--     -- The tree locks removed the listener's row fence, but not its truncate fence.
+--     if not exists (select 1 from schema_version where version = 20261222045352) then
+--       create or replace trigger listener_reports_tree_fence after insert or update or delete on listener_reports
+--         for each row execute function legion_tree_fence('exclusive');
+--     end if;
+--     foreach fenced in array array['pod_release_give_ups', 'pod_resumes', 'pod_wake_backstops', 'project_pause_pod_holds', 'listener_reports'] loop
+--       execute format('create or replace trigger %I before truncate on %I for each statement execute function legion_tree_fence()',
+--         fenced || '_truncate_fence', fenced);
+--     end loop;
+--   end if;
+-- end $restore_tree_fence$;
 -- delete from schema_version where version = 20261222043457;
 -- commit;
 update claims set suspended_by = 'daemon' where suspended_by = 'released';

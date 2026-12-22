@@ -83,13 +83,16 @@ and that reader reads either).
   public test runs the inner, setup and cleanup included, under //bazel/sh:deadline.sh, is tagged
   deadline:<seconds>, and takes the shortest timeout category that covers it. The inner gets no
   -test.timeout from the wrapper: rules_go sets the inner's Go timeout from TEST_TIMEOUT, which
-  deadline.sh sets to the deadline (wrapper.sh, which runs a tagged or checked inner, to the whole
-  seconds left of it less one), so t.Deadline(), and each wait a test budgets from it, has what is
-  left of the deadline. Go's alarm, which starts inside (*M).Run, so later by what a TestMain does
-  before it, and deadline.sh's TERM come within about a second of each other. The TERM reaches
-  every process of the run: the inner ignores it (rules_go does when TEST_TIMEOUT is set) while
-  the processes the test started stop, and an inner still running prints Go's goroutine dump at
-  its alarm. KILL ends the run 30 s after the TERM.
+  deadline.sh sets to its budget, the deadline less 5 s (wrapper.sh, which runs a tagged or checked
+  inner, to the whole seconds left of that budget less one), so t.Deadline(), and each wait a test
+  budgets from it, has what is left of the budget. Go's alarm starts inside (*M).Run, so later by
+  what a TestMain does before it; every TestMain runs its tests through testwait.Run
+  (packages/envoy/testwait/run.go), which first shortens the alarm to the budget's end
+  (LEGION_DEADLINE_END), and a check holds every TestMain of the repository to that. So the alarm,
+  which prints every goroutine's stack, comes about 5 s before deadline.sh's TERM, and a wait of
+  testwait gives up 30 s before the alarm. The TERM reaches every process of the run: the inner
+  ignores it (rules_go does when TEST_TIMEOUT is set) while the processes the test started stop,
+  and a service runner kills its inner on it. KILL ends the run 30 s after the TERM.
 - tagged (go_test) or go_tagged_test's tag: the inner is compiled with gotags = [tag], and the
   public test runs only the tag's tests: //tools/bazelci/cmd/tagged-tests names them from the
   package's test files when the test runs, so nothing writes them into a BUILD file.
@@ -110,7 +113,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "service_data", "service_env", "service_test_tags", "with_job_urls")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
-load("//bazel/tools:defs.bzl", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
+load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
 
 # The services a go_test may name (bazel/go/services.bzl, which harness_test and deadline_test
 # read too).
@@ -415,7 +418,7 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
         fail("%s: shards is the count of the test's shards, a whole number of 2 or more, not %r" % (name, shards))
     if shards != None and "shard_count" in attrs:
         fail("%s: give it shards or shard_count, not both: Bazel would shard each of its shards again" % name)
-    docker_images_check("go_test " + _label(name), tags, images, services)
+    docker_images_check("go_test " + _label(name), tags, images, env = attrs.get("env", {}))
     env = attrs.get("env", {})
     env_inherit = attrs.get("env_inherit", [])
     if "env_inherit" in inherited:
@@ -499,7 +502,7 @@ def _public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, 
             run_data = data
             args = inner_args
         if services:
-            _service_go_test(public_name, inner, src, args, run_data, tags, tools, cacheable, deadline, services, public, target_compatible_with, race_memory_limit_kb)
+            _service_go_test(public_name, inner, src, args, run_data, tags, tools, cacheable, deadline, services, images, public, target_compatible_with, race_memory_limit_kb)
             continue
         run = dict(
             name = public_name,
@@ -516,7 +519,7 @@ def _public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, 
         else:
             deadline_test(src = src, **run)
 
-def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadline, services, public, target_compatible_with, race_memory_limit_kb):
+def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadline, services, images, public, target_compatible_with, race_memory_limit_kb):
     env = dict(public.get("env") or {})
     env.pop("GO_TEST_RUN_FROM_BAZEL", None)
     given = service_env("go_test " + _label(name), services, env)
@@ -525,14 +528,20 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
     }
     run_data = merge_data([":" + inner], [src, "//bazel/go:service-test-run.sh"])
     run_data = merge_data(run_data, data)
-    if tools or race_memory_limit_kb != None:
+    env_inherit = public.get("env_inherit", [])
+    if tools or images or race_memory_limit_kb != None:
+        # svcinit starts the servers before service-test-run.sh sets up tools and loads the images.
         declared = tool_attributes(tools)
         capped = race_memory_attributes(race_memory_limit_kb)
+        loaded = image_attributes(images)
         run_env.update(declared.env)
         run_env.update(capped.env)
+        run_env.update(loaded.env)
         run_env["SERVICE_TEST_TOOLS"] = "$(rlocationpath //bazel/tools:with-tools.sh)"
-        run_data = merge_data(run_data, declared.data + capped.data + ["//bazel/tools:with-tools.sh"])
+        run_data = merge_data(run_data, declared.data + capped.data + loaded.data + ["//bazel/tools:with-tools.sh"])
         env = {key: value for key, value in env.items() if key not in run_env}
+        env_inherit = list(env_inherit) + [key for key in loaded.env_inherit if key not in env_inherit]
+        tags = list(tags) + loaded.tags
     sh_test(
         name = name + "_run",
         srcs = ["//bazel/go:service-test-run.sh"],
@@ -558,7 +567,7 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
         data = service_data_files,
         env = env | given,
         args = args,
-        env_inherit = public.get("env_inherit", []),
+        env_inherit = env_inherit,
         tags = ["manual", "ci-service-inner"] if deadline != None else public_tags,
         **run_attrs
     )
@@ -643,20 +652,17 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     stands for (service_test_tags). Explicit data replaces of's data plus test_files and pins.
 
     shared runs of's inner Go test itself, compiled and linked once for of and every shared part,
-    under a public test of the part's own with the part's args, check and tools (_shared_part).
-    That test loads no images and runs no memory cap, so a part of a requires-docker test or one
-    with a cap is refused shared; a part with deadline = 0 is refused a cap too.
+    under a public test of the part's own with the part's args, check, tools and images
+    (_shared_part). A shared part or a part with deadline = 0 runs no memory cap.
     shared_inner, as go_test's, leaves the args off this part's own inner, on its public test
     alone, so that parts shared with this part run its binary with their own args."""
     public, build = _of(name, of)
     if race_memory_limit_kb != None and (shared or deadline == 0):
         fail("%s: %s runs the Go test binary with no wrapper of the memory cap's: give it a part of its own with a deadline, or no race_memory_limit_kb" % (name, "shared" if shared else "deadline = 0"))
     if shared:
-        if images or _image_inheritance(public):
-            fail("%s: shared runs the binary of %s, a requires-docker test, under a deadline wrapper of its own, which loads no images: give it a part of its own (not shared), which takes them or images = []" % (name, of))
         if shared_inner:
             fail("%s: shared runs %s's binary, so it has no inner of its own for shared_inner to keep its args off" % (name, of))
-        _shared_part(name, of, public, build, args, data, deadline, check, tools, cacheable, services, kwargs)
+        _shared_part(name, of, public, build, args, data, deadline, check, tools, cacheable, services, images, kwargs)
         return
     of_services = _service_inheritance(public)
     inherited = [attr for attr in ["env", "env_inherit"] if attr not in kwargs]
@@ -722,18 +728,16 @@ def shared_deadline_refusal(of, public, deadline):
         return "shared runs under %s's deadline where it names none, and %s has none: give it a deadline" % (of, of)
     return ""
 
-def _shared_part(name, of, public, build, args, data, deadline, check, tools, cacheable, services, attrs):
+def _shared_part(name, of, public, build, args, data, deadline, check, tools, cacheable, services, images, attrs):
     """go_test_part's shared: a public test, as _go_test_or_wrapper writes of's (_public_tests),
     that runs of's inner Go test with this part's args, check and tools, so of and its shared parts
     take one compile and link of the package. of is a go_test with a deadline and shared_inner (or
     shards), whose inner keeps no args: an inner's args must be each of its wrappers' too
     (bazel/test-inventory.sh), and the part's args differ. The part takes of's data, env,
     env_inherit, size, timeout, tags and target_compatible_with unless it gives its own, its data in
-    addition to of's inner's, and of's services unless it names its own, as go_test_part's other
-    parts do. Its check and tools are its own, as every part's: _public_tests runs the inner through
-    wrapper.sh --check where it names a check, and under with_tools_test, with-tools.sh putting each
-    tool first on PATH and setting its variables before the run, where it names tools (with
-    services, as the service owner's runner)."""
+    addition to of's inner's, and of's services and images unless it names its own.
+    Its check and tools are its own: _public_tests uses wrapper.sh for the check and
+    with-tools.sh to set up tools and load images, after starting any services."""
     if build["name"] == public["name"] or public["kind"] not in ["sh_test", "service_test", "timed_service_test"]:
         fail("%s: shared runs the inner Go test of a go_test with a deadline, and %s is none" % (name, of))
     if build.get("args"):
@@ -750,10 +754,14 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
         if attr != "env":
             attrs.pop(attr, None)
     env = dict(attrs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1")
+    given_images = _image_inheritance(public) if images == None else images
     env_inherit = attrs.pop("env_inherit", None) or []
     if "env_inherit" in inherited:
-        env_inherit = [key for key in env_inherit if key not in JOB_URLS]
+        env_inherit = [key for key in env_inherit if key not in JOB_URLS and (given_images or key not in DOCKER_ENV)]
     tags = attrs.pop("tags", [])
+    if not given_images:
+        tags = without_docker(tags)
+    docker_images_check("go_test_part " + _label(name), tags, given_images, env = env)
     of_services = _service_inheritance(public)
     given_services = part_services(services, tags, of_services)
     if not given_services and "external" in test_tags(tags, cacheable = cacheable):
@@ -776,7 +784,7 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
         tagged = None,
         shards = None,
         tools = tools,
-        images = [],
+        images = given_images,
         services = given_services,
         cacheable = cacheable,
         public = dict(attrs, env = env, env_inherit = env_inherit),

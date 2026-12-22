@@ -3395,8 +3395,8 @@ func TestHolderClaimsReadsEachStartForTheClaimItStandsFor(t *testing.T) {
 				must(t, records.PutSlot(ctx, tx, Slot{Issue: issue.Key, AdmittedAt: time.Now()}))
 			})
 			for _, token := range []claim.Token{own, keyed} {
-				must(t, st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-					Role: claim.RoleImplementer, Generation: issue.Generation, State: supervise.StateIdle}))
+				must(t, claimWritten(st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+					Role: claim.RoleImplementer, Generation: issue.Generation, State: supervise.StateIdle})))
 			}
 			var queued time.Time
 			inTx(t, st, func(tx pgx.Tx) {
@@ -3477,7 +3477,7 @@ func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
 		UpdateRound: supervise.PodRound("a-pod-uid")}
 	task := supervise.Delivery{ID: "outbox:17", Task: "Test it.", Generation: 1, Phase: phase.Testing,
 		QueuedAt: time.Now(), DeliveredAt: time.Now(), ConfirmedAt: time.Now()}
-	if err := st.PutClaimAndDelivery(ctx, held, task); err != nil {
+	if _, err := st.PutClaimAndDelivery(ctx, held, task); err != nil {
 		t.Fatalf("record the tester's claim and the task it holds: %v", err)
 	}
 	// The step columns are written by this call alone (store's PutClaimStep), never by a write

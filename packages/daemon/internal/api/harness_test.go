@@ -674,7 +674,7 @@ func (h *harness) makeStale(t *testing.T, token claim.Token, session, secret str
 	c.Session = session
 	c.CapabilityHash = secretHash(secret)
 	c.PluginContract = contract
-	if err := h.store.PutClaim(context.Background(), c); err != nil {
+	if _, err := h.store.PutClaim(context.Background(), c); err != nil {
 		t.Fatalf("seed a stale claim for %s: %v", token, err)
 	}
 	h.supervisor.restart(t, token)

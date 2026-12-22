@@ -21,7 +21,7 @@ func TestViewAnswersWhileARelaunchWaitsInTheRuntime(t *testing.T) {
 	h := newBareHarness(t)
 	gated := &gatedResume{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
 	h.deps.Runtime = gated
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -72,7 +72,7 @@ func TestHoldsItsSessionAnswersWhileARelaunchWaitsInTheRuntime(t *testing.T) {
 	h := newBareHarness(t)
 	gated := &gatedResume{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
 	h.deps.Runtime = gated
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -134,7 +134,7 @@ func TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain(t *testing.T)
 			h := newBareHarness(t)
 			gated := &gatedRuntime{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
 			h.deps.Runtime = gated
-			if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 				t.Fatal(err)
 			}
 			h.start(queuedClaim())
@@ -181,7 +181,7 @@ func TestATurnsStartIsPublishedAsItIsWrittenWithTheTaskItCarries(t *testing.T) {
 	reached := make(chan string, 2)
 	held := &stepHeldStore{memStore: h.store, reached: reached, release: make(chan struct{})}
 	h.deps.Store = held
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -256,7 +256,7 @@ func (s *stepHeldStore) PutClaimStep(ctx context.Context, token claim.Token, ste
 func TestTheJointWriteOfAClaimAndItsTaskPublishesTheClaimTheStoreTakes(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())

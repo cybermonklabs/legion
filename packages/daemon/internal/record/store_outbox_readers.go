@@ -285,6 +285,19 @@ func (s *Postgres) OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role
 	return row, true, nil
 }
 
+// ForwardMergeReadQueued says whether the outbox still holds the forward_merge_read row of issue
+// whose observation is id, whatever its lease or its next_at: that read has not finished. The
+// outbox deletes a row once it finishes, so a read the fence dropped, whose row finished with no
+// answer, is not queued.
+func (s *Postgres) ForwardMergeReadQueued(ctx context.Context, tx pgx.Tx, issue, id string) (bool, error) {
+	var queued bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
+		and payload->>'id' = $3)`, issue, string(OutboxKindForwardMergeRead), id).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read whether the forward-merge read %s of %s is queued: %w", id, issue, err)
+	}
+	return queued, nil
+}
+
 // OutboxWaiting is the row of kind for issue that no live lease holds, and whether it found one:
 // one due or backing off, which reads the record when it runs. A live lease is the one the store
 // reads everywhere (RoleRuns' QueuedSupervise.Running): a token that is set and a lease_until

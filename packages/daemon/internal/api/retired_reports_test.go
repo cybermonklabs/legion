@@ -74,7 +74,7 @@ func TestRetiredClaimOwesNothingToItsSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.store.PutClaim(h.ctx, supervise.Claim{Token: foreign, Project: "outside", Tree: "LEGION-999", Issue: "LEGION-999", Role: claim.RoleImplementer, State: supervise.StateQueued, Session: request.SessionID}); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, supervise.Claim{Token: foreign, Project: "outside", Tree: "LEGION-999", Issue: "LEGION-999", Role: claim.RoleImplementer, State: supervise.StateQueued, Session: request.SessionID}); err != nil {
 		t.Fatalf("store another project's queued claim: %v", err)
 	}
 	otherProject := request
@@ -108,7 +108,7 @@ func TestRetiredBootOutcomeNamesRetirementAfterItsMachineLeavesMemory(t *testing
 		t.Fatal(err)
 	}
 	const foreignBoot = "foreign boot token"
-	if err := h.store.PutClaim(h.ctx, supervise.Claim{
+	if _, err := h.store.PutClaim(h.ctx, supervise.Claim{
 		Token: foreign, Project: "outside", Tree: "LEGION-999", Issue: "LEGION-999",
 		Role: claim.RoleImplementer, State: supervise.StateQueued, Generation: 1,
 		BootTokenHash: supervise.HashBootToken(foreignBoot), Session: "ses_other",

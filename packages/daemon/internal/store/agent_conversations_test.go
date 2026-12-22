@@ -41,7 +41,7 @@ func TestARegistrationRecordsItsConversationAndNothingAClaimDoesDeletesIt(t *tes
 	s := migratedStore(t)
 	c := tmuxClaim(testerToken)
 	c.Role, c.Session = claim.RoleTester, "ses-tester"
-	if err := s.PutClaim(ctx, c); err != nil {
+	if _, err := s.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	first := testerConversation("ses-tester", at(1))
@@ -68,7 +68,7 @@ func TestARegistrationRecordsItsConversationAndNothingAClaimDoesDeletesIt(t *tes
 	fresh := ended
 	fresh.Session, fresh.SessionFile = "", ""
 	for _, put := range []supervise.Claim{ended, fresh} {
-		if err := s.PutClaim(ctx, put); err != nil {
+		if _, err := s.PutClaim(ctx, put); err != nil {
 			t.Fatal(err)
 		}
 		got, ok, err := s.AgentConversation(ctx, "ses-tester")

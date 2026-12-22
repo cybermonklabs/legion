@@ -141,16 +141,12 @@ func TestASilentPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskWhoseLastStepPass
 			change: func(s *silentRun) { inState(s, supervise.StateWorking) },
 		},
 		{
-			name:   "the claim is suspended",
+			name:   "the claim's session ended, and the claim is queued",
 			change: func(s *silentRun) { inState(s, supervise.StateQueued) },
 		},
 		{
 			name:   "the claim failed",
 			change: func(s *silentRun) { inState(s, supervise.StateFailed) },
-		},
-		{
-			name:   "the claim is retired",
-			change: func(s *silentRun) { inState(s, supervise.StateQueued) },
 		},
 		{
 			name:   "the claim's process is still coming up",
@@ -203,7 +199,7 @@ func TestASilentPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskWhoseLastStepPass
 			},
 		},
 		{
-			name: "a suspend of the claim is queued and still acts",
+			name: "an end of the claim's session is queued and still acts",
 			change: func(s *silentRun) {
 				s.run.Queued = []record.QueuedSupervise{{ID: 9, Request: record.SuperviseRequest{
 					Op: "end_session", Tree: s.root.Key, Role: claim.RoleImplementer, Generation: s.issue.Generation,

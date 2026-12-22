@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // The tests of dispatch://INFRA-5649: what the operator's and the controller's claim routes answer
@@ -224,6 +225,111 @@ func TestTheControllersRetryWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
 			t.Fatalf("the retry asked at %d = %d, want 202 and no phaseNotRestarted; body %s", slotBaseContract(), recorder.Code, recorder.Body)
 		}
 	})
+}
+
+func TestRetryOfRetiredReviewerUsesItsIssuesCurrentTree(t *testing.T) {
+	retryOfRetiredReviewerUsesItsIssuesCurrentTree(t, false)
+}
+
+func TestRetryDoesNotJoinALaterOperatorLifetimeOfThePreviousTree(t *testing.T) {
+	retryOfRetiredReviewerUsesItsIssuesCurrentTree(t, true)
+}
+
+func retryOfRetiredReviewerUsesItsIssuesCurrentTree(t *testing.T, reopenOldTree bool) {
+	t.Helper()
+	h, _ := freshSessionWorkflow(t)
+	const issue, oldTree, newTree = "LEGION-209", "LEGION-208", "LEGION-210"
+	const session = "ses_reviewer"
+	token, _ := h.launchIn(oldTree, issue, claim.RoleReviewer)
+	h.ready(token, session, 1)
+	if stopped := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); stopped.Code != http.StatusOK {
+		t.Fatalf("stop reviewer = %d: %s", stopped.Code, stopped.Body)
+	}
+	if before := h.stored(token); before.State != supervise.StateQueued || before.Tree != oldTree || before.Session != session {
+		t.Fatalf("before retry: state = %s, tree = %s, session = %s", before.State, before.Tree, before.Session)
+	}
+
+	parent := newTree
+	h.recordIssue(record.Issue{Key: issue, Project: testDispatchProject, Tree: newTree, Parent: &parent,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: issue,
+		Generation: 4, Phase: phase.Implementing, Status: "in_progress"})
+	opened, err := h.store.OpenTreeLifecycle(h.ctx, testProject, newTree, treelifecycle.AuthorityWorkflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linger := time.Now().Add(-time.Minute)
+	h.recordIssue(record.Issue{Key: oldTree, Project: testDispatchProject, Tree: oldTree, Title: oldTree,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
+		Generation: 1, Phase: phase.Done, Status: "done", LingerUntil: &linger})
+	closed, reserved, err := h.store.ReserveWorkflowTreeCleanup(h.ctx, testProject, oldTree, 1)
+	if err != nil || !reserved {
+		t.Fatalf("reserve previous tree cleanup: reserved = %t, err = %v", reserved, err)
+	}
+	if err := h.store.CleanupReservedTree(h.ctx, testProject, oldTree, closed.Epoch, h.runtime); err != nil {
+		t.Fatalf("confirm previous tree cleanup: %v", err)
+	}
+	if reopenOldTree {
+		later, err := h.store.OpenTreeLifecycle(h.ctx, testProject, oldTree, treelifecycle.AuthorityOperator)
+		if err != nil || !later.HeldByOperator() || later.Epoch != closed.Epoch+1 {
+			t.Fatalf("reopen previous tree for the operator: lifecycle = %+v, err = %v", later, err)
+		}
+	}
+
+	retried := askAgentAction(t, h, "/legion/v1/agents/retry", issue, claim.RoleReviewer)
+	if retried.Code != http.StatusAccepted {
+		t.Fatalf("retry = %d, want 202: %s", retried.Code, retried.Body)
+	}
+	startEnded(h, token)
+	after := h.stored(token)
+	if after.State != supervise.StateLaunching || after.Tree != newTree || after.TreeEpoch != opened.Epoch || after.Session != session {
+		t.Fatalf("after retry: state = %s, tree = %s/%d, session = %s; want launching in %s/%d on %s",
+			after.State, after.Tree, after.TreeEpoch, after.Session, newTree, opened.Epoch, session)
+	}
+}
+
+func TestRetryKeepsTheTreeAnOperatorStillHolds(t *testing.T) {
+	h, _ := freshSessionWorkflow(t)
+	const issue, operatorTree, workflowTree = "LEGION-209", "LEGION-208", "LEGION-210"
+	const session = "ses_reviewer"
+	operator, err := h.store.OpenTreeLifecycle(h.ctx, testProject, operatorTree, treelifecycle.AuthorityOperator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, workflowTree, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	parent := workflowTree
+	h.recordIssue(record.Issue{Key: issue, Project: testDispatchProject, Tree: workflowTree, Parent: &parent,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: issue,
+		Generation: 4, Phase: phase.Implementing, Status: "in_progress"})
+
+	spawned := h.operator(http.MethodPost, "/legion/v1/operator/claims",
+		SpawnRequest{Tree: operatorTree, Issue: issue, Role: claim.RoleReviewer})
+	if spawned.Code != http.StatusCreated {
+		t.Fatalf("spawn reviewer = %d, want 201: %s", spawned.Code, spawned.Body)
+	}
+	token, err := claim.NewToken(testProject, issue, claim.RoleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.ready(token, session, 1)
+	if stopped := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); stopped.Code != http.StatusOK {
+		t.Fatalf("stop reviewer = %d: %s", stopped.Code, stopped.Body)
+	}
+	if before := h.stored(token); before.State != supervise.StateQueued || before.Tree != operatorTree || before.Session != session {
+		t.Fatalf("before retry: state = %s, tree = %s, session = %s", before.State, before.Tree, before.Session)
+	}
+
+	retried := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
+	if retried.Code != http.StatusAccepted {
+		t.Fatalf("retry = %d, want 202: %s", retried.Code, retried.Body)
+	}
+	startEnded(h, token)
+	after := h.stored(token)
+	if after.State != supervise.StateLaunching || after.Tree != operatorTree || after.TreeEpoch != operator.Epoch || after.Session != session {
+		t.Fatalf("after retry: state = %s, tree = %s/%d, session = %s; want launching in the operator's %s/%d on %s",
+			after.State, after.Tree, after.TreeEpoch, after.Session, operatorTree, operator.Epoch, session)
+	}
 }
 
 // R1: the wait names the issues the issue waits on, read from the mirror of Dispatch.

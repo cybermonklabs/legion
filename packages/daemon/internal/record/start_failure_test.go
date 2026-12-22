@@ -25,7 +25,7 @@ func TestStartFailureIsFencedByTheLiveEpisodeAndClaim(t *testing.T) {
 	b := supervise.StartObligation{Project: "LEGION", Issue: "LEGION-209", Generation: 3, Kind: "step", Subject: "LEGION-209/b/1/implementer/1", Episode: 102}
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, Generation: 3, State: supervise.StateLaunching,
 		Start: supervise.StartWork{Phase: phase.Implementing, Generation: 3, Obligation: a}}
-	must(t, st.PutClaim(ctx, c))
+	must(t, claimWritten(st.PutClaim(ctx, c)))
 	inTx(t, st, func(tx pgx.Tx) {
 		_, err := tx.Exec(ctx, `insert into core_obligation_tables(core,project,state) values ('workflow','LEGION','{}'::jsonb)`)
 		must(t, err)
@@ -45,7 +45,7 @@ func TestStartFailureIsFencedByTheLiveEpisodeAndClaim(t *testing.T) {
 	})
 	// The same claim is now serving B. A late callback for A must not annotate either episode.
 	c.Start.Obligation = b
-	must(t, st.PutClaim(ctx, c))
+	must(t, claimWritten(st.PutClaim(ctx, c)))
 	inTx(t, st, func(tx pgx.Tx) {
 		written, err := records.RecordLiveStartFailure(ctx, tx, token, a, 3, "stale A")
 		must(t, err)

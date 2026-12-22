@@ -79,7 +79,7 @@ func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *tes
 	ready := func(t *testing.T, answer *workingCopyAnswer) *harness {
 		h := newBareHarness(t)
 		h.deps.WorkingCopy = answer.answer
-		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}
 		h.start(queuedClaim())
@@ -196,7 +196,7 @@ func TestALaunchRecordsTheRepositoryItsProcessWorks(t *testing.T) {
 		t.Helper()
 		h := newBareHarness(t)
 		h.specs.names(repository)
-		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}
 		place(h)

@@ -1343,7 +1343,7 @@ func TestListAnswersEveryClaim(t *testing.T) {
 func TestListShowsAClaimsDeathsAndItsInterruptedTask(t *testing.T) {
 	h := newHarness(t)
 	token := claim.Token("legion-legion-legion-209-implementer")
-	if err := h.store.PutClaim(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
+	if _, err := h.store.PutClaim(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
 		Role: claim.RoleImplementer, State: supervise.StateLaunching, Budgets: supervise.Budgets{Deaths: 2}}); err != nil {
 		t.Fatalf("put the claim: %v", err)
 	}
@@ -1594,7 +1594,7 @@ func TestClaimViewCarriesTheSendFailures(t *testing.T) {
 	token := claim.Token("legion-legion-legion-209-implementer")
 	queued := time.Date(2026, 9, 26, 7, 0, 0, 0, time.UTC)
 	failedAt := queued.Add(30 * time.Second)
-	if err := h.store.PutClaim(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
+	if _, err := h.store.PutClaim(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
 		Role: claim.RoleImplementer, State: supervise.StateReady}); err != nil {
 		t.Fatalf("put the claim: %v", err)
 	}

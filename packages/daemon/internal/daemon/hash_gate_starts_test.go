@@ -224,7 +224,7 @@ func (r *startsRig) queuedMerger() *supervise.Machine {
 	if err != nil {
 		r.t.Fatalf("create the queued merger's claim: %v", err)
 	}
-	if err := r.trees.PutClaim(r.ctx, machine.Claim()); err != nil {
+	if _, err := r.trees.PutClaim(r.ctx, machine.Claim()); err != nil {
 		r.t.Fatalf("record the queued merger's claim: %v", err)
 	}
 	return machine

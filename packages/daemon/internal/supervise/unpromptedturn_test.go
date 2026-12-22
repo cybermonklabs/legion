@@ -43,7 +43,7 @@ func idleClaim(t *testing.T, set ...func(*Deps)) *harness {
 	for _, change := range set {
 		change(&h.deps)
 	}
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)

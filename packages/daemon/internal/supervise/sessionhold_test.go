@@ -514,7 +514,7 @@ func TestAClaudeLaunchIsHeldToItsClaim(t *testing.T) {
 		// tester's Claude session, which a resume would continue.
 		stored := h.store.load(h.token)
 		stored.SessionFile = transcript
-		if err := h.store.PutClaim(h.ctx, stored); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, stored); err != nil {
 			t.Fatal(err)
 		}
 		h.store.setHold(sessionID(stolen), holder)
@@ -612,7 +612,7 @@ func TestATmuxResumeByNameIsHeldToItsClaim(t *testing.T) {
 		// name under another folder, which a resume finds the tester's session by.
 		stored := h.store.load(h.token)
 		stored.SessionFile = "/legion/state/home/.omp/agent/sessions/--pod-workspace--/holder-session.jsonl"
-		if err := h.store.PutClaim(h.ctx, stored); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, stored); err != nil {
 			t.Fatal(err)
 		}
 		holdFor(h, "ses_named", named)
@@ -887,7 +887,7 @@ func TestARecordedNameNoHoldCoversIsTakenByNoClaim(t *testing.T) {
 		h.t.Helper()
 		stored := h.store.load(h.token)
 		stored.Session, stored.SessionFile = session, file
-		if err := h.store.PutClaim(h.ctx, stored); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, stored); err != nil {
 			h.t.Fatal(err)
 		}
 	}

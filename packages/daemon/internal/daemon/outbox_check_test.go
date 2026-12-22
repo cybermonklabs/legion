@@ -843,7 +843,7 @@ func TestACheckLookBoundAfterAPauseCountsFromTheCheckRolesReady(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Tree, Issue: root.Key, Role: check.Role,
+			if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Tree, Issue: root.Key, Role: check.Role,
 				Generation: 1, State: tc.state, LastReady: ended.Add(tc.ready), Session: "ses_implementer",
 				SessionFile: "/sessions/implementer.jsonl"}); err != nil {
 				t.Fatalf("store the check's role %s: %v", tc.state, err)
@@ -961,7 +961,7 @@ func TestALookBoundAfterAPauseCountsFromTheReadyOfTheClaimThatWorksTheCheck(t *t
 		token claim.Token
 		ready time.Time
 	}{{numbered, ended.Add(11 * time.Minute)}, {own, began.Add(-time.Hour)}} {
-		if err := st.PutClaim(ctx, supervise.Claim{Token: worker.token, Project: "legion", Tree: root.Tree, Issue: root.Key, Role: claim.RoleImplementer,
+		if _, err := st.PutClaim(ctx, supervise.Claim{Token: worker.token, Project: "legion", Tree: root.Tree, Issue: root.Key, Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateReady, LastReady: worker.ready, Session: "ses_" + string(worker.token),
 			SessionFile: "/sessions/" + string(worker.token) + ".jsonl"}); err != nil {
 			t.Fatalf("store the claim %s: %v", worker.token, err)

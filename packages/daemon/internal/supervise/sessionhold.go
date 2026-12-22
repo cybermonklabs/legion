@@ -311,11 +311,15 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	// after a cut whose first try freed the names would free none and answer an empty Freed as a
 	// success, losing the names the first try freed. A refusal this section met stands for it
 	// too, and so does the window after a refused write's read, and the release reaches no store
-	// (withheld).
+	// (withheld). A release that lands takes the over mark its claim write left, as writeClaim does.
 	if err = m.withheld(); err == nil {
 		releasing, cancel := m.bounded(ctx)
-		released.Freed, err = m.deps.Store.ReleaseHolds(releasing, c, free)
+		var over bool
+		released.Freed, over, err = m.deps.Store.ReleaseHolds(releasing, c, free)
 		cancel()
+		if err == nil {
+			m.claim.Over = over
+		}
 	}
 	// The names leave the cache whatever the write answered (the doc above).
 	for _, h := range free {

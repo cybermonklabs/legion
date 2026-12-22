@@ -182,7 +182,7 @@ func seedClaims(t *testing.T, st *store.Store) {
 		{Token: "legion-infra-infra-5-implementer", Project: "infra", Tree: "INFRA-5", Issue: "INFRA-5",
 			Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle},
 	} {
-		if err := st.PutClaim(context.Background(), c); err != nil {
+		if _, err := st.PutClaim(context.Background(), c); err != nil {
 			t.Fatalf("seed claim %s: %v", c.Token, err)
 		}
 	}
@@ -524,7 +524,7 @@ func TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey(t *testi
 	r := newRig(t)
 	seedClaims(t, r.st)
 	const foreign claim.Token = "legion-legion-infra-5-implementer"
-	if err := r.st.PutClaim(ctx, supervise.Claim{Token: foreign, Project: "legion", Tree: "INFRA-5", Issue: "INFRA-5",
+	if _, err := r.st.PutClaim(ctx, supervise.Claim{Token: foreign, Project: "legion", Tree: "INFRA-5", Issue: "INFRA-5",
 		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle}); err != nil {
 		t.Fatalf("seed the claim of INFRA-5: %v", err)
 	}
@@ -569,7 +569,7 @@ func TestAPauseStopsAKeyedClaimNamesItInItsRow(t *testing.T) {
 	r := newRig(t)
 	seedClaims(t, r.st)
 	const keyed claim.Token = "legion-legion-legion-208-checker"
-	if err := r.st.PutClaim(ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+	if _, err := r.st.PutClaim(ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleTester, Generation: 1, State: supervise.StateIdle}); err != nil {
 		t.Fatalf("seed the keyed claim: %v", err)
 	}

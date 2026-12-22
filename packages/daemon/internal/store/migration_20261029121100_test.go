@@ -38,7 +38,7 @@ func TestAClaimsTurnOutcomesRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-implementer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	if got := onlyClaim(t, store); len(got.TurnOutcomes) != 0 {
@@ -49,7 +49,7 @@ func TestAClaimsTurnOutcomesRoundTrip(t *testing.T) {
 		{Generation: 1, Sequence: 7, Refused: false},
 		{Generation: 2, Sequence: 1, Refused: true, Message: "the provider refused the turn"},
 	}
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put the claim with its reports: %v", err)
 	}
 

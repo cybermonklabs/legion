@@ -291,11 +291,11 @@ func (unlistedAnswer) UnlistedCarry() bool { return true }
 // off is: the one answer write would make a call again for.
 type lostAnswerStore struct{ Store }
 
-func (s lostAnswerStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, error) {
-	if _, err := s.Store.ReleaseHolds(ctx, c, holds); err != nil {
-		return nil, err
+func (s lostAnswerStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, bool, error) {
+	if _, _, err := s.Store.ReleaseHolds(ctx, c, holds); err != nil {
+		return nil, false, err
 	}
-	return nil, cutAfterTheBegin
+	return nil, false, cutAfterTheBegin
 }
 
 // A release whose commit's answer is lost freed its names all the same, so it drops them from the

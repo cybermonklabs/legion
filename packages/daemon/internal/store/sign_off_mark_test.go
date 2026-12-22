@@ -31,7 +31,7 @@ func TestASignOffMarkStandsForItsStartRowUntilTheMergersReadyOrTurnOrALaterStart
 	c.LastStartRow = 41
 	put := func() {
 		t.Helper()
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 	}

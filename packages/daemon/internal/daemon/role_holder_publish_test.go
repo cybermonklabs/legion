@@ -503,7 +503,7 @@ func newHeldRoleRig(t *testing.T) *heldRoleRig {
 // set the claims hold at that step, and not only the sets a claim write sent.
 func (r *heldRoleRig) step(name string, state supervise.ClaimState, session string, moves bool, architect string) {
 	r.t.Helper()
-	if err := r.st.PutClaim(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldRoleIssue, Issue: heldRoleIssue,
+	if _, err := r.st.PutClaim(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldRoleIssue, Issue: heldRoleIssue,
 		Role: claim.RoleArchitect, Generation: 1, State: state, Session: session}); err != nil {
 		r.t.Fatalf("%s: write the claim: %v", name, err)
 	}
@@ -904,7 +904,7 @@ func TestARoleChangeDuringASendIsPublishedWhenTheSendEnds(t *testing.T) {
 
 	write := func(what string, state supervise.ClaimState) {
 		t.Helper()
-		if err := r.st.PutClaim(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldRoleIssue, Issue: heldRoleIssue,
+		if _, err := r.st.PutClaim(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldRoleIssue, Issue: heldRoleIssue,
 			Role: claim.RoleArchitect, Generation: 1, State: state, Session: "ses-1"}); err != nil {
 			t.Fatalf("%s: write the claim: %v", what, err)
 		}

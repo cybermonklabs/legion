@@ -31,13 +31,14 @@ type pruningStore struct {
 }
 
 // Every method that writes a claim is wrapped, so a claim written without a locator loses its
-// files whichever write carried it.
-func (s pruningStore) PutClaim(ctx context.Context, c supervise.Claim) error {
-	if err := s.Store.PutClaim(ctx, c); err != nil {
-		return err
+// files whichever write carried it; each answers the over mark the write left, as the store does.
+func (s pruningStore) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
+	over, err := s.Store.PutClaim(ctx, c)
+	if err != nil {
+		return false, err
 	}
 	s.written(c)
-	return nil
+	return over, nil
 }
 
 func (s pruningStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
@@ -49,29 +50,31 @@ func (s pruningStore) AdmitClaim(ctx context.Context, c supervise.Claim) (superv
 	return bound, nil
 }
 
-func (s pruningStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
-	if err := s.Store.PutClaimAndDelivery(ctx, c, d); err != nil {
-		return err
-	}
-	s.written(c)
-	return nil
-}
-
-func (s pruningStore) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) error {
-	if err := s.Store.RetireDelivery(ctx, c, deliveryID); err != nil {
-		return err
-	}
-	s.written(c)
-	return nil
-}
-
-func (s pruningStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
-	freed, err := s.Store.ReleaseHolds(ctx, c, holds)
+func (s pruningStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+	over, err := s.Store.PutClaimAndDelivery(ctx, c, d)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	s.written(c)
-	return freed, nil
+	return over, nil
+}
+
+func (s pruningStore) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) (bool, error) {
+	over, err := s.Store.RetireDelivery(ctx, c, deliveryID)
+	if err != nil {
+		return false, err
+	}
+	s.written(c)
+	return over, nil
+}
+
+func (s pruningStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
+	freed, over, err := s.Store.ReleaseHolds(ctx, c, holds)
+	if err != nil {
+		return nil, false, err
+	}
+	s.written(c)
+	return freed, over, nil
 }
 
 func (s pruningStore) written(c supervise.Claim) {

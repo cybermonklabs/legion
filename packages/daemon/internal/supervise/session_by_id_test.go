@@ -117,7 +117,7 @@ func newByIDRig(t *testing.T, c Claim, deps func(h *harness)) *byIDRig {
 		deps(h)
 	}
 	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -147,10 +147,10 @@ type refusingLaunchWrites struct {
 	refuse int
 }
 
-func (s *refusingLaunchWrites) PutClaim(ctx context.Context, c Claim) error {
+func (s *refusingLaunchWrites) PutClaim(ctx context.Context, c Claim) (bool, error) {
 	if c.State == StateLaunching && s.refuse > 0 {
 		s.refuse--
-		return errBoom
+		return false, errBoom
 	}
 	return s.memStore.PutClaim(ctx, c)
 }

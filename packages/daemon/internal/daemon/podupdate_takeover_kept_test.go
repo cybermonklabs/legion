@@ -1,6 +1,10 @@
 package daemon
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+)
 
 // A released role whose session the daemon then ends again is still named at the end of the round
 // over a later pod of the issue's kept volume (workOnRoundPod: a role whose session ended, whatever
@@ -18,7 +22,7 @@ func TestATakenOverReleasedRoleIsNamedWhereALaterPodOfItsKeptVolumeWent(t *testi
 	for _, end := range []roundPodEnd{endPodGone, endRecreated, endRecreatedRefusing} {
 		t.Run("daemon: "+end.String(), func(t *testing.T) {
 			rig := suspendedTo(t, end, daemonTakeoverKeptHeld)
-			wantRoundEnd(t, rig, end, daemonTakeoverKeptHeld, "implementer (queued)")
+			wantRoundEnd(t, rig, end, daemonTakeoverKeptHeld, holdName(t, claim.RoleImplementer)+" (queued)")
 		})
 	}
 }

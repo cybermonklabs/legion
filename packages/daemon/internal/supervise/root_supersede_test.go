@@ -239,7 +239,7 @@ func unheardRootTask(t *testing.T, task RequestDeliver) *harness {
 	h.token = rootToken
 	hears := false
 	h.deps.RootHears = func(context.Context, Claim, Delivery) (bool, error) { return hears, nil }
-	if err := h.store.PutClaim(h.ctx, rootClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, rootClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(rootClaim())

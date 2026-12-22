@@ -68,7 +68,7 @@ func TestTurnStepSuspensionAndSessionWritesStayHOT(t *testing.T) {
 				c0.Issue, c0.Role = "LEGION-208", claim.RoleArchitect
 			}
 			c0.State = supervise.StateReady
-			if err := st.PutClaim(ctx, c0); err != nil {
+			if _, err := st.PutClaim(ctx, c0); err != nil {
 				t.Fatalf("put the claim: %v", err)
 			}
 			if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -79,10 +79,10 @@ func TestTurnStepSuspensionAndSessionWritesStayHOT(t *testing.T) {
 				}
 				working := c0
 				working.State = supervise.StateWorking
-				requireHOT(t, ctx, tx, "the move from ready to working", c.hot, func() error { return st.PutClaim(ctx, working) })
+				requireHOT(t, ctx, tx, "the move from ready to working", c.hot, func() error { return claimWritten(st.PutClaim(ctx, working)) })
 				ended := working
 				ended.State = supervise.StateQueued
-				requireHOT(t, ctx, tx, "the move from working to queued", c.hot, func() error { return st.PutClaim(ctx, ended) })
+				requireHOT(t, ctx, tx, "the move from working to queued", c.hot, func() error { return claimWritten(st.PutClaim(ctx, ended)) })
 				if c.index != "" {
 					return nil
 				}
@@ -91,7 +91,7 @@ func TestTurnStepSuspensionAndSessionWritesStayHOT(t *testing.T) {
 					return err
 				})
 				again := ended
-				requireHOT(t, ctx, tx, "the same session registered again", true, func() error { return st.PutClaim(ctx, again) })
+				requireHOT(t, ctx, tx, "the same session registered again", true, func() error { return claimWritten(st.PutClaim(ctx, again)) })
 				return nil
 			}); err != nil {
 				t.Fatal(err)
@@ -140,7 +140,7 @@ func TestALongSessionsWholeRowWriteStaysHOT(t *testing.T) {
 			st := migratedStore(t)
 			stored := c.claim(tmuxClaim("legion-legion-legion-310-implementer"))
 			stored.State = supervise.StateWorking
-			if err := st.PutClaim(ctx, stored); err != nil {
+			if _, err := st.PutClaim(ctx, stored); err != nil {
 				t.Fatalf("put the claim: %v", err)
 			}
 			var external bool
@@ -155,10 +155,10 @@ func TestALongSessionsWholeRowWriteStaysHOT(t *testing.T) {
 			if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
 				ended := stored
 				ended.State = supervise.StateQueued
-				requireHOT(t, ctx, tx, "the end of the session", true, func() error { return st.PutClaim(ctx, ended) })
+				requireHOT(t, ctx, tx, "the end of the session", true, func() error { return claimWritten(st.PutClaim(ctx, ended)) })
 				working := ended
 				working.State = supervise.StateWorking
-				requireHOT(t, ctx, tx, "the start", true, func() error { return st.PutClaim(ctx, working) })
+				requireHOT(t, ctx, tx, "the start", true, func() error { return claimWritten(st.PutClaim(ctx, working)) })
 				requireHOT(t, ctx, tx, "the same text written as a new datum", false, func() error {
 					_, err := tx.Exec(ctx, c.control, c.controlArgs(stored)...)
 					return err
@@ -169,7 +169,7 @@ func TestALongSessionsWholeRowWriteStaysHOT(t *testing.T) {
 			}
 			moved := stored
 			moved.Tree, moved.Session = "LEGION-moved", "ses_moved"
-			if err := st.PutClaim(ctx, moved); err != nil {
+			if _, err := st.PutClaim(ctx, moved); err != nil {
 				t.Fatal(err)
 			}
 			var tree, session string

@@ -38,10 +38,11 @@ func (s *epochStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
 		return Claim{}, treelifecycle.ErrCleanupReserved
 	}
 	c.TreeEpoch = s.epoch
-	if err := s.memStore.PutClaim(ctx, c); err != nil {
+	over, err := s.memStore.PutClaim(ctx, c)
+	if err != nil {
 		return Claim{}, err
 	}
-	c.MessageMarkAt = s.memStore.load(c.Token).MessageMarkAt
+	c.Over, c.MessageMarkAt = over, s.memStore.load(c.Token).MessageMarkAt
 	return c, nil
 }
 
@@ -65,7 +66,7 @@ func lifecycleHarness(t *testing.T, store *epochStore, c Claim) *harness {
 	store.memStore = h.store
 	h.deps.Store = store
 	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -873,19 +874,20 @@ func TestTheLaunchAStaleEpochAdmitsForTheOpenRunsTaskCarriesItsRoleAndEntry(t *t
 // An admission is written through the store it wraps and answered.
 type queuedAnswersLost struct{ *memStore }
 
-func (s *queuedAnswersLost) PutClaim(ctx context.Context, c Claim) error {
-	if err := s.memStore.PutClaim(ctx, c); err != nil || c.State != StateQueued {
-		return err
+func (s *queuedAnswersLost) PutClaim(ctx context.Context, c Claim) (bool, error) {
+	over, err := s.memStore.PutClaim(ctx, c)
+	if err != nil || c.State != StateQueued {
+		return over, err
 	}
-	return fmt.Errorf("put claim %s: %w", c.Token, context.DeadlineExceeded)
+	return false, fmt.Errorf("put claim %s: %w", c.Token, context.DeadlineExceeded)
 }
 
-func (s *queuedAnswersLost) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, error) {
-	freed, err := s.memStore.ReleaseHolds(ctx, c, holds)
+func (s *queuedAnswersLost) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, bool, error) {
+	freed, over, err := s.memStore.ReleaseHolds(ctx, c, holds)
 	if err != nil || c.State != StateQueued {
-		return freed, err
+		return freed, over, err
 	}
-	return nil, fmt.Errorf("release the holds of claim %s: %w", c.Token, context.DeadlineExceeded)
+	return nil, false, fmt.Errorf("release the holds of claim %s: %w", c.Token, context.DeadlineExceeded)
 }
 
 // An end of the claim's session whose queued write committed, and whose answer was lost, leaves

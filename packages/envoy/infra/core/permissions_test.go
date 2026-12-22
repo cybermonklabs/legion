@@ -409,10 +409,10 @@ func withoutStreamCalls(t *testing.T, entries []string) []string {
 // hold the create, the update or the restore of a stream (testnats.StreamConfigurations):
 // ListenerPermissions, ListenerHostPermissions, WebhookListenerHostPermissions and
 // DispatchPermissions, each a user that its own listener holds and no session shares.
-// HostPermissions, which every session on a host shares, SessionPermissions, DaemonPermissions and
-// EdgePermissions hold none, read from each set as a hub renders it (renderedRules): a create,
-// update or restore carries a stream's whole configuration, whose republish into notifications.ci.
-// the server acts on with no client.
+// HostPermissions, which every session on a host shares, SessionPermissions, DaemonPermissions,
+// EdgePermissions and ClickHousePermissions hold none, read from each set as a hub renders it
+// (renderedRules): a create, update or restore carries a stream's whole configuration, whose
+// republish into notifications.ci. the server acts on with no client.
 func TestOnlyAStreamOwnersSetCreatesUpdatesOrRestoresAStream(t *testing.T) {
 	t.Parallel()
 	owners := map[string]bool{"listener": true, "listener host": true, "webhook listener host": true, "dispatch": true}
@@ -508,6 +508,7 @@ func permissionSets(t *testing.T) map[string]core.Permissions {
 		"daemon":                core.DaemonPermissions(),
 		"dispatch":              core.DispatchPermissions("example-host-a"),
 		"edge":                  edgePermissions(t, "example-host-a", "OTHER", "PRIV"),
+		"clickhouse":            core.ClickHousePermissions(),
 	}
 }
 

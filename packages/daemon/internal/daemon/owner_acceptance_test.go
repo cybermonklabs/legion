@@ -137,7 +137,7 @@ func ownerBaseBeforeRuns(t *testing.T, issues ...record.Issue) (ownerBase, *stor
 // as the store holds a claim the daemon launched.
 func putOwnerClaim(t *testing.T, st *store.Store, token claim.Token, tree, issue string, state supervise.ClaimState, session string) {
 	t.Helper()
-	if err := st.PutClaim(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue,
+	if _, err := st.PutClaim(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue,
 		Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: state,
 		Session: session, SessionFile: "/tmp/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()}); err != nil {
 		t.Fatalf("seed the claim of %s's own architect: %v", issue, err)
@@ -475,6 +475,11 @@ const signOffTimeMigration = 20261217084900
 // runs; the release before writes those columns.
 const noRoundCountMigration = 20261217084908
 
+// ownerPlanSelectionMigration reads each run's generation and plan version, columns the step runs
+// add to step_starts (20261221115720_experiment_owner_plan_selections), so it applies only after
+// the step runs.
+const ownerPlanSelectionMigration = 20261221115720
+
 // legacyOwnerStopBacklogMigrationSuffix ends the name of the migration that converts the tasks the
 // removed per-task stop left stopped (legacy_owner_stop_backlog). It reads step_starts.generation, a
 // column the step runs add, so it applies only after the step runs and the release before holds none
@@ -511,7 +516,8 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
 			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
-			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration
+			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration ||
+			migration.Version == ownerPlanSelectionMigration
 	}))
 	pool := st.Pool()
 	records := record.NewStore()

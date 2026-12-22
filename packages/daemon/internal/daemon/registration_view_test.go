@@ -101,7 +101,7 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 		r.machine(c.Token).Wait()
 		stored := r.claim(c.Token)
 		stored.Budgets.LaunchFailures = 2
-		if err := r.st.PutClaim(r.ctx, supervise.StoredClaim(stored)); err != nil {
+		if _, err := r.st.PutClaim(r.ctx, supervise.StoredClaim(stored)); err != nil {
 			t.Fatalf("write the stored count: %v", err)
 		}
 		deadline := r.clock.Now().Add(r.cfg.WorkerBootTimeout * time.Duration(r.cfg.WorkerBootRegistrationDeadlineIntervals))
@@ -113,7 +113,7 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 		pod.Generation++
 		loc.Sandbox, loc.Incarnation = &pod, runtime.SandboxIncarnation(pod.PodUID, pod.Generation)
 		other.Locator = &loc
-		if err := r.st.PutClaim(r.ctx, supervise.StoredClaim(other)); err != nil {
+		if _, err := r.st.PutClaim(r.ctx, supervise.StoredClaim(other)); err != nil {
 			t.Fatalf("write another stored incarnation: %v", err)
 		}
 		// The machine still watches the process it launched: it is launching over that process,

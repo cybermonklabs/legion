@@ -35,7 +35,7 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	retired := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
 		Generation: 1, State: supervise.StateQueued, Session: "ses-208", SessionFile: "/sessions/208.jsonl", PluginContract: 1}
-	if err := sup.store.PutClaim(ctx, retired); err != nil {
+	if _, err := sup.store.PutClaim(ctx, retired); err != nil {
 		t.Fatalf("store the retired claim: %v", err)
 	}
 	if _, err := sup.restore(ctx, []supervise.Claim{retired}); err != nil {
@@ -107,7 +107,7 @@ func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {
 	seedHistory(t, pool, false)
 	st := outboxTreeStore(t, pool)
 	token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
-	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
 		Generation: 1, State: supervise.StateQueued, Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl",
 		Failure: "kept failure", FailureCause: supervise.CauseDied}); err != nil {
 		t.Fatalf("store the retired implementer: %v", err)

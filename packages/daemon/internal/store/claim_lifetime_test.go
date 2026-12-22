@@ -72,7 +72,7 @@ func TestAClaimsProcessLifetimeAndQueuedStartRoundTripIndependently(t *testing.T
 		if stage == "neither fact" {
 			c.StartOwedSince, c.StartOwedGeneration = time.Time{}, 0
 		}
-		if err := st.PutClaim(t.Context(), c); err != nil {
+		if _, err := st.PutClaim(t.Context(), c); err != nil {
 			t.Fatal(err)
 		}
 		got := onlyClaim(t, st)

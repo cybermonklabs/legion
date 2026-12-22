@@ -64,7 +64,7 @@ func TestACopyCountsAndFoldsOnlyWhileTheRecordHoldsTheRunItWasRenderedIn(t *test
 				confirmed.News, confirmed.Carried = encoded, encoded
 			}
 			confirmed.ConfirmedAt = r.at.Add(time.Minute)
-			if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
+			if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
 				t.Fatalf("confirm the task: %v", err)
 			}
 			if !tc.unmarked {
@@ -87,7 +87,7 @@ func TestACopyCountsAndFoldsOnlyWhileTheRecordHoldsTheRunItWasRenderedIn(t *test
 			if err := r.store.PutDelivery(r.ctx, r.reviewer.Token, final); err != nil {
 				t.Fatalf("record that the turn ran: %v", err)
 			}
-			if err := r.store.RetireDelivery(r.ctx, r.reviewer, final.ID); err != nil {
+			if _, err := r.store.RetireDelivery(r.ctx, r.reviewer, final.ID); err != nil {
 				t.Fatalf("retire the task: %v", err)
 			}
 			r.wantTold("after the fold and the retirement", toldChild, record.AudienceHolder, childSeed, true)

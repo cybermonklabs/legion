@@ -106,7 +106,7 @@ func schedulingSplitCase(t *testing.T) {
 	r.mu.Lock()
 	r.aliases = map[claim.Token]schedulingAlias{b: {physical: *physical.Locator, logical: logical}}
 	r.mu.Unlock()
-	if err := r.st.PutClaim(r.ctx, original); err != nil {
+	if _, err := r.st.PutClaim(r.ctx, original); err != nil {
 		r.t.Fatal(err)
 	}
 	r.setUnread(false)
@@ -133,7 +133,7 @@ func schedulingSplitCase(t *testing.T) {
 	r.d.stop()
 	restored := r.stored(b)
 	restored.Locator = &originalProcess
-	if err := r.st.PutClaim(r.ctx, restored); err != nil {
+	if _, err := r.st.PutClaim(r.ctx, restored); err != nil {
 		r.t.Fatal(err)
 	}
 	r.mu.Lock()

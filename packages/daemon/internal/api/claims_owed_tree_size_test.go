@@ -120,7 +120,7 @@ func seedOwedChain(t *testing.T, h *harness, first, size int) owedChain {
 		t.Fatalf("seed a chain of %d issues from %s: %v", size, root, err)
 	}
 	for _, c := range failed {
-		if err := h.store.PutClaim(ctx, c); err != nil {
+		if _, err := h.store.PutClaim(ctx, c); err != nil {
 			t.Fatalf("write the failed architect of %s: %v", c.Issue, err)
 		}
 	}

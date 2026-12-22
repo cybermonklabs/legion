@@ -219,7 +219,7 @@ func newCarriedCleanup(t *testing.T, opened bool) *carriedCleanup {
 		Role: claim.RoleImplementer, State: supervise.StateQueued, Generation: 1,
 		Session: "saved-implementer", SessionFile: "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-acme-widgets-legion-208--/implementer.jsonl"}
 	for _, c := range []supervise.Claim{architect, implementer} {
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -50,9 +50,9 @@ func (s *onItsWayStore) PutDelivery(ctx context.Context, token claim.Token, d su
 	return s.Store.PutDelivery(ctx, token, d)
 }
 
-func (s *onItsWayStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
+func (s *onItsWayStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	if s.deliveryErr != nil {
-		return s.deliveryErr
+		return false, s.deliveryErr
 	}
 	return s.Store.PutClaimAndDelivery(ctx, c, d)
 }

@@ -2,9 +2,11 @@ package workflow
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"maps"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -329,6 +331,57 @@ func leftItsMerge(t *testing.T, r *retroRig, key string, gen uint64, cause recor
 	return relaunched
 }
 
+// A version cannot replace a task held at its merge. The refusal must keep the existing plan,
+// the task's open pull request and records, and its retro beside the merge.
+func TestALaterVersionCannotRemoveATaskHeldInMerging(t *testing.T) {
+	t.Parallel()
+	r, root := heldAtTheMerge(t)
+	key, gen := root.Key, root.Generation
+	standing := planStandingOf(t, r.pool, r.engine, key, gen)
+	a, found := standing.plan.TaskOf("a")
+	pull := recordedPR(t, r.pool, key)
+	retro, open := runRetroOf(t, r.pool, key, gen)
+	readRuns := func() []record.Run {
+		t.Helper()
+		var runs []record.Run
+		applyInTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			runs, err = r.engine.store.Runs(ctx, tx, []string{key})
+			return err
+		})
+		return runs
+	}
+	runs := readRuns()
+	if !found || a.State != record.TaskHeld || a.Branch == "" || pull.Number != 42 ||
+		pull.State != record.PullRequestOpen || len(runs) == 0 || !open || !retro.open() {
+		t.Fatalf("premise: need held a with a branch, open pull request #42, runs and an open retro; got task %+v, pull %+v, %d runs, retro %+v", a, pull, len(runs), retro)
+	}
+
+	replacing := plan.Task{ID: "b", Text: "Build the widget again.", Steps: []plan.Step{{Role: "implementer", Key: "b"}, {Role: "reviewer"}}}
+	id := planID(key, gen, 2)
+	result := r.apply(id, ownersPlan(t, key, gen, 2, replacing))
+	if refusalCode(result) != "PLAN_REFUSED" || len(result.Refusal.Reasons) != 1 {
+		t.Fatalf("the version returned %+v, want PLAN_REFUSED naming a's work", result.Refusal)
+	}
+	reason := result.Refusal.Reasons[0]
+	if reason.Task != "a" || !strings.Contains(reason.Reason, "the branch "+a.Branch) ||
+		!strings.Contains(reason.Reason, "pull request #42") || !strings.Contains(reason.Reason, "a run of step") {
+		t.Fatalf("the refusal = %+v, want task a, branch %s, pull request #42, and its run", reason, a.Branch)
+	}
+	if after := planStandingOf(t, r.pool, r.engine, key, gen); !reflect.DeepEqual(after, standing) || !result.Unspent || processed(t, r.pool, id) {
+		t.Fatalf("the refusal changed the plan standing or spent the fact: before %+v, after %+v", standing, after)
+	}
+	if after := recordedPR(t, r.pool, key); !reflect.DeepEqual(after, pull) {
+		t.Fatalf("the refusal changed pull request #42: before %+v, after %+v", pull, after)
+	}
+	if after := readRuns(); !reflect.DeepEqual(after, runs) {
+		t.Fatalf("the refusal changed the existing runs: before %+v, after %+v", runs, after)
+	}
+	if after, found := runRetroOf(t, r.pool, key, gen); !found || !reflect.DeepEqual(after, retro) {
+		t.Fatalf("the refusal changed the open retro: before %+v, after %+v", retro, after)
+	}
+}
+
 // mergeMoved is version 2 of LEGION-208's plan: task a as version 1 gave it, and task d, which
 // needs it, so d is the task that merges and a merges no more. d's own tester attests its work,
 // since the workflow refuses a new task no step attests.
@@ -396,6 +449,11 @@ func TestTheReportOfARetroLeftOpenPastAMoveOfTheMergeRatesItsOwnRun(t *testing.T
 			seedRecord(t, r.pool, func(tx pgx.Tx) error {
 				records := record.NewStore()
 				if tc.removes {
+					// The store deletes only a waiting task (record.Store.DeleteTasks), so held a moves
+					// to waiting at no act before its rows go.
+					if err := records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, gen, "a"), record.TaskPlace{}, record.TaskWaiting); err != nil {
+						return err
+					}
 					if err := records.DeleteTasks(t.Context(), tx, key, gen, []string{"a"}); err != nil {
 						return err
 					}

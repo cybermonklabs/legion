@@ -39,7 +39,7 @@ func TestAStopBetweenAReleasedLaunchsAdmissionAndItsLaunchLeavesItQueuedAtItsGen
 			h := newBareHarness(t)
 			uncertain := queuedClaim()
 			uncertain.State, uncertain.Generation = StateLaunching, 1
-			if err := h.store.PutClaim(h.ctx, uncertain); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, uncertain); err != nil {
 				t.Fatal(err)
 			}
 			if tc.pending != nil {
@@ -114,7 +114,7 @@ func TestAReleaseTheStoreDoesNotTakeIsUndone(t *testing.T) {
 			h := newBareHarness(t)
 			uncertain := queuedClaim()
 			uncertain.State, uncertain.Generation = StateLaunching, 1
-			if err := h.store.PutClaim(h.ctx, uncertain); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, uncertain); err != nil {
 				t.Fatal(err)
 			}
 			h.start(uncertain)
@@ -151,7 +151,7 @@ func TestForgetSessionDropsAReleasedUncertainLaunchBeforeItStartsAgain(t *testin
 	h := newBareHarness(t)
 	uncertain := queuedClaim()
 	uncertain.State, uncertain.Generation, uncertain.Session, uncertain.SessionFile = StateLaunching, 1, session, sessionFile
-	if err := h.store.PutClaim(h.ctx, uncertain); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, uncertain); err != nil {
 		t.Fatal(err)
 	}
 	h.start(uncertain)
