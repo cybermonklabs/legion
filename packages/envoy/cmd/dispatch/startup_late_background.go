@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
@@ -37,7 +38,8 @@ func (state *startupState) startLateBackgroundLoops() {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
 	// Timer that stays.
-	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
+	maintenanceCtx := goingrun.WithRecordLogger(ctx, nil, processBuild())
+	go api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
 	// The ask's kept inbound count: each process counts again the asks a write marked, and fills
 	// the asks with no count, at most half a connection's time (refs.KeptCounts), woken at each
 	// commit that marked one. Every process runs it: a count from a snapshot older than another
