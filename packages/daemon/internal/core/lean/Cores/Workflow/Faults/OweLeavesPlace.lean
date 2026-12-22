@@ -234,9 +234,9 @@ def reportWith (rule7a place9a : Bool) (runs : State → Phase → String → Bo
   let pr := s.pullRequest
   if stands == Planning || stands == Retro then
     st := move st ti carried ended worked
-  else if stands == Implementing then
+  else if implementationCompletion t stands r.verdict then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t r.commit pr
+      st := tellPullRequestAtAnotherHead st t row pr
     else if appliesImplementation pr then
       st := move st ti carried ended worked
   else if stands == Testing || stands == StepPhase then

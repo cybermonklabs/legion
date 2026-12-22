@@ -28,12 +28,12 @@ which holds no completion, records the pull request and moves nothing, and its r
 closed at `h2` with `z`'s work not on main, where the plant enters `z` again at its place, its pass raised, and the copy
 moves nothing (`refusalRoute`, refuted by `refutes_closedOff`).
 
-Main's intake admits no such line: `plan.RunsAs` runs only the implementer as implementing and every other role as
-step, and the loader's contract states it (`Progress.ImplementerSteps`, `LoadedPlan.lean`). Where it holds, the plant
-and the copy agree at every event (`agrees_where_implementer_steps`), so the rule changes no answer on a state the
-loader gives. The controls (`controls`): on the plain implementer's line (`implLine`), the plant and the copy make the
-same move; where the builder's own row is completed at `h2` too (`ownRow`), both move `z`, the copy on the builder's
-own row and its run, the plant on the implementer's.
+The plant changes only the built-in `Implementing` branch. `plan.RunsAs` gives custom implementations phase
+`StepPhase`, where both versions read the current step's row (`custom_control`). On lines that satisfy the loader's
+`ImplementerSteps` contract, the plant and the copy agree at every event (`agrees_where_implementer_steps`).
+On the plain implementer's line (`implLine`), both make the same move. Where the builder's own row is completed
+at `h2` too (`ownRow`), both move `z`, the copy on the builder's own row and its run, the plant on the
+implementer's (`controls`).
 -/
 
 namespace Workflow.Faults.PullRequestOwnRow
@@ -42,42 +42,47 @@ open Workflow Workflow.Progress PullRequestRules
 
 /-! ## The plant -/
 
-/-- The copy's `pullRequestEvent` with the row main at e3ffe20c read: the implementer's row at rolePlace(t,
-implementer), and the implementer's run at that row's place, in each of its moves. -/
+/-- In the built-in implementation branch, read the implementer's row at `rolePlace t Implementer`
+and the implementer's run at that row's place. In the custom branch, read the current step as usual. -/
 def todayRowEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   if !s.ownsPullRequest p.pullRequest then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }
   let (ti, found) := taskIndex s.tasks p.task
-  if !found || standing (s.tasks.getD ti default) != Implementing || stepsPassed (s.tasks.getD ti default) then
+  if !found || stepsPassed (s.tasks.getD ti default) then
     return (st.s, [])
   let t := s.tasks.getD ti default
-  let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
-  if row.commit == "" && row.record == "" then
+  let stands := standing t
+  if stands != Implementing && stands != StepPhase then
     return (st.s, [])
+  let row := if stands == Implementing then rowAt s.rows t.id (rolePlace t Implementer) Implementer else stepRow s t
+  if !implementationCompletion t stands row.verdict || (row.commit == "" && row.record == "") then
+    return (st.s, [])
+  let place := if stands == Implementing then row.place else t.«at»
+  let role := if stands == Implementing then Implementer else (stepAt t t.«at»).1.role
   let pr := p.pullRequest
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
     if !s.lingers then
       if onMain t || mergedToMain pr then
-        let (word, _) := handoffOf Implementing
-        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
+        let (word, _) := handoffOf stands
+        let (ended, worked) := endingOf s t stands row (entryRun s.runs t.id place role).1
         st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                        head := row.commit, verdict := row.verdict, summary := row.summary,
                                        body := row.report } ended worked (mainHead t pr)
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
-          (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
+          (endingOf s t stands row (entryRun s.runs t.id place role).1).2
   else if row.commit == pr.head then
     if !s.lingers && appliesImplementation pr then
-      let (word, _) := handoffOf Implementing
+      let (word, _) := handoffOf stands
       st := { st with s.movedAt := «at» }
-      let (entry, _) := entryRun s.runs t.id row.place Implementer
-      let (ended, worked) := endingOf s t Implementing row entry
+      let (entry, _) := entryRun s.runs t.id place role
+      let (ended, worked) := endingOf s t stands row entry
       st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                            verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   else if p.tells && pr.state == PullRequestOpen then
-    st := tellPullRequestAtAnotherHead st t row.commit pr
+    st := tellPullRequestAtAnotherHead st t row pr
   return (st.s, st.effects)
 
 /-- The copy's `step` with `todayRowEvent` at every pull request event. -/
@@ -146,6 +151,12 @@ def eventOf (pr : PullRequest) : Event :=
 
 def atCommit : State :=
   stateOf [zAt builderLine 2 false] (pullOf PullRequestOpen "h2") [implRow] [implRun, builderRun] builderOpen
+
+/-- The same wrong-row input with the builder phase the loader gives a custom implementation. -/
+def customAtCommit : State :=
+  stateOf [zAt [implStep, { builderStep with phase := StepPhase, implements := true }, mergeStep] 2 false]
+    (pullOf PullRequestOpen "h2") [{ implRow with verdict := VerdictPass }]
+    [implRun, { builderRun with phase := StepPhase }] builderOpen
 
 def closed : State :=
   stateOf [zAt builderLine 2 true, u0] (pullOf PullRequestClosed "h2") [implRow] [implRun, builderRun] builderOpen
@@ -263,7 +274,7 @@ theorem refutes_closedOff : ¬ MovesOnOwnRow todayRow :=
 
 /-! ## Where the loader's contract on lines holds, the rule changes no answer -/
 
-/-- Where every implementing step is the implementer's, the plant's event is the copy's. -/
+/-- Where every built-in implementation step is the implementer's, the plant's event is the copy's. -/
 theorem todayRowEvent_eq {s : State} (hS : ImplementerSteps s) («at» : Core.Time) (p : PullRequestEvent) :
     todayRowEvent s «at» p = pullRequestEvent s «at» p := by
   unfold todayRowEvent pullRequestEvent
@@ -271,29 +282,34 @@ theorem todayRowEvent_eq {s : State} (hS : ImplementerSteps s) («at» : Core.Ti
   · rfl
   · simp only [Id.run, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     rcases hti : taskIndex s.tasks p.task with ⟨ti, found⟩
-    by_cases hc : (!found || standing (s.tasks.getD ti default) != Implementing ||
-        stepsPassed (s.tasks.getD ti default)) = true
+    by_cases hc : (!found || stepsPassed (s.tasks.getD ti default)) = true
     · simp only [hc, ↓reduceIte]
     · have hf : found = true := by cases found <;> simp_all
-      have hI : standing (s.tasks.getD ti default) = Implementing := by
-        cases h : standing (s.tasks.getD ti default) == Implementing <;> simp_all
+      simp only [hc, Bool.false_eq_true, ↓reduceIte]
       have hlt : ti < s.tasks.length := by
         have := taskIndex_found_proof (l := s.tasks) (id := p.task) (by rw [hti]; exact hf)
         rw [hti] at this
         exact this.1
       have hT : s.tasks.getD ti default ∈ s.tasks := by
         rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hlt]; exact List.getElem_mem hlt
-      have hs := (ProgressEvents.standing_implementing hI).2
-      have hp : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.phase = Implementing :=
-        HeldCompletion.phase_of_standing hI
-      have hr : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.role = Implementer :=
-        hS _ hT _ (mem_of_stepAt_implementing hp) hp
-      have hrow := (stepRow_implementer hS hT hs hp).symm
-      have hplace : (stepRow s (s.tasks.getD ti default)).place = (s.tasks.getD ti default).«at» :=
-        (rowAt_key _ _ _ _).2.1
-      simp only [hc, Bool.false_eq_true, ↓reduceIte, hrow, hplace, hr]
+      by_cases hI : standing (s.tasks.getD ti default) = Implementing
+      · have hs := (ProgressEvents.standing_implementing hI).2
+        have hp : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.phase = Implementing :=
+          HeldCompletion.phase_of_standing hI
+        have hr : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.role = Implementer :=
+          hS _ hT _ (mem_of_stepAt_implementing hp) hp
+        have hrow := (stepRow_implementer hS hT hs hp).symm
+        have hplace : (stepRow s (s.tasks.getD ti default)).place = (s.tasks.getD ti default).«at» :=
+          (rowAt_key _ _ _ _).2.1
+        have hbeq : (standing (s.tasks.getD ti default) == Implementing) = true := beq_iff_eq.mpr hI
+        simp only [hbeq, ↓reduceIte, hrow, hplace, hr]
+      · have hbeq : (standing (s.tasks.getD ti default) == Implementing) = false := by
+          cases hb : standing (s.tasks.getD ti default) == Implementing
+          · rfl
+          · exact (hI (beq_iff_eq.mp hb)).elim
+        simp only [hbeq, Bool.false_eq_true, ↓reduceIte]
 
-/-- **Where every implementing step is the implementer's, the plant and the copy agree at every event.** -/
+/-- Where every built-in implementation step is the implementer's, the plant and the copy agree at every event. -/
 theorem agrees_where_implementer_steps (s : State) (e : Event) (hS : ImplementerSteps s) : todayRow s e = step s e := by
   unfold todayRow
   by_cases hk : e.kind = EventPullRequest
@@ -301,6 +317,15 @@ theorem agrees_where_implementer_steps (s : State) (e : Event) (hS : Implementer
       simp [step, hk, EventReport, EventDelivered, EventPullRequest]
     rw [ite_eq_left hk, hstep, todayRowEvent_eq hS]
   · rw [ite_eq_right hk]
+
+/-- A pass in the built-in implementer's row does not move an unreported custom implementation in either version. -/
+theorem custom_control :
+    ImplementerSteps customAtCommit ∧
+    step customAtCommit (eventOf (pullOf PullRequestOpen "h2")) =
+      still customAtCommit (pullOf PullRequestOpen "h2") ∧
+    todayRow customAtCommit (eventOf (pullOf PullRequestOpen "h2")) =
+      step customAtCommit (eventOf (pullOf PullRequestOpen "h2")) := by
+  decide +kernel
 
 /-- info: 'Workflow.Faults.PullRequestOwnRow.routes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms routes
