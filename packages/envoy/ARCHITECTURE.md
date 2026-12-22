@@ -127,7 +127,8 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Every catch-up attempt that writes `envoy_context_records` makes all its calls on the storage streams on the replica's one pinned connection, made with `bus.WithoutReconnect`, that stands at the attempt's start.
   A write held across a drop then ends with its connection and stores nothing, where on a connection that reconnects in place it could land after a restore of the bucket, at a revision the restore reused.
-  Work that writes no context record, such as the queue's pull, frames and admission's readings, stays on the reconnecting storage client.
+  Work that writes no context record and sends no message content stays on the reconnecting storage client, such as the queue's pull, the sender budget, the collector's scan, and the pull and acknowledgement of `catchup-retirements`.
+  The context-record attempts, the dead-letter records, the sender notices, the witnesses and the confirmation records go on the pinned connection.
 
 - Context-history scans use positive source progress and a consistent recovery epoch to prove their end: a missing message alone authorizes no replacement or repeated change.
   A mailbox read completes by reaching its captured tail or proving that no matching message remains through it, never from a consumer's pending count, which can lag the stream.

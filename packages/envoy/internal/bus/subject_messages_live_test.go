@@ -490,6 +490,85 @@ func watchSubject(t *testing.T, conn *nats.Conn, subject string) *nats.Subscript
 	return sub
 }
 
+// The conditional write under a publication id stores the message with its Nats-Msg-Id the id, and
+// a resend under that id, at the subject's last sequence the first send made, stores nothing and is
+// answered Duplicate with the first copy's sequence. A send under another id at a stale sequence is
+// ErrWrongLastSequence and stores nothing, and one under a filter is judged on the filter's last
+// sequence. Headers that carry a Nats-Msg-Id beside the id, and an empty id, are refused before
+// anything is sent. A send into ENVOY_NOTIFICATIONS at its byte limit is ErrStreamFull, which a
+// caller sends again once room frees, and no ErrStreamRefused.
+func TestPublishIfLastSubjectSequenceWithIDAnswersADuplicateAndRefusesAStaleSequence(t *testing.T) {
+	t.Parallel()
+	const stream = "SUBJECT_WITH_ID"
+	const subject = "catchup.notice.ses_a"
+	const filter = "catchup.notice.*"
+	client, js := subjectStream(t, stream, "catchup.>")
+	ctx := testwait.Context(t)
+	write := func(data, filter string, last uint64, id PublicationID) (StoredAck, error) {
+		return client.PublishIfLastSubjectSequenceWithID(ctx, stream, SubjectWrite{Subject: subject, Data: []byte(data)}, filter, last, id)
+	}
+
+	first, err := write("first", "", 0, "notice-1")
+	if err != nil {
+		t.Fatalf("the first send at 0: %v", err)
+	}
+	if first.Sequence == 0 || first.Duplicate {
+		t.Fatalf("the first send = %+v, want a new copy", first)
+	}
+	again, err := write("again", "", first.Sequence, "notice-1")
+	if err != nil || !again.Duplicate || again.Sequence != first.Sequence {
+		t.Fatalf("the resend under the same id at %d = %+v, %v; want a duplicate naming the first copy at %d", first.Sequence, again, err, first.Sequence)
+	}
+	if _, err := write("stale", "", 0, "notice-2"); !errors.Is(err, ErrWrongLastSequence) {
+		t.Fatalf("the send under a new id at the stale sequence 0 = %v, want ErrWrongLastSequence", err)
+	}
+	newest, err := client.LastBySubject(ctx, stream, subject)
+	if err != nil {
+		t.Fatalf("read %s back: %v", subject, err)
+	}
+	if newest.Sequence != first.Sequence || string(newest.Data) != "first" || !slices.Equal(newest.Header[jetstream.MsgIDHeader], []string{"notice-1"}) {
+		t.Errorf("%s holds %q with headers %v at %d, want \"first\" under Nats-Msg-Id notice-1 at %d: a duplicate and a refused send store nothing", subject, newest.Data, newest.Header, newest.Sequence, first.Sequence)
+	}
+
+	sibling := storeMessage(t, js, "catchup.notice.ses_b", nil, "a sibling's")
+	if _, err := write("behind the sibling", filter, first.Sequence, "notice-3"); !errors.Is(err, ErrWrongLastSequence) {
+		t.Fatalf("the send under %s at %d, past which a sibling stored %d, = %v; want ErrWrongLastSequence", filter, first.Sequence, sibling, err)
+	}
+	fenced, err := write("at the filter's last", filter, sibling, "notice-3")
+	if err != nil || fenced.Duplicate || fenced.Sequence <= sibling {
+		t.Fatalf("the send under %s at its last sequence %d = %+v, %v; want a new copy past it", filter, sibling, fenced, err)
+	}
+
+	writes := watchSubject(t, client.Connection(), subject)
+	withID := SubjectWrite{Subject: subject, Header: map[string][]string{jetstream.MsgIDHeader: {"notice-4"}}, Data: []byte("under two ids")}
+	if _, err := client.PublishIfLastSubjectSequenceWithID(ctx, stream, withID, "", fenced.Sequence, "notice-4"); !errors.Is(err, ErrPublishCarriesMsgID) {
+		t.Errorf("the send whose headers carry %s beside the id = %v, want ErrPublishCarriesMsgID", jetstream.MsgIDHeader, err)
+	}
+	if _, err := write("under no id", "", fenced.Sequence, ""); !errors.Is(err, ErrNoPublicationID) {
+		t.Errorf("the send under no id = %v, want ErrNoPublicationID", err)
+	}
+	if sent := heldBefore(t, client.Connection(), writes); len(sent) != 0 {
+		t.Errorf("the refused sends sent %d messages on %s, want none", len(sent), subject)
+	}
+
+	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: Stream, Subjects: []string{"notifications.>"}, Storage: jetstream.MemoryStorage, MaxBytes: 16 << 10, Discard: jetstream.DiscardNew}); err != nil {
+		t.Fatalf("create %s: %v", Stream, err)
+	}
+	legacy, err := js.Conn().JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	testnats.FillStream(t, legacy, Stream, "notifications.github.fill")
+	const notice = "notifications.agent.ses_a"
+	_, err = client.PublishIfLastSubjectSequenceWithID(ctx, Stream, SubjectWrite{Subject: notice, Data: []byte("a notice at the byte limit")}, "", 0, "notice-5")
+	if !errors.Is(err, ErrStreamFull) || errors.Is(err, ErrStreamRefused) || errors.Is(err, ErrUnacknowledged) {
+		t.Fatalf("the send into the full %s = %v, want ErrStreamFull alone", Stream, err)
+	}
+	if message, err := client.LastBySubject(ctx, Stream, notice); !errors.Is(err, ErrNoMessage) {
+		t.Errorf("%s holds %+v (%v) after the refused send, want nothing", notice, message, err)
+	}
+}
+
 // The conditional write sends every header of the caller's message but the ones its condition
 // sets, Nats-TTL among them: a key-value write that must carry a per-message TTL is this write on
 // the key's own subject. A stream that allows per-message TTLs stores the message with its TTL and

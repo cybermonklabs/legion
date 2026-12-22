@@ -187,6 +187,10 @@ func ScopePermits(scope string, readOnly, approveOnly bool, projects []string, o
 // notification and found nothing, to read the store once more (readSettle).
 const ReadSettle = readSettle
 
+// DeadLetterOperationWait is how long a permanent-refusal request waits for its dead letter and
+// its notice before it answers unavailable (deadLetterOperationWait).
+const DeadLetterOperationWait = deadLetterOperationWait
+
 // ReplyFamily is the reply family of the caller kind that subject names, and whether the service
 // serves that kind (replyFamily).
 func ReplyFamily(subject string) (string, bool) { return replyFamily(subject) }

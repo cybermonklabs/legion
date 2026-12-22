@@ -96,9 +96,11 @@ type Service struct {
 	// stopped making them.
 	startDone chan struct{}
 	// handlers counts the work Stop waits for, each on a goroutine of its own (goTracked): the
-	// requests whose handler runs, until they answer, and the tail checks' oldest-owed
-	// observations.
+	// requests whose handler runs, until they answer, the tail checks' oldest-owed observations
+	// and the senders of dead letters' notices.
 	handlers sync.WaitGroup
+	// notices are the senders of dead letters' notices that run now (sendNotice).
+	notices noticeSenders
 	// inFlight counts the requests whose handler runs now, for the in-flight gauge; an oldest-owed
 	// observation is no request, so it counts none.
 	inFlight atomic.Int64
@@ -681,11 +683,12 @@ func (s *Service) Handler() http.Handler {
 }
 
 // Stop drains the service: it reports that it stops, closes the stop channel, so Start, every
-// request's waits, every run and the collection end at once (a stored read's wait answers its page
-// with its bound ended, and a run hands its request back to the durable, so another replica takes
-// it at once), and waits for Start to return; then it stops the endpoints, so no new request reaches
-// a handler, waits for each request's handler to answer and for the collection to return, stops the
-// queue's and the owner retirements' consumptions, which pull no more and return once each handler
+// request's waits, every run, every sender of a dead letter's notice and the collection end at once
+// (a stored read's wait answers its page with its bound ended, and a run hands its request back to
+// the durable, so another replica takes it at once), and waits for Start to return; then it stops
+// the endpoints, so no new request reaches a handler, waits for each request's handler to answer,
+// for each notice sender and for the collection to return, stops the queue's and the owner
+// retirements' consumptions, which pull no more and return once each handler
 // has acknowledged its message or handed it back to the durable, waits for the pinned watcher
 // (keepPinned), and drains the three clients. ctx bounds it: once Start has returned, at ctx's end
 // it closes each client and returns ctx's error; a pinned dial still running then installs nothing

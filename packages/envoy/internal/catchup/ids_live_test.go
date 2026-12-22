@@ -441,7 +441,7 @@ func derivedLetterIDs(t *testing.T, c *contextClient, request listenerwire.Catch
 }
 
 // A dead letter whose store acknowledgement is dropped is resolved by reading the subject: the
-// replica's proxy holds back the acknowledgement of the dead letter's publish, so the service
+// replica's pinned proxy holds back the acknowledgement of the dead letter's publish, so the service
 // reads the dead-letter subject, finds its record by the copy's publication digest, and answers
 // it; the subject holds that one record, the replica published one record on it, and the sender
 // holds one notice.
@@ -451,7 +451,7 @@ func TestADroppedDeadLetterAcknowledgementIsResolvedByReadingTheSubject(t *testi
 	c := r.contextOf(1, rigSession, 0)
 	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
 	next := r.streamInfo(bus.Stream).State.LastSeq + 1
-	dropped := a.proxy.WithholdPublishAck(bus.Stream, next)
+	dropped := a.pinned.WithholdPublishAck(bus.Stream, next)
 	t.Cleanup(dropped.Release)
 	recordSeq := c.deadLettered(refusal(seq))
 	select {

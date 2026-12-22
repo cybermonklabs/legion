@@ -47,7 +47,8 @@ func (s *Service) dialPinned(ctx context.Context) (*bus.Client, error) {
 		if s.stopped() {
 			return nil, context.Canceled
 		}
-		// This client publishes no envelope, so deployed stream subjects have no use here.
+		// Each write of this client is a conditional write that names its stream, which judges the
+		// subject, so deployed stream subjects have no use here.
 		client, err := s.connect(urls, ServiceName+"-pinned", StoreCredentialsFileSetting, s.settings.StoreCredentialsFile, bus.WithoutReconnect(), bus.WithoutStreamSubjects())
 		if err == nil {
 			s.mu.Lock()
