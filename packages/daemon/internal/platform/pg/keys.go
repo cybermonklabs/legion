@@ -62,7 +62,8 @@ var keyTable = []Key{
 	// which treelock.Take calls: TakeLock refuses both.
 	{&keyData{id: 12, name: "tree", label: "tree", form: twoKey, namespace: "1208003", scope: transaction, mode: exclusive, sql: takeTree}},
 	{&keyData{id: 13, name: "barrier", label: "barrier", form: twoKey, namespace: "1208004", scope: transaction, mode: sharedAndExclusive, sql: takeBarrier}},
-	{&keyData{id: 14, name: "outbox.notice", label: "outbox_notice", form: twoKey, namespace: `hashtext('legion.outbox.notice')`, scope: transaction, mode: exclusive, sql: takeOutboxNotice}},
+	{&keyData{id: 14, name: "session_evidence_table", label: "session_evidence_table", form: oneFixed, namespace: `hashtext('public.legion_session_evidence')`, scope: transaction, mode: exclusive, sql: takeEvidenceTable}},
+	{&keyData{id: 15, name: "outbox.notice", label: "outbox_notice", form: twoKey, namespace: `hashtext('legion.outbox.notice')`, scope: transaction, mode: exclusive, sql: takeOutboxNotice}},
 }
 
 var (
@@ -78,7 +79,8 @@ var (
 	KeyClaimIndexBuild    = keyTable[9]
 	KeyTree               = keyTable[10]
 	KeyBarrier            = keyTable[11]
-	KeyOutboxNotice       = keyTable[12]
+	KeyEvidenceTable      = keyTable[12]
+	KeyOutboxNotice       = keyTable[13]
 )
 
 // Keys returns a copy of the complete registry.

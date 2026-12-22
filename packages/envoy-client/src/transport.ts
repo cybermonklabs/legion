@@ -207,7 +207,12 @@ const ErrorWireSchema = z.object({
   // (`registerWithRelay` drops exactly those and registers the rest); 503 `repositories_unknown`
   // (it could not read which repositories those projects hold, so every topic is kept and the
   // heartbeat asks again) and 403 `token_not_admitted` (the token itself is not one the edge
-  // admits, on any of its routes), neither of which names a topic or drops one. A send or a
+  // admits, on any of its routes), neither of which names a topic or drops one. Any other listener
+  // holds a broker token to the private projects it names: 403 `topic_not_in_project` for a topic
+  // of a private project the token does not name, or a wildcard reaching one, named in `refused`
+  // as the edge's; 403 `role_not_in_project` for a claim or read of such a project's role; and
+  // 503 `private_projects_unknown` (it cannot read which projects are private, so it acts for no
+  // project the token does not name; `Retry-After: 1`). A send or a
   // publish: 429 `sender_rate_limited` (its agent session sent faster than the listener lets one
   // session send, so this message was not stored; `retry_after_seconds` says when it can be sent
   // again).

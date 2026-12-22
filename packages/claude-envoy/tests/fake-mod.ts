@@ -29,6 +29,7 @@ export type ModAnswers = {
 export interface FakeMod {
   readonly calls: readonly ModCall[]
   madeOf<N extends ModCallName>(call: N): readonly ModCallArguments[N][]
+  /** Where the caller passed `exited`, ends once the server has exited, naming that exit. */
   send(event: ModEvent): Promise<void>
   /** Stops polling; the server's link stays up. */
   stop(): Promise<void>
@@ -71,10 +72,11 @@ export async function startFakeMod(
     readonly answers?: ModAnswers
     /** Sent as the first event, as a real mod's `session.start` does; true by default. */
     readonly hello?: boolean
-    /** The server's exit, where the caller started it: the probe for its socket throws, naming
-     *  that exit and what the server wrote (`wrote`), once the server has exited. */
+    /** The server's exit, where the caller started it: the probe for its socket, and each `send`,
+     *  throws naming that exit and what the server wrote (`wrote`), once the server has exited. */
     readonly exited?: Promise<unknown>
-    /** What the server has written so far, which the probe names once the server has exited. */
+    /** What the server has written so far, which the probe and each `send` name once the server has
+     *  exited. */
     readonly wrote?: () => string
     /** Aborted once the caller's row has ended, at its guard included: the probe for the socket
      *  stops, naming that, and so does the polling after it, as `stop` stops it. A caller that
@@ -204,6 +206,30 @@ export async function startFakeMod(
     await post(MOD_ROUTE_EVENTS, { events: [event] }, signal)
   }
 
+  // Where the caller passed the server's exit, that exit ends a call the server would otherwise
+  // never answer, naming the exit and what the server wrote.
+  const abortOnExit = (controller: AbortController, before: string, during: string): void => {
+    void options.exited?.then(
+      (code) => {
+        const output = options.wrote === undefined ? "" : `; it wrote: ${options.wrote()}`
+        controller.abort(new Error(`the server exited (${String(code)}) before ${before}${output}`))
+      },
+      (error: unknown) => {
+        controller.abort(new Error(`could not read the server's exit ${during}`, { cause: error }))
+      },
+    )
+  }
+
+  const sendUntilExit = async (event: ModEvent): Promise<void> => {
+    const exit = new AbortController()
+    abortOnExit(
+      exit,
+      `it took the mod's ${event.kind} event`,
+      `while the mod sent its ${event.kind} event`,
+    )
+    await send(event, exit.signal)
+  }
+
   // The server binds its socket while its MCP transport starts. Retry the hello until the
   // socket answers; an exit aborts even an in-flight hello, and the shared wait ends a probe
   // that never gets an answer.
@@ -211,21 +237,7 @@ export async function startFakeMod(
     const probe = new AbortController()
     const signal =
       options.signal === undefined ? probe.signal : AbortSignal.any([options.signal, probe.signal])
-    void options.exited?.then(
-      (code) => {
-        const output = options.wrote === undefined ? "" : `; it wrote: ${options.wrote()}`
-        probe.abort(
-          new Error(`the server exited (${String(code)}) before its mod socket answered${output}`),
-        )
-      },
-      (error: unknown) => {
-        probe.abort(
-          new Error("could not read the server's exit while probing its mod socket", {
-            cause: error,
-          }),
-        )
-      },
-    )
+    abortOnExit(probe, "its mod socket answered", "while probing its mod socket")
     try {
       await until("the server's mod socket to answer the mod's hello", async () => {
         signal.throwIfAborted()
@@ -256,7 +268,7 @@ export async function startFakeMod(
     calls,
     madeOf: <N extends ModCallName>(call: N): readonly ModCallArguments[N][] =>
       calls.filter((made) => made.call === call).map((made) => made.args as ModCallArguments[N]),
-    send,
+    send: sendUntilExit,
     async stop() {
       stopped = true
     },
