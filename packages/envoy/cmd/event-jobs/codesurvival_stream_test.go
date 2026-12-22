@@ -123,6 +123,42 @@ func TestPatchStreamHoldsNoCommitsPatch(t *testing.T) {
 	}
 }
 
+// TestPatchStreamKeepsEachFilesHunksAtTheirSize reads a commit of 20,000 files of five hunks
+// each and holds each file's hunks to no spare capacity: a commit of a few hundred thousand files
+// keeps, per file, its paths, its status and its hunks alone. Before, each file kept the slice
+// its hunks were appended to, eight hunks' room for five.
+func TestPatchStreamKeepsEachFilesHunksAtTheirSize(t *testing.T) {
+	const files, hunks = 20_000, 5
+	var log strings.Builder
+	log.WriteString("\x01" + strings.Repeat("3", 40) + "\n")
+	for i := range files {
+		fmt.Fprintf(&log, "diff --git a/dir/f%05d.txt b/dir/f%05d.txt\nindex 1111111..2222222 100644\n--- a/dir/f%05d.txt\n+++ b/dir/f%05d.txt\n", i, i, i, i)
+		for h := range hunks {
+			fmt.Fprintf(&log, "@@ -%d +%d @@\n-old\n+new\n", 10*h+1, 10*h+1)
+		}
+	}
+	stream := newPatchStream(strings.NewReader(log.String()))
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	read, err := stream.read(strings.Repeat("3", 40))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	t.Logf("%d files of %d hunks: %d bytes of live heap per file, the patch %d bytes per file",
+		files, hunks, (int64(after.HeapAlloc)-int64(before.HeapAlloc))/files, log.Len()/files)
+	if len(read) != files {
+		t.Fatalf("read %d files, want %d", len(read), files)
+	}
+	for _, file := range read {
+		if len(file.Hunks) != hunks || cap(file.Hunks) != hunks {
+			t.Fatalf("%s holds %d hunks in room for %d, want %d in room for %d", file.NewPath, len(file.Hunks), cap(file.Hunks), hunks, hunks)
+		}
+	}
+}
+
 // repeatReader reads each part's data its times over, in order, holding each part's data once.
 type repeatReader struct {
 	parts []repeatPart
