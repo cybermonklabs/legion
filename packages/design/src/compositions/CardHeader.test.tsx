@@ -25,27 +25,26 @@ test("CardHeader carries all seven supplied values", () => {
   for (const [name, text] of Object.entries(expected)) {
     expect(container.querySelector(`[data-place="${name}"]`)?.textContent).toMatch(text);
   }
-  expect(screen.getByRole("link", { name: "CORE-1 Review the plan" }).getAttribute("href")).toBe("/issues/CORE-1");
+  expect(screen.getByRole("link", { name: "CORE-1 Review the plan" }).getAttribute("href")).toBe(
+    "/issues/CORE-1"
+  );
   expect(screen.getByRole("button", { name: "Snooze" })).toBeDefined();
 });
 
-test("the seven places reject a free React element", () => {
-  const element = <span />;
-  const rejects = {
-    // @ts-expect-error an issue is typed data
-    issue: element,
-    // @ts-expect-error urgency is typed data
-    urgency: element,
-    // @ts-expect-error a kind is typed data
-    kind: element,
-    // @ts-expect-error a byline is typed data
-    who: element,
-    // @ts-expect-error a time is typed data
-    time: element,
-    // @ts-expect-error a status is typed data
-    status: element,
-    // @ts-expect-error actions are typed data
-    actions: element,
-  } satisfies Pick<CardHeaderProps, CardHeaderPlace>;
-  expect(Object.keys(rejects)).toHaveLength(7);
-});
+const element = <span />;
+void ({
+  // @ts-expect-error an issue is typed data
+  issue: element,
+  // @ts-expect-error urgency is typed data
+  urgency: element,
+  // @ts-expect-error a kind is typed data
+  kind: element,
+  // @ts-expect-error a byline is typed data
+  who: element,
+  // @ts-expect-error a time is typed data
+  time: element,
+  // @ts-expect-error a status is typed data
+  status: element,
+  // @ts-expect-error actions are typed data
+  actions: element,
+} satisfies Pick<CardHeaderProps, CardHeaderPlace>);

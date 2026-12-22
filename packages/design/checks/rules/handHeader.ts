@@ -48,7 +48,8 @@ function roleOf(opening: ts.JsxOpeningElement | ts.JsxSelfClosingElement): strin
 const rule: DesignRule = {
   says: "draw the header with CardHeader or Row from @legion/design/compositions",
   script(source) {
-    if (!ts.isSourceFile(source) || /(?:^|\/)packages\/design\/src\//.test(source.fileName)) return [];
+    if (!ts.isSourceFile(source) || /(?:^|\/)packages\/design\/src\//.test(source.fileName))
+      return [];
     const aliases = new Map<string, string>();
     const namespaces = new Set<string>();
     for (const statement of source.statements) {
@@ -57,7 +58,8 @@ const rule: DesignRule = {
       if (bindings === undefined) continue;
       if (ts.isNamedImports(bindings)) {
         for (const specifier of bindings.elements) {
-          if (!specifier.isTypeOnly) aliases.set(specifier.name.text, (specifier.propertyName ?? specifier.name).text);
+          if (!specifier.isTypeOnly)
+            aliases.set(specifier.name.text, (specifier.propertyName ?? specifier.name).text);
         }
       } else if (literal(statement.moduleSpecifier)?.startsWith("@legion/design/") === true) {
         namespaces.add(bindings.name.text);
@@ -66,7 +68,12 @@ const rule: DesignRule = {
 
     function tagName(tag: ts.JsxTagNameExpression): string {
       if (ts.isIdentifier(tag)) return aliases.get(tag.text) ?? tag.text;
-      if (ts.isPropertyAccessExpression(tag) && ts.isIdentifier(tag.expression) && namespaces.has(tag.expression.text)) return tag.name.text;
+      if (
+        ts.isPropertyAccessExpression(tag) &&
+        ts.isIdentifier(tag.expression) &&
+        namespaces.has(tag.expression.text)
+      )
+        return tag.name.text;
       return "";
     }
 
@@ -81,7 +88,13 @@ const rule: DesignRule = {
           const opening = ts.isJsxElement(node) ? node.openingElement : node;
           const name = tagName(opening.tagName);
           const role = roleOf(opening);
-          if (name === "header" || Object.hasOwn(COMPOSITIONS, name) || name === "nav" || role === "navigation") return;
+          if (
+            name === "header" ||
+            Object.hasOwn(COMPOSITIONS, name) ||
+            name === "nav" ||
+            role === "navigation"
+          )
+            return;
           if (Object.hasOwn(FORMS, name)) {
             form = true;
             if (attributeOf(opening, "title") !== undefined) title = true;
@@ -104,7 +117,8 @@ const rule: DesignRule = {
         }
         if (ts.isJsxExpression(node) && node.expression !== undefined) {
           const expression = node.expression;
-          if (literalText(expression)?.trim() || TITLE_VALUE.test(expression.getText(source))) title = true;
+          if (literalText(expression)?.trim() || TITLE_VALUE.test(expression.getText()))
+            title = true;
         }
         if (!ts.isFunctionLike(node)) ts.forEachChild(node, collect);
       };

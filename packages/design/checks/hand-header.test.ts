@@ -9,7 +9,8 @@ const theme = themeTokens(
   readFileSync(stylesheet, "utf8")
 );
 const path = "packages/dispatch/web/src/features/design-probe/AskHeader.tsx";
-const scan = (text: string, file = path) => designViolations([{ path: file, text }], theme, stylesheet);
+const scan = (text: string, file = path) =>
+  designViolations([{ path: file, text }], theme, stylesheet);
 
 test("a hand-drawn ask header reports its outer header through wrapper elements", async () => {
   const findings = await scan(`import { IssueLink, Priority } from "@legion/design/forms";
@@ -20,13 +21,17 @@ export function AskHeader() {
     <div><Priority value={{level: 1}} /></div>
   </header>;
 }`);
-  expect(findings.map(({ file, line, rule }) => [file, line, rule])).toEqual([[path, 3, "handHeader"]]);
+  expect(findings.map(({ file, line, rule }) => [file, line, rule])).toEqual([
+    [path, 3, "handHeader"],
+  ]);
 });
 
 test("a heading role reports a wrapped, aliased attribution form", async () => {
   const findings = await scan(`import { Person as Writer } from "@legion/design/forms";
 const card = <div role={"heading"} aria-level={3}><span>Ask title <span><Writer value={{kind: "person", name: "Alice"}} /></span></span></div>;`);
-  expect(findings.map(({ file, line, rule }) => [file, line, rule])).toEqual([[path, 2, "handHeader"]]);
+  expect(findings.map(({ file, line, rule }) => [file, line, rule])).toEqual([
+    [path, 2, "handHeader"],
+  ]);
 });
 
 test("ordinary headings, standalone controls, package compositions and reasoned exceptions stay unaffected", async () => {
@@ -41,5 +46,10 @@ const allowed = (
   <header><span><h3>Old card</h3></span><span><Button>Press</Button></span></header>
 );`;
   expect(await scan(text)).toEqual([]);
-  expect(await scan('<header><h3>Packaged card</h3><Status /></header>', 'packages/design/src/compositions/Probe.tsx')).toEqual([]);
+  expect(
+    await scan(
+      "<header><h3>Packaged card</h3><Status /></header>",
+      "packages/design/src/compositions/Probe.tsx"
+    )
+  ).toEqual([]);
 });

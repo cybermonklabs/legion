@@ -148,7 +148,9 @@ function drawnBy(files: readonly { path: string; text: string }[]) {
           if (imported !== "Tooltip") {
             const component = componentAt(node);
             const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
-            components.add(`component drawing ${imported}: ${file.path}:${line}${component === undefined ? "" : ` ${component}`}`);
+            components.add(
+              `component drawing ${imported}: ${file.path}:${line}${component === undefined ? "" : ` ${component}`}`
+            );
           }
         }
       }
@@ -216,7 +218,8 @@ const group: CensusGroup = {
     }
     for (const component of inventory.components) console.log(component);
     for (const { path, text } of files) {
-      const mark = /^\s*(?:\/\/|(?:\{\s*)?\/\*)\s*design-allow handHeader:\s*(.+?)\s*(?:\*\/\s*\}?)?$/;
+      const mark =
+        /^\s*(?:\/\/|(?:\{\s*)?\/\*)\s*design-allow handHeader:\s*(.+?)\s*(?:\*\/\s*\}?)?$/;
       text.split("\n").forEach((line, index) => {
         const reason = mark.exec(line)?.[1];
         if (reason !== undefined && /[\p{L}\p{N}]/u.test(reason)) {

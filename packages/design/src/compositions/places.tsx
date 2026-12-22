@@ -2,8 +2,8 @@ import { Button } from "../ui/Button";
 import { Collapsible } from "../ui/Collapsible";
 import { CopyButton } from "../ui/CopyButton";
 import { IconButton } from "../ui/IconButton";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/Menu";
 import type { IconName } from "../ui/icons";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/Menu";
 
 export interface ButtonActionValue {
   readonly kind: "button";

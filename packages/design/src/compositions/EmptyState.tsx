@@ -12,8 +12,16 @@ export interface EmptyStateProps extends EmptyValue {
   readonly elementTiming?: string;
 }
 
-export function EmptyState({ action, elementTiming, label, marks, message, tabIndex }: EmptyStateProps) {
-  const focusRing = tabIndex === undefined ? "" : " outline-none focus-visible:ring-2 focus-visible:ring-focus";
+export function EmptyState({
+  action,
+  elementTiming,
+  label,
+  marks,
+  message,
+  tabIndex,
+}: EmptyStateProps) {
+  const focusRing =
+    tabIndex === undefined ? "" : " outline-none focus-visible:ring-2 focus-visible:ring-focus";
   return (
     <section
       {...marks}
@@ -23,7 +31,9 @@ export function EmptyState({ action, elementTiming, label, marks, message, tabIn
     >
       <p {...{ elementtiming: elementTiming }}>{message}</p>
       {action === undefined ? null : (
-        <div className="mt-3"><PlaceActions actions={[action]} /></div>
+        <div className="mt-3">
+          <PlaceActions actions={[action]} />
+        </div>
       )}
     </section>
   );
