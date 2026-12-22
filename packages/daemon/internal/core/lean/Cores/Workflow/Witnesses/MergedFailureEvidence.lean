@@ -578,15 +578,27 @@ def bStale : Task :=
   { (default : Task) with
     id := "b", line := [gateTestStep], «at» := 1, state := TaskPassed, needs := ["e"], passedHead := "b1" }
 
+/-- `b` of `bStale`, its join current. -/
+def bCurrent : Task := { bStale with joinedInputs := [{ key := "e", head := "e1" }] }
+
 /-- `joinedState` with `t` also needing `b`, its join current at the report. -/
-def secondPassState : State :=
+def passState (b : Task) : State :=
   let s := integration PullRequestMerged
-  let ts := [s.tasks.getD 0 default, bStale, s.tasks.getD 1 default, s.tasks.getD 2 default, ePassed]
+  let ts := [s.tasks.getD 0 default, b, s.tasks.getD 1 default, s.tasks.getD 2 default, ePassed]
   let t0 := { s.tasks.getD 3 default with
     line := [staleStep], passedHead := "t1", passedHeadOnMain := true, needs := ["a", "b", "c"] }
   { s with tasks := ts ++ [{ t0 with joinedInputs := (joinInputs (ts ++ [t0]) t0).1 }] }
 
+def secondPassState : State := passState bStale
 def secondPassOut : State × List Effect := step secondPassState (NewReport 200 staleFailure)
+def controlOut : State × List Effect := step (passState bCurrent) (NewReport 200 staleFailure)
+
+/-- The control: with `b`'s join current the settle rejoins nothing, and `t` goes past its step as a pass does. -/
+theorem second_pass_control :
+    (taskOf controlOut.1.tasks "b").1.state = TaskPassed ∧ (taskOf controlOut.1.tasks "t").1.state = TaskPassed ∧
+    (taskOf controlOut.1.tasks "t").1.pass = 0 ∧
+    MergedNeverBack.GoesOnAsPass (Case.task (passState bCurrent) staleFailure) (taskOf controlOut.1.tasks "t").1 := by
+  decide +kernel
 
 /-- The settle's first pass rejoins `b`; its second pass rejoins `t`, whose join was current at the report and stays
 current against the report's tasks. -/
