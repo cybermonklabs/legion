@@ -29,7 +29,7 @@ import (
 func (startup *startupState) startGitHubLoops() {
 	ctx, database, appCfg := startup.ctx, startup.database, startup.appCfg
 	boot, natsClient, gitHubCalls := startup.boot, startup.natsClient, startup.gitHubCalls
-	reconciler, ciReconcileInterval, windowRecords := startup.reconciler, startup.ciReconcileInterval, startup.windowRecords
+	reconciler, ciReconcileInterval := startup.reconciler, startup.ciReconcileInterval
 	appCtx, mergeWindow, attributor, broker := startup.appCtx, startup.mergeWindow, startup.attributor, startup.broker
 	approvalCheck := startup.approvalCheck
 	leases, wakes := startup.leases, startup.wakes
@@ -135,7 +135,7 @@ func (startup *startupState) startGitHubLoops() {
 	}
 	switch {
 	case len(mergeWindow) > 0:
-		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), windowRecords, mergeWindow, slog.Default()).
+		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), startup.windowReconcileRecords, mergeWindow, slog.Default()).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
 			WithEveryPullRequest(slices.DeleteFunc(slices.Clone(mergeWindow), func(repo string) bool { return boot.MergeBotModes.Of(repo) == mergebot.ModeOff }))
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),

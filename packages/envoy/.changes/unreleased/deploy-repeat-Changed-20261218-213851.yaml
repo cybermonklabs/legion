@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A repeated deploy record (`POST /api/v1/deploys`, `POST /api/v2/deploys`) is now answered from
+  the stored row before Dispatch asks GitHub whether the repository holds the commit: the
+  program's current commit again with no generation, or a stored generation at its own commit.
+  Such a repeat asks GitHub nothing. A repeat of a commit GitHub no longer holds now answers `200`
+  with the stored row, where it answered `400 DEPLOY_COMMIT_UNKNOWN`. A generation named again at
+  another commit, and every new deploy, still ask GitHub first.
+time: 2026-12-18T21:38:51Z
+custom:
+    Issue: INFRA-3663

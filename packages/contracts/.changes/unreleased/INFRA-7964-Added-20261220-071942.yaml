@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The Dispatch v2 API document gains `GET /api/v2/workflow-changes` (schemas `WorkflowChangesV2`,
+  `WorkflowChangeV2`), the writes of issues' plans and acceptance runs of a UTC day, and the
+  optional `by` query (`started`, the default, or `ended`) of `GET /api/v2/merge-bot/staging`. No
+  existing field is removed or retyped.
+time: 2026-12-20T07:19:42Z
+custom:
+    Issue: INFRA-7964

@@ -8,7 +8,7 @@ The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with 
 The PostgreSQL server has the extensions installed by `legion-testpg`.
 The test role is a superuser.
 As on CI's servers, `template1` holds no `vector`: the runner drops the copy `legion-testpg` makes there as the cluster's superuser, so a migration that creates `vector` runs as the test role, which then owns it, as Dispatch's vector migration tests require.
-The server allows at most 1,055 connections and 10 prepared transactions.
+The server allows at most 1,255 connections and 10 prepared transactions.
 The Job checks these values and records them in `run.json`.
 The server starts with every setting of CI's Postgres services (`.github/scripts/postgres-service-settings.sh --command`), `pg_textsearch.compress_segments=off` among them.
 It preloads `pg_stat_statements` and `pg_textsearch`, as CI's `bazel/postgres:server_pg_stat` does, so the tests that CI runs on that server, such as the Dispatch priorities read's bounds, run on the Job's one server.
@@ -92,7 +92,18 @@ Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
 `--deadline` sets the Job deadline in seconds (default `7200`).
 The client waits at most the Job deadline plus `LEGION_DAEMON_GO_JOB_WAIT_SLACK` seconds, including queue time.
 The slack defaults to 3600 seconds.
-`--cpu` and `--memory` set requests and limits (defaults `8` and `32Gi`).
+`--cpu`, `--memory` and `--disk` set the test container's requests and limits.
+The defaults are `8`, `32Gi` and `20Gi`.
+`--disk` is the container's ephemeral storage, in whole GiB from `3Gi` to `9999Gi`; the `/scratch` volume gets it less 2 GiB.
+The defaults come from the runs that took them, 2026-12-14 to 2026-12-20.
+Disk is their largest use, 17.6 GiB, plus a tenth, rounded up to a whole GiB.
+Memory is the pod's high-water mark: without `--race` it reached 28.6 GiB, which plus a tenth gives 32 GiB.
+Runs under `--race` reached the 32 GiB limit itself, so their unbounded peak is unmeasured, and they keep the 32 GiB they ran at.
+A per-minute sample of memory can sit well below the peak: a run of all of `./internal/dispatch/api` at 14 GiB was killed for memory, though no sample showed more than 11.8 GiB.
+Some runs need more disk: from 2026-12-11 to 2026-12-13, a long store test wrote 33.9 GiB.
+When the test container runs out of memory, the kernel kills it, and the client prints the failed Job's reason, which names the container's exit code 137, and exits 3.
+A pod that writes more than its disk is evicted.
+Pass a larger `--memory` or `--disk` for such runs; `--disk 60Gi` asks for the disk this script used before 2026-12-21.
 `--session` and `--session-title` identify the session on the Job.
 The session defaults to `OMP_SESSION_ID`, and the title defaults to the session title reported by Envoy.
 When Envoy cannot report the title, the Job uses `Daemon Go test Job`.

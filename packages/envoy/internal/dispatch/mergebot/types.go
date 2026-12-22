@@ -90,19 +90,22 @@ type Member struct {
 }
 
 // LeftOut is one pull request of the window's admission list that a Group does not hold: its
-// head as judged, its delivery rank, and why the group leaves it out (Reason). A pull request
-// absent from the snapshot has no head. Check names the check that has not passed for
-// LeftOutCheckNotPassed, Behind the lower pull request for LeftOutWaitsForLayer, and Fact the
-// fact not read for LeftOutFactNotRead; each is empty, or zero, for every other reason.
+// head as judged, its delivery rank, and why the group leaves it out (Reason). A stack_not_proven
+// row also gives the layer's OwnReadiness: OwnReadinessReady, a readiness reason, or empty if
+// unrecorded. Check, Behind and Fact describe the readiness reason when it supplies those details.
 type LeftOut struct {
-	Number int
-	Head   string
-	Rank   mergewindow.DeliveryRank
-	Reason LeftOutReason
-	Check  string
-	Behind int
-	Fact   string
+	Number       int
+	Head         string
+	Rank         mergewindow.DeliveryRank
+	Reason       LeftOutReason
+	Check        string
+	Behind       int
+	Fact         string
+	OwnReadiness string
 }
+
+// OwnReadinessReady means Ready found no reason to exclude the layer on its own.
+const OwnReadinessReady = "ready"
 
 // LeftOutReason is why a Group leaves out one pull request, a code and never free text: a reason
 // in words could carry an issue's key, a rank's text or a result's output, which a reader who may

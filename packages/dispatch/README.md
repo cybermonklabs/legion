@@ -444,8 +444,10 @@ the container, its anonymous data volume and every database in it.
 
 ## Acceptance run against the deployed image
 
-The `dispatch.acceptance.compose.yml` Compose file builds a Dispatch image from this tree and runs
-it for Playwright with its own Postgres volume and database. It signs `alice` and `bob` in through
+The `dispatch.acceptance.compose.yml` Compose file builds the `dispatchd-test` stage of
+`packages/envoy/docker/Dockerfile` from this tree, the server built with `-tags testhooks` (the
+release image's server has no test hooks), and runs it for Playwright with its own Postgres volume
+and database. It signs `alice` and `bob` in through
 the dev sign-in route, as the local harness does. It also uses an acceptance-only agent token,
 disabled NATS, and a private loopback fake Envoy with no token. `FAKE_ENVOY_PORT` and
 `ENVOY_IMAGE_TAG` are its only required inputs: the acceptance service derives its `ENVOY_URL`
@@ -479,7 +481,7 @@ E2E_AGENT_TOKEN=acceptance-token \
 bun run e2e:deployed
 cd ../envoy/deploy/compose
 "${compose[@]}" down -v
-docker rmi "ghcr.io/cybermonklabs/legion/envoy:${acceptance_image_tag}"
+docker rmi "legion-dispatchd-test:${acceptance_image_tag}"
 ```
 
 `e2e/reset.ts` empties its database before each scenario. Always set

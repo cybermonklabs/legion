@@ -43,25 +43,31 @@ func newTwoBuildsOnThePreviousSchema(t *testing.T) *twoBuilds {
 }
 
 // twoBuildsOn is the pair of build and this tree's server on database, and fails the test unless
-// build booted on database first (requireEarlierBuildFirst). This tree's server carries the
-// commit of this tree's current side (twoBuildCurrentSource: the checkout's, or the one the Bazel
-// target declares) unless build is that commit, as in dispatch_twobuild_same_test: stamped, both
-// servers would register one commit, each would count the other as its own build (docs'
-// tick.AnotherBuild compares those commits), and the pair would run none of the paths only a roll
-// reaches. There it is the unstamped same-source control, whose empty commit keeps the two servers
-// two builds; its binary keeps its current-build receipt, and its records name the control.
+// build booted on database first (requireEarlierBuildFirst).
 func twoBuildsOn(t *testing.T, build previousBuild, database *store.Store) *twoBuilds {
 	t.Helper()
-	var current twoBuildExecutable
-	if _, commit := twoBuildCurrentSource(t); build.commit != commit {
-		current = currentTwoBuildExecutable(t)
-	} else {
-		current = unstampedTwoBuildExecutable(t, "same-source-pair")
-		keepTwoBuildCurrentBuild(t, "envoy-dispatch", current.path, twoBuildServerBuilder("cmdtest.Build"), current.input.Directory, current.input.CheckoutCommit)
+	current := twoBuildCurrentBeside(t, build)
+	b := &twoBuilds{
+		dispatchPair: newPairOn(t, database),
+		build:        build,
+		executable:   current,
 	}
-	b := &twoBuilds{dispatchPair: newPairOn(t, database), build: build, executable: current}
 	requireEarlierBuildFirst(t, b)
 	return b
+}
+
+// twoBuildCurrentBeside keeps the current server unstamped beside the same-source build.
+// Otherwise the rolling index tick's AnotherBuild check sees the same registered commit and
+// bypasses the paths that a rolling release needs. The unstamped server still records its
+// current-build receipt and names the same-source control.
+func twoBuildCurrentBeside(t *testing.T, build previousBuild) twoBuildExecutable {
+	t.Helper()
+	if _, commit := twoBuildCurrentSource(t); build.commit != commit {
+		return currentTwoBuildExecutable(t)
+	}
+	current := unstampedTwoBuildExecutable(t, "same-source-pair")
+	keepTwoBuildCurrentBuild(t, "envoy-dispatch", current.path, twoBuildServerBuilder("cmdtest.Build"), current.input.Directory, current.input.CheckoutCommit)
+	return current
 }
 
 // previousOnlyDatabase is a database build alone migrated from empty, as the release before this

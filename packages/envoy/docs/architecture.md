@@ -12,7 +12,7 @@ Agent messages  --/       |
 The standalone `cmd/intake-receiver` is the public storage boundary for GitHub and Slack webhooks.
 It verifies raw signatures and writes `ENVOY_INTAKE_DELIVERIES`, putting bodies above 512 KiB in `envoy_intake_bodies` before publishing their receipts.
 `internal/intake/delivery` is the shared receipt codec and `internal/intake/bodies` owns whole-body puts and two-purge deletes.
-`internal/intake/stores` declares the stores and processor route durables; receiver startup checks them but creates nothing.
+`topology.Intake` declares the stores and processor route durables. Receiver startup checks those values through `internal/intake/stores` but creates nothing.
 The listener's existing webhook routes remain available until ingress moves to the receiver.
 The receiver's settings, health policy, metrics and shutdown order are in `cmd/intake-receiver/README.md`.
 
