@@ -280,9 +280,8 @@ go_binary(
 
 # The go_binary builds below: dispatch_test_plain, unstamped, for the tests of this
 # module and of the daemon, the browser and stack bundles (//packages/envoy) and pi-legion's rows,
-# and the stamped dispatch_test_* below. Each is built with testhooks, the build that holds the test
-# hooks and the DISPATCH_TEST_* settings those tests set; :dispatch, the production build, has no
-# tag.
+# and the stamped dispatch_test_* below. Each is built with testhooks; :dispatch, the production
+# build, has no tag.
 # keep
 go_binary(
     name = "dispatch_test_plain",
