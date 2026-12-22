@@ -34,6 +34,10 @@ type search struct {
 }
 
 func (s *session) apalacheVersion(ctx context.Context) (string, error) {
+	if !s.java {
+		// No Java means the exhaustive check reports a build job, not a local run.
+		return "", nil
+	}
 	if s.apalache == "" {
 		// After the limit expires, the fault planner still names unfinished checks using
 		// the version that runModelChecks resolved before starting its timer.
@@ -76,7 +80,11 @@ func (s *session) newSearch(ctx context.Context, m manifest.Model, stage string,
 		b.Heap = "1G"
 	}
 	q.bounds = b
-	q.backend = fmt.Sprintf("TLC (Apalache %s, quint %s)", apalache, s.env["QUINT_VERSION"])
+	if apalache == "" {
+		q.backend = fmt.Sprintf("TLC (quint %s)", s.env["QUINT_VERSION"])
+	} else {
+		q.backend = fmt.Sprintf("TLC (Apalache %s, quint %s)", apalache, s.env["QUINT_VERSION"])
+	}
 	q.limits = fmt.Sprintf("workers=%s heap=%s", b.Workers, b.Heap)
 	return q, nil
 }
