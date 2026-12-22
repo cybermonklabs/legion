@@ -1113,7 +1113,8 @@ func (st *stepping) returnAttested(ti int, carried Handoff, reason string) bool 
 		ii, _ := taskIndex(st.s.Tasks, id)
 		input := st.s.Tasks[ii]
 		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
-		if a.SourceHead == input.PassedHead && a.ReadHead == input.JoinedHead && len(input.Reruns) != 0 {
+		if a.SourceHead == input.PassedHead && a.ReadHead == input.JoinedHead &&
+			len(input.Reruns) != 0 && slices.Contains(attestedInputs(st.s, input, input.Reruns[0]), input.ID) {
 			continue
 		}
 		if st.tellSharedReturn(input, a.SourceHead, t, row, carried) {
@@ -1402,6 +1403,13 @@ func (st *stepping) settleAttestations() {
 func awaitingJoinedReport(s State, t Task) bool {
 	step, ok := stepAt(t, t.At)
 	if !ok {
+		return false
+	}
+	if !slices.ContainsFunc(attestedInputs(s, t, t.At), func(id string) bool {
+		input, _ := taskOf(s.Tasks, id)
+		prior := headOf(t.JoinedInputs, id)
+		return len(input.Reruns) != 0 && prior != "" && prior != input.PassedHead
+	}) {
 		return false
 	}
 	for _, run := range s.OpenRuns {
