@@ -242,7 +242,10 @@ test("a send whose credential's trade never answers sends nothing on its first a
       credential: waitingCredential(
         "this machine",
         undefined,
-        (identity) => new TradeUnansweredError(identity),
+        (identity) =>
+          new TradeUnansweredError(
+            `the trade of ${identity} has had no answer yet: this machine has received no response headers since its runtime began reading the body of its request to the secrets broker 4.0 s ago`,
+          ),
       ).credential,
       targetSession: "ses_receiver",
       message: "sent without a credential",
@@ -274,13 +277,13 @@ test("a listener that wants a credential answers 401, and the send's error names
   try {
     const refused = await sendEnvoyMessage({
       baseUrl: wanting.url.origin,
-      credential: waitingCredential("the secrets broker has not yet answered the trade").credential,
+      credential: waitingCredential("the trade had no answer").credential,
       targetSession: "ses_receiver",
       message: "refused",
     }).catch((error: unknown) => error)
     expect(refused).not.toBeInstanceOf(EnvoySendUnconfirmedError)
     expect((refused as Error).message).toBe(
-      `POST ${wanting.url.origin}/v1/messages/send answered 401, and this machine's Envoy credential could not be minted: the secrets broker has not yet answered the trade`,
+      `POST ${wanting.url.origin}/v1/messages/send answered 401, and this machine's Envoy credential could not be minted: the trade had no answer`,
     )
   } finally {
     wanting.stop(true)

@@ -45,7 +45,7 @@ func editedDispatchArgs(base func() *gcp.DispatchArgs, edit func(*gcp.DispatchAr
 
 // appOriginEnv is the app's envoy-dispatch environment from DISPATCH_SERVER_URL up to
 // DISPATCH_LISTEN_HOST, which follows Dispatch's addresses and its proxy ranges where
-// parentStatusRule is not set, as in every fixture here, each variable as NAME=value, in the
+// parentStatusRuleProjects is not set, as in every fixture here, each variable as NAME=value, in the
 // order the pod template lists them.
 func appOriginEnv(t *testing.T, m *pulumitest.Mocks) []string {
 	t.Helper()
