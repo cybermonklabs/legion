@@ -165,7 +165,10 @@ var checkKinds = map[string]checkClass{
 	"github_read_attempts.github_read_attempts_cause_fits": testedBy("githubreads.Cause", causeLengthRows),
 	"handoffs.handoffs_phase_check":                        testedBy("contracts.HandoffPhasePattern", handoffPhaseRows),
 	"issues.issues_priority_check":                         testedIn("api.parseIssuePriority", "api.TestTheCheckRowsAgreeWithParseIssuePriority"),
-	"merge_bot_run_causes.merge_bot_run_causes_check":      testedIn("mergebot.Bot.recordCause names members only for leaves or splits", "mergebot.TestRunCauseKeepsVerdictMembersTestsAndCancellation"),
+
+	"merge_bot_pull_request_claims.merge_bot_pull_request_claims_body_issue_key_check": testedIn("delivery.dispatchClaimKey: the stored key is its answer for a body's standalone Dispatch line, or \"\" for none", "delivery.TestTheCheckRowsAgreeWithDispatchClaimKey"),
+
+	"merge_bot_run_causes.merge_bot_run_causes_check": testedIn("mergebot.Bot.recordCause names members only for leaves or splits", "mergebot.TestRunCauseKeepsVerdictMembersTestsAndCancellation"),
 	"message_deliveries.message_deliveries_command_outcome_check": {
 		kind: predicate, reason: "model.SessionAnswerCommandOutcome.Terminal, as used by api.answerMessageDelivery",
 		rows: commandOutcomeRows, unmirroredClause: "command_outcome/command_outcome_at null pairing and non-null accepted_at for a recorded outcome",
