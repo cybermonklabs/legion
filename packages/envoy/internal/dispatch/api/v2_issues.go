@@ -330,12 +330,14 @@ type patchIssueV2Input struct {
 	// so a false one is taken as absent.
 	IncludeChildren *bool `json:"include_children,omitempty"`
 	UnlinkChildren  *bool `json:"unlink_children,omitempty"`
-	IncludeParent   *bool `json:"include_parent,omitempty"`
 	DryRun          *bool `json:"dry_run,omitempty"`
+	// IncludeParent is taken and ignored, as statusChangeInput.IncludeParent is: it selects no
+	// status-change form.
+	IncludeParent *bool `json:"include_parent,omitempty"`
 }
 
 func (body patchIssueV2Input) isStatusChange() bool {
-	for _, option := range []*bool{body.IncludeChildren, body.UnlinkChildren, body.IncludeParent, body.DryRun} {
+	for _, option := range []*bool{body.IncludeChildren, body.UnlinkChildren, body.DryRun} {
 		if option != nil && *option {
 			return true
 		}
@@ -368,7 +370,6 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	}
 	input.IncludeChildren = body.IncludeChildren != nil && *body.IncludeChildren
 	input.UnlinkChildren = body.UnlinkChildren != nil && *body.UnlinkChildren
-	input.IncludeParent = body.IncludeParent != nil && *body.IncludeParent
 	input.DryRun = body.DryRun != nil && *body.DryRun
 	return input, nil
 }
