@@ -70,7 +70,7 @@ go_library(
 
 go_test(
     name = "launcher_test",
-    timeout = "eternal",  # keep
+    size = "large",  # keep
     srcs = [
         "childstarts_test.go",
         "claude_opening_test.go",
