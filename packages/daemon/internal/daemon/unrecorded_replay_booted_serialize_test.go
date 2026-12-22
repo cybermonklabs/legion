@@ -152,7 +152,7 @@ func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 					done := r.applyOpened()
 					r.awaitSerialized("the opened", wait)
 					held.free()
-					if err := <-done; err != nil {
+					if err := testwait.Receive(t, "the opened through the daemon's apply", done); err != nil {
 						t.Fatalf("the opened through the daemon's apply: %v", err)
 					}
 					r.awaitMark("github", dequeue)
