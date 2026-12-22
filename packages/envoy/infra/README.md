@@ -5221,13 +5221,15 @@ Each tagged child carries `baseTags` and `service: <N>`; the instance's volumes 
 
 ### The instance
 
-The user data is a cloud-config (`TestEventStoreUserDataMatchesItsGolden` holds it whole). It
-writes the server's `config.d/legion.xml` and `users.d/users.xml`, the access-sync script, the
+The user data is a cloud-config, gzipped into `userDataBase64`, since the cloud-config alone is
+larger than the 16 KiB EC2 takes (`TestEventStoreUserDataMatchesItsGolden` holds it whole;
+`aws ec2 describe-instance-attribute --attribute userData` and `base64 -d | gunzip` read it back).
+It writes the server's `config.d/legion.xml` and `users.d/users.xml`, the access-sync script, the
 reader's configuration and its environment but its ClickHouse password, two scripts and four
 systemd units under `/etc/event-store` and `/etc/systemd/system`, then installs Docker, enables
 the units and starts them. The users file holds each password's SHA-256 alone, so the user data,
-which anyone who may describe the instance reads, holds no password, and stays readable in a
-preview. The units start again at each boot:
+which anyone who may describe the instance reads, holds no password, and is not marked a secret:
+a preview shows whether it changes. The units start again at each boot:
 
 - `event-store-data.service` waits up to 10 minutes for the data volume, which Pulumi attaches once
   the instance runs, and mounts it at `/var/lib/event-store`. It formats the volume only when
@@ -5238,9 +5240,10 @@ preview. The units start again at each boot:
 - `clickhouse.service` runs `image` with its data on the volume, publishing 8123 and 9000 on the
   instance's address, refusing to start while the volume is not mounted. Its `{replica}` macro is
   the component's name, which the next instance keeps with the volume.
-- `event-store-access-sync.service` runs the access-sync script in the server's own network
-  namespace: it makes the database `events` before Dispatch's first migration, and reloads the
-  users file once that migration has made the roles.
+- `event-store-access-sync.service` runs the access-sync script in the network namespace of the
+  server's container, which each start of `clickhouse.service` restarts it in: it makes the
+  database `events` before Dispatch's first migration, and reloads the users file once that
+  migration has made the roles.
 - `event-store-reader.service` runs `readerImage` once the server has started. Before each start it
   reads, as the instance's role, the reader's NATS seed from `natsSeedSecretArn` into a file only the
   reader's user reads, and `legion_connect`'s password into an env file only root reads, both on the
