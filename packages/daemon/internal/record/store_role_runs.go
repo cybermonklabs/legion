@@ -157,7 +157,7 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 
 // RoleClaims reads the claims of tokens and nothing else, keyed by token: RoleRuns' second
 // statement alone, for a caller that judges a role run by its claim and never reads the queued
-// starts beside it (admit's finishFencedStarts, through stopOutlivedStart; the outbox's
+// starts beside it (admit's finishFencedStarts, for claims that a project release stopped; the outbox's
 // check_look row after a project's pause, internal/daemon's lookBoundAfterPause; the workflow's
 // move into merging, which reads the merger's launch, workflow's askMergerAtEntry; the owner
 // walk's read of the architect claims of a tree's issues, ArchitectRuns; the boot's pass over

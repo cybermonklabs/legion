@@ -504,7 +504,7 @@ func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
 		t.Fatalf("RecordProjectRelease: %v", err)
 	}
 	read, found, err := st.ReadProjectRelease(ctx, "legion")
-	if err != nil || !found || read.ID != release.ID || !sameJSON(t, read.Result, growing) || !read.FinishedAt.IsZero() {
+	if err != nil || !found || read.ID != release.ID || !jsonEqual(t, read.Result, growing) || !read.FinishedAt.IsZero() {
 		t.Fatalf("the newest release after a record = %+v, %t, %v; want release %d running with the result recorded", read, found, err, release.ID)
 	}
 
@@ -514,7 +514,7 @@ func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
 		t.Fatalf("FinishProjectRelease: %v", err)
 	}
 	read, _, err = st.ReadProjectRelease(ctx, "legion")
-	if err != nil || !read.FinishedAt.Equal(finishedAt) || !sameJSON(t, read.Result, last) || !read.EndedAt.IsZero() {
+	if err != nil || !read.FinishedAt.Equal(finishedAt) || !jsonEqual(t, read.Result, last) || !read.EndedAt.IsZero() {
 		t.Fatalf("the release after its finish = %+v, %v; want it finished at %s with its last result and unended", read, err, finishedAt)
 	}
 	if err := st.RecordProjectRelease(ctx, release.ID, growing); err == nil {
@@ -533,7 +533,7 @@ func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
 		t.Fatalf("EndProjectReleasesAtBoot = %d, %v; want both of the project's releases ended", ended, err)
 	}
 	read, _, err = st.ReadProjectRelease(ctx, "legion")
-	if err != nil || read.ID != release.ID || !read.EndedAt.Equal(bootAt) || read.EndedBy != ProjectReleaseEndedByBoot || !sameJSON(t, read.Result, last) {
+	if err != nil || read.ID != release.ID || !read.EndedAt.Equal(bootAt) || read.EndedBy != ProjectReleaseEndedByBoot || !jsonEqual(t, read.Result, last) {
 		t.Fatalf("the release after the boot = %+v, %v; want it ended by the boot at %s with its result kept", read, err, bootAt)
 	}
 	var earlierEnded ProjectReleaseEnder
