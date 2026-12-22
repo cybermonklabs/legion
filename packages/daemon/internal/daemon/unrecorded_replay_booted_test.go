@@ -48,9 +48,9 @@ import (
 // live outbox, and the two boot recorders (readIssuesAtStart, DaemonBooted.Links).
 
 // bootedReplayWait bounds every wait of the booted rig for something the daemon does but one:
-// boot's wait for GitHub's answer to a read of every row (startRead), which the test binary's
-// deadline bounds, since the start read reads the rows one after another and that wait grows with
-// the rows of the boot.
+// boot's wait for GitHub's answer to a read of every row (startRead), which testwait.Until bounds,
+// since the start read reads the rows one after another and that wait grows with the rows of the
+// boot.
 const bootedReplayWait = 60 * time.Second
 
 // replayNumbers numbers the pull requests of every row of this process: the hooks are keyed by the

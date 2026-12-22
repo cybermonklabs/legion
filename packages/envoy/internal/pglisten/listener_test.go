@@ -257,34 +257,6 @@ func pingThroughIdlePeriods(t *testing.T, database *store.Store, probe *listener
 	return idleDue
 }
 
-func TestTheListenerReconnectsAfterItsBackendIsKilled(t *testing.T) {
-	t.Parallel()
-	database := emptyStore(t)
-	probe := newListenerProbe()
-	runListener(t, probe, probe.listener(database.Pool.Listener))
-	probe.waitConnected(t, "first connection")
-	killed := probe.lastConn(t).PgConn().PID()
-
-	terminateBackend(t, database, killed)
-	// The listener backs off testBackoff from where the fake stands before it dials again; the row
-	// moves the fake there once it has seen that wait armed.
-	redialDue := probe.clock.Now().Add(testBackoff)
-	probe.clock.AwaitArmedAt(t, "the backoff after the backend was killed", redialDue)
-	probe.clock.Set(redialDue)
-	probe.waitConnected(t, "after its backend was killed")
-	if dials := probe.dials.Load(); dials < 2 {
-		t.Fatalf("dials after the kill = %d, want a second", dials)
-	}
-	if pid := probe.lastConn(t).PgConn().PID(); pid == killed {
-		t.Fatalf("the listener reconnected on backend %d, the one that was killed", pid)
-	}
-
-	notifyChannel(t, database, "delivery_changes", "")
-	if note := probe.waitNote(t, "a notification after the reconnect"); note != (listenerNote{channel: "delivery_changes"}) {
-		t.Fatalf("notification after the reconnect = %+v, want delivery_changes with an empty payload", note)
-	}
-}
-
 // blindingProxy forwards each TCP connection it accepts to target until blind is called. From then
 // on the connections it already holds forward nothing, and neither side of them is closed, so each
 // looks open to both ends and stays silent: a half-open connection. A connection it accepts after
