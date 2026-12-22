@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/internal/redeliver"
 )
 
 func (startup *startupState) startGitHubLoops() {
@@ -127,8 +126,6 @@ func (startup *startupState) startGitHubLoops() {
 			"hook", boot.RedeliveryHook, "interval", holdCarryInterval)
 		// Woken loop with a pass at start and a due time every interval.
 		go duty.RunWoken(ctx, duty.WokenLoop{MinGap: holdCarryInterval, Pass: carry.pass})
-		slog.Warn("dispatch: webhook redelivery gate: the listener's sweep sends only while this process keeps this key open, so the listener's ENVOY_WEBHOOK_REDELIVERY_HOOK must equal DISPATCH_REDELIVERY_HOOK",
-			"key", redeliver.GateKey(boot.RedeliveryHook), "hook", boot.RedeliveryHook)
 		gate := newRedeliveryGate(leases.redeliveryGate, carry)
 		gate.start = startup.serving
 		// Held for the process's life once it serves: the earlier sweep's lease, and the gate it opens.
