@@ -39,7 +39,7 @@ func binary(t *testing.T, dir, name string) string {
 }
 
 // currentJJ is what the worker image's jj prints for `jj --version`.
-const currentJJ = "jj 0.46.0-sami.20261221-085801-47b1479f30b024a5d0e04f83d211bdd25ebe0515"
+const currentJJ = "jj 0.48.0-sami.20261222-110855-05b1cbef8b0ddf7bbbe64211e4a135ba1769f84e"
 
 // fakeJJ is an executable jj in dir whose `jj --version` prints version.
 func fakeJJ(t *testing.T, dir, version string) string {

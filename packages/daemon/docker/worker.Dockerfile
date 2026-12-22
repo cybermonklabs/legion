@@ -144,7 +144,7 @@ ARG MISE_VERSION=v2026.8.12
 # 24853EC9F655CE80B48E6C3A8B81C9D17413A06D
 # (published at https://mise.jdx.dev/gpg-key.pub, and at keys.openpgp.org by the same fingerprint).
 ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
-# sjawhar/jj#3 gives jj 0.46 a gix-pack that maps each pack, index and multi-pack-index in 8 MiB
+# sjawhar/jj#3 gives jj a gix-pack that maps each pack, index and multi-pack-index in 8 MiB
 # chunks and keeps the chunks reads mark within 512 MiB (JJ_PACK_MAPPED_LIMIT sets another
 # budget): under gVisor a whole mapping counts as the pod's memory once one page of it is read.
 # sjawhar/jj#4 keeps, in a merge of two commits with several merge bases, what both sides hold
@@ -177,7 +177,7 @@ ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
 # or merge in a partial clone stops again on an object the clone lacks, a push hides the lines
 # the hook printed last, or one `jj workspace add` leaves a shared clone this image's git cannot
 # read.
-ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261221-085801
+ARG JJ_TOOL=github:sjawhar/jj@0.48.0-sami.20261222-110855
 ARG GH_TOOL=gh@2.98.0
 # github/gh-stack, the `gh stack` extension (GitHub's stacked pull requests), at the release this
 # pin names, as a `github:<owner>/<repo>@<version>` pin the tools stage reads as it reads .omp-pin.
@@ -194,7 +194,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
 # Oh My Pi's was read at its 18.18.6-sami.20261219-064046 pin, jj's at its
-# 0.46.0-sami.20261221-085801 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
+# 0.48.0-sami.20261222-110855 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
 # each equals the sha256 of the archive downloaded from the address the tools stage reads.
 # gh's is also its line in the release's gh_<version>_checksums.txt, and `gh attestation verify
@@ -203,10 +203,10 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # sami-build.yml workflow at refs/heads/release-candidate (`gh attestation verify <archive> --repo
 # cybermonklabs/oh-my-pi`). The jj archive verifies against the fork's sami-build.yml workflow
 # at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest
-# 47b1479f30b024a5d0e04f83d211bdd25ebe0515 --source-ref refs/heads/sami
+# 05b1cbef8b0ddf7bbbe64211e4a135ba1769f84e --source-ref refs/heads/sami
 # --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A bump repeats those reads.
 ARG OMP_SHA256=15d1d8be6aafdcd2af81809f1675f0697c0bdfa033fb76cfb7ce0cbb9029d665
-ARG JJ_SHA256=50ad40054edc7e95d0f8048847befd703f920c0a867a8bd025b527024af59f90
+ARG JJ_SHA256=2928a06abb81dbb1924b992792789f3b6851dd2d191fadba4852a9b05c1bdd3f
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
 # ships bare binaries, `linux-amd64`, no archive). Read on 2026-11-22 as the `digest` GitHub's API
@@ -2762,6 +2762,7 @@ RUN if printf '%s\n' "$LEGION_REVISION" | grep -Eqx '[0-9a-f]{40}'; then \
       done; \
     fi
 USER 1000:1000
+ARG JJ_TOOL
 RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/pi-envoy.json \
     --mount=type=bind,source=packages/pi-legion/package.json,target=/tmp/source/pi-legion.json \
     --mount=type=bind,source=packages/contracts/fixtures/daemon-api/released-contracts.json,target=/tmp/source/released-contracts.json \
@@ -2804,7 +2805,9 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
       key="${setting%%=*}"; value="$(/usr/bin/git config --system --get "$key" || true)"; \
       echo "gitconfig: $key=$value"; test "$key=$value" = "$setting"; \
     done; \
-    jj="$(command -v jj)"; echo "jj: $jj"; test "$jj" = /opt/legion/bin/jj; /usr/local/bin/jj --version; \
+    jj_path="$(command -v jj)"; echo "jj: $jj_path"; test "$jj_path" = /opt/legion/bin/jj; \
+    jj_version="$(jj --version)"; echo "jj --version: $jj_version"; \
+    case "$jj_version" in "jj ${JJ_TOOL##*@}-"*) ;; *) exit 1 ;; esac; \
     watchman="$(command -v watchman)"; watchman_file="$(stat -c '%u:%g %a' /usr/local/bin/watchman)"; \
     echo "watchman: $watchman $watchman_file"; test "$watchman" = /usr/local/bin/watchman; test "$watchman_file" = "0:0 755"; \
     watchman_version="$(/usr/local/bin/watchman --version)"; echo "watchman --version: $watchman_version"; \
