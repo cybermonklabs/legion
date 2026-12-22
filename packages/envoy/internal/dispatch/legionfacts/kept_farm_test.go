@@ -17,8 +17,9 @@ import (
 // the rows and issues it holds (metrics.Kept) and the heap they take once the pass's population is
 // gone, which the pull request records beside the production-shaped measurement of
 // metrics' TestTheKeptInputsCostWhatTheBudgetSays.
+//
+//nolint:paralleltest // it reads the process's heap, and mutates one disposable seed.
 func TestTheKeptInputsOfTheSeedsLargestTree(t *testing.T) {
-	// Not parallel: it reads the process's heap, and mutates one disposable seed.
 	m := openFarmMeasurementOn(t, os.Getenv(benchtime.DatabaseURLEnv), nil)
 	pool := m.run.database.Pool
 	m.measuredPass(t, "untimed seed settling pass", 0)
