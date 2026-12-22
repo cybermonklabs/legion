@@ -1617,7 +1617,7 @@ func holdWaitingKeywordStatement(t *testing.T, answer *httptest.ResponseRecorder
 // TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction holds R1 over the statements a
 // search at a cut runs, searchAsOfQuery, searchAsOfMeaningQuery and searchAsOfMeaningScopedQuery,
 // as TestEverySearchStatementRunsInsideItsBoundedTransaction holds it over search's own: each text,
-// for each of the 32 sets of kinds and for a search that ranks first and one that reads whole,
+// for each of the 16 sets of kinds and for a search that ranks first and one that reads whole,
 // runs inside a transaction that, after its begin, ran both its bound and the 1 s check that the
 // client is still connected. The bound is the server's 15 s for a keyword statement, and 9 s for
 // a meaning statement, which leaves the keyword statement its meaning timeout falls back to the
@@ -1632,12 +1632,16 @@ func holdWaitingKeywordStatement(t *testing.T, answer *httptest.ResponseRecorder
 // meaning, and meaning naming the project, each with no filter, which ranks first, and narrowed by
 // its author, which reads whole. searchNoKind's six run through runSearch with that set and the
 // cut in their parameters and on their context, since no request names that set. Each search is
-// held to the one text it names, run once, and the test ends by requiring that each of the 184
-// texts ran inside its bounded transaction. A set that names documents, comments or both and no
-// other kind, and searchNoKind, has no meaning arm at a cut, so its meaning searches run its
-// keyword statement with the query inlined, under the keyword bound: those four sets build four
-// texts each, the keyword statement and its inlined form, each ranking first and reading whole,
-// and the other 28 sets six each (28 × 6 + 4 × 4).
+// held to the one text it names, run once, and the test ends by requiring that each of the 88
+// texts ran inside its bounded transaction. A set that names documents and no other kind, and
+// searchNoKind, has no meaning arm at a cut, since comments hold the moved posts' arm
+// (searchKinds.hasMeaningArm), so its meaning searches run its keyword statement with the query
+// inlined, under the keyword bound: those two sets build four texts each, the keyword statement
+// and its inlined form, each ranking first and reading whole. A set that names comments, alone or
+// with documents, has the moved posts' arm alone at a cut, whose projects come as its arguments,
+// so its meaning statement of every project and its scoped one are one text: those two sets build
+// four texts each too, the keyword and the meaning statement, each ranking first and reading
+// whole. The other 12 sets build six each (12 × 6 + 4 × 4).
 func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
@@ -1695,7 +1699,7 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 	texts := map[string]struct{ name, bound string }{}
 	want := 0
 	for set := range searchKinds(sets) {
-		if set|searchMeaningUnindexedKinds == searchNoKind {
+		if !set.hasMeaningArm() || set|searchMeaningUnindexedKinds == searchNoKind {
 			want += 4
 		} else {
 			want += len(readings)
@@ -1706,7 +1710,7 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 				continue
 			}
 			bound := searchBoundSetting
-			if of.meaning && set|searchMeaningUnindexedKinds != searchNoKind {
+			if of.meaning && set.hasMeaningArm() {
 				bound = searchMeaningBoundAtACutSetting
 			}
 			texts[text] = struct{ name, bound string }{fmt.Sprintf("set %d %s", set, of.name), bound}

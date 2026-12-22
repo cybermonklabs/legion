@@ -95,8 +95,10 @@ var itemRowLockNoRow = map[string]map[string]string{
 		// The drain's settle runs under the owner lock the drain took for the row it settles.
 		"settleOwedStatement": itemRowCallersTransaction,
 	},
-	"internal/dispatch/store/cursor_fill.go":                {"batch": itemRowNoOwnerLock},
-	"internal/dispatch/store/meaning_vectors_partitions.go": {"attachMeaningVectorPartitionInTx": itemRowNoOwnerLock},
+	"internal/dispatch/store/cursor_fill.go":                  {"batch": itemRowNoOwnerLock},
+	"internal/dispatch/store/meaning_vectors_owner_repair.go": {"observeRepairs": itemRowNoOwnerLock},
+	"internal/dispatch/store/meaning_vectors_partitions.go":   {"attachMeaningVectorPartitionInTx": itemRowNoOwnerLock},
+	"internal/dispatch/store/moved_comment_vectors.go":        {"attachMovedCommentVectorPartitionInTx": itemRowNoOwnerLock},
 	"internal/dispatch/store/storetest/base_message_index.go": {
 		"IndexBaseMessage": itemRowNoOwnerLock,
 		"writeBaseWindows": itemRowNoOwnerLock,

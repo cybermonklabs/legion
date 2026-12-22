@@ -349,11 +349,12 @@ The total adds the hits that count leaves out and that the fused lists hold befo
 an issue named by key alone, and a hit the meaning list alone found.
 Past the cap `total_capped` is true, and the total is the cap and those hits, so it may be more than 1,000, which `dispatch search` shows with a `+` (`1034+`).
 Meaning search can walk a vector index for each kind.
-For issues, asks and messages, a walk that stops before its candidate limit checks whether more rows qualify.
+For issues, asks and the moved posts, a walk that stops before its candidate limit checks whether more rows qualify.
 If the walk already covers the qualifying rows, its scored rows are reused; otherwise an exact sort replaces it.
-The scope check reads at most one more qualifying row than the walk returned, without scoring the vectors.
+The scope check counts the qualifying rows that the walk did not return, without scoring the vectors.
+It drops each row the walk returned on the windows' own scan, so a returned row's owner reads and access tests run once, in the walk.
 The exact sort computes each row's vector distance once.
-The candidate limit is 100 issues or 1,000 ask or message windows, before each window arm keeps an item's nearest window.
+The candidate limit is 100 issues or 1,000 ask or moved-post windows, before each window arm keeps an item's nearest window.
 A short walk does not reduce those arms' candidate count below the exact sort's count.
 Meaning statements inline the one-row query-parameter CTE and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
 Window arms that join an owner before the candidate limit use a primary-key lookup, so a join does not compare every window with every owner.

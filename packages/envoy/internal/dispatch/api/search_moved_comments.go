@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -119,7 +121,7 @@ func searchMovedCommentArm(window searchWindow, seen int, moved searchMovedParam
      and ` + refs.VisibleKind("comment", "c.id::text", searchParam(seen)) +
 			searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window)
 	}
-	return searchMeaningCandidates("meaning_moved_comment", selection(moved.walked), "e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) +
+	return searchMeaningCandidates("meaning_moved_comment", selection(moved.walked), "window_id", "e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) +
 		`meaning_moved_comment_exact as materialized (
   select scored.* from (` + selection(moved.exact) + `
      offset 0
@@ -274,26 +276,44 @@ func (s *server) movedCommentVectorBound() int {
 }
 
 // readMovedCommentPlan reads in q the path of each project a meaning statement reads the moved
-// posts of: each of named that viewer may read, or, for a statement of every project (every), each
-// project viewer may read. Project access is read as it stands now, at a cut too, since the
-// repository keeps no history of it, so only a project the caller may read is ever counted or
-// skipped, and a skip tells no reader of a project it cannot read. A search of the present reads
-// the paths in its own transaction, so the arm reads the copies it counted; a search at a cut reads
-// them unbound (asof.WithoutCut) on the pool before it opens its transaction, since each path is a
-// fact of the copies and their indexes as they stand now, which the store keeps no history of,
-// and the search holds one connection at a time.
+// posts of (movedCommentPlanProjects). A search of the present queues that read on its count's
+// batch instead (queueMovedCommentPlan), so the arm reads the copies it counted in the search's own
+// transaction at no round trip of its own; a search at a cut reads them unbound
+// (asof.WithoutCut) on the pool before it opens its transaction, since each path is a fact of the
+// copies and their indexes as they stand now, which the store keeps no history of, and the search
+// holds one connection at a time; the related-item check reads them in its own transaction.
 func (s *server) readMovedCommentPlan(ctx context.Context, q store.Queryer, viewer model.Viewer, named []string, every bool) (movedCommentPlan, error) {
-	projects := slices.DeleteFunc(slices.Clone(named), func(project string) bool { return !viewerReads(viewer, project) })
-	all := false
-	if every {
-		projects, all = viewer.Sees, viewer.All
-	}
+	projects, all := movedCommentPlanProjects(viewer, named, every)
 	paths, err := store.MovedCommentVectorPaths(asof.WithoutCut(ctx), q, projects, all, s.movedCommentVectorBound())
 	if err != nil {
 		return movedCommentPlan{}, err
 	}
+	return s.movedCommentPlanOf(paths), nil
+}
+
+// queueMovedCommentPlan queues on batch the read readMovedCommentPlan makes, and sets *paths
+// from it once the batch's results are read; movedCommentPlanOf then makes the plan of them.
+func (s *server) queueMovedCommentPlan(batch *pgx.Batch, viewer model.Viewer, named []string, every bool, paths *map[string]store.MovedCommentVectorPath) {
+	projects, all := movedCommentPlanProjects(viewer, named, every)
+	store.QueueMovedCommentVectorPaths(batch, projects, all, s.movedCommentVectorBound(), paths)
+}
+
+// movedCommentPlanProjects is the projects a meaning statement reads the moved posts of: each of
+// named that viewer may read, or, for a statement of every project (every), each project viewer
+// may read. Project access is read as it stands now, at a cut too, since the repository keeps no
+// history of it, so only a project the caller may read is ever counted or skipped, and a skip
+// tells no reader of a project it cannot read.
+func movedCommentPlanProjects(viewer model.Viewer, named []string, every bool) (projects []string, all bool) {
+	if every {
+		return viewer.Sees, viewer.All
+	}
+	return slices.DeleteFunc(slices.Clone(named), func(project string) bool { return !viewerReads(viewer, project) }), false
+}
+
+// movedCommentPlanOf is the plan of paths, which s's test hook sees (movedVectorPathsRead).
+func (s *server) movedCommentPlanOf(paths map[string]store.MovedCommentVectorPath) movedCommentPlan {
 	if s.movedVectorPathsRead != nil {
 		s.movedVectorPathsRead(paths)
 	}
-	return movedCommentPlan{paths: paths}, nil
+	return movedCommentPlan{paths: paths}
 }

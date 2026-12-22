@@ -1121,21 +1121,37 @@ func searchBM25CountSQL(projects searchProjectScope, kinds searchKinds, p search
 // While the count's GIN index is missing the page statement counts inside itself
 // (searchBM25Totals): countBM25 runs nothing and answers read as it came.
 func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read searchBM25Read) (searchBM25Read, error) {
+	return countBM25With(ctx, tx, parameters, read, nil)
+}
+
+// countBM25With is countBM25 with also's reads queued on the count's batch, after the count and
+// its work_mem's reset, so they cost no round trip of their own and the bound countBM25 sets after
+// the batch covers them too. Where the count's index is missing and the count runs nothing, also's
+// reads go in a batch of their own, and the bound is set after it as after the count.
+func countBM25With(ctx context.Context, tx pgx.Tx, parameters searchParameters, read searchBM25Read, also func(*pgx.Batch)) (searchBM25Read, error) {
 	statement := parameters.bm25Count()
-	if statement == "" {
+	if statement == "" && also == nil {
 		return read, nil
 	}
-	scan := parameters.countScan()
 	batch := &pgx.Batch{}
-	for _, setting := range scan {
-		store.QueueExec(batch, "set the capped count's settings", setting)
-	}
 	var matched int64
-	batch.Queue(statement, searchBM25CountArguments(parameters, read.engine)...).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&matched)
-	})
-	if len(scan) > 0 {
-		store.QueueExec(batch, "set the capped count's work_mem back", searchCountWorkMemReset)
+	if statement != "" {
+		scan := parameters.countScan()
+		for _, setting := range scan {
+			store.QueueExec(batch, "set the capped count's settings", setting)
+		}
+		batch.Queue(statement, searchBM25CountArguments(parameters, read.engine)...).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&matched)
+		})
+		if len(scan) > 0 {
+			store.QueueExec(batch, "set the capped count's work_mem back", searchCountWorkMemReset)
+		}
+	}
+	if also != nil {
+		also(batch)
+	}
+	if batch.Len() == 0 {
+		return read, nil
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return searchBM25Read{}, err
@@ -1143,7 +1159,9 @@ func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(read.deadline.Sub(parameters.boundClock().Now()))); err != nil {
 		return searchBM25Read{}, err
 	}
-	read.matched = &matched
+	if statement != "" {
+		read.matched = &matched
+	}
 	return read, nil
 }
 

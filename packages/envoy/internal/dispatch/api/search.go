@@ -1849,27 +1849,37 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
      and `+searchJoinedReadableOrNone("coalesce(i.project_key, p.key)")+label+`
      and `+refs.VisibleKind("ask", "k.id::text", searchParam(seen))+
 		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window),
-		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningAskProjectionWhere(searchMeaningAskOwnerRule)
+		"window_id", "e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningAskProjectionWhere(searchMeaningAskOwnerRule)
 	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask})
 }
 
 // searchMeaningCandidates keeps an HNSW walk's fast path and exact-sort candidate reach.
-// A full walk supplies the candidates. For a short walk, count at most one more qualifying
-// row than it returned, without reading or scoring vectors. If that is the entire scope,
-// reuse the walk, which already scored every qualifying row. Otherwise replace it with an
-// exact sort. OFFSET 0 keeps the exact read's distance projection below its distance-plus-zero
-// sort, so the planner cannot both score the vector again and serve the sort with HNSW.
-func searchMeaningCandidates(name, selection, distance, depth string) string {
+// selection reads its windows as e, and its column key holds e.id. A full walk supplies the
+// candidates. A short walk is reused if no qualifying row lies outside it; otherwise an exact
+// sort replaces it. The scope check counts such rows without reading or scoring vectors. A hashed
+// lookup of the walk's keys drops each row the walk returned on the windows' own scan, before the
+// selection's owner reads and access tests run on it, so those run once for a walked row, in the
+// walk. The lookup is a null test of itself, as searchPlanNeutral writes an access test, so the
+// planner prices it as passing nearly every row and keeps the plan the selection has without it
+// (priced as passing half, it probed the cross-project read's asks once for each window); it is
+// no access test, so it carries no searchAccessTestMarker. The count stops at walked.n + 1 rows, a
+// limit the planner cannot read, so it prices the windows' read whole. A check for one row
+// (exists, or limit 1) is priced for its first row, which the planner expects at once from a
+// sequential scan of every window, where a complete walk leaves no outside row to meet. OFFSET 0
+// keeps the exact read's distance projection below its distance-plus-zero sort, so the planner
+// cannot both score the vector again and serve the sort with HNSW.
+func searchMeaningCandidates(name, selection, key, distance, depth string) string {
 	walk, full := name+"_walk", name+"_walk_full"
 	return walk + ` as materialized (` + selection + `
    order by ` + distance + `
    limit ` + depth + `
 ),
 ` + full + ` as materialized (
-  select case when n = ` + depth + ` then true else n = (
-    select count(*) from (` + selection + `
+  select case when n = ` + depth + ` then true else (
+    select count(*) = 0 from (` + selection + `
+       and nullif(e.id not in (select walked_row.` + key + ` from ` + walk + ` walked_row), false) is not null
      limit walked.n + 1
-    ) exact_scope
+    ) outside
   ) end as complete
     from (select count(*) as n from ` + walk + `) walked
 ),
@@ -2275,7 +2285,7 @@ func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen 
    where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("e.project_key")+`
      and `+searchLabelReadable("e.project_key", false)+`
      and `+refs.VisibleKind("issue", "e.id", searchParam(seen))+`
-     and (select `+unfiltered+` from q)`, "e.embedding <=> $9::vector", "$7") +
+     and (select `+unfiltered+` from q)`, "issue_key", "e.embedding <=> $9::vector", "$7") +
 		`meaning_issue_unlabelled as materialized (
   select e.id as issue_key, e.embedding <=> $9::vector as distance
     from embeddings e
@@ -2306,7 +2316,7 @@ meaning_issue_nearest as (
      and `+searchJoinedReadable("i.project_key")+`
      and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)+`
-     and (select not (`+unfiltered+`) from q)`, "e.embedding <=> $9::vector", "$7") +
+     and (select not (`+unfiltered+`) from q)`, "issue_key", "e.embedding <=> $9::vector", "$7") +
 		`meaning_issue as (
   select 'issue' as kind, 'meaning' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
@@ -2348,7 +2358,7 @@ func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow,
      and `+searchJoinedReadable("i.project_key")+`
      and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window),
-		"e.embedding <=> $9::vector", "$7") + searchMeaningIssueProjection
+		"issue_key", "e.embedding <=> $9::vector", "$7") + searchMeaningIssueProjection
 }
 
 // searchMeaningCommentArm is searchQueryMeaningBody's comment arm. It is two arms, not one,
@@ -3455,8 +3465,8 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	bound, _ := s.searchBounds(ctx)
 	// The projects the moved posts' arm reads, each by its path. A search at a cut reads them on
 	// the pool before it opens its transaction (readMovedCommentPlan says why); a search of the
-	// present reads them in its transaction, below. A set that leaves comments out reads none, and
-	// its statement binds the arm's arguments empty.
+	// present reads them on its count's batch, below. A set that leaves comments out reads none,
+	// and its statement binds the arm's arguments empty.
 	var moved movedCommentPlan
 	var err error
 	reads := parameters.kinds.readsMovedComments()
@@ -3521,15 +3531,20 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
-		if read, err = countBM25(ctx, tx, parameters, read); err != nil {
+		// The arm's paths are read on the count's batch, in this transaction, so the arm's reads
+		// and the page statement read one snapshot, at no round trip of their own.
+		var paths map[string]store.MovedCommentVectorPath
+		var queue func(*pgx.Batch)
+		if reads {
+			queue = func(batch *pgx.Batch) {
+				s.queueMovedCommentPlan(batch, parameters.viewer, parameters.readableProjects(), !parameters.namesProjects(), &paths)
+			}
+		}
+		if read, err = countBM25With(ctx, tx, parameters, read, queue); err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
-	}
-	// At the present the arm's paths are read beside the embedding, in this transaction, so the
-	// arm's reads and the page statement read one snapshot.
-	if reads && parameters.versions == nil {
-		if moved, err = s.readMovedCommentPlan(ctx, tx, parameters.viewer, parameters.readableProjects(), !parameters.namesProjects()); err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		if reads {
+			moved = s.movedCommentPlanOf(paths)
 		}
 	}
 	degraded := ""
@@ -3549,11 +3564,10 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		searchTraceOf(ctx).noteVectorSet(s.deps.Embedder.Identity())
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, s.deps.Embedder.Identity())
 	}
-	if parameters.versions == nil && (waited || reads) {
+	if parameters.versions == nil && waited {
 		// countBM25 bounded the page statement to what the bound left when the count ended; the
-		// wait and the moved posts' read since spent part of it, so the page statement takes only
-		// what is left, and the read, the wait and the page statement together stay within the one
-		// bound.
+		// wait since spent part of it, so the page statement takes only what is left, and the
+		// read, the wait and the page statement together stay within the one bound.
 		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(read.deadline))); err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}

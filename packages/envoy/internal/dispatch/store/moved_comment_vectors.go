@@ -90,6 +90,10 @@ func readMovedCommentVectorFacts(ctx context.Context, q Queryer, statement strin
 	if err != nil {
 		return nil, err
 	}
+	return scanMovedCommentVectorFacts(rows)
+}
+
+func scanMovedCommentVectorFacts(rows pgx.Rows) ([]movedCommentVectorFact, error) {
 	defer rows.Close()
 	var facts []movedCommentVectorFact
 	for rows.Next() {
@@ -106,25 +110,49 @@ func readMovedCommentVectorFacts(ctx context.Context, q Queryer, statement strin
 	return facts, rows.Err()
 }
 
+// movedCommentVectorPathsStatement is the read of MovedCommentVectorPaths: $1 every project, $2
+// the projects named, $3 the count's cap, the bound plus one.
+var movedCommentVectorPathsStatement = movedCommentVectorFacts(`select key from public.projects where $1 or key = any($2::text[])`, `$3`)
+
 // MovedCommentVectorPaths answers how the search by meaning of the moved posts reads each project
 // it reads: each of projects, or, where every is true, every project. Each project is decided
 // apart, by its own copies counted to bound plus one and its own index, so a project the search
-// does not read changes no path of another. It reads in q, the search's own transaction.
+// does not read changes no path of another. It reads in q.
 func MovedCommentVectorPaths(ctx context.Context, q Queryer, projects []string, every bool, bound int) (map[string]MovedCommentVectorPath, error) {
 	if !every && len(projects) == 0 {
 		return map[string]MovedCommentVectorPath{}, nil
 	}
-	facts, err := readMovedCommentVectorFacts(ctx, q,
-		movedCommentVectorFacts(`select key from public.projects where $1 or key = any($2::text[])`, `$3`),
-		every, projects, bound+1)
+	facts, err := readMovedCommentVectorFacts(ctx, q, movedCommentVectorPathsStatement, every, projects, bound+1)
 	if err != nil {
 		return nil, fmt.Errorf("read the moved posts' copies of each project: %w", err)
 	}
+	return movedCommentVectorPathsOf(facts, bound), nil
+}
+
+// QueueMovedCommentVectorPaths queues on batch the read MovedCommentVectorPaths makes, so a caller
+// that sends a batch anyway pays no round trip of its own for it, and sets *paths from its rows
+// once the batch's results are read. A read of no project queues nothing.
+func QueueMovedCommentVectorPaths(batch *pgx.Batch, projects []string, every bool, bound int, paths *map[string]MovedCommentVectorPath) {
+	*paths = map[string]MovedCommentVectorPath{}
+	if !every && len(projects) == 0 {
+		return
+	}
+	batch.Queue(movedCommentVectorPathsStatement, every, projects, bound+1).Query(func(rows pgx.Rows) error {
+		facts, err := scanMovedCommentVectorFacts(rows)
+		if err != nil {
+			return fmt.Errorf("read the moved posts' copies of each project: %w", err)
+		}
+		*paths = movedCommentVectorPathsOf(facts, bound)
+		return nil
+	})
+}
+
+func movedCommentVectorPathsOf(facts []movedCommentVectorFact, bound int) map[string]MovedCommentVectorPath {
 	paths := make(map[string]MovedCommentVectorPath, len(facts))
 	for _, fact := range facts {
 		paths[fact.project] = fact.path(bound)
 	}
-	return paths, nil
+	return paths
 }
 
 // EnsureMovedCommentVectorPartitions gives each project with no partition of moved_comment_vectors
