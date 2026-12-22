@@ -3,11 +3,13 @@ package intake
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/consumernames"
 
@@ -192,6 +194,49 @@ func (s afterEpochStreamRead) Stream(ctx context.Context, name string) (jetstrea
 	return stream, err
 }
 
+func TestAFreshBootAppliesARetainedEventBeforeTheMigratedPosition(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := migratedPool(t)
+	createWrites(t, pool)
+	cutover(t, pool, consumernames.CutoverDone)
+	js, stream, _ := freshJetStream(t)
+	spec := freshSpec(t, &lockedBuffer{}, js)
+	logical := githubConsumerName(spec.Project)
+	var events []*jetstream.PubAck
+	for number := 1; number <= 4; number++ {
+		events = append(events, publish(t, js, fmt.Sprintf("notifications.github.sjawhar.legion.pr.%d", number),
+			pullRequestOpenedEnvelope(t, number)))
+	}
+	gone := consumernames.FreshName(logical)
+	putRecord(t, pool, logical, consumernames.Record{Current: gone, Start: events[0].Sequence,
+		LastFloor: &consumernames.Floor{Floor: events[0].Sequence, Name: gone, StreamID: sentinelStreamID}})
+	// The older daemon had acknowledged pr-1 and applied pr-3, but had not applied pr-2.
+	if _, err := pool.Exec(ctx, `insert into processed_events (source, event_id) values ('github', 'pr-opened-1'), ('github', 'pr-opened-3')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into intake_epochs (consumer, epoch, start_seq, checkpoint_seq, checkpoint_time, opened_at)
+		values ($1, 1, 0, $2, now(), now())`, logical, int64(events[2].Sequence)); err != nil {
+		t.Fatal(err)
+	}
+	consumers := openIntake(t, js, pool, spec)
+	defer consumers.Close()
+	handler := handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
+		opened := fact.(PullRequestOpened)
+		_, err := tx.Exec(ctx, `insert into intake_test_writes (handler) values ($1)`, fmt.Sprintf("pr-%d", opened.Number))
+		return Result{}, err
+	})
+	defer runConsumers(t, consumers, handler)()
+	selected := selectionOf(t, pool, logical)
+	assertAcknowledgedThrough(t, stream, selected.Current, events[3])
+	if applied := writeHandlers(t, pool); !slices.Equal(applied, []string{"pr-2", "pr-4"}) {
+		t.Errorf("recovered durable applied %v, want [pr-2 pr-4]", applied)
+	}
+	if selected.Start != events[1].Sequence {
+		t.Errorf("recovered durable reserved stream sequence %d, want %d", selected.Start, events[1].Sequence)
+	}
+}
+
 func TestAFreshBootRecordsLossWhileAConsumerOfAMigratedEpochIsMissing(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -206,9 +251,11 @@ func TestAFreshBootRecordsLossWhileAConsumerOfAMigratedEpochIsMissing(t *testing
 	if err := stream.Purge(ctx, jetstream.WithPurgeSequence(keep.Sequence)); err != nil {
 		t.Fatal(err)
 	}
-	putRecord(t, pool, logical, consumernames.Record{Current: consumernames.FreshName(logical), Start: first.Sequence})
+	gone := consumernames.FreshName(logical)
+	putRecord(t, pool, logical, consumernames.Record{Current: gone, Start: first.Sequence,
+		LastFloor: &consumernames.Floor{Floor: first.Sequence, Name: gone, StreamID: sentinelStreamID}})
 	if _, err := pool.Exec(ctx, `insert into intake_epochs (consumer, epoch, start_seq, checkpoint_seq, checkpoint_time, opened_at)
-		values ($1, 1, 0, $2, now(), now())`, logical, int64(first.Sequence)); err != nil {
+		values ($1, 1, 0, $2, now(), now())`, logical, int64(keep.Sequence)); err != nil {
 		t.Fatal(err)
 	}
 	consumers := openIntake(t, js, pool, spec)
