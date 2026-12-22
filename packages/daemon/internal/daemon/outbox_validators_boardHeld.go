@@ -100,11 +100,10 @@ type roleMessageValidation struct {
 
 // validateRoleMessage holds a role message to its role before the publish (roleMessage): a
 // conflict notice to the workflow's rule and its role's claim (validateConflictNotice), and a
-// plain message to the order of its role's messages, to the debts that owe it to a role that is
-// away, and to its role's pod: a role whose claim is released, and whom no wake is bringing back,
-// ends the row with one line and no wake. An outbox with no publisher reads nothing, since its
-// executor fails the row, and one with no supervisor (a test's), or a role no machine of this
-// daemon holds, reads no debt and publishes as before.
+// plain message to the order of its role's messages, its post-release boot start, the debts
+// that owe it to a role that is away, and its role's pod. A role whose pod is released and whom
+// no wake brings back ends the row with one line and no wake. An outbox with no publisher reads
+// nothing, since its executor fails the row, and one with no supervisor reads no debt.
 func (r *outbox) validateRoleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) (roleMessageValidation, outboxkit.Verdict, error) {
 	var read roleMessageValidation
 	if r.notices == nil {
@@ -134,11 +133,14 @@ func (r *outbox) validateRoleMessage(ctx context.Context, row record.OutboxRow, 
 		return read, outboxkit.Verdict{}, err
 	}
 	if older {
-		return read, outboxkit.Verdict{}, routineWaiting{err: wait.Errorf("%s's role message for %s waits for an older role message to the role, which is still in the outbox",
-			row.Issue, payload.Role)}
+		return read, outboxkit.Verdict{}, wait.Routine(wait.Errorf("%s's role message for %s waits for an older role message to the role, which is still in the outbox",
+			row.Issue, payload.Role))
 	}
 	held, err := r.heldClaim(ctx, nil, claim.Token(payload.Role))
 	if err != nil {
+		return read, outboxkit.Verdict{}, err
+	}
+	if err := r.awaitsBootStart(ctx, held, row.Issue+"'s role message for "+payload.Role); err != nil {
 		return read, outboxkit.Verdict{}, err
 	}
 	if read.stopped, err = r.heldMessageOwed(ctx, row, held); err != nil {
@@ -159,8 +161,8 @@ func (r *outbox) validateRoleMessage(ctx context.Context, row record.OutboxRow, 
 				row.Issue, payload.Role, turn.UTC().Format(time.RFC3339)))
 		}
 		if read.woken && held.Released() {
-			return read, outboxkit.Verdict{}, routineWaiting{err: wait.Errorf("%s's role message for %s waits for the role, which a wake's queued start is bringing back",
-				row.Issue, payload.Role)}
+			return read, outboxkit.Verdict{}, wait.Routine(wait.Errorf("%s's role message for %s waits for the role, which a wake's queued start is bringing back",
+				row.Issue, payload.Role))
 		}
 	case held.Released():
 		r.log.Info("outbox role message finished undelivered: its role's pod is released, and the message is not worth a wake",

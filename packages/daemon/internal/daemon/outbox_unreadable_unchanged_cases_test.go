@@ -377,6 +377,26 @@ func unchangedCases() []unchangedCase {
 			},
 		},
 		{
+			owner: "internal/record/store_outbox_leases.go:HoldOutbox", name: "a project release puts back only the readable row",
+			kind: record.OutboxKindSupervise, issue: issuePerRow("LEGION-"), payload: superviseStart, causes: allCauses, leased: true,
+			run: eachRow(func(_ *testing.T, env *unchangedEnv, tx pgx.Tx, row unchangedRow, readable bool) error {
+				held, err := env.records.HoldOutbox(env.ctx, tx, row.id, env.lease, env.now.Add(time.Minute), "the project released")
+				if err != nil {
+					return err
+				}
+				if held != readable {
+					return fmt.Errorf("hold changed a row = %t, want %t", held, readable)
+				}
+				return nil
+			}),
+			changed: func(t *testing.T, env *unchangedEnv, readable unchangedRow, before, after outboxState) {
+				if !after.present || after.attempts != before.attempts || after.leaseToken != "" || after.leaseUntil != nil ||
+					!after.nextAt.Equal(env.now.Add(time.Minute)) || after.lastError != "the project released" {
+					t.Errorf("%s is %s, want its attempts unchanged, due at the hold's time with its error and no lease", readable.name(), after)
+				}
+			},
+		},
+		{
 			owner: "internal/record/store_outbox_queue.go:EnqueueGatedSteps", name: "a boot writes its gated steps over the readable row",
 			kind: record.OutboxKindGatedStepsPublish, issue: projectPerRow,
 			payload: func(_ *unchangedEnv, issue string) record.OutboxPayload {

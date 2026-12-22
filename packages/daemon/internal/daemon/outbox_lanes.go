@@ -60,6 +60,7 @@ var errOutboxRowHeld = errors.New("held by the outbox's test hold until it lets 
 var errOutboxListStale = errors.New("outbox row was not claimed from the lane's list")
 
 var errOutboxClaimedUnreadable = errors.New("claimed outbox row is unreadable")
+var errOutboxReleaseHoldNotRecorded = errors.New("claimed outbox row was not put back by the project release")
 
 // timers is the clock the lanes' timers are armed on: the outbox's, or the wall clock for an outbox
 // a test built by hand without one.
@@ -479,8 +480,8 @@ func (r *outbox) drain(ctx context.Context, key record.LaneKey, except []record.
 					return drainFailed, now
 				}
 				missed = row.ID
-			case errOutboxClaimedUnreadable:
-				// A re-list could omit the unreadable row while its lease is still live.
+			case errOutboxClaimedUnreadable, errOutboxReleaseHoldNotRecorded:
+				// A re-list could omit the row while its lease is still live.
 				return drainHeld, now
 			case nil:
 				missed = 0
@@ -529,9 +530,11 @@ func (r *outbox) nextDue(ctx context.Context, issue string, lane record.OutboxLa
 // can mean another lease, a new ordering constraint, or an unreadable rewrite; the caller must
 // discard its remaining view of the lane. A claimed row whose kind
 // spends a GitHub budget a limit still stands on (deferral) runs nothing and is retried at that
-// limit's end, so it never meets the limit again. The settle runs even once ctx has ended: the
-// effect ran, so what it came to is recorded on a bounded context of its own
-// (outboxSettleTimeout) rather than left to run again at the next boot.
+// limit's end, so it never meets the limit again. A claimed row the daemon's project release
+// holds runs nothing either and is put back unrun, with no attempt counted (releaseHolds,
+// holdForRelease). The settle runs even once ctx has ended: the effect ran, so what it came to is
+// recorded on a bounded context of its own (outboxSettleTimeout) rather than left to run again at
+// the next boot.
 //
 // The test hold (outbox.hold) runs on the listed row before any claim, outside every transaction,
 // and takes no lease, so a held row that no other runner has leased since the list still waits: a
@@ -575,6 +578,9 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 		}
 		return nil
 	}
+	if r.releaseHolds(row) {
+		return r.holdForRelease(ctx, row)
+	}
 	// The renewal's ticks run on timer goroutines of their own (renewLease), beside the row's
 	// effect, so they are a second caller of the pool and take a hold mark of their own
 	// (pg.Worker). On the lane's mark a tick that came while the effect was inside
@@ -605,6 +611,54 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	settleCtx, cancel := settleContext(ctx)
 	defer cancel()
 	r.settle(settleCtx, row, err)
+	return nil
+}
+
+// releaseHolds is whether the daemon's project release holds row: while the mark is held, every
+// row that would start or prompt a role waits (record.HeldByProjectRelease), and the asks of this
+// process's release go, running or finished (projectRelease.ownRound): once it finished, such an
+// ask meets the claim-round read and finishes without a publish (updateAsk). A row whose payload
+// does not decode is left to execute, which refuses it with its own error.
+func (r *outbox) releaseHolds(row record.OutboxRow) bool {
+	if !r.release.held() {
+		return false
+	}
+	payload, unreadable := record.DecodeOutboxPayload(row)
+	if unreadable != nil {
+		return false
+	}
+	return record.HeldByProjectRelease(payload, r.release.ownRound())
+}
+
+// holdForRelease puts a row the project release holds (releaseHolds) back in the outbox, unrun,
+// until the daemon's next boot has ended the release. The row is due
+// again after releaseHoldSpacing and keeps its attempts (record.Store.HoldOutbox): nothing of it
+// was tried, and a kind that bounds its work by its attempts, as the merge-queue read bounds its
+// reads of GitHub (mergeStateLadderReads), would otherwise spend that bound on the release. The
+// wait is routine (errProjectReleased), so it is logged at info the first time the release holds
+// the row, which is while the row's last error is not yet this wait, and at debug from then on.
+// If the store does not put the row back, stop this lane: a fresh list might
+// hide the row under its still-live lease.
+func (r *outbox) holdForRelease(ctx context.Context, row record.OutboxRow) error {
+	cause := fmt.Errorf("outbox row %d: %w", row.ID, errProjectReleased)
+	level := slog.LevelDebug
+	if row.LastError != cause.Error() {
+		level = slog.LevelInfo
+	}
+	nextAt := r.now().UTC().Add(releaseHoldSpacing)
+	var held bool
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		held, err = r.records.HoldOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error())
+		return err
+	}); err != nil {
+		r.log.Error("outbox row hold not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
+		return errOutboxReleaseHoldNotRecorded
+	}
+	if !held {
+		return errOutboxReleaseHoldNotRecorded
+	}
+	r.logWait(ctx, level, row, cause.Error())
 	return nil
 }
 

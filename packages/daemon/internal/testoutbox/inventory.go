@@ -31,6 +31,7 @@ var statementOwners = map[string]string{
 	"internal/record/store_outbox_leases.go:finishOutboxDeleteSQL":       "internal/record/store_outbox_leases.go:finishLease",
 	"internal/record/store_outbox_leases.go:finishOutboxFreeSQL":         "internal/record/store_outbox_leases.go:finishLease",
 	"internal/record/store_outbox_leases.go:finishStateRowsSQL":          "internal/record/store_outbox_leases.go:FinishStateRows",
+	"internal/record/store_outbox_leases.go:holdOutboxSQL":               "internal/record/store_outbox_leases.go:HoldOutbox",
 	"internal/record/store_outbox_leases.go:renewOutboxLeaseSQL":         "internal/record/store_outbox_leases.go:RenewOutboxLease",
 	"internal/record/store_outbox_leases.go:retryOutboxSQL":              "internal/record/store_outbox_leases.go:RetryOutbox",
 	"internal/record/store_outbox_queue.go:enqueueGatewayClassSQL":       "internal/record/store_outbox_queue.go:enqueueGatewayClass",

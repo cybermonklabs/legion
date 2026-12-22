@@ -136,6 +136,31 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string,
 	return claims, nil
 }
 
+func (s *Postgres) SuspendedClaims(ctx context.Context, tx pgx.Tx, project string, source supervise.SuspendSource) ([]SuspendedClaim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `select token, issue, role from claims
+		where project = $1 and not retired and issue <> '' and state = $2 and suspended_by = $3 order by token`,
+		project, string(supervise.StateSuspended), string(source))
+	if err != nil {
+		return nil, fmt.Errorf("read the claims of project %s suspended by %s: %w", project, source, err)
+	}
+	defer rows.Close()
+	var claims []SuspendedClaim
+	for rows.Next() {
+		var held SuspendedClaim
+		if err := rows.Scan(&held.Token, &held.Issue, &held.Role); err != nil {
+			return nil, fmt.Errorf("read the claims of project %s suspended by %s: %w", project, source, err)
+		}
+		claims = append(claims, held)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the claims of project %s suspended by %s: %w", project, source, err)
+	}
+	return claims, nil
+}
+
 // HolderClaims reads the roles of one project's slot holders as a slot holder's state reads them
 // (HolderClaim), in one statement and no order. For every claim of the project that stands on an
 // issue holding a slot, it reads the claim's identity, its state and who suspended it, its two
@@ -415,7 +440,8 @@ type RoleHolder struct {
 // state and suspension source hold it (supervise.HoldsRole, roleHoldingStates) and that records a
 // session it holds. It is what a role-holder publication sends. A claim the idle release suspended
 // is in it, so the release of an idle pod and the wake that brings it back leave Dispatch's set as
-// it was.
+// it was, and so is one the project release stopped, through that release and the start the
+// daemon's next boot gives it on the same session.
 //
 // A claim holds its session when claim_sessions holds every name its record gives the session
 // (supervise.RecordedHolds: the id, the file's name, the id an Oh My Pi file name gives, and the

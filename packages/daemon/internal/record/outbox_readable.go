@@ -43,7 +43,7 @@ var enumeratedFields = func() []enumeratedField {
 		{OutboxKindControllerNotice, "$.kind", stringValues(slices.Sorted(maps.Keys(controllerNoticeClasses))), false},
 		{OutboxKindControllerNotice, "$.decision", stringValues(validDecisionKinds), true},
 		{OutboxKindControllerNotice, "$.pause.by.kind", []string{PauseByController, PauseByOperator}, false},
-		{OutboxKindSupervise, "$.op", stringValues(validSuperviseOps), false},
+		{OutboxKindSupervise, "$.op", stringValues(superviseOps), false},
 		{OutboxKindSupervise, "$.wakeKind", validWakeKinds, true},
 		{OutboxKindMergeForward, "$.step", stringValues(slices.Sorted(maps.Keys(mergeForwardRoles))), false},
 		{OutboxKindMergeForward, "$.why", []string{string(ConflictMergeNext), string(ConflictRulesUnread), string(ConflictRequiresCurrent), string(ConflictCheckNotGreen)}, true},
