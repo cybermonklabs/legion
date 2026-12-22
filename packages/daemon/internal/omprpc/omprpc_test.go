@@ -45,7 +45,7 @@ func TestMain(m *testing.M) {
 		peer(mode)
 		return
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // startShortOfDescriptors lowers the process's descriptor limit so that one pipe can be made and

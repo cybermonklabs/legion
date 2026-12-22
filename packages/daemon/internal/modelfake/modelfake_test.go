@@ -1072,8 +1072,9 @@ var ompAPIs = []ompAPI{
 // call, and a thinking or reasoning turn each reach its frames as an assistant message holding
 // those content types; and a tool call cut at the output bound, which row A12 reads as `length`,
 // reaches them as an assistant message that stopped for length.
+//
+//nolint:paralleltest // testbin.OMPDir points the process's TMPDIR at its directory (t.Setenv).
 func TestThePinnedOhMyPiReadsEveryTurn(t *testing.T) {
-	// Not parallel: testbin.OMPDir points the process's TMPDIR at its directory (t.Setenv).
 	omp := testbin.OMP(t)
 	dir := testbin.OMPDir(t)
 	home := filepath.Join(dir, "home")

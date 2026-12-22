@@ -36,7 +36,7 @@ func TestMain(m *testing.M) {
 		fixtureenv.RunGuardFailureAndExit()
 	}
 	fixtureenv.MustGuard()
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // A TestMain whose Guard fails prints the failure and ends the test process with status 1, so no
