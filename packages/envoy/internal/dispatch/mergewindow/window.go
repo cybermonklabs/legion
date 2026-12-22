@@ -568,7 +568,10 @@ func (w *window) inFlight(i int) bool {
 // place and no approval evidence of its repository's mode (approvalEvidence: in review mode a
 // standing approval, in check mode a run of the approval check), neither of them unread, cannot be
 // ready, whatever else is unread; nor can one whose required check, read at its head, has not
-// passed, whatever its state, its reviews or its approval check say.
+// passed, whatever its state, its reviews or its approval check say. An unread readiness holds
+// nothing where the pull request lands on a known trunk other than the default branch
+// (mayLandOnDefault), since were it ready it could hold no pull request there (holder), unless
+// its queue place is unread, which still asks about it by rank.
 func (w *window) unread(i int) bool {
 	switch w.priority[i] {
 	case rankExcluded:
@@ -578,7 +581,7 @@ func (w *window) unread(i int) bool {
 	}
 	p := w.prs[i]
 	maybe := p.Queued || w.approvalEvidence(p) || QueuePlaceUnread(p)
-	return maybe && (w.readiness[i].Unread != "" ||
+	return maybe && (w.readiness[i].Unread != "" && (w.mayLandOnDefault(i) || QueuePlaceUnread(p)) ||
 		w.readiness[i].Ready && (!w.trunkKnown[i] || w.trunk[i] == w.s.DefaultBranch && w.stackUnread(i))) || w.botUnread(i) != ""
 }
 

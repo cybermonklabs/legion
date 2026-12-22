@@ -50,9 +50,12 @@ type codeOwnersGitHub struct {
 	failOnce          map[int][]byte
 	fileTimeoutOnce   int
 	moved             map[int]string
-	noCommit          bool
-	slow              func()
-	slowFiles         func(number int)
+	// changed is each pull request's changed_files where it names one, else the length of its
+	// paged or whole list.
+	changed   map[int]int
+	noCommit  bool
+	slow      func()
+	slowFiles func(number int)
 	// slowQuery, when set, runs as each GraphQL query arrives, with its repository and its text,
 	// outside the fake's lock, as slow does.
 	slowQuery func(repo, query string)
@@ -252,8 +255,12 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 			if moved, ok := g.moved[number]; ok {
 				head = moved
 			}
+			changed, ok := g.changed[number]
+			if !ok {
+				changed = max(len(g.paged[number]), len(g.files[number]))
+			}
 			mustEncode(t, w, map[string]any{"number": number, "state": "open", "head": map[string]any{"sha": head, "ref": pull["headRefName"]},
-				"base": map[string]any{"ref": pull["baseRefName"]}})
+				"base": map[string]any{"ref": pull["baseRefName"]}, "changed_files": changed})
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -401,8 +408,11 @@ func TestWindowReconcileReadsTheCodeOwners(t *testing.T) {
 			nil, map[int]bool{7: true, 8: true}, owned},
 		{"a file GitHub answers truncated", &codeOwnersGitHub{codeOwners: map[string]string{".github/CODEOWNERS": "<truncated>"}},
 			nil, map[int]bool{7: true, 8: true}, owned},
-		{"more files than GitHub lists", &codeOwnersGitHub{codeOwners: map[string]string{".github/CODEOWNERS": legion}, files: map[int][]any{7: manyFiles(PullRequestFilesMost), 8: legionFiles()[8]}},
+		{"more files than GitHub lists", &codeOwnersGitHub{codeOwners: map[string]string{".github/CODEOWNERS": legion}, files: map[int][]any{7: manyFiles(PullRequestFilesMost), 8: legionFiles()[8]},
+			changed: map[int]int{7: PullRequestFilesMost + 1}},
 			map[int][]mergewindow.CodeOwnerSet{8: sjawharOwns("AGENTS.md")}, map[int]bool{7: true}, owned},
+		{"exactly as many files as GitHub lists", &codeOwnersGitHub{codeOwners: map[string]string{".github/CODEOWNERS": legion}, files: map[int][]any{7: manyFiles(PullRequestFilesMost), 8: legionFiles()[8]}},
+			map[int][]mergewindow.CodeOwnerSet{8: sjawharOwns("AGENTS.md")}, nil, owned},
 		{"no code owner rule", &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 2})}, codeOwners: map[string]string{".github/CODEOWNERS": legion}},
 			nil, nil, mergewindow.ReviewRules{Approvals: 2}},
 		{"two rules, the most approvals and each switch", &codeOwnersGitHub{rules: []any{

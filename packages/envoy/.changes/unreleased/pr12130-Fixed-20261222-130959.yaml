@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'The merge window reads a list of exactly 3,000 changed files, the most GitHub lists, as whole where GitHub counts 3,000 changed files; before, every such list was recorded unread at its head, so its code owners stayed unread until a push. A list GitHub counts more files for stays unread at that head, and one with no matching count is read again later. An unread pull request that lands on a known trunk other than the default branch, other than through an unread queue place, no longer holds a pull request on the default branch, which it could not hold if it were ready.'
+time: 2026-12-22T13:09:59.525472Z
+custom:
+    Issue: pr12130
