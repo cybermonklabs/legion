@@ -178,15 +178,6 @@ instance : Wire OpenChild where
     pure (⟨key, status, cycle⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
-instance : Wire RestingRoot where
-  put x rest := Wire.put x.key <| Wire.put x.steps <| Wire.put x.phase rest
-  get bs := do
-    let (key, bs) ← Wire.get (α := String) bs
-    let (steps, bs) ← Wire.get (α := List String) bs
-    let (phase, bs) ← Wire.get (α := Phase) bs
-    pure (⟨key, steps, phase⟩, bs)
-  get_put x rest := by simp [bind, Option.bind]
-
 instance : Wire Input where
   put x rest := Wire.put x.key <| Wire.put x.head rest
   get bs := do
@@ -224,11 +215,11 @@ instance : Wire Forward where
 
 instance : Wire Task where
   put x rest := Wire.put x.id <| Wire.put x.line <| Wire.put x.at <| Wire.put x.state <|
-    Wire.put x.pass <| Wire.put x.ownersRetro <| Wire.put x.retroHeldTold <|
+    Wire.put x.pass <| Wire.put x.ownersRetro <|
     Wire.put x.needs <| Wire.put x.passedHead <| Wire.put x.joinedHead <| Wire.put x.joinedInputs <|
     Wire.put x.joinAttempt <| Wire.put x.wait <| Wire.put x.joinBlocked <| Wire.put x.joinUnqueued <|
     Wire.put x.pullState <| Wire.put x.pullHead <| Wire.put x.pullMergeForward <| Wire.put x.pullMergedIntoIssueBase <|
-    Wire.put x.retroHeldMovedBack <| Wire.put x.passedHeadOnMain <| Wire.put x.readCompared <|
+    Wire.put x.passedHeadOnMain <| Wire.put x.readCompared <|
     Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber <| Wire.put x.forward rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
@@ -237,7 +228,6 @@ instance : Wire Task where
     let (state, bs) ← Wire.get (α := TaskState) bs
     let (pass, bs) ← Wire.get (α := Int64) bs
     let (ownersRetro, bs) ← Wire.get (α := Bool) bs
-    let (retroHeldTold, bs) ← Wire.get (α := List String) bs
     let (needs, bs) ← Wire.get (α := List String) bs
     let (passedHead, bs) ← Wire.get (α := String) bs
     let (joinedHead, bs) ← Wire.get (α := String) bs
@@ -250,23 +240,22 @@ instance : Wire Task where
     let (pullHead, bs) ← Wire.get (α := String) bs
     let (pullMergeForward, bs) ← Wire.get (α := MergeForward) bs
     let (pullMergedIntoIssueBase, bs) ← Wire.get (α := Bool) bs
-    let (retroHeldMovedBack, bs) ← Wire.get (α := Bool) bs
     let (passedHeadOnMain, bs) ← Wire.get (α := Bool) bs
     let (readCompared, bs) ← Wire.get (α := List Input) bs
     let (readComparedKnown, bs) ← Wire.get (α := Bool) bs
     let (pullRepo, bs) ← Wire.get (α := String) bs
     let (pullNumber, bs) ← Wire.get (α := Int64) bs
     let (forward, bs) ← Wire.get (α := Forward) bs
-    pure (⟨id, line, at_, state, pass, ownersRetro, retroHeldTold, needs, passedHead,
+    pure (⟨id, line, at_, state, pass, ownersRetro, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
-      pullMergedIntoIssueBase, retroHeldMovedBack, passedHeadOnMain, readCompared, readComparedKnown, pullRepo,
+      pullMergedIntoIssueBase, passedHeadOnMain, readCompared, readComparedKnown, pullRepo,
       pullNumber, forward⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Run where
   put x rest := Wire.put x.task <| Wire.put x.place <| Wire.put x.role <| Wire.put x.claim <|
     Wire.put x.entry <| Wire.put x.movedBack <| Wire.put x.given <| Wire.put x.reviewed <|
-    Wire.put x.phase <| Wire.put x.reviewType <| Wire.put x.beforeWait rest
+    Wire.put x.phase <| Wire.put x.reviewType <| Wire.put x.beforeWait <| Wire.put x.ended <| Wire.put x.fromPhase rest
   get bs := do
     let (task, bs) ← Wire.get (α := String) bs
     let (place, bs) ← Wire.get (α := Int64) bs
@@ -279,7 +268,9 @@ instance : Wire Run where
     let (phase, bs) ← Wire.get (α := Phase) bs
     let (reviewType, bs) ← Wire.get (α := Bool) bs
     let (beforeWait, bs) ← Wire.get (α := Bool) bs
-    pure (⟨task, place, role, claim, entry, movedBack, given, reviewed, phase, reviewType, beforeWait⟩, bs)
+    let (ended, bs) ← Wire.get (α := Bool) bs
+    let (fromPhase, bs) ← Wire.get (α := Phase) bs
+    pure (⟨task, place, role, claim, entry, movedBack, given, reviewed, phase, reviewType, beforeWait, ended, fromPhase⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire ReviewRead where
@@ -901,9 +892,6 @@ theorem childrenWait_get_put (v : ChildrenWait) (rest : List UInt8) :
 theorem openChild_get_put (v : OpenChild) (rest : List UInt8) :
     Wire.get (Wire.put v rest) = some (v, rest) :=
   Wire.get_put v rest
-theorem restingRoot_get_put (v : RestingRoot) (rest : List UInt8) :
-    Wire.get (Wire.put v rest) = some (v, rest) :=
-  Wire.get_put v rest
 theorem input_get_put (v : Input) (rest : List UInt8) : Wire.get (Wire.put v rest) = some (v, rest) :=
   Wire.get_put v rest
 theorem reviewRead_get_put (v : ReviewRead) (rest : List UInt8) :
@@ -1011,9 +999,6 @@ instance : Mark ChildrenWait where
 instance : Mark OpenChild where
   mark p x := ⟨Mark.mark (p + 1) x.key, Mark.mark (p + 2) x.status, Mark.mark (p + 3) x.cycle⟩
 
-instance : Mark RestingRoot where
-  mark p x := ⟨Mark.mark (p + 1) x.key, Mark.mark (p + 2) x.steps, Mark.mark (p + 3) x.phase⟩
-
 instance : Mark Input where
   mark p x := ⟨Mark.mark (p + 1) x.key, Mark.mark (p + 2) x.head⟩
 
@@ -1028,20 +1013,21 @@ instance : Mark Forward where
 instance : Mark Task where
   mark p x := ⟨Mark.mark (p + 1) x.id, Mark.mark (p + 2) x.line, Mark.mark (p + 3) x.at,
     Mark.mark (p + 4) x.state, Mark.mark (p + 5) x.pass,
-    Mark.mark (p + 6) x.ownersRetro, Mark.mark (p + 7) x.retroHeldTold, Mark.mark (p + 8) x.needs,
-    Mark.mark (p + 9) x.passedHead, Mark.mark (p + 10) x.joinedHead,
-    Mark.mark (p + 11) x.joinedInputs, Mark.mark (p + 12) x.joinAttempt, Mark.mark (p + 13) x.wait,
-    Mark.mark (p + 14) x.joinBlocked, Mark.mark (p + 15) x.joinUnqueued, Mark.mark (p + 16) x.pullState,
-    Mark.mark (p + 17) x.pullHead, Mark.mark (p + 18) x.pullMergeForward, Mark.mark (p + 19) x.pullMergedIntoIssueBase,
-    Mark.mark (p + 20) x.retroHeldMovedBack, Mark.mark (p + 21) x.passedHeadOnMain,
-    Mark.mark (p + 22) x.readCompared, Mark.mark (p + 23) x.readComparedKnown,
-    Mark.mark (p + 24) x.pullRepo, Mark.mark (p + 25) x.pullNumber, Mark.mark (p + 26) x.forward⟩
+    Mark.mark (p + 6) x.ownersRetro, Mark.mark (p + 7) x.needs,
+    Mark.mark (p + 8) x.passedHead, Mark.mark (p + 9) x.joinedHead,
+    Mark.mark (p + 10) x.joinedInputs, Mark.mark (p + 11) x.joinAttempt, Mark.mark (p + 12) x.wait,
+    Mark.mark (p + 13) x.joinBlocked, Mark.mark (p + 14) x.joinUnqueued, Mark.mark (p + 15) x.pullState,
+    Mark.mark (p + 16) x.pullHead, Mark.mark (p + 17) x.pullMergeForward, Mark.mark (p + 18) x.pullMergedIntoIssueBase,
+    Mark.mark (p + 19) x.passedHeadOnMain, Mark.mark (p + 20) x.readCompared,
+    Mark.mark (p + 21) x.readComparedKnown, Mark.mark (p + 22) x.pullRepo,
+    Mark.mark (p + 23) x.pullNumber, Mark.mark (p + 24) x.forward⟩
 
 instance : Mark Run where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.role,
     Mark.mark (p + 4) x.claim, Mark.mark (p + 5) x.entry, Mark.mark (p + 6) x.movedBack,
     Mark.mark (p + 7) x.given, Mark.mark (p + 8) x.reviewed, Mark.mark (p + 9) x.phase,
-    Mark.mark (p + 10) x.reviewType, Mark.mark (p + 11) x.beforeWait⟩
+    Mark.mark (p + 10) x.reviewType, Mark.mark (p + 11) x.beforeWait, Mark.mark (p + 12) x.ended,
+    Mark.mark (p + 13) x.fromPhase⟩
 
 instance : Mark ReviewRead where
   mark p x := ⟨Mark.mark (p + 1) x.claim, Mark.mark (p + 2) x.head, Mark.mark (p + 3) x.entry⟩
@@ -1271,8 +1257,6 @@ instance : Mark Effect where
 #guard_msgs in #print axioms childrenWait_get_put
 /-- info: 'Workflow.openChild_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms openChild_get_put
-/-- info: 'Workflow.restingRoot_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms restingRoot_get_put
 /-- info: 'Workflow.input_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms input_get_put
 /-- info: 'Workflow.reviewRead_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/

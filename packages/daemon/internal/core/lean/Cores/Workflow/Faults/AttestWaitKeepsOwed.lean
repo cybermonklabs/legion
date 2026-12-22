@@ -191,7 +191,7 @@ def pullRequestOld (s : State) («at» : Core.Time) (p : PullRequestEvent) : Sta
     return (st.s, [])
   let pr := p.pullRequest
   if row.commit == pr.head then
-    if !s.lingers && letsImplementationMove pr then
+    if letsImplementationMove pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
       let (entry, _) := entryRun s.runs t.id row.place Implementer

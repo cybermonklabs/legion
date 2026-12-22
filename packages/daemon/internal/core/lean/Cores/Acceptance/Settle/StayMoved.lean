@@ -75,18 +75,18 @@ theorem notReadyOut_is_not_a_settle :
       ¬ Rejoins notReadyCase.s (notReadyCase.s.tasks.getD k default) ∧
       ¬ SettleAttest.MovesOn notReadyCase.s (notReadyCase.s.tasks.getD k default) := by decide +kernel
   have hne : notReadyOut.s.tasks ≠ finishedTasks notReadyCase.s := by decide +kernel
-  have key : ∀ A : Stepping, A = notReadyOut → (notReadyCase.s.attests = true → notReadyCase.s.lingers = false →
+  have key : ∀ A : Stepping, A = notReadyOut → (notReadyCase.s.attests = true →
       SettleChain notReadyCase A) → False := by
     intro A hA hc
     subst hA
-    exact hne (chain_left (hc rfl rfl) (fun k hk => hL2 k (by rw [hlen] at hk; exact hk))).1
+    exact hne (chain_left (hc rfl) (fun k hk => hL2 k (by rw [hlen] at hk; exact hk))).1
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-    exact key _ rfl (fun h1 h2 => (hr h1 h2).2)
+    exact key _ rfl (fun h1 => (hr h1).2)
   · have hb := h notReadyCase (by decide)
     rw [patched_bad] at hb
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
-    exact key _ rfl (fun h1 h2 => (hr h1 h2).2)
+    exact key _ rfl (fun h1 => (hr h1).2)
 
 /-- `reviewOut` moves `r`, which the rule leaves waiting at reviewing, so the chain refuses it. -/
 theorem reviewOut_is_not_a_settle :
@@ -96,18 +96,18 @@ theorem reviewOut_is_not_a_settle :
       ¬ Rejoins reviewCase.s (reviewCase.s.tasks.getD k default) ∧
       ¬ SettleAttest.MovesOn reviewCase.s (reviewCase.s.tasks.getD k default) := by decide +kernel
   have hne : reviewOut.s.tasks ≠ finishedTasks reviewCase.s := by decide +kernel
-  have key : ∀ A : Stepping, A = reviewOut → (reviewCase.s.attests = true → reviewCase.s.lingers = false →
+  have key : ∀ A : Stepping, A = reviewOut → (reviewCase.s.attests = true →
       SettleChain reviewCase A) → False := by
     intro A hA hc
     subst hA
-    exact hne (chain_left (hc rfl rfl) (fun k hk => hL1 k (by rw [hlen] at hk; exact hk))).1
+    exact hne (chain_left (hc rfl) (fun k hk => hL1 k (by rw [hlen] at hk; exact hk))).1
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-    exact key _ rfl (fun h1 h2 => (hr h1 h2).2)
+    exact key _ rfl (fun h1 => (hr h1).2)
   · have hb := h reviewCase (by decide)
     rw [patched_bad] at hb
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
-    exact key _ rfl (fun h1 h2 => (hr h1 h2).2)
+    exact key _ rfl (fun h1 => (hr h1).2)
 
 /--
 info: 'Workflow.Acceptance.Settle.StayMoved.notReadyOut_is_not_a_settle' depends on axioms: [propext,
