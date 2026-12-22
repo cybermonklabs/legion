@@ -173,7 +173,7 @@ COPY_WRITERS = [
 # These fence checks read the daemon's source as well as the migrated database.
 FENCE_READ_TESTS = [
     "TestEveryProjectReadOfTreeStateRefusesUnderATreeScope",
-    "TestOnlyTheCacheRefreshAllowsAProjectRead",
+    "TestOnlyListedDeclarationsCanWaiveAProjectRead",
 ]
 
 go_test(

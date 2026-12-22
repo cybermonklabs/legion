@@ -31,7 +31,10 @@ go_library(
 
 go_test(
     name = "sqlcheck_test",
-    srcs = ["keys_test.go"],
+    srcs = [
+        "classify_test.go",
+        "keys_test.go",
+    ],
     embed = [":sqlcheck"],
     tags = ["no-test-services"],  # keep
 )

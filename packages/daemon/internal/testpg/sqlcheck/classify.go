@@ -27,9 +27,8 @@ type class struct {
 	err  error
 }
 
-// isProjectRead is whether text reads tree state project-wide: a statement of it whose top-level
-// command is a SELECT reads a table of tree state (Load) that is not keyed at its query level, or
-// walks a recursive WITH that reads one, or a statement of it calls a function whose body does.
+// isProjectRead is whether text reads a table of tree state project-wide (Load): at its query
+// level, through a recursive WITH, or in the body of a function it calls.
 //
 // Each query level is judged on its own (levels.go): the SELECT itself, each part of a UNION,
 // INTERSECT or EXCEPT, each WITH query, each subquery of a FROM, and each subquery of an expression
@@ -52,9 +51,9 @@ type class struct {
 // over a subquery with HAVING to bind a key (semijoin). A subquery of the FROM that is not keyed on
 // its own is keyed where the level compares one of its plain outputs to a bound value and
 // PostgreSQL would push that equality into it, which it does not past a window function
-// (pushedDown). A WITH whose top-level command is an INSERT, an UPDATE or a DELETE is a write,
-// which the write fence holds. A keyed statement that calls a function with an unkeyed body reads
-// tree state project-wide:
+// (pushedDown). The write fence judges a mutation's target, not independent query sources such as
+// INSERT's SELECT or UPDATE's FROM. A SELECT also reads rows a WITH mutation returns. A statement
+// that calls a function with an unkeyed body reads tree state project-wide:
 // the rows the body reads are the project's, whatever the caller does with them. Inside a body an
 // argument the call binds is a parameter, as $n is, and one it does not bind is none
 // (bindArguments). The tree is PostgreSQL's parser's, through pg_query_go.
@@ -89,8 +88,7 @@ const positional = "$"
 // statement of (nil for a statement Go sends), sqlFunction the name of that function where it is
 // written in SQL, whose columns hide its arguments (unhidden), and the functions whose bodies hold
 // this one (expanded, so a function that calls itself ends), with classedMu held. A text the parser
-// refuses answers its error: the statement is not classed. A statement whose top-level command is
-// not a SELECT is judged for the functions it calls alone.
+// refuses answers its error: the statement is not classed.
 func classify(text string, arguments parameters, sqlFunction string, s *schema, expanded []string) (bool, error) {
 	tree, err := parseJSON(text)
 	if err != nil {
@@ -109,8 +107,7 @@ func classify(text string, arguments parameters, sqlFunction string, s *schema, 
 		if sqlFunction != "" {
 			params = unhidden(statement.Stmt, arguments, sqlFunction, s)
 		}
-		_, selects := statement.Stmt["SelectStmt"]
-		j, err := judgeStatement(statement.Stmt, &scope{s: s, params: params, expanded: expanded, reads: selects})
+		j, err := judgeStatement(statement.Stmt, &scope{s: s, params: params, expanded: expanded}, false)
 		if j.read || err != nil {
 			return j.read, err
 		}

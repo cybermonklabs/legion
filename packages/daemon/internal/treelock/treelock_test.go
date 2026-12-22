@@ -17,7 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_treelock_test", m.Run)) }
+func TestMain(m *testing.M) {
+	os.Exit(testpg.Main("legion_treelock_test", func() int { return testwait.Run(m) }))
+}
 
 // runnerHeld is ctx carrying a held record of one transaction of project, opened at iso, marked as
 // the runner's: the test's own transaction stands for one store.TransactScoped opened.

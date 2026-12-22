@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
@@ -715,17 +716,23 @@ func withNewsTrees(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error) {
 const mergedRow = `select repo, branch, base, issue from pull_requests where lower(repo) in (lower($1), lower($3)) and number = $2
 	order by (lower(repo) <> lower($1)) limit 1`
 
-// mergedTrees is the trees of the pull requests a merge of branch $2 of repository $1 reads
-// (workflow's merged): the open ones based on its branch (tellBaseMerged's OpenPullRequestsOnBase,
-// by the repository exactly), the ones whose stacked check waits on its branch (openStackedChecks'
-// StackedCheckWaits), and the ones whose branch is its base, $3 the recorded one and $4 the one the
-// fact names (stackedMergePath's rows of the base). No row is a pull request the record does not
-// hold.
-const mergedTrees = `select coalesce(array_agg(distinct i.tree order by i.tree), '{}')
+// mergedTrees resolves the owners of the open PRs based on the merged branch, the waits and
+// merges on branches it may carry, and the rows of the recorded and delivered merge bases.
+// A merge into the default branch may carry waits on other branches of the current plan.
+// Read those candidates before the take; the handler still checks which branch actually merges.
+const mergedTrees = `with carry_bases(branch) as (
+		select $2::text
+		union select coalesce(nullif(t.branch, ''), $7)
+		from issues s join plan_tasks t on t.issue = s.key and t.generation = s.generation
+		where s.key = $6 and s.default_branch <> '' and s.default_branch in ($3, $4)
+	)
+	select coalesce(array_agg(distinct i.tree order by i.tree), '{}'),
+		(select coalesce(array_agg(branch order by branch), '{}') from carry_bases where branch <> $2)
 	from pull_requests p join issues i on i.key = p.issue
 	where lower(p.repo) in (lower($1), lower($5))
-	  and ((p.base = $2 and (p.state = 'open' or (p.state = 'merged' and p.merged_into_issue_base)))
-		   or (p.stacked_check_base = $2 and p.stacked_check_base <> '')
+	  and ((p.base = $2 and p.state = 'open')
+		   or (p.state = 'merged' and p.merged_into_issue_base and p.base in (select branch from carry_bases))
+		   or (p.stacked_check_base <> '' and p.stacked_check_base in (select branch from carry_bases))
 		   or (p.branch <> '' and p.branch in ($3, $4)))`
 
 // withMergedTrees is scope holding, beside the merged pull request's tree, the trees of the pull
@@ -754,14 +761,20 @@ func withMergedTrees(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error)
 	if strings.EqualFold(other, repo) {
 		other = merged.Repo
 	}
-	var trees []string
-	if err := tx.QueryRow(ctx, mergedTrees, repo, branch, base, merged.Base, other).Scan(&trees); err != nil {
+	var trees, carryBases []string
+	if err := tx.QueryRow(ctx, mergedTrees, repo, branch, base, merged.Base, other, subject, claim.IssueBranch(subject)).Scan(&trees, &carryBases); err != nil {
 		return scope, fmt.Errorf("read the trees a merge of %s#%d reads: %w", merged.Repo, merged.Number, err)
 	}
 	scope.Trees = append(slices.Clone(scope.Trees), trees...)
 	scope.Base = &BaseRef{Repo: repo, Branch: branch}
 	if other != "" {
 		scope.ExtraBases = append(scope.ExtraBases, BaseRef{Repo: other, Branch: branch})
+	}
+	for _, base := range carryBases {
+		scope.ExtraBases = append(scope.ExtraBases, BaseRef{Repo: repo, Branch: base})
+		if other != "" {
+			scope.ExtraBases = append(scope.ExtraBases, BaseRef{Repo: other, Branch: base})
+		}
 	}
 	return scope, nil
 }

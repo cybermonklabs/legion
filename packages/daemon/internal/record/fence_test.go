@@ -165,6 +165,59 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 	}
 }
 
+func TestTruncatingAFencedTableNeedsTheExclusiveBarrier(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	if _, err := st.Pool().Exec(ctx, fenceSeed+`;
+		insert into issue_holds (issue, held_at) values ('A-1', now()), ('B-1', now())`); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	trees, none, exclusive := treelock.ForTrees("A"), treelock.None(), treelock.Exclusive()
+	for _, tc := range []struct {
+		name   string
+		scope  *treelock.Scope
+		passes bool
+	}{
+		{"held tree A", &trees, false},
+		{"no held tree", &none, false},
+		{"exclusive barrier", &exclusive, true},
+		{"nothing taken", nil, true},
+	} {
+		if verdict := fenceVerdict(writeUnder(ctx, st, tc.scope, "", `truncate issue_holds`), tc.passes); verdict != "" {
+			t.Errorf("truncate issue_holds with %s: %s", tc.name, verdict)
+		}
+	}
+}
+
+func TestTruncatingAFencedTableRefusesUnderAProjectExclusiveBarrier(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	pool := st.Pool()
+	testpg.ForProject(pool)
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, fenceSeed+`;
+		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ('OTHER-1', 'OTHER-1', 'OTHER', 'other', 'implementing', 1, 'in_progress', 'A', 1);
+		insert into issue_holds (issue, held_at) values ('A-1', now()), ('OTHER-1', now())`); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	err := store.TransactScoped(ctx, pool, "truncate under one project's exclusive barrier", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		var fence string
+		if err := tx.QueryRow(ctx, `select current_setting('legion.fence', true)`).Scan(&fence); err != nil {
+			return err
+		}
+		if want := "exclusive:" + testpg.Project; fence != want {
+			return fmt.Errorf("held fence %q, want %q", fence, want)
+		}
+		_, err := tx.Exec(ctx, `truncate issue_holds`)
+		return err
+	})
+	if verdict := fenceVerdict(err, false); verdict != "" {
+		t.Fatal(verdict)
+	}
+}
+
 func TestCoreRowsFollowTheirIssueAndProjectTablesStayOpen(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -412,36 +465,48 @@ var openTables = map[string]string{
 	"listener_reports":            "the project's listener-ready report; the greatest observation wins",
 }
 
-// Every table of the store either carries the write fence, a <table>_tree_fence trigger that calls
-// legion_tree_fence, or is one of openTables, with its reason. A migration that adds a table must
-// give it the trigger of its class, or a row here: a table of one tree's state with neither is
-// written by facts of other trees with nothing refusing them, and the read check, which takes the
-// tables of tree state from those triggers (sqlcheck.Load), cannot see its reads either. A table
-// openTables names that has a trigger, or that no longer exists, fails too. The control is a
-// planted migration that adds a table keyed by issue with no trigger.
+// Every table has both write-fence triggers or is listed in openTables. The read check uses
+// the row triggers to know which tables hold tree state. The controls add a table without a
+// trigger or drop a trigger from a fenced table.
 func TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
-	rows, err := st.Pool().Query(context.Background(), `select c.relname::text from pg_class c
-		where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p')
-		  and not exists (select 1 from pg_trigger t join pg_proc p on p.oid = t.tgfoid
-		    where t.tgrelid = c.oid and t.tgname = c.relname || '_tree_fence' and p.proname = 'legion_tree_fence')
+	rows, err := st.Pool().Query(t.Context(), `select c.relname::text,
+		  exists (select 1 from pg_trigger t join pg_proc p on p.oid = t.tgfoid
+		    where t.tgrelid = c.oid and t.tgname = c.relname || '_tree_fence' and p.proname = 'legion_tree_fence'),
+		  exists (select 1 from pg_trigger t join pg_proc p on p.oid = t.tgfoid
+		    where t.tgrelid = c.oid and t.tgname = c.relname || '_truncate_fence' and p.proname = 'legion_tree_fence'
+		      and t.tgtype = 34) -- BEFORE (2) | TRUNCATE (32); no FOR EACH ROW (1)
+		from pg_class c where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p')
 		order by 1`)
 	if err != nil {
-		t.Fatalf("list the tables with no fence trigger: %v", err)
+		t.Fatalf("list the tables and their fence triggers: %v", err)
 	}
-	unfenced, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type tableFence struct {
+		Table         string
+		Row, Truncate bool
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowToStructByPos[tableFence])
 	if err != nil {
-		t.Fatalf("list the tables with no fence trigger: %v", err)
+		t.Fatalf("read the tables and their fence triggers: %v", err)
 	}
-	for _, table := range unfenced {
-		if _, ok := openTables[table]; !ok {
-			t.Errorf("table %s has no %s_tree_fence trigger and openTables gives no reason it may stay open: give it the trigger of its fence class, or a row there", table, table)
+	for _, table := range tables {
+		if _, open := openTables[table.Table]; open {
+			if table.Row || table.Truncate {
+				t.Errorf("openTables names %s, which has a fence trigger", table.Table)
+			}
+			continue
+		}
+		if !table.Row {
+			t.Errorf("table %s has no %s_tree_fence trigger and openTables gives no reason it may stay open", table.Table, table.Table)
+		}
+		if !table.Truncate {
+			t.Errorf("table %s has no %s_truncate_fence BEFORE TRUNCATE trigger", table.Table, table.Table)
 		}
 	}
 	for table, reason := range openTables {
-		if !slices.Contains(unfenced, table) {
-			t.Errorf("openTables names %s (%s), which carries a fence trigger or is not a table of the store: remove its row", table, reason)
+		if !slices.ContainsFunc(tables, func(fence tableFence) bool { return fence.Table == table }) {
+			t.Errorf("openTables names %s (%s), which is not a table of the store", table, reason)
 		}
 	}
 }
