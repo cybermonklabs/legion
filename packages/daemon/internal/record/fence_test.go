@@ -402,6 +402,7 @@ var openTables = map[string]string{
 	"admission_rank":              "admission's rank decision, one row a project, which each write keeps by its version (M6)",
 	"schema_version":              "the migrator's record of the migrations it applied",
 	"consumer_positions":          "each consumer's stream position, one row a consumer",
+	"leader":                      "one writer epoch per project, serialized by the project writer's epoch lock",
 	"intake_consumers":            "logical consumer names and their provisioning revisions",
 	"core_obligation_tables":      "the composed workflow's project row, locked before loading or carrying obligations",
 	"core_outage_origins":         "the originating issue of a project outage, serialized by the project obligation row's lock",
