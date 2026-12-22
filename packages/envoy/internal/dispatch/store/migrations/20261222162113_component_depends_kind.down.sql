@@ -1,15 +1,15 @@
--- 20261222065058_component_depends_kind.down.sql
+-- 20261222162113_component_depends_kind.down.sql
 --
 -- The rollback an operator runs by hand, in one transaction (psql --single-transaction), with no
--- process of the release that carries 20261222065058 serving: that release writes the kind on
+-- process of the release that carries 20261222162113 serving: that release writes the kind on
 -- every edge it imports. The release before reads graph_edges by its column names and writes
--- each edge with three columns, so it serves the schema 20261222065058 leaves as it is, and
--- rolling back past 20261222065058 is an image rollback alone; this file is for a schema rolled
+-- each edge with three columns, so it serves the schema 20261222162113 leaves as it is, and
+-- rolling back past 20261222162113 is an image rollback alone; this file is for a schema rolled
 -- back too.
 --
 -- `create or replace view` cannot take a column away, so the view is dropped and created again
 -- exactly as 20261218043224_graph_edges_block_ref_probe_by_source.up.sql states it, the definition
--- that 20261222065058 restated, seven columns, before component_depends.kind, which its depends_on
+-- that 20261222162113 restated, seven columns, before component_depends.kind, which its depends_on
 -- arm read, is dropped. No view or function reads graph_edges, so the drop needs no cascade. It
 -- loses every edge's kind and keeps every edge. The last statement deletes the migration's version
 -- row, so the next boot of a release that carries it applies it again, and that release's importer
@@ -215,4 +215,4 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
   where finding.asserted and node.state <> 'gone';
 
 alter table component_depends drop column kind;
-delete from schema_migrations where version = 20261222065058;
+delete from schema_migrations where version = 20261222162113;

@@ -24,8 +24,8 @@
 -- Each runs this version after all three, then
 -- 20261218043224_graph_edges_block_ref_probe_by_source, which states this definition with the
 -- tuple arm's `block_ref` probe read by the tuple's source alone, and then
--- 20261222065058_component_depends_kind, the view's last restatement, which states that one with
--- `dependency_kind` as an eighth column, so every database ends on 20261222065058's definition.
+-- 20261222162113_component_depends_kind, the view's last restatement, which states that one with
+-- `dependency_kind` as an eighth column, so every database ends on 20261222162113's definition.
 --
 -- The definition is 20261125163554's with 20261126050002's two changes: the `projects` case tests
 -- the class `store` first, the sub-select's test holds the same condition as one more disjunct,
@@ -55,7 +55,7 @@
 -- 20261109215947_graph_edges_tuples.up.sql. Pointer target freshness and the replacement state
 -- predicate: 20261116081010_block_pointer_targets_present.up.sql.
 -- This header owns the combined definition above, which 20261218043224 restates and
--- 20261222065058 restates again with `dependency_kind`; 20261222065058's definition is the arm
+-- 20261222162113 restates again with `dependency_kind`; 20261222162113's definition is the arm
 -- list a later migration re-states from.
 -- replaces: 20261126050007_graph_edges_store_class_last.up.sql sha256:cc1e1639a795af37071269688dbbc826a29110fa73ddeb17f8b397fb4321276c
 -- replaces: 20261126050007_graph_edges_store_class_last.up.sql sha256:f0d6e2118d438b012fa736150584dbaeda1b0467d85dd4062d3e88a01db93e71

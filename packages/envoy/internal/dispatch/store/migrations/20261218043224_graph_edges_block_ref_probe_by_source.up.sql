@@ -34,9 +34,9 @@
 -- the column list and the order of the arms are 20261126050007's, word for word. This is a new
 -- migration rather than an edit of 20261126050007 because a database that ran that file keeps the
 -- definition it wrote until a later version restates it.
--- 20261222065058_component_depends_kind restates this definition with `dependency_kind` as an
+-- 20261222162113_component_depends_kind restates this definition with `dependency_kind` as an
 -- eighth column, and a database runs it after this version, so every database ends on
--- 20261222065058's definition, the arm list a later migration re-states from. Its .down.sql, run by
+-- 20261222162113's definition, the arm list a later migration re-states from. Its .down.sql, run by
 -- hand, states this definition again, and only then can this file's .down.sql run.
 --
 -- The three arms over asks and ask_followers, and the tuple arm's three joins to those rows, stay

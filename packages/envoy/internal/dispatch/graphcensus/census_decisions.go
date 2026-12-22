@@ -201,7 +201,7 @@ const edgeSuffix = "_edge"
 // edge for is a tuple no row projects, and an edge that reaches the wrong node reads as both.
 //
 // The view as its last restatement states it
-// (store/migrations/20261222065058_component_depends_kind.up.sql) answers each of these ties from
+// (store/migrations/20261222162113_component_depends_kind.up.sql) answers each of these ties from
 // one arm, which the projection row decides; its class `store` and its lens_block arm answer none
 // of them. For a row that names its node, the tuple arm answers the newest tuple of the triple
 // while it asserts, out of a node not gone: shaped, from_ask and decided_by out of a block node,

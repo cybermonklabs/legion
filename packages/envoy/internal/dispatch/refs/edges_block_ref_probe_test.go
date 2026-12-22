@@ -28,7 +28,7 @@ import (
 const (
 	blockRefProbeBefore      = "20261126050007_graph_edges_store_class_last"
 	blockRefProbeRestatement = "20261218043224_graph_edges_block_ref_probe_by_source"
-	kindsRestatement         = "20261222065058_component_depends_kind"
+	kindsRestatement         = "20261222162113_component_depends_kind"
 	viewBefore               = "graph_edges_before"
 )
 

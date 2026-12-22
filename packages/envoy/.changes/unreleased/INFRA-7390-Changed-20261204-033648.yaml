@@ -8,7 +8,7 @@ body: |-
   form, naming the note and the edge, and a block mapping or a flow mapping over more than one
   line, naming the note, so a source whose notes have no kinds is refused at import and keeps its
   last good model with `last_error`. The importer stores the kind in `component_depends.kind`
-  (migration `20261222065058`), and a source whose stored edges have no kind is read again at its
+  (migration `20261222162113`), and a source whose stored edges have no kind is read again at its
   next sync. The architecture tree keeps `depends_on` and adds `dependencies`, each edge with its
   kind; each `depends_on` edge of the references read carries `dependency_kind`, and the read takes
   `dependency_kind=build|runtime` (given once, exactly) to keep one kind.

@@ -7,7 +7,7 @@
 -- on the far end and then the near end, over the tuples the two tuple arms of graph_edges can
 -- answer into a node the graph resolves. The edge read (refs' readEdgeRows, behind refs.Edges and
 -- refs.ReferencedBy) reads the edges into one node from graph_edges by to_kind and to_id, and each
--- of the view's tuple arms (the tuple arm and the arm of a lens's findings; 20261222065058, the
+-- of the view's tuple arms (the tuple arm and the arm of a lens's findings; 20261222162113, the
 -- view's last restatement, keeps both arms' tests of kinds from 20261218043224 word for word)
 -- picks the newest tuple of each relation by
 -- `distinct on (to_kind, to_id, kind, from_kind, from_id) ... order by` those five columns and

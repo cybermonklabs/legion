@@ -11,7 +11,7 @@ import (
 
 // componentDependsKindVersion is the migration that gives each component_depends edge its kind,
 // build or runtime, and graph_edges the column dependency_kind.
-const componentDependsKindVersion = 20261222065058
+const componentDependsKindVersion = 20261222162113
 
 // graphEdgesColumnsBefore is graph_edges' column list as probeRestatement stated it, the newest
 // restatement before this one, before dependency_kind.

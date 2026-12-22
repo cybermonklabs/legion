@@ -1,4 +1,4 @@
--- 20261222065058_component_depends_kind.up.sql
+-- 20261222162113_component_depends_kind.up.sql
 --
 -- Each depends_on edge of an architecture note has a kind: build, where the
 -- component's code imports or may import the target's, or runtime, where it reaches the target
@@ -35,7 +35,7 @@
 -- under component_depends' ACCESS EXCLUSIVE lock, and every one of them holds a null kind, which
 -- the check passes. Restating the view holds graph_edges ACCESS EXCLUSIVE for the migration's
 -- short transaction, so a reference read waits behind it. The rollback is
--- 20261222065058_component_depends_kind.down.sql, by hand.
+-- 20261222162113_component_depends_kind.down.sql, by hand.
 alter table component_depends add column kind text check (kind in ('build', 'runtime'));
 
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind) as
