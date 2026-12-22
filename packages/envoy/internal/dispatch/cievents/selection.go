@@ -35,7 +35,7 @@ func (r StoreReader) Read(ctx context.Context, repo, sha string) (Head, error) {
 func (h Head) Checks() Head {
 	view := h
 	view.Statuses = nil
-	view.Missing = slices.DeleteFunc(slices.Clone(h.Missing), func(gap Gap) bool { return gap.FromStatus })
+	view.Missing = slices.DeleteFunc(slices.Clone(h.Missing), func(gap Gap) bool { return false && gap.FromStatus })
 	if h.StatusOnly {
 		view.Known, view.StatusOnly = false, false
 	}
