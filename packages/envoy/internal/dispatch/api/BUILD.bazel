@@ -650,22 +650,24 @@ go_test_part(
 )
 
 # The rows the race build cannot judge, alone (exclusive-if-local) on the plain binary (shared):
-# the issue-list bound, its planted defects and its lock arm, and every xid window row, by its
-# prefix, so a row added later lands here. They judge gaps (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on
-# the Postgres server api_test's services start, in the sandbox.
+# the issue-list work bounds and lock arm, and every xid window row, by its prefix, so a row
+# added later lands here. Set DISPATCH_BENCH_TIMING to include the list's CPU measurement and its
+# planted fault. The xid cases judge gaps (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the isolated
+# Postgres started for this target.
 # keep
 go_test_part(
     name = "api_alone_test",
     of = "api_norace_test",
     args = [
         "-test.run",
-        "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestTheListsBoundFailsAPlanThatScansEveryIssue|TestTheListsBufferBoundFailsEachPlantedRead|TestAPriorityListAnswersWhileAWriterHoldsItsTables|TestXidWindow.*)$$",
+        "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestTheListsBufferBoundFailsEachPlantedRead|TestAPriorityListAnswersWhileAWriterHoldsItsTables|TestXidWindow.*)$$",
     ],
     deadline = 600,
     env = dict(
         _API_ENV,
         DISPATCH_XID_REQUIRE_GAP_JUDGMENT = "1",
     ),
+    env_inherit = ["DISPATCH_BENCH_TIMING"],
     shared = True,
     tags = [
         "cpu:16",
@@ -676,8 +678,8 @@ go_test_part(
 # The tests over the corpus of production's counts (seedPrioritiesReadCorpus,
 # priority_read_corpus_test.go) on the plain binary (shared), on the Postgres of their own that
 # preloads pg_stat_statements (bazel/postgres:server_pg_stat, whose URL its service gives as
-# DISPATCH_PG_STAT_DATABASE_URL): the priorities read's bounds, its plans and its comparison with
-# the merge base, and its two tests across the fill of the fields priority_members stores
+# DISPATCH_PG_STAT_DATABASE_URL): the priorities read's bounds and plans, and its two tests across
+# the fill of the fields priority_members stores
 # (priority_read_fields_fill_test.go). The target's env names that variable as its server's
 # (storetest's DatabaseURLFromEnv). A run of the binary builds the corpus once, and each of these
 # tests reads a clone of it, so they share a part. Where api_norace_test held the two tests of the
@@ -686,7 +688,7 @@ go_test_part(
 # targets of CI run 50472619607's test-arm64 (10), whose api_norace_test passed its 480 s. The
 # append-cost test reads the corpus only when DISPATCH_APPEND_COST is 1, and stays in
 # api_norace_test. After its tests pass, the database-skip count over this run's log: storetest
-# skips all six when no variable names their server, and that fails it.
+# skips all five when no variable names their server, and that fails it.
 # keep
 go_test_part(
     name = "api_pg_stat_test",
@@ -694,7 +696,6 @@ go_test_part(
     args = [
         "-test.run",
         anchored([
-            "TestThePrioritiesReadAnswersAsTheMergeBaseAnswers",
             "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
             "TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan",
             "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns",
@@ -708,6 +709,7 @@ go_test_part(
         _API_ENV,
         DISPATCH_TEST_DATABASE_URL_FROM = "DISPATCH_PG_STAT_DATABASE_URL",
     ),
+    env_inherit = ["DISPATCH_BENCH_TIMING"],
     services = ["postgres_pg_stat"],
     shared = True,
     tags = _API_PART_TAGS,

@@ -274,7 +274,9 @@ func (r *cmRun) fail(kind, format string, args ...any) {
 	}
 	r.broke = append(r.broke, kind)
 	r.fresh = append(r.fresh, kind)
-	r.log("BROKEN (%s): %s", kind, fmt.Sprintf(format, args...))
+	if r.tracing {
+		r.log("BROKEN (%s): %s", kind, fmt.Sprintf(format, args...))
+	}
 }
 
 // ended is whether the run stops here: s1 took the comments out of order or one of them twice.

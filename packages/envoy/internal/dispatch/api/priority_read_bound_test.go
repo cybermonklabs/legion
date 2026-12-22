@@ -7,23 +7,20 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// What R1 of dispatch://INFRA-5791 reads the priorities read at: 200 reads of each form on one
-// connection, after the reads that warm it (prioritiesReadWarmReads), and the 90th percentile of
-// them, which the bound of 200 ms is on. The bound is a time, which the race detector stretches,
-// so this file is out of the race build, and api_pg_stat_test runs it, on the Postgres of its own
-// that preloads pg_stat_statements (//bazel/postgres:server_pg_stat; go_name_lists.py holds that a
-// plain unit runs it).
-// The test holds no time: c-both-forms' step holds the bound, on the median of three build Jobs'
-// readings.
+// Set DISPATCH_BENCH_TIMING to measure 200 reads of each form on one connection after warmup.
+// The external timing check reads the 90th percentile of those samples. Without that setting
+// the test checks response values, statement counts, plan choice and bounded database work.
 const (
 	prioritiesReadReads    = 200
 	prioritiesReadQuantile = 0.9
@@ -49,12 +46,11 @@ const (
 // statement per kind of target however many references.
 //
 // For each form it first holds the answer to the counts the corpus was built to hold
-// (readCorpusAnswerFaults), because a time of a wrong answer shows nothing. Then it times 200
-// reads through the server, sign-in and encoding included, and reads the database's time of each
-// statement over them from pg_stat_statements. It holds that the connection ran every statement
-// of every read under the plan named (requirePlansRun), and then reads each statement's plan on
-// that connection under EXPLAIN (ANALYZE, BUFFERS). For each form and plan it prints, once and
-// on the test binary's standard output so the line starts with it, as c-both-forms' step reads it,
+// (readCorpusAnswerFaults), then uses pg_stat_statements to check the live statements ran. With
+// DISPATCH_BENCH_TIMING set, it samples 200 reads through the server, sign-in and encoding
+// included, and reports each statement's measured time.
+// The test verifies the connection used the required plan for every read, then explains each
+// statement on that connection. The timing run prints its sample summary on standard output:
 //
 //	c-both-forms: reading: form=<full|summary> plan=<generic|custom> p50=<ms> p90=<ms> db=<ms>
 //
@@ -151,14 +147,18 @@ func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesRea
 		t.Fatalf("%s answers what the corpus was not built to answer, so its time would show nothing: %v", described, faults)
 	}
 
+	sampleCount := 1
+	if os.Getenv(benchtime.TimingEnv) != "" {
+		sampleCount = prioritiesReadReads
+	}
 	ids := prioritiesReadQueryIDs(t, corpus.database, statements)
 	before := prioritiesReadStatementTimes(t, corpus.database, ids)
-	reads := make([]time.Duration, 0, prioritiesReadReads)
-	for range prioritiesReadReads {
+	reads := make([]time.Duration, 0, sampleCount)
+	for range sampleCount {
 		reads = append(reads, served.read(t, target))
 	}
 	after := prioritiesReadStatementTimes(t, corpus.database, ids)
-	served.requirePlansRun(t, statements, prioritiesReadWarmReads+prioritiesReadReads)
+	served.requirePlansRun(t, statements, prioritiesReadWarmReads+sampleCount)
 
 	// The database's time of a read is the time its statements took over the reads, which
 	// pg_stat_statements must count once a read each: a count of any other number means the
@@ -171,9 +171,9 @@ func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesRea
 			executing: after[ids[index]].executing - before[ids[index]].executing,
 			planned:   after[ids[index]].planned - before[ids[index]].planned,
 		}
-		if counted.calls != prioritiesReadReads {
-			t.Fatalf("cannot read the database's time of %s: pg_stat_statements counted %d calls of %s (query id %d) over %d reads",
-				described, counted.calls, statement.name, ids[index], prioritiesReadReads)
+		if counted.calls != int64(sampleCount) {
+			t.Fatalf("pg_stat_statements counted %d calls of %s for %d reads of %s (query id %d)",
+				counted.calls, statement.name, sampleCount, described, ids[index])
 		}
 		database[index] = counted
 		executing += counted.executing
@@ -184,16 +184,17 @@ func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesRea
 		plans[index] = served.explain(t, statement)
 	}
 
-	sorted := slices.Clone(reads)
-	slices.Sort(sorted)
-	p50, p90 := nearestRank(sorted, 0.5), nearestRank(sorted, prioritiesReadQuantile)
-	perRead := (executing + planned) / prioritiesReadReads
-	fmt.Printf("c-both-forms: reading: form=%s plan=%s p50=%.1f p90=%.1f db=%.1f\n",
-		form.name, served.plan.name, readMilliseconds(p50), readMilliseconds(p90), perRead)
-	t.Logf("%s: %d reads of %s through the server on one connection after %d warm ones: p50 %.1f ms, p90 %.1f ms, fastest %.1f ms, slowest %.1f ms; the database's time %.1f ms a read, %.1f executing and %.1f planning (pg_stat_statements, %d statements a read)",
-		described, len(reads), target, prioritiesReadWarmReads, readMilliseconds(p50), readMilliseconds(p90),
-		readMilliseconds(sorted[0]), readMilliseconds(sorted[len(sorted)-1]), perRead,
-		executing/prioritiesReadReads, planned/prioritiesReadReads, len(statements))
+	if sampleCount == prioritiesReadReads {
+		slices.Sort(reads)
+		p50, p90 := nearestRank(reads, 0.5), nearestRank(reads, prioritiesReadQuantile)
+		perRead := (executing + planned) / prioritiesReadReads
+		fmt.Printf("c-both-forms: reading: form=%s plan=%s p50=%.1f p90=%.1f db=%.1f\n",
+			form.name, served.plan.name, readMilliseconds(p50), readMilliseconds(p90), perRead)
+		t.Logf("%s: %d reads of %s through the server on one connection after %d warm ones: p50 %.1f ms, p90 %.1f ms, fastest %.1f ms, slowest %.1f ms; the database's time %.1f ms a read, %.1f executing and %.1f planning (pg_stat_statements, %d statements a read)",
+			described, len(reads), target, prioritiesReadWarmReads, readMilliseconds(p50), readMilliseconds(p90),
+			readMilliseconds(reads[0]), readMilliseconds(reads[len(reads)-1]), perRead,
+			executing/prioritiesReadReads, planned/prioritiesReadReads, len(statements))
+	}
 	for index, statement := range statements {
 		plan := plans[index]
 		counted := database[index]

@@ -173,12 +173,16 @@ func (r *cmRun) apply(s cmStep) {
 			if r.cmRefreshWrites(*row, claim.claimedAt) {
 				row.claim = now
 				stmt.written = append(stmt.written, mentionClaim{key: claim.key, claimedAt: now})
-				names = append(names, claim.key.comment)
+				if r.tracing {
+					names = append(names, claim.key.comment)
+				}
 			}
 		}
-		slices.Sort(names)
 		stmt.wrote = true
-		r.log("the refresh's statement commits, writing %s on %v", r.name(now), names)
+		if r.tracing {
+			slices.Sort(names)
+			r.log("the refresh's statement commits, writing %s on %v", r.name(now), names)
+		}
 	case cmRefreshFailsUncommitted:
 		r.outages++
 		r.log("the refresh's statement fails before it commits: it writes nothing")

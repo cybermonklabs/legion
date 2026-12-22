@@ -454,6 +454,9 @@ type cmSearch struct {
 	t       *testing.T
 	v       cmVariant
 	periods int
+	// A negative control needs one replayable witness, not a census of the broken state space.
+	stopAt  string
+	witness bool
 	mu      sync.Mutex
 	more    sync.Cond
 	ids     map[[sha256.Size]byte]int32
@@ -484,9 +487,8 @@ func (s *cmSearch) stop(message string, fault bool, steps []cmStep, key [sha256.
 	s.more.Broadcast()
 }
 
-// path is the steps from the start to state id that every replay of it takes.
-func (s *cmSearch) path(id int32) []cmStep {
-	var steps []cmStep
+// path appends the replay steps to the caller's empty scratch slice.
+func (s *cmSearch) path(id int32, steps []cmStep) []cmStep {
 	for ; id != 0; id = s.nodes[id].parent {
 		steps = append(steps, s.nodes[id].step)
 	}
@@ -584,6 +586,7 @@ func (s *cmSearch) next() (int32, int, bool) {
 func (s *cmSearch) work() {
 	s.mu.Lock()
 	var walks, replayed int64
+	var steps []cmStep
 	for {
 		from, j, ok := s.next()
 		if !ok {
@@ -592,7 +595,7 @@ func (s *cmSearch) work() {
 			s.mu.Unlock()
 			return
 		}
-		steps := s.path(from)
+		steps = s.path(from, steps[:0])
 		walks++
 		replayed += int64(len(steps))
 		s.walking++
@@ -648,6 +651,12 @@ func (s *cmSearch) walk(from int32, steps []cmStep, j int) {
 				s.mu.Unlock()
 				return
 			}
+			if s.stopAt != "" && slices.Contains(visit.fresh, s.stopAt) {
+				s.witness = true
+				s.stop("found the control's violation", false, road, visit.key)
+				s.mu.Unlock()
+				return
+			}
 			to := s.reach(cur, step, visit, road)
 			if s.stopped {
 				s.mu.Unlock()
@@ -697,7 +706,9 @@ func cmTracedPicks(t *testing.T, v cmVariant, periods int, picks []int) (visit c
 // are counted where that search would count them. The search keeps a state's SHA-256 rather than
 // its key, and replays with its trace on only the run that first breaks a check, or that fails
 // the model; the replay must reach the same state.
-func cmExplore(t *testing.T, v cmVariant, periods int) cmResult {
+// With stopAt set, a negative control can stop before the census once a traced replay confirms
+// its violation. Positive runs always examine the complete reachable graph.
+func cmExplore(t *testing.T, v cmVariant, periods int, stopAt string) cmResult {
 	began := time.Now()
 	if len(cmKinds) > 8 {
 		t.Fatalf("the model has %d kinds of check, and a step's edge keeps them in 8 bits (cmEdge.fresh)", len(cmKinds))
@@ -707,7 +718,7 @@ func cmExplore(t *testing.T, v cmVariant, periods int) cmResult {
 	if root.fault != "" {
 		t.Fatalf("%s, at the start", cmVisitOf(t, v, periods, nil, true).fault)
 	}
-	s := &cmSearch{t: t, v: v, periods: periods, ids: map[[sha256.Size]byte]int32{}}
+	s := &cmSearch{t: t, v: v, periods: periods, stopAt: stopAt, ids: map[[sha256.Size]byte]int32{}}
 	s.more.L = &s.mu
 	s.pending.nodes = &s.nodes
 	s.reach(-1, cmStep{}, root, nil)
@@ -719,6 +730,14 @@ func cmExplore(t *testing.T, v cmVariant, periods int) cmResult {
 	t.Logf("%s: %d walks replayed %d steps", v.name, s.walks, s.replayed)
 	if f := s.failure; f.message != "" {
 		visit := cmVisitOf(t, v, periods, f.steps, true)
+		if s.witness {
+			if visit.key != f.key || visit.fault != "" || !slices.Contains(visit.fresh, stopAt) {
+				t.Fatalf("%s: replay did not reproduce its %s violation:\n\t%s", v.name, stopAt, strings.Join(visit.trace, "\n\t"))
+			}
+			result.found[stopAt], result.first[stopAt] = 1, visit.trace
+			result.duration = time.Since(began)
+			return result
+		}
 		if f.fault && visit.key != f.key {
 			t.Fatalf("the model is not deterministic: a replay with its trace on reached another state, after:\n\t%s",
 				strings.Join(visit.trace, "\n\t"))
@@ -822,8 +841,8 @@ func TestTheMentionSenderClaimModel(t *testing.T) {
 		breaks []string
 	}
 	runs := []modelRun{
-		{v: cmAsBuilt, periods: 3},
 		{v: cmBlindRepair, periods: 3, breaks: []string{"stale"}},
+		{v: cmAsBuilt, periods: 3},
 	}
 	if os.Getenv("ENVOY_MENTION_ORDER_MODEL") == "full" {
 		// A claim lapses only after a lease with no committed refresh, and the sweep then takes
@@ -838,8 +857,16 @@ func TestTheMentionSenderClaimModel(t *testing.T) {
 	t.Logf("| sender | periods | states | longest run | stale claims | dropped sends | A-2 before A-1 | sent twice | held behind event 0 | A-2 first after the sweep took a lapsed claim | time |")
 	t.Logf("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
 	for _, run := range runs {
-		result := cmExplore(t, run.v, run.periods)
-		t.Logf("%s", result)
+		stopAt := ""
+		if len(run.breaks) == 1 {
+			stopAt = run.breaks[0]
+		}
+		result := cmExplore(t, run.v, run.periods, stopAt)
+		if stopAt != "" && result.found[stopAt] != 0 {
+			t.Logf("%s: found a replayable %s violation in %s (stopped at the first witness)", run.v.name, stopAt, result.duration)
+		} else {
+			t.Logf("%s", result)
+		}
 		if run.breaks == nil {
 			for _, kind := range cmChecks {
 				if trace := result.first[kind]; trace != nil {

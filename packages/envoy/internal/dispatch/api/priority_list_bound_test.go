@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cputest"
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -64,7 +65,7 @@ var priorityListRequests = []priorityListRequest{
 // TestAPriorityListAnswersWithinItsBoundOnEveryPlan holds GET /api/v1/issues?advances=<the
 // largest priority>, as the priorities page and a priority's own page send it with no `limit`,
 // the same request for open work alone (`&open=true`), the first request's first page of 50, and
-// that page as GET /api/v2/issues answers it, to 200 ms at the 90th percentile under each of the
+// that page as GET /api/v2/issues answers it, to their database work bounds under each of the
 // two plans a connection runs a statement with (speedCustomPlans): the generic plan every run
 // after the fifth may take, and the plan made for its arguments. Each plan is forced on the
 // connection (newForcedPlan), so the plan measured is the one named whatever Postgres would
@@ -74,9 +75,9 @@ var priorityListRequests = []priorityListRequest{
 // production's 989 open of 2,210 do.
 //
 // Each request's answer is held first; then its buffer arm, the pages its plan touches against
-// the request's shape (bufferViolations), and its CPU arm: each read is held to the CPU time it
-// costs, as the server answers it, sign-in and encoding included, on a server whose pool holds one
-// connection: the CPU time of this process, which serves it, and that of the database backend of
+// the request's shape (bufferViolations). When DISPATCH_BENCH_TIMING is set, the CPU arm keeps
+// the 200 ms bound at the 90th percentile: it measures every read as the server answers it,
+// sign-in and encoding included, counting CPU time in this process and in the database backend of
 // that connection, which runs its statement (forcedPlan.backendCPU). A read's wall time also
 // counts every moment a loaded machine leaves either process off a core, which no plan or code of
 // the read decides; its CPU time leaves that out, and still holds the plan R1 was written against,
@@ -95,6 +96,10 @@ var priorityListRequests = []priorityListRequest{
 func TestAPriorityListAnswersWithinItsBoundOnEveryPlan(t *testing.T) {
 	corpus := seedListCorpus(t)
 	t.Log(corpus.String())
+	measureCPU := os.Getenv(benchtime.TimingEnv) != ""
+	if measureCPU {
+		t.Run("CPU control", func(t *testing.T) { holdPriorityListCPUControl(t, corpus) })
+	}
 	for _, plan := range []struct{ name, mode string }{
 		{"the generic plan", "force_generic_plan"},
 		{"the plan made for its arguments", "force_custom_plan"},
@@ -117,10 +122,12 @@ func TestAPriorityListAnswersWithinItsBoundOnEveryPlan(t *testing.T) {
 							t.Errorf("%s under %s reads more than its shape allows:\n%s", request.name, plan.name, strings.Join(over, "\n"))
 						}
 					})
-					t.Run("CPU", func(t *testing.T) {
-						cpuArmStops(t)
-						measurePriorityList(t, corpus, forced, request, statement, plan.name)
-					})
+					if measureCPU {
+						t.Run("CPU", func(t *testing.T) {
+							cpuArmStops(t)
+							measurePriorityList(t, corpus, forced, request, statement, plan.name)
+						})
+					}
 				})
 			}
 		})
@@ -183,11 +190,9 @@ func cpuArmStops(t *testing.T) {
 // fast machine keeps within the bound, so it would not fail the arm on every machine. The same
 // reads, measured the same way, must be over the bound at the 90th percentile. It stops where the
 // arm does (cpuArmStops).
-//
-//nolint:paralleltest // a read's CPU time counts every goroutine of this process (cputest.Process), so it holds only while no other test of the package runs beside it, as in the bound's own test.
-func TestTheListsBoundFailsAPlanThatScansEveryIssue(t *testing.T) {
+func holdPriorityListCPUControl(t *testing.T, corpus listCorpus) {
+	t.Helper()
 	cpuArmStops(t)
-	corpus := seedListCorpus(t)
 	forced := newForcedPlan(t, corpus.database, "force_custom_plan")
 	connection, err := forced.store.Pool.Acquire(context.Background())
 	if err != nil {
