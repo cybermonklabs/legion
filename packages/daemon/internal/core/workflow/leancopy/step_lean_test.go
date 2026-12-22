@@ -406,7 +406,83 @@ func seedRuns(seed uint64) []seedRun {
 	for i := 1; i < len(runs); i++ {
 		runs[i].start = pullDraws(runs[i].start, rand.New(rand.NewPCG(seed, 6539+uint64(i))))
 	}
-	return append(runs, seedRun{"requests", requestStart, requestEvents}, seedRun{"merged gate", gateStart, gateEvents})
+	return append(runs, seedRun{"requests", requestStart, requestEvents}, seedRun{"merged gate", gateStart, gateEvents},
+		generateReady(seed))
+}
+
+// generateReady draws one readiness history per seed, with explicit input facts.
+func generateReady(seed uint64) seedRun {
+	const gen = 3
+	line := []workflow.LineStep{{Phase: workflow.Planning, Role: workflow.Planner, Claim: genClaim(workflow.Planner)}}
+	task := workflow.Task{ID: "z", State: workflow.TaskRunning, WaitingForNeeds: true, OnIssueBranch: true, Line: line}
+	start := workflow.State{Issue: genIssue, Generation: gen, LastEffect: core.EffectID(seed%39 + 1)}
+	ready := workflow.NewReady(210, workflow.Ready{Generation: gen, Source: workflow.ReadyVersion})
+	first := workflow.ReadyFirstStart{Generation: gen, Task: task.ID, Place: 1, Source: workflow.ReadyVersion}
+	mode := seed % 9
+	switch mode {
+	case 0, 1, 2, 3:
+		task.Needs = []string{"a"}
+		a := workflow.Task{ID: "a", State: workflow.TaskDone}
+		b := workflow.Task{ID: "b", State: workflow.TaskPassed}
+		if mode == 1 {
+			a.State = workflow.TaskRunning
+		}
+		if mode >= 2 {
+			task.Needs = append(task.Needs, b.ID)
+			if mode == 3 {
+				b.State = workflow.TaskRunning
+			}
+		}
+		start.Attests, start.Tasks = true, []workflow.Task{a, b, task}
+		return seedRun{"ready local needs", start, []workflow.Event{ready, workflow.NewReadyFirstStart(220, first)}}
+	case 4, 5, 6, 8:
+		m := workflow.Task{ID: "m", At: 2, State: workflow.TaskRunning, PassedHead: "m1", JoinedHead: "m1",
+			JoinedInputs: []workflow.Input{{Key: "head:m", Head: "m1"}}, ReadComparedKnown: true,
+			PullState: workflow.PullRequestOpen, PullHead: "m1", Line: []workflow.LineStep{
+				{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true},
+				{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Attests: true},
+				{Phase: workflow.Retro, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer)},
+				{Phase: workflow.Merging, Role: workflow.Merger, Claim: genClaim(workflow.Merger)},
+			}}
+		task.Needs = []string{m.ID}
+		start.Attests, start.MovedAt = true, 100
+		start.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Head: m.PullHead, Number: 12, Task: m.ID}
+		start.Runs = []workflow.Run{caseRun(m.ID, 1, workflow.Implementer, 1), caseRun(m.ID, 2, workflow.Tester, 1)}
+		if mode == 4 {
+			// z's missing evidence holds m at its merge gate, without making m passed.
+			task.AttestationTargets = []string{m.ID}
+			task.Line = []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester) + "-2", Attests: true}}
+			start.Tasks = []workflow.Task{m, task}
+			report := workflow.Report{Key: "m-pass", Claim: genClaim(workflow.Tester), Role: workflow.Tester, Task: m.ID,
+				Generation: gen, Serving: gen, Entry: 1, Commit: "m1", Verdict: workflow.VerdictPass,
+				Summary: "tests pass", Body: `{"head":"h2","verdict":"pass"}`, Record: "rec-m", Version: 1, Session: "s-tester"}
+			return seedRun{"ready merge-gate pass", start, []workflow.Event{workflow.NewReport(200, report), ready}}
+		}
+		m.PullState, start.PullRequest.State = workflow.PullRequestMerged, workflow.PullRequestMerged
+		if mode == 6 {
+			start.OwnState = "admitted"
+			m.At, m.WaitingForNeeds, start.Runs = 0, true, nil
+		}
+		start.Tasks = []workflow.Task{m, task}
+		pr := start.PullRequest
+		if mode == 8 {
+			pr.Number++
+			return seedRun{"ready unrelated merge", start, []workflow.Event{
+				workflow.NewPullRequest(200, workflow.PullRequestEvent{Task: m.ID, PullRequest: pr}), ready,
+			}}
+		}
+		event := workflow.NewPullRequest(200, workflow.PullRequestEvent{Task: m.ID, PullRequest: pr})
+		return seedRun{"ready own merge", start, []workflow.Event{event, ready}}
+	default:
+		task.At, task.State, task.WaitingForNeeds, task.Pass = 1, workflow.TaskHeld, false, 2
+		start.Tasks = []workflow.Task{task}
+		first.Origin, first.Source, first.StoppedAt, first.Pass = workflow.ReadyFromRestart, workflow.ReadyRestart, 1, 2
+		stale := first
+		stale.Pass--
+		return seedRun{"ready restart", start, []workflow.Event{
+			workflow.NewReadyFirstStart(200, stale), workflow.NewReadyFirstStart(210, first),
+		}}
+	}
 }
 
 // generateRequests draws, on a stream of its own, task a on the default line at a place, each step

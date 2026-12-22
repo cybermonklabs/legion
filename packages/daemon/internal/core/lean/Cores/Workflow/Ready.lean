@@ -191,7 +191,40 @@ example :
     let e := NewPullRequest 200 { (default : PullRequestEvent) with task := "m", pullRequest := pr }
     (withReady (fun s _ => (s, [])) s e).2.map (fun f => (f.ready.task, f.ready.completedTask)) = [("c", "m")] ∧
       (selectAfter s s []).2 = [] ∧
-      (withReady (fun s _ => (s, [])) { s with ownState := "admitted" } e).2 = [] := by
+      (withReady (fun s _ => (s, [])) { s with ownState := "admitted" } e).2 = [] ∧
+      (withReady (fun s _ => (s, [])) s
+        (NewPullRequest 200 { (default : PullRequestEvent) with task := "m", pullRequest := { pr with number := 13 } })).2 =
+        [] := by
+  decide +kernel
+
+/-- Each local need must let the task start; adding an unfinished second need blocks both doors. -/
+example :
+    let line := [{ (default : LineStep) with phase := Planning, role := Planner }]
+    let a : Task := { (default : Task) with id := "a", state := TaskDone }
+    let b : Task := { (default : Task) with id := "b", state := TaskRunning }
+    let t : Task := { (default : Task) with
+      id := "t", line, state := TaskRunning, waitingForNeeds := true, needs := ["a"], onIssueBranch := true }
+    let s : State := { (default : State) with generation := 3, tasks := [a, b, t] }
+    let blocked := { s with tasks := [a, b, { t with needs := ["a", "b"] }] }
+    let r := NewReady 200 { (default : Ready) with generation := 3, source := "version" }
+    let first := NewReadyFirstStart 210 { (default : ReadyFirstStart) with
+      generation := 3, source := "version", task := "t", place := 1 }
+    (stepWithReady s r).2.map (·.ready.act) = ["prepare"] ∧
+      (stepWithReady s first).2.map (fun f => (f.ready.act, f.ready.join)) = [("start", true)] ∧
+      (stepWithReady blocked r).2 = [] ∧ (stepWithReady blocked first).2 = [] := by
+  decide +kernel
+
+/-- A restart matches the stopped place and pass; the ordinary door does not move a stopped task. -/
+example :
+    let line := [{ (default : LineStep) with phase := Planning, role := Planner }]
+    let t : Task := { (default : Task) with
+      id := "t", line, «at» := 1, pass := 2, state := TaskHeld, onIssueBranch := true }
+    let s : State := { (default : State) with generation := 3, tasks := [t] }
+    let r : ReadyFirstStart := { (default : ReadyFirstStart) with
+      generation := 3, source := "restart", origin := "restart", task := "t", place := 1, stoppedAt := 1, pass := 2 }
+    (stepWithReady s (NewReadyFirstStart 200 r)).2.map (fun f => (f.ready.act, f.ready.join)) = [("start", false)] ∧
+      (stepWithReady s (NewReadyFirstStart 200 { r with pass := 1 })).2 = [] ∧
+      (stepWithReady s (NewReadyFirstStart 200 { r with origin := "" })).2 = [] := by
   decide +kernel
 
 end Workflow
