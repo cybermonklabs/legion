@@ -530,31 +530,43 @@ func TestAnOutcomeReadWhoseCommitReplyIsWithheldEndsAtItsBound(t *testing.T) {
 		}
 	})
 	t.Run("the settlement", func(t *testing.T) {
-		rig := newCommitRig(t)
-		log := captureLog(t, rig.pool)
-		parent := poolguard.WithTransactionTracking(context.Background())
-		child, cancel := context.WithCancel(parent)
-		defer cancel()
-		fired := rig.fault.HoldReply(commitMatch, time.Hour)
-		done := rig.transact(child, rig.write)
-		testdb.Met(t, fired)
-		rig.waitVisible(t)
-		held := rig.fault.HoldReply("pg_xact_status", time.Hour)
-		cancelled := time.Now()
-		cancel()
-		got := returned(t, done)
-		testdb.Met(t, held)
-		if got.err != nil {
-			t.Fatalf("Transact = %v, want nil: the store said the transaction committed", got.err)
-		}
-		rig.wantHooks(t, 1)
-		if n := logged(log, lostReplyCommitted); n != 1 {
-			t.Fatalf("the log holds %d lines %q, want 1", n, lostReplyCommitted)
-		}
-		elapsed := got.at.Sub(cancelled)
-		t.Logf("Transact returned %s after the cancel", elapsed)
-		if elapsed > CommitSettleBound+500*time.Millisecond {
-			t.Fatalf("Transact returned %s after the cancel, want at most %s", elapsed, CommitSettleBound+500*time.Millisecond)
-		}
+		testwait.Eventually(t, "a status read to reach the COMMIT whose reply is withheld", func() bool {
+			setupTimedOut := false
+			ok := t.Run("attempt", func(t *testing.T) {
+				rig := newCommitRig(t)
+				log := captureLog(t, rig.pool)
+				parent := poolguard.WithTransactionTracking(context.Background())
+				child, cancel := context.WithCancel(parent)
+				defer cancel()
+				fired := rig.fault.HoldReply(commitMatch, time.Hour)
+				done := rig.transact(child, rig.write)
+				testdb.Met(t, fired)
+				rig.waitVisible(t)
+				held := rig.fault.HoldReply("pg_xact_status", time.Hour)
+				cancelled := time.Now()
+				cancel()
+				got := returned(t, done)
+				var unknown *outcomeUnknownError
+				if errors.As(got.err, &unknown) && errors.Is(unknown.status, context.DeadlineExceeded) {
+					// A timed-out status query did not exercise the held COMMIT reply.
+					setupTimedOut = true
+					return
+				}
+				testdb.Met(t, held)
+				if got.err != nil {
+					t.Fatalf("Transact = %v, want nil: the store said the transaction committed", got.err)
+				}
+				rig.wantHooks(t, 1)
+				if n := logged(log, lostReplyCommitted); n != 1 {
+					t.Fatalf("the log holds %d lines %q, want 1", n, lostReplyCommitted)
+				}
+				elapsed := got.at.Sub(cancelled)
+				t.Logf("Transact returned %s after the cancel", elapsed)
+				if elapsed > CommitSettleBound+500*time.Millisecond {
+					t.Fatalf("Transact returned %s after the cancel, want at most %s", elapsed, CommitSettleBound+500*time.Millisecond)
+				}
+			})
+			return !ok || !setupTimedOut
+		})
 	})
 }
