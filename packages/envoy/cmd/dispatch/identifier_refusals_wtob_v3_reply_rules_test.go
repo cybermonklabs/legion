@@ -403,13 +403,16 @@ func wtobV3TestWB52Rewrite(t *testing.T) {
 		maps.Copy(image, extra)
 		return image
 	}
-	build := func(outcome string, wImage, bImage map[string]any) identifierWToBCase {
-		side := func(i int, image map[string]any) identifierObservedAnswer {
+	buildRows := func(outcome string, wRow, bRow r4TableRow) identifierWToBCase {
+		side := func(i int, row r4TableRow) identifierObservedAnswer {
 			a := wtobTestAnswer(i, http.StatusOK, `{"id":"a-1","started":true}`+"\n", nil)
-			a.RequestEffects = wtobFxDelta(wtobTestWindows[i], map[string][]r4TableRow{"ask_rewrites": {wtobFxRow("ask_id=a-1", "added", nil, image)}}, nil, nil)
+			a.RequestEffects = wtobFxDelta(wtobTestWindows[i], map[string][]r4TableRow{"ask_rewrites": {row}}, nil, nil)
 			return a
 		}
-		return wtobTestCase(r, side(0, wImage), side(1, bImage), identifierWToBFixture{RewriteRun: &identifierWToBRewriteRun{Outcome: outcome}})
+		return wtobTestCase(r, side(0, wRow), side(1, bRow), identifierWToBFixture{RewriteRun: &identifierWToBRewriteRun{Outcome: outcome}})
+	}
+	build := func(outcome string, wImage, bImage map[string]any) identifierWToBCase {
+		return buildRows(outcome, wtobFxRow("ask_id=a-1", "added", nil, wImage), wtobFxRow("ask_id=a-1", "added", nil, bImage))
 	}
 	stamps := func(first, refined any) map[string]any {
 		return map[string]any{"first_text_at": first, "refined_at": refined}
@@ -443,6 +446,14 @@ func wtobV3TestWB52Rewrite(t *testing.T) {
 	extra := stamps(nil, nil)
 	extra["extra_at"] = nil
 	expect("another new column", "extra_at unexpected member on right", build("failed", row("failed", finished, nil), row("failed", finished, extra)))
+	// A second rewrite of one ask changes the row its first run added, so B's before image holds
+	// both columns, null after that failed run.
+	earlier, rerun := in(-time.Minute), stamps(nil, nil)
+	rerun["run"] = json.Number("2")
+	expect("a B row that existed before the window", "B's ask_rewrites row existed before the window, which no rewrite the case starts adds",
+		buildRows("failed",
+			wtobFxRow("ask_id=a-1", "changed", row("failed", earlier, nil), row("failed", finished, map[string]any{"run": json.Number("2")})),
+			wtobFxRow("ask_id=a-1", "changed", row("failed", earlier, stamps(nil, nil)), row("failed", finished, rerun))))
 
 	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, failed, wtobWB52Answer))
 	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, failed))
