@@ -274,7 +274,7 @@ stand: today `t`'s own place on `t`'s own line, the one place a task stands at, 
 is rule 9a's one reading of where `t` stands (`reportPlaced` reads every place through it, and `runsStep` the place it
 admitted), so a task that stands at several places at once widens this definition alone. -/
 def activePlace (t : Task) (task : String) (place : Int64) : Bool :=
-  task == t.id && decide (1 ≤ place) && place == t.«at»
+  task == t.id && decide (1 ≤ place) && (place == t.«at» || CIFix.runsAt t.ciFix place 0)
 
 def reportedPhase (s : State) (r : Report) (stands : Phase) : Phase := Id.run do
   let (found, ok) := reportedRun s r
@@ -336,9 +336,11 @@ def emit (st : Stepping) (e : Effect) : Core.EffectID × Stepping :=
 def forgetRunningAgent (st : Stepping) (task : String) : Stepping :=
   if !st.s.runningAgentsKnown then st
   else
-    let (i, found) := taskIndex (st.s.runningAgents.map fun a => { (default : Task) with id := a.task }) task
-    if found then { st with s.runningAgents := st.s.runningAgents.take i ++ st.s.runningAgents.drop (i + 1) }
-    else st
+    let (j, found) := taskIndex st.s.tasks task
+    let t := if found then st.s.tasks.getD j default else default
+    match st.s.runningAgents.findIdx? (fun a => a.task == task && !CIFix.runsAt t.ciFix a.place 0) with
+    | some i => { st with s.runningAgents := st.s.runningAgents.take i ++ st.s.runningAgents.drop (i + 1) }
+    | none => st
 
 def refuse (st : Stepping) (status : Int64) (code words : String) : State × List Effect :=
   let (_, st) := emit st { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words } }
