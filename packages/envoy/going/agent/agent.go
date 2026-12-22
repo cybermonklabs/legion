@@ -202,6 +202,7 @@ func (a *agent) exiting() bool {
 func (a *agent) work(w *worker) {
 	defer w.release()
 	defer a.drop(w)
+	defer w.cancel() // Recovery still needs the live run context to record a failure.
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			slog.Error("agent: a run's goroutine panicked; the run fails and the agent goes on", "run", w.run.ID, "panic", recovered,

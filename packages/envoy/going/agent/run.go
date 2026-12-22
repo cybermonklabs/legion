@@ -47,7 +47,6 @@ type savedProse struct {
 func (w *worker) lose() { w.lost.Store(true); w.cancel() }
 
 func (w *worker) work() {
-	defer w.cancel()
 	level, ok := Levels[w.run.Level]
 	if !ok {
 		w.end(agentwire.StateFailed, codeAgentFailed+": unknown work level", nil)
@@ -96,8 +95,11 @@ func (w *worker) work() {
 			default:
 				w.end(agentwire.StateFailed, refusal.Code, nil)
 			}
-		case errors.Is(err, context.DeadlineExceeded):
+		case ctx.Err() == context.DeadlineExceeded:
 			w.end(agentwire.StateStopped, ReasonTimeBudget, []string{agentwire.OfferContinue})
+		case errors.Is(err, agentwire.ErrPrivateTransport):
+			// Leave the saved steps for the next lease; the call may have reached Dispatch.
+			return
 		default:
 			slog.Warn("agent: leased run could not complete", "run", w.run.ID)
 			w.end(agentwire.StateFailed, codeAgentFailed, nil)

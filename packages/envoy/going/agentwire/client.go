@@ -8,12 +8,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
 	"strings"
 	"time"
 )
+
+// ErrPrivateTransport marks a private call interrupted on the wire, not a server refusal.
+var ErrPrivateTransport = errors.New("interrupted private worker call")
 
 // Client calls the private Dispatch listener. Path and Secret serve local Unix fixtures only.
 type Client struct {
@@ -146,7 +150,7 @@ func (c Client) do(ctx context.Context, call string, request, answer any) error 
 		conn, err = dialer.DialContext(ctx, "unix", c.Path)
 	}
 	if err != nil {
-		return fmt.Errorf("dial the server for %s: %w", call, err)
+		return c.cut(ctx, call, "dial the server for", err)
 	}
 	defer func() { _ = conn.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -175,10 +179,18 @@ func (c Client) do(ctx context.Context, call string, request, answer any) error 
 }
 
 // cut is the error of a call whose frame could not be sent or read: the context's own error where
-// it ended the call, so a caller that gave up reads its own cancellation.
+// it ended the call, and a separate marker for a private connection failure.
 func (c Client) cut(ctx context.Context, call, what string, err error) error {
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return errors.Join(ctxErr, fmt.Errorf("%s %s: %w", what, call, err))
+	cause := fmt.Errorf("%s %s: %w", what, call, err)
+	var op *net.OpError
+	var socket net.Error
+	if c.Private() && (errors.As(err, &op) || errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.ErrShortWrite) ||
+		(errors.As(err, &socket) && socket.Timeout())) {
+		cause = errors.Join(ErrPrivateTransport, cause)
 	}
-	return fmt.Errorf("%s %s: %w", what, call, err)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return errors.Join(ctxErr, cause)
+	}
+	return cause
 }
