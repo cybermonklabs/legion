@@ -231,6 +231,7 @@ begin
         ('workspace_no_reader_observations', 'issue', array['issue']),
         ('workspace_release_confirmations', 'issue', array['issue']),
         ('experiment_assignments', 'issue', array['issue_key']),
+        ('experiment_owner_plan_selections', 'issue', array['issue_key']),
         ('claim_capabilities', 'claim', array['claim_token']),
         ('claim_launches', 'claim', array['claim']),
         ('claim_sessions', 'claim', array['claim']),
