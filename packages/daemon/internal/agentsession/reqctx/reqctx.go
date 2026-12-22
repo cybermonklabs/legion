@@ -3,8 +3,8 @@
 //
 // A request is the window's head (the role prompt, the rules and the skills index as one system
 // prompt, and the tools), recorded in the checkpoint that opened the window, then that
-// checkpoint's window items, then the events after the seq it covers. Within a window a request
-// only grows at its end, so a provider's prompt cache holds until the next compaction: nothing
+// checkpoint's window and after items, then the events after the seq it covers. Within a window a
+// request only grows at its end, so a provider's prompt cache holds until the next compaction: nothing
 // earlier is rewritten, a document change is a tool call at the end, and the head is built again
 // only when a new checkpoint opens a window.
 package reqctx
@@ -117,13 +117,17 @@ func WindowOf(cp event.Event, events []event.Event) (Window, error) {
 	if err != nil {
 		return Window{}, err
 	}
-	w := Window{Checkpoint: &body}
+	return windowFromCheckpoint(&body, events), nil
+}
+
+func windowFromCheckpoint(body *event.Checkpoint, events []event.Event) Window {
+	w := Window{Checkpoint: body}
 	for _, ev := range events {
 		if ev.Seq > body.CoversToSeq && ev.Kind != event.KindCheckpoint {
 			w.Append(ev)
 		}
 	}
-	return w, nil
+	return w
 }
 
 // Resume is the window a driver resumes a session in, from what a load of its log read: the newest
@@ -140,11 +144,15 @@ func Resume(checkpoint *event.Event, tail []event.Event) (Window, error) {
 	return WindowOf(*checkpoint, tail)
 }
 
-// Target is the model a request is for. A reply's opaque items (thinking signatures, encrypted
-// reasoning) go back only to the API kind and model that wrote them.
+// Target identifies the provider, API and model that may read a reply's opaque items.
 type Target struct {
-	API   agentloop.Kind
-	Model string
+	Provider string
+	API      agentloop.Kind
+	Model    string
+}
+
+func (t Target) matches(r event.ReplayTarget) bool {
+	return t.Provider == r.Provider && string(t.API) == r.API && t.Model == r.Model
 }
 
 // WindowHead is the head a window opens with: h as one system prompt, and the tools, with a digest
@@ -169,7 +177,7 @@ func WindowHead(h Head, tools []agentloop.ToolSpec) event.WindowHead {
 // the window's head, from the checkpoint that opened the window; current, the head a window would
 // open with now, serves only a window whose checkpoint records none. Its history is the previous
 // request's messages, up to the newest reply, and its input what was added since.
-func Build(current event.WindowHead, w Window, target Target) (modelcall.Request, error) {
+func Build(current event.WindowHead, w Window, target Target, base []string) (modelcall.Request, error) {
 	head := current
 	if w.Checkpoint != nil && w.Checkpoint.WindowHead != nil {
 		head = *w.Checkpoint.WindowHead
@@ -178,7 +186,7 @@ func Build(current event.WindowHead, w Window, target Target) (modelcall.Request
 	if err != nil {
 		return modelcall.Request{}, err
 	}
-	msgs, err := modelcall.Messages(items)
+	msgs, changes, err := modelcall.Convert(items)
 	if err != nil {
 		return modelcall.Request{}, err
 	}
@@ -193,23 +201,40 @@ func Build(current event.WindowHead, w Window, target Target) (modelcall.Request
 	for i, t := range head.Tools {
 		tools[i] = agentloop.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema}
 	}
-	return modelcall.Request{System: head.SystemPrompt, History: msgs[:split], Input: msgs[split:], Tools: tools}, nil
+	for i := range changes {
+		changes[i].Allowed = toolIntersection(head.Tools, changes[i].Allowed, base)
+	}
+	return modelcall.Request{System: head.SystemPrompt, History: msgs[:split], Input: msgs[split:], Tools: tools, ToolChanges: changes}, nil
 }
 
 // noResult answers a call the log holds no result for once its reply is over, as one its turn's
 // cancel stopped before it ran: every provider needs an answer for each call.
 const noResult = "No result was recorded for this call: it did not run to its end."
 
-// Items is the window as Open Responses items: the checkpoint's window items, then each event's in
-// order. A failed attempt adds nothing. A reply's opaque items are kept only for target's API kind
-// and model. An input that committed after a reply's request was built (above its request_seq)
+// Items returns the checkpoint's window and after items, then each event's items. A failed attempt
+// adds nothing. Only the target that wrote an opaque item can read it. An input that committed
+// after a reply's request was built (above its request_seq)
 // follows that reply, which never saw it. Each call's output follows the reply that made it, before
 // any input that arrived while the reply's calls ran, since a provider reads a call's answer in the
 // message right after it.
 func Items(w Window, target Target) ([]event.Item, error) {
+	return items(w, target, nil)
+}
+
+// A historical copy leaves the opening separate and keeps opaque items for future routes.
+func items(w Window, target Target, copyAt *copyPoint) ([]event.Item, error) {
 	var out, deferred []event.Item
 	if w.Checkpoint != nil {
-		out = append(out, w.Checkpoint.WindowItems...)
+		if copyAt != nil {
+			out = w.Checkpoint.AfterItems
+		} else {
+			out = append(out, w.Checkpoint.WindowItems...)
+			for _, item := range w.Checkpoint.AfterItems {
+				if !opaque(item.Type) || (item.ReplayFor != nil && target.matches(*item.ReplayFor)) {
+					out = append(out, item)
+				}
+			}
+		}
 	}
 	var pending []string
 	answer := func(callID string) bool {
@@ -221,9 +246,13 @@ func Items(w Window, target Target) ([]event.Item, error) {
 		}
 		return false
 	}
-	settle := func() {
+	settle := func(point *copyPoint) {
 		for _, id := range pending {
-			out = append(out, modelcall.ResultItem(id, event.StatusError, event.TextResult(noResult, true)))
+			if point != nil {
+				out = append(out, point.result(id))
+			} else {
+				out = append(out, modelcall.ResultItem(id, event.StatusError, event.TextResult(noResult, true)))
+			}
 		}
 		pending = nil
 		out = append(out, deferred...)
@@ -251,21 +280,30 @@ func Items(w Window, target Target) ([]event.Item, error) {
 			if reply.Fault != nil {
 				continue
 			}
-			settle()
-			replay := reply.API == string(target.API) && reply.Model == target.Model
+			settle(nil)
+			replay := event.ReplayTarget{Provider: reply.Provider, API: reply.API, Model: reply.Model}
+			var copied *event.ReplayTarget
 			for _, item := range reply.Items {
-				switch item.Type {
-				case event.ItemReasoning, modelcall.ItemAnthropicThinking, modelcall.ItemAnthropicRedactedThinking:
-					if !replay {
+				switch {
+				case opaque(item.Type):
+					if copyAt != nil {
+						if copied == nil {
+							saved := replay
+							copied = &saved
+						}
+						item.ReplayFor = copied
+					} else if !target.matches(replay) {
 						continue
 					}
-				case event.ItemFunctionCall:
+				case item.Type == event.ItemFunctionCall:
 					pending = append(pending, item.CallID)
-				case event.ItemFunctionCallOutput:
+				case item.Type == event.ItemFunctionCallOutput:
 					answer(item.CallID)
 				}
 				out = append(out, item)
 			}
+		case event.KindTurnEnded:
+			settle(nil)
 		case event.KindToolResult:
 			r := b.result
 			if !answer(r.CallID) {
@@ -275,12 +313,21 @@ func Items(w Window, target Target) ([]event.Item, error) {
 			item.ID = resultID(ev.Seq)
 			out = append(out, item)
 			if len(pending) == 0 {
-				settle()
+				settle(nil)
 			}
 		}
 	}
-	settle()
+	settle(copyAt)
 	return out, nil
+}
+
+func opaque(t event.ItemType) bool {
+	switch t {
+	case event.ItemReasoning, modelcall.ItemAnthropicThinking, modelcall.ItemAnthropicRedactedThinking:
+		return true
+	default:
+		return false
+	}
 }
 
 // placeInputs orders the window's events by index, moving each input that committed

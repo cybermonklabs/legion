@@ -4,7 +4,9 @@ go_library(
     name = "reqctx",
     srcs = [
         "compact.go",
+        "frames.go",
         "reqctx.go",
+        "window_at.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/reqctx",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -12,7 +14,10 @@ go_library(
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/modelcall",
+        "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/daemon/internal/core/agentsession",
         "//packages/envoy/agentloop",
+        "@com_github_google_uuid//:uuid",
     ],
 )
 
@@ -21,6 +26,7 @@ go_test(
     srcs = [
         "log_test.go",
         "reqctx_test.go",
+        "window_at_test.go",
     ],
     embed = [":reqctx"],
     # Its log test uses a Postgres server of the target's own (services) and reaches no server a job runs.
@@ -31,6 +37,7 @@ go_test(
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/modelcall",
         "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/daemon/internal/core/agentsession",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/agentloop",

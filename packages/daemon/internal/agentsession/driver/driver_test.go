@@ -1899,6 +1899,16 @@ func TestTheRequestSizeCountsWhatTheRequestCarries(t *testing.T) {
 	}
 }
 
+func TestTheRequestSizeCountsAfterItems(t *testing.T) {
+	t.Parallel()
+	s := &session{window: reqctx.Window{Checkpoint: &event.Checkpoint{
+		AfterItems: []event.Item{event.Text(event.RoleUser, strings.Repeat("a", 4000))},
+	}}}
+	if got := s.requestTokens(); got != 1000 {
+		t.Fatalf("requestTokens = %d, want 1000 tokens from the checkpoint's after_items", got)
+	}
+}
+
 // A session whose next request passes 85% of its model's context window compacts before the model
 // call, with no client request, when the driver keeps the default compaction size. Control: a
 // driver whose default size ignores the context window writes no checkpoint before turn 2's reply.

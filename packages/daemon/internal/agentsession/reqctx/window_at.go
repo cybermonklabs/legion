@@ -1,0 +1,191 @@
+package reqctx
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
+)
+
+// AtOptions identifies the task call that started the child making this copy, if any.
+type AtOptions struct {
+	Self        string
+	SelfSession uuid.UUID
+}
+
+// At is a window at a committed point, with its opening separate from the items that follow it.
+type At struct {
+	Head        event.WindowHead
+	WindowItems []event.Item
+	AfterItems  []event.Item
+	Raw         []byte
+	Provider    *event.ProviderRef
+	OpensWith   event.Method
+	// Turn keeps the next call's turn-and-step prefix distinct from the copied calls' prefixes.
+	Turn int64
+}
+
+var ErrNoWindow = errors.New("reqctx: the session has no checkpoint, so it has no window yet")
+
+const (
+	SelfCallText = "This call started you: you are the subagent session %s. Your task follows."
+	OpenCallText = "This call may have run: it had not ended at event %d of session %s, the point this conversation continues from, so its result is not part of this conversation."
+)
+
+type copyPoint struct {
+	sid uuid.UUID
+	seq int64
+	AtOptions
+}
+
+func (p copyPoint) result(id string) event.Item {
+	var text string
+	if id == p.Self {
+		text = fmt.Sprintf(SelfCallText, p.SelfSession)
+	} else {
+		text = fmt.Sprintf(OpenCallText, p.seq, p.sid)
+	}
+	return modelcall.ResultItem(id, event.StatusMayHaveRun, event.TextResult(text, true))
+}
+
+// WindowAt reads the checkpoint and the bounded tail of the session that owns at. The log's
+// fork and rewind writes separately reject points in a rewind gap under the source row lock.
+func WindowAt(ctx context.Context, log sessionlog.Log, sid uuid.UUID, at int64, o AtOptions) (At, error) {
+	point := copyPoint{sid: sid, seq: at, AtOptions: o}
+	for {
+		head, err := log.Head(ctx, sid)
+		if err != nil {
+			return At{}, err
+		}
+		if at < 1 || at > head.HeadSeq {
+			return At{}, sessionlog.ErrForkPoint
+		}
+		fork := head.Spec.Fork
+		if fork == nil || at > fork.Seq {
+			break
+		}
+		sid = fork.Session
+	}
+	cp, err := log.Checkpoint(ctx, sid, at)
+	if err != nil {
+		return At{}, err
+	}
+	if cp == nil {
+		return At{}, ErrNoWindow
+	}
+	body, err := event.Decode[event.Checkpoint](cp.Body)
+	if err != nil {
+		return At{}, err
+	}
+	if body.WindowHead == nil {
+		return At{}, fmt.Errorf("reqctx: checkpoint seq %d of session %s records no window head", cp.Seq, sid)
+	}
+	state, err := core.Init(body.CoreState)
+	if err != nil {
+		return At{}, fmt.Errorf("reqctx: checkpoint seq %d of session %s: %w", cp.Seq, sid, err)
+	}
+	turn := state.Turn
+	var tail []event.Event
+	if body.CoversToSeq < at {
+		tail, err = log.Range(ctx, sid, body.CoversToSeq+1, at)
+		if err != nil {
+			return At{}, err
+		}
+	}
+	for _, ev := range tail {
+		if ev.Kind == event.KindTurnStarted {
+			started, err := event.Decode[event.TurnStarted](ev.Body)
+			if err != nil {
+				return At{}, fmt.Errorf("seq %d: %w", ev.Seq, err)
+			}
+			turn = max(turn, int64(started.Turn))
+		}
+	}
+	absolutizeFrames(body.WindowItems, sid, cp.Seq)
+	absolutizeFrames(body.AfterItems, sid, cp.Seq)
+	after, err := items(windowFromCheckpoint(&body, tail), Target{}, &point)
+	if err != nil {
+		return At{}, err
+	}
+	out := At{Head: *body.WindowHead, WindowItems: body.WindowItems, AfterItems: after, Turn: turn}
+	if body.RemoteItem() {
+		out.Raw, out.Provider, out.OpensWith = cp.Raw, body.Provider, event.MethodRemote
+	}
+	return out, nil
+}
+
+// ForkCheckpoint starts with fresh core state so no call from the copied window can run in the fork.
+func ForkCheckpoint(at At, fork event.ForkRef, parent string, oneTurn bool, keep []string) (event.Event, error) {
+	s, _ := core.Step(core.State{Turn: at.Turn}, core.Opened{Parent: parent, OneTurn: oneTurn})
+	cp := at.checkpoint(event.MethodFork, fork.Seq, core.EncodeState(s))
+	cp.Fork = &fork
+	if keep != nil {
+		allowed := toolIntersection(at.Head.Tools, keep)
+		if len(allowed) < len(at.Head.Tools) {
+			cp.AfterItems = append(slices.Clone(cp.AfterItems), event.ToolsAllowed(allowed))
+		}
+	}
+	return checkpointEvent(cp, at.Raw)
+}
+
+// RewindCheckpoint retains the driver's core state and cannot widen an earlier tool restriction.
+func RewindCheckpoint(at At, rw event.RewindRef, coversTo int64, coreState []byte, base []string) (event.Event, error) {
+	cp := at.checkpoint(event.MethodRewind, coversTo, coreState)
+	cp.Rewind = &rw
+	if prior, ok := newestToolList(at.AfterItems, at.WindowItems); ok {
+		before := toolIntersection(at.Head.Tools, prior)
+		allowed := toolIntersection(at.Head.Tools, prior, base)
+		if len(allowed) < len(before) {
+			cp.AfterItems = append(slices.Clone(cp.AfterItems), event.ToolsAllowed(allowed))
+		}
+	} else if allowed := toolIntersection(at.Head.Tools, base); len(allowed) < len(at.Head.Tools) {
+		cp.AfterItems = append(slices.Clone(cp.AfterItems), event.ToolsAllowed(allowed))
+	}
+	return checkpointEvent(cp, at.Raw)
+}
+
+func (a At) checkpoint(method event.Method, coversTo int64, state []byte) event.Checkpoint {
+	return event.Checkpoint{Method: method, CoversToSeq: coversTo, CoreState: state,
+		WindowHead: &a.Head, WindowItems: a.WindowItems, AfterItems: a.AfterItems,
+		Provider: a.Provider, OpensWith: a.OpensWith}
+}
+
+func checkpointEvent(cp event.Checkpoint, raw []byte) (event.Event, error) {
+	ev, err := event.New(event.KindCheckpoint, event.AuthorDriver, cp)
+	if err == nil {
+		ev.Raw = raw
+	}
+	return ev, err
+}
+
+func newestToolList(groups ...[]event.Item) ([]string, bool) {
+	for _, items := range groups {
+		for i := len(items) - 1; i >= 0; i-- {
+			if names, ok := items[i].AllowedTools(); ok {
+				return names, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func toolIntersection(head []event.ToolSpec, bounds ...[]string) []string {
+	allowed := []string{}
+next:
+	for _, t := range head {
+		for _, bound := range bounds {
+			if !slices.Contains(bound, t.Name) {
+				continue next
+			}
+		}
+		allowed = append(allowed, t.Name)
+	}
+	return allowed
+}
