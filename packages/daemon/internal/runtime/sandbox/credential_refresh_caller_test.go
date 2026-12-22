@@ -70,9 +70,7 @@ func TestTheCredentialRefreshCountsUnderItsOwnKind(t *testing.T) {
 	}
 }
 
-// The orphan sweep (ReconcileOrphans), at boot and on every tick, ensures each cached repository's
-// cache and so mints its token on a context tagged orphan_sweep, so none of its mints counts under
-// other, and none reads as the credential refresh's.
+// The cache sweep mints under its own kind, not the credential refresh's.
 func TestTheOrphanSweepCountsUnderItsOwnKind(t *testing.T) {
 	t.Parallel()
 	seen := &refreshKinds{}
@@ -81,16 +79,16 @@ func TestTheOrphanSweepCountsUnderItsOwnKind(t *testing.T) {
 		o.CacheRepositories = func() []ghrepo.Repository { return []ghrepo.Repository{cacheRepo} }
 	}))
 
-	if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {
-		t.Fatalf("ReconcileOrphans: %v", err)
+	if err := g.r.SweepRepositoryCaches(g.ctx); err != nil {
+		t.Fatalf("SweepRepositoryCaches: %v", err)
 	}
 	got := seen.take()
 	if len(got) == 0 {
-		t.Fatal("the orphan sweep minted nothing")
+		t.Fatal("the cache sweep minted nothing")
 	}
 	for _, kind := range got {
 		if kind != "orphan_sweep" {
-			t.Fatalf("the orphan sweep minted under the caller kinds %q, want each orphan_sweep", got)
+			t.Fatalf("the cache sweep minted under the caller kinds %q, want each orphan_sweep", got)
 		}
 	}
 }

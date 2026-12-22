@@ -52,8 +52,6 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
 
-	"github.com/sjawhar/envoy/githubrate"
-
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock"
@@ -1652,7 +1650,6 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // where an operator reads which pods are still to go. Only a warning: refusing the pod would
 // stop it being observed.
 func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
-	ctx = githubrate.WithCaller(ctx, runtime.OrphanSweepCaller)
 	var errs []error
 	// controllers are the Sandboxes of the known controller claims, which the sweep keeps.
 	controllers := map[string]bool{}

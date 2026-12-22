@@ -46,7 +46,7 @@ import (
 // (internal/appauth, token_identity), the read of the shared leak check (internal/leakguard,
 // leak_check), a launch's spec and credentials (internal/supervise, launch), the runtimes'
 // refresh of their processes' credentials (internal/runtime, credential_refresh) and the
-// runtimes' orphan sweep (internal/runtime, orphan_sweep).
+// runtimes' repository cache pass (internal/runtime, orphan_sweep).
 const (
 	// callerPullRequestReads is the per-issue read (readIssuePullRequest).
 	callerPullRequestReads = "pull_request_reads"

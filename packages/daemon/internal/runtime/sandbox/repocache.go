@@ -972,6 +972,7 @@ func (r *Runtime) SweepRepositoryCaches(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	ctx = githubrate.WithCaller(ctx, runtime.OrphanSweepCaller)
 	pause, paused := r.projectPaused()
 	var cached []ghrepo.Repository
 	if !paused {
