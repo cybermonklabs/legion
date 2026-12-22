@@ -28,7 +28,7 @@
 # It downloads Go and Bun at the versions that tree pins and checks each against the SHA-256 the
 # tree pins beside it (below), then runs `bun install --frozen-lockfile --ignore-scripts`, the Go
 # build of the server, `build:contracts` and the test build of the web app (`DISPATCH_TEST_HOOKS=1
-# bun run build:web`), and then, from packages/dispatch, with the image's PostgreSQL 18:
+# bun --bun run build:web`), and then, from packages/dispatch, with the image's PostgreSQL 18:
 #
 #   DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin bunx playwright test \
 #     --config e2e/playwright.config.ts --project=<the project> --workers=1 \

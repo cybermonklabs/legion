@@ -27,6 +27,10 @@ case "$3" in
     [[ ${FAIL_READ:-} != jobs ]]
     cat "$FIXTURES/jobs-2"
     ;;
+  "repos/$GITHUB_REPOSITORY/actions/runs/11/attempts/1/jobs?per_page=100")
+    [[ ${FAIL_READ:-} != jobs ]]
+    cat "$FIXTURES/jobs-11-1"
+    ;;
   *) printf 'unexpected request: %s\n' "$3" >&2; exit 2 ;;
 esac
 STUB
@@ -102,31 +106,53 @@ reject_run 'unfinished run' '.status = "in_progress"'
 
 jq -c 'del(.workflow_runs[0].run_attempt)' <<< "$main_run" > "$work/runs"
 expect 'run without an attempt number cannot authorize release' error
+
+# Prove the first attempt qualifies before making it stale. The second attempt's run
+# summary says success in all these job controls, so the job evidence must decide.
+jq -c '.workflow_runs[0].run_attempt = 1' <<< "$main_run" > "$work/runs"
+jq -c '.jobs[0].run_attempt = 1' <<< "$passing_job" > "$work/jobs-1"
+expect 'first passing attempt qualifies while current' tested=true
 printf '%s\n' "$main_run" > "$work/runs"
-reject_job 'old aggregate check' '.name = "ci-ok"'
-reject_job 'other job' '.name = "test-selected"'
-reject_job 'failed ci job' '.conclusion = "failure"'
+reject_job 'later attempt failed despite an earlier pass' '.conclusion = "failure"'
+reject_job 'later attempt was skipped despite an earlier pass' '.conclusion = "skipped"'
+reject_job 'later attempt was cancelled despite an earlier pass' '.conclusion = "cancelled"'
+reject_job 'later attempt has no job conclusion' '.conclusion = null'
 reject_job 'unfinished ci job' '.status = "in_progress"'
+reject_job 'job response names an earlier attempt' '.run_attempt = 1'
+reject_job 'job response names a later attempt' '.run_attempt = 3'
 reject_job 'job for another head' '.head_sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'
 reject_job 'job for another run' '.run_id = 11'
-reject_job 'job response names an earlier attempt' '.run_attempt = 1'
-
-jq -c '.jobs[0].run_attempt = 1' <<< "$passing_job" > "$work/jobs-1"
+reject_job 'old aggregate check' '.name = "ci-ok"'
+reject_job 'other job' '.name = "test-selected"'
 printf '%s\n' "$empty_jobs" > "$work/jobs-2"
-expect 'an earlier passing attempt cannot cover this attempt' tested=false
+expect 'an earlier passing attempt cannot cover an empty current attempt' tested=false
+
 # Even a failing ci on a later page makes the verdict ambiguous.
 printf '%s\n' "$passing_job" "$(job_page "$head" ci failure)" > "$work/jobs-2"
 expect 'two ci jobs across pages' tested=false
+jq -c '.jobs[0] |= (.run_attempt = 1 | .conclusion = "cancelled")' <<< "$passing_job" > "$work/jobs-1"
 printf '%s\n' "$passing_job" > "$work/jobs-2"
-expect 'same tree on main' tested=true
+expect 'later passing attempt qualifies after an earlier cancellation' tested=true
 jq -c 'del(.jobs[0].run_attempt)' <<< "$passing_job" > "$work/jobs-2"
 expect 'the exact attempt endpoint binds jobs without an attempt field' tested=true
+
+# A different run can establish the same tree, but an old attempt of run 10 cannot.
+jq -c '.workflow_runs += [.workflow_runs[0] | .id = 11 | .run_attempt = 1] | .total_count = 2' \
+  <<< "$main_run" > "$work/runs"
+jq -c '.jobs[0].conclusion = "skipped"' <<< "$passing_job" > "$work/jobs-2"
+printf '%s\n' "$empty_jobs" > "$work/jobs-11-1"
+expect 'neither matching run has a passing current job' tested=false
+jq -c '.jobs[0] |= (.run_id = 11 | .run_attempt = 1)' <<< "$passing_job" > "$work/jobs-11-1"
+expect 'a separate passing run qualifies after a skipped attempt' tested=true
+
 printf '%s\n' "$passing_job" > "$work/jobs-2"
 printf '%s\n' "$empty_runs" "$(run_page "$train_branch" "$head" "$COMMIT_TREE")" > "$work/runs"
 expect 'same tree on a merge-train push on a later page' tested=true
 
 expect 'job request failure' error FAIL_READ=jobs
 expect 'run request failure' error FAIL_READ=runs
+printf 'not JSON\n' > "$work/jobs-2"
+expect 'invalid jobs response' error
 : > "$work/jobs-2"
 expect 'missing jobs response' error
 printf '%s\n' "$passing_job" > "$work/jobs-2"

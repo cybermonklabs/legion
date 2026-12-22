@@ -150,10 +150,15 @@ each verdict it could change not judged. The groups the bot records hold, as mem
 out, only the pull requests that are queued or hold the approval evidence of the repository's
 mode.
 
-Issue acceptance is a separate fact from the `before_merge` checks. The bot reads the newest
-plan and the step records that `dispatch steps` prints. If the plan contains `acceptance:owner`,
-each such step's newest matching run in that plan's generation must have passed and recorded
-its full accepted commit. That commit must be the current head or satisfy the Git proof below.
+Issue acceptance is a separate fact from the `before_merge` checks. A pull request with a
+Dispatch issue needs its own acceptance, even if the newest plan names no acceptance step.
+On a Legion pull request, the architect's daemon run must accept that pull request, and the
+newest run of each `acceptance:owner` step in the plan must also pass. Off Legion, the issue's
+assignee must accept the pull request. Each acceptance must be at the current head or satisfy
+the Git proof below.
+
+A pull request is Legion if its head branch is its issue's Legion branch, `legion/<KEY>` or
+`legion/<KEY>.<suffix>`, or if a step record from a proven daemon session for the issue names it.
 
 For an earlier accepted commit, the conflict worker's `base_merges_only` answer, or its
 `forward_merge_only` answer from a worker built before `base_merges_only`, must prove that it is
@@ -164,8 +169,7 @@ request's own base branch, including a lower layer's branch in a stack. An own c
 inherit acceptance. The window's approval rule, which counts an approval at every later head,
 remains a separate readiness condition.
 
-A default plan is a plan too. An issue with no plan or no `acceptance:owner` step, or a pull
-request with no Dispatch issue, has no acceptance requirement.
+A pull request with no Dispatch issue has no issue acceptance requirement.
 
 A missing required pass produces `issue_acceptance_not_passed`, separately from
 `issue_results_not_passed` for `before_merge`. A failed plan, step, carry or check read leaves the
@@ -185,14 +189,12 @@ pull request's stored open head, and a check whose `ci_repo` Dispatch cannot rea
 still keep the pull request out. The interim ends for an issue once any of its checks names
 branches. The results routes still answer such a check.
 
-In stage and land mode the issue's design gate is a readiness fact as well, until main's ruleset
-requires `Legion verification`: that check carries the gate once it is required, and the bot then
-reads no gate of its own. Until then the bot reads the verdict the issue's Legion daemon published
-when it builds a group, when a staging run ends and before each merge. A head whose gate
-does not read open stays out of the group as `design_gate_not_open`, so the next staging leaves it
-out rather than testing the same group again. A gate with no publication, a publication from a
-daemon older than the verdict, or an unknown verdict holds the head too; a gate read that fails
-leaves the issue's facts not read, which holds the head as well.
+In stage, drain and land mode the bot reads the design gate only for a Legion pull request.
+The bot reads the gate even when the ruleset requires `Legion verification` or `Dispatch verification`.
+The bot reads the published verdict when it builds a group, when a staging run ends and before
+each merge. A head whose required gate does not read open stays out of the group as
+`design_gate_not_open`. An absent or unknown publication holds the head too. If the
+bot cannot read the gate, it leaves the issue's facts unread and holds the head.
 Dispatch stores a publication's `open` only from the issue's Legion daemon's own broker token (it
 holds `legion-status` and proves the daemon's session), and stores any other publication as
 absent, a shared token that names the daemon's session included.

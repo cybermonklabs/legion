@@ -11,6 +11,7 @@ load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 # the committed entries, so the copy holds it (API_GENERATED).
 bun_test(
     name = "bun_test",
+    size = "medium",
     timeout = "moderate",
     srcs = glob(
         ["**/*.test.ts"],
@@ -23,6 +24,9 @@ bun_test(
     bun_args = [
         "--path-ignore-patterns=scripts/e2e/lib/unread-proc.test.ts",
         "--path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts",
+        # Bun starts files without a measurement first. To refresh the schedule, run the same
+        # Bun command with --update-timings. The estimates do not select or skip any file.
+        "--timings=scripts/e2e/lib/bun-test-timings.json",
     ],
     data = glob(
         ["**"],
@@ -30,10 +34,11 @@ bun_test(
     ) + [
         # install-plugin-profile.sh runs the Oh My Pi build the pin names when no --omp is given.
         "//:.omp-pin",
-        # The shfmt failure and NATS fetch tests run the real helper against file:// fixtures.
-        "//scripts:fetch_ci_tool",
         # daemon-go-job.test.ts reads the Job's PostgreSQL settings and the pg_stat overrides.
         "//:.github/scripts/postgres-service-settings.sh",
+        "//bazel:bazel_patterns.py",
+        "//bazel/go:go_build_tags.py",
+        "//bazel/go:go_name_lists.py",
         "//bazel/postgres:all_files",
         "//docs/site:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
@@ -54,6 +59,9 @@ bun_test(
         "//packages/pi-shared:srcs",
         "//packages/test-fixtures:srcs",
         "//scripts:e2e_files",
+        # The shfmt fetch failure test runs the real helper against file:// fixtures.
+        # The Go Job fixture also uses the manifest and ci-tools.sh from this group.
+        "//scripts:fetch_ci_tool",
     ],
     directory = "",
     overlay = API_GENERATED,
@@ -82,6 +90,8 @@ bun_test(
         "rig.sh",
         "row-waits.ts",
         "script-functions.ts",
+        # The EXIT sweep fixture runs this from the sandbox copy. //scripts:e2e_files does not cross into this package.
+        "subreaper.py",
         "unread-proc-fixture.ts",
         "//docs/site:reads_scripts_e2e_lib",
         "//packages/pi-legion:reads_scripts_e2e_lib",
@@ -232,6 +242,16 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
+filegroup(
+    name = "callout_helpers",
+    srcs = [
+        "codex-host.sh",
+        "held-port.py",
+        "host-tools.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
 # These helpers must be in the Envoy script harnesses' runfiles: dev-stack.sh and
 # card-questions.sh use held-port.py, dev-stack.sh and project-secrets-check.sh source host-tools.sh,
 # and card-questions.sh sources port-file.sh.
@@ -264,6 +284,14 @@ filegroup(
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 
+exports_files(
+    [
+        "go-tests-passed.sh",
+        "print-log.sh",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 exports_files(
     [
@@ -279,7 +307,11 @@ exports_files(
 )
 
 exports_files(
-    ["daemon-go-job-run.sh"],
+    [
+        "daemon-go-job-envoy.py",
+        "daemon-go-job-run.sh",
+        "daemon-go-skip-report.jq",
+    ],
     visibility = ["//visibility:private"],
 )
 

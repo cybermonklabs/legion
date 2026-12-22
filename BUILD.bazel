@@ -14,6 +14,10 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 # gazelle:map_kind go_library go_library //bazel/go:defs.bzl
 # gazelle:map_kind go_test go_test //bazel/go:defs.bzl
 #
+# go_deps gives the v2 Go module to the gazelle Bazel module, but the repository config omits
+# its nested go.mod, so resolve this package through that module rather than a go_repository.
+# gazelle:resolve go github.com/bazel-contrib/bazel-gazelle/v2/rule @gazelle//v2/rule
+#
 # A package declares the build tags its Go files need: docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md.
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
@@ -120,6 +124,28 @@ tool_harness_test(
     src = ".github/scripts/release-tree-check.test.sh",
     data = [".github/scripts/release-tree-check.sh"],
     tools = ["git", "jq"],
+)
+
+# keep
+tool_harness_test(
+    name = "release_push_test",
+    size = "large",
+    timeout = "long",
+    src = ".github/scripts/release-push.test.sh",
+    data = [
+        ".github/ci-tools.yaml",
+        ".github/private-names.toml",
+        ".github/scripts/ci-tools.sh",
+        ".github/scripts/gh-read.sh",
+        ".github/scripts/release-bump.sh",
+        ".github/scripts/release-push.sh",
+        ".github/scripts/workflow_conditions.py",
+        ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/release.yaml",
+        "//bazel/sh:test-lib.sh",
+        "//packages/pi-legion:.changie.yaml",
+    ],
+    tools = ["changie", "git", "jq", "pyyaml"],
 )
 
 filegroup(

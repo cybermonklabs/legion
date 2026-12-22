@@ -297,6 +297,7 @@ exports_files(
         "docker/worker.Dockerfile",
     ],
     visibility = [
+        "//bazel/go:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/launcher:__pkg__",
         "//packages/daemon/internal/podsafety:__pkg__",

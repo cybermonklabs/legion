@@ -80,7 +80,7 @@ func (g *codecGen) state() workflow.State {
 		Tasks: codecList(g, (*codecGen).task), Runs: codecList(g, (*codecGen).run),
 		Rows: codecList(g, (*codecGen).row), Applied: codecList(g, (*codecGen).applied),
 		Owed: codecList(g, (*codecGen).owed), LastEffect: core.EffectID(g.num()),
-		PlanRoles: codecList(g, (*codecGen).text), OutOfWorkflow: g.flag(), OwnArchitect: g.text(),
+		OutOfWorkflow: g.flag(), OwnArchitect: g.text(),
 		ChildrenWait: g.childrenWait(), ChildrenWaitedAt: core.Time(g.num()),
 		OpenChildren: codecList(g, (*codecGen).openChild), Beneath: codecList(g, (*codecGen).text),
 		Resting: codecList(g, (*codecGen).restingRoot),
@@ -283,7 +283,7 @@ func (g *codecGen) tell() workflow.Tell {
 
 func (g *codecGen) lateReview() workflow.LateReview {
 	return workflow.LateReview{Claim: g.text(), Role: g.text(), Task: g.text(), Reviewed: g.text(),
-		Report: g.handoff(), ReviewHead: g.text(), ReviewBody: g.text()}
+		Report: g.handoff(), ReviewHead: g.text(), ReviewBody: g.text(), ReworkHead: g.text(), ReworkPlace: g.num()}
 }
 
 func (g *codecGen) readInputs() workflow.ReadInputs {

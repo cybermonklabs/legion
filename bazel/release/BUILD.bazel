@@ -13,6 +13,7 @@ go_test(
         "//:.github/scripts/release-bump.sh",
         "//:.github/scripts/release-push.sh",
         "//:.github/scripts/release-tree-check.sh",
+        "//:.github/workflows/aws-provider.yaml",
         "//:.github/workflows/ci.yaml",
         "//:.github/workflows/image-candidate.yaml",
         "//:.github/workflows/release-envoy-infra.yaml",

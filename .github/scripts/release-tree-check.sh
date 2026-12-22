@@ -59,8 +59,8 @@ while IFS=$'\t' read -r id attempt head; do
     echo 'Invalid CI run ID, attempt or head.' >&2
     exit 2
   }
-  # The endpoint binds the attempt. Reject a job that reports a different attempt
-  # even though the API does not require every job to report an attempt number.
+  # Read only the current attempt from the run listing. An earlier pass cannot
+  # cover a failed or skipped retry. The endpoint binds jobs that omit run_attempt.
   jobs=$(gh_read api --paginate "repos/$repo/actions/runs/$id/attempts/$attempt/jobs?per_page=100")
   verdict=$(jq -rs --argjson id "$id" --argjson attempt "$attempt" --arg head "$head" '
     [ (if length == 0 then error("missing workflow job response") else .[] end)

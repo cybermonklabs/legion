@@ -1,5 +1,5 @@
-# Pull requests build affected targets and run affected small tests. Main and the merge train run
-# the full suite.
+# Pull requests build affected targets and run affected small tests. Main and the merge train
+# run the full suite and use remote execution when the deployment configures an executor.
 name: CI
 
 on:
@@ -24,6 +24,9 @@ jobs:
     runs-on: ubuntu-24.04
     cache-mode: none
     timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write # The executor accepts only the approved push workflow identity.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,10 +68,14 @@ jobs:
           bazel-diff: ${{ github.event_name == 'pull_request' }}
           host-go: 'true'
           export-go-env: 'true'
-          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
-          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
-          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
-          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          cache-r2-endpoint: ${{ (github.event_name != 'push' || vars.BAZEL_REMOTE_EXECUTOR == '') && secrets.LEGION_CACHE_R2_ENDPOINT || '' }}
+          cache-r2-bucket: ${{ (github.event_name != 'push' || vars.BAZEL_REMOTE_EXECUTOR == '') && secrets.LEGION_CACHE_R2_BUCKET || '' }}
+          cache-r2-access-key-id: ${{ (github.event_name != 'push' || vars.BAZEL_REMOTE_EXECUTOR == '') && secrets.LEGION_CACHE_R2_ACCESS_KEY_ID || '' }}
+          cache-r2-secret-access-key: ${{ (github.event_name != 'push' || vars.BAZEL_REMOTE_EXECUTOR == '') && secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY || '' }}
+
+      - name: Start the isolated Docker service for local tests
+        if: github.event_name == 'push'
+        run: bash bazel/tools/test-docker.sh start >> "$GITHUB_ENV"
 
       - name: Select affected targets with bazel-diff
         if: github.event_name == 'pull_request'
@@ -105,8 +112,13 @@ jobs:
         timeout-minutes: 20
         env:
           TEST_LABELS: ${{ inputs.labels }}
+          BAZEL_REMOTE_EXECUTOR: ${{ github.event_name == 'push' && vars.BAZEL_REMOTE_EXECUTOR || '' }}
+          BAZEL_REMOTE_INSTANCE: ${{ github.event_name == 'push' && vars.BAZEL_REMOTE_INSTANCE || '' }}
+          BAZEL_REMOTE_AUDIENCE: ${{ github.event_name == 'push' && vars.BAZEL_REMOTE_AUDIENCE || '' }}
+          BAZEL_REMOTE_CA_CERTIFICATE: ${{ github.event_name == 'push' && vars.BAZEL_REMOTE_CA_CERTIFICATE || '' }}
+          BAZEL_REMOTE_IMAGE: ${{ github.event_name == 'push' && vars.BAZEL_REMOTE_IMAGE || '' }}
         run: |
-          set -euxo pipefail
+          set -euo pipefail
           mkdir -p "$BEP_DIR"
           .github/scripts/ci-oom-kills.sh > "$RUNNER_TEMP/oom-kills-before"
           registry_mode=head
@@ -118,6 +130,10 @@ jobs:
             "--repo_env=REGISTRY_HEAD_SHA=$TESTED_SHA"
             "--build_metadata=COMMIT_SHA=$TESTED_SHA"
             --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion)
+          if [[ -n ${LEGION_TEST_NET_CGROUP:-} ]]; then
+            # Local Docker tests must join the network-restricted test cgroup from their sandbox.
+            bazel_flags+=("--sandbox_writable_path=/sys/fs/cgroup$LEGION_TEST_NET_CGROUP")
+          fi
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             patterns="--target_pattern_file=$RUNNER_TEMP/affected-targets.txt"
             # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
@@ -148,6 +164,41 @@ jobs:
             bazel test "${bazel_flags[@]}" --nocache_test_results \
               --build_event_json_file="$BEP_DIR/bep.json" "${labels[@]}"
           else
+            if [[ -n "$BAZEL_REMOTE_EXECUTOR" ]]; then
+              if [[ ! "$BAZEL_REMOTE_EXECUTOR" =~ ^grpcs://([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)(:[0-9]+)?$ ]]; then
+                echo 'The remote executor must be a TLS gRPC endpoint with a DNS name.' >&2
+                exit 2
+              fi
+              host=${BASH_REMATCH[1]}
+              : "${BAZEL_REMOTE_INSTANCE:?Set the remote instance.}"
+              : "${BAZEL_REMOTE_AUDIENCE:?Set the GitHub identity token audience.}"
+              : "${BAZEL_REMOTE_CA_CERTIFICATE:?Set the public CA certificate.}"
+              if [[ ! "$BAZEL_REMOTE_IMAGE" =~ ^docker://[A-Za-z0-9._:/-]+@sha256:[a-f0-9]{64}$ ]]; then
+                echo 'Set a digest-pinned container image for remote execution.' >&2
+                exit 2
+              fi
+              remote=$(mktemp -d "$RUNNER_TEMP/bazel-remote.XXXXXXXX")
+              trap 'rm -f -- "$remote/ca.pem" "$remote/REPO.bazel" "$remote/BUILD.bazel"; rmdir -- "$remote"' EXIT
+              (
+                umask 077
+                printf '%s\n' "$BAZEL_REMOTE_CA_CERTIFICATE" > "$remote/ca.pem"
+                : > "$remote/REPO.bazel"
+                # Inherit Linux/x86-64 constraints, not the dedicated pools' scheduling
+                # keys. The shared pool routes on this digest alone.
+                printf 'platform(name = "executor", parents = ["@@//bazel/remote:linux_x86_64"], exec_properties = {"OSFamily": "", "arch": "", "container-image": "%s"}, visibility = ["//visibility:public"])\n' \
+                  "$BAZEL_REMOTE_IMAGE" > "$remote/BUILD.bazel"
+              )
+              bazel_flags+=(--config=remote
+                --platforms=//bazel/remote:linux_x86_64
+                "--inject_repository=ci_remote_platform=$remote"
+                --extra_execution_platforms=@ci_remote_platform//:executor
+                --host_platform=@ci_remote_platform//:executor
+                "--remote_executor=$BAZEL_REMOTE_EXECUTOR" "--remote_cache=$BAZEL_REMOTE_EXECUTOR"
+                "--remote_instance_name=$BAZEL_REMOTE_INSTANCE" "--tls_certificate=$remote/ca.pem"
+                "--credential_helper=$host=$PWD/.github/scripts/ci-bazel-oidc.py"
+                --credential_helper_cache_duration=60s
+                --nobuild_event_json_file_path_conversion)
+            fi
             bazel test //... "${bazel_flags[@]}" --keep_going --build_event_json_file="$BEP_DIR/bep.json"
           fi
 
@@ -276,3 +327,7 @@ jobs:
           path: ${{ runner.temp }}/bazel-bep/
           retention-days: 14
           if-no-files-found: warn
+
+      - name: Stop the isolated Docker service
+        if: always() && github.event_name == 'push'
+        run: bash bazel/tools/test-docker.sh stop
