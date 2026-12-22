@@ -7832,58 +7832,62 @@ func podMade(lack runtime.PodLack, slot claim.Agent, role claim.Role) string {
 	return "before the deployment defined " + string(role)
 }
 
-// podlessWaitNotice returns what the controller is told of a role waiting for its issue's pod.
-// holdCheck says this production check must end its look instead of retrying its start.
-// The zero notice means nothing is told. The issue's claims are read as the walk groups them
-// (podUpdateGroups), with the hold a project's pause has on the pod (store.Store.PausePodHoldOf),
-// and whether that hold holds the pod is read by the walk's own rule (podHolds.held, through
-// podHolds.lacked): a hold that stands over a pod that nothing needs any more (the store's
-// unusedPausePod), or that only roles the pod was built without still need (store's
-// PausePodHold.RolesOnly), holds nothing, for the walk, the unowned release and here alike. Where
-// the walk owns the pod (walkOwnsPod answers other than walkOwnsNoPod) nothing
-// is told, since the walk decides the wait. Where the walk does not own the pod, no round can
-// open: under no idle release the wait is told as one nothing ends until an operator acts
-// (podWaitWithNoReleaseWords); with the release on, the decline on record is read by the rule the
-// idle release of a pod no claim holds reads it by, over the facts that release reads
-// (podlessDeclineHold), and where it holds the pod against that release the wait is told with what
-// the decline found and what ends it (podWaitDeclinedWords); otherwise that release
-// (releaseUnownedPod, which takes a pod under an unused hold too) ends the wait, and nothing is
-// told.
+type podStartWait struct {
+	idleReleaseOff bool
+	decline        workflow.IdleHold
+}
+
+// holdsCheck distinguishes the waits that need operator action from ordinary pod waits.
+func (w podStartWait) holdsCheck(mayHoldCheck bool) bool {
+	return mayHoldCheck && (w.idleReleaseOff ||
+		w.decline == workflow.IdleHoldUnownedUnpushedWork || w.decline == workflow.IdleHoldUnownedWorkspaceNoReader)
+}
+
 func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim.Role, pod, made string, mayHoldCheck bool) (
-	notice record.ControllerNotice, holdCheck bool, err error,
+	record.ControllerNotice, bool, error,
 ) {
+	w, err := r.readPodStartWait(ctx, issue, role, pod)
+	if err != nil || !w.idleReleaseOff && w.decline == workflow.IdleHoldNone {
+		return record.ControllerNotice{}, false, err
+	}
+	holdCheck := w.holdsCheck(mayHoldCheck)
+	var reason string
+	if w.idleReleaseOff {
+		reason = podWaitWithNoReleaseWords(issue, pod, role, made, holdCheck)
+	} else {
+		reason = podWaitDeclinedWords(issue, pod, role, made, w.decline, holdCheck)
+	}
+	return record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: reason}, holdCheck, nil
+}
+
+// readPodStartWait leaves a walk-owned pod to the walk. Otherwise the same
+// decline that protects the workspace controls both a start and a held check's probe.
+func (r *outbox) readPodStartWait(ctx context.Context, issue string, role claim.Role, pod string) (podStartWait, error) {
 	claims, err := r.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
-		return notice, false, fmt.Errorf("read the claims of %s for the wait of its %s: %w", issue, role, err)
+		return podStartWait{}, fmt.Errorf("read the claims of %s for the wait of its %s: %w", issue, role, err)
 	}
 	_, byIssue := r.supervisor.podUpdateGroups(claims)
 	group := byIssue[issue]
 	hold, stands, err := r.supervisor.store.PausePodHoldOf(ctx, r.dispatchProject, issue)
 	if err != nil {
-		return notice, false, fmt.Errorf("read the pause's hold of the pod of %s for the wait of its %s: %w", issue, role, err)
+		return podStartWait{}, fmt.Errorf("read the pause's hold of the pod of %s for the wait of its %s: %w", issue, role, err)
 	}
 	var holds podHolds
 	if stands {
 		holds = podHolds{hold}.lacked(issue, r.supervisor.deps.Runtime)
 	}
 	if ownership, _ := walkOwnsPod(group, holds.held()); ownership != walkOwnsNoPod {
-		return notice, false, nil
+		return podStartWait{}, nil
 	}
 	if !r.idleReleases {
-		return record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role,
-			Reason: podWaitWithNoReleaseWords(issue, pod, role, made, mayHoldCheck)}, mayHoldCheck, nil
+		return podStartWait{idleReleaseOff: true}, nil
 	}
 	declined, err := r.supervisor.store.IdleDeclineOf(ctx, r.project, issue)
 	if err != nil {
-		return notice, false, fmt.Errorf("read the decline of the pod of %s for the wait of its %s: %w", issue, role, err)
+		return podStartWait{}, fmt.Errorf("read the decline of the pod of %s for the wait of its %s: %w", issue, role, err)
 	}
-	held := r.podlessDeclineHold(issue, pod, claims, declined)
-	if held == workflow.IdleHoldNone {
-		return notice, false, nil
-	}
-	holdCheck = mayHoldCheck && (held == workflow.IdleHoldUnownedUnpushedWork || held == workflow.IdleHoldUnownedWorkspaceNoReader)
-	return record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role,
-		Reason: podWaitDeclinedWords(issue, pod, role, made, held, holdCheck)}, holdCheck, nil
+	return podStartWait{decline: r.podlessDeclineHold(issue, pod, claims, declined)}, nil
 }
 
 // podlessDeclineHold is the hold that declined, the decline on record of issue's pod, puts on pod
@@ -8310,8 +8314,8 @@ func (r *outbox) checkWake(ctx context.Context, row record.OutboxRow, payload re
 	return nil
 }
 
-// checkHoldCleared retries the probe on the same row while a real start would still fail.
-// A probe never sends a notice, creates a claim or opens a look.
+// checkHoldCleared retries the probe on the same row while the start would still be held.
+// It lets the normal start arrange automatic pod replacement once that hold clears.
 func (r *outbox) checkHoldCleared(ctx context.Context, key string, payload record.CheckWakeDue) (bool, error) {
 	if r.supervisor == nil {
 		return false, errors.New("cannot recheck the production check without a claim supervisor")
@@ -8356,11 +8360,17 @@ func (r *outbox) checkHoldCleared(ctx context.Context, key string, payload recor
 		if err != nil {
 			return false, err
 		}
-		_, made, err := r.missingStartPodRole(ctx, *issue, slot, check.Role)
+		pod, made, err := r.missingStartPodRole(ctx, *issue, slot, check.Role)
 		if err != nil {
 			return false, err
 		}
-		blocked = made != ""
+		if made != "" {
+			w, err := r.readPodStartWait(ctx, key, check.Role, pod)
+			if err != nil {
+				return false, err
+			}
+			blocked = w.holdsCheck(!record.InWorkflow(*issue))
+		}
 	}
 	if !blocked {
 		return true, nil

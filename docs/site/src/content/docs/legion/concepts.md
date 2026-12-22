@@ -1323,8 +1323,9 @@ A message changes no check, look identifier, next-look time, bound or verdict an
 At the named time, Legion sends the next look to the role the check records.
 It starts that role if needed. It sends no look to another role.
 If a closed tree or a pod that needs operator action prevents the start, Legion tells the controller once for that check.
-At each ordinary retry time, Legion checks whether the role can start. It does not open a look while the condition still blocks the start.
-When the condition clears, the next retry opens a look. The check still tries its last look at its bound.
+At each ordinary retry time, Legion checks whether the same condition still holds without opening a look.
+When it clears, the next retry opens a look. The start can use the usual wait for automatic pod replacement.
+The check still tries its last look at its bound.
 A time less than 60 seconds ahead becomes 60 seconds ahead.
 A time at or after the check's own bound starts no look of its own, because the look at that bound already stands.
 Nothing else starts a look of an open check: no deploy run, no Dispatch `issue.deployed`, no Dispatch build and
