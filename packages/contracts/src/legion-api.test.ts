@@ -394,6 +394,14 @@ const schemas: Record<string, z.ZodType> = {
   "phase-backward.json": LegionEmptyResponse,
   "phase-retry.json": LegionEmptyResponse,
   "signoff.json": LegionEmptyResponse,
+  // The refusals a sign-off's place meets (contract entry 20261222035525 sign-off-place), each
+  // written by internal/api's TestASignOffOfATaskThatAcceptsTwiceNamesItsAcceptanceGolden from what
+  // the route answers a task that accepts twice and stands at its last acceptance: a sign-off that
+  // names no place (400 PLACE_REQUIRED) and one that names the first acceptance (409
+  // SIGNOFF_STALE_ENTRY). `packages/pi-legion/src/tools-daemon-restart.test.ts` answers the
+  // `legion` tool's sign_off with them.
+  "signoff-place-required.json": LegionErrorResponse,
+  "signoff-place-stale.json": LegionErrorResponse,
   "root-close.json": LegionEmptyResponse,
   "child-rerun.json": LegionEmptyResponse,
   "review-assign.json": LegionEmptyResponse,

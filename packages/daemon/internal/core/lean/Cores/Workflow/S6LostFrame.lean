@@ -343,8 +343,8 @@ theorem Lw.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} 
 
 theorem Lw.spend {st : Stepping} {r : Report} (h : Lw W st) : Lw W (spend st r) := h
 
-theorem Lw.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {c : String} {pr : PullRequest} (h : Lw W st) :
-    Lw W (tellPullRequestAtAnotherHead st t c pr) := by
+theorem Lw.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {row : Row} {pr : PullRequest} (h : Lw W st) :
+    Lw W (tellPullRequestAtAnotherHead st t row pr) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' lw_step
 
@@ -713,7 +713,7 @@ set_option maxHeartbeats 2000000 in
 theorem pullRequestEvent_lwKept (s : State) (t : Core.Time) (p : PullRequestEvent) :
     LwKept s (pullRequestEvent s t p) := by
   have h0 : Lw s.lostWorkers { s, effects := [], «at» := t } := lw_init s t
-  unfold pullRequestEvent
+  ok_unfold [Workflow.pullRequestEvent]
   simp only [id_pure, id_run]
   repeat' split
   all_goals first

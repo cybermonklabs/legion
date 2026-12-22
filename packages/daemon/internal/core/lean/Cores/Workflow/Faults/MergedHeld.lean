@@ -103,9 +103,9 @@ theorem facts :
 /-- The literal rule 14c refuses nothing on a pull request merged at another head. -/
 theorem refutes_attestation : ¬ SettledRefusalRule literalAttestationOf := by
   intro h
-  obtain ⟨-, -, -, -, -, hI, hS, -, -, -, hcode⟩ := facts
+  obtain ⟨-, -, -, -, -, -, hS, -, -, -, hcode⟩ := facts
   have := (h otherHead (Case.task otherHead implementer) (Case.row otherHead implementer)
-    (Case.entry otherHead implementer) implementer true false).mpr ⟨rfl, hI, hS⟩
+    (Case.entry otherHead implementer) implementer true false).mpr ⟨rfl, by decide +kernel, hS⟩
   rw [hcode] at this
   exact absurd this (by decide)
 

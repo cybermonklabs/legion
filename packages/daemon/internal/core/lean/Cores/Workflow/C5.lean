@@ -1547,7 +1547,7 @@ macro "start_pass" : tactic => `(tactic| (
         exact hXw _ _ x hx))
 
 theorem Ok.tellPullRequestAtAnotherHead {s : State} {e : Event} {A : List Applied} {st : Stepping} {t : Task}
-    {c : String} {pr : PullRequest} (h : Ok s e A st) : Ok s e A (tellPullRequestAtAnotherHead st t c pr) := by
+    {row : Row} {pr : PullRequest} (h : Ok s e A st) : Ok s e A (tellPullRequestAtAnotherHead st t row pr) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' ok_step
 
@@ -3546,6 +3546,12 @@ theorem Ok.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff
 set_option maxHeartbeats 1000000 in
 theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest) :
     Good s e (pullRequestEvent s t e.pullRequest).2 := by
+  have found_of_guard
+      (h : ¬ ((!((taskIndex s.tasks e.pullRequest.task).2) ||
+        stepsPassed (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default)) = true)) :
+      (taskIndex s.tasks e.pullRequest.task).2 = true := by
+    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Decidable.not_not] at h
+    simpa only [Bool.not_eq_false] using h.1
   unfold pullRequestEvent
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
     Id.run_bind, id_pure, id_run]
@@ -3555,13 +3561,13 @@ theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest) :
     | (with_reducible exact good_nil)
     | (with_reducible show Good _ _ (moveOn _ _ _ _ _).effects
        exact (Ok.moveOn (ok_update (ok_initPull t he (by simp_all)) (C5Frames.lines_refl s))
-        (movesOn_pull he (by simp_all) (by simp_all) _ rfl)).good)
+        (movesOn_pull he (by simp_all) (found_of_guard (by assumption)) _ rfl)).good)
     | (with_reducible show Good _ _ (applyOnMain _ _ _ _ _ _ _).effects
        exact (Ok.applyOnMain (ok_initPull t he (by simp_all))
-        (movesOn_pull he (by simp_all) (by simp_all) _ rfl)).good)
+        (movesOn_pull he (by simp_all) (found_of_guard (by assumption)) _ rfl)).good)
     | (with_reducible show Good _ _ (endHold _ _ _ _).effects
        exact (Ok.endHold (ok_initPull t he (by simp_all))
-        (endsHold_pull he (by simp_all) (by simp_all) (settled_states (by assumption)) _ rfl)).good)
+        (endsHold_pull he (by simp_all) (found_of_guard (by assumption)) (settled_states (by assumption)) _ rfl)).good)
     | (with_reducible show Good _ _ (tellPullRequestAtAnotherHead _ _ _ _).effects
        exact (Ok.tellPullRequestAtAnotherHead (ok_initPull t he (by simp_all))).good)
     | exact good_nil

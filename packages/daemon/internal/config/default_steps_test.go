@@ -92,6 +92,15 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 		t.Fatalf("DefaultSteps = %+v, want %+v", got, want)
 	}
 
+	cfg, err = Load(writeConfigFile(t, defaultStepsFile("{default_steps: [implementer, implementer, reviewer]}")), noEnv)
+	if err != nil {
+		t.Fatalf("Load([implementer, implementer, reviewer]): %v", err)
+	}
+	want = []plan.Step{{Role: "implementer"}, {Role: "implementer"}, {Role: "reviewer"}}
+	if got := cfg.Projects["ACME"].DefaultSteps; !reflect.DeepEqual(got, want) {
+		t.Fatalf("DefaultSteps = %+v, want %+v", got, want)
+	}
+
 	// The owner's acceptance may stand before the implementer and again last.
 	cfg, err = Load(writeConfigFile(t, defaultStepsFile("{default_steps: [acceptance:owner, implementer, reviewer, acceptance:owner]}")), noEnv)
 	if err != nil {
@@ -123,6 +132,8 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 			refusal: "projects.ACME.default_steps: step 2 of task default names the role checker, " + legions},
 		{name: "a review before the last implementation step", value: "[reviewer, implementer, tester]",
 			refusal: "projects.ACME.default_steps: step 1 of task default names reviewer before step 2 (implementer), its last implementation step; a test or review there must run again at the final head." + yet},
+		{name: "a tester between implementations", value: "[implementer, tester, implementer, reviewer]",
+			refusal: "projects.ACME.default_steps: step 2 of task default names tester before step 3 (implementer), its last implementation step; a test or review there must run again at the final head." + yet},
 		{name: "a cause of each check", value: "[checker, reviewer]",
 			refusal: "projects.ACME.default_steps: task default has no step implementer and needs no task, so its steps have no work to read." + yet +
 				" step 1 of task default names the role checker, " + legions},

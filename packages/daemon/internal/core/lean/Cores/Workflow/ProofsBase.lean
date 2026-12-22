@@ -805,8 +805,8 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
       (w : StepRecord) : Reach s t r st → Reach s t r (settleRound st ti row before at' c n w)
   | lateReview {st : Stepping} (ti : Nat) (entry : Int64) (c : Handoff) (row : Row) : Reach s t r st →
       Reach s t r (tellLateReview st ti entry c row)
-  | pullRequest {st : Stepping} (T : Task) (commit : String) (pr : PullRequest) : Reach s t r st →
-      Reach s t r (tellPullRequestAtAnotherHead st T commit pr)
+  | pullRequest {st : Stepping} (T : Task) (row : Row) (pr : PullRequest) : Reach s t r st →
+      Reach s t r (tellPullRequestAtAnotherHead st T row pr)
   | ite {a b : Stepping} {p : Prop} [Decidable p] : Reach s t r a → Reach s t r b → Reach s t r (if p then a else b)
 
 /-- The output of a taken report: some stepping rule 17 reaches, after the attestations settle. -/
@@ -867,14 +867,6 @@ theorem Reach.base' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (ro
 theorem Reach.plain' {s : State} {t : Core.Time} {r : Report} {st : Stepping} {f : Effect} (h : Reach s t r st)
     (hq : Quiet f) : Reach s t r (emit st f).2 := Reach.plain f hq h
 
-theorem Reach.implementationPullRequest {s : State} {t : Core.Time} {r : Report} {st : Stepping}
-    {T : Task} {phase : Phase} {row : Row} {pr : PullRequest} (h : Reach s t r st) :
-    Reach s t r (tellImplementationAtAnotherHead st T phase row pr) := by
-  unfold tellImplementationAtAnotherHead
-  split
-  · exact Reach.pullRequest _ _ _ h
-  · exact Reach.plain' h (quiet_of rfl)
-
 theorem RefusedLater.left {s : State} {r : Report} (h : ¬ RefusedLater s r) (hc : ¬ Current s r) :
     leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := by
   simp only [RefusedLater, not_or] at h
@@ -894,7 +886,6 @@ elab "reach_step" : tactic => do
     | some ``Workflow.settleRound => `(tactic| apply Reach.settleRound)
     | some ``Workflow.tellLateReview => `(tactic| apply Reach.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead => `(tactic| apply Reach.pullRequest)
-    | some ``Workflow.tellImplementationAtAnotherHead => `(tactic| apply Reach.implementationPullRequest)
     | some ``Workflow.keepAttestations => `(tactic| apply Reach.keep)
     | some ``Workflow.mergerCompleted => `(tactic| apply Reach.merger)
     | some ``ite => `(tactic| apply Reach.ite)

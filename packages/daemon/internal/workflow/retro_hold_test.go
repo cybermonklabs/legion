@@ -637,7 +637,7 @@ func checkerParent(t *testing.T, child, todaysLine bool) (*pgxpool.Pool, *Engine
 	if todaysLine {
 		walksTodaysLine(t, pool, root.Key, root.Generation)
 	}
-	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+	stepReportsAt(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1", stepRootHead)
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
 	stepVerdict(t, pool, engine, root.Key, "checker", "pass", "All clear.")
 	return pool, engine

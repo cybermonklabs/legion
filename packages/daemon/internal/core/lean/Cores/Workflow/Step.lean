@@ -918,9 +918,9 @@ def signedOff (s : State) (t : Task) : Bool :=
     (rowAt s.rows t.id t.«at» step.role).completed != 0
 
 /-- The report the sign-off of `t`'s acceptance hands on: the report of the step before it, the step the owner
-accepted, read as `lastReport` reads a step's report; none where the acceptance is `t`'s first step, as on the line of
-a task that implements nothing whose one step is the owner's acceptance (Go's `acceptedReport`,
-`core/workflow/settle.go`). -/
+accepted, read as `lastReport` reads a step's report, the record that holds it included; none where the acceptance is
+`t`'s first step, as on the line of a task that implements nothing whose one step is the owner's acceptance (Go's
+`acceptedReport`, `core/workflow/settle.go`). -/
 def acceptedReport (s : State) (t : Task) : Handoff :=
   let place := t.«at» - 1
   let (step, before) := stepAt t place
@@ -1035,6 +1035,8 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
     return (st.s, [])
   let t := s.tasks.getD ti default
   let stands := standing t
+  if stands != Implementing && stands != StepPhase then
+    return (st.s, [])
   -- The row of the step t stands at, as the settle reads it, and that step's run: another step's completion moves no
   -- step.
   let row := stepRow s t
@@ -1064,7 +1066,7 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
                            verdict := row.verdict, summary := row.summary, body := row.report,
                            record := row.record } ended worked
   else if p.tells && pr.state == PullRequestOpen then
-    st := tellImplementationAtAnotherHead st t stands row pr
+    st := tellPullRequestAtAnotherHead st t row pr
   return (st.s, st.effects)
 
 /-- The task `id` runs at `place` and waits for nothing: the one case where a report behind its role's entry sends
@@ -1278,7 +1280,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     st := moveOn st ti carried ended worked
   else if implementationCompletion t stands r.verdict then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellImplementationAtAnotherHead st t stands row pr
+      st := tellPullRequestAtAnotherHead st t row pr
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
@@ -1461,15 +1463,13 @@ def earlierFrom («at» : Int64) (to : Phase) : List LineStep → Int64 → List
   | [], _ => []
   | step :: rest, p => (if step.phase == to && 0 < p && p < «at» then [p] else []) ++ earlierFrom «at» to rest (p + 1)
 
-/-- Go's `backwardPlace`: the one place of `t`'s line before the place it stands at that runs as `to`, 0 for none:
-none where `t` stands at no place of `stands`, none where no earlier place runs as `to`, and none where more than one
-does, whose two nearest, the lower first, it answers where `to` is step. -/
+/-- A repeated destination phase is ambiguous. Return its two nearest earlier places in plan order. -/
 def backwardPlace (t : Task) (stands to : Phase) : Int64 × List Int64 :=
   if !(stepAt t t.«at»).2 || (stepAt t t.«at»).1.phase != stands then (0, [])
   else
     let found := earlierFrom t.«at» to t.line 1
     if found.length == 1 then (found.headD 0, [])
-    else if found.length >= 2 && to == StepPhase then (0, found.drop (found.length - 2))
+    else if found.length >= 2 then (0, found.drop (found.length - 2))
     else (0, [])
 
 /-- Go's `backwardReturnFits`: the step `n` a move back names is an earlier step of `t`, which stands at a step of a
@@ -1565,7 +1565,7 @@ def backwardGuard (s : State) (b : Backward) (ti : Nat) (target : Int64) (two : 
     .refused
       { status := 409, code := "BACKWARD_REFUSED",
         words := backwardTwoWords t.id s.issue (two.headD 0) (stepWord (stepAt t (two.headD 0)).1) (two.getLastD 0)
-          (stepWord (stepAt t (two.getLastD 0)).1) stands (theRoles roles) }
+          (stepWord (stepAt t (two.getLastD 0)).1) stands b.to (theRoles roles) }
   else if target == 0 && two.length != 2 then
     .refused { status := 409, code := "BACKWARD_REFUSED", words := backwardUnservedWords stands b.to b.role s.issue }
   else if !roles.contains b.role then
