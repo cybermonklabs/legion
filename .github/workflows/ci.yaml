@@ -1,5 +1,5 @@
-# Pull requests build affected targets and run affected small tests. Main and the merge train run
-# small, medium, and large tests. The nightly run checks enormous targets on main.
+# Pull requests build affected targets and run affected small tests. Main and the merge train
+# run the full suite and use remote execution when the deployment configures an executor.
 name: CI
 
 on:
@@ -9,8 +9,6 @@ on:
     branches:
       - main
       - 'automation/merge-bot/**'
-  schedule:
-    - cron: '17 2 * * *'
   workflow_dispatch:
     inputs:
       labels:
@@ -26,6 +24,9 @@ jobs:
     runs-on: ubuntu-24.04
     cache-mode: none
     timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,7 +46,7 @@ jobs:
             kind=pull-request
           else
             kind=merged-range
-            if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
               anchor=HEAD^
             elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
               anchor=$PUSH_BEFORE
@@ -67,10 +68,14 @@ jobs:
           bazel-diff: ${{ github.event_name == 'pull_request' }}
           host-go: 'true'
           export-go-env: 'true'
-          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
-          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
-          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
-          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          cache-r2-endpoint: ${{ (github.event_name != 'push' || vars.BAZEL_REMOTE_EXECUTOR == '') && secrets.LEGION_CACHE_R2_ENDPOINT || '' }}
+          cache-r2-bucket: ${{ (github.event_name != 'push' || vars.BAZEL_REMOTE_EXECUTOR == '') && secrets.LEGION_CACHE_R2_BUCKET || '' }}
+          cache-r2-access-key-id: ${{ (github.event_name != 'push' || vars.BAZEL_REMOTE_EXECUTOR == '') && secrets.LEGION_CACHE_R2_ACCESS_KEY_ID || '' }}
+          cache-r2-secret-access-key: ${{ (github.event_name != 'push' || vars.BAZEL_REMOTE_EXECUTOR == '') && secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY || '' }}
+
+      - name: Start the isolated Docker service for local tests
+        if: github.event_name == 'push'
+        run: bash bazel/tools/test-docker.sh start >> "$GITHUB_ENV"
 
       - name: Select affected targets with bazel-diff
         if: github.event_name == 'pull_request'
@@ -107,8 +112,12 @@ jobs:
         timeout-minutes: 20
         env:
           TEST_LABELS: ${{ inputs.labels }}
+          BAZEL_REMOTE_EXECUTOR: ${{ github.event_name == 'push' && vars.BAZEL_REMOTE_EXECUTOR || '' }}
+          BAZEL_REMOTE_INSTANCE: ${{ github.event_name == 'push' && vars.BAZEL_REMOTE_INSTANCE || '' }}
+          BAZEL_REMOTE_AUDIENCE: ${{ github.event_name == 'push' && vars.BAZEL_REMOTE_AUDIENCE || '' }}
+          BAZEL_REMOTE_CA_CERTIFICATE: ${{ github.event_name == 'push' && vars.BAZEL_REMOTE_CA_CERTIFICATE || '' }}
         run: |
-          set -euxo pipefail
+          set -euo pipefail
           mkdir -p "$BEP_DIR"
           .github/scripts/ci-oom-kills.sh > "$RUNNER_TEMP/oom-kills-before"
           registry_mode=head
@@ -149,12 +158,29 @@ jobs:
             done
             bazel test "${bazel_flags[@]}" --nocache_test_results \
               --build_event_json_file="$BEP_DIR/bep.json" "${labels[@]}"
-          elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-            bazel test //... "${bazel_flags[@]}" --build_tests_only \
-              --test_size_filters=enormous --build_event_json_file="$BEP_DIR/bep.json"
           else
-            bazel test //... "${bazel_flags[@]}" \
-              --test_size_filters=small,medium,large --build_event_json_file="$BEP_DIR/bep.json"
+            if [[ -n "$BAZEL_REMOTE_EXECUTOR" ]]; then
+              if [[ ! "$BAZEL_REMOTE_EXECUTOR" =~ ^grpcs://([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)(:[0-9]+)?$ ]]; then
+                echo 'The remote executor must be a TLS gRPC endpoint with a DNS name.' >&2
+                exit 2
+              fi
+              host=${BASH_REMATCH[1]}
+              : "${BAZEL_REMOTE_INSTANCE:?Set the remote instance.}"
+              : "${BAZEL_REMOTE_AUDIENCE:?Set the GitHub identity token audience.}"
+              : "${BAZEL_REMOTE_CA_CERTIFICATE:?Set the public CA certificate.}"
+              ca=$(mktemp "$RUNNER_TEMP/bazel-ca.XXXXXXXX.pem")
+              trap 'rm -f -- "$ca"' EXIT
+              printf '%s\n' "$BAZEL_REMOTE_CA_CERTIFICATE" > "$ca"
+              bazel_flags+=(--config=remote
+                --platforms=//bazel/remote:linux_x86_64
+                --extra_execution_platforms=//bazel/remote:linux_x86_64
+                "--remote_executor=$BAZEL_REMOTE_EXECUTOR" "--remote_cache=$BAZEL_REMOTE_EXECUTOR"
+                "--remote_instance_name=$BAZEL_REMOTE_INSTANCE" "--tls_certificate=$ca"
+                "--credential_helper=$host=$PWD/.github/scripts/ci-bazel-oidc.py"
+                --credential_helper_cache_duration=60s
+                --nobuild_event_json_file_path_conversion)
+            fi
+            bazel test //... "${bazel_flags[@]}" --build_event_json_file="$BEP_DIR/bep.json"
           fi
 
       - name: Collect test reports
@@ -282,3 +308,7 @@ jobs:
           path: ${{ runner.temp }}/bazel-bep/
           retention-days: 14
           if-no-files-found: warn
+
+      - name: Stop the isolated Docker service
+        if: always() && github.event_name == 'push'
+        run: bash bazel/tools/test-docker.sh stop

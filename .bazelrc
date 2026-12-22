@@ -98,8 +98,14 @@ build:remote --keep_going
 # An action the executor refuses fails; it never runs on the client, whose machine is not the one
 # the test asked for.
 build:remote --noremote_local_fallback
+# The runner's sandbox rc otherwise puts only local strategies in this list. A test marked
+# no-remote-exec uses the local sandbox; a remote action that fails never falls back to it.
+build:remote --spawn_strategy=remote,worker,linux-sandbox,local
+build:remote --noremote_upload_local_results
+build:remote --remote_max_connections=4
+build:remote --remote_max_concurrency_per_connection=64
 # Of the executor's outputs, the client fetches the test logs alone.
-build:remote --remote_download_regex=.*testlogs/.*
+build:remote --remote_download_regex=.*testlogs/.*/test[.](log|xml)$
 build:remote --experimental_remote_merkle_tree_cache
 build:remote --remote_timeout=120s
 build:remote --remote_retries=3

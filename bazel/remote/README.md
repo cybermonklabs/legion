@@ -23,6 +23,25 @@ It holds:
 
 Keep the file outside this checkout: every file of the checkout is an input of the tests that read the whole tree.
 
+## GitHub Actions
+
+Pull requests build and test on the GitHub runner. Pushes to `main` and merge-train branches run
+the full suite, including the largest tests. They use remote execution only when
+`BAZEL_REMOTE_EXECUTOR` is set.
+
+Set these repository variables to enable it:
+
+- `BAZEL_REMOTE_EXECUTOR`: the externally reachable `grpcs://` endpoint for execution and caching.
+- `BAZEL_REMOTE_INSTANCE`: the remote execution instance this repository uses.
+- `BAZEL_REMOTE_AUDIENCE`: the audience the service expects in the GitHub token.
+- `BAZEL_REMOTE_CA_CERTIFICATE`: the public PEM certificate that signs the service certificate.
+
+The service must accept tokens only from the configured repository and workflow on the allowed
+push refs. Bazel's credential helper requests a short-lived token for that service alone. Do not
+put credentials or private endpoints in repository variables; workflow logs and build artifacts
+can expose their values. Docker and user-namespace tests marked `no-remote-exec` run on the
+GitHub runner even when the executor is enabled.
+
 ## The platforms and the property sets
 
 `//bazel/remote:linux_x86_64` and `//bazel/remote:linux_arm64` set the execution properties `OSFamily=linux` and `arch`, `x86_64` or `arm64`.
