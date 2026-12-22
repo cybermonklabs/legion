@@ -9,7 +9,7 @@ load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_OTHER_STEP_SPECS")
 load(":e2e/import-closure.bzl", "e2e_import_closure")
-load(":e2e/population.bzl", "e2e_population")
+load(":e2e/population.bzl", "FULL_STUB_PROJECTS", "e2e_population")
 load(":e2e-data-consumers.bzl", "check_e2e_data_consumers")
 load(":web_build.bzl", "dispatch_web_build")
 
@@ -1116,9 +1116,6 @@ _REAL_BROWSER_DATA = [
 # the wait at most 3 s, where the default's window is 15 s (e2e/witness/recheck.ts).
 _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
 
-# The stub projects the full-lane runner selects (dispatch-browser-shard-suite.sh).
-_FULL_STUB_PROJECTS = ["stub", "stub-phone", "stub-layout"]
-
 # The group targets, e2e_full_shard_<n>, one a group. Each runs its group with four Playwright
 # workers (cpu:4; exclusive runs it alone in its leg). browser: the browser image's container
 # class. e2e-lane and e2e-shard: the identity ci-ok's browser row reader expects its records under,
@@ -1151,7 +1148,7 @@ _FULL_STUB_PROJECTS = ["stub", "stub-phone", "stub-layout"]
             glob(
                 [
                     "e2e/__recordings__/%s/%s/**" % (project, spec[4:-len(".stub.e2e.ts")])
-                    for project in _FULL_STUB_PROJECTS
+                    for project in FULL_STUB_PROJECTS
                     for spec in group["specs"]
                 ],
                 allow_empty = True,

@@ -483,6 +483,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/bare-references.e2e.ts",
             "e2e/conversation.e2e.ts",
             "e2e/document-table-edit.e2e.ts",
+            "e2e/file-views-base.e2e.ts",
             "e2e/rich-list-tab.e2e.ts",
         ],
     },
