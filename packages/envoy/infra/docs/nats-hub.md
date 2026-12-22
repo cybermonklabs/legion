@@ -8,6 +8,27 @@ component its providers, and write a host's NATS seed is in [the module's README
 instead of one VM: [The clustered hub](#the-clustered-hub-gcpclusterednatshub), at the end of this
 document, says how it differs in running, updating and watching it.
 
+## Purging the notification stream
+
+Use `envoy-dispatch ci-purge --token-file <file> --seq <n>` or `--all` to purge
+`ENVOY_NOTIFICATIONS`, under a writer hold (`envoy-infra hold`, while the hold row reads `held`).
+The command connects as the deployment's operator, the `BROKER_NATS_SERVICES`
+entry of kind `operator`: it presents the operator's platform identity token, read once from
+`<file>`, as the password of the user `service`, and takes its replies under the operator's inbox
+prefix, `_INBOX_envoy._operator`. The auth service answers with `natsgrant.Operator` of the hold's
+phase. Only `held` holds the stream's stored-message get and its purge: outside a hold the command
+fails with the server's permissions violation on the get, before it writes a gap row or purges.
+Dispatch's own user holds neither the purge nor the delete of `dispatch-ci`. A hub without the auth
+service admits no such token. Before purging, the command records one gap row in Dispatch's
+database, from the first `dispatch-ci` message above its acknowledgement floor to the purge's last
+sequence. It needs `DATABASE_URL` and the hub's NATS URLs. That span may hold messages already
+acknowledged out of order, since NATS does not report those message identities. Do not replace
+the stream or change the `dispatch-ci` consumer while the command runs:
+its identity recheck and purge are not atomic. It is the only purge that writes gap rows; the one
+other documented purge of the stream, `legacy-subjects-purge.sh`
+(`packages/envoy/scripts/README.md`), removes only old-form subjects of the rename, each by its
+literal subject, none under `dispatch-ci`'s filters.
+
 ## What `gcp:NatsHub` deploys
 
 A hub whose `hostname` is `<h>` registers these resources, each a child of the hub and named after
@@ -160,10 +181,8 @@ It refuses:
   `WebhookListenerHostPermissions(listenerMachineId)`: the same set, which may also publish
   GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, and read and
   create the `ENVOY_CI_EVENTS` stream and ClickHouse's durable on it, `clickhouse-ci`. Every other
-  set denies GitHub's lane, and every other set
-  but `DispatchPermissions` the CI lane, so the server refuses every GitHub event a webhook
-  listener publishes as a user without the flag, its webhook deliveries, its CI settlements and
-  its CI-lane publishes alike.
+  set but `DispatchPermissions` denies GitHub's lane and the CI lane, so the server refuses a
+  webhook listener's publishes as a user without the flag, unless it holds Dispatch's grant.
 - `dispatchMachineId`: the user shared by `envoy-dispatch` and the listener beside it, granted
   `DispatchPermissions(dispatchMachineId)`. Give it that listener's `machineId`, since the set
   names its durable consumer and queue group. A `gcp:Dispatch` given `natsAudience` needs no such
@@ -295,8 +314,9 @@ listener refuses the same `%` and length at start. The refusal names the field i
 two listeners on one durable and queue group, so the later one is refused, as
 `users[2]: dispatchMachineId gives the same durable name as users[0].machineId` or
 `… as the hub's own listener`. Every `dispatchMachineId` user also binds Dispatch's fixed durables
-`delivery-events`, `delivery-jobs` and `legion-state-events`, so a second one is refused the same
+`delivery-events`, `delivery-jobs`, `legion-state-events` and `dispatch-ci`, so a second one is refused the same
 way, as `users[3]: dispatchMachineId gives the same durable name as users[2].dispatchMachineId`.
+Dispatch creates `dispatch-ci` itself and its grant does not permit deleting it.
 So a machine's credential is rotated in its single entry, never beside it: the consumer declares
 a new secret, empty (see [Making a seed](../README.md#making-a-seed)); `envoy-infra seed generate`
 writes the new seed into it (it refuses a secret that does not exist or already holds a version);

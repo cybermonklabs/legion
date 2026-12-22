@@ -11,7 +11,7 @@ that run's entry), so it was neither done nor returned: it waited forever.
 
 The plant puts that rule back as a whole step: `stepPass pass` is the copy's `step` with the settle's last pass a
 parameter; over the copy's pass `returnLacking` it is the copy's step (`stepPass_copy`, by `rfl`; `returnLacking` is
-called only in `settle`, `Step.lean:1015`), and the plant `stepWith` is `stepPass lackingPass` (`lackingPass` copied here
+called only in `settle`, `Step.lean:1495`), and the plant `stepWith` is `stepPass lackingPass` (`lackingPass` copied here
 with its case `lackingCase`, `UnreadRules.lean:166-187`, since `UnreadRules` imports `Proofs`).
 
 The fact, on #9982's fixture (`Witnesses/OwnHeadRead.lean`, copied here with the running steps known): `a` done at
@@ -22,7 +22,7 @@ generation, which carries the plan and no run (`EngineWrite.readmit`, `Witnesses
 
 - `refutes : ¬ FactKeepsProgress stepWith`: from `before`, which keeps `Inv` and `Kept` (no evidence, `kept_empty`),
   the fact leaves `c` open with no next move (`stuck`): passed, no run, so no read can be asked (`unreadable`,
-  `Attest.lean:816-817`), nothing it waits for.
+  `Attest.lean:832-833`), nothing it waits for.
 - `control`: the copy's `step` on the same fact returns `c` to its implementation step, its start owed (M1).
 -/
 
@@ -51,13 +51,13 @@ def lackingPass (st : Stepping) : Stepping := Id.run do
       st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
   return st
 
-/-- `settle` (`Step.lean:1013-1016`) with its last pass `pass`. -/
+/-- `settle` (`Step.lean:1493-1496`) with its last pass `pass`. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
   let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations (releaseVerifying st)) none)))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:1024-1035`) over `settlePass pass`. -/
+/-- `step` (`Step.lean:1503-1518`) over `settlePass pass`. -/
 def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
@@ -69,6 +69,9 @@ def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × L
   else if e.kind == EventSettle then settlePass pass s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
+  else if e.kind == EventBackward then backward s e.«at» e.backward
+  else if e.kind == EventRetry then retry s e.«at» e.retry
+  else if e.kind == EventWorkerLost then workerLost s e.«at» e.workerLost
   else (s, [])
 
 /-- Over the copy's last pass, `stepPass` is the copy's step: it differs from it in that pass alone. -/

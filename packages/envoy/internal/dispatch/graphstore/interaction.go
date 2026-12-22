@@ -33,11 +33,14 @@ const (
 	AttributeSource = "source"
 )
 
-// SourceGoingRequests is the source every interaction node this build writes holds: a run of the
-// command bar, which going_requests projects. The sweep states such a node gone once its run is
-// more than an hour old (api's sweepGoingRequests), and reads the value to leave alone an
-// interaction node of any other source, which a later release writes.
+// SourceGoingRequests identifies a short answer, whose one-hour sweep leaves other sources alone.
 const SourceGoingRequests = "going_requests"
+
+// InteractionSourceAgentRun identifies a command-bar run, with one node per going_runs row.
+const InteractionSourceAgentRun = "going_runs"
+
+// AttributeConversation holds the first run's ID, or this run's ID when it starts a conversation.
+const AttributeConversation = "conversation"
 
 // RowlessRunSQL is true of the graph_nodes row n that is an interaction node of the source
 // going_requests (SourceGoingRequests), not gone, whose run's going_requests row is no longer
@@ -93,24 +96,57 @@ type Interaction struct {
 // Every fact is made by the author, at the moment the run was asked, and caused by no event: a
 // run appends none.
 func InteractionFacts(run Interaction) ([]Node, []Tuple) {
-	authors, authored, _ := AuthorFacts(KindInteraction, run.ID, run.Author, run.At, NoEvent)
-	attributes := InteractionAttributes{
+	return interactionFacts(run.ID, run.Author, run.Project, run.At, InteractionAttributes{
 		Words: run.Words, EndsAt: run.EndsAt.UTC().Format(time.RFC3339Nano), Source: SourceGoingRequests,
-	}
+	})
+}
+
+// AgentInteraction is the graph projection of a going_runs row. It carries neither the request
+// text nor the streamed frames.
+type AgentInteraction struct {
+	ID           string
+	Author       model.Actor
+	Project      string
+	Conversation string
+	At           time.Time
+}
+
+// AgentInteractionFacts records a private run node, its author, and the source and conversation
+// value tuples. It uses the creation time of the run and no source event.
+func AgentInteractionFacts(run AgentInteraction) ([]Node, []Tuple) {
+	return interactionFacts(run.ID, run.Author, run.Project, run.At, InteractionAttributes{
+		Source: InteractionSourceAgentRun, Conversation: run.Conversation,
+	})
+}
+
+// AgentRunAuthor returns the person the run row names, independent of the original credential.
+func AgentRunAuthor(login string) model.Actor {
+	return model.Actor{Kind: "user", ID: model.CanonicalLogin(login), Proven: true}
+}
+
+// AgentRunSweepWriter identifies the system actor that expires a command-bar run.
+func AgentRunSweepWriter() model.Actor {
+	return model.Actor{Kind: "system", ID: "going-sweep"}
+}
+
+func interactionFacts(id string, author model.Actor, project string, at time.Time, attributes InteractionAttributes) ([]Node, []Tuple) {
+	authors, authored, _ := AuthorFacts(KindInteraction, id, author, at, NoEvent)
 	node := Node{
-		Kind: KindInteraction, ID: run.ID, Supertag: KindInteraction,
-		Visibility: VisibilityAuthor, State: StateLive, Project: run.Project,
-		Attributes: attributes,
-		MadeAt:     run.At, MadeBy: run.Author, SourceEvent: NoEvent,
+		Kind: KindInteraction, ID: id, Supertag: KindInteraction,
+		Visibility: VisibilityAuthor, State: StateLive, Project: project,
+		Attributes: attributes, MadeAt: at, MadeBy: author, SourceEvent: NoEvent,
 	}
-	// Each value its row carries, as a tuple of the node (AttributeTuples), in the order the
-	// interaction type declares them.
-	stated := []Tuple{
-		valueTupleOf(node, AttributeWords, attributes.Words),
-		valueTupleOf(node, AttributeEndsAt, attributes.EndsAt),
-		valueTupleOf(node, AttributeSource, attributes.Source),
+	var tuples []Tuple
+	if attributes.Source == InteractionSourceAgentRun {
+		tuples = make([]Tuple, 0, 2+len(authored))
+		tuples = append(tuples, valueTupleOf(node, AttributeSource, attributes.Source),
+			valueTupleOf(node, AttributeConversation, attributes.Conversation))
+	} else {
+		tuples = make([]Tuple, 0, 3+len(authored))
+		tuples = append(tuples, valueTupleOf(node, AttributeWords, attributes.Words),
+			valueTupleOf(node, AttributeEndsAt, attributes.EndsAt), valueTupleOf(node, AttributeSource, attributes.Source))
 	}
-	return append([]Node{node}, authors...), append(stated, authored...)
+	return append([]Node{node}, authors...), append(tuples, authored...)
 }
 
 // FrameWriter is who every frame value tuple is stated by: the server answering the run - the

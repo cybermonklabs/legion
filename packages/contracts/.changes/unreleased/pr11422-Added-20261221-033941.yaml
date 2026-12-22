@@ -1,0 +1,5 @@
+kind: Added
+body: Export the step fields used by the command and web page to record a pull request acceptance in the assignee’s name.
+time: 2026-12-21T03:39:41.329458292Z
+custom:
+    Issue: pr11422

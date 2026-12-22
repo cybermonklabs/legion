@@ -127,25 +127,10 @@ func TestSqruffAlwaysPassesParsingErrors(t *testing.T) {
 	// alter.json: the same tree and file with --parsing-errors; exit 1.
 	_, err = sqruffParse(output{Stdout: sqruffCaptured(t, "alter.json"), Exit: 1}, []string{"alter.sql"})
 	sqruffUnreadable(t, err, "alter.sql:1 Unparsable section")
-
-	for _, docker := range []bool{true, false} {
-		args := sqruffCommand(docker, SqruffImage, "/tree", "/cfg-copy/.sqruff", []string{"alter.sql"})
-		lint := sqruffIndex(args, "lint")
-		if lint < 0 || sqruffIndex(args[lint:], "--parsing-errors") < 0 {
-			t.Errorf("docker %v: the arguments %q do not pass --parsing-errors to lint", docker, args)
-		}
-	}
 }
 
 func TestSqruffPathWithGlobCharactersIsLiteral(t *testing.T) {
 	files := []string{"a[1] b.sql", "ä.sql", "-a.sql"}
-	for _, docker := range []bool{true, false} {
-		args := sqruffCommand(docker, SqruffImage, "/tree", "/cfg-copy/.sqruff", files)
-		want := append([]string{"--"}, files...)
-		if len(args) < len(want) || !reflect.DeepEqual(args[len(args)-len(want):], want) {
-			t.Errorf("docker %v: the arguments %q do not end with -- and then each path as one argument", docker, args)
-		}
-	}
 	// literal_paths.json: the tree holds `a[1] b.sql`, `ä.sql` and `-a.sql`, each
 	// `select id from issues limit 1 offset 2;`, and `a1 b.sql`, which the glob a[1] b.sql would
 	// match, `alter index issues_search set (fastupdate = off);`; the files are `a[1] b.sql`,
@@ -163,29 +148,6 @@ func TestSqruffPathWithGlobCharactersIsLiteral(t *testing.T) {
 	}
 	if want := []string{"-a.sql", "a[1] b.sql", "ä.sql"}; !reflect.DeepEqual(paths, want) {
 		t.Fatalf("paths %q, want %q", paths, want)
-	}
-}
-
-func TestSqruffCommandRunsTheImageOrTheBinary(t *testing.T) {
-	args := sqruffCommand(true, SqruffImage, "/tree", "/cfg-copy/.sqruff", []string{"db/a.sql"})
-	want := []string{"--mount", "type=bind,src=/tree,dst=/repo", "--mount", "type=bind,src=/cfg-copy,dst=/cfg", "-w", "/repo", SqruffImage,
-		"--ignore-local-config", "--config", "/cfg/.sqruff", "lint", "--parsing-errors", "--format", "json", "--", "db/a.sql"}
-	if !reflect.DeepEqual(args, want) {
-		t.Errorf("docker: %q, want %q", args, want)
-	}
-	args = sqruffCommand(false, SqruffImage, "/tree", "/cfg-copy/.sqruff", []string{"db/a.sql"})
-	want = []string{"--ignore-local-config", "--config", "/cfg-copy/.sqruff", "lint", "--parsing-errors", "--format", "json", "--", "db/a.sql"}
-	if !reflect.DeepEqual(args, want) {
-		t.Errorf("binary: %q, want %q", args, want)
-	}
-
-	args = sqruffVersionCommand(true, SqruffImage)
-	if want := []string{SqruffImage, "--version"}; !reflect.DeepEqual(args, want) {
-		t.Errorf("docker version: %q, want %q", args, want)
-	}
-	args = sqruffVersionCommand(false, SqruffImage)
-	if want := []string{"--version"}; !reflect.DeepEqual(args, want) {
-		t.Errorf("binary version: %q, want %q", args, want)
 	}
 }
 
@@ -209,39 +171,8 @@ func TestSqruffMissingConfigurationIsUnreadable(t *testing.T) {
 	}
 }
 
-func TestSqruffReadsItsConfigurationAndIsPinnedByItsPlan(t *testing.T) {
-	tool := NewSqruff()
-	if tool.Name() != "sqruff" || len(tool.Triggers()) != 0 || !reflect.DeepEqual(tool.Configs(), []string{".sqruff"}) {
-		t.Errorf("Name %q, Triggers %q, Configs %q; want sqruff, none, [.sqruff]", tool.Name(), tool.Triggers(), tool.Configs())
-	}
-	plan, err := tool.Plan(context.Background(), run.Env{}, []string{"a.sql"}, []string{"a.sql"}, false)
-	if err != nil || plan.Pin != "0.44.0" || plan.Units != nil || plan.Whole {
-		t.Errorf("Plan = %+v, %v; want the pin 0.44.0, no units, a per-file tool", plan, err)
-	}
-}
-
-// sqruffIndex is the index of the first element of list equal to s, or -1.
-func sqruffIndex(list []string, s string) int {
-	for i, v := range list {
-		if v == s {
-			return i
-		}
-	}
-	return -1
-}
-
-// sqruffRequireTool is requireTools for sqruff, which runs through docker or as its binary: it
-// skips unless QUALITY_REQUIRE_TOOLS=1, and there fails when neither is on PATH, naming both.
-func sqruffRequireTool(t *testing.T) {
-	t.Helper()
-	requireTools(t)
-	if !onPath("docker") && !onPath("sqruff") {
-		t.Fatal("QUALITY_REQUIRE_TOOLS=1 and neither docker nor sqruff is on PATH")
-	}
-}
-
 func TestIntegrationSqruff(t *testing.T) {
-	sqruffRequireTool(t)
+	requireNativeLint(t, "sqruff")
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 

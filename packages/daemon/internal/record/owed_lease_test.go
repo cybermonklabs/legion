@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // owedStartRow is a worker start that waits for its issue's admission slot, as a transition
@@ -123,7 +124,7 @@ func TestEnqueueStartLeavesARowALaneTakesWhileItRuns(t *testing.T) {
 	if err := lane.Commit(ctx); err != nil {
 		t.Fatalf("commit the lane's claim: %v", err)
 	}
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "the start to be written", done); err != nil {
 		t.Fatalf("write the start of %s: %v", issue, err)
 	}
 	var task string

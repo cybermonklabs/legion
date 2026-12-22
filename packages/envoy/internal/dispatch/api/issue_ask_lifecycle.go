@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -335,10 +336,14 @@ func (s *server) openRestoredRequests(ctx context.Context, tx pgx.Tx, restore re
 			return restoration{}, err
 		}
 		if refusal := form.refusal(specform.ActRestore); refusal != nil {
+			told, err := refusal.heldToAskReaders(ctx, tx, ask.ID)
+			if err != nil {
+				return restoration{}, err
+			}
 			// What the resolution states on the request's node waits for its ask.resolved, which
 			// queueRestoredAskEvents queues.
 			var held graphstore.Uncaused
-			resolved, err := docs.WriteAskResolution(ctx, tx, ask, specFormRestoreResolution, refusal.Error(), actor, &held)
+			resolved, err := docs.WriteAskResolution(ctx, tx, ask, specFormRestoreResolution, told.Error(), actor, &held)
 			if err != nil {
 				return restoration{}, err
 			}
@@ -582,7 +587,7 @@ func scopedAskIDs(asks []askWithScope) []string {
 // asks aliased a with its order, selects, with their opening event ids, as the ask.* event payloads
 // carry them.
 func (s *server) readIssueAsks(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]model.Ask, error) {
-	rows, err := tx.Query(ctx, `select `+askRowColumns+` `+askRowFrom+where, args...)
+	rows, err := tx.Query(ctx, `select `+inboxsql.AskRowColumns+` `+inboxsql.AskRowFrom+where, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the issue's asks: %w", err)
 	}
@@ -605,7 +610,7 @@ func (s *server) readIssueAsks(ctx context.Context, tx pgx.Tx, where string, arg
 // readIssueAsksWithScope is readIssueAsks with each ask's scope beside it, read in the same
 // statement (askScopeColumn off askScopeJoin).
 func (s *server) readIssueAsksWithScope(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]askWithScope, error) {
-	rows, err := tx.Query(ctx, `select `+askRowColumns+`, `+askScopeColumn+` `+askRowFrom+askScopeJoin+where, args...)
+	rows, err := tx.Query(ctx, `select `+inboxsql.AskRowColumns+`, `+askScopeColumn+` `+inboxsql.AskRowFrom+askScopeJoin+where, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the issue's asks: %w", err)
 	}

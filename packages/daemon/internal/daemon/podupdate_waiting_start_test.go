@@ -615,7 +615,7 @@ func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t
 			}
 			_, groups := rig.sup.podUpdateGroups(claims)
 			group := groups[podUpdateIssue]
-			declined, stands, err := rig.s.podKeepStands(rig.ctx, podUpdateIssue, podUpdatePod, group, time.Time{}, rig.clock.Now())
+			declined, stands, err := rig.s.podKeepStands(rig.ctx, podUpdateIssue, podUpdatePod, group, time.Time{}, roundClock{now: rig.clock.Now()})
 			if err != nil || !stands || !declined.At.Equal(declinedAt) {
 				t.Fatalf("decline = %+v, stands=%t, error=%v; want the standing decline at %s", declined, stands, err, declinedAt)
 			}

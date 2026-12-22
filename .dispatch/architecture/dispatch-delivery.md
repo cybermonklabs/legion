@@ -4,6 +4,9 @@ parent: dispatch-deploys
 depends_on: [contracts, envoy, clock, envoy-listener, envoy-ci-evidence, daemon-api, dispatch-checks, dispatch-github, dispatch-duty, dispatch-events, dispatch-graph, dispatch-issues, dispatch-legion, dispatch-model, dispatch-platform, dispatch-refs, dispatch-store, dispatch-text]
 paths:
   - packages/envoy/cmd/merge-window
+  - packages/envoy/cmd/merge-groups
+  - packages/envoy/internal/dispatch/cievents
+  - packages/envoy/internal/dispatch/lanerepair
   - packages/envoy/internal/dispatch/delivery
   - packages/envoy/internal/dispatch/mergewindow
   - packages/envoy/internal/dispatch/mergebot

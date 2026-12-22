@@ -2520,13 +2520,14 @@ func commitReadRefusedForGood(err error) bool {
 // are text any account that can open one writes, this row is written for any author and any
 // repository the App watches, and an attributed row is exactly what a `before_merge` result's
 // commit stands at (HeadAttributedTo), which is the reviewer's approval condition. So a pull
-// request whose first source that names an issue names none that resolves here attributes
-// nobody, rather than an issue a weaker source mentions; and neither does a pull request whose
-// head is not in this repository, since on a public repository anyone may open one from a fork at
-// any commit of their choosing — including an earlier one that already carries a recorded pass —
-// and title it after an issue, which would make that commit a basis the recorded pass stands at
-// again. Either way the row is still written, since the reconcile and the head itself are wanted
-// either way, but with no issue and the source "none".
+// request whose link or trailer names no issue that resolves here attributes nobody, rather than
+// an issue a weaker source mentions, and a branch's or a mention's key of another issue names
+// nothing; and neither does a pull request whose head is not in this repository, since on a
+// public repository anyone may open one from a fork at any commit of their choosing — including
+// an earlier one that already carries a recorded pass — and title it after an issue, which would
+// make that commit a basis the recorded pass stands at again. Either way the row is still written,
+// since the reconcile and the head itself are wanted either way, but with no issue and the source
+// "none".
 //
 // The head is tested before any candidate is taken, since a fork's head attributes nobody
 // whatever the title names. The verdict, the issue, its source and the reason, comes from the two
@@ -2599,10 +2600,11 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 
 // attributeHead reads the commit messages when their trailers can still decide: no source above
 // commit trailers has named an issue, even when title or body prose already mentions one. The
-// read costs one GitHub call per page of 100 commits. Links, a cited issue, the branch or a body
-// trailer end the walk without that read, even when they credit nobody. A pull request whose
-// head is not this repository's is not read at all: it attributes nobody whatever its commits
-// say, which is headAttribution's own ownHead and not a second test here.
+// read costs one GitHub call per page of 100 commits. A link or a body trailer ends the walk
+// without that read, even where it credits nobody, and so do a cited issue and the branch that
+// name an issue of the pull request's repository. A pull request whose head is not this
+// repository's is not read at all: it attributes nobody whatever its commits say, which is
+// headAttribution's own ownHead and not a second test here.
 //
 // A commit read GitHub refuses answers nobody with source "none", incomplete and marked as
 // refused so leaveUnreadIfOvertaken applies the same rule, and marked as unanswered where GitHub
