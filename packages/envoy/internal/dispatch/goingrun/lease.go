@@ -244,6 +244,48 @@ func lockLease(ctx context.Context, tx pgx.Tx, id, token string) error {
 	`, id, token).Scan(&held)
 }
 
+// WithLeasedPlan saves a proposal and publishes its event in the same transaction.
+// keep runs under the lease lock and returns the inserted plan number, or zero on replay.
+// confirm rechecks the caller's grant after any blocking append and before commit.
+func WithLeasedPlan(ctx context.Context, pool *store.Pool, id, token string, keep func(pgx.Tx) (int, error), confirm func(pgx.Tx) error) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockLease(ctx, tx, id, token); err != nil {
+		return err
+	}
+	plan, err := keep(tx)
+	if err != nil {
+		return err
+	}
+	if err := lockLease(ctx, tx, id, token); err != nil {
+		return err
+	}
+	if plan != 0 {
+		var data []byte
+		if err := tx.QueryRow(ctx, `
+			select jsonb_build_object('plan', plan, 'state', state) from going_plans
+			where run_id = $1::uuid and plan = $2`, id, plan).Scan(&data); err != nil {
+			return err
+		}
+		if _, err := appendFrames(ctx, tx, id, []Frame{{Name: framePlan, Data: data}}); err != nil {
+			return err
+		}
+	}
+	if err := lockLease(ctx, tx, id, token); err != nil {
+		return err
+	}
+	if err := confirm(tx); err != nil {
+		return err
+	}
+	if err := lockLease(ctx, tx, id, token); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // NewStep is a worker's persisted model or tool step and the frames it produced. Whole, when
 // supplied, is the original tool result as text rather than a JSONB re-encoding of those bytes.
 type NewStep struct {
@@ -333,9 +375,9 @@ type ActiveLease struct {
 
 // ReadLease verifies a lease without holding a database lock during an external call.
 // The caller must check again before it consumes the answer.
-func ReadLease(ctx context.Context, pool *store.Pool, id, token string) (ActiveLease, error) {
+func ReadLease(ctx context.Context, q store.Queryer, id, token string) (ActiveLease, error) {
 	var lease ActiveLease
-	err := pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select author_login, statement_timestamp() + make_interval(secs =>
 		  greatest(`+workingBudgetMS+` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)
 		from going_runs r where id = $1::uuid and lease_token = $2::uuid

@@ -212,7 +212,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
@@ -233,7 +232,6 @@ linters:
             - '**/packages/envoy/cmd/dispatch-freeze-test/**.go'
             - '!$test'
           deny:
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$

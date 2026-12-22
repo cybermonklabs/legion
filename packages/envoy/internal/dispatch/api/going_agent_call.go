@@ -55,6 +55,8 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		}
 	case agentwire.KindBlock:
 		answer, refusal = a.blockCall(ctx, request, caller)
+	case agentwire.KindPlan:
+		return a.planCall(ctx, request)
 	default:
 		return answer, goingAgentRefusal(agentwire.CodeBadRequest, "unsupported call kind %q", request.Kind)
 	}
@@ -68,11 +70,15 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 }
 
 func (a *AgentListener) authorizeCall(ctx context.Context, request agentwire.CallRequest) (resolvedCaller, *agentwire.Error) {
-	lease, err := goingrun.ReadLease(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken)
+	return a.authorizeCallOn(ctx, a.s.deps.Store.Pool, request, false)
+}
+
+func (a *AgentListener) authorizeCallOn(ctx context.Context, q queryer, request agentwire.CallRequest, hold bool) (resolvedCaller, *agentwire.Error) {
+	lease, err := goingrun.ReadLease(ctx, q, request.Run, request.LeaseToken)
 	if err != nil {
 		return resolvedCaller{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	caller, err := a.s.goingGrantCaller(ctx, request.Run, lease.BudgetEnds)
+	caller, err := a.s.goingGrantCallerOn(ctx, q, request.Run, lease.BudgetEnds, hold)
 	var ended goingGrantEnded
 	switch {
 	case errors.As(err, &ended):
@@ -86,7 +92,7 @@ func (a *AgentListener) authorizeCall(ctx context.Context, request agentwire.Cal
 	case !caller.actor.SameAs(model.Actor{Kind: "user", ID: lease.Login}):
 		return resolvedCaller{}, goingAgentRefusal(agentwire.CodeGrantEnded, "the grant does not name the run's owner")
 	}
-	if _, err := goingrun.ReadLease(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken); err != nil {
+	if _, err := goingrun.ReadLease(ctx, q, request.Run, request.LeaseToken); err != nil {
 		return resolvedCaller{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	return caller, nil
