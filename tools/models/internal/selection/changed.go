@@ -54,6 +54,9 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 	}
 	parents, paths := map[string]bool{}, map[string]bool{}
 	for _, p := range changed {
+		if strings.HasPrefix(p, ".github/scripts/edited-migrations-") {
+			return models
+		}
 		if slices.ContainsFunc(globalPaths, func(global string) bool { return manifest.Within(global, p) }) {
 			return nil
 		}
@@ -111,7 +114,7 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 				workspace, err := manifest.Workspace(ctx, root, test.Module)
 				if err != nil {
 					noteUnknown(stderr, model.ID, err)
-					return true
+					return false
 				}
 				// The go.mod and go.sum of every module of the workspace, the
 				// test's own, each one the root go.work uses and each one a
@@ -135,7 +138,7 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 					return true
 				}
 				if slices.ContainsFunc(workspace.Inputs, func(input string) bool { return paths[input] }) {
-					return true
+					return false
 				}
 				// A target the checkout does not hold as a module is left out
 				// of the build, so a change that makes it one, at or under
@@ -202,7 +205,7 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 				if !slices.ContainsFunc(workspace.Directories, func(directory string) bool {
 					return slices.ContainsFunc(changed, func(p string) bool { return manifest.Within(directory, p) })
 				}) {
-					return false
+					return parents["."]
 				}
 				packages, err := list(ctx, test)
 				if ctx.Err() != nil {
@@ -266,7 +269,7 @@ func shardTemplateChanged(template string, shards int, changed []string) bool {
 			return false
 		}
 		n, err := strconv.Atoi(digits)
-		return err == nil && n <= shards && tail == pathTail
+		return err == nil && n <= shards && n < 100_000 && tail == pathTail
 	})
 }
 

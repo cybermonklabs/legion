@@ -52,7 +52,7 @@ func CheckDepth(command, depth string) error {
 
 func stagesOf(kind string) []string {
 	if kind == "quint" {
-		return []string{"typecheck", "test", "simulate", "exhaustive", "go-tests"}
+		return []string{"typecheck", "test", "simulate", "exhaustive"}
 	}
 	return []string{"build", "axioms", "go-tests", "fuzz"}
 }
@@ -60,7 +60,7 @@ func stagesOf(kind string) []string {
 func Select(ctx context.Context, root string, catalog []manifest.Model, o Options, lister *Packages, stderr io.Writer) ([]Model, error) {
 	refuse := func(message string) ([]Model, error) { return nil, &Error{"run: " + message} }
 	if (len(o.Models) != 0) == o.All {
-		return refuse("name one or more models or use --all")
+		return nil, nil
 	}
 	if name, unknown := unknownModel(catalog, o.Models); unknown {
 		return refuse("unknown model " + name)

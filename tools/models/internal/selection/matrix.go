@@ -56,7 +56,7 @@ func Matrix(ctx context.Context, root string, catalog []manifest.Model, o Option
 // matrixLeg is the leg that runs m's selected stages and properties.
 func matrixLeg(m Model, depth, id, name string) Leg {
 	profile := m.Depths[depth]
-	leg := Leg{ID: id, Model: m.ID, Leg: name, Kind: m.Kind, Java: m.NeedsJava(depth), Lean: m.Kind == "lean"}
+	leg := Leg{ID: id, Model: m.ID, Leg: name, Kind: m.Kind, Lean: m.Kind == "lean"}
 	for _, test := range m.GoTests {
 		if !slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.GoTest == test.Name }) {
 			continue
