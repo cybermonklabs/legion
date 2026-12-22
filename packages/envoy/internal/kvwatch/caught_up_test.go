@@ -1,9 +1,11 @@
 package kvwatch_test
 
 import (
+	"errors"
 	"math"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -93,5 +95,33 @@ func TestWaitCaughtUpAnswersBehindWhileTheCurrentReadLacksARecordTheReplacedWatc
 	after, err := w.Observe(testwait.Context(t), math.MaxInt64)
 	if err != nil || !after.CaughtUp || after.Generation == before.Generation {
 		t.Fatalf("disconnect and recovery did not break continuity: before %+v, after %+v, %v", before, after, err)
+	}
+}
+
+// A barrier whose stream read a copy of the stream other than its leader answered proves nothing
+// either way (ErrNotFromLeader says why; notLeaderAnswers names the shapes): a barrier that took
+// it could answer caught up for a cache that lacks a write, and the chunk collection
+// (kvchunk.CollectionReady) would then delete a chunk that write names. Here the cache has applied
+// everything that answer shows, as a cache behind the leader's write would have, and the barrier
+// answers ErrNotFromLeader rather than caught up.
+func TestWaitCaughtUpRefusesAStreamReadAnotherCopyAnswered(t *testing.T) {
+	t.Parallel()
+	for _, answered := range notLeaderAnswers {
+		t.Run(answered.name, func(t *testing.T) {
+			t.Parallel()
+			_, kv := bucket(t, testnats.URL(t))
+			putKeys(t, kv, "one")
+			copyAnswers := answeredBy{JetStream: kv.Streams(), cluster: answered.cluster}
+			w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), copyAnswers), newSeen(), kvwatch.WithStreamProbeInterval(0))
+			t.Cleanup(w.Stop)
+			w.Start()
+			// The read completes through its leader read (completeRead), so the copy follows and
+			// has applied the bucket's one record.
+			eventually(t, "the first read's completion", w.Following)
+			progress, err := w.WaitCaughtUp(testwait.Context(t), 0)
+			if !errors.Is(err, kvwatch.ErrNotFromLeader) || progress.CaughtUp {
+				t.Fatalf("WaitCaughtUp = %+v, %v on a stream read another copy answered; want ErrNotFromLeader and not caught up", progress, err)
+			}
+		})
 	}
 }

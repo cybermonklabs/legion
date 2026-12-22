@@ -13,8 +13,10 @@ and check-pr-text.sh over the text).
 
 The term list, PRIVATE_NAME_TERMS, is a secret, and a pull request could print any secret a job it can change reads.
 On `pull_request`, `pull_request_review` and `merge_group` GitHub runs the pull request's own workflow files, and a push or a dispatched run of any branch runs that branch's, so no job a pull request can change holds a secret, and every other job reads one only from a GitHub Environment that admits main alone.
-The graph-selected private-name test, docs-site.yaml's build job and both pr-title jobs run the check public-only (PRIVATE_NAME_PUBLIC_ONLY=yes):
+ci.yaml's private-names job, the graph-selected Bazel tests that run the check (over the tree, the built site, and the packed Claude Code plugin's dist/ and legion/, less the community skills it bundles), docs-site.yaml's build job, both pr-title jobs and ci-proof-reader.yaml's read job (through `ci-test-results proof`, over a window reading's printed lines before it publishes them) run the check public-only (PRIVATE_NAME_PUBLIC_ONLY=yes):
 the rules the script spells, on every event, with no list.
+The verdict says that the list was not checked and names the jobs that read it: this workflow checks a same-repository pull request's head and text, and `docs-pages.yaml` checks the built site. The release workflows' names jobs check their packages' rendered changelog entries. `pi_legion_names` also checks the whole Pi Legion tarball, and `claude_envoy_names` checks the Claude Code plugin's `dist/` and `legion/`, apart from bundled community skills, and the whole Codex tarball.
+To check the list by hand, run `agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no .github/scripts/check-private-names.sh [path...]`: a public-only pass is no pass of the list.
 
 This workflow is where the list meets a pull request.
 GitHub takes its file, and every file it runs, from main: the trigger is `pull_request_target`.
@@ -93,7 +95,9 @@ Second, GitHub runs its `pull_request` workflows for the edit: the pull request'
 Otherwise, a read or a fetch that fails included, the step names why (the base, the first changed path, the mergeable state or the annotation), and the text step applies the title rule and the four rules from main's copy: so a pull request that weakens the check still meets main's public rules on its edits, and an edit GitHub gives no `pull_request` run gets its one run of them here.
 An edit that changes the base, with the title or the body or alone, runs the text step whole, the title rule and the four rules, from main's copy, as the other types do: the edit moves the base, and the comparison with main establishes the companion's copies only when the base is main.
 A list-only run with no list fails with exit 2, whatever its event, so it never passes over a list it did not read.
-Each text step prints one `PR_TEXT_RECEIPT` line, which check-pr-text.sh's header spells: its mode, the rules it applied, the pull request, the event's head and the pull request's `updated_at` from the answer it read the text from, with no text and no hash, so a reading of the runs can tell which edits each covered.
+Each text step whose rules ran prints one `PR_TEXT_RECEIPT` line once the check has run, which check-pr-text.sh's header spells: its mode, the rules it applied, the pull request, the event's head and the pull request's `updated_at` from the answer it read the text from, with no text and no hash, so a reading of the runs can tell which edits each covered.
+The rules are read from what ran: a run with the list that read no term reports `no-list` and no rule 4, and a run whose check did not reach its verdict (a refusal with exit 2, a signal, a script that did not start, a failure partway) prints no receipt, since it applied no rule as a whole.
+A report the script cannot read or print, or a receipt it cannot build or write, prints no receipt and ends the run with exit 2, or with the signal's status where a write ends the script by a signal (a closed pipe).
 
 An issue comment, review or review comment posted after the last of those events is not checked against the list before the merge:
 `pull_request_target` does not run on a comment or a review, and ci.yaml's merge-group pr-title is public-only.
