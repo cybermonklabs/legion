@@ -350,16 +350,22 @@ func TestALostSessionAfterARevisionRelaunchesWithTheAttemptsRole(t *testing.T) {
 
 func TestRegisterPlanEndsOnlyARemovedRunningStep(t *testing.T) {
 	t.Parallel()
+	// A version that gives the running review the role tester keeps that attempt: the reviewer's
+	// report is taken under its own role, and the step's next attempt, after a's return to its
+	// implementer, runs as the tester.
 	t.Run("give the open review another role", func(t *testing.T) {
 		r := newTasksRig(t, false)
 		artifact := startRevisionPlan(t, r, mergingRevisionPlan("implementer", "reviewer"))
 		implementer, work := revisionPrompt(r, "a", phase.Implementing)
 		r.implement(implementer, work)
 		reviewer, review := revisionPrompt(r, "a", phase.Reviewing)
-		before := revisionRun(t, r, "a", claim.RoleReviewer)
+		active := revisionRun(t, r, "a", claim.RoleReviewer)
 		takeRevision(t, r, artifact, mergingRevisionPlan("implementer", "tester"), 2)
+		assertRevisionKeepsRun(t, r, active, reviewer)
+		r.requestChanges(reviewer, review)
+		again, rework := revisionPrompt(r, "a", phase.Implementing)
+		r.implement(again, rework)
 		tester, test := revisionPrompt(r, "a", phase.Testing)
-		assertRemovedRevisionAttempt(t, r, artifact, before, reviewer, review)
 		r.test(tester, test)
 	})
 	t.Run("remove the open review", func(t *testing.T) {
