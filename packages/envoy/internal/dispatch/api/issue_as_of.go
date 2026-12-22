@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -102,7 +103,7 @@ func (s *server) issueAtTheCut(ctx context.Context, read *issueDetail, trees boo
 // reach, which is null at any time for an issue with none. An issue with an explicit component
 // attachment leaves out its members, which the present component model splits. Progress follows
 // decision 9 (tasksAtTheCut).
-func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []model.IssueSummary, prefix string) error {
+func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []displaymodel.IssueSummary, prefix string) error {
 	keys := make([]string, len(issues))
 	for index := range issues {
 		keys[index] = issues[index].Key
@@ -148,8 +149,8 @@ var tasksAtTheCutStatement = `
 
 // tasksAtTheCut is progress.tasks at the cut ctx carries for each of keys whose primary
 // document's newest version at the cut is not the version its stored count names (decision 9):
-// the task items of that version's markdown, counted as a version write counts them
-// (pmdoc.CountTasksMarkdown), nil for none. An issue it does not name keeps the stored count,
+// the task items of that version's markdown, counted with pmdoc.CountTasksMarkdown, as the
+// reconciliation counts them, nil for none. An issue it does not name keeps the stored count,
 // which counts the version at the cut. Markdown the reader cannot read counts as no task, as the
 // reconciliation counts it.
 func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*model.ProgressCount, error) {

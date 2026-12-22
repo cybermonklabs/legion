@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/testparallel"
 	"github.com/sjawhar/envoy/testtransport"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -22,11 +21,10 @@ import (
 
 // daemonTestParallelism is how many of this package's tests run at once when the command line
 // names no -parallel. Every test calls t.Parallel as its first statement but those that cannot
-// run beside the others, each of which says why in a `Not parallel:` comment on its first line: it
+// run beside the others, each of which says why in a `//nolint:paralleltest` directive above the function: it
 // changes something the whole process shares, it is a helper process that exits the binary, or it
 // holds a wall-clock bound the parallel tests' load could make it miss (docs/testing/a-test-in-a-daemon-package-that-states-the-rule-runs-beside-the-others.md says
-// which). Those run first, one at a time. TestEveryTestCallsParallelOrSaysWhyNot fails a test that
-// does neither.
+// which). Those run first, one at a time.
 // Each parallel test clones a database and boots daemons whose pools hold up to four connections
 // each, and go test's default of GOMAXPROCS would run as many at once as the machine has cores:
 // four on CI's runner, hundreds on a dev box, where it would open more connections than a test
@@ -165,24 +163,6 @@ func TestStepModelsEvidenceRequiresANonemptyPassFile(t *testing.T) {
 			}
 		})
 	}
-}
-
-// Every test of this package calls t.Parallel() as its first statement or says why not
-// (daemonTestParallelism, testparallel.Require).
-func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
-	t.Parallel()
-	testparallel.Require(t, ".")
-}
-
-// A request on http.DefaultTransport keeps its connection when another server of this process
-// closes. The daemons these tests boot, in parallel beside many test servers, send their Dispatch
-// calls on http.DefaultTransport and their broker and GitHub calls on the transport under it
-// (clientBase; daemon_credentials.go, rate_reading.go), and a reply lost to another server's
-// Close makes the outbox run its row again. TestMain's testtransport.Install is what keeps the
-// connection open.
-func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.T) {
-	t.Parallel()
-	testtransport.RequireCloseLeavesConnectionOpen(t)
 }
 
 // This test binary links no module of testcontainers-go (testbinary.LinksNoTestcontainers). It

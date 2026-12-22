@@ -232,9 +232,9 @@ func rawWhoamiAt(t *testing.T, handler http.Handler, host, login string) (int, s
 // canonical origin, each served and each former address, in that order, at every Host: the
 // canonical one, a served one, a former one and one the server names no origin at. With neither
 // list, its answer is byte for byte the one it was before either existed, with no origins key.
+//
+//nolint:paralleltest // as the full suite's first storetest.Open caller, this test migrates the template (storetest.OpenFrom) before parallel tests resume.
 func TestWhoamiNamesTheServedAndFormerAddresses(t *testing.T) {
-	// Not parallel: as the full suite's first storetest.Open caller, this test migrates the
-	// template (storetest.OpenFrom) before parallel tests resume.
 	const answer = `{"event_head":"0","kind":"user","login":"alice@example.com"`
 	lists := whoamiRouter(t, func(options *AppContextOptions) {
 		options.ServerURL, options.ServedOrigins, options.FormerOrigins = tableCanonical, []string{tableServed}, []string{tableFormer}
