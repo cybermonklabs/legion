@@ -5,17 +5,9 @@ import (
 )
 
 // MaxAnswerErrorBytes is the most of a refusal's reason that a one-line answer to the daemon
-// carries: the answer to `workspace-work` (AnswerWorkspaceWork). A failed command's reason holds
-// all of jj's standard error (workspace.RunCommand), which has no bound of its own. Such an answer
-// goes out as one line, and the writer refuses a line over MaxFrameBytes: the outbox then closes
-// the connection and sends that line first again at each reconnect, so the role's stream stays
-// down (ASVS v5.0.0-15.2.2). A cut reason keeps its start, which names the command, its exit and
-// jj's first words, and its end, where workspace.RunCommand puts the note it adds to a failure
-// (workspace.StaleGitLockNote, which tells the role what to do about a git lock). The daemon names
-// the reason on its log lines, and for the read in the message on the issue too, which a short
-// reason keeps readable. The daemon cuts every refusal a pane's shim answers to this same bound,
-// which paneuser.LineKept is defined as, so the daemon's cut of a reason the shim cut leaves it
-// as it is.
+// carries for `workspace-work` and `read-unpushed`. A command error can include all of Jujutsu's
+// standard error. Trimming it prevents a refusal larger than MaxFrameBytes from repeatedly
+// closing the stream, while keeping the command failure and the lock-recovery advice readable.
 const MaxAnswerErrorBytes = 4 << 10
 
 // The scopes of a read of an issue's workspace, as the lines that name a read call them

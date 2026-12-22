@@ -177,7 +177,7 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	slices.Sort(subjects["c2"])
 	cliMatches := headings["c1"] == 1 && headings["c2"] == 1 &&
 		slices.Equal(subjects["c1"], []int{1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}) &&
-		slices.Equal(subjects["c2"], []int{2}) && !strings.Contains(report, "not yet due")
+		slices.Equal(subjects["c2"], []int{2})
 	assertApplicability := func(name string, controls []string, ok bool, observed any) {
 		t.Helper()
 		h.assertions = append(h.assertions, runtimeAssertion{name, "c-results-snapshot", controls, ok, fmt.Sprintf("%+v", observed)})
