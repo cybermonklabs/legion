@@ -19,9 +19,10 @@ Each needed answer, approval or action from a person has an open ask.
    If Dispatch cannot complete the search, its result is unknown, not empty.
    Continue without it. Do not retry or reword it now.
 2. **Reuse the issue that covers the work.** A new issue is only for a deliverable that no issue covers.
-   If you ruled out related issues, link the nearest one from the new issue, or name it when you ask for the issue.
-   Only a credential that holds `person` or `issue-create` creates an issue; `dispatch whoami` lists your credential's scopes.
-   Every Legion role but the controller holds neither, so it asks its project's controller to create the issue, and says why; another session without either asks the person it works for.
+   If you ruled out related issues, link the nearest one from the new issue; when you ask for the issue, give that link to whoever creates it.
+   Create an issue only with a credential that holds `person` or `issue-create`; `dispatch whoami` lists your credential's scopes.
+   A Legion role other than the controller creates none: it asks its project's controller to create the issue, and says why.
+   Another session without either scope asks the person it works for.
 3. **Fold duplicates into the issue with the spec.** Copy what only the duplicate holds, then close it with a link to the kept issue.
    If someone else holds the duplicate's claim or a workflow manages it, report the duplication on that issue instead of closing it.
 
