@@ -11,7 +11,20 @@ import (
 )
 
 // Step applies one event to one issue's state: the rules of the package documentation, in order.
+// After an event of the issue's own work, the tasks its step made ready are selected
+// (selectAfter); the ready events select their own.
 func Step(s State, e Event) (State, []Effect) {
+	switch e.Kind {
+	case EventReady:
+		return ready(s, e.At, e.Ready)
+	case EventReadyFirstStart:
+		return readyFirstStart(s, e.At, e.FirstStart)
+	}
+	next, effects := stepEvent(s, e)
+	return selectAfter(s, next, effects)
+}
+
+func stepEvent(s State, e Event) (State, []Effect) {
 	switch e.Kind {
 	case EventReport:
 		return report(s, e.At, e.Report)

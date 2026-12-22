@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -39,11 +40,7 @@ func TestALateEndOfAnEarlierJoinDoesNotEndTheNextJoinsWait(t *testing.T) {
 		return intake.TaskJoined{Issue: root.Key, Generation: root.Generation, Task: "d", Branch: "legion/" + root.Key + ".d", Needs: []string{"a", "c"}, Attempt: attempt}
 	}
 	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return err
-		}
-		return engine.startReady(ctx, tx, issue, stored, "", "")
+		return engine.ready(ctx, tx, issue, coreworkflow.ReadyVersion, "", "", "", "")
 	})
 	if got := tasksOf(t, pool, engine, root.Key)["d"].JoinAttempt; got != 1 {
 		t.Fatalf("d's first start queued join attempt %d, want 1", got)

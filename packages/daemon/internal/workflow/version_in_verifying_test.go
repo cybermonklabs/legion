@@ -165,7 +165,7 @@ func TestNoTaskStartsWhileATaskVerifies(t *testing.T) {
 			issue := rig.issue(waitChild)
 			if err := store.Transact(rig.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(rig.pool),
 				func(ctx context.Context, tx pgx.Tx) error {
-					if err := rig.engine.StartReady(ctx, tx, issue, "a", claim.RoleReviewer); err != nil {
+					if err := rig.engine.ready(ctx, tx, issue, coreworkflow.ReadyCompletion, "", "a", claim.RoleReviewer, "task a passed its last step"); err != nil {
 						return err
 					}
 					return rig.engine.SettleFact(ctx, tx)
@@ -441,7 +441,7 @@ func TestATodoOnARootStoppedWhileATaskVerifiesStartsNothing(t *testing.T) {
 			released := rig.issue(waitRoot)
 			if err := store.Transact(rig.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(rig.pool),
 				func(ctx context.Context, tx pgx.Tx) error {
-					if err := rig.engine.StartReady(ctx, tx, released, "a", claim.RoleImplementer); err != nil {
+					if err := rig.engine.ready(ctx, tx, released, coreworkflow.ReadyCompletion, "", "a", claim.RoleImplementer, "task a passed its last step"); err != nil {
 						return err
 					}
 					return rig.engine.SettleFact(ctx, tx)

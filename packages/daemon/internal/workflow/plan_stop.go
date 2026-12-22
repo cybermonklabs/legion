@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -427,7 +428,8 @@ func othersRun(key string, stored *record.StoredPlan, task string) bool {
 // stood at an act of its line (afterVersion, writtenVersion.started), whatever the stopped task's
 // own place; before the work started the task takes the way into its first step instead. s is the
 // scope the caller read, its copy carrying any observation the caller keeps: the stopped task, or
-// the new task of a later version, waiting at no act.
+// the new task of a later version, waiting at no act. It answers whether the task waits at no act
+// for its needs, which the caller's ready selection then starts once they let it.
 //
 // The restarted work takes each eligible open report of this generation for its task
 // (carryReturn), before a start is composed or held for children. The start task names every report
@@ -438,99 +440,138 @@ func othersRun(key string, stored *record.StoredPlan, task string) bool {
 // takes a key of its own (the completion key names the task and its pass), and no pair, round or
 // hook is counted, since no step failed; a task stopped before its first step went out, and a new
 // task, keep their counts. A task that stood at its merge leaves it whether it starts or waits, so
-// the open retro beside that merge ends first, as a restart (endRetroBesideMerge). Where a task it
-// needs is not done, it waits at no act, its stop's reason gone (moveTask), keeping its start's
-// reason on its own row (waitAtNoAct); the reports it carries stay on their own rows.
-// It starts when its needs are done (startReady); the issue stands where its tasks then put it
-// (putScope). Else it takes its branch (startTaskCopy: the one it was given at its first
-// start, or its first), the hold is cleared, the task runs at step 1 with its stop's reason gone
-// (moveTask), and the issue stands where its tasks then put it (putScope): for a task alone, the
-// phase of step 1. The Dispatch status of that phase is queued over the status Dispatch shows, not
-// through Engine.status: a hold changes no status, so the record still reads the status of the phase
-// the hold is from (releaseHeldRoot says the same of a release). Step 1's role is started at a
-// raised entry (start), which writes the start of its step, and its entry counts as a move back,
-// since it asks for the work again from the first step; its task, start commit and new run name
-// the one pull request this start chooses on its task's branch. The step the task stood in ended
-// when it stopped (stopTask), so none is ended here. After the start, the restart does what a move
-// does after its start: it queues the reconcile of the tree's news (queueMovedNews), and it acts on the
-// pull request's merge forward as a move from the phase the hold is from into step 1's phase does
-// (mergeForwardOnEntry), so a restart into implementing drops
-// an ask made before the hold, which would otherwise hold back every later ask of its head
-// (mergeForward asks once for each head). The act is task_restarted, which the log line names: no
-// row of the table moves a held issue.
-//
-// The start of step 1 is a phase start like any other (dispatch://INFRA-3320 R9): where a Dispatch
-// child of the issue is open and its pull request has not merged, the task moves to step 1 all the
-// same, and the issue waits in awaiting_children holding that start, with the task step 1's worker
-// would have been given and the restart's reason as its cause (awaitChildren), in place of the
-// start, so no role is started and Dispatch is written the status of awaiting_children over the
-// one it shows. The guard reads the start alone (childrenHoldingStart), since the restart
-// raises it from held whatever place the stop stood at, the retro or the merge among them, on the
-// pull request chosen for the new start. The return starts step 1 once no child is open
-// (ReturnFromChildren).
+// the open retro beside that merge ends first, as a restart (endRetroBesideMerge). Whether it
+// waits is the workflow core's judgement (CoreEvents.JudgeRestart, workflow.RestartWaits): a task
+// that needs a task waits at no act, its stop's reason gone (moveTask), keeping its start's reason
+// and the person's re-admission on its own row (waitAtNoAct); the reports it carries stay on their
+// own rows. The core's ready selection starts it once its needs let it, as any waiting task
+// (readyTasks), the version's own selection among them, and its start names that reason and those
+// reports. Else it takes its branch (startTaskCopy: the one it was given at its first start, or its
+// first), and the core decides the start on the task as it stood before the restart moved it
+// (CoreEvents.ReadyFirstStart, from its stopped place, standing and count of passes): the start
+// writeRestart writes.
 //
 // Its callers hand it a stopped task, or the new task of a later version, waiting: a task held
 // for its stop is never done or left, since each write of done or left clears the issue's hold in
 // the same write (endTaskWithLeave, and the merge of an issue that awaits it).
-func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, reason string) error {
+func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, reason string) (bool, error) {
 	steps := s.walk.steps()
 	if !s.walk.Stored || len(steps) == 0 {
-		return fmt.Errorf("restart task %s of %s: its line %v holds no first step", s.walk.Task, s.issue.Key, s.walk.Line)
+		return false, fmt.Errorf("restart task %s of %s: its line %v holds no first step", s.walk.Task, s.issue.Key, s.walk.Line)
 	}
-	row, ok := s.plan.TaskOf(s.walk.Task)
-	if !ok {
-		return fmt.Errorf("restart task %s of %s: its plan holds no such task", s.walk.Task, s.issue.Key)
+	if _, ok := s.plan.TaskOf(s.walk.Task); !ok {
+		return false, fmt.Errorf("restart task %s of %s: its plan holds no such task", s.walk.Task, s.issue.Key)
+	}
+	waits, err := e.coreEvents.JudgeRestart(ctx, tx, s.issue.Key, s.walk.Task)
+	if err != nil {
+		return false, err
 	}
 	if s.issue.SlotBinding != nil && s.issue.SlotBinding.Task == s.walk.Task {
 		if err := e.endSlotBinding(ctx, tx, &s.issue); err != nil {
-			return err
+			return false, err
 		}
 	}
 	issue := s.issue
 	carried, err := e.carryReturn(ctx, tx, issue, s.walk.Task)
 	if err != nil {
-		return err
+		return false, err
+	}
+	counts, err := e.store.ReturnCounts(ctx, tx, issue.Key, issue.Generation, s.walk.Task)
+	if err != nil {
+		return false, err
 	}
 	if s.walk.Place.Started() {
-		counts, err := e.store.ReturnCounts(ctx, tx, issue.Key, issue.Generation, s.walk.Task)
-		if err != nil {
-			return err
-		}
 		counts.Pass++
 		if err := e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, s.walk.Task, counts); err != nil {
-			return err
+			return false, err
 		}
 	}
-	// Before the needs are read: a task that waits for a need leaves its merge too, and must not
-	// wait at no act under an open run of that merge's retro.
+	// Before the task waits: a task that waits for a need leaves its merge too, and must not wait at
+	// no act under an open run of that merge's retro.
 	from := s.standsAt()
 	if from == phase.Merging {
 		if err := e.endRetroBesideMerge(ctx, tx, issue, retroKeyOf(s), record.RetroEndRestart); err != nil {
-			return err
+			return false, err
 		}
 	}
-	if !needsDone(s.plan, row) {
+	if waits {
 		if _, err := e.waitAtNoAct(ctx, tx, &s, reason); err != nil {
-			return err
+			return false, err
 		}
 		e.logOnCommit(ctx, "workflow: a stopped task waits for the tasks it needs", "issue", issue.Key, "tree", issue.Tree, "task", s.walk.Task,
 			"act", "task_released", "needs", s.walk.Needs, "reason", reason)
-		return nil
+		return true, nil
 	}
+	stopped, waiting := s.walk.Place, s.walk.State == record.TaskWaiting
 	if err := e.startTaskCopy(ctx, tx, &s); err != nil {
-		return err
+		return false, err
 	}
-	first := steps[0]
+	ctx = context.WithValue(ctx, restartKey{}, &restarting{s: s, issue: issue, from: from, carried: carried})
+	return false, e.coreEvents.ReadyFirstStart(ctx, tx, issue.Key, coreworkflow.ReadyFirstStart{Task: s.walk.Task, Origin: coreworkflow.ReadyFromRestart,
+		Source: coreworkflow.ReadyRestart, Cause: reason, Waiting: waiting, Pass: int64(counts.Pass)}, stopped)
+}
+
+// restartKey is the context key of the restart startAtFirstStep has under way, which the workflow
+// core's decision of its start hands back to writeRestart in the same call.
+type restartKey struct{}
+
+// restarting is a restart under way: s, the task's scope as the restart left it, with its branch and
+// the observation its caller keeps; issue, the issue as the restart read it; from, where the task
+// stood; and carried, the reports the restart carries for it (carryReturn).
+type restarting struct {
+	s       TaskScope
+	issue   record.Issue
+	from    phase.Phase
+	carried []record.Defect
+}
+
+// writeRestart writes the start the workflow core decided for the restart of s's task (op): where s
+// is the restart startAtFirstStep has under way for that task, its scope as the restart left it,
+// else the task's scope on the plan the carrier read, with the reports the generation carries for
+// it. The task runs at step 1 with its stop's reason gone (moveTask), and the issue stands where its
+// tasks then put it (putScope): for a task alone, the phase of step 1. The Dispatch status of that
+// phase is queued over the status Dispatch shows, not through Engine.status: a hold changes no
+// status, so the record still reads the status of the phase the hold is from (releaseHeldRoot says
+// the same of a release). Step 1's role is started at a raised entry (start), which writes the start
+// of its step, and its entry counts as a move back, since it asks for the work again from the first
+// step; its task, start commit and new run name the one pull request this start chooses on its
+// task's branch (startPull). The step the task stood in ended when it stopped (stopTask), so none is
+// ended here. After the start, the restart does what a move does after its start: it queues the
+// reconcile of the tree's news (queueMovedNews), and it acts on the pull request's merge forward as
+// a move from the phase the hold is from into step 1's phase does (mergeForwardOnEntry), so a restart
+// into implementing drops an ask made before the hold, which would otherwise hold back every later
+// ask of its head (mergeForward asks once for each head). The act is task_restarted, which the log
+// line names: no row of the table moves a held issue.
+//
+// Where the core holds the start for the issue's open children (op.Act is ReadyHold, the rule of the
+// issue's boundary at step 1's phase, childwait.HoldsStart), the task moves to step 1 all the same,
+// and the issue waits in awaiting_children holding that start, with the task step 1's worker would
+// have been given and the restart's reason as its cause (awaitChildren), in place of the start, so
+// no role is started and Dispatch is written the status of awaiting_children over the one it shows.
+// The return starts step 1 once no child holds it (ReturnFromChildren).
+func (e *Engine) writeRestart(ctx context.Context, tx pgx.Tx, s TaskScope, op coreworkflow.ReadyOp) error {
+	issue, from := s.issue, s.standsAt()
+	var carried []record.Defect
+	if r, ok := ctx.Value(restartKey{}).(*restarting); ok && r.issue.Key == s.issue.Key && r.s.walk.Task == s.walk.Task {
+		s, issue, from, carried = r.s, r.issue, r.from, r.carried
+	} else {
+		open, err := e.store.OpenDefects(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		carried = carriedForTask(open, issue, s.walk.Task)
+	}
+	steps := s.walk.steps()
+	if len(steps) == 0 {
+		return fmt.Errorf("restart task %s of %s: its line %v holds no first step", s.walk.Task, issue.Key, s.walk.Line)
+	}
+	first, reason, held := steps[0], op.Cause, op.Act == coreworkflow.ReadyHold
 	pull, err := e.startPull(ctx, tx, s, taskPull{})
 	if err != nil {
 		return err
 	}
-	open, err := e.childrenHoldingStart(ctx, tx, s.issue, s.plan, first, pull.row)
-	if err != nil {
-		return err
-	}
 	to := first
-	if len(open) > 0 {
+	if held {
 		to = phase.AwaitingChildren
 	}
 	status := PhaseStatus(to)
@@ -546,7 +587,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	moved := s.issue
 	begun := record.WaitedStart{StartReason: withCarried(reason, carried), StartPull: pull.snapshot(), StepWaitFrom: phase.Held, StartMovedBack: true,
 		Readmission: readmissionIn(ctx, issue.Key)}
-	if len(open) > 0 {
+	if held {
 		at, err := e.standingPart(ctx, tx, s, nil, pull)
 		if err != nil {
 			return err
@@ -554,7 +595,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 		e.logOnCommit(ctx, "workflow: a stopped task's restart at its first step waits on the issue's open Dispatch children", "issue", issue.Key,
 			"tree", issue.Tree, "task", s.walk.Task, "act", "task_restarted", "from", from, "holds", first, "reason", reason)
 		return e.awaitChildren(ctx, tx, s, from, childrenHold{Start: first, Task: startTaskOf(begun, moved, at), TaskPull: begun.StartPull,
-			Cause: reason, Open: open, Readmission: begun.Readmission})
+			Cause: reason, Open: openChildrenOf(op.Children), Readmission: begun.Readmission})
 	}
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return err

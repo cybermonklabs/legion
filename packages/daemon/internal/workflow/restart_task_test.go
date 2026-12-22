@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -709,7 +710,7 @@ func TestAFirstStartsGivenWorkKeepsItsResolvedPullRequestThroughChildren(t *test
 	// A version taken once the work is under way starts the waiting task through startReady with
 	// no open child, so the first start runs at once.
 	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		return engine.startReady(ctx, tx, s.issue, s.plan, "", "the owner gave version 3 of the plan")
+		return engine.ready(ctx, tx, s.issue, coreworkflow.ReadyVersion, "", "", "", "the owner gave version 3 of the plan")
 	})
 
 	first := latestStepOneRun(t, pool, root.Key, "a")
@@ -973,7 +974,7 @@ func TestAFirstStepHeldOnChildrenKeepsThePullRequestItResolved(t *testing.T) {
 	// A version taken once the work is under way starts the waiting task through startReady,
 	// whose guard of open children reaches every start but the gate's opening.
 	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		return engine.startReady(ctx, tx, s.issue, s.plan, "", "the owner gave version 3 of the plan")
+		return engine.ready(ctx, tx, s.issue, coreworkflow.ReadyVersion, "", "", "", "the owner gave version 3 of the plan")
 	})
 
 	waiting := storedIssue(t, pool, root.Key)

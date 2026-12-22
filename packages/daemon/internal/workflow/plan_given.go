@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -907,8 +908,8 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	if !written.started && len(ended) == 0 {
 		return nil
 	}
-	// The plan is read once here, and again after the stops only where a stopped task was
-	// restarted, which writes its rows.
+	// The plan is read once here, for the plan node; the core reads the plan again, as the stops left
+	// it, where it selects the ready tasks.
 	var stored *record.StoredPlan
 	if written.started {
 		var err error
@@ -934,7 +935,9 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		if !written.started {
 			err = e.waitForFirstStep(ctx, tx, s, reason)
 		} else {
-			err = e.startAtFirstStep(ctx, tx, s, reason)
+			// A restart its needs hold waits at no act; the selection below starts it once they
+			// let it.
+			_, err = e.startAtFirstStep(ctx, tx, s, reason)
 		}
 		if err != nil {
 			return err
@@ -947,12 +950,7 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	if err != nil {
 		return err
 	}
-	if len(ended) > 0 {
-		if stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
-			return err
-		}
-	}
-	if err := e.startReady(ctx, tx, *now, stored, "", fmt.Sprintf("the owner gave version %d of the plan", fact.Plan.Version)); err != nil {
+	if err := e.ready(ctx, tx, *now, coreworkflow.ReadyVersion, "", "", "", fmt.Sprintf("the owner gave version %d of the plan", fact.Plan.Version)); err != nil {
 		return err
 	}
 	return e.coreEvents.HandBack(ctx, tx, issue.Key)

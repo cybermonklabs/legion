@@ -200,7 +200,12 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 			case !w.Place.Started():
 				err = e.waitForFirstStep(ctx, tx, s, restartReason)
 			default:
-				err = e.startAtFirstStep(ctx, tx, s, restartReason)
+				// A restart its needs hold waits at no act, and the workflow core's selection starts it
+				// at once where they already let it.
+				var waits bool
+				if waits, err = e.startAtFirstStep(ctx, tx, s, restartReason); err == nil && waits {
+					err = e.ready(ctx, tx, released, coreworkflow.ReadyRestart, "", "", "", restartReason)
+				}
 			}
 			if err != nil {
 				return err

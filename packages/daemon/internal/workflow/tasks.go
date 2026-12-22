@@ -13,17 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// needsDone says whether each need finished its own steps. Runs admitted before attestation
-// retain the earlier rule, which requires final done.
-func needsDone(stored *record.StoredPlan, task record.PlanTask) bool {
-	for _, need := range task.Needs {
-		if row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone && !(stored.TaskAttestations && row.State == record.TaskPassed) {
-			return false
-		}
-	}
-	return true
-}
-
 // tasksWaitingOn is each task of stored, the plan of a run, that needs task, directly or through
 // other tasks, and is neither done nor left, in task id order: the tasks a stop of task holds,
 // while each other task goes on (taskStopped). None for no plan.
@@ -49,189 +38,177 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 	return waiting
 }
 
-// startReady is the one place a task of a plan starts at its first step, whatever the plan's count
-// of tasks, in the caller's transaction, on stored, the plan of issue's run as the caller read it
-// (nil for none, which starts nothing). It starts each task that waits and each of whose needs is
-// done, in task id order. It runs at the gate's opening (gateOpened, trigger TriggerGateOpened), at
-// each move of a task to done (transition, on that move's trigger, and StartReady, after the
-// workflow core's move of a task past its last step), and after each version of the
-// plan taken once the work started (afterVersion, on none). cause is what made the tasks ready, as
-// a start that open children hold names it (childrenHold.Cause): the task that passed its last
-// step, or the version. No setting bounds how many tasks run at one time: the plan bounds it with
-// each task's needs, so tasks that need nothing of each other start in one transaction.
+// ready has the workflow core select each task of issue that the trigger source made ready and
+// start it (CoreEvents.Ready), in the caller's transaction: the gate's opening (gateOpened, on
+// TriggerGateOpened), a version of the plan taken once the work started, after its stopped tasks
+// (afterVersion), the engine's own move of a task past its last step (transitionReporting, on that
+// move's trigger, naming the task and the role of its last step), and a restart that left its task
+// waiting for its needs (releaseHeldRoot). cause is what made the tasks ready, as a start that open
+// children hold names it (childrenHold.Cause). The core decides which tasks are ready
+// (coreworkflow.NeedsDone, in task key order), which first step is lost, and which start open
+// children hold; its carrier writes each start through WriteReadyStart. A move of the core's own
+// past a task's last step selects its ready tasks in the same step, and raises nothing here. An
+// issue the core holds for its plan's unrecorded needs starts nothing (pastTheSinksHold).
+func (e *Engine) ready(ctx context.Context, tx pgx.Tx, issue record.Issue, source coreworkflow.ReadySource, trigger TriggerKind,
+	completed string, role claim.Role, cause string) error {
+	return pastTheSinksHold(e.coreEvents.Ready(ctx, tx, issue.Key, coreworkflow.Ready{Generation: int64(issue.Generation), Source: source,
+		CompletedTask: completed, CompletedRole: string(role), Trigger: string(trigger), Cause: cause}))
+}
+
+// FirstStepLost says whether task's first step, on stored, the plan of issue's generation, names a
+// role the engine's deployment no longer defines, or a model it does not list (Walk.lostAt at step
+// 1): the workflow core's loader reads it for a task waiting for its needs, and the core stops such
+// a task instead of starting it (coreworkflow.ReadyStop).
+func (e *Engine) FirstStepLost(issue record.Issue, stored *record.StoredPlan, task string) bool {
+	s, ok := scopeOn(issue, stored, task)
+	if !ok {
+		return false
+	}
+	_, lost := s.walk.lostAt(record.TaskPlace{Kind: record.PlaceStep, Position: 1}, e.cfg.Deployment)
+	return lost
+}
+
+// WriteReadyStart writes op, one operation of a ready task's first start the workflow core
+// selected, on stored, the plan of issue's generation as the core's carrier read it, in the caller's
+// transaction. It judges nothing: which task is ready, whether its first step is lost, and whether
+// open children hold its start are the core's (coreworkflow.ReadyOp). Each operation reads the
+// task's scope on stored, so the plan is read by the start alone: where it gives the task its branch
+// (startTaskCopy) and where it writes the issue and its status (arrive's tasksStanding).
 //
-// While a task of the issue verifies (CoreEvents.TaskVerifies: the task the issue's verifying stands
-// over, while its close waits), it starts nothing, whichever caller asks: a task it started would run
-// at the generation whose work ended. Only an issue whose own state is verifying reads a task so, so
-// the read is made only there, and only once some task is ready.
-//
-// Each start gives its task its branch first (startTaskCopy), and then does what the move out of
-// admitted does (transition): the task arrives at its first step, running (arrive: the Dispatch
-// status of the phase its tasks then put the issue in, the move, the issue's write, its movement
-// and the run's start), the step's role is started (start,
-// which starts the owner's acceptance under the agent its step names where that is the first
-// step), the reconcile of the tree's news is queued (queueMovedNews), and the merge forward
-// follows the start (mergeForwardOnEntry). No start names a pull request, as the move out of
-// admitted names none. A task whose first step names a role the engine's deployment no longer
-// defines starts nothing: it stops at no act, naming the step (stopLostRole), as a move into such a
-// step stops its task (transition), and the next task reads the issue that stop wrote.
-//
-// The guard of an open Dispatch child does not reach the gate's opening, the move out of admitted
-// (childrenHolding), so none is read there. Every other start is the first step of a run already
-// under way, a phase start as a restart's is (startAtFirstStep): where an open Dispatch child of
-// the issue holds it (childrenHoldingStart, on the pull request of the task), the task moves to its
-// first step all the same and the issue waits in awaiting_children holding that start in its place
-// (holdFirstStep), so no role of the task starts while the parent waits, and the return starts it
-// (ReturnFromChildren).
+//   - ReadyStop stops the task at its first step, whose role the deployment no longer defines, where
+//     it stands (stopLostRole), as a move into such a step stops its task: no branch, join or worker,
+//     and the owner is told once.
+//   - ReadyPrepare gives the task its branch (startTaskCopy: the issue's own for the first task of
+//     the generation, else its slug's), then has the core decide its first start on the record as
+//     that write left it (CoreEvents.ReadyFirstStart).
+//   - ReadyHold moves the task to its first step and holds that start for the open children the
+//     core named (holdFirstStep), so no role starts and no join is queued while the parent waits.
+//   - ReadyStart does what the move out of admitted does (transition): the task arrives at its first
+//     step, running (arrive: the Dispatch status of the phase its tasks then put the issue in, the
+//     move, the issue's write, its movement and the run's start), the step's role is started (start,
+//     whose start waits for the first join of the task's needs where its branch is not the issue's
+//     own or it needs a task), the reconcile of the tree's news is queued (queueMovedNews), and the
+//     merge forward follows the start (mergeForwardOnEntry). No first start names a pull request.
 //
 // At the gate's opening the run's plan node is written once, after the first task's status and
 // before its start (writePlanOn), holding each task of the plan as that start left it (walksOf),
 // and the architect is told the gate's opening once, after that start (noticeFor), so the rows
-// read status, node, start, notice for every plan; a gate that starts no task writes neither.
-// Each task's scope is read on stored as the writes before it left it (TaskScope.plan), so a ready
-// start reads the plan twice: where the start gives the task its branch (startTaskCopy) and where
-// it writes the issue and its status (arrive's tasksStanding).
+// read status, node, start, notice for every plan; the core marks that first start (Opening), and
+// a gate that starts no task writes neither.
 //
-// At the gate's opening of a next change, each task's first start names each reason the change
-// carries, whatever its kind (carriedByChange, withChangeReasons, D7), as transition's start names
-// them on a run with no plan rows. Every first start names the reason its own task kept while
-// waiting at no act (waitAtNoAct), and the reported defects the generation carries for that task
-// from a return (carriedForTask, withCarried), read from the record: a restart that waited for
-// unfinished needs, and a later restart after a stop of the waiting task, both name them. A sibling
-// names none, and the gate's opening names none twice, since the change's carry names no task. A
-// child wait keeps that same disclosure.
-func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, trigger TriggerKind, cause string) error {
-	if stored == nil {
-		return nil
+// Every first start names the reason its own task kept while waiting at no act (waitAtNoAct), the
+// reported defects the generation carries for that task from a return (carriedForTask,
+// withCarried), and at the gate's opening of a next change each reason the change carries
+// (carriedByChange, withChangeReasons, D7), read from the record. A restart's operations are
+// writeRestart's.
+func (e *Engine) WriteReadyStart(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, op coreworkflow.ReadyOp) error {
+	s, ok := scopeOn(issue, stored, op.Task)
+	if !ok {
+		return fmt.Errorf("start task %s of %s: its plan holds no such task", op.Task, issue.Key)
 	}
-	var ready []string
-	for _, row := range stored.Tasks {
-		if row.State == record.TaskWaiting && needsDone(stored, row) {
-			ready = append(ready, row.Task)
-		}
-	}
-	if len(ready) == 0 {
-		return nil
-	}
-	if issue.OwnState == record.IssueVerifying {
-		verifies, err := e.coreEvents.TaskVerifies(ctx, tx, issue.Key)
-		if err != nil || verifies {
-			return err
-		}
-	}
-	// opening holds until the first task the gate's opening starts has written the plan node and
-	// the notice, each once.
-	opening := trigger == TriggerGateOpened
-	carried, err := e.carriedByChange(ctx, tx, trigger, issue)
-	if err != nil {
-		return err
-	}
-	// No start below writes a carry of another ready task (carryReturn carries for the task it
-	// returns), so one read serves every task's list.
-	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	written := issue
-	// readAgain reads the issue and the plan again after a write of a task that wrote the issue
-	// too, the hold of a start, so the next task reads both as written.
-	readAgain := func() error {
-		now, err := e.store.Issue(ctx, tx, issue.Key)
-		if err != nil {
-			return err
-		}
-		if now == nil {
-			return fmt.Errorf("start the tasks of %s: the issue is no longer recorded", issue.Key)
-		}
-		if stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
-			return err
-		}
-		written = *now
-		return nil
-	}
-	for _, id := range ready {
-		s, ok := scopeOn(written, stored, id)
-		if !ok {
-			return fmt.Errorf("start task %s of %s: its plan holds no such task", id, issue.Key)
-		}
-		firstPlace := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-		if lost, ok := s.walk.lostAt(firstPlace, e.cfg.Deployment); ok {
-			if err := e.stopLostRole(ctx, tx, s, lost, stepStopped); err != nil {
-				return err
-			}
-			if err := readAgain(); err != nil {
-				return err
-			}
-			continue
-		}
+	first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+	switch {
+	case op.Origin == coreworkflow.ReadyFromRestart:
+		return e.writeRestart(ctx, tx, s, op)
+	case op.Act == coreworkflow.ReadyStop:
+		return e.stopLostRole(ctx, tx, s, first, stepStopped)
+	case op.Act == coreworkflow.ReadyPrepare:
 		if err := e.startTaskCopy(ctx, tx, &s); err != nil {
 			return err
 		}
-		steps := s.walk.steps()
-		if len(steps) == 0 {
-			return fmt.Errorf("start task %s of %s: its line %v holds no first step", id, issue.Key, s.walk.Line)
-		}
-		// The reason and person's re-admission this task kept at no act (waitAtNoAct), read before
-		// its arrival or child hold moves it to its first step and clears them.
-		var startReason string
-		var readmission *record.Readmission
-		if row, ok := stored.TaskOf(id); ok {
-			startReason = row.StartReason
-			readmission = row.Readmission
-		}
-		startReason = withChangeReasons(withCarried(startReason, carriedForTask(open, s.issue, id)), carried)
-		if trigger != TriggerGateOpened {
-			holding, _, err := e.childrenHoldingTaskStart(ctx, tx, s, steps[0])
-			if err != nil {
-				return err
-			}
-			if len(holding) > 0 {
-				if err := e.holdFirstStep(ctx, tx, s, steps[0], cause, startReason, holding, readmission); err != nil {
-					return err
-				}
-				if err := readAgain(); err != nil {
-					return err
-				}
-				continue
-			}
-		}
-		from, moved, err := e.arrive(ctx, tx, &s, trigger, steps[0], firstPlace, nil, record.PhaseRow{}, nil, "")
-		if err != nil {
-			return err
-		}
-		written, stored = moved, s.plan
-		// The role the start starts, read after arrive, on the walk moveTask moved to the task's
-		// first step: the role that step names (Walk.endingRole), at step a role the deployment
-		// defines, as transition reads the role it starts.
-		role := s.walk.endingRole(steps[0])
-		if err := e.clearHandoff(ctx, tx, s.issue, s.walk, role); err != nil {
-			return err
-		}
-		if opening {
-			if err := e.writePlanOn(ctx, tx, s.issue, walksOf(s.issue.Key, stored)); err != nil {
-				return err
-			}
-		}
-		// The first start of a task names no pull request, as the move out of admitted never named
-		// one, and no report (firstStartPull), though its step's record still starts at the task's
-		// head. Its reason names the change and the defects carried for this task.
-		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason, Readmission: readmission}, firstStartPull); err != nil {
-			return err
-		}
-		if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {
-			return err
-		}
-		if opening {
-			if err := e.notice(ctx, tx, issue.Key, noticeFor(TriggerGateOpened, s.issue, from, steps[0], record.PhaseRow{}, "", "")); err != nil {
-				return err
-			}
-			opening = false
-		}
-		if err := e.mergeForwardOnEntry(ctx, tx, s); err != nil {
+		return e.coreEvents.ReadyFirstStart(ctx, tx, issue.Key, coreworkflow.ReadyFirstStart{Task: op.Task, Origin: op.Origin,
+			Source: op.Source, Trigger: op.Trigger, CompletedRole: op.CompletedRole, Cause: op.Cause, Opening: op.Opening}, record.TaskPlace{})
+	}
+	steps := s.walk.steps()
+	if len(steps) == 0 {
+		return fmt.Errorf("start task %s of %s: its line %v holds no first step", op.Task, issue.Key, s.walk.Line)
+	}
+	trigger := readyTrigger(op)
+	reason, readmission, err := e.readyReason(ctx, tx, s, trigger)
+	if err != nil {
+		return err
+	}
+	switch op.Act {
+	case coreworkflow.ReadyHold:
+		return e.holdFirstStep(ctx, tx, s, steps[0], op.Cause, reason, openChildrenOf(op.Children), readmission)
+	case coreworkflow.ReadyStart:
+	default:
+		return fmt.Errorf("start task %s of %s: the workflow core named no operation %q of a first start", op.Task, issue.Key, op.Act)
+	}
+	from, _, err := e.arrive(ctx, tx, &s, trigger, steps[0], first, nil, record.PhaseRow{}, nil, "")
+	if err != nil {
+		return err
+	}
+	// The role the start starts, read after arrive, on the walk moveTask moved to the task's first
+	// step: the role that step names (Walk.endingRole), at step a role the deployment defines, as
+	// transition reads the role it starts.
+	role := s.walk.endingRole(steps[0])
+	if err := e.clearHandoff(ctx, tx, s.issue, s.walk, role); err != nil {
+		return err
+	}
+	if op.Opening {
+		if err := e.writePlanOn(ctx, tx, s.issue, walksOf(s.issue.Key, s.plan)); err != nil {
 			return err
 		}
 	}
-	return nil
+	// The first start of a task names no pull request, as the move out of admitted never named
+	// one, and no report (firstStartPull), though its step's record still starts at the task's
+	// head.
+	if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: reason, Readmission: readmission}, firstStartPull); err != nil {
+		return err
+	}
+	if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {
+		return err
+	}
+	if op.Opening {
+		if err := e.notice(ctx, tx, s.issue.Key, noticeFor(TriggerGateOpened, s.issue, from, steps[0], record.PhaseRow{}, "", "")); err != nil {
+			return err
+		}
+	}
+	return e.mergeForwardOnEntry(ctx, tx, s)
+}
+
+// readyTrigger is the trigger of the engine's table a first start names in the engine's journal:
+// the gate's opening; for a move of the core's own past a task's last step, the trigger a completion
+// of that step's role would be (coreTrigger); else the trigger the engine handed the core with the
+// ready event, "" for a version or a restart.
+func readyTrigger(op coreworkflow.ReadyOp) TriggerKind {
+	switch op.Source {
+	case coreworkflow.ReadyGate:
+		return TriggerGateOpened
+	case coreworkflow.ReadyCompletion:
+		return coreTrigger("", record.PhaseRow{Role: claim.Role(op.CompletedRole)}, false)
+	}
+	return TriggerKind(op.Trigger)
+}
+
+// readyReason is what s's task's first start tells and keeps: the reason the task kept while
+// waiting at no act, with the defects the generation carries for it and, at the gate's opening of a
+// next change, the change's reasons; and the person's re-admission its row keeps (waitAtNoAct).
+func (e *Engine) readyReason(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind) (string, *record.Readmission, error) {
+	var reason string
+	var readmission *record.Readmission
+	if row, ok := s.plan.TaskOf(s.walk.Task); ok {
+		reason, readmission = row.StartReason, row.Readmission
+	}
+	open, err := e.store.OpenDefects(ctx, tx, s.issue.Key)
+	if err != nil {
+		return "", nil, err
+	}
+	changing, err := e.carriedByChange(ctx, tx, trigger, s.issue)
+	if err != nil {
+		return "", nil, err
+	}
+	return withChangeReasons(withCarried(reason, carriedForTask(open, s.issue, s.walk.Task)), changing), readmission, nil
+}
+
+// openChildrenOf is the open children the workflow core named as the record names them.
+func openChildrenOf(children []coreworkflow.OpenChild) []record.OpenChild {
+	open := make([]record.OpenChild, len(children))
+	for i, child := range children {
+		open[i] = record.OpenChild{Key: child.Key, Status: child.Status, Cycle: child.Cycle}
+	}
+	return open
 }
 
 // holdFirstStep holds the start of s's task's first step, of the phase first, for open, the open
@@ -265,14 +242,4 @@ func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, firs
 	waiting.walk = moved.walk
 	return e.awaitChildren(ctx, tx, waiting, from, childrenHold{Start: first, Task: task(moved.issue, at, record.PhaseRow{}, reason), TaskPull: pull.snapshot(),
 		Cause: cause, Open: open, Readmission: readmission})
-}
-
-// ready has the workflow core select each task of issue that the trigger source made ready and
-// start it (CoreEvents.Ready), in the caller's transaction. The red commit of the ready selection
-// routes the event alone: the core selects nothing yet, and the engine's startReady still starts
-// ready tasks.
-func (e *Engine) ready(ctx context.Context, tx pgx.Tx, issue record.Issue, source coreworkflow.ReadySource, trigger TriggerKind,
-	completed string, role claim.Role, cause string) error {
-	return pastTheSinksHold(e.coreEvents.Ready(ctx, tx, issue.Key, coreworkflow.Ready{Generation: int64(issue.Generation), Source: source,
-		CompletedTask: completed, CompletedRole: string(role), Trigger: string(trigger), Cause: cause}))
 }
