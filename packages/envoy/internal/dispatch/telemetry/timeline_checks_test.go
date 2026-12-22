@@ -389,7 +389,7 @@ func TestAPrivateChecksResultReachesNoPublicVisit(t *testing.T) {
 		t.Errorf("PUB-3's visits as legion_reader reads them:\n got %s\nwant %s", got, wantPublic)
 	}
 	restore := changedView(t, store, "stage_visits_public",
-		"SELECT * REPLACE (arrayFilter(c -> has(public_keys, splitByChar('-', c.check_issue)[1]), checks) AS checks)", "SELECT *",
+		"REPLACE (arrayFilter(c -> has(public_keys, splitByChar('-', c.check_issue)[1]), checks) AS checks, ", "REPLACE (",
 		"\n    AND (NOT startsWith(vid, 'check/') OR has(public_keys, splitByChar('-', checks[1].check_issue)[1]))", "")
 	if got := store.Query(t, telemetrytest.Reader, public); !strings.Contains(got, "('PRIV-1','private-check-id','bbbbbbbb','pass')") {
 		t.Errorf("control: the public view of every column of a public project's rows gives PUB-3's visits with nothing of PRIV-1:\n%s", got)
@@ -447,4 +447,95 @@ func TestCheckResultsKeepTheRowIssueFactsKeeps(t *testing.T) {
 	if got := store.Query(t, telemetrytest.Admin, strings.Replace(kept, "%s", "check_results_control", 1)); got == "PB\tPB-1" {
 		t.Errorf("control: the table keyed by the recording issue and the event id alone still keeps the live row alone")
 	}
+}
+
+// Each finished visit links to the next comparable check attempt: the first result recorded after
+// the visit ended that answers a check the visit holds a result of, at the same revision (the
+// same pull request's same head). On TL-51: tester A's unit and live checks at H1 are next run by
+// tester B (linked, B's result); B's are next run by two check runs at one time (ambiguous); C's
+// unit check at H2 is never run again (none); implementer E holds no result (no_head); F is open
+// (open). G ran private PRIV-9's check and TL-51's unit check at H3, and a later session ran
+// both again, the private one first: Dispatch's login reads G linked to the private result, and
+// legion_reader reads it linked to the public one, as if the private result did not exist.
+// Controls: comparable without the head (C then links to B's successors), no ambiguity rule (B
+// links to one of two), and the public twin reading the trusted successor (it then names the
+// private result).
+func TestAVisitLinksTheNextComparableCheck(t *testing.T) {
+	store := migratedStoreWith(t, telemetrytest.EnvOptions())
+	holdTimelineRefreshes(t, store)
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: "TL", EventID: 1, Visibility: model.ProjectPublic}, {Project: "PRIV", EventID: 1, Visibility: "private"}}); err != nil {
+		t.Fatal(err)
+	}
+	f := newTimelineFixture(t)
+	d := func(hm string) string { return "2026-12-20T" + hm + ":00Z" }
+	f.issue("TL-51", "issue.created", d("09:00"), d("09:00"), "todo", []string{"type:spec-change"}, []string{}, "ann@example.com")
+	step := func(id, role, start, end, worker string) {
+		t.Helper()
+		payload := map[string]any{"id": id, "kind": "step", "role": role, "started_at": d(start), "session": worker, "attempt": 1}
+		if end != "" {
+			payload["ended_at"], payload["result"] = d(end), "passed"
+		}
+		f.record("TL-51", d(start), payload)
+	}
+	step("a", "tester", "10:00", "10:30", "ses_a")
+	step("b", "tester", "11:00", "11:30", "ses_b")
+	step("c", "reviewer", "12:00", "12:30", "ses_c")
+	step("e", "implementer", "14:00", "14:30", "ses_e")
+	step("f", "tester", "15:00", "", "ses_f")
+	step("g", "tester", "16:00", "16:30", "ses_g")
+	result := func(checkIssue, when, worker, role, check, commit string) string {
+		t.Helper()
+		id := uuid.NewString()
+		f.dispatchIn(strings.Split(checkIssue, "-")[0], checkIssue, "result.recorded", d(when), session(worker), f.payload(model.CheckResultEventPayload{
+			ResultID: id, Issue: "TL-51", CheckIssue: checkIssue, CheckArtifactID: uuid.NewString(), CheckBlockID: check,
+			CheckVersion: 1, When: "before_merge", Verdict: "pass", Role: role, CommitSHA: commit}))
+		return id
+	}
+	result("TL-51", "10:10", "ses_a", "tester", "unit", "h1")
+	result("TL-51", "10:15", "ses_a", "tester", "live", "h1")
+	b := result("TL-51", "11:10", "ses_b", "tester", "unit", "h1")
+	result("TL-51", "12:10", "ses_c", "reviewer", "unit", "h2")
+	result("TL-51", "13:00", "ses_d1", "tester", "unit", "h1")
+	result("TL-51", "13:00", "ses_d2", "tester", "unit", "h1")
+	result("TL-51", "15:10", "ses_f", "tester", "unit", "h1")
+	result("PRIV-9", "16:10", "ses_g", "tester", "private", "h3")
+	result("TL-51", "16:20", "ses_g", "tester", "unit", "h3")
+	private := result("PRIV-9", "17:00", "ses_h", "tester", "private", "h3")
+	public := result("TL-51", "17:30", "ses_h", "tester", "unit", "h3")
+	f.send(store)
+
+	const query = "SELECT stage, next_check.state, next_check.id, formatDateTime(next_check.at, '%H:%i') FROM events.%s " +
+		"WHERE project = 'TL' AND issue_key = 'TL-51' AND NOT startsWith(vid, 'check/') ORDER BY started_at"
+	trusted := strings.Replace(query, "events.%s", "events.stage_visits", 1)
+	publicQuery := strings.Replace(query, "events.%s", "events.stage_visits_public", 1)
+	rows := func(g string) string {
+		return strings.Join([]string{"tester\tlinked\t" + b + "\t11:10", "tester\tambiguous\t\t\\N", "reviewer\tnone\t\t\\N",
+			"implementer\tno_head\t\t\\N", "tester\topen\t\t\\N", "tester\tlinked\t" + g}, "\n")
+	}
+	wantTrusted, wantPublic := rows(private+"\t17:00"), rows(public+"\t17:30")
+	if got := timelineRows(t, store, trusted); got != wantTrusted {
+		t.Errorf("TL-51's next checks as Dispatch's login reads them:\n got %s\nwant %s", got, wantTrusted)
+	}
+	if got := store.Query(t, telemetrytest.Reader, publicQuery); got != wantPublic {
+		t.Errorf("TL-51's next checks as legion_reader reads them:\n got %s\nwant %s", got, wantPublic)
+	}
+	for _, control := range []struct {
+		what         string
+		replacements []string
+	}{
+		{"takes any head as comparable", []string{"has(ks, (c.check_issue, c.check, c.commit))", "has(arrayMap(k -> (k.1, k.2), ks), (c.check_issue, c.check))"}},
+		{"has no ambiguity", []string{"length(cs) > 1 AND cs[2].at = cs[1].at", "0"}},
+	} {
+		restore := changedView(t, store, "stage_visits", control.replacements...)
+		if got := timelineRows(t, store, trusted); got == wantTrusted {
+			t.Errorf("control: events.stage_visits that %s still gives TL-51's next checks", control.what)
+		}
+		restore()
+	}
+	restore := changedView(t, store, "stage_visits_public", ", public_next_check AS next_check)", ")")
+	if got := store.Query(t, telemetrytest.Reader, publicQuery); !strings.Contains(got, private) {
+		t.Errorf("control: the public twin reading the trusted next check gives G no private successor:\n%s", got)
+	}
+	restore()
 }

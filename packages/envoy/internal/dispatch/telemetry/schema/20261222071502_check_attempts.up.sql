@@ -96,7 +96,9 @@ ALTER TABLE events.issue_timeline_rows
         working_source String, working_minutes Nullable(Float64), idle_minutes Nullable(Float64), starting_minutes Nullable(Float64),
         wait_at Array(DateTime64(3, 'UTC')), waits_for Array(Array(String)), handoff_ids Array(String),
         checks Array(Tuple(at DateTime64(3, 'UTC'), id String, stage String, session String, check_issue String, check String,
-            commit String, verdict String, retracted Bool))));
+            commit String, verdict String, retracted Bool)),
+        next_check Tuple(state String, id String, at Nullable(DateTime64(3, 'UTC'))),
+        public_next_check Tuple(state String, id String, at Nullable(DateTime64(3, 'UTC')))));
 
 -- Each stage visit of each issue, as 20261222055929_handoff_waits' view of this name gives it, with
 -- one change: the results recorded on the issue (events.check_results) are records of its visits.
@@ -116,6 +118,9 @@ ALTER TABLE events.issue_timeline_rows
 --     has no verdict for a check that could not run), and whether a later result.retracted
 --     withdrew it.
 --   - handoff_ids lists every hand-off that joined the visit, oldest first.
+--   - next_check links each visit to the next comparable check attempt (the same check at the same
+--     revision, after the visit ended), and public_next_check is the same read from public
+--     projects' checks alone, which the public twin gives as its next_check.
 -- The rest of the rule, and why the view is written as it is, is as 20261222030000_issue_timeline
 -- and 20261222055929_handoff_waits say above their views of this name.
 CREATE OR REPLACE VIEW events.stage_visits
@@ -135,6 +140,8 @@ WITH
     'Tuple(vid String, stage String, start_record String, started_at Nullable(DateTime64(3, \'UTC\')), own_end Nullable(DateTime64(3, \'UTC\')), own_end_record String, session String, model String, attempt Nullable(UInt8), slug String, exit_code Nullable(Int32), comment_ids Array(String), step_id String, result String, returned_to Nullable(Int64))' AS start_row,
     'Tuple(vid String, stage String, start_record String, started_at Nullable(DateTime64(3, \'UTC\')), ended_at Nullable(DateTime64(3, \'UTC\')), end_record String, session String, sessions Array(String), model String, attempt Nullable(UInt8), slug String, exit_code Nullable(Int32), comment_ids Array(String), step_id String, result String, returned_to Nullable(Int64), handoff_id String, handoff_phase String, handoff_at Nullable(DateTime64(3, \'UTC\')), handoff_ids Array(String), wait_at Array(DateTime64(3, \'UTC\')), waits_for Array(Array(String)), checks Array(Tuple(at DateTime64(3, \'UTC\'), id String, stage String, session String, check_issue String, check String, commit String, verdict String, retracted Bool)))' AS visit_row,
     'Tuple(at DateTime64(3, \'UTC\'), id String, stage String, session String, check_issue String, check String, commit String, verdict String, retracted Bool)' AS check_row,
+    'Tuple(state String, id String, at Nullable(DateTime64(3, \'UTC\')))' AS next_row,
+    (SELECT groupArray(project_key) FROM events.public_projects) AS public_keys,
     'Tuple(marked Bool, ret_number UInt16, ret_row String, ret_reason String, ret_at Nullable(DateTime64(3, \'UTC\')))' AS return_mark
 SELECT * EXCEPT (claimed) FROM (
 SELECT project, issue_key, issue_type, issue_done,
@@ -166,7 +173,8 @@ SELECT project, issue_key, issue_type, issue_done,
     if(working_source = 'none', NULL, toNullable(claimed[1])) AS working_minutes,
     if(working_source = 'none', NULL, toNullable(claimed[2])) AS idle_minutes,
     if(working_source = 'none', NULL, toNullable(claimed[3])) AS starting_minutes,
-    v.wait_at AS wait_at, v.waits_for AS waits_for, v.handoff_ids AS handoff_ids, v.checks AS checks
+    v.wait_at AS wait_at, v.waits_for AS waits_for, v.handoff_ids AS handoff_ids, v.checks AS checks,
+    nc AS next_check, pnc AS public_next_check
 FROM (
     SELECT project, issue_key, issue_type, issue_done, claims, visits,
         -- Each visit's number among the issue's visits of its stage, in start order; a check run's
@@ -195,7 +203,34 @@ FROM (
                 CAST((true, returns[indexOf(return_targets, k)].ret_number, returns[indexOf(return_targets, k)].ret_row,
                     returns[indexOf(return_targets, k)].ret_reason, returns[indexOf(return_targets, k)].at), return_mark),
                 CAST((false, 0, '', '', NULL), return_mark)),
-            arrayEnumerate(visits)) AS visit_returns
+            arrayEnumerate(visits)) AS visit_returns,
+        -- The next comparable check attempt after each visit: of the issue's results, oldest first,
+        -- the first recorded after the visit ended that answers a check the visit holds a result
+        -- of, at that result's revision (the same check on the same head). A result names its
+        -- revision and not its pull request: its revision is the head it was recorded at, so the
+        -- same revision is the same pull request's same head. state is linked (id and at name the
+        -- attempt: the result's id, until a result carries its request's), none (no such attempt
+        -- yet), ambiguous (two or more at the first time), no_head (the visit holds no result
+        -- naming a revision, so no head is known) or open (the visit has not ended).
+        arraySort(x -> (x.at, x.id), arrayFlatten(arrayMap(y -> y.checks, visits))) AS issue_checks,
+        arrayMap(y -> arrayDistinct(arrayMap(c -> (c.check_issue, c.check, c.commit), arrayFilter(c -> c.commit != '', y.checks))), visits) AS next_keys,
+        arrayMap((y, ks) -> arrayFilter(c -> c.at > ifNull(y.ended_at, no_end) AND has(ks, (c.check_issue, c.check, c.commit)), issue_checks),
+            visits, next_keys) AS next_candidates,
+        arrayMap((y, ks, cs) -> multiIf(y.ended_at IS NULL, CAST(('open', '', NULL), next_row), empty(ks), CAST(('no_head', '', NULL), next_row),
+                empty(cs), CAST(('none', '', NULL), next_row), length(cs) > 1 AND cs[2].at = cs[1].at, CAST(('ambiguous', '', NULL), next_row),
+                CAST(('linked', cs[1].id, toNullable(cs[1].at)), next_row)),
+            visits, next_keys, next_candidates) AS next_checks,
+        -- The same as the public twin reads it: from the results of checks of projects marked public
+        -- alone, so that it reads as if no private project's result existed.
+        arrayFilter(c -> has(public_keys, splitByChar('-', c.check_issue)[1]), issue_checks) AS public_issue_checks,
+        arrayMap(y -> arrayDistinct(arrayMap(c -> (c.check_issue, c.check, c.commit),
+            arrayFilter(c -> c.commit != '' AND has(public_keys, splitByChar('-', c.check_issue)[1]), y.checks))), visits) AS public_next_keys,
+        arrayMap((y, ks) -> arrayFilter(c -> c.at > ifNull(y.ended_at, no_end) AND has(ks, (c.check_issue, c.check, c.commit)), public_issue_checks),
+            visits, public_next_keys) AS public_next_candidates,
+        arrayMap((y, ks, cs) -> multiIf(y.ended_at IS NULL, CAST(('open', '', NULL), next_row), empty(ks), CAST(('no_head', '', NULL), next_row),
+                empty(cs), CAST(('none', '', NULL), next_row), length(cs) > 1 AND cs[2].at = cs[1].at, CAST(('ambiguous', '', NULL), next_row),
+                CAST(('linked', cs[1].id, toNullable(cs[1].at)), next_row)),
+            visits, public_next_keys, public_next_candidates) AS public_next_checks
     FROM (
         SELECT project, issue_key, issue_type, issue_done, claims, comment_list,
             -- A visit with no start takes its place at its end, else at its first wait.
@@ -498,7 +533,7 @@ FROM (
     )
 )
 ARRAY JOIN visits AS v, arrayEnumerate(visits) AS i, visit_returns AS r, next_stages AS next_stage, ranks AS rank,
-    next_ranks AS next_rank
+    next_ranks AS next_rank, next_checks AS nc, public_next_checks AS pnc
 );
 
 -- Each issue's open time cut into the segments of its work, as 20261222030000_issue_timeline's
@@ -656,11 +691,13 @@ ARRAY JOIN arrayEnumerate(labels) AS k;
 -- prefix before the `-`) is not marked public, and a check run of such results is left out whole.
 -- A check run holds the results of one check project alone, and is numbered among the check runs
 -- of its stage and check project (events.stage_visits), so leaving it out moves no other visit's
--- number.
+-- number. Its next_check is events.stage_visits' public_next_check, computed from public projects'
+-- checks alone, so it reads as if no private project's result existed.
 CREATE OR REPLACE VIEW events.stage_visits_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH (SELECT groupArray(project_key) FROM events.public_projects) AS public_keys
-SELECT * REPLACE (arrayFilter(c -> has(public_keys, splitByChar('-', c.check_issue)[1]), checks) AS checks)
+SELECT * EXCEPT (public_next_check)
+    REPLACE (arrayFilter(c -> has(public_keys, splitByChar('-', c.check_issue)[1]), checks) AS checks, public_next_check AS next_check)
 FROM events.stage_visits
 WHERE project IN (SELECT project_key FROM events.public_projects)
     AND (NOT startsWith(vid, 'check/') OR has(public_keys, splitByChar('-', checks[1].check_issue)[1]));

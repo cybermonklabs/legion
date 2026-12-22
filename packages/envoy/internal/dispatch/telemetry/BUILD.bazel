@@ -48,6 +48,7 @@ CONTAINER_PARTS = {
     "telemetry_containers_check_attempts_test": [
         "TestACheckResultIsItsRecordingIssuesOwn",
         "TestAPrivateChecksResultReachesNoPublicVisit",
+        "TestAVisitLinksTheNextComparableCheck",
         "TestCheckResultsKeepTheRowIssueFactsKeeps",
         "TestEveryCheckRunHasItsStageRecord",
     ],
