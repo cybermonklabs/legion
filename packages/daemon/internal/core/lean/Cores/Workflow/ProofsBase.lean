@@ -1009,7 +1009,7 @@ theorem report_ahead {s : State} {t : Core.Time} {r : Report} (h : StaleEntryAhe
 def staleOwe (s : State) (r : Report) : Owe :=
   { (default : Owe) with
     claim := r.claim, role := (Case.entry s r).role, task := (Case.entry s r).task, place := (Case.entry s r).place,
-    phase := (stepAt (Case.task s r) (Case.entry s r).place).1.phase, entry := (Case.entry s r).entry,
+    phase := entryStepPhase s.tasks (Case.entry s r), entry := (Case.entry s r).entry,
     movedBack := (Case.entry s r).movedBack }
 
 theorem report_behind {s : State} {t : Core.Time} {r : Report} (h : StaleEntryBehind s r) :

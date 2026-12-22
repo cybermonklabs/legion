@@ -496,9 +496,10 @@
 //     unspent.
 //     c. at ends with no handoff record, or entry was raised by a move back, or r.Commit is ""
 //     or is not PullRequest.Head: where entry's task runs at entry's place and waits for nothing,
-//     owe_entry of entry to r.Claim, at every such refusal as the engine re-sends it, with its open
-//     unless Owed already holds that claim, task, place and entry; at a task in any wait, nothing is
-//     owed (the wait's release owes a fresh entry); then refuse 409 HANDOFF_STALE_ENTRY; unspent.
+//     owe_entry of entry to r.Claim with the phase of entry's place on entry's task, at every such
+//     refusal as the engine re-sends it, with its open unless Owed already holds that claim, task,
+//     place and entry; at a task in any wait, nothing is owed (the wait's release owes a fresh
+//     entry); then refuse 409 HANDOFF_STALE_ENTRY; unspent.
 //     Otherwise the report goes on.
 //  9. reported is the phase of r's run: the first run, in Runs' order, of r.Claim and r.Role at
 //     r.Entry where r.Entry is above 0, else the first run of r.Claim of the highest entry; the
