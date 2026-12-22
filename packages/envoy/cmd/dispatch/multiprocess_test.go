@@ -3658,15 +3658,17 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	t.Logf("%s delivers from %s (%s) and %s is standing by for it", pair.name(holder), durable, binding, pair.name(standby))
 	requireOneHoldPerDurable(t, pair)
 
-	// The link drops under the holder, as an outage drops it, and stays down for the whole window
-	// a lapsed hold would be taken over in.
+	// Keep the link down until PostgreSQL has recorded two renewals and the standby
+	// has had three polling intervals to try for the hold.
 	proxy := pair.proxy(holder)
 	proxy.Cut()
 	cutAt := time.Now()
-	for time.Since(cutAt) < deliveryHoldSurvivesACutFor {
-		time.Sleep(oneBinderSampleEvery)
-		if hold := readDurableHold(t, pair.database, durable); !hold.found || !hold.live || hold.token != binding.subject {
-			t.Fatalf("%s's hold is %s %v into %s's NATS outage, want it still live and still recording the deliver subject that process delivers at (%s): the renewal is a Postgres statement, which the cut leaves alone.\n%s",
+	var disconnectedAt, lastExpiry time.Time
+	renewals := 0
+	waitUntil(t, deliveryRenewalWhileCutWithin, "two renewals of the original delivery hold while NATS is down", func() bool {
+		hold := readDurableHold(t, pair.database, durable)
+		if !hold.found || !hold.live || hold.holder != binding.hold.holder || hold.token != binding.subject {
+			t.Fatalf("%s's hold is %s %v into %s's NATS outage, want the same holder and deliver subject %s:\n%s",
 				durable, hold, time.Since(cutAt).Round(time.Millisecond), pair.name(holder), binding.subject, pair.buffers())
 		}
 		if bound := deliveryOutcomeFor(standby, durable).bound; len(bound) > 0 {
@@ -3674,7 +3676,20 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 				pair.name(standby), durable, time.Since(cutAt).Round(time.Millisecond), durable, pair.name(holder),
 				strings.Join(bound, "\n"), pair.buffers())
 		}
-	}
+		if disconnectedAt.IsZero() {
+			report, err := holder.readHealthReport()
+			if err == nil && report.NATS != nil && !*report.NATS {
+				disconnectedAt, lastExpiry = time.Now(), hold.expires
+			}
+			return false
+		}
+		if hold.expires.After(lastExpiry) {
+			lastExpiry = hold.expires
+			renewals++
+		}
+		return renewals >= 2 && time.Since(disconnectedAt) >= oneBinderWindow
+	})
+	t.Logf("the original holder renewed %d times while its NATS link was down", renewals)
 
 	proxy.Restore()
 	waitUntil(t, 30*time.Second, "the cut process's NATS connection coming back", func() bool {
@@ -3766,13 +3781,8 @@ func takeTriesEndAtTheGiveUp(t *testing.T, env map[string]string) {
 	env["DISPATCH_TEST_INTAKE_TAKE_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 }
 
-// deliveryHoldSurvivesACutFor is how long a holder cut off from NATS is watched still holding its
-// durable's hold: the whole of delivery.intakeHoldTTL (15 s), since a hold is at its oldest the
-// moment before a renewal, and three of the standby's poll intervals
-// (delivery.durableBindInterval, 2 s), so a standby that had read the hold as lapsed had three
-// turns to take it. It is the window TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed
-// gives a take-over to land in, read here as the window in which none may.
-const deliveryHoldSurvivesACutFor = 15*time.Second + 3*2*time.Second
+// Keep the previous outage window as a give-up, not as work each run must wait out.
+const deliveryRenewalWhileCutWithin = 15*time.Second + 3*2*time.Second
 
 // deliveryEnvelopeHandledWithin is how long the envelope published after the restore gets to
 // reach the process holding the durable and be handled there: one push delivery and one GitHub
@@ -3874,11 +3884,12 @@ func (b durableBinding) String() string {
 // at all, who holds it, whether it is live on the database's clock, and the deliver subject it
 // records (delivery.intakeHoldToken).
 type durableHold struct {
-	name   string
-	found  bool
-	holder string
-	token  string
-	live   bool
+	name    string
+	found   bool
+	holder  string
+	token   string
+	live    bool
+	expires time.Time
 }
 
 func (h durableHold) String() string {
@@ -4002,8 +4013,8 @@ func readDurableHold(t *testing.T, database *store.Store, durable string) durabl
 	t.Helper()
 	hold := durableHold{name: "delivery-intake-" + durable}
 	err := database.Pool.QueryRow(context.Background(),
-		`select holder::text, token, expires_at > now() from duty_holds where name = $1`,
-		hold.name).Scan(&hold.holder, &hold.token, &hold.live)
+		`select holder::text, token, expires_at > now(), expires_at from duty_holds where name = $1`,
+		hold.name).Scan(&hold.holder, &hold.token, &hold.live, &hold.expires)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return hold
 	}
@@ -8262,8 +8273,9 @@ const quickTakeoverWindow = time.Second
 // last, which the other process's delivery sweep sends.
 func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 	t.Parallel()
-	dispatchSlots.reserve(t, 2)
 	t.Run("sent during the take-over", func(t *testing.T) {
+		t.Parallel()
+		dispatchSlots.reserve(t, 2)
 		listener := startFakeListener(t, resumeSession)
 		// No attempt here is back-dated, so the delivery sweep owes none and only each request's
 		// own sender can deliver.
@@ -8297,6 +8309,8 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 	})
 
 	t.Run("sent to a session the listener never knows", func(t *testing.T) {
+		t.Parallel()
+		dispatchSlots.reserve(t, 2)
 		listener := startFakeListener(t, resumeSession)
 		// Since R5 (dispatch://INFRA-3740), Dispatch queues a targeted message to a session no
 		// store of the listener holds on that session's own subject, so a released Legion role
@@ -8356,6 +8370,8 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 	})
 
 	t.Run("killed during the wait", func(t *testing.T) {
+		t.Parallel()
+		dispatchSlots.reserve(t, 2)
 		listener := startFakeListener(t, resumeSession)
 		pair := startPair(t, listener.quickSweepEnv())
 		project := uniqueProjectKey(t, "TKK")
