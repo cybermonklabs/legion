@@ -30,6 +30,15 @@ jobs:
         run: |
           bazel test --config=ci --nozip_undeclared_test_outputs \
             //docs/site:typecheck //docs/site:build
+      - name: Report PostgreSQL startup
+        if: always() && steps.docs-outputs.outcome == 'success'
+        env:
+          OUTPUTS: ${{ steps.docs-outputs.outputs.path }}
+        run: |
+          shopt -s nullglob
+          for log in "$OUTPUTS"/postgres-*.log; do
+            cat -- "$log"
+          done
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: docs-screenshots-${{ github.run_attempt }}

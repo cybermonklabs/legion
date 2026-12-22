@@ -662,6 +662,7 @@ filegroup(
         "e2e/fake-github-helpers.ts",
         "e2e/fake-github-oauth.ts",
         "e2e/fake-github.ts",
+        "e2e/fake-broker-account-token",
         "e2e/fake-listener-account-token",
         "e2e/fake-model-helpers.ts",
         "e2e/fake-model.ts",
