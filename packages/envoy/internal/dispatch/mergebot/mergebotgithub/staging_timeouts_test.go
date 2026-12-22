@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func TestStagingCancelledJobsReadTimeoutAnnotations(t *testing.T) {
@@ -62,7 +63,7 @@ func TestStagingCancelledJobsReadTimeoutAnnotations(t *testing.T) {
 						_ = json.NewEncoder(w).Encode([]any{map[string]any{"message": "The job running on runner 'Hosted Agent' has exceeded the maximum execution time of 18446744073709551616 minutes."}})
 					case "page_two":
 						if r.URL.Query().Get("page") != "2" {
-							w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?per_page=100&page=2>; rel="next"`, r.Host, r.URL.Path))
+							w.Header().Set("Link", fmt.Sprintf(`<%s?per_page=100&page=2>; rel="next"`, githubtest.URL(r, r.URL.Path)))
 							_ = json.NewEncoder(w).Encode([]any{map[string]any{"message": "An unrelated runner diagnostic."}})
 							return
 						}
