@@ -9,6 +9,15 @@
 # TestLinkingAMergedPullRequestWithoutVerificationCanCloseInOnePatch: refuse the new merged link even with no Verification document.
 # TestACloseCanLearnBranchMembershipAndFinish: treat a positive branch answer learned by this close as stale.
 # TestARefusalStatusAlsoAnswersThePlainErrorBody: omit ErrorBody from an explicit status response.
+# TestAClearedMergedChildRecoversItsMergeFromDispatch preserves the existing recovery assertion.
+# Without the setup pass, the close is refused: 20261222T180606Z-f045435a0761-b90a/pod.log:15571.
+# With the pass: 20261222T191513Z-1f2c3faa0d1a-c395/pod.log:423.
+# TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase preserves the existing person-close
+# and branch assertions. Without the setup pass: 20261222T180606Z-f045435a0761-b90a/pod.log:17964.
+# With the pass: 20261222T191513Z-1f2c3faa0d1a-c395/pod.log:533.
+# TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment preserves the existing end-marker
+# assertion. A CloseRead-only callback drops the publisher hold: 20261222T190457Z-397941b319c7-92b8/pod.log:375.
+# With the rig's shared hold: 20261222T191513Z-1f2c3faa0d1a-c395/pod.log:393-395.
 go packages/envoy/internal/dispatch/api ^TestACloseIsRefusedWhileACheckHasNoPass$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestACloseIsRefusedWhileACheckFailsOnAnIssueWithAMergedPullRequest$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestACloseIsTakenOnceAnInapplicableCheckIsRemoved$ packages/envoy/internal/dispatch/api/close_checks_test.go
@@ -39,4 +48,4 @@ go packages/envoy/internal/dispatch/api ^TestEveryPatchMemberButTheStatusOnesIsR
 go packages/envoy/internal/dispatch/api ^TestAChangedCloseBasisTakesPrecedenceOverAnUnreadableCurrentCheck$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestWritePathStatementCounts$ packages/envoy/internal/dispatch/api/write_path_statements_test.go
 go packages/envoy/internal/dispatch/delivery ^TestAStaleCompareCannotOverwriteStoredBranchMembership$ packages/envoy/internal/dispatch/delivery/pull_request_heads_test.go
-e2e scripts/e2e/check-states.sh done-reads-checks scripts/e2e/check-states.sh packages/daemon/internal/daemon/check_states_live_done_reads_checks_test.go
+e2e scripts/e2e/check-states.sh done-reads-checks scripts/e2e/check-states.sh packages/daemon/internal/daemon/check_states_live_done_reads_checks_test.go packages/daemon/internal/daemon/check_states_live_github_test.go
