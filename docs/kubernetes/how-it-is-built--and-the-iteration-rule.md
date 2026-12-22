@@ -7,16 +7,16 @@ a branch's build reads what main wrote and writes none, so it cannot add layers 
 The image is pushed with the workflow's own `GITHUB_TOKEN`: no third-party builder, no project variable, no extra credential.
 It runs in two ways:
 
-1. `release.yaml` builds the worker image on every `main` push, linking the plugin pair `legion_build` decides.
-   The build pushes the `sha-` tag only when `tree_tested` finds a passing run for the tree.
+1. `release.yaml` builds the worker image only after verifying its main source, linking the plugin pair `legion_build` decides.
    When the build returns a digest, `release.yaml` calls the workflow again after `publish` to attest without building.
 
 2. `gh workflow run worker-image.yaml --ref <ref>` builds that ref's head, pushes its `sha-` tag
    and attests it when no tag exists, or keeps the image an existing tag names and attests nothing, including on `main`.
 
 Builds of one commit share one concurrency group, and no run cancels a build that has started.
-The CI test workflow does not call `worker-image.yaml`.
+The worker-image build group is separate from the production release queue.
 Use the Worker Image workflow's `publish=false` dispatch to build and probe a candidate Dockerfile without publishing.
+That build runs the binary and archive checks and finishes by scanning the runtime filesystem for browser payloads.
 The files the image builds from are every context source `worker.Dockerfile` copies:
 the root manifest, lockfile, patches and each root workspace's `package.json` (the frozen install);
 the packages it copies whole — the Dockerfile (`packages/daemon/docker/**`), the two plugins and what they bundle (`packages/pi-envoy/**`, `packages/pi-legion/**`, `packages/pi-shared/**`, `packages/envoy-client/**`, `packages/contracts/**`), the skills (`skills/**`) and the prepack that stages them (`scripts/pi-plugin-prepack.sh`);
@@ -52,19 +52,16 @@ pin a deployment only to a digest a run on `main` built.
 A second dispatch at the same head keeps the tagged image and attests nothing, even when its only attestation names a branch.
 Pulling and running the published image locally is fine.
 Read a failed build's log before you run it again.
-A dispatched or `release.yaml` build that failed for a cause outside the change, such as a lost runner (`docs/testing/a-ci-job-that-failed-with-no-log-at-all.md`, "A CI job that failed with no log at all") or a download that still failed after its retries, is re-run once with `gh run rerun <run-id> --failed`;
-a failure the change caused needs a fix and a new build.
-A merge group's failed build may be re-run on the same commit the same way, GitHub's standard retry, while the queue still holds the group; a group the queue let go gets no verdict, and the queue tests the change again in a new group, which builds the image again.
+A dispatched or `release.yaml` build that failed for a cause outside the change, such as [a lost runner](../testing/a-ci-job-that-failed-with-no-log-at-all.md) or a download that still failed after its retries, can be retried with `gh run rerun <run-id> --failed`.
+A failure the change caused needs a fix and a build of the new commit.
 In a `release.yaml` run, `--failed` keeps the build jobs' recorded outputs, and a failed `publish` reruns whole, each step safe to repeat:
-npm reuses a published version, the tag step accepts its own tag, the push to `main` pushes nothing once `main` holds that version, and the release step reuses a published release.
-A whole-run rerun of `release.yaml`, or a `workflow_dispatch` of it while main's tip still carries a `legion-v` tag, re-executes `legion_build`, which reads that tag and decides the same version (`release-push.sh version` releases again a tag that names the run's commit;
-the job holds only `contents: read` and no secret, so its rerun writes nothing), and `publish` releases that tag again, each step safe to repeat:
-the image is not rebuilt where the first attempt's `worker_image_attest` attested it, since the build keeps that image under the commit's `sha-` tag, which carries that same version as its label;
-`worker_image_release` tags that same digest with the `<legion version>` tag again, and the release body's "Worker image" names it.
-Where the first attempt attested no image, as when its `publish` failed before both plugins were on npm, no release named that image: the rerun builds the image again, moves the `sha-` tag to it, and names the new build.
-`release-envoy-listener.yaml` needs no re-run when its `release_publish` finds, at "Confirm the version", that another run took the tag first:
-it publishes nothing and, when its commit still needs a release and no later run on main still running holds it, starts a new run on main itself by `workflow_dispatch`, which decides the version again and re-stamps the binaries.
-That dispatched run is a concurrency group of its own, so no newer push to main replaces it while it waits; of the pushes waiting in the workflow's own per-ref group only the newest builds, and it holds the replaced commit's change.
+npm reuses a published version, the tag step accepts its own tag, and the release step reuses a published release.
+A dispatch or whole-run rerun skips builds only if a different run completed all three publishers for the exact same commit.
+A rerun cannot use its own earlier attempt as that receipt, so it can repeat builds; the worker-image job can still reuse an already attested digest.
+`release.yaml`'s production arrivals share one `release-production` concurrency group, which holds one running and one pending run; a newer arrival replaces the pending one.
+To release the commit of a replaced run, rerun it with `gh run rerun <run-id>`, which keeps its source commit.
+The [release tree check](../../.github/workflows/release-tree-tested.yaml) verifies that a passing CI run tested the production source before releasing it.
+A run that tests only selected labels is not production evidence.
 
 The build has no prerequisites outside this repository.
 After the first push there is one human action:

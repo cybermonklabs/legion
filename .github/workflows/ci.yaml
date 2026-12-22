@@ -1,5 +1,5 @@
 # Pull requests build affected targets and run affected small tests. Main and the merge train run
-# small, medium, and large tests. The nightly run checks enormous targets on main.
+# the full suite.
 name: CI
 
 on:
@@ -9,8 +9,6 @@ on:
     branches:
       - main
       - 'automation/merge-bot/**'
-  schedule:
-    - cron: '17 2 * * *'
   workflow_dispatch:
     inputs:
       labels:
@@ -45,7 +43,7 @@ jobs:
             kind=pull-request
           else
             kind=merged-range
-            if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
               anchor=HEAD^
             elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
               anchor=$PUSH_BEFORE
@@ -149,12 +147,8 @@ jobs:
             done
             bazel test "${bazel_flags[@]}" --nocache_test_results \
               --build_event_json_file="$BEP_DIR/bep.json" "${labels[@]}"
-          elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-            bazel test //... "${bazel_flags[@]}" --build_tests_only \
-              --test_size_filters=enormous --build_event_json_file="$BEP_DIR/bep.json"
           else
-            bazel test //... "${bazel_flags[@]}" \
-              --test_size_filters=small,medium,large --build_event_json_file="$BEP_DIR/bep.json"
+            bazel test //... "${bazel_flags[@]}" --keep_going --build_event_json_file="$BEP_DIR/bep.json"
           fi
 
       - name: Collect test reports

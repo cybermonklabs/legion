@@ -431,6 +431,7 @@ def bun_script_test(
         deadline = None,
         overlay = None,
         tools = [],
+        images = [],
         git_index = None,
         archive_install = False,
         **kwargs):
@@ -455,6 +456,8 @@ def bun_script_test(
         browser spec group's inputs, packages/dispatch/e2e/import-closure.bzl), copied onto the
         copy's root in place of the directory itself; it joins data.
       tools: names of bazel/tools/defs.bzl's TOOLS the step runs, as bun_test's.
+      images: the registered Docker image loaders of the containers the step starts, with the
+        tag requires-docker, as in bun_test.
       git_index: index the declared source files in the copy for a script that runs git ls-files.
       archive_install: extract the declared install archive into the copy, without reading
         node_modules beside the external repository's workspace manifest.
@@ -464,7 +467,7 @@ def bun_script_test(
         command = ["bun", "run", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
-    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, store_in_copy = store_in_copy, git_index = git_index, archive_install = archive_install, **kwargs)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, store_in_copy = store_in_copy, git_index = git_index, archive_install = archive_install, **kwargs)
 
 # The memory a bun_build action reserves from Bazel's local resources, by its memory attribute:
 # Bazel reserves 250 MB for an action that names none, and a script such as a Vite build or a tsc

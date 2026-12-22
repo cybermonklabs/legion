@@ -99,8 +99,7 @@
 #                 the credential in its envoy.json, and the Oh My Pi and Claude Code ones pass.
 #
 # Two kinds of session:
-#   default       what e2e.yaml runs on a hosted runner: each plugin's own code under a stand-in
-#                 host, as described above, with no model.
+#   default       each plugin's own code under a stand-in host, as described above, with no model.
 #   --real-hosts  the hosts themselves: the Oh My Pi binary in RPC mode (`omp --mode rpc`) with this
 #                 checkout's pi-envoy packed as the release packs it (lib/pack-plugin.sh), the
 #                 pinned Claude Code under `legion claude-bridge` (built from this checkout) with

@@ -52,10 +52,9 @@
 # github.com or a deployed Dispatch. Most of a run is building Dispatch, the listener and the
 # driver. The run around the driver is lib/live-daemon-proof.sh's.
 #
-# --base-commit <rev> is the negative control, and an empty <rev> is refused with exit 2. It is run
-# by hand from a full checkout: it takes <rev> from this repository's own history, which a shallow
-# CI checkout carries none of, so e2e.yaml's hosted run makes the proof without it. The tree of <rev>
-# is taken with `git archive` into a directory of the run's own under TMPDIR (removed on any exit),
+# --base-commit <rev> is the negative control. Use a full checkout with <rev> in its history;
+# an empty <rev> is refused with exit 2. The tree of <rev> is taken with `git archive` into a
+# directory of the run's own under TMPDIR (removed on any exit),
 # this checkout's driver file is laid over it, `bun install --frozen-lockfile --ignore-scripts`
 # gives it node_modules of its own for the dispatch CLI, and the same run is made there: the driver,
 # Dispatch, the listener and the CLI are all that tree's. The driver names no Go symbol the base

@@ -46,7 +46,7 @@ bazel_dep(name = "rules_oci", version = "2.3.5")
 
 oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
 
-# testpg.Image, which //packages/envoy/internal/testpg:testpg_test starts.
+# The PostgreSQL image used by the Dispatch event-store and developer PostgreSQL tests.
 oci.pull(
     name = "ci_pgvector_textsearch",
     digest = "sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442",
@@ -57,8 +57,7 @@ oci.pull(
     ],
 )
 
-# The busybox row: the container the requires-docker canary runs
-# (//packages/envoy/internal/dockercanary).
+# BusyBox for //tools/quality/internal/tools:tools_docker_test.
 oci.pull(
     name = "ci_busybox",
     digest = "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec",
@@ -92,6 +91,17 @@ oci.pull(
     platforms = [
         "linux/amd64",
         "linux/arm64",
+    ],
+)
+
+# NATS 2.15.4 scratch image.
+oci.pull(
+    name = "ci_nats_2_15_4",
+    digest = "sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d",
+    image = "docker.io/library/nats",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
     ],
 )
 
@@ -130,6 +140,19 @@ oci.pull(
         "linux/arm64/v8",
     ],
 )
+
+# The container //packages/dispatch:e2e_visual runs Playwright in. Its fonts and browser
+# builds determine the visual baselines.
+oci.pull(
+    name = "ci_playwright_v1_64_1_noble",
+    digest = "sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f",
+    image = "mcr.microsoft.com/playwright",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
+
 use_repo(
     oci,
     "ci_busybox",
@@ -141,12 +164,18 @@ use_repo(
     "ci_nats_2_10",
     "ci_nats_2_10_linux_amd64",
     "ci_nats_2_10_linux_arm64_v8",
+    "ci_nats_2_15_4",
     "ci_nats_2_15_4_alpine",
     "ci_nats_2_15_4_alpine_linux_amd64",
     "ci_nats_2_15_4_alpine_linux_arm64_v8",
+    "ci_nats_2_15_4_linux_amd64",
+    "ci_nats_2_15_4_linux_arm64_v8",
     "ci_pgvector_textsearch",
     "ci_pgvector_textsearch_linux_amd64",
     "ci_pgvector_textsearch_linux_arm64",
+    "ci_playwright_v1_64_1_noble",
+    "ci_playwright_v1_64_1_noble_linux_amd64",
+    "ci_playwright_v1_64_1_noble_linux_arm64",
     "ci_redpanda_connect",
     "ci_redpanda_connect_linux_amd64",
     "ci_redpanda_connect_linux_arm64",
@@ -489,6 +518,25 @@ ci_tools_archive(
     ci_tools = "//:.github/ci-tools.yaml",
     executable = "docker-compose",
     row = "docker-compose-2.12.2-aarch64",
+)
+
+# Standalone Compose for the deploy config tests. The release publishes a SHA-256 for each binary.
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+http_file(
+    name = "docker_compose_2_40_3_linux_amd64",
+    downloaded_file_path = "docker-compose",
+    executable = True,
+    sha256 = "dba9d98e1ba5bfe11d88c99b9bd32fc4a0624a30fafe68eea34d61a3e42fd372",
+    urls = ["https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-x86_64"],
+)
+
+http_file(
+    name = "docker_compose_2_40_3_linux_arm64",
+    downloaded_file_path = "docker-compose",
+    executable = True,
+    sha256 = "d26373b19e89160546d15407516cc59f453030d9bc5b43ba7faf16f7b4980137",
+    urls = ["https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-aarch64"],
 )
 
 ci_tools_archive(
@@ -834,6 +882,12 @@ prepush_strace_source(
 chromium = use_extension("//bazel:chromium.bzl", "chromium")
 use_repo(chromium, "playwright_chromium_linux_amd64")
 
+firefox = use_extension("//bazel:chromium.bzl", "firefox")
+use_repo(firefox, "playwright_firefox_linux_amd64")
+
+webkit = use_extension("//bazel:chromium.bzl", "webkit")
+use_repo(webkit, "playwright_webkit_linux_amd64")
+
 # The source of each commit production Dispatch served that pi-legion's replay tests build a parser
 # of (packages/pi-legion:served_parsers): this repository's public archive of the commit, held to
 # its digest, whose packages/envoy the build reads. Repository resolution fetches it once; no test
@@ -902,14 +956,6 @@ change_base(
 registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_inputs")
 
 registry_inputs(name = "registry_inputs")
-
-# The servers //packages/envoy/cmd/dispatch-readme-guard:readme_guard compares below the working
-# tree, picked as the guard picks them and keyed on the change base (LEGION_BASE_SHA, REGISTRY_MODE,
-# REGISTRY_HEAD_SHA and CI_COMPARISON_KIND in Bazel's client environment), each built by a cached
-# action (packages/envoy/cmd/dispatch-readme-guard/revisions.bzl).
-dispatch_readme_revisions = use_repo_rule("//packages/envoy/cmd/dispatch-readme-guard:revisions.bzl", "dispatch_readme_revisions")
-
-dispatch_readme_revisions(name = "dispatch_readme_revisions")
 
 # Ubuntu 24.04's tmux with its pinned libevent, libtinfo and libutempter packages.
 deb_package(

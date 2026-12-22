@@ -31,9 +31,9 @@
 # busybox is the copy that file makes too. The pods run the worker image of the checkout's own
 # commit: LEGION_E2E_IMAGE names it by digest, and where it is unset the run reads the digest of
 # `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`, which a dispatch of
-# `.github/workflows/worker-image.yaml` on the branch publishes. A main release publishes that
-# tag only if the tree passed CI. The image's own `legion` runs the pods' workspace-init, so
-# build it from the commit under proof. The cluster is
+# `.github/workflows/worker-image.yaml` on the branch publishes. A main release builds and
+# publishes that tag only for a verified source. The image's own `legion` runs the pods'
+# workspace-init, so build it from the commit under proof. The cluster is
 # lib/kind-sandbox.sh's, the run's own, and every kubectl call
 # names its kubeconfig and context, so the caller's kubeconfig is never read. The cluster is
 # deleted on any exit; SHARED_CLONE_EVIDENCE_DIR (default a fresh /tmp directory, kept and

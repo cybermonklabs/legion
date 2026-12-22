@@ -31,9 +31,8 @@
 # (update-ca-certificates). It installs gh 2.98.0, the worker image's ARG GH_TOOL, from cli/cli's
 # release archive held to its sha256, before GitHub's names point at the stand.
 #
-# It runs on a GitHub-hosted runner alone, where GITHUB_ACTIONS=true and
-# RUNNER_ENVIRONMENT=github-hosted, and exits 2 anywhere else before it changes anything:
-#   gh workflow run e2e.yaml --ref <branch> -f script=pod-airlock
+# The script requires a GitHub-hosted runner and exits 2 anywhere else before it changes anything.
+# This repository has no workflow that dispatches it.
 # The runner has bash, go, git, curl, jq, psql, setsid and sudo. DEV_BROKER_POSTGRES_URL, when set,
 # wins over LEGION_TEST_PG_DSN. POD_AIRLOCK_EVIDENCE (default a fresh directory under TMPDIR,
 # printed) keeps the transcript, each check's observations, the brokers' logs and the stand's

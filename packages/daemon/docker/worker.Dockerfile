@@ -97,9 +97,9 @@
 # answering ENOSYS (openat2-enosys, a seccomp filter the tar stage compiles), and tar-options.sh's
 # fixed option-compatibility cases pass under ENOSYS. It prints the marker of the
 # tar-control stage, which runs the same checks on Debian's tar in the same build and shows that
-# they can fail, and whose bind mount is what makes BuildKit build that stage; the tar stage itself
-# runs GNU tar's test suite, the same checks and tar-stress.sh (2000 runs of extrac31's two-archive
-# case while 2 processes rename files) on the binary before the runtime stage copies it.
+# they can fail, and whose bind mount is what makes BuildKit build that stage. The tar stage runs
+# GNU tar's upstream suite; tar-checked checks the kernel and fallback paths. The installed-tar
+# gate also requires tar-stressed's rename stress result.
 # The second checks every binary runs on the base, proves jj accepts the image's git with a
 # network-free `jj git clone` of a scratch repository, and links the CodeGraph plugin into the
 # profile, which extracts Oh My Pi's natives from its binary; the third runs every toolchain
@@ -190,7 +190,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: the tools stage refuses a release archive whose checksum
 # differs from its pin.
-# Oh My Pi's was read at its 18.18.6-sami.20261221-184018 pin, jj's at its
+# Oh My Pi's was read at its 18.18.6-sami.20261221-233719 pin, jj's at its
 # 0.46.0-sami.20261221-085801 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
 # each equals the sha256 of the archive downloaded from the address the tools stage reads.
@@ -202,7 +202,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest
 # 47b1479f30b024a5d0e04f83d211bdd25ebe0515 --source-ref refs/heads/sami
 # --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A bump repeats those reads.
-ARG OMP_SHA256=f6192de181d2d9c23d833c2980d0c4151a0c318e0b8cedaef8db3413c9f7c138
+ARG OMP_SHA256=1978e7862130e1062405c700f6a0c9d773132a8520246bca57c21d458247eda6
 ARG JJ_SHA256=50ad40054edc7e95d0f8048847befd703f920c0a867a8bd025b527024af59f90
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
@@ -255,7 +255,7 @@ ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8f
 # ReadsProvenCheckTag in packages/daemon/internal/ghroute/reads.go, the check `legion gh`'s list
 # of reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds the two equal,
 # so a bump moves both, by the steps that constant's comment gives.
-ARG LEAK_CHECK_TAG=leak-check-v57
+ARG LEAK_CHECK_TAG=leak-check-v65
 # go.work's `go` line: the Go stage builds in workspace mode, and the golang image's GOTOOLCHAIN=local
 # fails the build if go.work moves past this. The toolchain stage ships the same release to the workers
 # (/opt/go), checked against GO_SHA256: the SHA-256 https://go.dev/dl/ publishes for
@@ -422,7 +422,7 @@ ARG TAR_DEBIAN_SHA256=bf4a58f9465c635b2534ce5a1c28ac81c3e0fa41c214778abe8f83a779
 ARG UBUNTU_SNAPSHOT=20261213T000000Z
 # musl's release archive, read only for the COPYRIGHT that the notices stage ships for the musl
 # linked statically into tar and for jj's musl build. The version is the upstream part of the
-# musl-dev version in the tar-build image the tar stage starts from. If that image carries another
+# musl-dev version the tar stage's Alpine packages install. If they carry another
 # upstream version, the stage fails and prints both versions. The SHA-256 of
 # musl-<MUSL_VERSION>.tar.gz from https://musl.libc.org/releases/ is taken only after its
 # detached signature, musl-<MUSL_VERSION>.tar.gz.asc, verifies against musl's release key
@@ -431,7 +431,7 @@ ARG UBUNTU_SNAPSHOT=20261213T000000Z
 # commit. The tar stage fetches the archive from musl.libc.org. When that fails, it fetches it from
 # Alpine's distfiles: first the edge folder, then the folder of the stage's own Alpine branch, the
 # first two fields of /etc/alpine-release. The edge folder drops a musl version once edge's musl
-# moves on, while the branch's own folder keeps the version the tar-build image installed. The
+# moves on, while the branch's own folder keeps the version the tar stage installed.
 # stage checks the archive against MUSL_SHA256 whichever host served it.
 ARG MUSL_VERSION=1.2.6
 ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
@@ -1283,16 +1283,16 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # the RUN prints only the last lines of a failed step and the failed tests' part of
 # tests/testsuite.log, so the log holds the series with each header, the flags, the suite's
 # result and every check.
-# The stage runs tar-stress.sh on the binary it built: extrac31's two-archive case 2000 times while
-# 2 processes rename files, on the builder's kernel, which must answer openat2 (as for
+# The tar-stressed stage runs tar-stress.sh on this binary: extrac31's two-archive case 2000 times
+# while 2 processes rename files, on the builder's kernel, which must answer openat2 (as for
 # tar-check.sh's kernel run). It fails the build on any "Resource temporarily unavailable", any
 # member not refused, or a change to the victim folder, and exits 3 if openat2 does not answer, or
 # if every run passed but no rename ran or a renamer stopped early or wrote no count. The number of
 # runs is the one at which the worker image's tar before patch 0004-openat2-eagain-retry.patch
 # showed the race: in the stage's Alpine image on a GitHub-hosted runner, it printed "Resource
 # temporarily unavailable" 55 times in 2000 runs with 2 renamers, in about 9 seconds.
-# BuildKit caches the compile and upstream suite independently of the worker's source. The
-# tar-checked stage still runs the native, ENOSYS and rename controls when the compile is cached.
+# BuildKit caches the compile and upstream suite independently of the worker's source.
+# The installed-tar gate still depends on the native, ENOSYS and rename checks.
 FROM docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS tar
 # hadolint ignore=DL3018
 RUN apk add --no-cache \
@@ -1426,12 +1426,10 @@ FROM tar AS tar-checked
 RUN --mount=type=bind,source=packages/daemon/docker/tar/openat2-enosys.c,target=/tmp/tar/openat2-enosys.c \
     gcc -static -O2 -Wall -Wextra -Werror -o /out/openat2-enosys /tmp/tar/openat2-enosys.c
 RUN --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
-    --mount=type=bind,source=packages/daemon/docker/tar/tar-stress.sh,target=/tmp/tar/tar-stress.sh \
     set -eu; \
     export OPENAT2_ENOSYS=/out/openat2-enosys; \
     sh /tmp/tar/tar-check.sh --imports /out/tar; \
     sh /tmp/tar/tar-check.sh /out/tar kernel tar-stage-kernel; \
-    sh /tmp/tar/tar-stress.sh /out/tar 2000 2 tar-stage-stress; \
     /out/openat2-enosys run sh /tmp/tar/tar-check.sh /out/tar enosys tar-stage-enosys
 
 # ------------------------------------------------------------------------------------------------
@@ -1686,6 +1684,16 @@ RUN install -d -m 0755 /etc/apt/keyrings \
     && install -d -m 0755 -o root -g root /var/run/legion /var/run/legion/gh /var/run/legion/private \
       /var/run/legion/state /var/run/legion/agent-secrets \
     && install -d -m 0700 -o 1000 -g 1000 /var/run/legion/watchman
+
+# ------------------------------------------------------------------------------------------------
+# The bind mounts make the stress check wait for Debian's install and the Go compile without
+# making either wait for the other. The installed-tar gate consumes only the empty success marker.
+FROM tar-checked AS tar-stressed
+RUN --mount=type=bind,from=runtime-base,source=/var/lib/dpkg/status,target=/tmp/debian-status \
+    --mount=type=bind,from=go,source=/out/legion-carry,target=/tmp/legion-carry \
+    --mount=type=bind,source=packages/daemon/docker/tar/tar-stress.sh,target=/tmp/tar/tar-stress.sh \
+    OPENAT2_ENOSYS=/out/openat2-enosys sh /tmp/tar/tar-stress.sh /out/tar 2000 2 tar-stage-stress \
+    && touch /out/stress-passed
 
 # ------------------------------------------------------------------------------------------------
 # debian-packages (build only): trixie's own dpkg-query over runtime-base's own database, one
@@ -2104,20 +2112,20 @@ RUN dpkg-divert --local --no-rename --divert /usr/libexec/tar.debian --add /usr/
 COPY --from=tar-checked --chown=0:0 --chmod=0755 /out/tar /usr/bin/tar
 # This gate checks `command -v tar` on the base's PATH because the image's ENV PATH is not set
 # here yet. The probe step checks the image's own PATH. The diversion keeps a later install of
-# Debian's tar package from replacing /usr/bin/tar. The gate sits right after the COPY because
-# everything it needs is already in place (the binary, the diversion, and runtime-base's gzip,
-# xz, bzip2, zstd and sha256sum), and this is the first layer of this stage to bind either check.
-# It reruns when a layer above it or either check changes. A build that changes a later layer
-# (the module cache, the toolchain step, the plugins) leaves it cached and does not rebuild the
-# tar stage. BuildKit reads the bind mounts by content, so a rerun of the tar stages that gives
-# the same files leaves it cached too. A rerun needs the tar-checked stage's /out, which
-# worker-image.yaml's final-image cache and the CI cache of the tar compile do not hold.
+# Debian's tar package from replacing /usr/bin/tar. Keep the gate before the per-commit Go binary
+# copies: the publishing cache can reuse it without materializing the intermediate tar stages.
+# Bind mounts are keyed by content, so the empty stress marker does not change with the Go binary.
+#
+# An uncached gate needs the intermediate tar checks, which neither the final-image cache nor
+# the CI tar compile archive supplies.
 USER 1000:1000
 RUN --mount=type=bind,from=tar-checked,source=/out,target=/tmp/tar/out \
     --mount=type=bind,from=tar-control,source=/out,target=/tmp/tar/control \
+    --mount=type=bind,from=tar-stressed,source=/out/stress-passed,target=/tmp/tar/stress-passed \
     --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
     --mount=type=bind,source=packages/daemon/docker/tar/tar-options.sh,target=/tmp/tar/tar-options.sh \
     set -eu; \
+    test -f /tmp/tar/stress-passed; \
     scratch="$(mktemp -d)"; export TMPDIR="$scratch" OPENAT2_ENOSYS=/tmp/tar/out/openat2-enosys; \
     resolved="$(readlink -f /usr/bin/tar)"; echo "tar: readlink -f /usr/bin/tar: $resolved"; test "$resolved" = /usr/bin/tar; \
     found="$(command -v tar)"; echo "tar: command -v tar: $found"; test "$found" = /usr/bin/tar; \

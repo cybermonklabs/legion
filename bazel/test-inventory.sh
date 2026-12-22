@@ -90,6 +90,7 @@ docs/research/internet-of-cognition/check.test.sh no job runs it today: the self
 packages/envoy/scripts/dev-airlock-lease.test.sh no job runs it today: a live lease-renewal proof of minutes that starts the real stack
 scripts/daemon-contract-convert.test.sh no job runs it today: a one-off proof of a branch conversion from a worktree of origin/main
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
+packages/envoy/cmd/dispatch/proof_failover_test.go no CI job runs it: the DPoP proof-store failover drill behind //go:build failover runs with go test -tags failover,multiprocess in an external build Job as a before-merge check
 packages/envoy/internal/bus/kv_stored_keys_capture_test.go no job runs it today: the program behind //go:build capture that writes testdata/stream-info-*.json of the bus tests from a three-member NATS cluster, which a developer runs by hand with go test -tags capture
 '
 
@@ -112,12 +113,12 @@ excluded() {
 
 # fix_for PATH: what puts a test file that no target holds into one. A Go test file joins its
 # package's go_test, which Gazelle writes and names after the directory (<dir>_test). A shell
-# harness gets a harness_test of its own in the BUILD.bazel of its directory, named after the file
-# with - and . as _ (bazel/sh/defs.bzl); in .github/scripts, in the family file of
-# .github/scripts/families that holds its script's targets. A Bun or Python test joins the test
-# targets that hold a test file of its kind in its directory, which the query's answer names; with
-# none there, a test target of its package's BUILD.bazel: the nearest directory at or above its
-# own with a BUILD.bazel, BUILD or package.json, or its own directory when only the root has one.
+# harness gets a harness_test in the package that owns it, named after the file with - and .
+# as _ (bazel/sh/defs.bzl). The root package owns harnesses under .github. A Bun or Python test
+# joins the test targets that hold a test file of its kind in its directory, which the query's
+# answer names; with none there, a test target of its package's BUILD.bazel: the nearest directory
+# at or above its own with a BUILD.bazel, BUILD or package.json, or its own directory when only
+# the root has one.
 fix_for() {
   local path=$1 dir name kind near pkg
   dir=$(dirname "$path")
@@ -126,14 +127,10 @@ fix_for() {
       echo "run bazel run //:gazelle from the repository root, which writes it into //$dir:$(basename "$dir")_test"
       return ;;
     *.test.sh)
-      [ "$dir" != . ] || dir=
+      case $dir in . | .github | .github/*) dir= ;; esac
       name=$(basename "$path" .sh)
       name=${name//[-.]/_}
-      if [ "$dir" = .github/scripts ]; then
-        echo "add a harness_test named $name for it to the family file of .github/scripts/families that holds its script's targets (//$dir:$name)"
-      else
-        echo "add a harness_test named $name for it to ${dir:+$dir/}BUILD.bazel (//$dir:$name)"
-      fi
+      echo "add a harness_test named $name for it to ${dir:+$dir/}BUILD.bazel (//$dir:$name)"
       return ;;
     *.test.ts | *.test.tsx) kind='[.]test[.]tsx?$' ;;
     *) kind='(^|/)(test_[^/]*|[^/]*_test)[.]py$' ;;

@@ -100,7 +100,7 @@ the run's work directory, the driver binary among it, is under `TMPDIR` too.
 
 ## Explicit server and plugin trees
 
-The default invocation keeps the same-tree, in-process daemon and local runtime used by the hosted runner.
+The default invocation uses a same-tree, in-process daemon and local runtime.
 An explicit `--server-ref REF` or `--plugins-ref OLD` selects the real-host Job route instead.
 These modes need a real `tmux` executable and use an isolated tmux socket, HOME, state directory and workspace under the run's `TMPDIR`.
 

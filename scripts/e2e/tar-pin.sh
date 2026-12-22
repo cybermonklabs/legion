@@ -3,7 +3,7 @@
 # /usr/bin/tar from Ubuntu's tar source package at the version its three ARG TAR_ lines pin
 # (TAR_VERSION, TAR_ORIG_SHA256 and TAR_DEBIAN_SHA256). A tar this repository builds takes no
 # security update by itself, and the custom tar is needed only while the stock tars fail, so this
-# proof reports two things each night, which then need no person to remember them:
+# proof reports two things:
 #
 #   * whether the pin is the newest tar of Ubuntu 26.04's security pocket, resolute-security main,
 #     read through apt from the archive's signed Sources index, and whether that index gives the
@@ -26,12 +26,8 @@
 #
 # Run it from a checkout on an amd64 (x86_64) Linux host with docker, as
 #   bash scripts/e2e/tar-pin.sh
-# or on a GitHub-hosted runner as
-#   gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=tar-pin
-# and e2e.yaml's nightly runs it on main. Its three containers are images the pinned image declarations
-# pins by digest: the tar-build image, which the worker's tar stage starts from, compiles
-# packages/daemon/docker/tar/openat2-enosys.c statically into the run's work directory with the
-# stage's own gcc, with no network, so it downloads nothing and compiles what the stage compiles;
+# A pinned Alpine build image compiles packages/daemon/docker/tar/openat2-enosys.c statically
+# into the run's work directory with gcc and no network;
 # ubuntu 26.04 turns deb-src on, runs apt-get update, which checks each InRelease against the
 # image's archive keyring, reads the Sources stanzas of tar that apt-get indextargets names,
 # upgrades the stock tar and installs binutils (readelf and nm, for --imports), and runs the
@@ -62,9 +58,7 @@ transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/tar-pin-verdict.sh
 . "$root/scripts/e2e/lib/tar-pin-verdict.sh"
 
-# The three images of the pinned image declarations: the tar-build image the worker's tar stage starts
-# from, which compiles the wrapper; ubuntu 26.04; debian trixie-slim, the worker image's
-# runtime-base.
+# Pinned compiler and stock-tar control images.
 tar_build_image=ghcr.io/cybermonklabs/legion/ci@sha256:50cf277aa7cece98e4b857322b723a7f6d258da610edadb5cc8d65dc67c38ec5
 ubuntu_image=ghcr.io/cybermonklabs/legion/ci@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
 debian_image=ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
@@ -165,8 +159,7 @@ note "the pin of packages/daemon/docker/worker.Dockerfile: tar $pin_version, ori
 pass
 
 begin wrapper
-# The tar stage's own compile (worker.Dockerfile's RUN that writes /out/openat2-enosys), in the
-# image the stage starts from, with no network.
+# Compile the same wrapper source and flags as the worker tar check, with no network.
 docker run --rm --network none --cpus 1 --memory 1g -v "$root:/repo:ro" -v "$work:/work" "$tar_build_image" \
   sh -c 'gcc --version | sed -n 1p && gcc -static -O2 -Wall -Wextra -Werror -o /work/openat2-enosys /repo/packages/daemon/docker/tar/openat2-enosys.c && chown "$1:$2" /work/openat2-enosys' \
   sh "$(id -u)" "$(id -g)" > "$evidence/wrapper.log" 2>&1 || {

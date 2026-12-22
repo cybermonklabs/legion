@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # register-gate-basis.sh's run across two projects on a Dispatch built from this checkout, which
-# takes a parent of another project through its own route: the run e2e.yaml makes on a
-# GitHub-hosted runner for the case the cross-project gate exists for. It is register-gate-basis.sh
+# takes a parent of another project through its own route. It is register-gate-basis.sh
 # with REGISTER_GATE_BASIS_ACROSS_PROJECTS=1 and REGISTER_GATE_BASIS_LINK=route, and nothing else:
 # each root of project LEGION is set under an issue of project OTHR by the person's parent write,
 # and the run holds that the root's registration on an approved issue of OTHR opens its step, that

@@ -16,8 +16,6 @@
 # Run it on a native Linux host with go, git, jj, gcc and the recipe's tools, from a checkout of
 # the final head:
 #   bash scripts/e2e/prepush-strace-control.sh
-# or on a GitHub-hosted runner, where only a dispatch at the branch runs it:
-#   gh workflow run e2e.yaml --ref <branch> -f script=prepush-strace-control
 # PREPUSH_STRACE_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept and printed) keeps
 # everything prepush-strace-experiment.sh's header lists, by run under runs/.
 set -euo pipefail

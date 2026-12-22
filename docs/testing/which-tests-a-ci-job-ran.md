@@ -3,6 +3,8 @@
 The `ci` job uploads a `bazel-bep` artifact with Bazel's Build Event Protocol records.
 Each `testSummary` event names the target, its status and the number of cached attempts.
 Each `testResult` event names the target, run, shard and attempt; `cachedLocally` and `executionInfo.cachedRemotely` distinguish cached results from tests that executed.
+For a benchmark part such as `pmdoc_bench_test`, `test.xml` lists each benchmark and sub-benchmark as an error with `failures="0"`.
+Use Bazel's `PASSED` status for the part, not those counts.
 
 The job log prints output for failed tests.
 For a local run, Bazel's `test.log` and `test.xml` are under the target's testlogs directory reported by `bazel info bazel-testlogs`.

@@ -1369,7 +1369,7 @@ no_second_source:
   # The Oh My Pi worker tool archive follows .omp-pin. Keep the digest here in sync
   # with ARG OMP_SHA256 in the worker Dockerfile.
   - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
-    digest: f6192de181d2d9c23d833c2980d0c4151a0c318e0b8cedaef8db3413c9f7c138
+    digest: 1978e7862130e1062405c700f6a0c9d773132a8520246bca57c21d458247eda6
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256
     why: >-

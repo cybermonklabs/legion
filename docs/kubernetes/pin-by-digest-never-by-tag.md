@@ -6,8 +6,8 @@ A tag is mutable; the daemon must know exactly what it probed, so a tag referenc
 Where the digest is published:
 
 - the job summary of every run that pushes the image or keeps the one its `sha-` tag already names:
-  `release.yaml`'s run on `main` or a dispatched `Worker Image` run (Actions → the run → Summary);
-  the test target `//packages/daemon:worker_image` in a merge group's `ci.yaml` run builds and probes the image, pushes nothing and records no digest;
+  `release.yaml`'s run on `main` or a dispatched `Worker Image` run (Actions → the run → Summary).
+  A `publish=false` dispatch probes the image without publishing it.
 
 - the body of the `legion-v<version>` GitHub release, under "Worker image", when `release.yaml` released `legion` in the same run, written only after that digest's attestation verifies (`gh release view legion-v<version> --json body -q .body`);
 
@@ -23,7 +23,6 @@ With no tag, a run builds, pushes and attests its own image, subject to release.
 Registry and attestation read failures other than not found fail the job instead of causing a rebuild.
 A release pushes its image before it attests it.
 A non-release run keeps that image even before its attestation exists, so it cannot replace the image in that interval.
-A merge group's build and the daily CI build publish no tag.
 
 Only a `main` run adds a `<legion version>` tag, through `release.yaml`'s `worker_image_release` job.
 It tags the exact digest that the run's `worker_image` job pushed or kept.

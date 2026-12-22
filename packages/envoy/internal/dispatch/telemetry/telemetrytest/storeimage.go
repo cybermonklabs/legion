@@ -93,6 +93,21 @@ func startContainers(t testing.TB, args helper.StartArgs, what string) helper.St
 	return reply
 }
 
+// actContainers has the image helper do args' action to one container of a start it ran (a server
+// of a store stopped, killed or started again, or a reader killed), and answers the reply.
+func actContainers(t testing.TB, args helper.StartArgs) helper.StartReply {
+	t.Helper()
+	client, err := imageHelperClient()
+	if err != nil {
+		t.Fatalf("%s: %v", args.What(), err)
+	}
+	var reply helper.StartReply
+	if err := client.Call("Helper.Act", args, &reply); err != nil {
+		t.Fatalf("%s: %v", args.What(), err)
+	}
+	return reply
+}
+
 // stopContainers has the image helper remove what the start that answered id ran, what for its
 // errors. A second stop of one id is an error the test reports.
 func stopContainers(t testing.TB, id, what string) {

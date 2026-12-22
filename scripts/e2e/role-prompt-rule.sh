@@ -33,9 +33,8 @@
 #     bash scripts/e2e/role-prompt-rule.sh
 # LEGION_OMP_PATH is required and names the Oh My Pi every pane runs, an absolute executable: this
 # proof launches real agents, and no pin is guessed for it. It must name the native executable; an
-# executable shell wrapper does not satisfy the driver's native-cache probe. In CI it is the build
-# .omp-pin names (.github/actions/install-omp); in a Legion worker pod it is the fleet's build. The
-# driver prints which build it ran.
+# executable shell wrapper does not satisfy the driver's native-cache probe. On a host, use the
+# build .omp-pin names; in a Legion worker pod, use the fleet's build. The driver prints its build.
 # LEGION_TEST_PG_DSN is required and names the PostgreSQL the daemon migrates and runs on — CI's
 # service, a devbox container and a pod's own embedded PostgreSQL all satisfy it on a loopback
 # address, and this script starts none. That server must be this machine's: prerequisites reads

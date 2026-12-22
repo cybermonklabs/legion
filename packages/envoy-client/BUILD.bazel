@@ -35,6 +35,7 @@ _TEST_DATA = _PACKAGE + [
     "//packages/envoy/internal/dispatch/api:reads_envoy_client",
     "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
+    "//packages/envoy/internal/dispatch/store/dpopreplay:dpop_proofs.go",
     "//packages/test-fixtures:srcs",
     "//skills:tree",
 ]
@@ -239,6 +240,23 @@ bun_test(
     env = _STALL_ENV,
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:newer-subject",
+    tags = _STALL_TAGS,
+)
+
+# The standalone NKey stack links the same natsd and listener as the other live tests.
+bun_test(
+    name = "bun_test_standalone_nkey",
+    srcs = ["src/__tests__/standalone-nkey.test.ts"],
+    bun_args = [
+        "--timeout",
+        "45000",
+        "src/__tests__/standalone-nkey.test.ts",
+    ],
+    data = _STALL_DATA,
+    deadline = 900,
+    env = _STALL_ENV,
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    script = None,
     tags = _STALL_TAGS,
 )
 

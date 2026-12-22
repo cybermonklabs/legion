@@ -41,7 +41,6 @@ go_test_part(
         ]),
         "-test.v",
     ],
-    data = glob(["testdata/**"]),
 )
 
 # The airlock model's 120 s fuzz of the model. go test names the fuzz cache itself; a test binary
@@ -60,7 +59,6 @@ go_test_part(
         "-test.fuzzcachedir",
         "/tmp/proxyrules-fuzzcache",
     ],
-    data = glob(["testdata/**"]),
     tags = [
         "cpu:16",
         "exclusive-if-local",

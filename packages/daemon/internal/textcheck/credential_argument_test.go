@@ -15,6 +15,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A credential given to curl as an argument - a bearer in `-H "Authorization: Bearer $(cat …)"`, a
@@ -373,7 +376,7 @@ func credentialTextFiles(t *testing.T, root string) []string {
 			t.Fatalf("list the files of the test's runfiles: %v", err)
 		}
 	} else {
-		out, err := exec.Command("git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").Output()
+		out, err := exec.CommandContext(testwait.Context(t), "git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").Output()
 		if err != nil {
 			t.Fatalf("list the repository's files with git ls-files: %v", err)
 		}
@@ -455,7 +458,9 @@ func TestNoTextGivesACredentialAsACommandArgument(t *testing.T) {
 			}
 		})
 	}
-	readers.Wait()
+	// Read one file after another the scan took 319 s at the median (above): with few CPUs, or a
+	// loaded machine, it outlasts testwait.DefaultSpan.
+	testwait.Returns(t, "the readers to scan every text file of the repository", readers.Wait, testwait.Span(20*time.Minute))
 	var offences []string
 	read := map[string]int{}
 	for i, scan := range scans {

@@ -3,9 +3,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")
 load(":cipher_reference.bzl", "cipher_reference")
 
-# Job test-x86_64: the site's typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc over
-# tsconfig.tools.json's scripts, generators and media scripts). The site's build and its screenshots
-# are a target of their own, :build below.
+# Check the site's TypeScript. The site build and screenshots run in :build.
 bun_script_test(
     name = "typecheck",
     data = glob(

@@ -1,5 +1,5 @@
 load("@gazelle//:def.bzl", "gazelle", "gazelle_test")
-load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
 load("//bazel/sh:defs.bzl", "step_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
@@ -49,10 +49,26 @@ tool_harness_test(
         ".github/actions/private-names-release-notes/action.yml",
         ".github/scripts/shell_commands.py",
         ".github/scripts/workflow_conditions.py",
+        ".github/workflows/dispatch-grant-backfill.yaml",
+        ".github/workflows/image-candidate.yaml",
         ".github/workflows/release.yaml",
         ".github/workflows/release-envoy-infra.yaml",
         ".github/workflows/release-envoy-listener.yaml",
         ".github/workflows/release-tree-tested.yaml",
+    ],
+    tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
+    name = "check_release_credentials_test",
+    size = "small",
+    src = ".github/scripts/check-release-credentials.test.sh",
+    data = [
+        ".github/scripts/check-release-credentials.sh",
+        ".github/scripts/shell_commands.py",
+        ".github/scripts/workflow_conditions.py",
+        "//bazel/sh:test-lib.sh",
     ],
     tools = ["pyyaml"],
 )
@@ -85,11 +101,51 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "check_image_trigger_paths_test",
+    size = "small",
+    src = ".github/scripts/check-image-trigger-paths.test.sh",
+    data = [
+        ".github/scripts/check-image-trigger-paths.sh",
+        ".github/scripts/workflow_paths.py",
+        "//bazel:bazel_patterns.py",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
     name = "release_tree_check_test",
     size = "small",
     src = ".github/scripts/release-tree-check.test.sh",
     data = [".github/scripts/release-tree-check.sh"],
-    tools = ["jq"],
+    tools = ["git", "jq"],
+)
+
+# keep
+go_test(
+    name = "release_concurrency_test",
+    srcs = [
+        ".github/scripts/release_concurrency_expressions_test.go",
+        ".github/scripts/release_concurrency_receipts_test.go",
+        ".github/scripts/release_concurrency_test.go",
+        ".github/scripts/release_concurrency_workflows_test.go",
+    ],
+    data = [
+        ".github/scripts/release-bump.sh",
+        ".github/scripts/release-push.sh",
+        ".github/scripts/release-tree-check.sh",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/image-candidate.yaml",
+        ".github/workflows/release-envoy-infra.yaml",
+        ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/release-tree-tested.yaml",
+        ".github/workflows/release.yaml",
+        ".github/workflows/worker-image.yaml",
+    ],
+    importpath = "github.com/sjawhar/legion/releaseconcurrency",
+    tools = ["git", "jq"],
+    deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
 )
 
 filegroup(

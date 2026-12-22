@@ -6,11 +6,10 @@
 # pinned Oh My Pi, which must run in LEGION_WORKSPACE at the recorded commit, beside negative
 # controls without --resume-in-cwd; a second issue pod shows the unsupported route once.
 #
-# Run on the existing amd64 GitHub-hosted surface:
-#   gh workflow run e2e.yaml --ref <branch> -f script=shared-review-kind
+# Run on an amd64 Linux host:
+#   bash scripts/e2e/shared-review-kind.sh
 # Requires docker, go, git, python3, kubectl, curl, jq, zstd, tar --zstd and tmux, and
-# LEGION_OMP_PATH naming the pinned Oh My Pi, which e2e.yaml installs for this row. The head
-# worker image is mandatory, by digest. No strace download, native debugger privilege or new CI job.
+# LEGION_OMP_PATH naming the pinned Oh My Pi. The head worker image is mandatory, by digest.
 # SHARED_REVIEW_EVIDENCE_DIR retains commands, outputs, pdb input/output, provenance, launch and
 # session records, actual pod image metadata, source revision and the drivers' PASS lines.
 set -euo pipefail
@@ -500,5 +499,5 @@ missing=$(go_tests_passed "$evidence/pod-driver.log" TestSharedReviewerInKindLiv
 pass
 
 # This script proves real runtime Spawn/Resume at A/B. Keep the separate whole-daemon delivery
-# and stale-head fencing proof: dispatch e2e.yaml script=review-head-relaunch at the same head.
+# and stale-head fencing proof: run bash scripts/e2e/review-head-relaunch.sh at the same head.
 run_end

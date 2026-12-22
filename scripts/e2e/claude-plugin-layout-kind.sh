@@ -12,7 +12,7 @@
 # The outer guard sends TERM at 135 minutes and permits at most five more for termination:
 # 140 minutes including teardown. The driver's own bound is 90 minutes; a late start can leave
 # less. At its full bound, 45 minutes remain for other work and five for termination, not a
-# latency promise. The hosted job's 150 adds 10 for workflow setup and upload. A timeout fails.
+# latency promise. A timeout fails.
 # CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR names the kept artifact directory (default under TMPDIR).
 # The cluster, containers and private work directory are deleted on exit; evidence stays on failure.
 set -euo pipefail
@@ -86,7 +86,7 @@ done
 [[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail "this tar needs --zstd"
 kind_sandbox_install_kind "$work"
 head=$(git -C "$root" rev-parse HEAD)
-image=$(kind_sandbox_worker_image "$head") || fail "no worker image of $head; e2e.yaml's head-worker-image job must build it first"
+image=$(kind_sandbox_worker_image "$head") || fail "no worker image of $head; run worker-image.yaml on a ref at this commit and wait for its sha- tag"
 [[ $image =~ @sha256:[0-9a-f]{64}$ ]] || fail "the head image is not pinned by digest: $image"
 [ "$image" != "$old_image" ] || fail "the head and older images must differ"
 printf '%s\n' "$head" >"$evidence/head.txt"
@@ -162,7 +162,7 @@ kind_broker_start "$root" "$work" "$image"
 pass
 
 begin store
-docker run -d --name "$pg" --cpus 2 --memory 2g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
+docker run -d --name "$pg" --cpus 2 --memory 2g --shm-size 1g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
 for _ in $(seq 1 60); do
   docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1 && break
   sleep 1

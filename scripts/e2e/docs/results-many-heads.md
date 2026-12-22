@@ -56,7 +56,7 @@ Each item below names an input and its default, then what it means.
 
 - `RESULTS_MANY_HEADS_EVIDENCE_DIR` — a fresh directory under `TMPDIR`, kept and printed
 
-  where the run writes what it keeps (below); the hosted job sets it to the directory it uploads
+  where the run writes its evidence (below)
 
 - `RESULTS_MANY_HEADS_DISPATCH_PORT`, `RESULTS_MANY_HEADS_PROXY_PORT`, `RESULTS_MANY_HEADS_ENVOY_PORT` and `RESULTS_MANY_HEADS_GITHUB_PORT` — unset: the run holds them
 

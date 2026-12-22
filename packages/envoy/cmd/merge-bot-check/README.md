@@ -41,16 +41,12 @@ Both help forms accept `-h` and exit successfully without reading an API.
   the size GitHub declares, or says the download passed 2 GiB. Recorded cache endpoints retain only
   scheme and host, not credentials or URL suffixes.
   Without `--sha`, it finds the staging whose push names the run.
-- `required-set` checks that ruleset 12331919 is active and requires `ci-ok`
-  and `pr-title` from App 15368 and `merge-bot` from App 5341240. It accepts
-  `Dispatch verification` from App 5341305, the App named by `DISPATCH_APP_ID`.
-  Another ruleset, any enforcement but `active`,
-  any other required check, a check pinned to another App and a check that
-  names no App fail. A record with no enforcement, no rules or no required
-  checks gives UNKNOWN.
-  `private-names` is one such other check: `private-names.yaml` posts it on
-  pull requests into `main` as an advisory check, which the ruleset must not
-  require.
+- `required-set` checks that ruleset 12331919 is active and requires `ci` from GitHub
+  Actions (App 15368). It also accepts `private-names` from App 15368, `merge-bot`
+  from App 5341240, and `Dispatch verification` from App 5341305, the App named by
+  `DISPATCH_APP_ID`. Other required checks, a check pinned to another App, and a
+  check that names no App fail. A record with no enforcement, no rules or no
+  required checks gives UNKNOWN.
   The ruleset must hold no `merge_queue` rule, set
   `strict_required_status_checks_policy` to false, keep its
   `required_linear_history` rule, and allow squash alone in its `pull_request`
@@ -78,11 +74,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   only to a caller with write access to the ruleset, and classic protection
   only to a token that may read it, so the cutover's reading needs such a
   token; the GitHub App token reads neither today. It also reads
-  `.github/workflows/ci.yaml` on `main`, aliases resolved, and fails when its
-  `on:` key does not name `merge_group`, which the rollback to GitHub's merge
-  queue needs, or when a record holds another file or ref, or
-  text whose git blob hash is not its `sha`. A live read whose text and `sha`
-  differ gives UNKNOWN, and so does a file it cannot read whole: not one YAML
+  `.github/workflows/ci.yaml` on `main`, aliases resolved. The check fails when
+  `on:` lacks `pull_request` or `push`, when it names `merge_group`, or when a
+  record holds another file or ref or text whose git blob hash is not its `sha`.
+  A live read whose text and `sha` differ gives UNKNOWN, and so does a file
+  it cannot read whole: not one YAML
   document, a repeated or merge (`<<`) key, no `on:` key, or an event that is
   not a non-empty string or is a block scalar.
 - `writer` checks that the merge bot made every merge of a UTC day into `main`, as its journal
@@ -584,14 +580,3 @@ The job-minutes tests run `job-minutes.sh`, so the tests need `jq` and GNU `date
 
 The fixture tests cover the failing controls. Transport tests collect and replay
 inputs through local HTTP servers. They do not write to GitHub.
-
-## The one carrier of each required check
-
-`required_check_carriers_test.go`, the Bazel test `required_check_carriers_test`, reads
-every workflow file that runs on more than `workflow_call`. It holds each name of the
-required-check list in force (the ruleset's, `cutoverChecks`, with `ci-ok` and
-`private-names`) to the jobs it pins by file, job id, `name:` and `if:`. It fails a second
-job that can carry one of those names, by its id or a literal of its `name:`; any job of a
-name an App posts (`merge-bot`, `Dispatch verification`); a carrier whose `name:` or `if:`
-differs from its pin; a carrier that is gone; and a workflow it cannot read. A change to a
-carrier changes its pin in the same pull request.
