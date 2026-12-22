@@ -6,14 +6,15 @@ It must fail TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames and TestAKey
 
 --- a/packages/envoy/internal/fanout/protocol/authority.go
 +++ b/packages/envoy/internal/fanout/protocol/authority.go
-@@ -104,6 +104,11 @@
- // ambiguous_key or prototype_key for one that names its payload or repository under keys its
- // readers disagree on.
- func eventRepository(src Source, cls Classification) (string, WithheldReason) {
+@@ -121,6 +121,12 @@ func (r eventRepo) namedBy(repository string) bool {
+ // subject's, so that no record of the subject's key can list it; ambiguous_key or prototype_key
+ // for one that names its payload or repository under keys its readers disagree on.
+ func eventRepository(src Source, cls Classification) (eventRepo, WithheldReason) {
 +	// Control github-by-subject-key: the subject's key decides a GitHub source, as the repository
 +	// whose set in force decides it, whatever repository its event names.
 +	if byKey := true; byKey {
-+		return cls.Key, ""
++		owner, name, _ := strings.Cut(cls.Key, ".")
++		return eventRepo{owner: owner, name: name}, ""
 +	}
  	owner, name, named, err := githubevent.Repository(src.Subject, src.Data)
  	switch {

@@ -6,7 +6,7 @@ It must fail TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames and TestAKey
 
 --- a/packages/envoy/internal/fanout/protocol/authority.go
 +++ b/packages/envoy/internal/fanout/protocol/authority.go
-@@ -2,6 +2,7 @@
+@@ -2,6 +2,7 @@ package protocol
  
  import (
  	"cmp"
@@ -14,9 +14,9 @@ It must fail TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames and TestAKey
  	"errors"
  	"fmt"
  	"maps"
-@@ -105,6 +106,20 @@
- // readers disagree on.
- func eventRepository(src Source, cls Classification) (string, WithheldReason) {
+@@ -122,6 +123,20 @@ func (r eventRepo) namedBy(repository string) bool {
+ // for one that names its payload or repository under keys its readers disagree on.
+ func eventRepository(src Source, cls Classification) (eventRepo, WithheldReason) {
  	owner, name, named, err := githubevent.Repository(src.Subject, src.Data)
 +	// Control inherited-repo: payload.repo is read with an inherited-property lookup, as the
 +	// plugin's assignment-copied envelope reads it: a payload with no repo of its own takes the one
@@ -34,4 +34,4 @@ It must fail TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames and TestAKey
 +	}
  	switch {
  	case errors.Is(err, githubevent.ErrPrototypeKey):
- 		return "", WithheldPrototypeKey
+ 		return eventRepo{}, WithheldPrototypeKey
