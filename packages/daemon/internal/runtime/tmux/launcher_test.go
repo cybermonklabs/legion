@@ -200,7 +200,7 @@ func TestLaunchRefusesWhatItsLaunchersCannotRun(t *testing.T) {
 	rt, err := New(Options{
 		Project: "omp", StateDir: stateDir, StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin, "HOME=" + filepath.Join(stateDir, "home")}, TmuxPath: filepath.Join(bin, "tmux"),
+		Conns: fake.NewConns(), Environ: []string{"PATH=" + bin, "HOME=" + filepath.Join(stateDir, "home")}, TmuxPath: filepath.Join(bin, "tmux"),
 		Executable: func() (string, error) { return "/opt/legion", nil },
 	})
 	if err != nil {
@@ -248,7 +248,7 @@ func TestNewRefusesLaunchersItCannotRun(t *testing.T) {
 	opts := Options{
 		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", StopGrace: time.Second, ProbeInterval: time.Second,
-		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"}, TmuxPath: filepath.Join(t.TempDir(), "tmux"),
+		Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"}, TmuxPath: filepath.Join(t.TempDir(), "tmux"),
 		Executable: func() (string, error) { return "/opt/legion", nil },
 	}
 	if _, err := New(opts); err == nil || err.Error() != "tmux runtime: no launcher" {
