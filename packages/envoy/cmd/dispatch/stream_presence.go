@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -59,6 +60,17 @@ func checkStreamAtStart(ctx context.Context, publisher streamStartReader, clk cl
 	return streamPresent, nil
 }
 
+// missingStream is the error naming the missing notification stream, answer the server's report:
+// the session listener's restart, which makes it, and where Dispatch's client has
+// bus.StreamsOperatorMadeEnvVar set the variable too (bus.StoreNotMade). Dispatch makes the stream
+// with the variable unset neither, so its removal is no repair.
+func missingStream(operatorMade bool, answer error) error {
+	if operatorMade {
+		return bus.StoreNotMade(bus.Stream, false, answer)
+	}
+	return fmt.Errorf("%s is missing: %v (%w)", bus.Stream, bus.MissingStoreRepair(bus.Stream), answer)
+}
+
 type streamPresenceReader interface {
 	ConnectionChanged() <-chan struct{}
 	Connected() bool
@@ -68,8 +80,11 @@ type streamPresenceReader interface {
 // streamPresence is the last accepted stream reading, written only by follow after the start
 // check seeds it. A probe or scrape reads it without taking the NATS client's locks or asking the
 // bus. A nil watcher (NATS disabled) has the same reading as a watcher that has no answer yet.
+// operatorMade is whether the client reading the stream has bus.StreamsOperatorMadeEnvVar set,
+// which the line of a stream gone missing names (missingStream).
 type streamPresence struct {
-	current atomic.Uint32
+	current      atomic.Uint32
+	operatorMade bool
 }
 
 func newStreamPresence(state streamState) *streamPresence {
@@ -152,7 +167,7 @@ func (p *streamPresence) followRead(ctx context.Context, changed <-chan struct{}
 	p.current.Store(uint32(next))
 	switch {
 	case next == streamMissing:
-		log.Error("dispatch: the NATS stream is missing; each event still owed a publish waits in the outbox until the stream is made again", "stream", notificationStreamName, "error", bus.StoreNotMade(bus.Stream, false, natsgo.ErrStreamNotFound))
+		log.Error("dispatch: the NATS stream is missing; each event still owed a publish waits in the outbox until the stream is made again", "stream", notificationStreamName, "error", missingStream(p.operatorMade, natsgo.ErrStreamNotFound))
 	case next == streamPresent && previous == streamMissing:
 		log.Info("dispatch: the NATS stream is back", "stream", notificationStreamName)
 	case next == streamUnknown:

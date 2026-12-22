@@ -142,20 +142,24 @@ func TestTheStartCheckDecidesByTheStreamsAnswer(t *testing.T) {
 }
 
 // Each decision uses an answer from the connection it asked; an answer arriving after a change
-// does not replace even a known missing state. Repeated answers do not repeat the log line.
+// does not replace even a known missing state. Repeated answers do not repeat the log line. The
+// line of a stream gone missing names the session listener's restart, and the variable only where
+// Dispatch's client has it set.
 func TestStreamPresenceFollowsEachRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name          string
 		initial, want streamState
 		found, stale  bool
+		operatorMade  bool
 		err           error
 		logged        error
 		level         slog.Level
 		message       string
 	}{
 		{name: "unknown to present", initial: streamUnknown, want: streamPresent, found: true},
-		{name: "present to missing", initial: streamPresent, want: streamMissing, logged: bus.StoreNotMade(bus.Stream, false, natsgo.ErrStreamNotFound), level: slog.LevelError, message: "the NATS stream is missing"},
+		{name: "present to missing", initial: streamPresent, want: streamMissing, logged: fmt.Errorf("%s is missing: %v (%w)", bus.Stream, bus.RepairSessionListener, natsgo.ErrStreamNotFound), level: slog.LevelError, message: "the NATS stream is missing"},
+		{name: "present to missing with the variable", initial: streamPresent, want: streamMissing, operatorMade: true, logged: bus.StoreNotMade(bus.Stream, false, natsgo.ErrStreamNotFound), level: slog.LevelError, message: "the NATS stream is missing"},
 		{name: "still missing", initial: streamMissing, want: streamMissing},
 		{name: "missing to present", initial: streamMissing, want: streamPresent, found: true, level: slog.LevelInfo, message: "the NATS stream is back"},
 		{name: "present to unknown", initial: streamPresent, want: streamUnknown, err: bus.ErrPublishDenied, level: slog.LevelWarn, message: "could not read the NATS stream"},
@@ -173,6 +177,7 @@ func TestStreamPresenceFollowsEachRead(t *testing.T) {
 			}
 			clk := clocktest.New(time.Now())
 			presence := newStreamPresence(tc.initial)
+			presence.operatorMade = tc.operatorMade
 			log := &logtest.Recorder{}
 			presence.followRead(t.Context(), publisher.ConnectionChanged(), publisher, clk, slog.New(log))
 			if got := presence.state(); got != tc.want {

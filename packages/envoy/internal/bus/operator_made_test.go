@@ -183,6 +183,51 @@ func TestAnOperatorMadeStartAnswersAMissingCopiedBucketAsMissing(t *testing.T) {
 	require.Empty(t, writes.Take(t), "the start asked for a stream write")
 }
 
+// OpenKeyValue makes no bucket, with or without the variable. With the variable it names a missing
+// bucket's maker as a start's open does: a bucket with a row is a *bus.StoreNotMadeError of the
+// topology Job, a copied bucket ErrBucketMissing, and any other bucket a *bus.StoreNotMadeError of
+// the session listener's restart, which names the variable's removal only on a client that keeps
+// the bucket (bus.WithKeptBuckets), as a listener does each bucket its start makes. Each error
+// still reads as the server's "bucket not found", which a probe of the bucket reads. Without the
+// variable the open answers the server's report alone.
+func TestAnOperatorMadeOpenNamesAMissingBucketsMaker(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	removal := "remove " + bus.StreamsOperatorMadeEnvVar + " from this process"
+	open := func(client *bus.Client, bucket string) error {
+		t.Helper()
+		_, err := bus.OpenKeyValue(t.Context(), client.Conn, client.JS(), bucket)
+		require.ErrorIs(t, err, natsgo.ErrBucketNotFound, "the open of a missing %s lost the server's answer", bucket)
+		return err
+	}
+	connect := func(opts ...bus.ConnectOption) *bus.Client {
+		t.Helper()
+		client, err := bus.Connect([]string{uri}, opts...)
+		require.NoError(t, err)
+		t.Cleanup(client.Close)
+		return client
+	}
+	dispatch := connect(bus.WithEnvironment(operatorMade))
+	requireNotMade(t, open(dispatch, bus.MergeStateBucket), "KV_"+bus.MergeStateBucket, bus.RepairTopologyJob)
+	copied := open(dispatch, bus.CIStateBucket)
+	require.ErrorIs(t, copied, bus.ErrBucketMissing)
+	require.NotErrorIs(t, copied, bus.ErrStreamNotMade, "a missing copied bucket was answered as a store no start makes")
+	require.ErrorContains(t, copied, "KV_"+bus.CIStateBucket)
+	agents := requireNotMade(t, open(dispatch, bus.LegionAgentBucket), "KV_"+bus.LegionAgentBucket, bus.RepairSessionListener)
+	require.False(t, agents.ProcessMakesIt, "a client that keeps no bucket was taken for its maker")
+	require.NotContains(t, agents.Error(), removal)
+
+	listener := connect(bus.WithEnvironment(operatorMade), bus.WithKeptBuckets(bus.LegionAgentBucket))
+	kept := requireNotMade(t, open(listener, bus.LegionAgentBucket), "KV_"+bus.LegionAgentBucket, bus.RepairSessionListener)
+	require.True(t, kept.ProcessMakesIt, "a client that keeps the bucket makes it with the variable unset")
+	require.ErrorContains(t, kept, bus.RepairSessionListener.String()+", or "+removal)
+
+	unset := connect(bus.WithEnvironment(func(string) (string, bool) { return "", false }))
+	plain := open(unset, bus.MergeStateBucket)
+	require.NotErrorIs(t, plain, bus.ErrStreamNotMade, "an open without the variable named the variable")
+	require.NotErrorIs(t, plain, bus.ErrBucketMissing)
+}
+
 // Beside the auth service the program runs no keeper and sets no bucket's age: a stream whose
 // age, duplicate window and discard differ from this binary's, which a keeper puts back within one
 // period, is left as the operator made it, and SetKeyValueMaxAge answers the age the bucket

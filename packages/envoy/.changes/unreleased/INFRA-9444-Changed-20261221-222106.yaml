@@ -3,6 +3,8 @@ body: |-
   `envoy-infra topology apply` waits for a grant that lacks a row's calls: it connects again every
   10 seconds and applies again until `--admit-wait`, now one bound from the command's start for the
   admission wait and the grant wait together, then exits 1 naming the last refused subject.
+  Dispatch's refused start and its line for a notification stream gone missing name the stream,
+  the restart of the hub's session listener that makes it, and the server's answer.
 time: 2026-12-21T22:21:06Z
 custom:
     Issue: INFRA-9444

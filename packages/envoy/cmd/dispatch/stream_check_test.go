@@ -28,7 +28,9 @@ import (
 
 // Both binds are blocked in the first row: even a process that tries to listen and then exits
 // cannot pass by never answering a probe. The second row can serve, so the old server's owning
-// start is also distinguishable from a refusal caused by the fixture's held ports.
+// start is also distinguishable from a refusal caused by the fixture's held ports. The start runs
+// with ENVOY_STREAMS_OPERATOR_MADE unset, so its refusal names the stream's repair and not the
+// variable.
 func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -72,7 +74,7 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 			}
 			p.WaitExit(t, "the stream check")
 			out := p.Output.String()
-			want := bus.StoreNotMade(bus.Stream, false, natsgo.ErrStreamNotFound).Error()
+			want := fmt.Sprintf("%s is missing: %v (%v)", bus.Stream, bus.RepairSessionListener, natsgo.ErrStreamNotFound)
 			naming := p.logLines("level=ERROR", bus.Stream)
 			if p.Cmd.ProcessState.ExitCode() != 1 || len(naming) != 1 {
 				t.Errorf("exit code %d and %d ERROR lines naming %s, want exit 1 and one line, the refused start:\n%s", p.Cmd.ProcessState.ExitCode(), len(naming), bus.Stream, out)

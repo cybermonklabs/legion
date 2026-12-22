@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"reflect"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"time"
 
@@ -219,6 +220,9 @@ func (c *Client) jetStreamOptions() []jetstream.JetStreamOpt {
 // "$JS.API.STREAM.INFO.KV_<bucket>": ...`, where the server's silence would otherwise read as a
 // bare timeout at the end of js's MaxWait. So a caller that opens a bucket its grant may not cover
 // names the subject the grant is missing.
+//
+// A bucket the server reports missing answers that report, or, on a connection whose client has
+// StreamsOperatorMadeEnvVar set, an error naming the bucket's maker (missingOnOpen).
 func OpenKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string) (KeyValue, error) {
 	return openExisting(ctx, conn, js, bucket)
 }
@@ -247,10 +251,30 @@ func OpenKeyValueWaiting(ctx context.Context, conn *nats.Conn, js nats.JetStream
 func openExisting(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
 	js = readsRefusals(conn, namedJetStream(conn, js))
 	kv, _, err := Bounded(ctx, conn, func() (nats.KeyValue, error) { return js.KeyValue(bucket) })
+	if errors.Is(err, nats.ErrBucketNotFound) {
+		return KeyValue{}, clientOwning(conn).missingOnOpen(bucket, err)
+	}
 	if err != nil {
 		return KeyValue{}, err
 	}
 	return wrapKeyValue(ctx, conn, kv, false, oneSend, opts...)
+}
+
+// missingOnOpen is notFound, the server's answer to an open of bucket that makes nothing
+// (openExisting), named by the bucket's maker where c has StreamsOperatorMadeEnvVar set, as
+// openKeyValue names it for a start: a copied bucket is ErrBucketMissing, and any other bucket a
+// *StoreNotMadeError of a store the process makes with the variable unset where it keeps the
+// bucket (WithKeptBuckets names the buckets a program opens with EnsureKeyValue). Elsewhere it is
+// notFound unchanged.
+func (c *Client) missingOnOpen(bucket string, notFound error) error {
+	if c == nil || !c.operatorMade {
+		return notFound
+	}
+	lookup := "KV_" + bucket + " STREAM.INFO"
+	if slices.Contains(CopiedBuckets(), bucket) {
+		return namedRequest(lookup, ErrBucketMissing)
+	}
+	return StoreNotMade("KV_"+bucket, slices.Contains(c.keptBuckets, bucket), namedRequest(lookup, notFound))
 }
 
 // WrapKeyValue pairs kv, a legacy handle opened on conn, with the jetstream handle of the same
