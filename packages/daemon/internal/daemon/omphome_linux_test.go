@@ -1,4 +1,4 @@
-//go:build linux && e2e
+//go:build e2e
 
 // The teardown of the Oh My Pi home a live proof's panes run under, and its control. It is
 // Linux's: it reads each process's environment from /proc and holds each by a pidfd, as
