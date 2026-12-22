@@ -426,6 +426,8 @@ func TestACatchupClusterHoldsTheDispatchUserAndTheOperatorToTheirGrants(t *testi
 			t.Fatalf("flush the answering user's subscription: %v", err)
 		}
 		cluster.AwaitAccountInterest(t, CatchupStoreAccount, ownEndpoint)
+		// A connection of its own, since conn's last error may be an earlier endpoint's refusal.
+		requireCatchupPublishTaken(t, cluster.Connect(t, 1, dispatch), ownEndpoint)
 		answer, err := conn.RequestWithContext(Context(t), ownEndpoint, []byte("request"))
 		if err != nil {
 			t.Fatalf("Dispatch's request on %s: %v", ownEndpoint, err)

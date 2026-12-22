@@ -411,18 +411,27 @@ func TestDispatchsLookupThatCannotPlaceAHeadAnswersUnavailableAndWritesNothing(t
 
 // Dispatch's removal asked by the session itself names the session's own id: it commits. One whose
 // session asker names another session is refused bad_request by the codec, and one whose sid is *,
-// which another session's context would match, not_native by the endpoint, each for its request id,
-// before any read, and each writes nothing, although the session's second context and the other
-// session's context each follow the topic they name.
+// which another session's context would match, or legion-daemon:INFRA, a sid of the legacy path,
+// not_native by the endpoint, each for its request id, before any read, and each writes nothing,
+// although the session's second context and the other session's context each follow the topic
+// they name. A native sid of NativeSessionIDMaxBytes that holds / and =, past the legacy rule's
+// bound, is the endpoint's to remove: its session's context that follows the topic commits.
 func TestDispatchsRemovalRefusesASessionAskerThatIsNotTheSession(t *testing.T) {
 	const other = "ses_dispatch_other"
-	d := newDispatchCase(t, rigConfig{sessions: []string{other}}, replicaConfig{})
+	longest := "ses/=" + strings.Repeat("s", native.NativeSessionIDMaxBytes-len("ses/="))
+	d := newDispatchCase(t, rigConfig{sessions: []string{other, longest}}, replicaConfig{})
 	c := d.r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	o := d.r.contextOf(1, other, 0)
 	o.registered(alphaTopic)
-	request := removal(rigSession, newChangeID(), alphaTopic)
-	request.Asker = listenerwire.CatchupDispatchAsker{Kind: listenerwire.CatchupAskerSession, ID: rigSession}
+	l := d.r.contextOf(1, longest, 0)
+	l.registered(alphaTopic)
+	asked := func(sid string) listenerwire.CatchupDispatchUnfollowRequest {
+		request := removal(sid, newChangeID(), alphaTopic)
+		request.Asker = listenerwire.CatchupDispatchAsker{Kind: listenerwire.CatchupAskerSession, ID: sid}
+		return request
+	}
+	request := asked(rigSession)
 	answer := d.remove(request)
 	removedFrom(t, "the removal the session asked for", request, answer, 1, unfollowedBy(t, c, derivedOf(t, request.Change, c), []string{alphaTopic}, nil))
 
@@ -439,6 +448,7 @@ func TestDispatchsRemovalRefusesASessionAskerThatIsNotTheSession(t *testing.T) {
 	}{
 		{"a session asker that names another session", anotherSession, listenerwire.CatchupRefusalBadRequest},
 		{"a sid of *", wildcard, listenerwire.CatchupRefusalNotNative},
+		{"a sid of legion-daemon:INFRA", asked("legion-daemon:INFRA"), listenerwire.CatchupRefusalNotNative},
 	}
 	answers := make([]listenerwire.CatchupDispatchUnfollowAnswer, len(rows))
 	for i, row := range rows {
@@ -458,8 +468,18 @@ func TestDispatchsRemovalRefusesASessionAskerThatIsNotTheSession(t *testing.T) {
 		t.Errorf("the refused removals moved the other session's head from %d to %d", others.Revision, h.Revision)
 	}
 	for i, row := range rows {
-		refusedRemoval(t, row.name, row.request.RequestID, answers[i], row.code)
+		t.Run(row.name, func(t *testing.T) {
+			refusedRemoval(t, row.name, row.request.RequestID, answers[i], row.code)
+		})
 	}
+
+	longestRemoval := asked(longest)
+	answer = d.remove(longestRemoval)
+	if answer.Result == nil {
+		raw, _ := json.Marshal(answer)
+		t.Fatalf("the removal of the longest native session's follow was answered %s, want its result", raw)
+	}
+	removedFrom(t, "the removal of the longest native session's follow", longestRemoval, answer, 1, unfollowedBy(t, l, derivedOf(t, longestRemoval.Change, l), []string{alphaTopic}, nil))
 }
 
 // The dispatch kind serves unfollow alone. The replica's $SRV.INFO answer lists one endpoint under
