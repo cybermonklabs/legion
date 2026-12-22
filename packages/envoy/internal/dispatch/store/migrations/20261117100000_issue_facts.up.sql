@@ -89,8 +89,9 @@
 --                  rate times the hours from as_of to its own clock (legionfacts.Row.At), which
 --                  is the one computation a read makes. {} for a closed issue, whose facts stand
 --                  still, but for a slot it never gave up.
---   written_build  the build that wrote the row (legionfacts.Deps.Build), '' on a row no pass of
---                  the consumer wrote. The build a project's record of its whole read names
+--   written_build  the build that wrote the row (legionfacts.Deps.Build); a row another writer
+--                  made holds what that writer gave, '' by default (cmd/dispatch-seed's rows
+--                  hold `dispatch-seed`). The build a project's record of its whole read names
 --                  (issue_facts_computed.computed_build, 20261117100003) computes again every row
 --                  of that project another build wrote, which is how a roll ends with no timer:
 --                  the older build's last write logs a change, whose drain wakes the newer

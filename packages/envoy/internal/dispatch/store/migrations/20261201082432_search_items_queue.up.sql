@@ -10,16 +10,18 @@
 -- any other, so the worker writes it after the fill has passed the item, and no write of the
 -- fill's time is lost.
 --
--- Each trigger is at most one insert of one row and reads no row: the item's kind and id are in
--- the row the trigger was handed. An issue's update queues the key its row holds, which no update
--- changes: no route moves an object (api/project_scope.go), and no statement sets issues.key. A
--- message is an item only on an issue (the message arm joins issues), so a message with no
--- issue_key - a direct message, or a broadcast's copy to each recipient, which api/broadcasts.go
--- inserts one per recipient in one transaction - queues nothing; a delete queues where the old
--- row had an issue, an insert where the new row has one, and an update where either has one, so a
--- message moved off its issue queues the row the worker deletes. No trigger notifies anyone:
--- inside a person's transaction the trigger writes at most its queue row and nothing else, and
--- the worker finds the row by its own poll.
+-- Each trigger as this migration creates it is at most one insert of one row and reads no row:
+-- the item's kind and id are in the row the trigger was handed. An issue's update queues the key
+-- its row holds, which no update changes: no route moves an object (api/project_scope.go), and no
+-- statement sets issues.key. A message is an item only on an issue (the message arm joins issues),
+-- so a message with no issue_key - a direct message, or a broadcast's copy to each recipient, which
+-- api/broadcasts.go inserts one per recipient in one transaction - queues nothing; a delete queues
+-- where the old row had an issue, an insert where the new row has one, and an update where either
+-- has one, so a message moved off its issue queues the row the worker deletes. Since 20261203165018
+-- the messages trigger's function also runs question_owner_bump on a message's delete or move
+-- between issues, which reads and writes question_owner_revisions. No trigger notifies anyone:
+-- inside a person's transaction a trigger writes at most its queue row and, for the messages
+-- trigger, those owner revisions, and the worker finds the queue row by its own poll.
 --
 -- No foreign key, as 20261101182508's queue has none: a key to an item would refuse
 -- the row the item's delete queues, which is the row that takes the item out of search_items.
@@ -39,8 +41,8 @@
 --     the removal of a document deleted the row (api/artifact_removal.go).
 --   - comments: body, search, edited_at, issue_key, artifact_id and author.
 --   - asks: question, options, answer, search, edited_at, issue_key, artifact_id,
---     block_artifact_id and author. answer is the one column an answer's transition names besides
---     state (`update asks set state = 'answered', answer = ...`, 20261117025902's header).
+--     block_artifact_id and author. answer is the one column of this list that an answer's
+--     transition names; the transition (asks.Settled.Queue) sets state, answer and resolution.
 --   - messages: body, search, edited_at, issue_key and author.
 --
 -- No trigger on graph_nodes: search_items holds no copy of who may see an item, so a change of
@@ -70,6 +72,7 @@
 -- replaces: 20261201082432_search_items_queue.up.sql sha256:2363c25ac430b559eb2e6a200062f7d980b04167de1e35222038bdfef654ece1
 -- replaces: 20261201082432_search_items_queue.up.sql sha256:372c7f31fc5992bf6b0755d17af4a060898f8d249814156a3bcfd12c0d3fab90
 -- replaces: 20261201082432_search_items_queue.up.sql sha256:03464928f3e9766676ab53dce092cd5b2a29a2099ef474af697360abdfddfdd9
+-- replaces: 20261201082432_search_items_queue.up.sql sha256:61297d7d67e0fa61d8db546ba8c523cb812115af771eb14184ae908c4c3a1c8b
 set local lock_timeout = '500ms';
 
 create table search_items_queue (

@@ -17,7 +17,7 @@
 --
 -- The foreign key is not deferrable, which is the default: Postgres checks it inside the
 -- statement that writes the projection row, so a write naming a node the store does not hold
--- fails there, at the writer, and no deferred trigger queues work for COMMIT to run through.
+-- fails there, at the writer, and the key's check queues no work for COMMIT to run through.
 -- That matters because a projection is written row by row on the hot write path, and a deferred
 -- check would hold every such row's work until the transaction ends.
 --

@@ -18,7 +18,7 @@
 -- An update that names no github_read_at leaves it as it was, which is never earlier than
 -- itself, so the skip never takes it, and it is left to pull_request_heads_unread_write as
 -- before. Postgres fires the triggers of one event in the order of their names, so this one runs
--- first, and an update it skips fires no trigger after it.
+-- before pull_request_heads_unread_write, and an update it skips fires no trigger after it.
 --
 -- `create or replace function` locks no table: it takes the function's own catalogue row, and the
 -- trigger that calls it runs the new body from its next statement. It reads no row.
@@ -26,6 +26,7 @@
 -- alone: the release before this migration writes no github_read_at, so the skip never takes its
 -- writes.
 -- replaces: 20261130131126_pull_request_heads_read_start.up.sql sha256:b6972e093a86bc9babd0055257a44b004fb2dc21c0b3532de0bc7dc6364225d0
+-- replaces: 20261130131126_pull_request_heads_read_start.up.sql sha256:72a0996b2ad456dd58b307172b955291b893932c262981664520775b179053b8
 create or replace function pull_request_heads_older_read() returns trigger language plpgsql as $$
 begin
   if (new.github_read_at is not null and old.github_read_at is null and old.event_at > new.event_at)

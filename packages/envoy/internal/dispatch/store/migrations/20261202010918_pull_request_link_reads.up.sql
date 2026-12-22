@@ -19,8 +19,9 @@
 --
 -- While a row stands, the window takes the pull request's issue as not read
 -- (delivery.WindowPullRequest.LinkReadOwed). A link is the first source of a pull request's issue,
--- and the head row stores none of the other facts the attribution reads, so the link reaches the
--- head row through that read. The row is written in the issue write's transaction, so a process
+-- and the head row stores neither the body nor the commit messages the attribution also reads, so
+-- the link reaches the head row through that read. The row is written in the issue write's
+-- transaction, so a process
 -- that dies after the commit still leaves it, and the window's complete pass, at its start and
 -- every five minutes under its lease, reads eligible entries with no notification. The issue
 -- write looks up heads without locking them, and locks only its own owed rows, last in its
@@ -34,6 +35,7 @@
 -- replaces: 20261202010918_pull_request_link_reads.up.sql sha256:e27bff2f1050546a243340f40be6e3dd6948ddb4c90ca60281f6fe724270508c
 -- replaces: 20261202010918_pull_request_link_reads.up.sql sha256:abb7cad41ff8b0915500c1fa76886d6745f76d031349b97e29d0632e1741aec9
 -- replaces: 20261202010918_pull_request_link_reads.up.sql sha256:4ff31d982b9b9fc71e75766486bca9b8093fa2515791ecbbf13a68be2ad0e941
+-- replaces: 20261202010918_pull_request_link_reads.up.sql sha256:f7eca0bf353f83e1a653f6cc2d78228548f55b3ad726b26d6d1363cae68b54af
 --
 -- Until a later release removed it, the repository rename pass moved a pending read to the new
 -- name and folded it into any entry already present, assigning a new generation for a collision

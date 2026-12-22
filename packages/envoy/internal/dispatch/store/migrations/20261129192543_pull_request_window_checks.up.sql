@@ -14,14 +14,19 @@
 --                    (cistore.Summary.FailedChecks).
 --   unread           the reconcile's last read of the head's CI record failed or found none, and
 --                    no settlement or record has come since.
---   updated_at       the last write; a read of the CI record that began before it marks nothing.
+--   updated_at       when a settlement or a record last changed the row; an unread mark leaves
+--                    it. A read of the CI record that began before the row's last write marks
+--                    nothing: it compares the row's version (20261213070000).
 --
--- A row whose head is not an open pull request's head is deleted 72 hours after its last write.
+-- A complete read of a repository by the merge window (delivery's WindowReconcile.repository)
+-- deletes each row whose head is not an open pull request's head and whose updated_at is more than
+-- delivery's windowReplayHorizon before that read's merge-queue query began.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one
 -- (`internal/dispatch/store/README.md`).
 -- replaces: 20261129192543_pull_request_window_checks.up.sql sha256:14a701f0006ff435b44453ab64bf57e2123f29bef75c922c152ba4d8d53ad325
+-- replaces: 20261129192543_pull_request_window_checks.up.sql sha256:1499660834efe3d61cf54580dffccbc0ad99983a1ba852ca8e1bab272f8c9ffe
 create table pull_request_window_checks (
     repo text not null,
     number integer not null,

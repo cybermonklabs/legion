@@ -93,7 +93,11 @@
 -- transaction that held that lock before it has committed. Every write of an input refreshes
 -- after it in its own transaction, so of two transactions that change two inputs of one issue,
 -- the one that takes the lock second computes after the other has committed and sees both
--- changes. A statement that refreshes several issues refreshes them in key order. inputs is
+-- changes. The statement triggers that refresh several issues (embeddings' insert, update and
+-- delete triggers, and the truncate triggers of embeddings, artifacts and artifact_versions)
+-- refresh them in key order. A row trigger of issues, artifacts or artifact_versions refreshes,
+-- for each row in the order the statement writes it, the issue before the write and the issue
+-- after it: an artifact's or a version's old issue first, an issue's new key first. inputs is
 -- search_coverage_issue_inputs over issueSource's value, the issue's created_at and its embeddings
 -- row's id and xmin, the one rendering the recount compares too; a write to any of them, with or
 -- without triggers, changes a value or a row's xmin. A claim changes its row's xmin and refreshes
