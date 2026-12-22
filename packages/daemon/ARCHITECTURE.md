@@ -73,6 +73,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A Dispatch status write by a tree session, or by any other session on a running root, is set back, apart from an owning architect's narrow exceptions on its own children (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`); a person's write and the daemon's own take effect.
 
 - Only an architect grant may `release_children`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues below that architect's own.
+  A `sign_off` request names the commit the architect read.
+  If that commit differs from the commit being passed, the workflow core refuses the request without recording an acceptance.
+  An acceptance notice waits for the architect's session to register a plugin that can send that commit.
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   `admission_cap` caps the counted slot holders, roots and children alike; under the main admission rule, P0 issues hold slots outside it, under a bound of their own.

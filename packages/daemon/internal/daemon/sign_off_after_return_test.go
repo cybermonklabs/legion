@@ -124,7 +124,8 @@ func TestOwnerSignOffRecordsOnlyTheHeadItRead(t *testing.T) {
 		t.Fatalf("accepted task's passed head = %q (task found: %t), want %s", task.PassedHead, ok, stepRecordsHead)
 	}
 	var endCommit string
-	if err := r.st.Pool().QueryRow(t.Context(), `select end_commit from step_starts where issue = $1 and task = 'a' and role = 'acceptance' and run = 'ended'`, r.key).Scan(&endCommit); err != nil || endCommit != stepRecordsHead {
+	if err := r.st.Pool().QueryRow(t.Context(), `select end_commit from step_starts where issue = $1 and generation = 1
+		and task = 'a' and kind = 'step' and place = 3 and starts = 1 and run = 'ended'`, r.key).Scan(&endCommit); err != nil || endCommit != stepRecordsHead {
 		t.Fatalf("acceptance run's end commit = %q, %v, want %s", endCommit, err, stepRecordsHead)
 	}
 }

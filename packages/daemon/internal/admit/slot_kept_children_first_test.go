@@ -183,7 +183,7 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 
 	by, generation, entry := rootArchitectsRead(t, pool, parent)
 	signOff, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "sign-off",
-		intake.SignOff{Issue: parent, By: by, Generation: generation, Entry: entry}, admission.engine)
+		intake.SignOff{Issue: parent, By: by, Generation: generation, Entry: entry, Commit: "head-42"}, admission.engine)
 	if err != nil {
 		t.Fatalf("apply the sign-off of %s: %v", parent, err)
 	}

@@ -151,13 +151,13 @@ func signOffSequences() []sequence {
 		unchangedCase("a task whose step at its acceptance waits does not move on its sign-off",
 			"the sign-off pass reads no wait", with(signed, func(s *State) { s.Tasks[0].Wait = WaitJoin })),
 		{
-			name: "on an attesting plan the attestation settle moves a task signed off at its acceptance on, ending the acceptance's " +
-				"run passed, and tells no phase-finished notice of the sign-off",
-			control: "the attestation settle tells the owner phase-finished on the move out of the acceptance",
+			name: "on an attesting plan the attestation settle moves a task signed off at its acceptance on with the accepted " +
+				"step's report, ends the acceptance's run passed and tells no phase-finished notice",
+			control: "the attestation settle carries the acceptance's row or tells the owner phase-finished",
 			start:   attestingSigned,
 			steps: []step{{NewSettle(300), attestingMoved, []Effect{
 				{ID: 5, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 4, Phase: Retro, Entry: 1,
-					Report: Handoff{Role: Architect}, Accepted: 2}},
+					Report: reviewHandoff(), Accepted: 2}},
 				openStep(6, "LEG-7/a/4/implementer/1", 5),
 				acceptanceEnd(7),
 			}}},

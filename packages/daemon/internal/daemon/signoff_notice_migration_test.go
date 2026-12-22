@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -121,11 +122,16 @@ func TestMigratedAcceptanceReachesItsOwnerAfterOneRestartAndSignsAtHead(t *testi
 	issue := r.root(key, phase.Accepting)
 	issue.Status, issue.DispatchStatus = "needs_review", "needs_review"
 	owner := r.running(key, claim.RoleArchitect, supervise.StateIdle)
+	// Vary the plugin, not the role profile: changing roles ends the old step run.
+	owner.LaunchProfile = runtime.RebuiltRoleProfile
 	owner.PluginContract = api.DaemonAPIVersion() - 1
 	if floor, registered := api.ContractNumber(signoffNoticeMigrationVersion); registered {
 		owner.PluginContract = floor - 1
 	}
 	r.seed(issue, owner)
+	if profile, err := r.st.LaunchProfile(ctx, owner.Token, owner.Generation); err != nil || profile != owner.LaunchProfile {
+		t.Fatalf("stored role profile = %q (%v), want %q before the plugin-only restart", profile, err, owner.LaunchProfile)
+	}
 
 	const head = "1881b77066824c3ec786f40c3508964147930d1a"
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -148,6 +154,27 @@ func TestMigratedAcceptanceReachesItsOwnerAfterOneRestartAndSignsAtHead(t *testi
 	}
 	seedAcceptanceRun(t, r.pool, key, "default", 1, owner.Token, record.RunOpen, r.clock.Now().Add(-time.Minute))
 	step := *ownerStepOf("default", 1, 0).OwnerStep
+	// Keep the launch bounds that a normal step start records, so boot's replay of
+	// that process's start does not mistake this seeded run for a legacy one.
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		run, found, err := r.records.RunOfNotice(ctx, tx, key, step)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("the seeded acceptance run %+v is missing", step)
+		}
+		launches, err := r.records.AgentLaunchNow(ctx, tx, owner.Token)
+		if err != nil {
+			return err
+		}
+		if !launches.Live || launches.Generation != owner.Generation {
+			return fmt.Errorf("the seeded acceptance owner has no live launch at generation %d", owner.Generation)
+		}
+		return r.records.KeepStartTotals(ctx, tx, run.Ref, launches.StartTotals(nil))
+	}); err != nil {
+		t.Fatalf("record the acceptance's original launch bounds: %v", err)
+	}
 	markSignoffNoticePreviouslyDelivered(t, r.pool, r.records, key, step, owner.Session, r.clock.Now())
 	if before := signoffMigrationOwnerRows(t, r.pool); len(before) != 0 {
 		t.Fatalf("before upgrade, the already-delivered acceptance still has queued rows: %v", signoffMigrationIssues(before))
@@ -253,6 +280,9 @@ func TestMigratedAcceptanceReachesItsOwnerAfterOneRestartAndSignsAtHead(t *testi
 		got[0].notice.OwnerStep == nil || *got[0].notice.OwnerStep != step {
 		t.Fatalf("published %+v, want the original acceptance run %+v only after generation %d registered on contract %d",
 			got[0], step, launch.Generation, api.DaemonAPIVersion())
+	}
+	if got[0].notice.Reason == "" {
+		t.Fatal("the migrated notice reached the owner without its acceptance task")
 	}
 
 	status, body = r.d.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{

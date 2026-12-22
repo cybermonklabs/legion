@@ -380,7 +380,7 @@ func TestStepSignOffEventMoves(t *testing.T) {
 	})
 	movedEffects := []Effect{
 		{ID: 5, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 4, Phase: Retro, Entry: 1,
-			Report: Handoff{Role: Architect, Head: "h2"}, Accepted: 2}},
+			Report: reviewHandoff(), Accepted: 2}},
 		openStep(6, "LEG-7/a/4/implementer/1", 5),
 		stepEnd(7, StepRecord{Task: "a", Place: 3, Role: Architect, Result: ResultPassed, Commit: "h2"}),
 	}
@@ -440,7 +440,7 @@ func TestARoundMovesTheSignedOffTaskBeforeTheAttestationMove(t *testing.T) {
 		openStep(6, "LEG-7/a/4/implementer/1", 5),
 		stepEnd(7, StepRecord{Task: "a", Place: 3, Role: Architect, Result: ResultPassed}),
 		{ID: 8, Kind: EffectAwaitAgent, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "b", Place: 4, Phase: Retro,
-			Report: Handoff{Role: Architect}, Accepted: 2}, AgentWait: AgentWaitIdentity{Generation: 3, Since: 300, ClaimAgent: cImplementer}},
+			Report: reviewHandoff(), Accepted: 2}, AgentWait: AgentWaitIdentity{Generation: 3, Since: 300, ClaimAgent: cImplementer}},
 		{ID: 9, Kind: EffectOpen, Open: core.Open{Kind: "start", Subject: "LEG-7/b/4/implementer/agent-wait", Episode: 8, Owner: owner,
 			WorkLimit: core.StartBound}},
 		stepEnd(10, StepRecord{Task: "b", Place: 3, Role: Architect, Result: ResultPassed}),

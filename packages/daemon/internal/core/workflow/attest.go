@@ -1155,20 +1155,24 @@ func (st *stepping) settlePass() {
 				(!row.Decision.Person || row.Commit != "" || row.Record != "")) {
 			continue
 		}
-		word, writer := handoffOf(step.Phase)
-		if writer != row.Role {
-			word = ""
-		}
 		entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		ended, worked := endingOf(st.s, t, step.Phase, row, entry)
+		var handoff Handoff
 		if step.Phase == Accepting {
 			// A move out of the owner's acceptance is the owner's sign-off, which tells no
 			// phase-finished notice (the engine's noticeFor), as the sign-off pass does.
 			ended = Notice{}
+			handoff = acceptedReport(st.s, t)
+		} else {
+			word, writer := handoffOf(step.Phase)
+			if writer != row.Role {
+				word = ""
+			}
+			handoff = Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
+				Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}
 		}
 		owed := len(st.effects)
-		st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
+		st.moveOn(ti, handoff, ended, worked)
 		st.acceptedMove(step.Phase, t, owed)
 	}
 }

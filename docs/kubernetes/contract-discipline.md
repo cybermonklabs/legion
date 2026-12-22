@@ -13,6 +13,10 @@ The replacement's first task prompt gives the relaunch record before the task in
 The work never goes to the older plugin: a daemon that cannot install a plugin at the minimum leaves the process running and the work owed.
 A registration below the minimum is accepted, a launch's included, and keeps its recorded contract: the work's delivery decides the relaunch, which runs once for that work, and a relaunched process that still registers below the minimum is not relaunched again; its ready logs `supervise: the ready process cannot take the work it owes; the work stays owed` (`registered`, `required`) and the work stays owed.
 
+The notice for an owner's acceptance carries the number of entry `20261222042641` (`signoff-read-commit`).
+The daemon keeps that notice queued until the owner registers a plugin that can send the commit it read.
+The upgrade queues a notice for each open acceptance that has none waiting.
+
 When pacing is configured, a task's relaunch uses a `launch` wake; the boot's and the sweep's relaunch of a ready claim that holds such work uses `plugin-refresh`.
 `claimsToRefresh` counts the ready claims that hold work above their recorded contract; `wakesWaiting` lists queued wakes.
 A claim waiting in the pacing can appear in both.
@@ -20,7 +24,7 @@ A claim waiting in the pacing can appear in both.
 The lane opens no plugin update round. Boot ends any plugin round an earlier daemon left, which releases its held task.
 Pod update rounds are separate: they still ask workers to push and finish or stop background work before replacing the pod.
 
-A relaunch logs `supervise: the process speaks another plugin contract; relaunching it onto the current plugin`, with `claim`, `incarnation`, `pluginContract`, `daemonApiVersion` and `trigger` (`boot`, `sweep`, `registration` or `task`).
+A relaunch logs `supervise: the process speaks another plugin contract; relaunching it onto the current plugin`, with `claim`, `incarnation`, `pluginContract`, `daemonApiVersion` and `trigger` (`boot`, `sweep`, `registration`, `task` or `notice`).
 A suspended claim resumes on the current plugin. An unfinished launch also moves on its own registration.
 
 Under Kubernetes that relaunch keeps an issue pod

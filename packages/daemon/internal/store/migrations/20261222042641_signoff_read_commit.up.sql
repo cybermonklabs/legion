@@ -31,7 +31,9 @@ select 'notice', run.issue,
 from step_starts as run
 join issues as issue on issue.key = run.issue and issue.generation = run.generation
 join plan_tasks as task on task.issue = run.issue and task.generation = run.generation and task.task = run.task
-where run.run = 'open' and run.kind = 'step' and run.role = 'acceptance'
+join plan_steps as step on step.issue = run.issue and step.generation = run.generation
+  and step.task = run.task and step.position = run.place
+where run.run = 'open' and run.kind = 'step' and step.role = 'acceptance' and step.agent_key = 'owner'
   and task.state = 'running' and task.running_kind = run.kind and task.position = run.place and task.step_wait = ''
   and issue.phase <> 'done' and issue.status not in ('triage', 'icebox', 'backlog', 'done')
   and not exists (

@@ -67,6 +67,7 @@ function daemon(respond: (url: URL) => Response): {
 /** A contract the test's client states. Every request states it, and the refusal cases below
  * set the contract the daemon states against it. */
 const CONTRACT = 60;
+const SIGNOFF_COMMIT = "210d53a9d1b109df97fbb5dd5041d659dbab1323";
 
 /** A claim's secret, as the claim wire's requests below carry it. */
 const CLAIM_SECRET = fixtureSecret("claim");
@@ -826,7 +827,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     [
       "signOff",
       "/legion/v1/signoff",
-      { grantId: "grant-208", issue: "LEGION-208" },
+      { grantId: "grant-208", issue: "LEGION-208", commit: SIGNOFF_COMMIT },
       "signoff.json",
     ],
     [
@@ -1308,7 +1309,7 @@ test("a refusal of a stale request is shown with its code and sentence after one
       operation: "signOff",
       retriedAs: "sign_off",
       route: "/legion/v1/signoff",
-      body: { grantId: "grant-208", issue: "LEGION-208" },
+      body: { grantId: "grant-208", issue: "LEGION-208", commit: SIGNOFF_COMMIT },
       sentence:
         "the sign-off was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Read the issue again before you sign it off. This sign-off changed nothing.",
     },
@@ -1317,7 +1318,7 @@ test("a refusal of a stale request is shown with its code and sentence after one
       operation: "signOff",
       retriedAs: "sign_off",
       route: "/legion/v1/signoff",
-      body: { grantId: "grant-208", issue: "LEGION-208" },
+      body: { grantId: "grant-208", issue: "LEGION-208", commit: SIGNOFF_COMMIT },
       sentence:
         "the sign-off was asked of run 1 of the step at place 2 of task a of LEGION-208, and LEGION-208 stands at run 2 of the step at place 2 of task a now. Read the evidence of the run that stands before you sign it off. This sign-off changed nothing.",
     },

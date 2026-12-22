@@ -762,7 +762,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			name string
 			fact intake.Fact
 		}{
-			{name: "sign_off", fact: intake.SignOff{Issue: spParent, By: by, Generation: generation, Entry: entry}},
+			{name: "sign_off", fact: intake.SignOff{Issue: spParent, By: by, Generation: generation, Entry: entry, Commit: "head-44"}},
 			{name: "request_backward_move", fact: intake.BackwardMove{Issue: spParent, Requester: claim.RoleArchitect, To: phase.Implementing,
 				Reason: "the checks must change", By: by, Generation: generation, Entry: entry}},
 		} {
