@@ -10,6 +10,7 @@ go_library(
         "exchange.go",
         "introspect.go",
         "minted.go",
+        "pane_sessions.go",
         "provider.go",
         "result_grant.go",
     ],

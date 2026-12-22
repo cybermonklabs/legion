@@ -8,6 +8,7 @@ go_library(
         "delegation.go",
         "exchange.go",
         "minted.go",
+        "pane_sessions.go",
         "result_grants.go",
         "session_bindings.go",
         "store.go",
