@@ -422,10 +422,8 @@ func New(opts Options) (*Runtime, error) {
 	}
 	var broker *paneBroker
 	if opts.DispatchTokenBroker {
-		for _, name := range paneBrokerOwned {
-			if _, ok := opts.PaneEnv[name]; ok {
-				return nil, fmt.Errorf("tmux runtime: runtime.tmux.pane_env names %s, which the runtime tells every Oh My Pi pane itself under dispatch_token_broker", name)
-			}
+		if err := CheckBrokerPaneEnv(opts.PaneEnv); err != nil {
+			return nil, err
 		}
 		if broker, err = newPaneBroker(environ, opts.Log); err != nil {
 			return nil, err
