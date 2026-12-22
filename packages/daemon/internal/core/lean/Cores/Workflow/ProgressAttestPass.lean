@@ -78,6 +78,7 @@ theorem pass_fr_tellGate (st : Stepping) (T : Task) : ProgressEntry.Fr st (tellG
 theorem pass_fr_tellWork (st : Stepping) (T : Task) : ProgressEntry.Fr st (tellGateWorkStalled st T) :=
   pass_fr_tellGateNotice st T (gateWorkStalledNotice st.s T)
 
+set_option backward.split false in
 /-- One settle pass keeps every property its moves, reads and notices keep. -/
 theorem pass_keeps_of (K : Stepping → Prop)
     (hFin : ∀ st, K st → K (finishAttested st))
@@ -134,6 +135,7 @@ theorem pass_keeps_of (K : Stepping → Prop)
       | exact ⟨move_step hx hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _),
           hMove x n _ _ _ hK hxl hxN (by rw [hT]; exact hr) (by rw [hT]; exact hw) (by rw [hT]; exact hok)⟩
 
+set_option backward.split false in
 /-- One settle pass keeps every property its actions keep, without index or task contracts. -/
 theorem pass_preserves (K : Stepping → Prop) (hFin : ∀ st, K st → K (finishAttested st))
     (hRej : ∀ st ti c, K st → K (rejoinAttester st ti c))
