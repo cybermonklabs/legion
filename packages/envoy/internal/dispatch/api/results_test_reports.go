@@ -106,8 +106,6 @@ func (e testReportEvidence) state(basis model.CheckBasis) (model.PassStandsSubje
 	case "unknown":
 		state.Answer, state.Reason = model.PassStandsUnknown, model.PassStandsReasonPassAndFail
 		return state, "test_unknown"
-	case "not_run":
-		return state, "test_not_run"
 	case "stale":
 		return state, "test_stale"
 	default:
