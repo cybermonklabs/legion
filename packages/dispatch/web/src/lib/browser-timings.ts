@@ -803,17 +803,21 @@ function describeSavedRow(press: NamedWritePress, main: Element): SavedRowTarget
         rows,
       };
     }
-    case TIMING_MARK.issueComment:
+    case TIMING_MARK.issueComment: {
+      // The document margin sits beside main, and can draw the result of its own composer.
+      const margin =
+        press.target instanceof Element ? press.target.closest("[data-margin-sheet]") : null;
       return {
         narrowedResults: (key) => `[data-issue-comment-result="${key}"]`,
         results: COMMENT_ROW,
-        root: main,
+        root: margin ?? main,
         rowKey: (row) => {
           const id = row.getAttribute("data-issue-comment-result");
           return isSavedWriteId(id) ? id : undefined;
         },
         rows: COMMENT_ROW,
       };
+    }
   }
 }
 
