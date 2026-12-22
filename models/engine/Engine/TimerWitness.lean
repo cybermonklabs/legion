@@ -64,9 +64,15 @@ private def afterTick (n : Nat) : TimerState := cycle (2 + n + 1) (2 + n) (2 + n
 private def afterOutput (n : Nat) : TimerState := cycle (2 + n + 1) (2 + n) (2 + n + 1)
 
 theorem keptWorkerStartsCycle : TimerStep liveTimer kept .agent (.output 1) (keptWorkerBoundary 0) := by
-  have step := TimerStep.output (w := liveTimer) kept 1 rfl
-  simpa [keptWorkerBoundary, cycle, kept, noticed, due, atOne, initial, marks,
-    TimerState.lifecycle, TimerState.output, sameKey, architectMark] using step
+  have outputMatches : put kept.lastOutput 1 (some kept.now) = marks 2 2 := by
+    change put (put (marks 0 0) 0 (some 2)) 1 (some 2) = _
+    rw [architectMark]
+    exact sameKey _ _ _ _
+  have lifecycleMatches : kept.lastLifecycle = marks 2 0 := architectMark 0 0 2
+  change TimerStep liveTimer kept .agent (.output 1)
+    { kept with lastOutput := marks 2 2, lastLifecycle := marks 2 0 }
+  rw [← outputMatches, ← lifecycleMatches]
+  exact .output kept 1 rfl
 
 /-- Each cycle advances time, has worker output without worker lifecycle progress,
     and emits a fresh architect report with the same judgement as before. -/
@@ -78,7 +84,7 @@ theorem keptWorkerCycle (w : Watchdog) (n : Nat) :
   refine ⟨.tick _, ?_, ?_⟩
   · have step := TimerStep.output (w := w) (afterTick n) 1 rfl
     simpa [afterTick, afterOutput, cycle, TimerState.output, marks, sameKey] using step
-  · have step := TimerStep.lifecycle (w := w) (afterOutput n) 0 (.report 0 .stillWorking) both
+  · have step := TimerStep.lifecycle (w := w) (afterOutput n) 0 (.report 0 .stillWorking) kept.engine
         (.report .stillWorking) (.reportAgain both 0 0 .architect .stillWorking rfl rfl)
     simpa [keptWorkerBoundary, afterOutput, cycle, TimerState.lifecycle,
       TimerState.output, architectMark, Nat.add_assoc] using step

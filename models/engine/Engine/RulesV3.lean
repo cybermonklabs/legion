@@ -63,7 +63,7 @@ theorem staleAdmissionAndSessionRejected :
     ∃ active grant, grantAdmission resumed resumed.basis true = some (active, grant) ∧
       mayTakeFirstTurn active (some grant) := by
   refine ⟨rfl, ?_, _, _, rfl, grantPrecedesFirstTurn (row := resumed) (read := resumed.basis) (slot := true) rfl⟩
-  decide
+  exact (by decide : 0 ≠ 1)
 
 /-- The durable work record binds each request to the report it answers and to
     the run epoch. It stores intent by key before an architect treats a report as handled. -/

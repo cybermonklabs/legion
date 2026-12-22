@@ -4,6 +4,7 @@ import Engine.Stalls
 import Engine.TimerWitness
 import Engine.RulesV3
 import Engine.RulesV4
+import Engine.ChargedProgress
 
 #print axioms Engine.singleOwnership
 #print axioms Engine.progressFalse
@@ -35,3 +36,7 @@ import Engine.RulesV4
 #print axioms Engine.V4.backwardAskDoesNotRefuseMove
 #print axioms Engine.V4.freshWorkCycle
 #print axioms Engine.V4.freshWorkNeverResolves
+#print axioms Engine.Charged.p1ForObservedWindow
+#print axioms Engine.Charged.replayAndRefusalControls
+#print axioms Engine.Charged.refusedCloseCounterControl
+#print axioms Engine.Charged.unchargedResetControl
