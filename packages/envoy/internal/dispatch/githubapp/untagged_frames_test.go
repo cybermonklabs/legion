@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // The REST client wraps the Counter's transport in closures that function-typed transports run
@@ -37,7 +38,7 @@ func TestAnUntaggedReadNamesNoTransportFrame(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &record); err != nil {
 			t.Fatalf("an untagged-path line is not JSON: %q: %v", line, err)
 		}
-		if record.Msg == githubrate.UntaggedMsg && record.Path == "/repos/acme/web/pulls/1" {
+		if record.Msg == githubrate.UntaggedMsg && githubtest.Path(record.Path) == "/repos/acme/web/pulls/1" {
 			stack = record.Stack
 		}
 	}

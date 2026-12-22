@@ -266,6 +266,12 @@ const tables = [
   "merge_window_repositories",
   "merge_window_stack_lending",
   "merge_window_verdicts",
+  // A named check's posted runs and write attempts (migration
+  // 20261222114350_check_run_publications), which no foreign key reaches: a run a scenario left
+  // would stand as posted at the next scenario's head of the same repository and commit, and its
+  // attempts would spend that installation's check-write budget.
+  "check_run_verdicts",
+  "check_run_post_attempts",
   // The merge-group cancel's calls, events and recorded runs (migrations
   // 20261206044103_merge_group_cancel and 20261216092429_merge_group_cancel_runs): no foreign key
   // reaches them, and a row a scenario left would make the next scenario's merge-group delivery of
