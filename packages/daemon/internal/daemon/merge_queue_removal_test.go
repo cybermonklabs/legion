@@ -223,6 +223,15 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	closedFirst := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
 	rig.oweNews(t, owed)
 	rig.boot(t)
+	checkRemovalLog := func(t *testing.T, issue dequeueIssue, msg, reason string, merging bool, reads float64) {
+		t.Helper()
+		lines := rig.logged(t, msg, issue.key)
+		if len(lines) != 1 || lines[0]["reason"] != reason || lines[0]["merging_at_head"] != merging ||
+			lines[0]["merge_queue_reads"] != reads {
+			t.Fatalf("%s: removal lines %v, want one with reason %q, merging_at_head %t and merge_queue_reads %g",
+				issue.key, lines, reason, merging, reads)
+		}
+	}
 
 	t.Run("a released merger is woken and told once its session holds the role", func(t *testing.T) {
 		issue := woken
@@ -239,6 +248,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		})
 		rig.told(t, issue, false)
 		rig.readsWere(t, issue, reads, 1)
+		checkRemovalLog(t, issue, dequeueReadQueued, "CI_FAILURE", true, 1)
 		rig.wokenOnce(t, issue)
 		if stands := rig.phase(t, issue.key); stands != phase.Merging {
 			t.Fatalf("%s stands in %s after the removal, want %s: the merger decides what a removal means, and the daemon moves no phase for it",
@@ -464,6 +474,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		if queued := rig.logged(t, dequeueReadQueued, issue.key); len(queued) != 0 {
 			t.Fatalf("the workflow queued the read %v, want none: GitHub's reason says the pull request merged", queued)
 		}
+		checkRemovalLog(t, issue, dequeueByMerge, "MERGE", true, 0)
 		if written := outboxWrites(t, rig.pool, issue.key, record.OutboxKindMergeQueueRead); written != 0 {
 			t.Fatalf("%d merge-queue read rows of %s were written, want none", written, issue.key)
 		}
@@ -495,6 +506,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		if taken := rig.logged(t, dequeueMergeTaken, issue.key); len(taken) != 1 {
 			t.Fatalf("the workflow logged %v for the removal, want one line that it applied the merge the event reports", taken)
 		}
+		checkRemovalLog(t, issue, dequeueMergeTaken, "MERGE", true, 0)
 		if written := outboxWrites(t, rig.pool, issue.key, record.OutboxKindMergeQueueRead); written != 0 {
 			t.Fatalf("%d merge-queue read rows of %s were written, want none", written, issue.key)
 		}
@@ -538,6 +550,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.await(t, "the workflow's drop of the removal", func() bool {
 			return len(rig.logged(t, dequeueReadDropped, issue.key)) == 1
 		})
+		checkRemovalLog(t, issue, dequeueReadDropped, "MERGE", false, 0)
 		if applied := rig.logged(t, dequeueMergeTaken, issue.key); len(applied) != 0 {
 			t.Fatalf("the workflow applied the removal's merge %v after the closed, want nothing applied", applied)
 		}
