@@ -257,6 +257,17 @@ test("a cut short of the whole text leaves it whole", () => {
   expect(treeHead(body.latest, 400)).toBe(body.latest);
 });
 
+test("a preview node budget cuts a long prefix of textless blocks", () => {
+  const rule = { type: "horizontal_rule" };
+  const end = { content: [{ text: "Not in the excerpt", type: "text" }], type: "paragraph" };
+  const source: DisplayTree = {
+    content: [...Array.from({ length: 500 }, () => rule), end],
+    type: "doc",
+  };
+  expect(treeHead(source, 512)).toBe(source);
+  expect(treeHead(source, 512, 4).content).toEqual([rule, rule, rule]);
+});
+
 test("the version mode keeps the attributes the server wrote, where the latest reading drops them", () => {
   const decision = stored("an-answered-decision");
   expect(JSON.stringify(decision.version)).toContain("answered");

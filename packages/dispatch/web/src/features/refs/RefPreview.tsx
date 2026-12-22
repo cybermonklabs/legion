@@ -1,6 +1,13 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import { createPortal } from "react-dom";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery } from "../../api/queries";
@@ -48,6 +55,7 @@ import { referenceTargetKind } from "./target-id";
 import { targetTextIsWhole } from "./target-text-extent";
 import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import { type TextSource, textSourceOf } from "./text-references";
+import { textHead, treeHead } from "./tree-fragment";
 import { WorkspaceLink } from "./WorkspaceLink";
 
 /** Every hover-card trigger: a Markdown anchor `collectReferenceAnchors` tagged, a Proof link
@@ -412,6 +420,10 @@ function Body({
   );
 }
 
+// Leave room for three wrapped lines without scanning and drawing the whole spec.
+const SPEC_PREVIEW_CHARS = 512;
+const SPEC_PREVIEW_NODES = 384;
+
 /** The issue's full read, not the summary its links share: the card shows priority, labels, open
  *  asks and the spec, and holds that read only while it is shown. The hover that opens the card
  *  has already asked both reads (`prefetchReference`), so the card's own mount asks neither
@@ -429,13 +441,20 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const specText = useReferenceQuery(
     spec?.kind === "doc" ? artifactTextQuery(spec.id, undefined) : undefined
   )?.data;
+  const excerpt = useMemo(() => {
+    if (specText === undefined || !("markdown" in specText)) return undefined;
+    const markdown = textHead(specText.markdown, SPEC_PREVIEW_CHARS);
+    return {
+      markdown,
+      tree:
+        "markdown_tree" in specText && specText.markdown_tree !== undefined
+          ? treeHead(specText.markdown_tree, SPEC_PREVIEW_CHARS, SPEC_PREVIEW_NODES)
+          : undefined,
+    };
+  }, [specText]);
   if (issue === undefined) {
     return <Heading>{shortForm(route)}</Heading>;
   }
-  const specMarkdown =
-    specText !== undefined && "markdown" in specText ? specText.markdown : undefined;
-  const specTree =
-    specText !== undefined && "markdown_tree" in specText ? specText.markdown_tree : undefined;
   const priority = issuePriority(issue);
   return (
     <>
@@ -472,12 +491,12 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
           </span>
         )}
       </span>
-      {specMarkdown === undefined || specMarkdown.trim() === "" ? null : (
+      {excerpt === undefined || excerpt.markdown.trim() === "" ? null : (
         <Body
           taskComments={WHOLE_TEXT}
-          markdown={specMarkdown}
+          markdown={excerpt.markdown}
           source={textSourceOf("artifact", spec?.id, issue.key)}
-          tree={specTree}
+          tree={excerpt.tree}
           wholeText
         />
       )}

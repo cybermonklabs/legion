@@ -126,16 +126,21 @@ interface CutNode {
   readonly left: number;
 }
 
+interface NodeBudget {
+  left: number;
+}
+
 /** How many characters of text a node holds, counted no further than `limit`: a node holding
  *  more than the budget answers `limit` or a little more, which is all the cut needs to know. */
-function textLength(node: DisplayTree, limit: number): number {
+function textLength(node: DisplayTree, limit: number, nodes: NodeBudget): number {
+  if (nodes.left-- <= 0) return limit;
   const text = textOf(node);
   if (text !== undefined) {
     return text.length;
   }
   let length = 0;
   for (const child of childrenOf(node) ?? []) {
-    length += textLength(child, limit - length);
+    length += textLength(child, limit - length, nodes);
     if (length >= limit) {
       return length;
     }
@@ -165,7 +170,8 @@ export function textHead(text: string, max: number): string {
 
 /** One node cut to what is left of the budget: a text node whole where it fits and cut by
  *  `textHead` otherwise, a node with children keeping the children that fit. */
-function cutNode(node: DisplayTree, left: number): CutNode {
+function cutNode(node: DisplayTree, left: number, nodes: NodeBudget): CutNode {
+  if (nodes.left-- <= 0) return { left: 0 };
   const text = textOf(node);
   if (text !== undefined) {
     if (text.length <= left) {
@@ -181,7 +187,7 @@ function cutNode(node: DisplayTree, left: number): CutNode {
   const kept: DisplayTree[] = [];
   let remaining = left;
   for (const child of children) {
-    const cut = cutNode(child, remaining);
+    const cut = cutNode(child, remaining, nodes);
     remaining = cut.left;
     if (cut.node !== undefined) {
       kept.push(cut.node);
@@ -220,12 +226,14 @@ function closedWithEllipsis(node: DisplayTree): DisplayTree | undefined {
  * nodes that fit, the last of them cut at its last whitespace and closed with an ellipsis.
  * Every mark, every attribute and every block the cut keeps is the server's own, so the head
  * draws exactly as the start of the whole text draws.
+ * A node limit also bounds the work for trees with many leaves that contain no text, such as
+ * a document that opens with images.
  */
-export function treeHead(tree: DisplayTree, max: number): DisplayTree {
-  if (textLength(tree, max + 1) <= max) {
+export function treeHead(tree: DisplayTree, max: number, maxNodes = Infinity): DisplayTree {
+  if (textLength(tree, max + 1, { left: maxNodes }) <= max) {
     return tree;
   }
-  const { node } = cutNode(tree, max);
+  const { node } = cutNode(tree, max, { left: maxNodes });
   if (node === undefined) {
     return tree;
   }

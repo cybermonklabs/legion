@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { type ReactNode, useEffect, useRef } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -19,6 +20,7 @@ import type {
   IssueDetails,
   IssueReferenceSummary,
 } from "../../api/types";
+import { artifact } from "../issue-page/decisions-filter/decisions-fixtures";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { closeRefPreview, RefPreviewHost } from "./RefPreview";
@@ -238,6 +240,48 @@ test("the issue preview card shows the inherited P0 and reads its source as text
     ).toHaveLength(1);
   } finally {
     view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
+test("the issue preview draws and reads references from the excerpt, not the whole spec", async () => {
+  const markdown =
+    "**Opening words**, see CORE-2.\n\n" +
+    "A paragraph outside the preview. ".repeat(128) +
+    "\n\nOutside-only words cite CORE-9 and dispatch://CORE-10.";
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue({
+    ...issue("CORE-1", "Design decision"),
+    artifacts: [artifact("spec", "spec-md", true)],
+  });
+  const getText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown,
+    markdown_tree: displayTree(markdown),
+    token: "spec-token",
+    unsettled: false,
+    version: 1,
+  });
+  const readSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+    documents: [],
+    key,
+    project: "CORE",
+    status: "in_progress",
+    title: "A cited issue",
+  }));
+  const view = render(<Harness />);
+  try {
+    await act(async () => screen.getByRole("link", { name: "first" }).focus());
+    const card = await screen.findByRole("tooltip");
+    await waitFor(() => {
+      expect(card.querySelector("strong")?.textContent).toBe("Opening words");
+      expect(readSummary).toHaveBeenCalledWith("CORE-2");
+    });
+    expect(getText).toHaveBeenCalledWith("spec");
+    expect(card.textContent).not.toContain("Outside-only");
+    expect(readSummary.mock.calls.map(([key]) => key)).toEqual(["CORE-2"]);
+  } finally {
+    view.unmount();
+    readSummary.mockRestore();
+    getText.mockRestore();
     getIssue.mockRestore();
   }
 });
