@@ -263,9 +263,9 @@ func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 // 100 ms on every send: it takes the held write for a lost connection, and the send and the Probe
 // answer ErrUnavailable, which costs the outbox the publisher hold for a connection that never
 // dropped.
+//
+//nolint:paralleltest // its negative control reads nats.go's status within 100 ms of the wall clock on every send, which parallel load pushed past (#5217).
 func TestAWindowDoesNotTakeAHeldWriteForALostConnection(t *testing.T) {
-	// Not parallel: its negative control reads nats.go's status within 100 ms of the wall clock on
-	// every send, which parallel load pushed past (#5217).
 	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()))
 	w := client.WindowUntil(nil).(*window)
 	if err := firstSend(t, w, "control: the window's first send to pin the connection before the held write"); err != nil {
