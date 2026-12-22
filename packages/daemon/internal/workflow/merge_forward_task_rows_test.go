@@ -160,6 +160,19 @@ func TestAMergeForwardMessageIsJudgedAgainstTheRowItsNumberNames(t *testing.T) {
 	}
 }
 
+func TestALegacyMergeForwardWithdrawalFindsItsTasksPullRequest(t *testing.T) {
+	t.Parallel()
+	m := twoMergeReaderTasks(t)
+	m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
+		_, pr, _, err := MergeForwardAt(ctx, m.engine.store, tx, child.Key,
+			record.MergeForwardMessage{Role: claim.RoleTester, Step: record.MergeForwardWithdrawn, Head: m.b.HeadSHA})
+		if err == nil && (pr == nil || pr.Number != m.b.Number) {
+			t.Fatalf("withdrawal of task b's head read %+v, want pull request #45", pr)
+		}
+		return err
+	})
+}
+
 // A queued merge-forward message keeps its repository through the delivery fence and ask end.
 // Both repositories hold #42 at one head: the selected ask is owed and its peer already landed.
 // The queued message names the selected repository, including the issue's own.

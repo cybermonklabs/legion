@@ -16,65 +16,92 @@ import (
 )
 
 // PhaseFinished says whether issue's phase is over by its own terminating fact rather than by its
-// worker's completion, so no worker of it is started or resumed for it. Merging's fact is the pull
-// request of the task that merges being merged, the issue's merge (a merged pull request of
-// another task of its plan finishes no merging), which it reads by the one statement of that rule
+// worker's completion, so no worker of it is started or resumed for it. Merging's fact is every
+// merging task's pull request being merged (a merged pull request of another task of its plan
+// finishes no merging), which it reads by the one statement of that rule
 // (record.MergedInMerging, where a pull request the record does not hold is not merged): the merger
-// merges, the daemon merges nothing, and the merge then moves the issue on to verifying
+// merges, the daemon merges nothing, and the last merge then moves the issue on to verifying
 // (takeCarried), where its close waits for its checks and for the issues beneath it, except a merge
 // into another issue's branch (record.PullRequest.MergedIntoIssueBase), which moves nothing and
-// still leaves the merger nothing to merge. A merge in hand whose close a pull request of the
+// still leaves that merger nothing to merge. A merge in hand whose close a pull request of the
 // issue's set still holds (setHolds) moves nothing either (dispatch://INFRA-5910 D4), and leaves
 // merging unfinished: its merger keeps working them. Accepting's is the architect's sign-off, which
 // moves the issue on in the transaction that records it, so an issue standing in accepting is
 // always still waiting for it; every other phase ends with its worker's completion, which moves
 // the issue too. A recorded completion answers nothing here: the merger's is recorded and moves no
-// issue. The pull request's state is what it reads, so it reads the row alone: the one the run of
-// the place of the issue's one task that merges names, an ended run's too, and, where that place has
-// no run yet, the row the record ranks for the merge (record.Store.MergeRunPullRequestRow of no
-// task, none where several tasks of the plan merge); and of a merge in hand the links of the issue's
-// set, under the configured renames.
+// issue. The pull requests' states are what it reads, so it reads their rows alone: for every
+// merging task, the one the run of its place names, an ended run's too, and, where that place has
+// no run yet, the row the record ranks for the merge (record.Store.MergePullRequestRows, including
+// the single task of a run with no plan rows); and of a merge in hand the links of the issue's set,
+// under the configured renames.
 func PhaseFinished(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue record.Issue) (bool, error) {
-	pr, err := phaseFinishedByRun(ctx, store, renames, tx, issue.Key, issue.Phase)
+	pr, err := issuePhaseFinishedByRun(ctx, store, renames, tx, issue)
 	return pr != nil, err
 }
 
-// phaseFinishedBy is the pull request whose merge finished the phase at of the issue keyed key by
-// PhaseFinished's rule, under renames, read once, nil where that phase is not finished, for a
+// phaseFinishedBy is the pull request whose merge finished task's phase at of the issue keyed key
+// by the same merge rule, under renames, read once, nil where that phase is not finished, for a
 // reader that asks it of a phase the issue's copy does not name yet, the step it is about to start
 // before any run of it has (startAgent, recordUpgradedMerge): it reads the row the record ranks for
-// the merge (record.Store.MergePullRequestRow).
-func phaseFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, key string, at phase.Phase) (*record.PullRequest, error) {
+// that task's merge (record.Store.MergePullRequestRow).
+func phaseFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, key, task string, at phase.Phase) (*record.PullRequest, error) {
 	if at != phase.Merging {
 		return nil, nil
 	}
-	pr, err := store.MergePullRequestRow(ctx, tx, key, "")
+	pr, err := store.MergePullRequestRow(ctx, tx, key, task)
 	if err != nil {
 		return nil, err
 	}
 	return mergeFinishedBy(ctx, store, renames, tx, key, pr)
 }
 
-// phaseFinishedByRun is phaseFinishedBy for a reader of a step of the issue keyed key that has a
-// run, as a carried root's start reads where that merge went (ArchitectStartOf), the ready of a
-// worker (readyWorkerTask), a silence (PhaseWorkerOwedTurn) and the boot's and the promotion's
-// passes over the issues at work (PhaseFinished): the merge it judges is the pull request the run
-// of the merging task's place names, an ended run's too, and, where that place has no run of the
-// issue's generation, the row phaseFinishedBy reads (record.Store.MergeRunPullRequestRow).
-func phaseFinishedByRun(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, key string, at phase.Phase) (*record.PullRequest, error) {
+// phaseFinishedByRun is phaseFinishedBy for a reader of a step of task of the issue keyed key that
+// has a run, as the ready of a worker (readyWorkerTask) and a silence (PhaseWorkerOwedTurn) read it:
+// the merge it judges is the pull request the run of that task's place names, an ended run's too,
+// and, where that place has no run of the issue's generation, the row phaseFinishedBy reads
+// (record.Store.MergeRunPullRequestRow).
+func phaseFinishedByRun(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, key, task string, at phase.Phase) (*record.PullRequest, error) {
 	if at != phase.Merging {
 		return nil, nil
 	}
-	pr, err := store.MergeRunPullRequestRow(ctx, tx, key, "")
+	pr, err := store.MergeRunPullRequestRow(ctx, tx, key, task)
 	if err != nil {
 		return nil, err
 	}
 	return mergeFinishedBy(ctx, store, renames, tx, key, pr)
 }
 
-// mergeFinishedBy is pr, the merge row phaseFinishedBy or phaseFinishedByRun read for the issue
-// keyed key standing in merging, where it finished merging: merged (record.MergedInMerging) with no
-// pull request of the issue's set holding its close (setHolds); nil otherwise.
+func issuePhaseFinishedByRun(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue record.Issue) (*record.PullRequest, error) {
+	if issue.Phase != phase.Merging {
+		return nil, nil
+	}
+	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	expected := len(stored.MergingTasks())
+	if stored == nil {
+		expected = 1
+	}
+	prs, err := store.MergePullRequestRows(ctx, tx, issue.Key)
+	if err != nil || expected == 0 || len(prs) != expected {
+		return nil, err
+	}
+	pr := &prs[0]
+	for i := range prs {
+		if !record.MergedInMerging(&prs[i], issue.Phase) {
+			return nil, nil
+		}
+		if !pr.MergedIntoIssueBase && prs[i].MergedIntoIssueBase {
+			pr = &prs[i]
+		}
+	}
+	return mergeFinishedBy(ctx, store, renames, tx, issue.Key, pr)
+}
+
+// mergeFinishedBy is pr, the merge row its caller read for the issue keyed key standing in merging,
+// where it finished merging: merged (record.MergedInMerging) with no pull request of the issue's
+// set holding its close (setHolds); nil otherwise.
 func mergeFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, key string, pr *record.PullRequest) (*record.PullRequest, error) {
 	if !record.MergedInMerging(pr, phase.Merging) {
 		return nil, nil
@@ -214,11 +241,12 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 // terminating fact has arrived (phaseFinishedByRun, under renames) and for a role whose completion
 // of this phase entry the workflow accepted (row's CompletedAt, which the next phase's start
 // clears in clearHandoff). Both the phase and the row are the selected task's, never another
-// task's standing or the role's row now across the issue.
+// task's standing or the role's row now across the issue. The caller supplies the selected task
+// in row.StepTask, including where it read the role's legacy row.
 func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue record.Issue, current phase.Phase,
 	row record.PhaseRow,
 ) (bool, error) {
-	finished, err := phaseFinishedByRun(ctx, store, renames, tx, issue.Key, current)
+	finished, err := phaseFinishedByRun(ctx, store, renames, tx, issue.Key, row.StepTask, current)
 	if err != nil || finished != nil {
 		return false, err
 	}

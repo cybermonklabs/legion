@@ -206,13 +206,13 @@ func (p completionPosition) stepWorker(project string, role claim.Role) (claim.T
 // role that completes or that asks what it owes, and, where one is named, the production check
 // opened at checkOpenedAt; an issue the workflow does not record is a position with no issue and
 // no error. The pull request is the completing run's row, else the task's, else the issue's merge
-// row: each route reads its head and state and writes nothing of it. Where claimSnapshot is non-nil
-// and no check is named, the completion route reads its stored claim into claimSnapshot through
-// the same transaction; the owed route supplies the claim it authenticated. Where no check is
-// named, the position is of the run whose start raised the entry that claim serves
-// (completionStanding). The completion route with no check named, and the owed route always,
-// also read the retro that claim serves at the same moment (readCompletionRetro). Where owes, the
-// position also holds the refused starts the owed route reads (refused).
+// row for a run with no plan rows: each route reads its head and state and writes nothing of it.
+// Where claimSnapshot is non-nil and no check is named, the completion route reads its stored
+// claim into claimSnapshot through the same transaction; the owed route supplies the claim it
+// authenticated. Where no check is named, the position is of the run whose start raised the entry
+// that claim serves (completionStanding). The completion route with no check named, and the owed
+// route always, also read the retro that claim serves at the same moment (readCompletionRetro).
+// Where owes, the position also holds the refused starts the owed route reads (refused).
 func (s *server) handoffPosition(ctx context.Context, key string, role claim.Role, completing claim.Token, checkOpenedAt *time.Time,
 	claimSnapshot *supervise.Claim, owes bool) (completionPosition, error) {
 	var position completionPosition
@@ -270,7 +270,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 				pos.pullRequest, err = s.records.PullRequestRowOfRun(ctx, tx, pos.run.Ref)
 			case pos.taskID.String() != "":
 				pos.pullRequest, err = s.records.PullRequestRowOfTask(ctx, tx, pos.taskID)
-			default:
+			case pos.plan == nil:
 				pos.pullRequest, err = s.records.MergePullRequestRow(ctx, tx, key, "")
 			}
 			if err != nil {

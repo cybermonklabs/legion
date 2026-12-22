@@ -483,26 +483,24 @@ func (e *Engine) changeDue(issue record.Issue, view closeView) (time.Time, bool)
 	return fallback, false
 }
 
-// changeOpenedNoPullRequest says whether the issue's open change has opened no pull request of
-// its own: the record holds none, or the one it holds is the merged pull request the change
-// follows (followedMerge). The change's start deletes every row that is not open
-// (record.Store.ClearChangeGeneration) but a row whose end was written while its issue worked
-// elsewhere (record's notOpen), which is no row of the issue's own repository, so any other row of
-// the merging task the record holds after it is one the change's branch opened, in whatever state.
-// The merge snapshot (Issue.Merge) cannot say which
-// merge the change follows: a person can merge the change's own pull request before the issue
-// reaches merging, and that merge moves the snapshot to it while the change stays open until
-// merging takes the merge (changeMerged). The row read is the pull request of the task that merges,
-// the one task a merge closes: the one that task's run names, ended or not, and before any run the
-// one the record ranks (record.Store.MergeRunPullRequestRow). In a plan of several tasks the
-// issue's own branch is the first task's, which never merges. record.PullRequest.Generation is not
-// read: it is the CI settlement's generation, which names no generation of the issue.
+// changeOpenedNoPullRequest says whether the issue's open change has opened no pull request of its
+// own: the own pull request of each task that merges (record.Store.MergePullRequestRows, as each
+// task's run names it) is absent or is the merged pull request the change follows (followedMerge).
+// A redelivery can restore the merged pull request the change follows after the generation clear.
+// That row is not the change's own. Issue.Merge cannot identify it: a merge of the change's
+// own pull request can move that snapshot before the change reaches merging.
+// PullRequest.Generation is a CI settlement counter, not the issue's generation.
 func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key, "")
-	if err != nil || pr == nil {
-		return true, err
+	prs, err := e.store.MergePullRequestRows(ctx, tx, issue.Key)
+	if err != nil {
+		return false, err
 	}
-	return e.followedMerge(issue, pr), nil
+	for i := range prs {
+		if !e.followedMerge(issue, &prs[i]) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // followedMerge says whether pr, a pull request row of issue, is the merged pull request issue's

@@ -509,18 +509,17 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 // task with a run never borrows a sibling's pull request. An ended run keeps the pull request it
 // held while open, except that a custom review step before its task's implementer may follow that
 // task's own later pull request after its headless run ends. A claim with no run at that generation
-// reads the merge pull request of the issue's one task that merges (record.Store.MergePullRequestRow
-// of no task, none where several tasks merge). pr is nil where the store
-// records no pull request. While no pull request is recorded, a role of type review that the
-// issue's plan defines reviews
-// no head at its own step before its task's implementer step, where its claim runs no run, and for
-// an issue with no record. Its own step after that implementer step reviews the pull request that
-// the implementer opened (followsItsImplementer), so it is refused a launch with none, as the
-// built-in reviewer is in every state. Where the pull request so read is not open, the built-in
-// reviewer reviews the one its tree's architect assigned it instead (assignedReviewPR), and
-// assigned says so. Its reads are of one snapshot of the record, at repeatable read. Both
-// reviewHead and reviewCommits read it, so the head that fences delivery is the head the launch
-// reviews.
+// reads its plan step's task, the sole merging task if no step identifies its task, or the one task
+// of a run with no plan rows (reviewPRBeforeRun). pr is nil where there is no unique selection or
+// the store records no pull request for it. While no pull request is recorded, a role of type
+// review that the issue's plan defines reviews no head at its own step before its task's
+// implementer step, where its claim runs no run, and for an issue with no record. Its own step
+// after that implementer step reviews the pull request that the implementer opened
+// (followsItsImplementer), so it is refused a launch with none, as the built-in reviewer is in
+// every state. Where the pull request so read is not open, the built-in reviewer reviews the one
+// its tree's architect assigned it instead, if it still applies (assignedReviewPR), and assigned
+// says so. Its reads are of one snapshot of the record, at repeatable read. Both reviewHead and
+// reviewCommits read it, so the head that fences delivery is the head the launch reviews.
 func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, role claim.Role, token claim.Token) (pr *record.PullRequest, reviews, assigned bool, err error) {
 	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -553,7 +552,7 @@ func (w *workflowRuntime) runReviewPR(ctx context.Context, tx pgx.Tx, issue stri
 	}
 	if !ran {
 		if held != nil {
-			if pr, err = w.records.MergePullRequestRow(ctx, tx, issue, ""); err != nil {
+			if pr, err = w.reviewPRBeforeRun(ctx, tx, *held, role, token); err != nil {
 				return nil, false, err
 			}
 		}
@@ -586,26 +585,59 @@ func (w *workflowRuntime) runReviewPR(ctx context.Context, tx pgx.Tx, issue stri
 	return pr, reviews, err
 }
 
+func (w *workflowRuntime) reviewPRBeforeRun(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, token claim.Token) (*record.PullRequest, error) {
+	stored, err := w.records.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	if stored == nil {
+		return w.records.MergePullRequestRow(ctx, tx, issue.Key, "")
+	}
+	var chosen record.TaskID
+	for _, task := range stored.Tasks {
+		for _, step := range stored.Steps[task.Task] {
+			if step.Role != string(role) {
+				continue
+			}
+			worker, err := record.StepRunClaim(issue.Project, issue.Key, role, step, true)
+			if err != nil {
+				return nil, err
+			}
+			if worker != token {
+				continue
+			}
+			if chosen != (record.TaskID{}) {
+				return nil, nil
+			}
+			chosen = task.ID
+			break
+		}
+	}
+	if chosen != (record.TaskID{}) {
+		return w.records.PullRequestRowOfTask(ctx, tx, chosen)
+	}
+	if merging := stored.MergingTasks(); len(merging) == 1 {
+		return w.records.MergePullRequestRow(ctx, tx, issue.Key, merging[0])
+	}
+	return nil, nil
+}
+
 // assignedReviewPR is the pull request the built-in reviewer of issue reviews where the one its
 // run selects, selected, is not open: the pull request its tree's architect assigned it
-// (record.ReviewAssignment) while issue's merge pull request is not open and is still the one that
-// assignment was written beside (its OwnPullRequest, 0 for none), else selected. assigned says
-// whether it is the assignment. The assignment comes before a merged or closed row because an
-// issue keeps that row until a clear of its generation, while the assignment route refuses an
-// issue whose merge pull request is open (api's reviewAssign); an assignment written while issue
-// had none is not read once that pull request opens and merges.
+// (record.ReviewAssignment) while no merging task's own pull request is open and the highest
+// number is still the one that assignment was written beside (its OwnPullRequest, 0 for none),
+// else selected. assigned says whether it is the assignment. The assignment comes before a
+// merged or closed row because an issue keeps that row until a clear of its generation, while
+// the assignment route refuses any open merge pull request (api's reviewAssign); an assignment
+// written while issue had none is not read once a merge pull request opens and merges.
 func (w *workflowRuntime) assignedReviewPR(ctx context.Context, tx pgx.Tx, issue string, selected *record.PullRequest) (pr *record.PullRequest, assigned bool, err error) {
-	own, err := w.records.MergePullRequestRow(ctx, tx, issue, "")
-	if err != nil || (own != nil && own.State == record.PullRequestOpen) {
+	open, ownNumber, err := record.ReviewAssignmentMerge(ctx, w.records, tx, issue)
+	if err != nil || open != nil {
 		return selected, false, err
 	}
 	assignment, err := w.records.ReviewAssignmentOf(ctx, tx, issue)
 	if err != nil || assignment == nil {
 		return selected, false, err
-	}
-	ownNumber := 0
-	if own != nil {
-		ownNumber = own.Number
 	}
 	if assignment.OwnPullRequest != ownNumber {
 		return selected, false, nil

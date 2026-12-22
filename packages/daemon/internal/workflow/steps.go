@@ -581,7 +581,7 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phas
 	case phase.Accepting:
 		return record.OwnerClaim(issue)
 	case phase.Merging:
-		merged, err := phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, at)
+		merged, err := phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, s.pullRequestTask(), at)
 		if err != nil || merged != nil {
 			return "", err
 		}
@@ -800,18 +800,18 @@ func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Is
 	return e.enqueue(ctx, tx, issue.Key, end)
 }
 
-// recordUpgradedMerge writes, at the boot, the record of step, the merge of issue that GitHub made
-// before any merger started (upgradedStart's ""), where the release before left issue in merging:
-// a pull request merged into no other issue's branch (record.IssueMerged) at a place with no run of
-// issue's generation. This release moves such a task out of merging in the transaction that takes
-// its merge (the workflow core's take at the move into merging, or at the merge's observation), so
-// none of its own stands there at a boot. The record is written whole (recordMadeMerge), its end at
-// the head of task's own pull request, no run is opened, and the boot's recheck takes the merge
-// (sweepMerged). A
-// merge into another issue's branch, where the issue stays in merging and this release's move wrote
+// recordUpgradedMerge writes, at the boot, the record of step, the merge of task of issue that
+// GitHub made before any merger started (upgradedStart's ""), where the release before left the
+// task in merging: a pull request merged into no other issue's branch (record.IssueMerged) at a
+// place with no run of issue's generation. This release moves such a task out of merging in the
+// transaction that takes its merge (the workflow core's take at the move into merging, or at the
+// merge's observation), so none of its own stands there at a boot. The record is written whole
+// (recordMadeMerge), its end at the head of task's own merge pull request, no run is opened, and
+// the boot's recheck takes the merge (sweepMerged). A
+// merge into another issue's branch, where the task stays in merging and this release's move wrote
 // the record already, writes nothing.
 func (e *Engine) recordUpgradedMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, step standing) error {
-	pr, err := phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, phase.Merging)
+	pr, err := phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, task.String(), phase.Merging)
 	if err != nil || !record.IssueMerged(pr) {
 		return err
 	}
@@ -819,11 +819,7 @@ func (e *Engine) recordUpgradedMerge(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil || ran && latest.Ref.Generation() == issue.Generation {
 		return err
 	}
-	row, err := e.store.PullRequestRowOfTask(ctx, tx, task)
-	if err != nil {
-		return err
-	}
-	return e.recordMadeMerge(ctx, tx, issue, step, latest, ran, "", row)
+	return e.recordMadeMerge(ctx, tx, issue, step, latest, ran, "", pr)
 }
 
 // stepClaim is the claim token of role on key, in issue's project.

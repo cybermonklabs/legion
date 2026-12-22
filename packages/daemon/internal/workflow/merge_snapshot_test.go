@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
@@ -357,6 +358,25 @@ func TestTheBootCompletesTheSnapshotOfAnIssueInVerifying(t *testing.T) {
 	rig.snapshotIs(complete, kept, "after the boot, its snapshot complete before it")
 	rig.snapshotIs(implementing, record.Merge{}, "after the boot, in implementing")
 	rig.snapshotIs(stacked, record.Merge{}, "after the boot, its row merged into another issue's branch")
+}
+
+func TestTheBootCompletesTheSnapshotFromTheNamedMergeOfTwoTasks(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedOnRow(waitRoot, phase.Verifying, "testing", mergedRowOf(waitRoot, rootsMerge), record.Merge{Number: waitRootNumber, SHA: waitRootMerge})
+	seedTasks(t, rig.pool, waitRoot, waitGeneration,
+		planTask{id: plan.DefaultTask, steps: []string{"implementer"}, agents: []claim.Agent{"implementer"},
+			state: record.TaskDone, place: record.TaskPlace{Kind: record.PlaceMerge}},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"},
+			state: record.TaskDone, place: record.TaskPlace{Kind: record.PlaceMerge}})
+	row := mergedRowOf(waitRoot, record.Merge{Number: waitChildNumber, Head: headTwo, SHA: waitChildMerge, Base: "main", MergedAt: waitMergedAt.Add(time.Second)})
+	row.Branch += ".b"
+	seedTaskBranch(t, rig.pool, waitRoot, "b", row.Branch)
+	seedPR(t, rig.pool, row)
+
+	rig.fact(intake.DaemonBooted{Boot: 1})
+
+	rig.snapshotIs(waitRoot, rootsMerge, "after the boot beside a later merge of another task")
 }
 
 // Where neither the merged row nor GitHub can give an incomplete snapshot the base it lacks, it
