@@ -164,7 +164,7 @@ def _go_vet_test_impl(ctx):
     manifest = ctx.actions.declare_file(ctx.label.name + ".findings")
     entries = []
     symlinks = {}
-    for variant, targets in sorted(ctx.split_attr.data.items()):
+    for variant, targets in sorted(ctx.split_attr._variant_inputs.items()):
         findings = _findings(targets).to_list()
         if not findings:
             fail("%s: %s has no nogo findings directories" % (ctx.label, variant))
@@ -186,6 +186,9 @@ def _go_vet_test_impl(ctx):
         runfiles = ctx.runfiles(files = [manifest], symlinks = symlinks),
     )]
 
+def _variant_input_labels(input_labels):
+    return [Label(label) for label in input_labels]
+
 go_vet_test = rule(
     implementation = _go_vet_test_impl,
     attrs = {
@@ -193,13 +196,10 @@ go_vet_test = rule(
             mandatory = True,
             doc = "Each platform (host, or a key of _PLATFORM_LABELS) and the build-tag sets, each comma-joined, to vet it under.",
         ),
-        "data": attr.label_list(
-            cfg = _variants,
-            # Read the same diagnostics as the validation action without turning findings
-            # into a build failure before the test runs.
-            skip_validations = True,
-            doc = "The package aggregates to vet under each variant.",
-        ),
+        "input_labels": attr.string_list(mandatory = True),
+        # An implicit edge lets the test consume diagnostic outputs without scheduling the
+        # validation actions that would fail the build before the test can read those outputs.
+        "_variant_inputs": attr.label_list(default = _variant_input_labels, cfg = _variants),
         "_check": attr.label(default = Label("//bazel/go:vet-variant-check.sh"), allow_single_file = True),
     },
     test = True,
@@ -215,7 +215,7 @@ def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, ta
     go_vet_test(
         name = name,
         size = "small",
-        data = data + ["//:bazel_pins"],
+        input_labels = [str(native.package_relative_label(label)) for label in data + ["//:bazel_pins"]],
         tags = tags + ["block-network"],
         variants = variants,
     )

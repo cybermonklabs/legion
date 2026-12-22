@@ -214,8 +214,8 @@ go_vet(
 go_vet(
     name = "go_vet_darwin",
     variants = {"darwin_arm64": [
-        "e2e,leancopy",
-        "e2e",
+        "e2e,leancopy,legion_prepush_fixture",
+        "e2e,legion_prepush_fixture",
     ]},
 )
 
