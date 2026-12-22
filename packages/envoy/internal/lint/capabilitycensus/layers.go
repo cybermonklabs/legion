@@ -210,7 +210,6 @@ func (r *reader) readLayerLoop(n *node, table *types.Var, defined map[*ast.Ident
 		}
 		return true
 	})
-	r.readLoopForm(n, table, loops)
 	held := map[types.Object]bool{}
 	ast.Inspect(n.body, func(visited ast.Node) bool {
 		var operand, local ast.Expr
@@ -235,9 +234,6 @@ func (r *reader) readLayerLoop(n *node, table *types.Var, defined map[*ast.Ident
 		}
 		return true
 	})
-	if len(held) == 0 {
-		return
-	}
 	called := map[*ast.Ident]bool{}
 	for _, c := range n.calls {
 		selector, ok := ast.Unparen(c.expr.Fun).(*ast.SelectorExpr)
@@ -272,6 +268,7 @@ func (r *reader) readLayerLoop(n *node, table *types.Var, defined map[*ast.Ident
 		}
 		return true
 	})
+	r.readLoopForm(n, table, loops)
 }
 
 // readLoopForm holds n, routeLayers or judgeStep, to one loop over table that visits each row once,
@@ -279,7 +276,8 @@ func (r *reader) readLayerLoop(n *node, table *types.Var, defined map[*ast.Ident
 // routeLayers' `for i := len(routeLayerTable) - 1; i >= 0; i-- { layer := routeLayerTable[i] … }`,
 // whose body writes i nowhere, each a statement of n's own body that no statement before it can
 // branch past. Each other loop of loops, n's loops whose header names table, is a fault. The
-// loop's body is held by readRowBody.
+// loop's body is held by readRowBody, and the arguments of its calls of the row's fields by
+// readRowArguments.
 func (r *reader) readLoopForm(n *node, table *types.Var, loops []ast.Node) {
 	field, form := "judge", "`for _, layer := range routeLayerTable`"
 	if n.name == routeLayersName {
@@ -301,6 +299,7 @@ func (r *reader) readLoopForm(n *node, table *types.Var, loops []ast.Node) {
 			}
 		}
 		r.readRowBody(n, statement, row, field, body)
+		r.readRowArguments(n, statement, row)
 		break
 	}
 	for _, loop := range loops {
@@ -356,7 +355,7 @@ func (r *reader) rowLoop(loop ast.Stmt, table *types.Var, field string) (types.O
 		condition.Op != token.GEQ || !names(condition.X, counter) || !intLiteral(condition.Y, "0"),
 		post.Tok != token.DEC || !names(post.X, counter),
 		!names(element.X, table) || !names(element.Index, counter),
-		writesVar(info, x.Body, counter):
+		writesVar(info, x.Body, counter, true):
 		return nil, nil
 	}
 	return info.Defs[local], x.Body.List[1:]
@@ -379,11 +378,12 @@ func intLiteral(expression ast.Expr, value string) bool {
 	return ok && literal.Kind == token.INT && literal.Value == value
 }
 
-// writesVar reports whether node assigns variable, steps it, ranges into it or takes its address.
-func writesVar(info *types.Info, node ast.Node, variable types.Object) bool {
+// writesVar reports whether node assigns variable, steps it or ranges into it, its declaration
+// aside, or, where address is set, takes its address.
+func writesVar(info *types.Info, node ast.Node, variable types.Object, address bool) bool {
 	names := func(expression ast.Expr) bool {
 		ident, ok := ast.Unparen(expression).(*ast.Ident)
-		return ok && info.ObjectOf(ident) == variable
+		return ok && info.Uses[ident] == variable
 	}
 	written := false
 	ast.Inspect(node, func(visited ast.Node) bool {
@@ -395,7 +395,7 @@ func writesVar(info *types.Info, node ast.Node, variable types.Object) bool {
 		case *ast.RangeStmt:
 			written = written || x.Key != nil && names(x.Key) || x.Value != nil && names(x.Value)
 		case *ast.UnaryExpr:
-			written = written || x.Op == token.AND && names(x.X)
+			written = written || address && x.Op == token.AND && names(x.X)
 		}
 		return !written
 	})
@@ -495,6 +495,246 @@ func (r *reader) appliesGuard(statement ast.Stmt, row types.Object) (*ast.IfStmt
 	}
 	branch, ok := guard.Body.List[0].(*ast.BranchStmt)
 	return guard, false, ok && branch.Tok == token.CONTINUE && branch.Label == nil
+}
+
+// readRowArguments holds each call through row's fields in loop, n's table loop, to the values of
+// the one call n judges or wraps, the same for every row: an argument of the type of n's receiver
+// is the receiver; one of package api's apiRoute type, or a pointer to it, the route n judges or
+// wraps (routeOf, routeExpr); one of a step type, a struct of package api that names its route
+// (stepRoute), the one step n judges (stepExpr); and a wrap's handler, the local the wrap's result
+// replaces. So a row's guard, judge or wrap handed another route, step or handler is a fault.
+func (r *reader) readRowArguments(n *node, loop ast.Node, row types.Object) {
+	info := r.pass.TypesInfo
+	var receiver *types.Var
+	if n.object != nil {
+		receiver = n.object.Signature().Recv()
+	}
+	verb := "judges"
+	if n.name == routeLayersName {
+		verb = "wraps"
+	}
+	param, field := r.routeOf(n)
+	var route, unheld string
+	switch {
+	case param == nil:
+		unheld = "it takes no one route the census can hold its rows to: take as one parameter the route, or a step that names it"
+	case writesVar(info, n.body, param, false):
+		unheld = "it assigns " + param.Name() + ", which names the route it " + verb + ", so the census cannot tell which route its rows meet: assign it nothing"
+	case field != nil:
+		route = "the route it " + verb + " (" + param.Name() + "." + field.Name() + ")"
+	default:
+		route = "the route it " + verb + " (" + param.Name() + ")"
+	}
+	calls := map[*ast.CallExpr]*call{}
+	for _, c := range n.calls {
+		calls[c.expr] = c
+	}
+	ast.Inspect(loop, func(visited ast.Node) bool {
+		x, ok := visited.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		called := ""
+		for _, name := range layerFields {
+			if r.rowFieldCall(x, row, name) {
+				called = name
+			}
+		}
+		t := info.TypeOf(x.Fun)
+		if called == "" || t == nil {
+			return true
+		}
+		signature, ok := t.Underlying().(*types.Signature)
+		if !ok {
+			return true
+		}
+		for index, argument := range x.Args {
+			if index >= signature.Params().Len() {
+				break
+			}
+			want := signature.Params().At(index).Type()
+			ident, _ := ast.Unparen(argument).(*ast.Ident)
+			var held bool
+			var what string
+			switch {
+			case receiver != nil && types.Identical(want, receiver.Type()):
+				held, what = ident != nil && info.Uses[ident] == receiver, "its own receiver "+receiver.Name()
+			case (namedKey(want) == apiRouteName || r.stepRoute(want) != nil) && unheld != "":
+				r.layerFault(argument.Pos(), n.name, unheld)
+				continue
+			case namedKey(want) == apiRouteName:
+				held, what = r.routeExpr(n, argument, param, field, map[*types.Var]bool{}), route
+			case r.stepRoute(want) != nil:
+				held = r.stepExpr(n, argument, param, field)
+				what = "the one " + namedOf(want).Obj().Name() + " it judges, declared once from " + route + " and assigned nothing after"
+			case called == "wrap" && handlerFunc(want):
+				handler := r.layerTable.handlers[calls[x]]
+				held, what = ident != nil && handler != nil && info.Uses[ident] == handler, "the handler the wrap's result replaces"
+			default:
+				continue
+			}
+			if !held {
+				r.layerFault(argument.Pos(), n.name, "it hands the row's "+called+" "+types.ExprString(argument)+", not "+what+
+					", so the row can meet another call than the one it "+verb+": hand each row's "+called+" the call's own")
+			}
+		}
+		return true
+	})
+}
+
+// routeOf is the route n judges or wraps: its one parameter of package api's apiRoute type or a
+// pointer to it (field nil), or the route field of its one parameter of a step type (stepRoute),
+// as judgeStep's planned step; nil where n has no one such parameter.
+func (r *reader) routeOf(n *node) (param, field *types.Var) {
+	found := 0
+	for _, each := range n.params {
+		switch {
+		case namedKey(each.Type()) == apiRouteName:
+			param, field = each, nil
+		case r.stepRoute(each.Type()) != nil:
+			param, field = each, r.stepRoute(each.Type())
+		default:
+			continue
+		}
+		found++
+	}
+	if found != 1 {
+		return nil, nil
+	}
+	return param, field
+}
+
+// stepRoute is the one field of package api's apiRoute type, or a pointer to it, of t, or of what
+// t points to, where that is a struct of package api: a step, which names its route. It is nil
+// for any other type.
+func (r *reader) stepRoute(t types.Type) *types.Var {
+	named := namedOf(t)
+	if named == nil || named.Obj().Pkg() != r.pass.Pkg {
+		return nil
+	}
+	structure, ok := named.Underlying().(*types.Struct)
+	if !ok {
+		return nil
+	}
+	var route *types.Var
+	for each := range structure.Fields() {
+		if namedKey(each.Type()) == apiRouteName {
+			if route != nil {
+				return nil
+			}
+			route = each
+		}
+	}
+	return route
+}
+
+// routeExpr reports whether expression reads the route n judges or wraps, by value, by its address
+// or through its pointer: param, the parameter that names it, which n never assigns; param's field
+// where the parameter is a step; or a local of n whose one write is its declaration from such an
+// expression. seen holds the locals being read.
+func (r *reader) routeExpr(n *node, expression ast.Expr, param, field *types.Var, seen map[*types.Var]bool) bool {
+	info := r.pass.TypesInfo
+	value := ast.Unparen(expression)
+	switch x := value.(type) {
+	case *ast.UnaryExpr:
+		if x.Op == token.AND {
+			value = ast.Unparen(x.X)
+		}
+	case *ast.StarExpr:
+		value = ast.Unparen(x.X)
+	}
+	switch x := value.(type) {
+	case *ast.Ident:
+		variable, _ := info.Uses[x].(*types.Var)
+		if variable == param {
+			return field == nil
+		}
+		if variable == nil || seen[variable] || !localOf(n, variable) {
+			return false
+		}
+		seen[variable] = true
+		writes := r.varWrites(n, variable)
+		return len(writes) == 1 && writes[0].defines && writes[0].value != nil && r.routeExpr(n, writes[0].value, param, field, seen)
+	case *ast.SelectorExpr:
+		selection, ok := info.Selections[x]
+		owner, _ := ast.Unparen(x.X).(*ast.Ident)
+		return ok && field != nil && selection.Obj() == field && owner != nil && info.Uses[owner] == param
+	}
+	return false
+}
+
+// stepExpr reports whether expression is the one step n judges, by value or by its address: the
+// one variable of n of its type, which n assigns nothing but its declaration, and which is param,
+// the parameter that names the route n judges, or a local declared from a keyed composite literal
+// whose route field (stepRoute) is that route (routeExpr).
+func (r *reader) stepExpr(n *node, expression ast.Expr, param, field *types.Var) bool {
+	info := r.pass.TypesInfo
+	value := ast.Unparen(expression)
+	if address, ok := value.(*ast.UnaryExpr); ok && address.Op == token.AND {
+		value = ast.Unparen(address.X)
+	}
+	ident, _ := value.(*ast.Ident)
+	if ident == nil {
+		return false
+	}
+	variable, _ := info.Uses[ident].(*types.Var)
+	if variable == nil || writesVar(info, n.body, variable, false) {
+		return false
+	}
+	step := namedOf(variable.Type())
+	same := func(t types.Type) bool { return step != nil && namedOf(t) != nil && types.Identical(namedOf(t), step) }
+	count := 0
+	for _, each := range n.params {
+		if same(each.Type()) {
+			count++
+		}
+	}
+	ast.Inspect(n.body, func(visited ast.Node) bool {
+		if declared, ok := visited.(*ast.Ident); ok {
+			if local, isVar := info.Defs[declared].(*types.Var); isVar && same(local.Type()) {
+				count++
+			}
+		}
+		return true
+	})
+	route := r.stepRoute(variable.Type())
+	switch {
+	case count != 1 || route == nil:
+		return false
+	case variable == param:
+		return true
+	case !localOf(n, variable):
+		return false
+	}
+	for _, write := range r.varWrites(n, variable) {
+		if !write.defines {
+			continue
+		}
+		literal := ast.Unparen(write.value)
+		if address, ok := literal.(*ast.UnaryExpr); ok && address.Op == token.AND {
+			literal = ast.Unparen(address.X)
+		}
+		composite, ok := literal.(*ast.CompositeLit)
+		if !ok {
+			return false
+		}
+		for _, element := range composite.Elts {
+			pair, ok := element.(*ast.KeyValueExpr)
+			if !ok {
+				return false
+			}
+			if key, _ := pair.Key.(*ast.Ident); key != nil && key.Name == route.Name() {
+				return r.routeExpr(n, pair.Value, param, field, map[*types.Var]bool{})
+			}
+		}
+		return false
+	}
+	return false
+}
+
+// localOf reports whether variable is declared in n's body.
+func localOf(n *node, variable *types.Var) bool {
+	return n.body.Pos() <= variable.Pos() && variable.Pos() < n.body.End()
 }
 
 // readAfterRow holds statements, those after the row's call of field, to leaving the loop only by

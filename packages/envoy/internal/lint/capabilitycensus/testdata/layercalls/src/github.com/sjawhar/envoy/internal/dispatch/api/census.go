@@ -2,9 +2,10 @@
 // judgeStep do outside routeLayerTable's loop and in it: the forms the census reads a refusal by, a
 // routeLayers whose loop starts at the table's second row from the end and that wraps the route's
 // handler in a layer more after the loop, and a judgeStep whose loop skips a row on a parameter
-// before the row's applies guard and leaves on a parameter after the row's judge, and that calls,
-// besides the loop's applies and judge and the route's judge, functions JudgeStepCalls names, a
-// predicate it does not, and func values that name no declared function.
+// before the row's applies guard, hands the guard another route and the row's judge another step,
+// and leaves on a parameter after the row's judge, and that calls, besides the loop's applies and
+// judge and the route's judge, functions JudgeStepCalls names, a predicate it does not, and func
+// values that name no declared function.
 package api
 
 import (
@@ -124,10 +125,12 @@ func (s *server) refuseShortcut(err error) (*ruleAtCall, error) { return deniedS
 
 // judgeStep runs the judge of each row of routeLayerTable that applies to the route, then the
 // route's judge, whose answer it carries; for an input of "skip" its loop judges no row, and for
-// one of "allowed" the first row alone. refused, a literal, calls errors.Is, fmt.Errorf and
-// deniedStep, which JudgeStepCalls names; inputRefused, a literal bound to a name the list once
-// held, calls bypassStep, which it does not. Outside the loop judgeStep runs a row's judge of its
-// own, calls shortcutRefusal, and calls a local named refused that holds a method value.
+// one of "allowed" the first row alone. Its loop's guard tests a route it builds, and the row's
+// judge judges a step it builds, not the route and the step it judges. refused, a literal, calls
+// errors.Is, fmt.Errorf and deniedStep, which JudgeStepCalls names; inputRefused, a literal bound
+// to a name the list once held, calls bypassStep, which it does not. Outside the loop judgeStep
+// runs a row's judge of its own, calls shortcutRefusal, and calls a local named refused that holds
+// a method value.
 func (s *server) judgeStep(route apiRoute, input string, judge capabilityJudge) (*ruleAtCall, error) {
 	refused := func(err error) (*ruleAtCall, error) {
 		if errors.Is(err, errFailed) {
@@ -136,14 +139,15 @@ func (s *server) judgeStep(route apiRoute, input string, judge capabilityJudge) 
 		return deniedStep(err), nil
 	}
 	inputRefused := func(err error) (*ruleAtCall, error) { return bypassStep(err), nil }
+	step := ruleStep{route: &route, input: input}
 	for _, layer := range routeLayerTable {
 		if input == "skip" {
 			continue
 		}
-		if !layer.applies(&route) {
+		if !layer.applies(&apiRoute{}) {
 			continue
 		}
-		if err := layer.judge(s, input); err != nil {
+		if err := layer.judge(s, &ruleStep{route: &route}); err != nil {
 			return refused(err)
 		}
 		if input == "allowed" {
@@ -151,7 +155,7 @@ func (s *server) judgeStep(route apiRoute, input string, judge capabilityJudge) 
 		}
 	}
 	first := routeLayerTable[0]
-	if err := first.judge(s, input); err != nil {
+	if err := first.judge(s, &step); err != nil {
 		return refused(err)
 	}
 	if err := shortcutRefusal(input); err != nil {
