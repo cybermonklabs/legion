@@ -404,7 +404,7 @@ func TestHostPermissionsAreTheListenersThenTheSessions(t *testing.T) {
 func withoutStreamCalls(t *testing.T, entries []string) []string {
 	t.Helper()
 	kept := slices.DeleteFunc(slices.Clone(entries), func(entry string) bool {
-		return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.")
+		return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || entry == "$KV.envoy_withdrawn.*"
 	})
 	require.Less(t, len(kept), len(entries), "the list holds no stream's create or update to take off")
 	return kept

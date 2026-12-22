@@ -1801,14 +1801,8 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		// A terminal claim survives a lost report acknowledgement even if the original
 		// withdrawal key has expired by the time another walk takes the claim over.
 		if judged.item.OriginKey != "" && !isWithdrawnFrame(judged.item.DedupeKey, stored.MsgID, role) {
-			withdrawn := claim.kind == keptCopyWithdrawalClaimed && withdrawalProjectFor(role, judged.item) != ""
-			if !withdrawn {
-				withdrawn, err = cfg.messageWithdrawn(ctx, role, judged.item)
-				if err != nil {
-					result.end = roleKeepDrainFailed
-					return result, err
-				}
-			}
+			withdrawn := claim.kind == keptCopyWithdrawalClaimed && withdrawalProjectFor(role, judged.item) != "" ||
+				cfg.messageWithdrawn(ctx, role, judged.item)
 			if withdrawn {
 				judged = keptCopyVerdict{
 					step: keptCopyDeadLetter, item: judged.item, at: now(),
@@ -2892,9 +2886,6 @@ func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, kept 
 		return false, false, err
 	}
 	published := end.publish(ctx)
-	if published != nil && end.judged.drop.reason == deadLetterWithdrawn {
-		return false, false, fmt.Errorf("%s: %w", end.what, published)
-	}
 	if published != nil && !forwardRefused(published) {
 		failure := fmt.Errorf("%s: %w", end.what, published)
 		if !bus.RequestUnsent(published) {

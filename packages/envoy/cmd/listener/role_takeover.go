@@ -812,14 +812,13 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		case takenRoleCopy:
 			// A direct frame marked for this role is a role copy too (takenFrame).
 			item := frame.envelope()
-			withdrawn, err := cfg.messageWithdrawn(ctx, frame.role, item)
-			if err != nil {
-				return stop(err)
-			}
-			if withdrawn {
+			if cfg.messageWithdrawn(ctx, frame.role, item) {
 				letter, msgID := keptRoleDeadLetter(frame.role, message, item, cfg.now(), keptRoleDrop{reason: deadLetterWithdrawn})
 				if err := cfg.publishDeadLetter(ctx, letter.Topic, letter, msgID); err != nil {
-					return stop(fmt.Errorf("report the withdrawal of role %s's message %s: %w", frame.role, item.EventID, err))
+					if !forwardRefused(err) {
+						return stop(fmt.Errorf("report the withdrawal of role %s's message %s: %w", frame.role, item.EventID, err))
+					}
+					cfg.logger.Error("listener withdrawal report was refused", slog.String("role", frame.role), slog.String("error", err.Error()))
 				}
 				next = message.Sequence + 1
 				continue

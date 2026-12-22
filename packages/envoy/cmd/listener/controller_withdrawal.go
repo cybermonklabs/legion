@@ -98,7 +98,17 @@ func withdrawMessagesHandler(d *listenerDeps, logger *logging.Logger) http.Handl
 		kv := d.delivery.withdrawals
 		for _, key := range request.Keys {
 			// Create rather than update: a repeat must not extend an existing key's expiry.
-			if _, err := kv.CreateWithin(ctx, withdrawalKey(request.Role, key), withdrawalValue(caller.Session, key)); err != nil && !bus.IsCASConflict(err) {
+			address, value := withdrawalKey(request.Role, key), withdrawalValue(caller.Session, key)
+			_, err := kv.CreateWithin(ctx, address, value)
+			if bus.IsCASConflict(err) {
+				var entry nats.KeyValueEntry
+				entry, err = kv.GetFromLeader(ctx, address)
+				if err == nil && !bytes.Equal(entry.Value(), value) {
+					writeJSONError(w, http.StatusConflict, "a different withdrawal record has this key")
+					return
+				}
+			}
+			if err != nil {
 				logger.Warn("listener could not record a message withdrawal", slog.String("role", request.Role), slog.String("error", err.Error()))
 				writeBusUnavailable(w, err)
 				return
@@ -108,8 +118,8 @@ func withdrawMessagesHandler(d *listenerDeps, logger *logging.Logger) http.Handl
 	}
 }
 
-// Only a listener-stamped daemon message to its own controller can match. Older frames and
-// transport copies with only a derived key have no authenticated origin to match.
+// HTTP ingestion stamps the attribution. A stored frame without that attribution cannot match,
+// even when the transport key looks like a daemon key.
 func withdrawalProjectFor(role string, item contracts.Envelope) string {
 	project, daemon := strings.CutPrefix(item.OriginSession, ciphertoken.LegionDaemonSessionPrefix)
 	if item.OriginKey == "" || !daemon || project == "" || role != contracts.ControllerRoleToken(strings.ToLower(project)) {
@@ -118,16 +128,17 @@ func withdrawalProjectFor(role string, item contracts.Envelope) string {
 	return project
 }
 
-func (cfg *listenerDeliveryHandlerConfig) messageWithdrawn(ctx context.Context, role string, item contracts.Envelope) (bool, error) {
+func (cfg *listenerDeliveryHandlerConfig) messageWithdrawn(ctx context.Context, role string, item contracts.Envelope) bool {
 	if withdrawalProjectFor(role, item) == "" || !cfg.withdrawals.Opened() {
-		return false, nil
+		return false
 	}
 	entry, err := cfg.withdrawals.GetFromLeader(ctx, withdrawalKey(role, item.OriginKey))
 	if errors.Is(err, nats.ErrKeyNotFound) {
-		return false, nil
+		return false
 	}
 	if err != nil {
-		return false, fmt.Errorf("read message withdrawal for role %s: %w", role, err)
+		cfg.logger.Warn("listener could not read the withdrawal; delivery continues", slog.String("role", role), slog.String("error", err.Error()))
+		return false
 	}
-	return bytes.Equal(entry.Value(), withdrawalValue(item.OriginSession, item.OriginKey)), nil
+	return bytes.Equal(entry.Value(), withdrawalValue(item.OriginSession, item.OriginKey))
 }

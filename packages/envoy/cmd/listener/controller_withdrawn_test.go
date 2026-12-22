@@ -300,7 +300,10 @@ func testControllerWithdrawal(t *testing.T, stage bool) {
 		withdrawalCount(t, inbox, control.name, control.event, 1)
 	}
 	withdrawalStatus(t, "own daemon", response, http.StatusOK)
-	if stage && response.Code == http.StatusOK {
+	if !stage {
+		withdrawalCount(t, rig.stored(t, bus.KeptRoleSubject(rig.role)), "withdrawn daemon tick copied during takeover", tick, 0)
+	}
+	if response.Code == http.StatusOK {
 		var reports int
 		for _, report := range storedEnvelopes(t, rig.deps.client, bus.LegionReportSubject(withdrawalProject)) {
 			if report.item.SourceEventID == tick {

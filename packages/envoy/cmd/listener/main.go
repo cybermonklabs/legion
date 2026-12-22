@@ -1930,9 +1930,10 @@ func main() {
 	}
 	var withdrawals bus.KeyValue
 	if edge == nil {
-		withdrawals, err = openMessageWithdrawals(starting, client, cfg.NATSReplicas)
-		if err != nil {
-			log.Fatalf("open the message withdrawal bucket: %v", err)
+		var openErr error
+		withdrawals, openErr = openMessageWithdrawals(starting, client, cfg.NATSReplicas)
+		if openErr != nil {
+			logger.Error("listener message withdrawal is unavailable; ordinary delivery continues", slog.String("error", openErr.Error()))
 		}
 	}
 	// CI-summary aggregation state. Its WatchAll cache warms asynchronously like the registries

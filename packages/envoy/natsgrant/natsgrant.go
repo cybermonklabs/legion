@@ -964,7 +964,9 @@ func Host(machineID string) Permissions {
 		return strings.HasPrefix(entry, bus.NotificationTopicPrefix)
 	})
 	return Permissions{
-		Publish:       slices.DeleteFunc(union(listener.Publish, agent.Publish), configuresStream),
+		Publish: slices.DeleteFunc(union(listener.Publish, agent.Publish), func(entry string) bool {
+			return configuresStream(entry) || entry == kvSubjects+bus.WithdrawalBucket+".*"
+		}),
 		Subscribe:     union(subscribe, outside),
 		PublishDeny:   union(listener.PublishDeny, agent.PublishDeny),
 		SubscribeDeny: listener.SubscribeDeny,

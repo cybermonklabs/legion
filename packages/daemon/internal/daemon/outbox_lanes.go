@@ -188,9 +188,24 @@ func (r *outbox) Run(ctx context.Context) {
 	r.mu.Unlock()
 	clock := r.timers()
 	poke := make(chan struct{}, 1)
+	var withdrawal chan struct{}
+	if sender, ok := r.notices.(controllerNoticeWithdrawer); ok && sender.CanWithdraw() {
+		withdrawal = make(chan struct{}, 1)
+		r.wg.Go(func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-withdrawal:
+					r.withdrawRetiredControllerNotices(ctx)
+				}
+			}
+		})
+	}
 	for {
 		r.sweep(ctx)
-		r.withdrawRetiredControllerNotices(ctx)
+		// Retry withdrawals separately: a slow listener must not delay recovered outbox rows.
+		nudge(withdrawal)
 		tick := clock.AfterFunc(r.sweepInterval(), func() { nudge(poke) })
 		select {
 		case <-ctx.Done():

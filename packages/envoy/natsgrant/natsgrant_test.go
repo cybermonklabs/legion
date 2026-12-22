@@ -100,6 +100,16 @@ var withdrawalSubjects = []string{
 	"$KV.envoy_withdrawn.*",
 }
 
+func TestAHostCanReadButCannotWriteMessageWithdrawals(t *testing.T) {
+	t.Parallel()
+	const read = "$JS.API.STREAM.MSG.GET.KV_envoy_withdrawn"
+	const write = "$KV.envoy_withdrawn.*"
+	host := natsgrant.Host("fixture")
+	require.Contains(t, host.Publish, read)
+	require.NotContains(t, host.Publish, write)
+	require.Contains(t, natsgrant.ListenerHost("fixture").Publish, write)
+}
+
 // mergeStatePurge is the listener's retirement of a merge-state record's earlier generations, which
 // Listener puts just before the session consumers' calls and no other set holds.
 const mergeStatePurge = "$JS.API.STREAM.PURGE.KV_envoy_merge_state"
@@ -209,7 +219,7 @@ func TestOnlyTheListenerSetsPurgeTheMergeStateBucket(t *testing.T) {
 func withoutStreamConfiguration(t *testing.T, host set) set {
 	t.Helper()
 	publish := slices.DeleteFunc(slices.Clone(host.Publish), func(entry string) bool {
-		return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.")
+		return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || entry == "$KV.envoy_withdrawn.*"
 	})
 	require.Less(t, len(publish), len(host.Publish), "the fixture's Host set holds no stream's create or update to take off")
 	return set{Publish: publish, Subscribe: host.Subscribe}

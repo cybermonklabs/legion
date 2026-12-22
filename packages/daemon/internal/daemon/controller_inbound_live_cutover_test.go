@@ -148,7 +148,7 @@ func testControllerInboundLiveCutover(t *testing.T) {
 		t.Fatalf("direct setup: expected a broker-proven addressed envelope with no source session, got %+v", direct)
 	}
 
-	cutoverSuspendAndForget(t, r, predecessor.session)
+	cutoverSuspendAndForget(t, r, predecessor.session, true)
 	for _, frame := range []cutoverFrame{legacy.cutoverFrame, stamped.cutoverFrame, stalled.cutoverFrame, shared.cutoverFrame, direct} {
 		for _, input := range predecessor.snapshot(t) {
 			if input.EventID == frame.eventID {
@@ -164,16 +164,32 @@ func testControllerInboundLiveCutover(t *testing.T) {
 			t.Fatalf("restore publication %q: %v", notice.key, err)
 		}
 	}
+	marked := func(ctx context.Context) (bool, error) {
+		var found bool
+		err := r.st.Pool().QueryRow(ctx, `select exists(select 1 from processed_events
+			where source = 'controller-notice-withdrawn' and event_id = $1)`, stamped.key).Scan(&found)
+		return found, err
+	}
 	r.bootWith(func(o *overrides) {
 		o.listenerTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			req = req.Clone(req.Context())
 			daemonProof(req)
+			if req.URL.Path == "/v1/messages/withdraw" {
+				if found, err := marked(req.Context()); err != nil || found {
+					t.Errorf("published-tick: marked = %t, %v before the listener answered", found, err)
+				}
+			}
 			return http.DefaultTransport.RoundTrip(req)
 		})
+		o.beforeServingLatched = func(ctx context.Context) {
+			if found, err := marked(ctx); err != nil || !found {
+				t.Errorf("published-tick: marked = %t, %v as boot made the API ready", found, err)
+			}
+		}
 	})
 	// Boot health follows the first withdrawal pass even if no keys were withdrawn. Do not
 	// wait for a withdrawal mark here: the omit-withdrawal control must actually take the role.
-	cutoverAwaitUnclaimed(t, r)
+	cutoverAwaitUnclaimed(t, r, predecessor.session)
 	successor := cutoverStartSuccessor(t, r, predecessor.session)
 	positives := []cutoverFrame{legacy.cutoverFrame, stalled.cutoverFrame, shared.cutoverFrame, direct}
 	for _, frame := range positives {
@@ -299,7 +315,7 @@ func cutoverBoardWakes(t *testing.T, r *controllerInboundRig, architect string) 
 func cutoverQueuedTick(t *testing.T, r *controllerInboundRig) {
 	t.Helper()
 	previous := r.controllerSession()
-	cutoverSuspendAndForget(t, r, previous)
+	cutoverSuspendAndForget(t, r, previous, false)
 	at := time.Now().Truncate(time.Microsecond)
 	row, err := record.NewOutboxRow(r.cfg.Project, record.ControllerNotice{Kind: "tick", Reason: "Cutover queued old tick."}, at)
 	if err != nil {
@@ -329,7 +345,7 @@ func cutoverQueuedTick(t *testing.T, r *controllerInboundRig) {
 			strings.Contains(lastError, "waits for controller session")
 		return waiting
 	})
-	cutoverAwaitUnclaimed(t, r)
+	cutoverAwaitUnclaimed(t, r, "")
 	successor := cutoverStartSuccessor(t, r, previous)
 	if waiting {
 		// The converter control must show the old row actually reaching a new model, not
@@ -351,20 +367,27 @@ func cutoverQueuedTick(t *testing.T, r *controllerInboundRig) {
 	}
 }
 
-func cutoverAwaitUnclaimed(t *testing.T, r *controllerInboundRig) {
+// A takeover can replace the known gone predecessor before the role reaper erases its claim.
+// The queued-row scenario instead requires an empty claim so it can prove both old and new
+// daemons reached their respective unsent outcomes before a holder existed.
+func cutoverAwaitUnclaimed(t *testing.T, r *controllerInboundRig, gone string) {
 	t.Helper()
-	r.await("the suspended controller's role to have no holder", paneReady, func() bool {
+	r.await("the suspended controller's role to have no live holder", paneReady, func() bool {
 		held, found := r.heldClaim(r.controller)
 		holder, state, err := r.roleHolder(r.controller)
-		return found && held.State == string(supervise.StateSuspended) && !held.SuspensionHeld &&
-			holder == "" && state != notify.StateUnresponsive && err == nil
+		available := holder == "" && state == "" || gone != "" && holder == gone && state == "gone"
+		return found && held.State == string(supervise.StateSuspended) && !held.SuspensionHeld && available && err == nil
 	})
 }
 
-func cutoverSuspendAndForget(t *testing.T, r *controllerInboundRig, previous string) {
+func cutoverSuspendAndForget(t *testing.T, r *controllerInboundRig, previous string, takingOver bool) {
 	t.Helper()
 	controllerFeedOperator(t, r, "suspend", nil)
-	cutoverAwaitUnclaimed(t, r)
+	var gone string
+	if takingOver {
+		gone = previous
+	}
+	cutoverAwaitUnclaimed(t, r, gone)
 	controllerFeedOperator(t, r, "forget-session", map[string]string{"session": previous})
 	if held, found := r.heldClaim(r.controller); !found || held.State != string(supervise.StateSuspended) || held.Session != "" {
 		t.Fatalf("forgotten controller %s did not leave a suspended claim with no session: %+v", previous, held)
@@ -550,8 +573,6 @@ func cutoverAwaitWithdrawal(t *testing.T, r *controllerInboundRig, observer cont
 				SourceEventID   string `json:"source_event_id"`
 				SourceDedupeKey string `json:"source_dedupe_key"`
 				DedupeKey       string `json:"dedupe_key"`
-				Summary         string `json:"payload_summary"`
-				Payload         string `json:"payload"`
 			}
 			if err := json.Unmarshal(stored.data, &letter); err != nil {
 				t.Fatal(err)
@@ -559,7 +580,7 @@ func cutoverAwaitWithdrawal(t *testing.T, r *controllerInboundRig, observer cont
 			if letter.SourceEventID != stamped.eventID || !strings.HasPrefix(letter.DedupeKey, "envoy.dead-letter.") {
 				continue
 			}
-			if letter.SourceDedupeKey != stamped.key || !strings.Contains(letter.Summary+"\n"+letter.Payload, "withdrawn") {
+			if letter.SourceDedupeKey != stamped.key || !strings.HasPrefix(letter.DedupeKey, "envoy.dead-letter.withdrawn.") {
 				t.Fatalf("published-tick: incorrect withdrawal report for %s: %+v", stamped.eventID, letter)
 			}
 			returned++

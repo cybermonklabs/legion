@@ -220,7 +220,7 @@ def main() -> None:
         withdrawal = "r.withdrawRetiredControllerNotices(ctx)\n"
         edit(DAEMON + "daemon_api.go", lambda current: replace_once(current, boot, ""))
         edit(OUTBOX, lambda current: replace_once(current, "\n\t" + withdrawal, "\n"))
-        edit(DAEMON + "outbox_lanes.go", lambda current: replace_once(current, "\n\t\t" + withdrawal, "\n"))
+        edit(DAEMON + "outbox_lanes.go", lambda current: replace_once(current, "\n\t\t\t\t\t" + withdrawal, "\n"))
 
     # Validate every path and anchor before writing any file.
     for path, relative, before, after in edits:
