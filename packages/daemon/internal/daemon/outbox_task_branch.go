@@ -627,7 +627,7 @@ func (r *outbox) moveTaskRefToStart(ctx context.Context, github githubrest.Clien
 				return false, err
 			}
 			unkept, comparisonErr = ghbranch.UnkeptTaskCommits(ctx, github, merges, joinRef, head, tip, source.needHeads)
-			if errors.Is(comparisonErr, ghbranch.ErrTaskComparisonIncomplete) && !source.registered.Unread {
+			if errors.Is(comparisonErr, ghbranch.ErrTaskComparisonIncomplete) {
 				return false, nil
 			}
 			return len(unkept) == 0 && comparisonErr == nil, comparisonErr
@@ -638,8 +638,11 @@ func (r *outbox) moveTaskRefToStart(ctx context.Context, github githubrest.Clien
 		return result, err
 	}
 	if source.registered.Unread {
-		return result, r.holdUnverifiedTaskRef(ctx, issue.Key, taskRefKey(allocation, branch), branch,
-			fmt.Sprintf("%s at %s holds commits not kept by the new start, a recorded Legion merge or a need: %s", branch, result.Tip, strings.Join(unkept, ", ")))
+		reason := fmt.Sprintf("%s at %s holds commits not kept by the new start, a recorded Legion merge or a need: %s", branch, result.Tip, strings.Join(unkept, ", "))
+		if comparisonErr != nil {
+			reason = fmt.Sprintf("Legion cannot show that %s at %s is kept: %v", branch, result.Tip, comparisonErr)
+		}
+		return result, r.holdUnverifiedTaskRef(ctx, issue.Key, taskRefKey(allocation, branch), branch, reason)
 	}
 	// Only a registration that proved retention may hand a later push to the new task.
 	return result, r.tellTaskRefKept(ctx, issue.Key, allocation, branch, keptTaskRef{
