@@ -1885,7 +1885,11 @@ While a grant lives, a new request of the same enrollment and session for the sa
 target can reuse it before any pending request applies, as long as the current policy allows it.
 A request with `--ttl` gets only a grant whose request asked for that lifetime. One with no
 `--ttl` gets a grant whose request asked for the default, or that lasts at least the default
-from now. The broker checks again under its locks, so an approval during the ask can serve it.
+from now. For an ordinary request without `replaces`, an automatic grant
+qualifies only if its remaining lifetime exceeds the time allowed for the value read (25 seconds),
+capped at half the requested lifetime. If no grant qualifies, Cipher decides the request again.
+The old grant keeps its original expiry. A grant that required approval can still be reused until
+it expires. The broker checks again under its locks, so an approval during the ask can serve it.
 `agent-secrets self` lists the enrollment's pending requests and live grants, with the session and
 reason for each. `agent-secrets cancel` and `agent-secrets revoke` send the session information.
 The broker applies the existing ownership checks to a request with no body or no known session:
