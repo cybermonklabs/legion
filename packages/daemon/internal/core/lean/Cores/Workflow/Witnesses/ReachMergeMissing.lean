@@ -108,6 +108,7 @@ def wTask : Task :=
 def vTask : Task :=
   { (default : Task) with
     id := "v", line := [testV, xStep], «at» := 2, state := TaskDone, needs := ["w"], passedHead := "hv",
+    attestationTargets := some ["w"],
     joinedHead := "hv", joinedInputs := [{ key := "head:v", head := "hv" }, { key := "w", head := "hw" }],
     readCompared := [{ key := "w", head := "hw" }], readComparedKnown := true }
 /-- `t`: the merge task, the plan's one sink; implements nothing, needs `w` and `v`, joined at `h`, its own pull request
@@ -115,6 +116,7 @@ open at `h`; at its test. -/
 def tTask : Task :=
   { (default : Task) with
     id := "t", line := [testT, mergeStep], «at» := 1, state := TaskRunning, needs := ["w", "v"], joinedHead := "h",
+    attestationTargets := some ["w"],
     joinedInputs := [{ key := "v", head := "hv" }, { key := "w", head := "hw" }], joinAttempt := 1,
     pullState := PullRequestOpen, pullHead := "h", pullRepo := "o/r", pullNumber := 13 }
 

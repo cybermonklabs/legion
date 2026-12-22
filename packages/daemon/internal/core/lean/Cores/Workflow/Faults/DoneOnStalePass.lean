@@ -42,6 +42,7 @@ def taskA : Task :=
 def taskT : Task :=
   { (default : Task) with
     id := "t", line := [testStep], «at» := 1, state := TaskRunning, needs := ["a"], passedHead := "a1",
+    attestationTargets := some ["a"],
     joinedInputs := [{ key := "a", head := "a2" }] }
 
 /-- `t`'s pass of `a` at its step 1, at the head `head` of `a`, read at `t1`. -/

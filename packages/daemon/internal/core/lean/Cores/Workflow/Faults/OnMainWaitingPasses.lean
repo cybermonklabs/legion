@@ -95,6 +95,7 @@ holding `a` at head-a, its own pull request in `pull`. -/
 def mTask (pull : String) : Task :=
   { (default : Task) with
     id := "m", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"],
+    attestationTargets := some ["a"],
     joinedHead := "head-m", joinedInputs := [{ key := "a", head := "head-a" }], joinAttempt := 1, pullState := pull,
     pullHead := "head-m" }
 
