@@ -178,7 +178,7 @@ def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
 rather than starts, because a claim of it works another task's step, or another task's wait for it stands already.
 It reads the one step at the task's place, which is the whole rule under the input contract that no plan the daemon
 registers runs two steps together (README, "The input's contracts": `plan.Refusals` refuses every join,
-`plan/validate_steps.go:138-142`). The engine's own read covers each step of a join (`stepAgentsForStart`,
+`plan/validate_steps.go:280-284`). The engine's own read covers each step of a join (`stepAgentsForStart`,
 `workflow/effects.go:1134-1148`), and the pull request that turns joins back on gives `LineStep` a `Together` and
 `Task` a `JoinReported` for this read first. -/
 def agentBusyUnder (s : State) (t : Task) (step : LineStep) (claim : String) (identity : AgentIdentity) :
@@ -321,6 +321,19 @@ def oweFailedFrom (effects : List Effect) («from» : Nat) (id : String) (why : 
   | none => return effects
   | some at_ => return effects.set at_ { effects.getD at_ default with owe.failed := why }
 
+/-- A task the verifying guard holds where it would move: one that passed, or that runs and waits for its attestation
+(Go's `waitVerifying` condition). -/
+def holdable (t : Task) : Bool := t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation
+
+/-- Go's `waitVerifying` (`attest.go`): the task at `ti`, where it passed or runs waiting for its attestation, waits for
+the verifying that holds its rejoin or its return (`WaitVerifying`), so its next move, the end of that verifying, is
+read from the task. Any other task keeps its wait. The settle that finds no task verifying ends the wait
+(`releaseVerifying`; LEGION's rule and ruling (a)). -/
+def waitVerifying (st : Stepping) (ti : Nat) : Stepping :=
+  if (!holdable (st.s.tasks.getD ti default) || (st.s.tasks.getD ti default).wait == WaitVerifying) = true
+  then st
+  else { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := WaitVerifying } }
+
 /-- Go's `returnInput`: the input `id` goes back to `place`, its last implementing place, running, its
 Pass raised, and that place entered moved back, its owed start carrying `why`. An input that leaves its place for
 it leaves no start owed there: each is mooted, no longer wanted (`leftFrom`, LEGION 2026-12-19 04:37:14Z). -/
@@ -357,10 +370,22 @@ def returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carri
     st := returnInput st id place { base with input := id, head := input.passedHead } carried
   return st
 
+/-- The hold of Go's `returnInput` (`attest.go`), over the inputs `returnInputs` would return: while a task verifies
+nothing returns an input (LEGION's rule and ruling (a)), so each input of the list that `returnInputs` would send back
+(`revocable`, with an implementing place) stays where it stands, a passed one waiting for the verifying
+(`waitVerifying`), a done or verifying one as it was. Every other input is skipped, as `returnInputs` skips it. -/
+def holdInputs (st : Stepping) : List String → Stepping
+  | [] => st
+  | id :: ids =>
+    let ii := (taskIndex st.s.tasks id).1
+    let input := st.s.tasks.getD ii default
+    holdInputs (if (!revocable input || lastImplementation input == 0) = true then st else waitVerifying st ii) ids
+
 /-- Go's `returnAttested`. A failure that holds no failed input of its run's entry and join attempt claims nothing
 (`false`, the stepping unchanged): the failure falls to `returnPlace` in `returnWork`, and the step runs again, or the
 first implementation step before it is entered (LEGION's decision of 2026-12-16 11:25Z). Else the task waits for
-attestation and each revocable failed input goes back to its last implementation step (`returnInputs`): the status
+attestation and each revocable failed input goes back to its last implementation step (`returnInputs`), or, while a task
+of the stepping verifies, stays where it stands (`holdInputs`, the hold Go's `returnInput` makes): the status
 change of the owner's model, which `enter` starts, with no rerun of the task at the same failing head. LEGION's
 decision of 2026-12-16 16:46Z (INFRA-3570), on the owner's comment
 dispatch://INFRA-3570/comment/55f56ed3-548c-4b43-b08d-b4ed7da355a1; a failure every failed input of which is on main
@@ -378,11 +403,12 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Step
   let failed := failedInputs st.s t t.«at» entry.entry
   if failed.length == 0 then
     return (false, st)
+  let verifies := aTaskVerifies st.s.tasks
   st := waitAttestation st ti
   for id in failed.filter (fun id => !onMain (taskOf st.s.tasks id).1) do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
     st := tellInputHead st id a.sourceHead "failed" a.readHead
-  st := returnInputs st failed { (default : FailedInput) with
+  st := if verifies then holdInputs st failed else returnInputs st failed { (default : FailedInput) with
     task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody := row.decision.body } carried
   return (true, st)
 
@@ -475,21 +501,50 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» 
     return openRound (stuckRound st t row before r) ti worked
   return openRound st ti worked
 
+/-- Go's `releaseVerifying` (`attest.go`), the first pass of a `Settle`: where no task verifies, each task that waits for
+a verifying waits again as it did before the hold: a passed task for nothing, and any other for its attestation, a task
+held for its claim since included (record's `HoldTask` keeps a step's wait, and its release makes the task running at
+it), so the passes after it do what the verifying held back (LEGION's ruling (a)). -/
+def releaseVerifying (st : Stepping) : Stepping := Id.run do
+  if aTaskVerifies st.s.tasks then
+    return st
+  let mut st := st
+  for ti in [0:st.s.tasks.length] do
+    let t := st.s.tasks.getD ti default
+    if t.wait != WaitVerifying then
+      continue
+    let t := { t with wait := if t.state == TaskPassed then "" else WaitAttestation }
+    st := { st with s.tasks := putTask st.s.tasks ti t }
+  return st
+
+/-- A task as `releaseVerifying` leaves it: where it waits for a verifying, passed and waiting for nothing, or waiting
+for its attestation again; else as it was. -/
+def releasedTask (t : Task) : Task :=
+  if (t.wait != WaitVerifying) = true then t
+  else { t with wait := if (t.state == TaskPassed) = true then "" else WaitAttestation }
+
 /-- Go's `rejoinAttester` (`attest.go`): the task at `ti`, which attests and implements nothing, goes back to its first
 attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, and the
 step's start waits for the join of its needs at the next attempt. The rejoin enters that step, so it clears the step's
 round as an entry does (`clearRejoinedRound`: as `enteredRow` does, and at the reviewer's step every linked pull
 request's decision), but its row keeps of the report it held the completion's time and verdict, which the settle's
 rejoin reads (`rejoinedRow`). So a decision recorded before the rejoin neither passes nor rejects the new join, and a
-person's approval waits for a report given on it (LEGION 2026-12-19 11:30:16Z). It moves a task and calls into
+person's approval waits for a report given on it (LEGION 2026-12-19 11:30:16Z). A carried join (`carried`, Go's
+`Join.Carried`) keeps the start the task's row holds and names no From or Reason: the settle passes it for a step that
+never started, whose first join's start stands for the join that replaces it. While a task verifies (`aTaskVerifies`)
+it rejoins nothing, carried or not: the task stays where it stands, and a passed task or one that waits for its
+attestation records that the verifying holds it (`waitVerifying`; LEGION's rule and ruling (a)). It moves a task and
+calls into
 `review.go`, so it stands here. -/
-def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
+def rejoinAttester (st : Stepping) (ti : Nat) (carried : Bool := false) : Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
   let place := firstAttesting t
   let (step, ok) := stepAt t place
   if implements t || !ok then
     return st
+  if aTaskVerifies st.s.tasks then
+    return waitVerifying st ti
   let «from» := standing t
   st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
   t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
@@ -497,11 +552,15 @@ def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
   st := clearRejoinedRound st t place step
   st := (emit st { (default : Effect) with
     kind := EffectJoin
-    join := { task := t.id, attempt := t.joinAttempt, role := step.role, place, phase := step.phase, «from»,
-              reason := rejoinReason } }).2
+    join := { task := t.id, attempt := t.joinAttempt, role := step.role, place, phase := step.phase,
+              «from» := if carried then "" else «from», reason := if carried then "" else rejoinReason, carried } }).2
   return st
 
-def settleAttestations (st : Stepping) : Stepping := Id.run do
+/-- Go's `settlePass` (`attest.go`), one whole pass of the settle of the attestations: the finish (`finishAttested`),
+then, over the tasks the finish left, each stale join rejoined, and each wait for attestation whose work stands moved
+on (its merge's gate read on the way), or rejoined where the task implements nothing and its work was rejected, its
+reviewer's row holds no report on this join, or its join is no longer current. -/
+def settlePass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
   let mut st := finishAttested st
@@ -526,6 +585,13 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     -- A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
     -- of any role not completed, or no row at all (the zero row `rowAt` answers), stands not yet.
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
+      -- A task that implements nothing and waits for attestation before its first join (no joined head, and no run of
+      -- its own at its first attesting place), where a request for changes sent an input back (`returnAttested`), has no
+      -- report of its own that stands: once its inputs pass again (its join ready), it is rejoined, carried, since its
+      -- step never started (LEGION 2026-12-19 11:30:16Z, option (a), INFRA-6532; the skip of the core's
+      -- `settlePass` in `core/workflow/attest.go`).
+      if !implements t && t.joinedHead == "" && !(latestRunAt settled.runs t.id (firstAttesting t)).2 then
+        st := rejoinAttester st ti true
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
     -- A rejected or stale wait rejoins an attester whose own work is on main too, as main's engine does
@@ -552,6 +618,24 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                          verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return st
+
+/-- Go's loop in `settleAttestations`: the whole pass again, at most `fuel` passes, returning early when a pass changes
+nothing. A pass changes nothing where it emits no effect, makes no task done and sets no task waiting for a verifying
+(`verifyingWaits`): every other write of a pass comes with an effect it emits (`SettleFixpoint.settle_pass_quiet`). -/
+def settleRounds : Nat → Stepping → Stepping
+  | 0, st => st
+  | fuel + 1, st =>
+    let next := settlePass st
+    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks &&
+        verifyingWaits next.s.tasks == verifyingWaits st.s.tasks then next
+    else settleRounds fuel next
+
+/-- Go's `settleAttestations`: the whole pass (`settlePass`) repeated, reaching a fixpoint in at most one pass more than
+the task count (`SettleFixpoint.settle_bound`) and returning early when a pass changes nothing. A task the pass's own
+moves made finishable, rejoinable or releasable is settled in the same settle, and the settle's result is a fixpoint of
+the pass (`SettleFixpoint.settle_fixpoint`), also where the bound is reached right after a pass that changed something. -/
+def settleAttestations (st : Stepping) : Stepping :=
+  settleRounds (st.s.tasks.length + 1) st
 
 /-- LEGION's rulings of 2026-12-18 16:29Z and 17:48Z (INFRA-3570): a held completion's pull request that can change no
 more and does not hold its commit (closed without merging, or merged, into any branch, at another head) ends the hold
@@ -582,9 +666,10 @@ task's step as work on main (R7: no more work is asked of a merged task, LEGION 
 a report's move does (`carried`, the held completion as the record holds it, so the runner finds its row; `ended`,
 `worked`), and its passed head is the head on main (`head`). Where that head moves, the loader's ancestry fact of the
 head before it falls, as `passAttested` drops it where it writes a passed head (WF-OM1: the loader computes the fact
-from the passed head, and gives it again at the next load). The held commit, on no merged head, stays in the
-implementer's row (`Row.commit`), the carried report (`Handoff.head`) and the run's end (`worked.commit`), where the
-loader reads it for the close's unmerged heads. -/
+from the passed head, and gives it again at the next load). The held commit, on no merged head, stays in the step's
+row (`Row.commit`, the implementer's under the loader's contract on lines, `Progress.ImplementerSteps`), the carried
+report (`Handoff.head`) and the run's end (`worked.commit`), where the loader reads it for the close's unmerged
+heads. -/
 def applyOnMain (st : Stepping) («at» : Core.Time) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
     (head : String) : Stepping :=
   let st := moveOn { st with s.movedAt := «at» } ti carried ended worked
@@ -605,7 +690,9 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   -- (LEGION 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to close it).
   if onMain t && stepsPassed t then
     return (st.s, [])
-  let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
+  -- The row of the step t stands at, as the settle reads it, and that step's run: another step's completion moves no
+  -- step.
+  let row := stepRow s t
   if row.commit == "" && row.record == "" then
     return (st.s, [])
   let pr := p.pullRequest
@@ -613,24 +700,24 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   -- merging, or merged at another head, ends the hold as the refusal the completion would have had then. LEGION
   -- 20:12Z: where the task's work is on main, it ends by applying the task's step as work on main. A task whose steps
   -- passed holds no completion to end (`standing` reads a passed task at its implementation step as implementing), so
-  -- its settled pull request changes nothing more: ending its hold would owe its implementer's start again and leave
+  -- its settled pull request changes nothing more: ending its hold would owe its step's start again and leave
   -- it passed (Guarantee 1's Occupants and Carried, G1On10082's witness).
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
     if !s.lingers && !stepsPassed t then
       if onMain t || mergedToMain pr then
         let (word, _) := handoffOf Implementing
-        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
+        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
         st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                        head := row.commit, verdict := row.verdict, summary := row.summary,
                                        body := row.report } ended worked (mainHead t pr)
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
-          (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
+          (endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
   else if row.commit == pr.head then
     if !s.lingers && appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
-      let (entry, _) := entryRun s.runs t.id row.place Implementer
+      let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                            verdict := row.verdict, summary := row.summary, body := row.report } ended worked
@@ -646,23 +733,35 @@ def runsFreeAt (tasks : List Task) (id : String) (place : Int64) : Bool :=
   (taskIndex tasks id).2 && (tasks.getD (taskIndex tasks id).1 default).state == TaskRunning &&
     (tasks.getD (taskIndex tasks id).1 default).wait == "" && (tasks.getD (taskIndex tasks id).1 default).«at» == place
 
-/-- Go's `runsStep`: the task `t`, running at `step` at its place, runs that step: it does not wait for its agent (a
-held start, which raises no run while the agent is busy), and no start of it there is owed above the run the record
-holds there (`supersedingEntry`: a refused start, whose run the record does not hold). LEGION's decision of
-2026-12-19 (#10082 design row 3, option (iii)): a task whose owed start has no run makes no role current, as main,
-which stops such a task, never counts it. A task that runs no run and is owed nothing (a carried task) still runs its
-step. -/
-def runsStep (s : State) (t : Task) (step : LineStep) : Bool :=
-  let entry := (entryRun s.runs t.id t.«at» step.role).1.entry
-  t.wait != WaitAgent && supersedingEntry s.owed t.id t.«at» step.role entry == entry
+/-- Go's `runsStep`: the task `t`, running at `step` at `place`, runs that step: it does not wait for its agent (a held
+start, which raises no run while the agent is busy), and no start of it there is owed above the run the record holds
+there (`supersedingEntry`: a refused start, whose run the record does not hold). LEGION's decision of 2026-12-19
+(#10082 design row 3, option (iii)): a task whose owed start has no run makes no role run its phase (`runsAt`, which
+passes the task's own place), as main, which stops such a task, never counts it; nor does it have a current run there
+(rule 9a, which passes the place `activePlace` admitted). A task that runs no run and is owed nothing (a carried task)
+still runs its step. -/
+def runsStep (s : State) (t : Task) (place : Int64) (step : LineStep) : Bool :=
+  let entry := (entryRun s.runs t.id place step.role).1.entry
+  t.wait != WaitAgent && supersedingEntry s.owed t.id place step.role entry == entry
 
 /-- Go's `runsAt` (doc.go): some running task stands at `p` with `role` on its place and runs that step (`runsStep`). -/
 def runsAt (s : State) (p : Phase) (role : String) : Bool := Id.run do
   for t in s.tasks do
     let (step, ok) := stepAt t t.«at»
-    if ok && t.state == TaskRunning && step.phase == p && step.role == role && runsStep s t step then
+    if ok && t.state == TaskRunning && step.phase == p && step.role == role && runsStep s t t.«at» step then
       return true
   return false
+
+/-- Go's `ReportPlaced` (rule 9a): `r` is of an active place of `t` and of `t`'s own current run there: `rolePlace` gives
+`r.role` such a place, `t` runs its step there (`runsStep`: a task that waits for its agent has no current run, whatever
+another task runs), and `r`'s own run of `r.role`, where one is found, ran at an active place of `t`. A task whose own
+place is no active place (it stands at no place of its line) is outside rule 9a, and the rules after it answer its
+report as before. -/
+def reportPlaced (s : State) (t : Task) (place : Int64) (r : Report) : Bool :=
+  !activePlace t t.id t.«at» ||
+    (activePlace t t.id place && (!(stepAt t place).2 || runsStep s t place (stepAt t place).1) &&
+      (!(reportedRun s r).2 || (reportedRun s r).1.role != r.role ||
+        activePlace t (reportedRun s r).1.task (reportedRun s r).1.place))
 
 /-- Go's `report` (`step.go`). It tests no key Applied holds and no write of the route: the runner's contracts make
 both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited at 0d2156a2.
@@ -734,7 +833,12 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
           st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
-  let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
+  -- Rule 9a: phase alone would also read as current a report of another place of `t` whose phase is `t`'s, or one
+  -- another task running `r.role` makes current, so past this rule a report of `t`'s phase is of `t`'s active place and
+  -- of `t`'s own current run there.
+  if reported == stands && !reportPlaced s t place r then
+    return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
+  let current := reported == stands
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
@@ -1031,7 +1135,8 @@ gate, `mergeAttested`; a merge into another issue's branch is no merge of its wo
 and waits for attestation at the merge's gate, which has not merged it, and `t` is in one of the pass's cases: its own
 head's read stands and lacks an input (`readLacksInput`, LEGION's decisions of 2026-12-16 22:36Z and 22:53Z); or it
 implements and cannot be read, no run of it at its place standing in the current generation (`unreadable`, LEGION's
-decisions of 2026-12-17 06:33Z for a passed task and 08:05Z at the merge's gate). INFRA-3570. -/
+decisions of 2026-12-17 06:33Z for a passed task and 08:05Z at the merge's gate). While a task verifies
+the pass holds such a task instead (`returnLacking`). -/
 def returnsLacking (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
@@ -1044,7 +1149,8 @@ merge's gate, implements nothing, and cannot be read (`unreadable`; LEGION's dec
 passed task and of 2026-12-18 08:34Z, #10082, for the task that merges at its gate: with no run in the generation no
 read of its head is ever asked, so its gate stays shut, and the rejoin runs its step again, whose run lets the read be
 asked; main's `returnLacking`, `workflow/attestation.go:774` and `:800-804` at cybermonklabs/legion#9982's 22fa0ba1,
-which joins again such a task at its gate too). INFRA-3570. -/
+which joins again such a task at its gate too). While a task verifies `rejoinAttester` holds such a task
+instead. -/
 def rejoinsUnread (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
@@ -1069,7 +1175,9 @@ its own head as the one that failed, so its implementer brings the input in, or 
 can read; a task that merges reaches the merge's gate again only through a read of its new head. Each task it rejoins
 (`rejoinsUnread`) goes back to its first attesting place through `rejoinAttester`: a new join is asked, and its own
 step runs again. A task whose own pull request merged to main stays: it stands as on main and holds no task, or
-stands as merged at the merge's gate. -/
+stands as merged at the merge's gate. While a task of `s0` verifies (`aTaskVerifies`), the pass returns and rejoins
+nothing: each task it would return or rejoin stays where it stands, and a passed one, or one that waits for its
+attestation, records the verifying it waits for (`waitVerifying`; LEGION's rule and ruling (a)). -/
 def returnLacking (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -1078,15 +1186,19 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
   for t in s0.tasks do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
     if returnsLacking s0 t && lastImplementation u != 0 then
-      st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
+      if aTaskVerifies s0.tasks then
+        st := waitVerifying st (taskIndex st.s.tasks t.id).1
+      else
+        st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
     else if rejoinsUnread s0 t then
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st
 
-/-- Go's `settle` (`settle.go`). -/
+/-- Go's `settle` (`settle.go`): where no task verifies, the end of each wait for a verifying (`releaseVerifying`)
+first, then the attestation settle and the passes after it. -/
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
+  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations (releaseVerifying st)) none)))
   (st.s, st.effects)
 
 /-- Go's `settleStart` (`settle.go`): the run end alone, before a start runs `starting` again. -/

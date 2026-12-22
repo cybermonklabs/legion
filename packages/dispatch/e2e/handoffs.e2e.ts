@@ -61,8 +61,7 @@ function handoffCard(page: Page, title: string) {
 
 // The Conversation half. Against the build of the commit before the Conversation change, this
 // test fails (no handoff card) while the Activity test below passes: that is the negative control.
-// @pr: The handoff surface's own row: each recorded version is a Conversation card that opens to its fields and every proof entry.
-test("the Conversation lists each handoff version, and expanding one shows its fields and every proof entry @pr", async ({
+test("the Conversation lists each handoff version, and expanding one shows its fields and every proof entry", async ({
   browser,
 }, testInfo) => {
   const key = await seedHandoffs();

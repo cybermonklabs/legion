@@ -6,11 +6,13 @@
 // copy per package that a change to those waits must find twice. HeldStreamRead stands in for the
 // jetstream context a watcher reads its bucket's stream through (bus.NewKeyValue) to hold one
 // read of that stream before its send: kvwatch's own tests of End and internal/bus's drain tests
-// both hold a watcher's End on such a read. It is an ordinary package rather than a _test.go file
-// because Go cannot share test-only code across packages (see internal/cputest's identical
-// reasoning). kvwatch's own tests keep fakes of their own for its waits (armed in repair_test.go,
-// pending in probe_test.go) because those keep every wait the watcher arms, the short ones
-// included, for the test to fire, where Waits hands the short waits to time.AfterFunc.
+// both hold a watcher's End on such a read. ReadWait tells another package's test that a watcher's
+// read waits past its scan's end for its newest record, a rule of kvwatch's own waits. It is an
+// ordinary package rather than a _test.go file because Go cannot share test-only code across
+// packages (see internal/cputest's identical reasoning). kvwatch's own tests keep fakes of their own
+// for its waits (armed in repair_test.go, pending in probe_test.go) because those keep every wait
+// the watcher arms, the short ones included, for the test to fire, where Waits hands the short
+// waits to time.AfterFunc.
 package kvwatchtest
 
 import (

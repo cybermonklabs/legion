@@ -138,6 +138,7 @@ def release_targets():
         src = "release-tree-check.test.sh",
         data = [
             "release-tree-check.sh",
+            "ci-route.sh",
             "gh-read.sh",
             "test-lib.sh",
         ],

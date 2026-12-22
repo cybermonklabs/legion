@@ -27,6 +27,7 @@ import {
   putArchitectureSource,
   syncArchitectureSource,
   uploadAgentPicture,
+  uploadIssueFile,
 } from "./api";
 import { measureBrowserLoad } from "./browser-consumption";
 import { codeSamples } from "./code-samples";
@@ -221,6 +222,7 @@ interface Seeded {
   readonly document: string;
   readonly issue: string;
   readonly issueArtifact: string;
+  readonly issueFile: string;
   readonly priority: string;
 }
 
@@ -263,6 +265,11 @@ async function seedEveryRoute(): Promise<Seeded> {
   const issueArtifact = await createIssueArtifact(issue.key, {
     content: `# Rollout notes\n\n${shown.issueArtifact}\n`,
     name: "rollout-notes.md",
+  });
+  const issueFile = await uploadIssueFile(issue.key, {
+    bytes: new TextEncoder().encode("Text served by the other build.\n"),
+    contentType: "text/plain",
+    name: "rollout.txt",
   });
   const document = await createProjectDocument("CORE", {
     content: `# Handbook\n\n${shown.document}\n`,
@@ -325,6 +332,7 @@ async function seedEveryRoute(): Promise<Seeded> {
     document: document.artifact.slug,
     issue: issue.key,
     issueArtifact: issueArtifact.artifact.slug,
+    issueFile: issueFile.artifact.slug,
     priority: priority.id,
   };
 }
@@ -589,6 +597,16 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       route: "/issues/:key/*",
       shows: (page) => openDocument(page, shown.issueArtifact),
       url: `${issue}/artifacts/${seed.issueArtifact}`,
+    },
+    {
+      route: "/issues/:key/*",
+      shows: (page) => [
+        page.getByRole("heading", { name: "rollout.txt" }),
+        ...([...dist.files.keys()].some((file) => /\/FileText-[^/]+\.js$/.test(file))
+          ? [page.getByText("Text served by the other build.", { exact: true })]
+          : []),
+      ],
+      url: `${issue}/artifacts/${seed.issueFile}`,
     },
     {
       route: "/issues/:key/*",

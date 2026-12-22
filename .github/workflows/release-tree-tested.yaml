@@ -1,7 +1,7 @@
 name: Release tree check
 # A reusable workflow that decides whether the commit's tree was tested by a passing CI run.
 # Called by release.yaml, release-envoy-listener.yaml and release-envoy-infra.yaml.
-# why: .github/ci-notes/release.md#why-a-release-is-cut-only-from-a-tested-tree
+# why: .github/scripts/release-tree-check.sh
 
 on:
   workflow_call:
@@ -27,7 +27,7 @@ jobs:
       # Case-sensitive ref check: github.ref == 'refs/heads/main' in an expression ignores case.
       # Off main the remaining steps skip and the output is empty; production jobs that read
       # tested == 'true' then skip, and off-main candidate builds proceed.
-      # why: .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main
+      # why: .github/scripts/release-tree-check.sh
       - id: ref
         run: |
           if [ "$GITHUB_REF" = refs/heads/main ]; then echo "main=true"; else echo "main=false"; fi >> "$GITHUB_OUTPUT"

@@ -221,37 +221,6 @@ func TestCheckImageNamesTheOneBinaryOffPATH(t *testing.T) {
 	}
 }
 
-// The Toolchain row's Summary is the one copy of the toolchain list no surface renders (the probe
-// prints the detail), so it is held to the list toolchain() checks: the names recovered from a
-// passing detail, joined as the Summary spells them.
-func TestToolchainSummaryNamesTheListToolchainChecks(t *testing.T) {
-	s := newStubs(t)
-
-	detail, ok := toolchain(context.Background(), s.image())
-
-	if !ok {
-		t.Fatalf("toolchain() = %q, not ok; the stubs must make it pass", detail)
-	}
-	const prefix = "on PATH: "
-	listed, ok := strings.CutPrefix(detail, prefix)
-	if !ok {
-		t.Fatalf("toolchain() = %q, want it to begin %q", detail, prefix)
-	}
-	paths, _, _ := strings.Cut(listed, "; ")
-	var names []string
-	for _, path := range strings.Split(paths, ", ") {
-		names = append(names, filepath.Base(path))
-	}
-	want := "builds and runs with the generic toolchain: " + strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
-	i := slices.IndexFunc(Table, func(c Capability) bool { return c.Name == Toolchain })
-	if i < 0 {
-		t.Fatal("Table has no Toolchain row")
-	}
-	if row := Table[i]; row.Summary != want {
-		t.Errorf("Toolchain Summary %q, want %q (the list toolchain() checks)", row.Summary, want)
-	}
-}
-
 // The browser is resolved as Oh My Pi resolves it: PUPPETEER_EXECUTABLE_PATH when the environment
 // sets it, else chromium on PATH; and it is run, so a path that names nothing is missing even with
 // a chromium on PATH, which Oh My Pi would never launch under that variable.

@@ -8,36 +8,6 @@ inside a `run:` body stays beside its command, in the workflow file, or in the s
 runs.
 In the text moved here, "this workflow" refers to `.github/workflows/release.yaml`.
 
-## Why a release is cut only from a tested tree
-
-The `tree_tested` job (`release-tree-tested.yaml`, called by each release workflow) requires a
-passing CI run of the exact main tree before release. The merge bot merges one squash commit
-per pull request. The last commit in a group matches the staging tree; earlier commits usually
-do not, so their pushes cannot rely on the staging run.
-
-The job runs `.github/scripts/release-tree-check.sh`, which queries GitHub for merge-group runs, ci-ok check runs and recent successful push and dispatch CI runs whose `head_commit.tree_id` matches the commit's tree, within a three-day window.
-Its test (`.github/scripts/release-tree-check.test.sh`) drives it from a stub `gh` with no network.
-A tree counts as tested when any of:
-
-- the commit is the head of a merge-group CI run that concluded success, and the commit carries a ci-ok check run that concluded success (the merge queue landed it);
-
-- a CI run whose head's tree equals this commit's tree concluded success and has a passing ci-ok (or ci-ok (dispatch)) check run in its own check suite (a merge-bot staging push on `automation/merge-bot/**`, a train dispatch on `force-march/**` or a bypass dispatch on main tested a tree this commit names).
-
-Off main the check skips its lookup and leaves `tested` empty. The production jobs that require
-`tested == 'true'` skip, and off-main listener candidate builds proceed.
-On main, `legion_build`, the worker image build and the listener image builds can run without a
-passing tree check. The gate still prevents those runs from publishing packages or pushing images.
-
-If the merge bot merges a group whose staging CI run failed, the failed run cannot authorize
-a release. Without a separate passing CI run of that tree, the group's changes ship with the
-next tested tree. Each package's version step includes changes since that package's last tag.
-
-A direct (bypass) push to main triggers each release workflow, but the tree has no passing CI run yet, so the release skips.
-The bypass check (`.github/workflows/main-bypass-check.yaml`) dispatches `ci.yaml` on main's tip.
-Once that run passes, `gh workflow run release.yaml --ref main` checks and releases main's tip: its tree matches the passing run's tree, and the check finds it; a dispatch on an untested tree fails `tree_tested` with an error (unless it is an automated restart from `release-push.sh`, which is let through).
-A bypass push's release also arrives when the next merge-bot group's last commit carries the bypass commit's changes: that commit's tree matches its group's tested tree.
-A bypass push is by definition an override of the normal process, so the manual dispatch is a deliberate step, not an omission.
-
 ## Why the workflow level permissions block is empty, and the stages a release waits for
 
 Every job declares its own permissions; nothing runs under this
@@ -48,27 +18,22 @@ Each package is built by a build job of its own and published by the one publish
 versions, installs, packs, builds and tests: it runs the dependencies' code and every third-party
 module it links, so it holds no write scope and no secret, uploads what it made as an artifact,
 and ends in a tripwire (`release-push.sh no-credential`) that fails when a credential is reachable
-from it anyway. Each build job's names job, between it and publish, checks what that build hands
-publish for private names with the deployment's term list, which no build job holds: the changelog
-entries publish writes into the release's body and, for each plugin, the packed tarball publish
-hands npm.
-The Pi tarballs hold public upstream text that the check's committed rules mistake for private
-names, so `check-private-names.sh` lets two audited units of it pass, keyed by their packed paths,
-and nothing else. The first is the NATS client's property in `packages/pi-envoy/dist/envoy.js`,
-once, and only while it stands in the 62 bytes the client compiles to; a version stamp elsewhere
-in that bundle does not matter. The second is the listed matches of the company's capitalized
-word in six files of the compound-engineering package that pi-legion bundles, only while each
-file's whole bytes are the audited ones. A Bun or NATS change to those 62 bytes, or a
-compound-engineering update that changes one of the six files, fails that package's names job
-until a person approves a new inventory in the script. Neither unit excuses a term of the list.
-A names job runs no dependency code, and publish runs a package's release only when its names job
-succeeded. The publish job holds the credentials and runs no dependency code: only
+from it anyway. For packages with a names job, that job checks the artifacts between build and
+publish for private names: rendered changelog entries and, for the scanned plugins, the tarballs.
+The Pi Legion tarball includes public upstream text that the committed rules mistake for a private
+name. `check-private-names.sh` allows the audited matches in six files of the bundled
+compound-engineering package only while their bytes match. An update that changes one of the six
+files fails `pi_legion_names` until a person approves a new inventory in the script. That
+exception does not apply to the deployment's term list.
+A names job runs no dependency code. Publishing Pi Envoy requires a successful build without
+a skip result; publishing the other packages also requires their names jobs to pass.
+The publish job holds the credentials and runs no dependency code: only
 release-push.sh, git, gh, jq, sha256sum, npm (view, and publish of a handed tarball) and the
 pinned actions its steps use (actions/checkout, actions/setup-node, actions/download-artifact, actions/attest-build-provenance), with no cache restored (`cache-mode: none`) and the deploy key in the env
 of the steps that push. release-push.sh handed checks what each build job handed over before
 anything acts on it.
 
-So a release waits for a runner five times: for the four build jobs together; for their names
+So a release waits for a runner five times: for the four build jobs together; for three names
 jobs; for publish beside worker_image's build; for worker_image_attest's attestation; and for
 worker_image_release. Each stage holds what the one before it may not: publish cannot run in a
 job that built what it publishes, a names job holds the term list no build job may, the image
@@ -93,8 +58,7 @@ read through its empty outputs. check-release-credentials.sh rule 5 pins it.
 
 Only one run at a time by design, and a pending run GitHub replaces with a newer one loses
 nothing: each build releases every commit in its package's paths since that package's last tag,
-not this run's commit alone, so the next run that passes the tree check releases every commit a replaced run would have.
-A run whose tree is not tested skips publication. If the group's final tree passed CI, its run releases the group's commits.
+not this run's commit alone, so the next run releases every commit a replaced run would have.
 
 ## What the version argument lists are, and the Envoy plugin's own
 
@@ -176,7 +140,7 @@ The worker image compiles `legion-carry` from those paths and those module files
 A tools-only fix must release a new legion version so `worker_image_release` names its image on a release and the pin route can deliver it.
 No check verifies that `LEGION_VERSION_ARGS` covers the carry's source files.
 When the carry build gains an input, add it to that list by hand.
-`.github/ci-notes/ci-job-worker-image.md`, "Why the worker image reads the tools module", records the exclusions, what is not an input, the checks of the image target, and the carry's dependency and embed reading.
+`.github/ci-notes/ci-job-worker-image.md`, "Why the worker image reads the tools module", records the exclusions, what is not an input, the checks of the image target and release push paths, and the carry's dependency and embed reading.
 
 ## Why GOPROXY falls through to direct
 
@@ -190,8 +154,9 @@ check.
 ## Why the ref job, and not github.ref, decides main
 
 The jobs that release, publish or deploy run only on main, and one bash test decides what main is:
-`[ "$GITHUB_REF" = refs/heads/main ]`. `release-tree-tested.yaml` runs it as a step of its check job; off main it skips the tree lookup and leaves `tested` empty, so the build and publish jobs that read `tested == 'true'` skip.
-release.yaml's publish also reads it, before the checkout. The other
+`[ "$GITHUB_REF" = refs/heads/main ]`. release.yaml runs it as the first step of each build job
+and of publish, before the checkout. Off main every build job fails there, so no publish step
+that waits on a build runs; the worker-image jobs wait on legion_build's success. The other
 workflows run it in a `ref` job,
 whose verdict each such job reads as `needs.ref.outputs.main == 'true'`. An `if:` cannot make
 that test itself. GitHub compares
@@ -419,13 +384,12 @@ If the script cannot read the archive or verify its pinned digest, it refuses th
 It runs on main even when nothing releases: its pair_ok output decides
 whether worker_image_attest attests the image, and each step decides for its own package.
 
-A package's first step runs when its build released and its names job succeeded, and each later
-step when the one before it in the same package succeeded (`steps.<id>.outcome`, under
-`!cancelled()`). So a private name in a package's changelog entries, or a failed step, stops
-the rest of its own package and no other: one package's failure never holds back another
-whose build released (legion, which links the two Oh My Pi plugins, waits for both, and
-codex-envoy waits for claude_envoy_names too, as below). Each
-package starts from the run's commit (`git checkout --force --detach
+A package's first publish step runs when its build released and, for packages with a names job,
+that job succeeded. Each later step runs when the one before it in the same package succeeded
+(`steps.<id>.outcome`, under `!cancelled()`). A failed artifact check or publish step stops the
+rest of its own package. One package's failure never holds back another whose build released,
+except that Legion waits for both Oh My Pi plugins because it links them, and Codex Envoy also
+waits for `claude_envoy_names`. Each package starts from the run's commit (`git checkout --force --detach
 "$GITHUB_SHA"` and `git clean -ffdx`, in its hand-over check), and nothing of a release is
 committed: `release-push.sh tag` tags $GITHUB_SHA itself, which main already holds, and
 `tagged` finds a tag only on HEAD. So no package's steps move main, and a re-run of this job
@@ -618,7 +582,7 @@ its source ref and this run's commit as its source digest, from a GitHub-hosted 
 with no such attestation fails that step, and the steps after it, which carry no `if:`, do not
 run, so no version tag and no release section names it. `attestations: read` is the scope that
 read takes. release-push.test.sh reads the job's `needs`, its `if:` and its steps out of this
-workflow and runs the verify step against a stub gh.
+workflow, runs the verify step against a stub gh, and runs the tag step against a stub docker.
 
 It runs no build and no dependency code, only the runner's own `docker buildx imagetools`,
 release-push.sh, gh and the pinned login action, so the scopes it holds never meet the
@@ -637,9 +601,24 @@ The runner's own docker buildx runs imagetools, so this job sets up no BuildKit 
 --prefer-index=false makes the tag a carbon copy of the single manifest the build pushed,
 where the default would wrap it in a new index of another digest; the read-back in this step's `run:` (`docker buildx imagetools inspect`) fails
 the job unless the tag names exactly the digest the release note and the attestation name.
+A registry can answer `not found`, or the digest a tag named before, for a moment after it writes
+the tag, so the step reads the tag up to six times, after waits of 1, 2, 4, 8 and 16 seconds, and
+fails unless one of those reads names that digest; it writes the tag once.
 
 ## What the release's worker image section holds
 
 The release's body gets one "## Worker image" section, naming the digest the version tag
 points at now. release-section replaces a section that heading already holds, which is what
 a whole-run rerun of this image needs, and says there why the write is a replace.
+release-section writes the whole body back over what it read. The publish job wrote legion's
+"## Changelog" section into that body first, and set its `legion_changelog` output to that
+content's `release-push.sh section-sha256` before the write, so the output is there even when
+the write reports a failure after GitHub took it. Where the output is set, the step passes
+`--after '## Changelog' <that digest>`: a read GitHub answers with a body whose changelog section
+is missing or not that content is read again, up to six reads with waits of 1, 2, 4, 8 and 16
+seconds between them, and the step fails rather than write a body without the changelog or with
+an older one. Where the output is empty and `legion_build`'s `notes` output is anything but
+`false` (`true` when it rendered notes), the publish job's changelog step failed or never ran, or
+the outputs did not arrive, so what the body should hold is unknown: the step fails and writes
+nothing, and a re-run of the publish job, then of this job, writes both sections. It writes with
+no `--after` only where `notes` is `false`: no changelog was rendered.

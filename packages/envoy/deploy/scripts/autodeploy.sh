@@ -456,10 +456,28 @@ schema_label() {
   fi
 }
 
+# newest_published_main prints `<commit>@<digest>` for the image `latest` names, when that commit
+# is one of origin main's last 30. Its caller reads it in a command substitution, so it logs why it
+# prints none on file descriptor 3.
 newest_published_main() {
-  local sha latest latest_digest latest_sha
+  local tip sha fetched latest latest_digest latest_sha
   local LC_ALL=C
-  jj -R "$REPO" git fetch >/dev/null 2>&1
+  # jj's fetch writes to standard error even when nothing changed, so what it wrote is logged
+  # only when it failed, on the stop line itself.
+  if ! fetched=$(jj -R "$REPO" git fetch 2>&1 >/dev/null); then
+    log "could not fetch origin: ${fetched//$'\n'/ }; not deploying" >&3
+    return 1
+  fi
+  # A bookmark in conflict with a deletion can report just one added commit.
+  if ! tip=$(jj --ignore-working-copy -R "$REPO" bookmark list --all-remotes 'exact:main' \
+    -T 'if(remote == "origin" && present && !conflict, added_targets.map(|c| c.commit_id()).join("\n") ++ "\n")'); then
+    log "could not read origin's main bookmark; not deploying" >&3
+    return 1
+  fi
+  if [[ ! "$tip" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    log "origin's main bookmark has no single unconflicted tip; not deploying" >&3
+    return 1
+  fi
   # Follow `latest`: release-envoy-listener.yaml annotates it with the commit SHA it promotes,
   # and moves it only for commits whose tree was tested by a passing CI run.
   # Read the digest and revision of the same index in one response. The revision is not a
@@ -487,7 +505,7 @@ newest_published_main() {
       printf '%s\n' "$latest"
       return 0
     fi
-  done < <(jj -R "$REPO" log -r 'ancestors(main@origin, 30)' --no-graph -T 'commit_id ++ "\n"')
+  done < <(jj --ignore-working-copy -R "$REPO" log -r "ancestors(commit_id(\"$tip\"), 30)" --no-graph -T 'commit_id ++ "\n"')
   log "latest image revision does not match any of the last 30 main commits" >&3
   return 1
 }

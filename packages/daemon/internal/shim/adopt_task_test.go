@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -59,6 +60,53 @@ func TestTheAdoptionOfATasksBranchMakesItsWorkingCopy(t *testing.T) {
 	}
 	if author := pod.jj(t, pod.issue, "log", "-R", pod.issue, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "author.email()"); author != pod.email {
 		t.Fatalf("the issue's own working copy is authored by %q after the adoptions of two tasks' steps, want %q as it was", author, pod.email)
+	}
+}
+
+func TestTaskAdoptionUsesGitRoutingOnlyInPods(t *testing.T) {
+	// Not parallel: newTaskPod and the test set the process's Git environment.
+	testbin.RequireJJFilters(t)
+	for _, inPod := range []bool{false, true} {
+		name := "host ignores route"
+		if inPod {
+			name = "pod follows route"
+		}
+		t.Run(name, func(t *testing.T) {
+			pod := newTaskPod(t)
+			const upstream = "https://127.0.0.1:1/acme/widgets"
+			pod.git(t, pod.clone, "remote", "set-url", "origin", upstream)
+			for key, value := range map[string]string{
+				"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "url." + pod.remote + ".insteadOf", "GIT_CONFIG_VALUE_0": upstream,
+				"no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1",
+			} {
+				t.Setenv(key, value)
+			}
+			p := pod.shim(t, nil, func(cfg *shim.Config) {
+				cfg.PodGitConfig = inPod
+				cfg.Env = append(cfg.Env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=url."+pod.remote+".insteadOf", "GIT_CONFIG_VALUE_0="+upstream)
+			})
+			const branch = "legion/INFRA-1.d"
+			got := pod.adopt(t, p, branch)
+			if got.OK != inPod {
+				t.Fatalf("adopting %s with pod routing enabled=%t: %#v", branch, inPod, got)
+			}
+			dir, err := workspace.TaskDir(pod.issue, branch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !inPod {
+				if !strings.Contains(got.Error, upstream) {
+					t.Errorf("host adoption did not attempt its configured remote: %s", got.Error)
+				}
+				if _, err := os.Stat(dir); !os.IsNotExist(err) {
+					t.Errorf("host adoption left a task working copy: %v", err)
+				}
+				return
+			}
+			if parent := pod.jj(t, dir, "log", "-r", "@-", "--no-graph", "-T", "commit_id"); parent != pod.heads[branch] {
+				t.Fatalf("task starts at %s, want routed branch head %s", parent, pod.heads[branch])
+			}
+		})
 	}
 }
 
@@ -307,7 +355,7 @@ func newTaskPod(t *testing.T) *taskPod {
 
 // shim runs a shim whose LEGION_WORKSPACE is the issue's working copy, with warm as its CodeGraph
 // warm-up, and answers the daemon's end of its stream.
-func (pod *taskPod) shim(t *testing.T, warm func(context.Context, procgroup.Starter, string, time.Time)) *peer {
+func (pod *taskPod) shim(t *testing.T, warm func(context.Context, procgroup.Starter, string, time.Time), configure ...func(*shim.Config)) *peer {
 	t.Helper()
 	path := socketPath(t)
 	daemon := listen(t, path)
@@ -316,6 +364,9 @@ func (pod *taskPod) shim(t *testing.T, warm func(context.Context, procgroup.Star
 	cfg.Env = append(fixtureenv.Isolated(pod.home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
 		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+pod.issue)
 	cfg.WarmCodegraph = warm
+	for _, change := range configure {
+		change(&cfg)
+	}
 	run(t, cfg, newClock())
 	p := daemon.accept(t)
 	p.open(t)

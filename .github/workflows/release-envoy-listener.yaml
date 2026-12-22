@@ -51,7 +51,7 @@ env:
 jobs:
   # A release is cut only from a main commit whose tree a passing CI run tested.
   # Off main the check skips and its output is empty, so off-main candidate builds proceed.
-  # why: .github/ci-notes/release.md#why-a-release-is-cut-only-from-a-tested-tree
+  # why: .github/scripts/release-tree-check.sh
   tree_tested:
     uses: ./.github/workflows/release-tree-tested.yaml
     permissions:
@@ -548,7 +548,18 @@ jobs:
             exit 1
           fi
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
-          docker buildx imagetools inspect "$IMAGE@$digest"
+          # A registry can answer "not found" for a manifest it has just written, so the read
+          # waits that out: six reads, with waits of 1, 2, 4, 8 and 16 seconds between them.
+          for wait in 1 2 4 8 16 0; do
+            if docker buildx imagetools inspect "$IMAGE@$digest"; then
+              break
+            elif [ "$wait" = 0 ]; then
+              echo "::error::buildx could not read $IMAGE@$digest, the index this step pushed (its words are above)"
+              exit 1
+            fi
+            echo "$IMAGE@$digest is not readable yet; reading it again in ${wait}s"
+            sleep "$wait"
+          done
 
   merge_window_index:
     needs: [merge_window_push, targets]
@@ -956,7 +967,7 @@ jobs:
               fi
             fi
 
-            # Promote only this run's SHA and digest, which the tree_tested gate checked.
+            # Promote only this run's SHA and digest.
             promote_sha="$GITHUB_SHA"
             promote_digest="$OWN_DIGEST"
             test -n "$promote_digest"
@@ -1080,7 +1091,12 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       # The only step that holds the deploy key. release-push.sh push-tag writes it to a directory
       # of its own, pushes the tag over SSH to GitHub's pinned host keys, and removes the key again.
-      # A lightweight tag has no tagger, so no git user is configured.
+      # A lightweight tag has no tagger, so no git user is configured. push-pin then force-moves
+      # the branch release-pin, which moves the cacheable two-build tests' previous release to this
+      # release, with the same key, and reads the branch back; INFRA's controller opens or updates
+      # the one pull request from it. A failed move only warns: the pin chooses which release one
+      # test pairs with, so it never stops the release after its tag is pushed.
+      # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-pushes-the-release-pin-branch
       - name: Tag release
         if: steps.confirm.outputs.release == 'true'
         env:
@@ -1090,6 +1106,7 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" tag "$VERSION" "$TAG"
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG" || echo "::warning::release-pin was not moved to $TAG; re-run this job to move it"
       # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-dispatches-the-dispatch-builds-of-ci-cachesyaml
       - name: Fill the cache of the earlier Dispatch builds with this release
         if: steps.confirm.outputs.release == 'true'
@@ -1164,11 +1181,20 @@ jobs:
             --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/release-envoy-listener.yaml@refs/heads/main" \
             --source-ref refs/heads/main --deny-self-hosted-runners
           docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
-          tagged=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")
-          if [ "$tagged" != "$DIGEST" ]; then
-            echo "::error::$IMAGE:$VERSION names $tagged, not $DIGEST, the index image_index pushed and attest attested"
-            exit 1
-          fi
+          # A registry can answer "not found", or the digest a tag named before, for a moment after
+          # it wrote the tag, so the read waits that out: six reads, with waits of 1, 2, 4, 8 and 16
+          # seconds between them.
+          for wait in 1 2 4 8 16 0; do
+            tagged=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION") || tagged=''
+            if [ "$tagged" = "$DIGEST" ]; then
+              break
+            elif [ "$wait" = 0 ]; then
+              echo "::error::$IMAGE:$VERSION names ${tagged:-nothing buildx could read (its words are above)}, not $DIGEST, the index image_index pushed and attest attested"
+              exit 1
+            fi
+            echo "$IMAGE:$VERSION names ${tagged:-nothing buildx could read} yet; reading it again in ${wait}s"
+            sleep "$wait"
+          done
           echo "$IMAGE:$VERSION names $DIGEST"
       # Asks ci.yaml for its release route at this release's tag, with the release before it as
       # the previous build of the two-build tests. Last, so a failure leaves the release whole.
