@@ -788,9 +788,17 @@ func (h *quotaTestHold) Wait(_ context.Context, scope string) (time.Duration, ti
 	return 0, time.Time{}, nil
 }
 
+func (h *quotaTestHold) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	return h.Wait(ctx, scope)
+}
+
 func (h *quotaTestHold) Record(_ context.Context, scope string, wait time.Duration, _ ratelimit.Cause) (ratelimit.Limit, error) {
 	h.scope, h.wait = scope, wait
 	return ratelimit.Limit{}, nil
+}
+
+func (h *quotaTestHold) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration, cause ratelimit.Cause) (ratelimit.Limit, error) {
+	return h.Record(ctx, scope, wait, cause)
 }
 
 func (*quotaTestHold) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {

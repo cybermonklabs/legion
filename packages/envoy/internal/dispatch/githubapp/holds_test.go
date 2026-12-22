@@ -110,7 +110,7 @@ func TestTwoDispatchProcessesReadingOneHoldReportOneHold(t *testing.T) {
 	// B meets the same limit later, with more of a wait than A recorded: its client's record of
 	// GitHub's answer (recordRESTLimit) moves the end and keeps the hold's start, so B reports A's
 	// hold with the later end.
-	b.client.recordRESTLimit(ctx, InstallationScope(7), &RateLimitError{Wait: 2 * time.Hour}, githubrate.CausePrimaryLimit)
+	b.client.recordRESTLimit(ctx, InstallationScope(7), &RateLimitError{Wait: 2 * time.Hour}, true)
 	later, _, cause, setBy := row()
 	_, fromB = b.holds.Take("7")
 	if len(fromB) != 1 || fromB[0].HoldID != want || !later.After(until) || !fromB[0].Until.Equal(later) {
@@ -121,7 +121,7 @@ func TestTwoDispatchProcessesReadingOneHoldReportOneHold(t *testing.T) {
 	}
 	// A meets it again with less of a wait left: its client's write leaves B's end and names the
 	// same hold.
-	a.client.recordRESTLimit(ctx, InstallationScope(7), &RateLimitError{Wait: time.Minute}, githubrate.CausePrimaryLimit)
+	a.client.recordRESTLimit(ctx, InstallationScope(7), &RateLimitError{Wait: time.Minute}, true)
 	_, fromA = a.holds.Take("7")
 	if len(fromA) != 1 || fromA[0].HoldID != want || !fromA[0].Until.Equal(later) {
 		t.Fatalf("A's shorter write reported %+v, want one hold named %q until the row's latest end %s", fromA, want, later)
@@ -221,7 +221,7 @@ func causeGitHub(t *testing.T, answer http.HandlerFunc) string {
 // Each limit GitHub answers is held for the cause GitHub's answer names, in the row of
 // github_rate_limits and in the hold the process reports: no request remaining is GitHub's primary
 // limit, and GitHub's secondary-limit wording, or a Retry-After or 429 with requests remaining, is
-// its secondary limit (githubrate.ClassifyLimit), for a REST read (restLimitCause) and for a GraphQL
+// its secondary limit (githubrate.ClassifyLimit), for a REST read (restAnswer.primary) and for a GraphQL
 // query alike (recordGraphQLLimit). A query's primary limit, its RATE_LIMITED entry, holds the GraphQL
 // points of the installation whose token met it; a query's secondary limit met with a token that
 // names no installation holds the App's GraphQL scope, which every query reads.
