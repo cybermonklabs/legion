@@ -76,7 +76,7 @@ The cluster serves its issuer's discovery document and keys to a caller with no 
 The daemon runs off the cluster, in the driver's container, with an exchange identity bound to the placeholder pod `legion-daemon-identity` of its account, where a deployment's daemon runs as a pod of its own.
 The issue's record, its plan and its architect's and implementer's claims are written straight into the daemon's store before it boots, as `first-message-pod-kind.sh` writes them; the workflow does not make them.
 
-Dispatch takes the test's own trusted identity header for the person's reads and writes, and the person the broker's entries act for signs in that way.
+Both arms' Dispatch are test builds (`-tags testhooks`), and Dispatch takes the test's own trusted identity header for the person's reads and writes; the person the broker's entries act for signs in that way.
 The control closes its probe issue with the real `dispatch` command on scratch Dispatch's shared agent token, as a session of the proof's own.
 
 ## Running it
