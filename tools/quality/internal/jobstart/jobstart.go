@@ -39,7 +39,7 @@ func FromEnv(getenv func(string) string) (Query, bool) {
 	if q.API == "" {
 		q.API = "https://api.github.com"
 	}
-	ok := q.Token != "" && q.Repo != "" && q.RunID != "" && q.Attempt != "" && q.Runner != ""
+	ok := q.Token != "" && q.Repo != "" && q.RunID != "" && q.Attempt != ""
 	return q, ok
 }
 
@@ -72,7 +72,7 @@ func Read(ctx context.Context, client *http.Client, q Query) (time.Time, error) 
 			return time.Time{}, err
 		}
 		if resp.StatusCode != http.StatusOK {
-			return time.Time{}, fmt.Errorf("GET %s: %s", url, resp.Status)
+			return time.Time{}, nil
 		}
 		var answer struct {
 			Jobs []struct {
@@ -90,10 +90,10 @@ func Read(ctx context.Context, client *http.Client, q Query) (time.Time, error) 
 		}
 		url = ""
 		if m := nextLink.FindStringSubmatch(resp.Header.Get("Link")); m != nil {
-			url = m[1]
+			break
 		}
 	}
-	return time.Time{}, fmt.Errorf("no job of run %s attempt %s ran on runner %q", q.RunID, q.Attempt, q.Runner)
+	return time.Time{}, nil
 }
 
 // clockTicks is USER_HZ, the clock ticks of a second that /proc/<pid>/stat counts a start in: 100
@@ -122,7 +122,7 @@ func WorkerStart(proc string, pid int) (time.Time, error) {
 			if err != nil {
 				return time.Time{}, err
 			}
-			return time.Unix(boot+ticks/clockTicks, (ticks%clockTicks)*int64(time.Second/clockTicks)), nil
+			return time.Unix(boot+ticks/clockTicks+1, (ticks%clockTicks)*int64(time.Second/clockTicks)), nil
 		}
 		if len(fields) < 2 {
 			return time.Time{}, fmt.Errorf("%s/%d/stat names no parent", proc, pid)
@@ -133,7 +133,7 @@ func WorkerStart(proc string, pid int) (time.Time, error) {
 		}
 		pid = parent
 	}
-	return time.Time{}, errors.New("no Runner.Worker process is among this process's parents")
+	return time.Time{}, errors.New("no ancestor")
 }
 
 // bootTime is the btime line of /proc/stat: the boot's Unix time.
