@@ -21,9 +21,8 @@
 #     of the same job (checkout_paths) is this repository's own action at another commit, so
 #     the file READ is this tree's `<rest>/action.yml`. A second checkout of this same
 #     repository holds this same repository's actions, and it can introduce no image builder
-#     this check does not already read at `<rest>`, because `<rest>` is where every other
-#     caller uses it; `.github/workflows/tool-fallback.yaml#tool-fallback` job runs the merge base's
-#     seven installs that way. A step counts only where it checks out this same repository:
+#     this check does not already read at `<rest>`, where the other callers use it.
+#     A step counts only where it checks out this same repository:
 #     one that names no `repository:`, or names this one. A checkout of another repository writes that
 #     repository's tree at `<dir>`, and the action it holds there is one this check never
 #     reads, so `./<dir>/<rest>` under it is refused as any other unknown path is. The rule
@@ -34,17 +33,12 @@
 #     repository's, is refused as a call outside this repository.
 #   * The build action's `with:` keys are an ALLOWLIST (BUILD_ACTION_INPUTS). A key this check
 #     has not read may name another tree the build receives — `build-contexts`, `secret-files`
-#     — which the trigger would then owe, so an unlisted key is refused. `cache-from` is
-#     listed but also read, since `type=local,src=…` is a local tree.
-#   * A file COMPUTED INTO a build's inputs is DATA (COMPUTED_BUILD_INPUTS). A `with:` value
-#     may be a job's output rather than a literal — `.github/workflows/ci-image-build.yaml#labels:`
-#     uses the recipe hash its prepare job computes — and the file that computes it decides the bytes the
-#     build pushes while no `COPY` names it and no key of the step holds its path. Such a file
-#     is listed by (workflow, job, path, the argument for it) and then read like a file of the
-#     context: the trigger owes it coverage, and the reverse check below does not call it a
-#     path no image build reads. Nothing is inferred — a file no entry names is not read — and
-#     an entry that reaches no build of a tree holding its workflow, or whose path that tree
-#     has not got, fails rather than rotting.
+#     — which the trigger would then owe, so an unlisted key is refused. A `cache-from`
+#     input may not read from an untracked local directory.
+#   * A file COMPUTED INTO a build's inputs is DATA (COMPUTED_BUILD_INPUTS). The build may read
+#     a job's output whose producer reads a file that no `COPY` or build input names. The entry
+#     records the workflow, job, and file so the trigger must cover it.
+#     An entry fails if the workflow reads no such input or the file does not exist.
 #   * GATES are an ALLOWLIST: unknown means refused, never ungated. A gate resolves to event
 #     terms or to terms that cannot narrow which changes reach the build, or it is refused: a
 #     test of a job's output, of a variable or of the ref, `false`, and anything else this check
@@ -96,20 +90,8 @@
 #     runs (bazel/go/module_proxy.bzl), a tree a build reads as a named context of its own,
 #     and neither is the data of another image target in its data: that is a build on
 #     its image (the held-port image's on the smoke image's), whose own data that target answers
-#     for. On a pull request, bazel-diff reaches a test that holds an image target in its data
-#     (//packages/envoy/internal/smoke:smoke_test holds the listener image's) exactly when a change
-#     reaches that target's data, and the pull request leaves that test out and names it
-#     (.github/scripts/ci-targets/targets.py leaves out each reader of the listener image, and each
-#     test whose timeout is long or eternal), so the image job keeps its merge-group and daily
-#     placement. A merge group, the train and the daily run request every test, and the image leg
-#     builds the image for its readers; when such a test fails, its leg's failed-target file
-#     (.github/ci-notes/ci-job-test-arm64.md#the-failed-targets) names it with the files it reads,
-#     and the merge bot removes the members of the group whose change reaches them. So the two
-#     directions are what make a change to the files an image build reads reach the tests of that
-#     image, and keep a change to any other file from doing so through it. The worker image's
-#     target is an x86_64 test whose timeout is eternal: merge groups, trains, the daily run and
-#     test-x86_64 dispatches run it, and no pull request does. A named build context in its args
-#     (`--build-context <name>=<source>`) must read from the target's runfiles
+#     for. A named build context (`--build-context <name>=<source>`) must read from the
+#     target's runfiles
 #     (`$${TEST_SRCDIR}/...`, a file or tree its data or deps hold): any other source is a tree no
 #     data declare, as a build action's `build-contexts:` key would be, and is refused. A target
 #     whose args this check cannot read, a query that fails, and no image target at all are
@@ -615,16 +597,6 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
 # this header.
 PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
     # (workflow file, job id, the gate term's exact text, the argument for it)
-    (
-        ".github/workflows/ci-caches.yaml",
-        "worker-tar-cache",
-        "steps.lookup.outputs.cache-hit != 'true'",
-        "This build exports only a BuildKit cache and publishes no image. A hit on the "
-        "Dockerfile, patch inputs and context filter means that an archive for those inputs "
-        "already exists on main; BuildKit still matches each layer by content in the "
-        "worker_image target, which always builds the complete image when selected. "
-        "A missing or incompatible archive leaves the target to compile from source.",
-    ),
     (
         ".github/workflows/worker-image.yaml",
         "build",
@@ -1372,23 +1344,7 @@ def scan_step(workflow, job_name, step: dict, gate_step: dict, origin: str, dept
             )
             return
         cache = str(options.get("cache-from", ""))
-        # This one archive is the previous output of the cache-only tar fill on main.
-        # BuildKit checks its records against the same Dockerfile and context we read below.
-        # The Bazel build imports the same archive through packages/daemon/worker-image.sh.
-        tar_cache_only = (
-            str(workflow) == ".github/workflows/ci-caches.yaml"
-            and job_name == "worker-tar-cache"
-            and options.get("file") == "packages/daemon/docker/worker.Dockerfile"
-            and options.get("target") == "tar"
-            and options.get("outputs") == "type=cacheonly"
-            and options.get("push", False) is False
-            and options.get("load", False) is False
-            and cache == (
-                "${{ steps.restore-prior.outputs.cache-matched-key && "
-                "format('type=local,src={0}/worker-tar-cache-prior', runner.temp) || '' }}"
-            )
-        )
-        if re.search(r"type=local\b", cache) and not tar_cache_only:
+        if re.search(r"type=local\b", cache):
             problems.append(
                 f"::error file={workflow}::{place} reads cache-from {cache.strip()}, a local "
                 f"cache directory this build takes as an input; use a registry or gha cache so "

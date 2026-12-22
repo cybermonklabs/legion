@@ -977,9 +977,7 @@ run_commit_sha() {
     fail_error "GITHUB_SHA names the commit this run releases; $(quote_all "${GITHUB_SHA:-}") is not 40 lower-case hex"
 }
 
-# The branch push-pin moves to each release: one branch, so no release leaves a branch nobody
-# merges, and INFRA's controller opens or updates the one pull request from it (INFRA-7803's spec,
-# "Who moves the pins"; .github/ci-notes/release-envoy-listener.md).
+# Each release moves the same pin branch so consumers track one pull request.
 readonly pin_branch=release-pin
 readonly pins_file=packages/envoy/scripts/dispatch-build-pins.txt
 readonly pin_tag_prefix=legion-envoy-v
@@ -1591,11 +1589,8 @@ case "$command" in
       [ "$viewed" -ne 75 ] || exit 1
     fi
     if [ "$viewed" -ne 0 ] || [ "$is_draft" = none ]; then
-      # What the create publishes: the tag, the assets, the title, and the notes
-      # where this lane wrote them itself. Where it passes --generate-notes,
-      # GitHub composes that body server-side from the merged pull requests'
-      # titles after this call, so no read before the create can see it, and
-      # .github/scripts/check-pr-text.sh at the merge is what holds that half.
+      # Scan the tag, assets, title and notes supplied here. This cannot scan a body that
+      # GitHub would generate after the call, so the release workflows supply their own notes.
       leak_guard 'the release create' "$@" -- "$tag" "$title" "${notes[@]}"
       gh_wait_reset gh release create "$tag" "$@" --repo "$repo" --title "$title" "${notes[@]}" \
         --verify-tag
