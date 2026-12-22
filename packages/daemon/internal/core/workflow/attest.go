@@ -1265,6 +1265,7 @@ func (st *stepping) waitVerifying(ti int) {
 	if !(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation) || t.Wait == WaitVerifying {
 		return
 	}
+	st.forgetRunningAgent(t.ID)
 	t.Wait = WaitVerifying
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 }
