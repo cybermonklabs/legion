@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -59,7 +60,7 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 			if sent.sql != priorityPageTexts.resolved.atOffset {
 				t.Fatalf("%s did not send the resolved indexed page under %s", target, mode)
 			}
-			page := decodeBody[model.IssueSummaryPage](t, response)
+			page := decodeBody[displaymodel.IssueSummaryPage](t, response)
 			if len(page.Issues) != limit || page.Total != listCorpusLargest || page.Offset != offset || page.NextAfter == "" {
 				t.Fatalf("%s under %s answers %d of %d issues at offset %d with cursor %q, want %d of %d at offset %d and a cursor",
 					target, mode, len(page.Issues), page.Total, page.Offset, page.NextAfter, limit, listCorpusLargest, offset)
@@ -270,13 +271,13 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 		if len(want.keys) != len(chain) {
 			t.Fatalf("%s answers %d issues in the merge base's text, want the chain's %d", target, len(want.keys), len(chain))
 		}
-		var issues []model.IssueSummary
+		var issues []displaymodel.IssueSummary
 		if paging == "" {
 			if err := json.Unmarshal(want.body, &issues); err != nil {
 				t.Fatalf("decode %s: %v", target, err)
 			}
 		} else {
-			var page model.IssueSummaryPage
+			var page displaymodel.IssueSummaryPage
 			if err := json.Unmarshal(want.body, &page); err != nil {
 				t.Fatalf("decode %s: %v", target, err)
 			}
@@ -330,7 +331,7 @@ func seedValuesPastTheCap(t *testing.T, database *store.Store, priority string) 
 // root's priority, repository and component attachment exactly when it sits at most
 // parentDepthCap links below the root, which is what main's walk answers the rows of
 // seedValuesPastTheCap.
-func holdValuesPastTheCap(t *testing.T, target string, chain []string, issues []model.IssueSummary) {
+func holdValuesPastTheCap(t *testing.T, target string, chain []string, issues []displaymodel.IssueSummary) {
 	t.Helper()
 	for _, issue := range issues {
 		depth := slices.Index(chain, issue.Key)
@@ -656,7 +657,7 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace,
 func listStatementAnswer(t *testing.T, s *server, statement string, arguments []any, page *issuePage, nextAfter bool) listAnswer {
 	t.Helper()
 	var (
-		issues []model.IssueSummary
+		issues []displaymodel.IssueSummary
 		total  int
 		more   bool
 		err    error
@@ -694,10 +695,10 @@ func listStatementAnswer(t *testing.T, s *server, statement string, arguments []
 // answerOf reads the bytes, keys and count of an answer the route wrote.
 func answerOf(t *testing.T, body []byte, paged bool) listAnswer {
 	t.Helper()
-	var issues []model.IssueSummary
+	var issues []displaymodel.IssueSummary
 	total := 0
 	if paged {
-		var page model.IssueSummaryPage
+		var page displaymodel.IssueSummaryPage
 		if err := json.Unmarshal(body, &page); err != nil {
 			t.Fatalf("decode a page of the listing: %v", err)
 		}
