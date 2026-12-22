@@ -322,7 +322,7 @@ func identOf(expression ast.Expr) *ast.Ident {
 // comparedIdents is each identifier of body, outside its literals, that an error comparison or test
 // reads, or that fmt.Errorf prints and does not wrap, none of which uses the error as itself
 // (ErrorVar): an operand of == or !=, a case of a switch, an argument of errors.Is or errors.As,
-// and an argument of fmt.Errorf that no %w verb of its constant format takes.
+// and an argument of fmt.Errorf that Printed names.
 func comparedIdents(body *ast.BlockStmt, info *types.Info, called func(*ast.CallExpr) *types.Func) map[*ast.Ident]bool {
 	compared := map[*ast.Ident]bool{}
 	mark := func(expression ast.Expr) {
@@ -363,16 +363,16 @@ func comparedIdents(body *ast.BlockStmt, info *types.Info, called func(*ast.Call
 }
 
 // Printed is each argument of c, a call of fn, that fmt.Errorf formats and does not wrap: each
-// that no %w verb of its constant format takes. A sentinel it prints is no use of the error.
+// that no %w verb of its format takes, where wrapOperands reads the format. A sentinel it prints
+// is no use of the error.
 func Printed(info *types.Info, c *ast.CallExpr, fn *types.Func) []ast.Expr {
-	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != "fmt" || fn.Name() != "Errorf" || len(c.Args) == 0 || c.Ellipsis.IsValid() {
+	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != "fmt" || fn.Name() != "Errorf" {
 		return nil
 	}
-	format := info.Types[c.Args[0]].Value
-	if format == nil || format.Kind() != constant.String {
+	wrapped, ok := wrapOperands(info, c)
+	if !ok {
 		return nil
 	}
-	wrapped := wrapOperands(constant.StringVal(format))
 	var printed []ast.Expr
 	for index, argument := range c.Args[1:] {
 		if !slices.Contains(wrapped, index) {
