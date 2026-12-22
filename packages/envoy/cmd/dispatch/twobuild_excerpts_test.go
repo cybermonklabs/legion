@@ -103,42 +103,22 @@ func newExcerptSide(t *testing.T, name string, binary twoBuildExecutable, webDis
 	}
 }
 
-// soloDatabase returns a clone of a template database migrated by binary alone, with any
-// owner_lock_legacy_mark cleared if the schema binary migrated holds that table. In the same
-// comparison the packaged and direct paths hold the same executable, so both sides can clone
-// the same template without ever sharing a writable database.
+// soloDatabase gives each test its own writable clone of the cold migration template.
+// The legacy mark is cleared only on the clone, not on the source used for rollouts.
 func soloDatabase(t *testing.T, binary twoBuildExecutable) *store.Store {
 	t.Helper()
-	file, err := twoBuildDigests.open(binary.path)
-	if err != nil {
-		t.Fatalf("measure solo migration executable: %v", err)
+	database := storetest.OpenBuilt(t, soloMigrationTemplate(t, binary))
+	ctx := context.Background()
+	var hasLegacyMark bool
+	if err := database.Pool.QueryRow(ctx, `select to_regclass('owner_lock_legacy_mark') is not null`).Scan(&hasLegacyMark); err != nil {
+		t.Fatalf("find the solo database's legacy owner lock mark: %v", err)
 	}
-	key := "solo " + file.sha256
-	t.Logf("solo template for %s is keyed %s", binary.path, key)
-	return storetest.OpenFrom(t, key, func(rawURL string) error {
-		file.requirePath(t, binary.path)
-		migrateInOrder(t, rawURL, binary)
-		ctx := context.Background()
-		config, err := store.ConnConfig(rawURL)
-		if err != nil {
-			return err
+	if hasLegacyMark {
+		if _, err := database.Pool.Exec(ctx, `delete from owner_lock_legacy_mark`); err != nil {
+			t.Fatalf("clear the solo database's legacy owner lock mark: %v", err)
 		}
-		conn, err := pgx.ConnectConfig(ctx, config)
-		if err != nil {
-			return err
-		}
-		defer conn.Close(ctx)
-		var hasLegacyMark bool
-		if err := conn.QueryRow(ctx, `select to_regclass('owner_lock_legacy_mark') is not null`).Scan(&hasLegacyMark); err != nil {
-			return err
-		}
-		if hasLegacyMark {
-			if _, err := conn.Exec(ctx, `delete from owner_lock_legacy_mark`); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
+	return database
 }
 
 func (s *excerptSide) start(t *testing.T) {
