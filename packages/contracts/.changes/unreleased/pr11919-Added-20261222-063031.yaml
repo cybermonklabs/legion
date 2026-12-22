@@ -5,4 +5,4 @@ body: |-
   `dispatch_spec_source` only list sources: `dispatch_config` makes those writes.
 time: 2026-12-22T06:30:31Z
 custom:
-  Issue: dispatch-config
+  Issue: pr11919

@@ -7,4 +7,4 @@ body: |-
   `dispatch spec-source` are retired: `dispatch config` makes those writes.
 time: 2026-12-22T06:30:31Z
 custom:
-  Issue: dispatch-config
+  Issue: pr11919

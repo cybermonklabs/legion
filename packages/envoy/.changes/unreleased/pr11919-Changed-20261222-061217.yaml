@@ -20,4 +20,4 @@ body: |-
   controller or worker on it writes no setting.
 time: 2026-12-22T06:12:17Z
 custom:
-  Issue: settings-scope
+  Issue: pr11919

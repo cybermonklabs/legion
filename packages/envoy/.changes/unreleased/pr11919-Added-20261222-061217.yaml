@@ -11,4 +11,4 @@ body: |-
   or a body naming that session, is current, and any other body is ignored and logged.
 time: 2026-12-22T06:12:17Z
 custom:
-  Issue: dispatch-config
+  Issue: pr11919
