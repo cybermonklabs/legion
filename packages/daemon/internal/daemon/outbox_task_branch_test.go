@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -54,11 +53,20 @@ type plannedTask struct {
 }
 
 // plannedRows is the rows of version of the plan of taskBranchIssue that gives tasks, each waiting
-// at no act with one implementer step.
+// at no act with one implementer step. Where more than one of tasks is needed by no other, the plan
+// ends with z, waiting, which needs each of those: its one task that no task needs, as intake
+// requires (record.HoldPlanSinks). The rig starts only tasks, never z.
 func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.PlanStep) {
 	issue := taskBranchIssue
 	var rows []record.PlanTask
 	var steps []record.PlanStep
+	shape := make([]stepplan.Task, len(tasks))
+	for i, task := range tasks {
+		shape[i] = stepplan.Task{ID: task.id, Needs: task.needs}
+	}
+	if sinks := stepplan.Sinks(shape); len(sinks) > 1 {
+		tasks = append(slices.Clone(tasks), plannedTask{id: "z", needs: sinks})
+	}
 	for _, task := range tasks {
 		role, kind := "implementer", task.stepType
 		if kind == "" {
@@ -583,19 +591,18 @@ func TestARetryJoinsTheHeadsItsRowKept(t *testing.T) {
 					return false
 				}
 				if tc.made {
-					made := httptest.NewRecorder()
-					rig.github.Handler(made, r)
-					if made.Code != http.StatusCreated {
-						t.Errorf("GitHub's write before the lost answer = %d %s, want 201", made.Code, made.Body.String())
+					// The caller's 502 leaves when this handler returns, so the need moves after
+					// GitHub made the write and before the caller reads its lost answer.
+					if made := githubtest.TookThenLost(w, r, rig.github.Handler); made != http.StatusCreated {
+						t.Errorf("GitHub's write before the lost answer = %d, want 201", made)
 					}
+				} else {
+					w.WriteHeader(http.StatusBadGateway)
 				}
 				var err error
 				if pushed, err = rig.github.TryCommit(needBranch, map[string]string{tc.need + "2.txt": tc.need + "2\n"}, tc.need+"2"); err != nil {
 					t.Errorf("push to %s as the first attempt ends: %v", tc.need, err)
-					w.WriteHeader(http.StatusInternalServerError)
-					return true
 				}
-				w.WriteHeader(http.StatusBadGateway)
 				return true
 			})
 			row, err := rig.queue("d")

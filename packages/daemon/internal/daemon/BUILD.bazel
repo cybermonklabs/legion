@@ -195,12 +195,13 @@ go_test(
     # Its inner keeps no args, so the groups and the kept-decision property test (go_test_part's
     # shared) run this one race binary with their own args, compiled and linked once.
     shared_inner = True,  # keep
-    # Exclusive, so Bazel runs it alone in its leg, as one race target per runner ran it before the
+    # Exclusive-if-local, so Bazel runs it alone in its leg, as one race target per runner ran it before the
     # build graph chose CI's work: its wall-clock bounds (the record route's 3 s request over 5,978
     # issues, the boot's claims reads over 10,000 retired claims) fail when other targets load the
     # machine and its Postgres. daemon_group1_test inherits the tag; groups 2 to 5 name it.
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],  # keep
     deps = [
@@ -320,6 +321,7 @@ go_test(
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
+        "//packages/envoy/subjectforms",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",
@@ -411,7 +413,8 @@ go_test_part(
     deadline = 1800,
     shared = True,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
@@ -431,7 +434,8 @@ go_test_part(
     deadline = 1800,
     shared = True,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
@@ -448,7 +452,8 @@ go_test_part(
     deadline = 1800,
     shared = True,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
@@ -465,7 +470,8 @@ go_test_part(
     deadline = 1800,
     shared = True,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
@@ -491,7 +497,8 @@ go_test_part(
     ],
     shared = True,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
@@ -562,8 +569,8 @@ go_test_part(
     # Not daemon_test's env: the test binaries it names are no data of this part.
     env = {},
     env_inherit = [],
-    # daemon_test's tags without exclusive: no wall-clock bound of a race leg runs here.
-    # x86_64: Oh My Pi has a Linux build for x86_64 alone.
+    # daemon_test's tags without cpu:16 or exclusive-if-local: no wall-clock bound of a race leg runs
+    # here. x86_64: Oh My Pi has a Linux build for x86_64 alone.
     services = [],
     tags = ["x86_64"],
     tools = [
