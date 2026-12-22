@@ -53,7 +53,7 @@ func TestEachModeDrawsTheVariantItsWordNames(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source := &seededSource{answers: tc.answers}
-			got, err := Draw(twoArms(tc.mode), source.draw)
+			got, err := Draw(twoArms(tc.mode), "", source.draw)
 			if err != nil {
 				t.Fatalf("draw under mode %q: %v", tc.mode, err)
 			}
@@ -68,7 +68,7 @@ func TestEachModeDrawsTheVariantItsWordNames(t *testing.T) {
 
 	for _, unknown := range []config.ExperimentMode{"sometimes", ""} {
 		source := &seededSource{answers: []uint64{0}}
-		variant, err := Draw(twoArms(unknown), source.draw)
+		variant, err := Draw(twoArms(unknown), "", source.draw)
 		if err == nil || !strings.Contains(err.Error(), `"`+string(unknown)+`"`) {
 			t.Fatalf("draw under the unknown mode %q = %q, %v; want an error naming it", unknown, variant, err)
 		}
@@ -80,7 +80,7 @@ func TestEachModeDrawsTheVariantItsWordNames(t *testing.T) {
 
 	refused := errors.New("the random source is closed")
 	source := &seededSource{err: refused}
-	variant, err := Draw(twoArms(config.ExperimentRandom), source.draw)
+	variant, err := Draw(twoArms(config.ExperimentRandom), "", source.draw)
 	if !errors.Is(err, refused) || variant != "" {
 		t.Fatalf("draw over a failing source = %q, %v; want no variant and the source's own error", variant, err)
 	}
@@ -117,7 +117,7 @@ func TestTheCumulativeWalkNamesTheArmEachBoundaryValueFallsIn(t *testing.T) {
 		{drawn: 9, want: "notes-and-overlays"},
 	} {
 		source := &seededSource{answers: []uint64{tc.drawn}}
-		got, err := Draw(experiment, source.draw)
+		got, err := Draw(experiment, "", source.draw)
 		if err != nil {
 			t.Fatalf("draw over the source value %d: %v", tc.drawn, err)
 		}
@@ -133,7 +133,7 @@ func TestTheCumulativeWalkNamesTheArmEachBoundaryValueFallsIn(t *testing.T) {
 	// A source that answers at its own bound belongs to no arm, and is refused rather than
 	// rounded into the last one.
 	beyond := &seededSource{answers: []uint64{10}}
-	if got, err := Draw(experiment, beyond.draw); err == nil || got != "" {
+	if got, err := Draw(experiment, "", beyond.draw); err == nil || got != "" {
 		t.Fatalf("a source answering 10 below the bound 10 drew %q, %v; want no variant and an error", got, err)
 	}
 }
@@ -190,7 +190,7 @@ func drawMany(t *testing.T, experiment config.Experiment, units int) map[string]
 	t.Helper()
 	drawn := map[string]int{}
 	for range units {
-		variant, err := Draw(experiment, CryptoSource)
+		variant, err := Draw(experiment, "", CryptoSource)
 		if err != nil {
 			t.Fatalf("draw the experiment %q: %v", experiment.Name, err)
 		}
@@ -232,7 +232,7 @@ func TestAZeroTotalWeightAndAnOverflowingWeightSumAreRefused(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			source := &seededSource{answers: []uint64{0}}
 			experiment := config.Experiment{Name: "overlays", Mode: config.ExperimentRandom, Variants: tc.variants}
-			variant, err := Draw(experiment, source.draw)
+			variant, err := Draw(experiment, "", source.draw)
 			if err == nil || !strings.Contains(err.Error(), tc.message) {
 				t.Fatalf("draw over %s = %q, %v; want an error saying %q", tc.name, variant, err, tc.message)
 			}
@@ -255,7 +255,7 @@ func TestAKeyWithNoIssueRecordIsDrawnForNothing(t *testing.T) {
 	records := &fakeRecords{issues: map[string]record.Issue{"LEGION-1": {Key: "LEGION-1"}}}
 
 	failing := &seededSource{err: errors.New("the random source is closed")}
-	if err := DrawAndRecord(ctx, nil, records, "LEGION-404", declared, config.ExperimentTree, failing.draw, drawnAt); err != nil {
+	if err := DrawAndRecord(ctx, nil, records, "LEGION-404", declared, config.ExperimentTree, failing.draw, drawnAt, time.Time{}); err != nil {
 		t.Fatalf("the draw for a key with no record over a failing source = %v, want nil: nothing is drawn for it", err)
 	}
 	if failing.reads != 0 || len(records.puts) != 0 {
@@ -264,7 +264,7 @@ func TestAKeyWithNoIssueRecordIsDrawnForNothing(t *testing.T) {
 	}
 
 	working := &seededSource{answers: []uint64{1}}
-	if err := DrawAndRecord(ctx, nil, records, "LEGION-1", declared, config.ExperimentTree, working.draw, drawnAt); err != nil {
+	if err := DrawAndRecord(ctx, nil, records, "LEGION-1", declared, config.ExperimentTree, working.draw, drawnAt, time.Time{}); err != nil {
 		t.Fatalf("the draw for a recorded key: %v", err)
 	}
 	if working.reads != 1 {
