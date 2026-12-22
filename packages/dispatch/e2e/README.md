@@ -73,6 +73,7 @@ own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
 Before starting Dispatch with a caller-supplied bus, start the Envoy listener on that bus and wait for `/readyz` to answer 200, or start the test `natsd` with `-envoy-stream` and wait for `natsd: provisioned ENVOY_NOTIFICATIONS`.
 `e2e/run-server.sh` serves this tree's web dist: `DISPATCH_E2E_WEB_DIST`, an absolute path or one from `packages/envoy`, which each Bazel browser target sets to its `//packages/dispatch:web_dist`, or `web/dist`, which `bun run e2e` builds, where that variable is unset or empty.
+Each of those builds is the test build, `bun run build:web:test` (`DISPATCH_TEST_HOOKS=1`, `web/vite.config.ts`), as is the acceptance image `e2e:deployed` runs against (`dispatch.acceptance.compose.yml`): its page reads out its query activity, which `expectQueriesSettled` and `expectNothingLater` (`e2e/traffic.ts`) wait on, and `e2e/load-settled.e2e.ts` fails on a build that reads none out. Build a dist by hand for a run with the same script.
 Every spec and the stubbed layer's file server read the same dist through `webDistOf("a")` in `e2e/harness-processes.ts`, and a `DISPATCH_E2E_SERVER_WEB_DIST` the harness hands one server takes its place for that server alone.
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
@@ -371,7 +372,7 @@ Its rows are never retried: three controls, Rewrite with a live asking session t
 One control holds every read that can carry the words back by the bar and 5 s more, and passes only when its press shows its words and misses that bar; one draws words into a hidden element and shows them 400 ms later, and passes only when the measure counts them from the frame that shows them; one runs the live-session row with a first Rewrite whose stand-in answer stalls past its 2 s limit, and passes only when that press is recorded as timed out and the row measures the next one (it needs the stand-in, so it is skipped with a model group of the caller's own).
 Each row presses `MODEL_AID_PRESSES` times (3 unless set), prints each press's first-word and whole-answer milliseconds, its outcome, and the p50 and p90 of the presses that showed words, and fails on any failed press; a press that shows nothing within its 90 s limit is recorded as timed out, the row goes on to its other presses, and the press counts as failed.
 With the stand-in model the stand-in must get each press's call within 1,000 ms of the press, and the page draw its words within 1,000 ms of the stand-in's reply, so a run that waits before its model call fails as one that draws late does; with a model group of the caller's own (`DISPATCH_REWRITE_DEFINE_MODEL_*`, which `e2e/run-server.sh` passes to the server) each row must meet its aid's bars, a first-word p90 of at most 15 s for Rewrite and a whole-answer p90 of at most 20 s for both.
-Run it from this package with `bun run build:contracts && bun run build:web && bunx playwright test --config e2e/playwright.config.ts --project=chromium e2e/model-aid-latency.e2e.ts`, with the model group's variables and `MODEL_AID_PRESSES=10` for the real model.
+Run it from this package with `bun run build:contracts && bun run build:web:test && bunx playwright test --config e2e/playwright.config.ts --project=chromium e2e/model-aid-latency.e2e.ts`, with the model group's variables and `MODEL_AID_PRESSES=10` for the real model.
 `e2e/model-aid-latency-lib.ts` holds the parts another latency file of a model aid reuses: the page's stamps of one press (`armPress`, `pressEnded`), read at each animation frame from before the press, where text in a hidden element or one of no size is not shown; the p50 and p90 of the shown presses (`figuresOf`); the table it prints (`reportFigures`); the bars a row missed (`barsMissed`); and the control's hold (`delayWordReads`).
 
 The ask card's 25 pictures (check e9277b51) are one row of
@@ -676,7 +677,7 @@ From the repository root, build the prerequisites, then run that file:
 ```bash
 cd packages/dispatch
 bun run build:contracts
-bun run build:web
+bun run build:web:test
 bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-details.diagnostic.stub.e2e.ts
 ```
 
