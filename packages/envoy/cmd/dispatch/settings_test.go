@@ -970,14 +970,15 @@ func TestBootRefusesAnEmptySigningKeyFileWithoutPanicking(t *testing.T) {
 func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 	t.Parallel()
 	boot := bootConfig{
-		SettleDelay:       11 * time.Second,
-		MarkWait:          12 * time.Second,
-		UnrecordedMarkTTL: 13 * time.Second,
-		RoomQueryDeadline: clock.DeadlineAt(time.Date(2026, time.December, 21, 12, 0, 0, 0, time.UTC), true),
-		EditNoticeQuiet:   14 * time.Second,
-		MaxLiveRooms:      15,
-		MaxDocConnections: 16,
-		TestHooksEnabled:  true,
+		SettleDelay:            11 * time.Second,
+		SettlementResumePeriod: 5 * time.Second,
+		MarkWait:               12 * time.Second,
+		UnrecordedMarkTTL:      13 * time.Second,
+		RoomQueryDeadline:      clock.DeadlineAt(time.Date(2026, time.December, 21, 12, 0, 0, 0, time.UTC), true),
+		EditNoticeQuiet:        14 * time.Second,
+		MaxLiveRooms:           15,
+		MaxDocConnections:      16,
+		TestHooksEnabled:       true,
 	}
 	got := documentDeps(boot, "", docs.Deps{})
 	for _, field := range []struct {
@@ -985,6 +986,7 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		got, want any
 	}{
 		{"Settle", got.Settle, boot.SettleDelay},
+		{"SettlementResumePeriod", got.SettlementResumePeriod, boot.SettlementResumePeriod},
 		{"MarkWait", got.MarkWait, boot.MarkWait},
 		{"UnrecordedMarkTTL", got.UnrecordedMarkTTL, boot.UnrecordedMarkTTL},
 		{"RoomQueryDeadline", got.RoomQueryDeadline, boot.RoomQueryDeadline},

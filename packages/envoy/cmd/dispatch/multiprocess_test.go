@@ -6557,6 +6557,25 @@ const closingAskResolved = `#ship-it urgency="med" multiple="false" state="resol
 // docs.SettlementResumeInterval on whichever process holds the lease.
 const closedSettlementWithin = 4 * time.Minute
 
+const multiprocessResumptionPeriod = 5 * time.Second
+
+func fastSettlementResumption() map[string]string {
+	return map[string]string{"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": multiprocessResumptionPeriod.String()}
+}
+
+// agePendingSettlement lets the real resumer see the debt at its next tick. A close's own
+// timer might have already settled the document; the killed-process case requires a row.
+func agePendingSettlement(t *testing.T, pair *dispatchPair, artifactID string) bool {
+	t.Helper()
+	aged, err := pair.database.Pool.Exec(t.Context(), `
+		update doc_settlements_pending set marked_at = now() - interval '2 minutes' where artifact_id = $1
+	`, artifactID)
+	if err != nil {
+		t.Fatalf("age the document's pending settlement: %v", err)
+	}
+	return aged.RowsAffected() == 1
+}
+
 // closingAskIssue is an issue whose spec is closingAskSpec, as the rows below have it before the
 // issue closes: A's settlement made the ask of its ask block and left nothing owed, and
 // bob's writable tab on B holds the spec with his keystroke " late" stored.
@@ -6658,7 +6677,7 @@ func TestClosingAnIssueOnOneProcessWithdrawsItsAskAndFreezesTheOtherProcessesRoo
 	dispatchSlots.reserve(t, 2)
 	const settleDelay = 2 * time.Second
 	pair := newPair(t)
-	pair.startSettling(t, nil, settleDelay, settleDelay)
+	pair.startSettling(t, fastSettlementResumption(), settleDelay, settleDelay)
 	project := uniqueProjectKey(t, "WDRN")
 	pair.a.createProject(t, project, "Asks of a closed issue across processes")
 	issue := openClosingAskIssue(t, pair, project, "Closed with an open ask")
@@ -6685,6 +6704,7 @@ func TestClosingAnIssueOnOneProcessWithdrawsItsAskAndFreezesTheOtherProcessesRoo
 		t.Fatalf("read B's room after the close: %v", err)
 	}
 	requireClosedText("B's room", room)
+	agePendingSettlement(t, pair, artifactID)
 	pair.waitForNoSettlementOwedWithin(t, artifactID, closedSettlementWithin, "the closed issue's spec")
 	version, markdown, authors := latestVersion(t, pair.database, artifactID)
 	if version <= versionBefore {
@@ -6742,7 +6762,7 @@ func TestTheRunningServersSettleAClosedIssuesDocument(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	const settleDelay = 2 * time.Second
 	pair := newPair(t)
-	pair.startSettling(t, nil, settleDelay, settleDelay)
+	pair.startSettling(t, fastSettlementResumption(), settleDelay, settleDelay)
 	project := uniqueProjectKey(t, "STLD")
 	pair.a.createProject(t, project, "Closed issues' documents settle")
 	issue := openClosingAskIssue(t, pair, project, "Settled while closed")
@@ -6757,13 +6777,7 @@ func TestTheRunningServersSettleAClosedIssuesDocument(t *testing.T) {
 		t.Fatalf("the close left the spec owing no settlement, so no settlement on the closed issue has anything to write")
 	}
 	requireAskWithdrawn(t, pair.a, issue.key, issue.askID, "after the close")
-	// Make the closed issue's debt eligible for the next real resumption pass without
-	// waiting for it to age. The test still allows the close's own timer to settle it first.
-	if _, err := pair.database.Pool.Exec(t.Context(), `
-		update doc_settlements_pending set marked_at = now() - interval '2 minutes' where artifact_id = $1
-	`, issue.artifactID); err != nil {
-		t.Fatalf("age the closed issue's pending settlement: %v", err)
-	}
+	agePendingSettlement(t, pair, issue.artifactID)
 
 	pair.waitForNoSettlementOwedWithin(t, issue.artifactID, closedSettlementWithin, "the closed issue's spec")
 	newest := pair.a.newestVersionNumber(t, issue.artifactID)
@@ -6785,7 +6799,7 @@ func TestTheRunningServersSettleAClosedIssuesDocument(t *testing.T) {
 // Bob writes an ask block in his tab on B, and B is killed (SIGKILL) before it settles - B's
 // settle delay is ten minutes - so the settlement the document owes is left to the resumption on
 // A. The pending row is made older than the resumption age (one minute) by SQL rather than by
-// waiting it out, so A's next pass (one a minute) arms it.
+// waiting it out, so A's next pass arms it.
 //
 // Alice edits the document through B after bob's block and before the kill. Without her, the
 // latest edit source the pending row names is bob's, and at this row's first commit a settlement
@@ -6797,7 +6811,7 @@ func TestAnAskBlockKeepsItsAuthorWhenAnotherProcessSettlesIt(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	pair.startSettling(t, nil, 0, 10*time.Minute)
+	pair.startSettling(t, fastSettlementResumption(), 0, 10*time.Minute)
 	project := uniqueProjectKey(t, "ASKA")
 	pair.b.createProject(t, project, "Ask authors across processes")
 	// Created through B, whose own settlement is ten minutes away, so A never loads this
@@ -6817,17 +6831,9 @@ func TestAnAskBlockKeepsItsAuthorWhenAnotherProcessSettlesIt(t *testing.T) {
 	}
 	pair.b.kill(t)
 
-	backdated, err := pair.database.Pool.Exec(context.Background(), `
-		update doc_settlements_pending set marked_at = now() - interval '2 minutes' where artifact_id = $1
-	`, artifactID)
-	if err != nil {
-		t.Fatalf("age the document's pending settlement: %v", err)
-	}
-	if backdated.RowsAffected() != 1 {
+	if !agePendingSettlement(t, pair, artifactID) {
 		t.Fatalf("B left no pending settlement for the document, so there is nothing for A to resume")
 	}
-	// A resumption pass runs once a minute; two and a half minutes is two passes and the settle
-	// delay after the second.
 	const within = 150 * time.Second
 	deadline := time.Now().Add(within)
 	for {
@@ -7200,7 +7206,7 @@ func TestRebuildResumptionQueueAndColdWritesHoldAcrossProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	pair.startSettling(t, nil, 10*time.Minute, 10*time.Minute)
+	pair.startSettling(t, fastSettlementResumption(), 10*time.Minute, 10*time.Minute)
 	project := uniqueProjectKey(t, "MAIN")
 	pair.a.createProject(t, project, "Maintenance across processes")
 
@@ -7253,16 +7259,14 @@ func TestRebuildResumptionQueueAndColdWritesHoldAcrossProcesses(t *testing.T) {
 		_, artifactID := pair.a.createIssueIn(t, project, "Owed and resumed", "before")
 		pair.a.call(t, http.MethodPost, editPath(artifactID), editBody(t, "before", "after", "", false), http.StatusOK)
 		waitForSettlementOwed(t, pair.database, artifactID, true)
-		if _, err := pair.database.Pool.Exec(context.Background(), `
-			update doc_settlements_pending set marked_at = now() - interval '2 minutes' where artifact_id = $1
-		`, artifactID); err != nil {
-			t.Fatalf("age the document's pending settlement: %v", err)
+		if !agePendingSettlement(t, pair, artifactID) {
+			t.Fatal("the document left no pending settlement for the resumer")
 		}
 		// A period is a bucket of the clock (duty.Exclusive, migration 0115), and the row is owed
 		// through the whole of the first bucket that starts after it aged: no settlement runs
-		// inside the row. Each process's resumption ticks once a minute from its own start, so
+		// inside the row. Each process's resumption ticks at the test cadence from its own start, so
 		// each meets that bucket once; what this counts is how many of those meetings resumed it.
-		period := docs.SettlementResumeInterval
+		period := multiprocessResumptionPeriod
 		start := time.Now().Truncate(period).Add(period)
 		end := start.Add(period)
 		t.Logf("counting the resumptions of the document in the period from %s to %s", start.Format(time.TimeOnly), end.Format(time.TimeOnly))

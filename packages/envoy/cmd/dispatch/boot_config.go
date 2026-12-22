@@ -125,6 +125,12 @@ type bootConfig struct {
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
 	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, under the test hooks, sets it.
 	SettleDelay time.Duration
+	// SettlementResumePeriod sets the test cadence of the leased settlement resumer; zero uses
+	// the document service's own period.
+	SettlementResumePeriod time.Duration
+	// StreamKeepPeriod sets the publisher's keeper cadence under test hooks. It does not give
+	// the publisher stream ownership.
+	StreamKeepPeriod time.Duration
 	// MarkWait is how long a mark the browser says it wrote is waited for before the server
 	// answers that the document does not hold it, zero for the document service's own 1 s; only
 	// DISPATCH_TEST_MARK_WAIT, under the test hooks, sets it.
