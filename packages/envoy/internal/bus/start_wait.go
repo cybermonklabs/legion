@@ -65,8 +65,8 @@ func (s streamStep) awaitsApply() bool {
 // its port answering "starting". No shorter bound decides the result: how long an election takes
 // depends on the machine and on the election's own timers.
 //
-// The guard is three times the slowest such wait measured under load, the sizing docs/testing.md
-// gives a bound of this kind. On 2026-11-17, on a dev box with 288 CPUs at a one-minute load of
+// The guard is three times the slowest such wait measured under load.
+// On 2026-11-17, on a dev box with 288 CPUs at a one-minute load of
 // 1,375 to 2,125, fresh three-member clusters of nats-server v2.15.1 were raised and created 64 at a
 // time. In 400 raises of a one-copy bucket to three copies, the stream had a leader and every copy
 // was current at most 5.1 s after the raise was answered, and a create of a three-copy bucket was
