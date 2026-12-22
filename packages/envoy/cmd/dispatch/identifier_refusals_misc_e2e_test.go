@@ -5590,12 +5590,12 @@ func TestMixedBuildPriorStateFindingsFailByName(t *testing.T) {
 	alike := []famMiscTestRow{issue("FMXB-1", "B's seed", "1202")}
 	sharedAlike := []famMiscTestRow{issue("FMXB-1", "B's seed", "952")}
 	for table := range famMiscServingProcessTables {
-		rec, fake = judge(snap(alike, table, process("b-own", "1203")), snap(sharedAlike, table, process("b", "953"), process("h", "900")), issues, famMiscTestSite(table, "processes.go:281"))
+		rec, fake = judge(snap(alike, table, process("b-own", "1203")), snap(sharedAlike, table, process("b", "953"), process("h", "900")), issues, famMiscTestSite(table, "processes.go:275"))
 		if rec != nil || fake.Failed() {
 			t.Errorf("%s's rows, the serving processes' own registrations, must leave the check: %+v %v", table, rec, fake.errors)
 		}
 	}
-	rec, _ = judge(snap(alike, "server_registrations", process("b-own", "1203")), snap(sharedAlike, "server_registrations", process("b", "953"), process("h", "900")), issues, famMiscTestSite("server_registrations", "processes.go:281"))
+	rec, _ = judge(snap(alike, "server_registrations", process("b-own", "1203")), snap(sharedAlike, "server_registrations", process("b", "953"), process("h", "900")), issues, famMiscTestSite("server_registrations", "processes.go:275"))
 	if rec == nil {
 		t.Error("a table no rule names must stay in the check, even holding the same rows")
 	} else {

@@ -1737,21 +1737,21 @@ type identifierGETFraming struct {
 // (api/as_of_answer.go:233-314), so such a query reaches no framed route.
 var identifierFramedRoutes = map[string]string{
 	"/api/v2/settings/delivery":           "api/settings_delivery.go:26,32 getDeliverySettings",
-	"/api/v1/references":                  "api/references.go:112 getReferences",
+	"/api/v1/references":                  "api/references.go:111 getReferences",
 	"/api/v1/projects/{key}/architecture": "api/architecture_tree.go:121 getArchitectureTree",
-	"/api/v2/projects/{key}/architecture": "api/v2_projects.go:350 getArchitectureTreeV2, through getArchitectureTree",
-	"/api/v1/projects/{key}/results":      "api/spec_results.go:261 listSpecCheckResults",
+	"/api/v2/projects/{key}/architecture": "api/v2_projects.go:345 getArchitectureTreeV2, through getArchitectureTree",
+	"/api/v1/projects/{key}/results":      "api/spec_results.go:264 listSpecCheckResults",
 	"/api/v1/delivery/timeline":           "api/delivery.go:191 getDeliveryTimeline",
 	"/api/v2/delivery/timeline":           "api/delivery.go:191 getDeliveryTimeline",
 	"/api/v1/delivery/measures":           "api/delivery_measures.go:62 getDeliveryMeasures",
 	"/api/v2/delivery/measures":           "api/delivery_measures.go:62 getDeliveryMeasures",
 	"/api/v1/delivery/pipeline":           "api/delivery_pipeline.go:71 getDeliveryPipeline",
 	"/api/v2/delivery/pipeline":           "api/delivery_pipeline.go:71 getDeliveryPipeline",
-	"/api/v1/me/replies":                  "api/replies.go:603 listMyReplies",
-	"/api/v2/me/threads":                  "api/v2_logs.go:588 listMyThreadsV2",
-	"/api/v2/asks":                        "api/v2_asks.go:741,769 listAsksV2",
-	"/api/v1/agents/states":               "api/agents.go:283 listAgentStates",
-	"/api/v2/agents/states":               "api/agents.go:283 listAgentStates",
+	"/api/v1/me/replies":                  "api/replies.go:601 listMyReplies",
+	"/api/v2/me/threads":                  "api/v2_logs.go:591 listMyThreadsV2",
+	"/api/v2/asks":                        "api/v2_asks.go:770,798 listAsksV2",
+	"/api/v1/agents/states":               "api/agents.go:284 listAgentStates",
+	"/api/v2/agents/states":               "api/agents.go:284 listAgentStates",
 }
 
 // identifierFramedRoute is the pattern of the framed route (identifierFramedRoutes) a request
@@ -3911,7 +3911,7 @@ func TestIdentifierClockWitnessesRejectUnalignedValues(t *testing.T) {
 			t.Fatalf("answers of 2,048 and 2,049 bytes, each framed as its own bytes give it, did not compare: %v", result.Differences)
 		}
 		if !slices.ContainsFunc(result.Bindings, func(b identifierBindingRecord) bool {
-			return b.Kind == "derived-get-framing" && strings.HasPrefix(b.Source, "left GET /api/v2/asks (api/v2_asks.go:741,769 listAsksV2) wire-bytes=2048 ") &&
+			return b.Kind == "derived-get-framing" && strings.HasPrefix(b.Source, "left GET /api/v2/asks (api/v2_asks.go:770,798 listAsksV2) wire-bytes=2048 ") &&
 				strings.Contains(b.Source, "within-30-bytes-of-2048")
 		}) {
 			t.Fatalf("the framing audit does not name the left answer's bytes and their nearness to the buffer: %+v", result.Bindings)
@@ -19044,7 +19044,7 @@ func identifierCommentSendsApart(method, path string) []identifierConcurrentCall
 			{http.MethodGet, "/v1/roles/"}, {http.MethodGet, "/v1/registry/"},
 			{http.MethodPost, "/v1/messages/send"}, {http.MethodPost, "/v1/messages/publish"},
 		},
-		Source: "internal/dispatch/api comment_create.go:1246 queues the mention sends a goroutine of comment_mention_sender.go:451 serves, beside write_recipients.go:274's interests reads in the answer",
+		Source: "internal/dispatch/api comment_create.go:1254 queues the mention sends a goroutine of comment_mention_sender.go:451 serves, beside write_recipients.go:272's interests reads in the answer",
 	}}
 }
 
@@ -19066,7 +19066,7 @@ func identifierAskRewriteRunApart(method, path string) []identifierConcurrentCal
 		Log: "listener", Method: http.MethodGet, PathPrefix: "/v1/interests/", Query: "subject", Apart: true,
 		Beside:    []identifierCallKind{{http.MethodGet, "/v1/registry/"}},
 		SameKinds: true,
-		Source:    "internal/dispatch/api ask_rewrite.go:204 starts the run whose side question reads the registry (rewrite_define.go:55), beside write_recipients.go:274's interests reads in the answer",
+		Source:    "internal/dispatch/api ask_rewrite.go:223 starts the run whose side question reads the registry (rewrite_define.go:54), beside write_recipients.go:272's interests reads in the answer",
 	}}
 }
 
@@ -19132,7 +19132,7 @@ var identifierStartReadingApart = identifierConcurrentCalls{
 	Pass:   []identifierCallIdentity{{Method: http.MethodGet, Path: "/installation/repositories", Query: "page=1&per_page=100", WQuery: "per_page=100&page=1"}},
 	Mint:   identifierInstallationMint,
 	Grant:  identifierInstallationGrant,
-	Source: "cmd/dispatch/startup_github_loops.go:239 starts the launched process's rate reading (ratereading.go:168, :345, :366, :461, :438, :377) beside the window's pass, which shares its installation list (delivery/github_prs.go:447, cireconcile/apps.go:52) and App read (prclose/records.go:214), and whose refused mints forget the grant the other's next mint reads (githubapp/client.go:1367-1369, :1273-1292), at B e8e1d26b and H",
+	Source: "cmd/dispatch/startup_github_loops.go:239 starts the launched process's rate reading (ratereading.go:168, :345, :366, :461, :438, :377) beside the window's pass, which shares its installation list (delivery/github_prs.go:447, cireconcile/apps.go:52) and App read (prclose/records.go:214), and whose refused mints forget the grant the other's next mint reads (githubapp/client.go:1365-1367, :1271-1290), at B da72fb0f and H",
 }
 
 // identifierInstallationMint is the call that mints an installation token (githubapp/client.go:1333
@@ -19178,7 +19178,7 @@ func (p identifierPartialRow) owns(path string) bool {
 
 // identifierPartialCompletionsSource cites the code that completes a pass's partial rows at once,
 // and that orders their delivery_changes rows as they commit.
-const identifierPartialCompletionsSource = "delivery/reconcile.go:631 completes each partial row through boundedFanOut (:587-600) at reconcilePartialConcurrency 8 (:612) at H, :644 (:600-613, :625) at B 9021eea7, :630 (:586-599, :611) at W 6cece6d2; each completion's delivery_changes row draws its seq under the change log's lock as its transaction commits (store/migrations/0100_delivery_changes.up.sql:31-38, delivery/changes.go:76-80, the same at W, B and H)"
+const identifierPartialCompletionsSource = "delivery/reconcile.go:631 completes each partial row through boundedFanOut (:587-600) at reconcilePartialConcurrency 8 (:612) at H, :644 (:600-613, :625) at B da72fb0f, :630 (:586-599, :611) at W 6cece6d2; each completion's delivery_changes row draws its seq under the change log's lock as its transaction commits (store/migrations/0100_delivery_changes.up.sql:31-38, delivery/changes.go:76-80, the same at W, B and H)"
 
 // identifierGroupPartialCompletions answers calls, one side's GitHub log, with the calls each row of
 // rows owns (identifierPartialRow.owns) taken out and put back, at the first of them, as one group
