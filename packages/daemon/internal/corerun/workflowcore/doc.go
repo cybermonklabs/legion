@@ -29,8 +29,9 @@
 //   - SignOffs and the synthetic acceptance completions share one read (record.SignOffsOf).
 //     The apply keeps the original database timestamp for an exact ClearSignOff, not the core's
 //     millisecond projection. Save writes surviving new marks and never recreates a consumed mark.
-//   - Task.RetroOpened: the exact task's retro at the issue's generation (record.RetroOfTask);
-//     an ended retro still counts as opened.
+//   - Task.RetroOpened: the exact task's retro at the issue's generation, from one read of the
+//     run's task retros per load (record.RetrosOfRun), made only where a line walks the retro
+//     beside its merge; an ended retro still counts as opened.
 //   - Owner (record.ReadOwnerWalk; none where the walk ends at a key that makes no claim token),
 //     OwnArchitect (record.OwnerClaim), Lingers (record.TreeLingers),
 //     Attests (the stored plan), CloseHeld
