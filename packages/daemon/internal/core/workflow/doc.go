@@ -661,6 +661,17 @@
 // place, Pass rises by one, the place is entered moved back with the move's reason, and notice
 // (phase-finished) tells Owner as a move on does. So every fail has a place to return to, and no
 // task stops. The core counts no review round: the record's counts are the engine's.
+// To run again a step that failed before its implementation (R24): a fail of a step of T that
+// attests T's own task before T's last step of the type implementation writes Verdict fail on its
+// row. A pass of T's last step, once its head is recorded, and a pass of such a step's run again,
+// enter the first such step whose row holds a failed completion, or whose evidence of T is no pass
+// at T's PassedHead (rerunOwed), not moved back, no Pass counted, with the pass's report and
+// rerunWords as its reason, mooting what is owed at T's place and ending the passed run; a run
+// again that passes with none owed puts T back at its last step, and the move on goes on from
+// there. A run again is T at such a step entered not moved back while its last step's row holds a
+// completion (rerunning); its fail that names no step returns to T's last implementation step as a
+// return does. Such a step attests T (attestedInputs) where T stands at it with a PassedHead, or
+// where it left evidence of T, so its pass counts at the passed head and the gate waits for it.
 // To return the inputs: T waits for attestation, and for each input its evidence of the step's
 // entry failed, the tasks that need that input are told its failed head where its work is not on
 // main (tell, marked in Told under "attestation-input-told" so it is told once; merged work failed is

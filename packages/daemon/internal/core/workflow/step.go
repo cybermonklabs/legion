@@ -285,10 +285,15 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 // and ends its run where the task was not already waiting for attestation (passAttested, the
 // engine's waitAttestation). A task that moves on, or finishes, leaves its place: each start still
 // owed to it there is mooted, no longer wanted, before the move writes it, so no obligation
-// outlives its task's standing.
+// outlives its task's standing. A pass of the task's last step, or of a run again of a step that
+// failed before its implementation, first runs again each such step it still owes (rerunEarly,
+// R24).
 func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRecord) {
 	if worked.Result == "" {
 		worked.Result = ResultPassed
+	}
+	if st.rerunEarly(ti, carried, ended, worked) {
+		return
 	}
 	waited := st.s.Tasks[ti].Wait == WaitAttestation
 	if st.passAttested(ti) {
@@ -319,8 +324,12 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // already waiting for attestation. That comes before returnPlace. A step that attests its own task
 // with no step of the type implementation before it returns nothing either (goesOn): the task goes
 // on to its next place, entered with the fail's report and reason, no pass counted, and the failed
-// run ends failed, returning nowhere. The core counts no review round: the record's counts are the
-// engine's.
+// run ends failed, returning nowhere. A fail of such a step in its run again after the task's last
+// step passed (rerunning, R24: "Each failure of that step in such a run again counts as one return")
+// that names no step is a return to the task's last step of the type implementation, a pass
+// counted. Either fail records the fail on the step's row (Verdict fail), which the next pass of the
+// last step reads as a run again owed (rerunEarly). The core counts no review round: the record's
+// counts are the engine's.
 //
 // returnPlace always names a place, t.At or one before it, since a fail is a report of a step its
 // task stands at; returnWork keeps target != 0 as a precondition it does not reach. A move to
@@ -342,8 +351,20 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	if target == 0 {
 		return
 	}
-	back := !goesOn(st.s, t, returnTo, target)
-	if !back {
+	// A fail of a step that attests its own task before its implementation records the fail on its
+	// row, so the last step's pass runs it again (rerunEarly), whatever its role reports as its verdict.
+	if earlyAttesting(st.s, t, t.At) {
+		if row := rowAt(st.s.Rows, t.ID, t.At, t.Line[t.At-1].Role); row.Verdict != VerdictFail {
+			row.Verdict = VerdictFail
+			st.s.Rows = putRow(st.s.Rows, row)
+		}
+	}
+	again := returnTo == 0 && rerunning(st.s, t)
+	back := again || !goesOn(st.s, t, returnTo, target)
+	switch {
+	case again:
+		target = lastImplementation(t)
+	case !back:
 		target = t.At + 1
 	}
 	if target != t.At {
@@ -372,6 +393,89 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 // is t.At, where the report names no step, exactly where that scan found none.
 func goesOn(s State, t Task, returnTo, target int64) bool {
 	return s.Attests && returnTo == 0 && target == t.At && implements(t) && isStepPlace(t, t.At) && t.Line[t.At-1].Attests
+}
+
+// earlyAttesting says whether the step at place p of t attests t's own task before its last step of
+// the type implementation (R24): the plan attests, t implements, and the step is a step place that
+// attests (LineStep.Attests) standing before that step.
+func earlyAttesting(s State, t Task, p int64) bool {
+	return s.Attests && implements(t) && isStepPlace(t, p) && t.Line[p-1].Attests && p < lastImplementation(t)
+}
+
+// failedEarly says whether the early attesting step at place p of t last failed: its row holds a
+// completion with the verdict fail, which returnWork writes on it.
+func failedEarly(s State, t Task, p int64) bool {
+	row := rowAt(s.Rows, t.ID, p, t.Line[p-1].Role)
+	return row.Completed != 0 && row.Verdict == VerdictFail
+}
+
+// rerunning says whether t stands at a run again of an early attesting step (R24): its last step's
+// row holds a completion, and the run at its place was entered with no move back, as only
+// rerunEarly enters a step before the last one once that step completed.
+func rerunning(s State, t Task) bool {
+	if !earlyAttesting(s, t, t.At) {
+		return false
+	}
+	last := stepCount(t)
+	if rowAt(s.Rows, t.ID, last, t.Line[last-1].Role).Completed == 0 {
+		return false
+	}
+	run, ok := latestRunAt(s.Runs, t.ID, t.At)
+	return ok && !run.MovedBack
+}
+
+// rerunOwed is the first early attesting step of t that owes a run again at t's passed head (R24):
+// it last failed, or it attests t and its evidence of t is no pass at that head; 0 where none does.
+func rerunOwed(s State, t Task) int64 {
+	for p := int64(1); p < lastImplementation(t); p++ {
+		if !earlyAttesting(s, t, p) {
+			continue
+		}
+		if failedEarly(s, t, p) {
+			return p
+		}
+		if a, ok := evidenceOf(s.Evidence, t.ID, t.ID, p); ok && (a.SourceHead != t.PassedHead || a.Verdict != VerdictPass) {
+			return p
+		}
+	}
+	return 0
+}
+
+// rerunEarly runs again each step of the task at index ti that failed before its implementation
+// (R24: "It runs again once the last step of the task passed"), and answers whether it moved the
+// task. Where the task's last step passed, the head of that pass is recorded first
+// (recordPassHead), since the run again checks the task at its passed head; where a run again
+// passed, the next such step owed is run. Either enters the step owed (rerunOwed) not moved back,
+// counting no return, with the report of the pass and rerunWords, after mooting what is owed at the
+// place the task leaves, and ends the passed run. A run again that passes with none owed after it
+// puts the task back at its last step and answers false, so moveOn's own move takes the task past
+// that step as its pass did, through the merge's gate where the task merges.
+func (st *stepping) rerunEarly(ti int, carried Handoff, ended Notice, worked StepRecord) bool {
+	t := st.s.Tasks[ti]
+	last := stepCount(t)
+	again := rerunning(st.s, t)
+	if !again && (t.At != last || !implements(t) || !st.s.Attests) {
+		return false
+	}
+	if !again {
+		st.recordPassHead(ti)
+		t = st.s.Tasks[ti]
+	}
+	owed := rerunOwed(st.s, t)
+	if owed == 0 {
+		if again {
+			st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
+			t.At, t.Wait = last, ""
+			st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		}
+		return false
+	}
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
+	t.At, t.Wait = owed, ""
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.enter(t, false, carried, rerunWords(t.PassedHead), ended)
+	st.emit(Effect{Kind: EffectEndStep, Step: worked})
+	return true
 }
 
 // returnPlace is the place a fail of t's step at its place returns the work to: returnTo, where the

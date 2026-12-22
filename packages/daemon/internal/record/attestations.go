@@ -63,8 +63,11 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 // of the type implementation (StepOfPlace of the retro) is behind it, or the resolved needs of a
 // task with no implementation. A testing or review step before that step, such as a deployment's
 // critic before the implementer, reads no implementation of its task yet, whose passed head the
-// last implementation step records, so it attests nothing. The immutable run flag is the only
-// mode selector.
+// last implementation step records, so its ordinary run attests nothing. Where the task stands at
+// such a step with its passed head recorded, the step runs once the implementation passed (R24:
+// a failed step that attests its own task runs again once the task's last step passed), so it
+// reads the task's own implementation at that head, as the workflow core's attestedInputs says.
+// The immutable run flag is the only mode selector.
 func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
@@ -74,12 +77,19 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 		return nil
 	}
 	if p.Implements(task) {
-		if last, _ := StepOfPlace(p.Steps[task], TaskPlace{Kind: PlaceRetro}); position < last.Position {
+		if last, _ := StepOfPlace(p.Steps[task], TaskPlace{Kind: PlaceRetro}); position < last.Position && !p.runsAfterImplementation(task, position) {
 			return nil
 		}
 		return []string{task}
 	}
 	return p.ImplementationInputs(task)
+}
+
+// runsAfterImplementation says whether task stands at the step at position with its passed head
+// recorded: a run of a step before its last implementation step once that step passed (R24).
+func (p *StoredPlan) runsAfterImplementation(task string, position int) bool {
+	row, ok := p.TaskOf(task)
+	return ok && row.PassedHead != "" && row.Place == TaskPlace{Kind: PlaceStep, Position: position}
 }
 
 // PlanAttesters is, for each task of p, the steps whose attested inputs hold it (AttestedInputs,
