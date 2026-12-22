@@ -83,6 +83,7 @@ go_test(
         "unreadable_key_set_test.go",
         "whoami_test.go",
         "write_attempts_test.go",
+        "write_mount_attempts_test.go",
     ],
     embed = [":routes"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
@@ -93,6 +94,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",

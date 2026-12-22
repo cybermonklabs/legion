@@ -853,8 +853,11 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	if r.ctx.Sessions != nil {
 		if err := r.ctx.Sessions.RevokeSessions(req.Context(), email); err != nil {
 			r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
-			slog.Warn("dispatch: revoke sessions failed", "email", email, "error", err)
-			writeCodeError(w, http.StatusInternalServerError, "revoke session", codeSessionFailed)
+			answer, conflict := api.WriteMountFailure(w, req, err)
+			if !conflict {
+				slog.Warn("dispatch: revoke sessions failed", "email", email, "error", err)
+			}
+			writeCodeError(answer, http.StatusInternalServerError, "revoke session", codeSessionFailed)
 			return
 		}
 	}
@@ -948,8 +951,11 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	if database := r.ctx.apiDeps.Store; database != nil {
 		restricted, err := api.RestrictedMember(req.Context(), database, login)
 		if err != nil {
-			slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", err)
-			writeCodeError(w, http.StatusInternalServerError, "the GitHub proxy could not read what kind of member its caller is", apicode.InternalError.Name())
+			answer, conflict := api.WriteMountFailure(w, req, err)
+			if !conflict {
+				slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", err)
+			}
+			writeCodeError(answer, http.StatusInternalServerError, "the GitHub proxy could not read what kind of member its caller is", apicode.InternalError.Name())
 			return
 		}
 		if restricted {

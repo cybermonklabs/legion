@@ -76,13 +76,23 @@ const revokeSessionsSQL = `
 `
 
 // RevokeSessions advances the user's generation, invalidating every previously
-// issued signed browser cookie for that login.
+// issued signed browser cookie for that login. It writes in a transaction of its own: a write
+// attempt records a bare write as durable before it is sent (store's bareStatement), so only a
+// conflict PostgreSQL answers inside a transaction leaves the attempt free to run again.
 func (s *PgSessionStore) RevokeSessions(ctx context.Context, login string) error {
 	if s == nil || s.pool == nil {
 		return errors.New("revoke sessions: Postgres pool required")
 	}
-	if _, err := s.pool.Exec(ctx, revokeSessionsSQL, login); err != nil {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin the revoke of a login's sessions: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, revokeSessionsSQL, login); err != nil {
 		return fmt.Errorf("revoke a login's sessions: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the revoke of a login's sessions: %w", err)
 	}
 	return nil
 }

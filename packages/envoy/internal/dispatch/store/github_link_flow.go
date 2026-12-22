@@ -74,10 +74,18 @@ func (s *GitHubConnections) StartLink(ctx context.Context, nonce, person string,
 // ClaimLink takes the link flow nonce for its completion by person's principal: one statement
 // marks the row consumed, so a second completion of the same flow, on any process, finds it taken.
 // A row of another person or principal, one created lifetime ago or longer, one already consumed
-// and one an unlink deleted are not taken (ErrGitHubLinkNotPending).
+// and one an unlink deleted are not taken (ErrGitHubLinkNotPending). It writes in a transaction of
+// its own: a write attempt records a bare write as durable before it is sent (bareStatement), so
+// only a conflict PostgreSQL answers inside a transaction leaves the completion free to run again,
+// which it may, since nothing has gone to GitHub yet.
 func (s *GitHubConnections) ClaimLink(ctx context.Context, nonce, person string, principal auth.Principal, lifetime time.Duration) (GitHubLinkClaim, error) {
 	claim := GitHubLinkClaim{Nonce: nonce, Principal: principal}
-	err := s.pool.QueryRow(ctx, `update github_pending_links set consumed_at = clock_timestamp()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return GitHubLinkClaim{}, fmt.Errorf("begin the take of the GitHub link flow: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	err = tx.QueryRow(ctx, `update github_pending_links set consumed_at = clock_timestamp()
 		where nonce = $1 and person = $2 and issuer = $3 and subject = $4 and consumed_at is null
 		and created_at > clock_timestamp() - make_interval(secs => $5)
 		returning connection_generation, consumed_at`,
@@ -87,6 +95,9 @@ func (s *GitHubConnections) ClaimLink(ctx context.Context, nonce, person string,
 	}
 	if err != nil {
 		return GitHubLinkClaim{}, fmt.Errorf("take the GitHub link flow: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return GitHubLinkClaim{}, fmt.Errorf("commit the take of the GitHub link flow: %w", err)
 	}
 	return claim, nil
 }

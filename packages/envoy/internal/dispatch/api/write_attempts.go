@@ -43,7 +43,7 @@ func registerWriteAttemptCounters(registry *metrics.Registry) (retried, conflict
 // wrapWriteMount also serves prefixes, for which the router does not name a method in its mount.
 func (s *server) wrapWriteMount(method, pattern string, handler http.HandlerFunc) http.HandlerFunc {
 	if method != "" {
-		return s.writeAttempts(method, pattern, jsonBodyLimit, nil, handler)
+		return s.writeAttempts(method, pattern, jsonBodyLimit, nil, handler, true)
 	}
 	writes := make(map[string]http.HandlerFunc, len(writeMethods))
 	for _, method := range writeMethods {
@@ -56,6 +56,24 @@ func (s *server) wrapWriteMount(method, pattern string, handler http.HandlerFunc
 		}
 		handler(w, r)
 	}
+}
+
+// WriteMountFailure hands err, a store failure that a write mounted outside the API table
+// (Background.WrapWriteMount) answers itself, to the request's write attempt, as writeHandlerError
+// does for the table's routes. It answers the writer the mount writes that answer through, which
+// records the status the mount answers, and whether err is a conflict PostgreSQL returned to the
+// attempt itself (store.Attempt.RefusedWith): a 5xx answered through the writer to such a conflict
+// runs the mount again, while nothing the attempt did is durable, and ends in 503 WRITE_CONFLICT
+// after maxWriteAttempts. The runner logs such a conflict, so a mount that logs its own failures
+// need log one only where the answer is false. Outside a write attempt, as on a mount's read, it
+// answers w and false.
+func WriteMountFailure(w http.ResponseWriter, r *http.Request, err error) (http.ResponseWriter, bool) {
+	answer, _ := r.Context().Value(answeredWriteErrorKey{}).(*answeredWriteError)
+	if answer == nil {
+		return w, false
+	}
+	ownConflict := store.AttemptFrom(r.Context()).RefusedWith(err)
+	return errorStatusWriter{ResponseWriter: w, answer: answer, err: err, ownConflict: ownConflict}, ownConflict
 }
 
 type keyedAttemptsKey struct{}
@@ -204,8 +222,11 @@ func (b *writeAttemptBody) refusal(limit routeBodyLimit) error {
 // handler reads it, up to the route's limit (writeAttemptBody): the first 1 MiB
 // (keyedBodyInMemory) in memory and the rest in a temporary file removed when the request ends. A
 // JSON body that the /api/v2 decoder already read is reused as it is. An attempt whose read of
-// the body failed or passed the route's limit is not run again.
-func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, decoder *v2Decoder, handler http.HandlerFunc) http.HandlerFunc {
+// the body failed or passed the route's limit is not run again. It answers the body's refusal,
+// unless the route is a mount outside the API table (mount) whose own answer refuses with
+// something other than the attempt's own conflict: that answer stands with its headers, such as a
+// link completion's deletion of its flow cookie.
+func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, decoder *v2Decoder, handler http.HandlerFunc, mount bool) http.HandlerFunc {
 	label := [2]string{"route", method + " " + pattern}
 	s.writeAttemptsRetried.Declare(label)
 	s.writeConflicts.Declare(label)
@@ -270,6 +291,10 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 				// 401, do not replace an answer that already reached the client, and keep the
 				// answer of an attempt that made something durable, which a handler can do
 				// after its read failed (a multipart parse that ended on the failing read).
+				if mount && status >= http.StatusBadRequest && !answered.conflict(status) {
+					answer.deliver()
+					return
+				}
 				s.writeHandlerError(w, r, live.refusal(limit))
 				return
 			}

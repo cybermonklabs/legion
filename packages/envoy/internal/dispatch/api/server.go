@@ -1002,7 +1002,9 @@ func (s *server) background() Background {
 // Background is the work a registered server does beside answering its requests, for the process
 // that serves it to drive.
 type Background struct {
-	// WrapWriteMount runs writes mounted outside the API table with the same attempt rules.
+	// WrapWriteMount runs writes mounted outside the API table with the same attempt rules,
+	// except that a mount whose body cannot be read keeps its own refusal unless that refusal is
+	// the attempt's own conflict (writeAttempts).
 	// An empty method names a prefix that accepts more than one method.
 	WrapWriteMount func(method, pattern string, handler http.HandlerFunc) http.HandlerFunc
 	// Wait is the wait Register describes, for shutdown.
@@ -1483,7 +1485,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		handler = s.readV2Upload(decoder, handler)
 	}
 	if writeMethod(route.Method) {
-		handler = s.writeAttempts(route.Method, route.Pattern, route.bodyLimit(), decoder, handler)
+		handler = s.writeAttempts(route.Method, route.Pattern, route.bodyLimit(), decoder, handler, false)
 		if route.Auth == authAny || route.Auth == authBearer {
 			handler = s.resolveCallerBeforeWriteAttempts(handler)
 		}

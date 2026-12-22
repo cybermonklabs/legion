@@ -50,7 +50,7 @@ func (refusingAttemptTx) Exec(context.Context, string, ...any) (pgconn.CommandTa
 func (refusingAttemptTx) Rollback(context.Context) error { return nil }
 
 func testAttempt(s *server, handler http.HandlerFunc) http.HandlerFunc {
-	return s.writeAttempts(http.MethodPost, "/writes", uploadBodyLimit, nil, handler)
+	return s.writeAttempts(http.MethodPost, "/writes", uploadBodyLimit, nil, handler, false)
 }
 
 func TestAnAnswerThatLeftItsAttemptStandsWithNoSecondAttempt(t *testing.T) {
@@ -370,7 +370,7 @@ func TestEachAttemptStartsFromTheRequestAsItArrived(t *testing.T) {
 			if decoder != nil {
 				h = s.readV2Upload(decoder, h)
 			}
-			run := s.writeAttempts(http.MethodPost, "/writes", limit, decoder, h)
+			run := s.writeAttempts(http.MethodPost, "/writes", limit, decoder, h, false)
 			if decoder != nil {
 				run = s.readV2Query(decoder, s.readV2Body(decoder, run))
 			}
@@ -478,7 +478,7 @@ func TestAWriteThatLandedKeepsItsAnswerWhenItsBodyReadFails(t *testing.T) {
 					store.AttemptFrom(r.Context()).RecordDurable("the create committed")
 				}
 				w.WriteHeader(http.StatusCreated)
-			})
+			}, false)
 			body := io.MultiReader(strings.NewReader(`{"title":"landed"}`), iotest.ErrReader(io.ErrUnexpectedEOF))
 			response := httptest.NewRecorder()
 			run(response, httptest.NewRequest(http.MethodPost, "/writes", body))
