@@ -315,9 +315,9 @@ func TestARetagOfASecretWhoseStoredOwnersAreMalformedNamesTheMalformedTag(t *tes
 		commas := typeTaggedSecret("APP_KEY")
 		commas.Tags[policy.TagGitHubOwners] = "acme-org,ada"
 		putSecret(t, store, commas)
-		_, stderr, code := runSecretOn(t, store.stores(), "retag", "APP_KEY", "--tier", "human")
+		_, stderr, code := runSecretOn(t, store.stores(), "retag", "APP_KEY", "--type", policy.TypeGitHubApp)
 		if code != exitUsageError || !strings.Contains(stderr, policy.ReasonGitHubOwnersMalformed) || strings.Contains(stderr, policy.ReasonGitHubOwnersMissing) {
-			t.Fatalf("retag --tier human: exit %d stderr %q; want a usage error naming %s, not %s", code, stderr, policy.ReasonGitHubOwnersMalformed, policy.ReasonGitHubOwnersMissing)
+			t.Fatalf("retag --type %s: exit %d stderr %q; want a usage error naming %s, not %s", policy.TypeGitHubApp, code, stderr, policy.ReasonGitHubOwnersMalformed, policy.ReasonGitHubOwnersMissing)
 		}
 		if writes := store.tagWrites(); writes != 0 {
 			t.Fatalf("the refused retag made %d tag writes, want none", writes)

@@ -115,6 +115,7 @@ func TestGCPSecretCreateTheStoreRefusesAsksForNoValue(t *testing.T) {
 // asks the broker to reread the name once.
 func TestGCPSecretCreateThatStoresNoValueLeavesNoSecret(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	ordinaryTags := []string{"--owner", "me", "--tier", "agent"}
 	for _, row := range []struct {
 		name   string
 		stdin  string
@@ -123,10 +124,10 @@ func TestGCPSecretCreateThatStoresNoValueLeavesNoSecret(t *testing.T) {
 		code   int
 		want   string
 	}{
-		{"an empty value", "", "", nil, exitUsageError, "the value is read from standard input, which was empty"},
+		{"an empty value", "", "", ordinaryTags, exitUsageError, "the value is read from standard input, which was empty"},
 		{"a value its type refuses", "not an App key", "", []string{"--type", policy.TypeGitHubApp, "--github-owners", "acme-org"}, exitUsageError,
 			"the broker refuses this value as a github-app secret's"},
-		{"a value the store refuses", "shh", "AddSecretVersion", nil, 1, "PermissionDenied"},
+		{"a value the store refuses", "shh", "AddSecretVersion", ordinaryTags, 1, "PermissionDenied"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
@@ -139,7 +140,7 @@ func TestGCPSecretCreateThatStoresNoValueLeavesNoSecret(t *testing.T) {
 			broker := startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 			useStdin(t, row.stdin)
 
-			_, stderr, code := runSecretOn(t, stores, append([]string{"create", "NEW_TEST", "--owner", "me", "--tier", "agent"}, row.args...)...)
+			_, stderr, code := runSecretOn(t, stores, append([]string{"create", "NEW_TEST"}, row.args...)...)
 			if code != row.code || !strings.Contains(stderr, row.want) || strings.Contains(stderr, "an empty secret named") {
 				t.Fatalf("exit %d, stderr %q; want %d naming %q and no secret left in the store", code, stderr, row.code, row.want)
 			}
