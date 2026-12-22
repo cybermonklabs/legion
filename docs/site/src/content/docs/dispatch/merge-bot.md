@@ -215,7 +215,7 @@ pull request as a subject of a check CI proves, the answer it read from GitHub d
 not the snapshot. The routes, `?at=` included, read check runs from GitHub.
 
 Each step that read results for the window's judgements logs
-`dispatch: merge bot: read the issues' results` with `reads`, `failed`, `ci_reads`, `ci_heads` and
+`dispatch: merge bot: read the issues' results` with `repo`, `reads`, `failed`, `ci_reads`, `ci_heads` and
 `issues`. It counts those reads, one for each pull request with an issue that Ready passed in a
 judgement and whose design gate, where the bot reads one, reads open. It counts neither the read
 when a staging run ends nor the landing's read again before each merge. `ci_heads` is the number
@@ -346,8 +346,9 @@ that did not test it.
 
 The reader finds a failed job's file only in an artifact named `bazel-failed-<check run id>` that
 holds `failed-targets.json`. `ci.yaml`'s test legs upload it on a merge group and on the bot's
-staging run, after a failed verdict (`.github/ci-notes/ci-job-test-arm64.md`, "The failed
-targets"); a red run with no such file has an unknown cause. Flaky-test retries need each failed target's input
+staging run, from a step that runs once an earlier step of the leg has failed (`failure()`;
+`.github/ci-notes/ci-job-test-arm64.md`, "The failed targets"). Without that file from each failed
+job, a red run's cause is unknown: the group splits, and a one-unit group ends `unknown`. Flaky-test retries need each failed target's input
 keys in that file and `main`'s flaky-test record as well, and neither has a producer yet. Cancelled
 and setup-only work runs again without the file, since the job listing alone shows those.
 
@@ -399,8 +400,8 @@ Setup classification uses known workflow
 step identities, plus that job's artifact evidence. They include the runner's own steps, which no
 workflow names: `Set up job`, `Initialize containers` (where it starts the job's services and logs in
 to their image registry), `Stop containers`, `Complete job`, and each `Post <step>`, the cleanup half
-of a setup step. They also include the uploads of evidence earlier steps wrote, `Keep this leg's
-evidence` and `Upload the go test events`, which GitHub's artifact service fails. A job failed in
+of a setup step. They also include the upload of evidence earlier steps wrote, `Keep this leg's
+evidence`, which GitHub's artifact service fails. A job failed in
 setup when its first failed step is a setup step. When the job's work ran before that step, as a
 Bazel leg's test step does (it records the tests' status and passes), the setup step is the failure
 only if no step after it failed: a red leg whose upload also failed still fails in `Judge this leg`,

@@ -277,8 +277,8 @@ export type RenderedMarkdownOptions = {
   pictures?: "block" | "inline";
   /** The surface's last pass over its rendered element (`DecorateMarkdown`); none by default. */
   decorate?: DecorateMarkdown;
-  /** Called after each render lands; none by default. */
-  onRendered?: () => void;
+  /** Called after each paint lands, with whether it was for the latest committed render. */
+  onRendered?: (current: boolean) => void;
   /** Whether to report the references each paint drew its portals from (`drawnReferences`), and,
    *  when turned on, those of the last paint at once; off by default. Only a body on a page that
    *  gathers its reads waits on it (`MarkdownBody`). */
@@ -689,7 +689,9 @@ export function useRenderedMarkdown(
 ): RenderedMarkdown {
   const preserving = buildInSlices !== undefined;
   const onRenderedRef = useRef(onRendered);
-  onRenderedRef.current = onRendered;
+  useLayoutEffect(() => {
+    onRenderedRef.current = onRendered;
+  }, [onRendered]);
   const tracksDrawn = useRef(tracksDrawnReferences);
   tracksDrawn.current = tracksDrawnReferences;
   const Card = useContext(TextAskCard);
@@ -826,7 +828,9 @@ export function useRenderedMarkdown(
             listener(element);
           }
         }
-        if (runner === undefined || preservingPaint.current === runner) onRenderedRef.current?.();
+        if (runner === undefined || preservingPaint.current === runner) {
+          onRenderedRef.current?.(!owed());
+        }
       };
       if (engine === undefined || parsed === undefined) {
         painted.current = undefined;
