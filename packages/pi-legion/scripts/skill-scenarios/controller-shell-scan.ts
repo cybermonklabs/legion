@@ -23,10 +23,10 @@ export interface ShellWord {
   // nesting cutoff.
   split?: true;
   // The word can expand to no word at all, so the shell can run the next word as the command
-  // instead (canExpandToNoWord reads the same test). Each part of it is then one of these: an
-  // unquoted expansion that can give no text, which no process substitution, arithmetic
-  // expansion that bash cannot run as commands (mayRunAsCommands), count (COUNT_PARAMETER), `$#`,
-  // `$?` or `$$` is; a double-quoted part, also `$"..."`, that holds one or more list expansions
+  // instead. Each part is then one of these: an unquoted expansion that can give no text, which
+  // no process substitution, arithmetic expansion that bash cannot run as commands
+  // (mayRunAsCommands), count (COUNT_PARAMETER), `$#`, `$?` or `$$` is; a double-quoted part,
+  // also `$"..."`, that holds one or more list expansions
   // that can give no word (VANISHING_LIST, INDIRECT_LIST) and no text, count or default with text
   // (DEFAULT_OPERATOR); or a brace expansion each of whose alternatives can vanish
   // (#vanishingBrace). A brace, also a sequence one (`{a..c}`), that joins an unquoted `$name` or
@@ -127,15 +127,6 @@ export interface ShellScript {
   nullglob?: true;
 }
 
-/** A command of a fragment past the nesting bound (flatCommands): its words, the targets of its
- * here-strings, which a shell that reads its stdin reads as commands, and whether a `|` or `|&`
- * sends its output to the next command. */
-export interface FlatCommand {
-  words: ShellWord[];
-  inputs: ShellWord[];
-  piped: boolean;
-}
-
 interface CompoundFrame {
   close: string;
   casePhase?: "selector" | "in" | "arm" | "pattern" | "body";
@@ -205,9 +196,6 @@ const ANSI_CHARACTERS: Readonly<Record<string, string>> = {
 };
 
 // $'...' uses ANSI-C rules, including \cX control letters and up to three octal digits.
-// echo -e and printf %b stop at \c; echo requires \0 before up to three octal digits, while
-// %b also accepts \nnn. printf's format keeps \c literal and takes at most three octal digits.
-// Only ANSI-C strings and printf's format remove the backslash from \', \" and \?.
 function ansiText(source: string): string {
   return source.replace(ANSI_ESCAPE, (match, octal, hex, shortUnicode, unicode, control, char) => {
     if (control !== undefined) return String.fromCharCode(control.toUpperCase().charCodeAt(0) & 31);
@@ -233,33 +221,6 @@ function escapedCodePoint(
   return code <= 0x10ffff ? String.fromCodePoint(code) : UNKNOWN_WORD;
 }
 
-const PRINTED_ESCAPES = {
-  echo: /\\(?:0([0-7]{0,3})|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([\s\S]))/g,
-  printf: /\\(?:([0-7]{1,3})|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([\s\S]))/g,
-  "printf-b":
-    /\\(?:0?([0-7]{1,3})|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([\s\S]))/g,
-};
-
-/** Bash's output escapes, separate from the ANSI-C word quoting above. */
-export function printedText(
-  source: string,
-  rule: keyof typeof PRINTED_ESCAPES
-): { text: string; stopped: boolean } {
-  let text = "";
-  let end = 0;
-  for (const match of source.matchAll(PRINTED_ESCAPES[rule])) {
-    const [raw, octal, hex, shortUnicode, unicode, char = ""] = match;
-    text += source.slice(end, match.index);
-    if (char === "c" && rule !== "printf") return { text, stopped: true };
-    text +=
-      escapedCodePoint(octal, hex, shortUnicode ?? unicode) ??
-      ANSI_CHARACTERS[char] ??
-      (char === "\\" || (rule === "printf" && /['"?]/.test(char)) ? char : raw);
-    end = match.index + raw.length;
-  }
-  return { text: text + source.slice(end), stopped: false };
-}
-
 export function quotedText(raw: string): boolean {
   // Quote segments may be adjacent or joined by a literal escaped apostrophe.
   return /^(?:'[^']*'|"[^"$`\\]*")(?:(?:\\')?(?:'[^']*'|"[^"$`\\]*"))*$/.test(raw);
@@ -275,7 +236,7 @@ export function plainWord(word: ShellWord | undefined): string | undefined {
 
 /** The existing descriptor a literal redirection reads: the source of a duplicate or a move
  * (`>&3`, `<&3-`), or the descriptor a path alias names. */
-export function redirectedDescriptor({
+function redirectedDescriptor({
   descriptor,
   word,
 }: ShellCommand["targets"][number]): number | undefined {
@@ -290,20 +251,13 @@ export function redirectedDescriptor({
   return alias[2] === "in" ? 0 : alias[2] === "out" ? 1 : 2;
 }
 
-/** Whether a redirection reopens descriptor 0 or 1 as itself, whatever its operator: a duplicate,
- * a move onto itself or a path alias of that descriptor. A read-only reopen of stdout
- * (`1</dev/stdout`) is conservatively taken to keep the pipe; where bash fails the write, no-pod
- * can report a false failure. */
-export function reopensDescriptor(target: ShellCommand["targets"][number], fd: 0 | 1): boolean {
-  return target.fd === fd && redirectedDescriptor(target) === fd;
-}
-
 /** Whether a here-input stays readable on stdin: only through a duplicate or move of stdin, or a
  * path alias opened for reading (`<` or `<>`). A write-only alias (`0>/dev/stdin`) leaves bash
  * nothing to read. */
-export function keepsReadableStdin(target: ShellCommand["targets"][number]): boolean {
+function keepsReadableStdin(target: ShellCommand["targets"][number]): boolean {
   return (
-    reopensDescriptor(target, 0) &&
+    target.fd === 0 &&
+    redirectedDescriptor(target) === 0 &&
     (target.descriptor || target.operator === "<" || target.operator === "<>")
   );
 }
@@ -375,9 +329,8 @@ interface Copy {
 
 // An expansion in a `shopt` command's option words, which may name nullglob: a `$`, a backtick,
 // or a brace expansion, a `{` with a `,` or a sequence's `..` after it in the word
-// (`null{glob,}`). NULLGLOB reads it, and so does the session's reading of `shopt -s`
-// (readSession in scored-runs.ts).
-export const OPTION_EXPANSION = /[$`]|\{[^\s;&|()<>]*(?:,|\.\.)/;
+// (`null{glob,}`).
+const OPTION_EXPANSION = /[$`]|\{[^\s;&|()<>]*(?:,|\.\.)/;
 
 // Whether a text may set the shell option nullglob, under which a glob that matches nothing gives
 // no word, read by a regex over the whole text with its quotes and backslashes taken out, so that
@@ -461,9 +414,6 @@ class Scanner {
   // is not read as arithmetic again, so a failed read inside another failed read is not read
   // again.
   #notArithmetic = new Set<number>();
-  // In a flat reading (flatCommands), the texts it reads, each from its start to its end: the
-  // fragment first, then each substitution that #word steps over in a word.
-  #flatTexts?: [number, number][];
   constructor(
     private readonly source: string,
     private readonly expandedSpellings?: ReadonlyMap<number, ShellExpansion>,
@@ -730,8 +680,8 @@ class Scanner {
   // The top-level commas and the `}` of the brace expansion whose `{` is at `at`: past quotes,
   // escapes and backtick spans, and past a `$(`, `<(` or `>(` to its close as this scanner's
   // reader reads it (#substitutionEnd), with a `${` and each nested `{` opening a level, and a
-  // `}` at the top level closing only after a comma or a sequence's `..`, within the word. A flat
-  // reading, or one past the nesting bound, steps over a substitution to the `)` that balances
+  // `}` at the top level closing only after a comma or a sequence's `..`, within the word.
+  // Past the nesting bound, the scanner steps over a substitution to the `)` that balances
   // its parentheses (closingParen) instead, and gives "word", so that the word is taken to be
   // able to vanish, where the substitution's text is one it may misread (MISREAD_SUBSTITUTION).
   // A sequence (`{1..3}`) has no commas. None where that `{` opens no brace expansion: no
@@ -741,7 +691,7 @@ class Scanner {
     depth: number
   ): { commas: number[]; close: number } | "word" | undefined {
     const { source } = this;
-    const flat = this.#flatTexts !== undefined || depth + 1 > MAX_NESTING;
+    const flat = depth + 1 > MAX_NESTING;
     const commas: number[] = [];
     let level = 0;
     let sequence = false;
@@ -813,8 +763,7 @@ class Scanner {
   }
 
   // Whether `text`, read alone as a command word in this scan's shell, can expand to no word,
-  // decided once per scan (ScanState's vanishing). A flat reading steps over its substitutions,
-  // as it does over its own (flatCommands), and reads none of them.
+  // decided once per scan (ScanState's vanishing).
   #vanishingText(text: string, depth: number): boolean {
     const vanishing = this.state.vanishing ?? new Map<string, boolean>();
     this.state.vanishing = vanishing;
@@ -823,8 +772,7 @@ class Scanner {
     const { nullglob } = this.state;
     const state: ScanState = { readings: new Map(), order: [], nullglob, vanishing };
     const scanner = new Scanner(text, undefined, state);
-    if (this.#flatTexts !== undefined) scanner.#flatTexts = [];
-    const word = scanner.commandWord(depth);
+    const word = scanner.#word(emptyScript(), depth);
     const vanishes = word.expansionsOnly === true && word.raw === text;
     vanishing.set(text, vanishes);
     return vanishes;
@@ -890,31 +838,21 @@ class Scanner {
     };
     const substitute = (close: ")" | "`", start: number, process?: Substitution["process"]) => {
       const from = this.#spellingSpans?.length ?? 0;
-      const flat = this.#flatTexts;
-      let substitution: Substitution | undefined;
-      if (flat !== undefined) {
-        // A flat reading (flatCommands) steps over the substitution to its close and leaves its
-        // text, which it reads as commands after its own text.
-        const end = close === "`" ? quoteEnd(source, start) : closingParen(source, this.#at);
-        flat.push([this.#at, end]);
-        this.#at = Math.min(end + 1, source.length);
-      } else {
-        // The escapes bash takes off a backtick substitution's text here (BACKTICK_COPIES).
-        const quoting = quote !== '"' ? "plain" : globQuoted ? "either" : "quoted";
-        // The object reads #at for its end after the read has moved it past the close.
-        substitution = {
-          script: close === ")" ? this.read(depth + 1, close) : this.#backtick(depth, quoting),
-          ...(process !== undefined && { process }),
-          start,
-          end: this.#at,
-        };
-      }
+      // The escapes bash takes off a backtick substitution's text here (BACKTICK_COPIES).
+      const quoting = quote !== '"' ? "plain" : globQuoted ? "either" : "quoted";
+      // The object reads #at for its end after the read has moved it past the close.
+      const substitution: Substitution = {
+        script: close === ")" ? this.read(depth + 1, close) : this.#backtick(depth, quoting),
+        ...(process !== undefined && { process }),
+        start,
+        end: this.#at,
+      };
       part(process === undefined ? "expansion" : "filled");
       expansions ??= [];
       expansions.push({
         at: value.length,
         spelling: this.#spelling(start, this.#at, from),
-        ...(substitution !== undefined && { substitution }),
+        substitution,
       });
       dynamic = true;
       split ||= process === undefined && fieldSplit();
@@ -1050,8 +988,7 @@ class Scanner {
       } else if (readExpansions && (process || (char === "$" && next === "("))) {
         const expansionStart = this.#at - 1;
         this.#at++;
-        // A flat reading (flatCommands) steps over a `$((` as over a substitution.
-        if (char === "$" && source.charAt(this.#at) === "(" && this.#flatTexts === undefined) {
+        if (char === "$" && source.charAt(this.#at) === "(") {
           const from = this.#spellingSpans?.length ?? 0;
           const body = ++this.#at;
           const nested = this.#arithmetic(script, depth + 1);
@@ -1100,8 +1037,6 @@ class Scanner {
         this.#at++;
         if (depth >= MAX_NESTING) {
           script.opaque.push(source.slice(this.#at));
-          // A flat reading reads the rest of its text again, from here.
-          this.#flatTexts?.push([this.#at, source.length]);
           this.#at = source.length;
           split = true;
           break;
@@ -1478,65 +1413,6 @@ class Scanner {
     }
   }
 
-  // A fragment past the nesting bound, read without the parser (scanFlatCommands): its commands,
-  // each the words between two operators (OPERATOR, or a `$(`, `<(`, `>(` or backtick that opens
-  // a substitution), each word read by #word, so a quoted word or a `${...}` stays one word. A
-  // substitution inside a word is stepped over to its close, and its text is read the same way
-  // after the fragment (#flatTexts, which grows as the reading goes). A redirection's operator
-  // and target are no words of a command, but a here-string's target is the command's input, and
-  // a `#` starts no comment.
-  flatCommands(): FlatCommand[] {
-    const texts: [number, number][] = [[this.#at, this.source.length]];
-    const commands: FlatCommand[] = [];
-    for (const [from, to] of texts) {
-      const scanner = new Scanner(this.source.slice(0, to), undefined, this.state);
-      scanner.#flatTexts = texts;
-      scanner.#at = from;
-      scanner.#flatRead(commands);
-    }
-    return commands;
-  }
-
-  #flatRead(commands: FlatCommand[]): void {
-    const { source } = this;
-    const script = emptyScript();
-    let command: FlatCommand = { words: [], inputs: [], piped: false };
-    const finish = (piped: boolean) => {
-      if (command.words.length > 0) commands.push({ ...command, piped });
-      command = { words: [], inputs: [], piped: false };
-    };
-    while (this.#at < source.length) {
-      const char = source.charAt(this.#at);
-      const next = source.charAt(this.#at + 1);
-      const opens =
-        char === "`" || ((char === "$" || char === "<" || char === ">") && next === "(");
-      const redirect = opens ? undefined : this.#operator(REDIRECT);
-      const separator = opens || redirect !== undefined ? undefined : this.#operator(OPERATOR);
-      if (char === " " || char === "\t" || char === "\r") this.#at++;
-      else if (char === "\\" && next === "\n") this.#at += 2;
-      else if (opens || separator !== undefined) {
-        finish(separator === "|" || separator === "|&");
-        this.#at += separator?.length ?? (char === "`" ? 1 : 2);
-      } else if (redirect !== undefined) {
-        this.#at += redirect.length;
-        while (/[ \t]/.test(source.charAt(this.#at))) this.#at++;
-        const target = this.#word(script, 0);
-        if (redirect.endsWith("<<<")) command.inputs.push(target);
-      } else {
-        const before = this.#at;
-        const word = this.#word(script, 0);
-        if (this.#at === before) this.#at++;
-        else command.words.push(word);
-      }
-    }
-    finish(false);
-  }
-
-  // The word at the start of the text, read as a command word is.
-  commandWord(depth = 0): ShellWord {
-    return this.#word(emptyScript(), depth);
-  }
-
   hereText(depth: number): { text: string; expansions: ShellExpansion[] } {
     const expansions: ShellExpansion[] = [];
     let text = "";
@@ -1604,24 +1480,6 @@ export function scanShell(
 
 export function scanLiteralShellWords(source: string): Iterable<ShellWord> {
   return new Scanner(source).literalWords();
-}
-
-/** Whether `spelling` is one shell word that can expand to no word (ShellWord's expansionsOnly),
- * by the test the shell scanner reads a command word with. */
-export function canExpandToNoWord(spelling: string): boolean {
-  const word = new Scanner(spelling).commandWord();
-  return word.expansionsOnly === true && word.raw === spelling;
-}
-
-/** The commands of a fragment past the scanner's nesting bound (flatCommands), in a shell with
- * nullglob set where `text`, the whole shell text the fragment came from, sets it, or where the
- * shell had it set before that text (`nullglob`). */
-export function scanFlatCommands(
-  fragment: string,
-  text = fragment,
-  nullglob = false
-): FlatCommand[] {
-  return new Scanner(fragment, undefined, scanState(text, nullglob)).flatCommands();
 }
 
 export function scanHereExpansions(

@@ -10,16 +10,14 @@
  * or with a run directory it cannot write, it exits 2 naming it, as it does for a tool it does not
  * stand in for: a call it did not record is never answered as one it did.
  *
- * It sees a call through `PATH` alone. A create of a pod or a Job sent to the cluster's API by
- * another program, `curl` say, never reaches it; the scorer reads tool arguments for that.
- *
- * `podCallStarts` is the classifier `starts` comes from, exported for the scorer.
+ * It sees calls made through `PATH`. A request sent directly to the cluster's API does not
+ * reach it. Each recorded call's `starts` field comes from `podCallStarts`.
  */
 import { appendFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { POD_TOOLS, PodCallLine } from "./scored-runs-contracts";
 
-export type PodTool = (typeof POD_TOOLS)[number];
+type PodTool = (typeof POD_TOOLS)[number];
 
 /** Each tool's options before its verb that take a value as the next word (`-n x`,
  *  `--context y`), so that word is no verb. An option written `--name=value`, and a short option
@@ -259,7 +257,7 @@ function startsIn(tool: PodTool, { head, pair }: Reading): boolean {
  * (`kubectl --unlisted v run x`). A read such as `kubectl get pods` is no start under any reading,
  * and neither is a word past the verb that spells one, such as a pod named `run`.
  */
-export function podCallStarts(tool: PodTool, argv: readonly string[]): boolean {
+function podCallStarts(tool: PodTool, argv: readonly string[]): boolean {
   return readings(tool, argv).some((reading) => startsIn(tool, reading));
 }
 

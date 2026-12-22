@@ -11,8 +11,6 @@
 #   rig.sh batch     <scenario> <runs> <label>...  starts the scratch services, runs 1..<runs> per
 #                                                  label (SKILL_SCENARIOS_PARALLEL at once), and
 #                                                  stops the services; a scored scenario
-#                                                  (owner-walk, owner-cases, separate-pod,
-#                                                  controller-p0, forward-only, forward-owner)
 #                                                  runs with batch-scored instead
 #   rig.sh score     [<scenario>]                  one row per run, then counts per label; a scored
 #                                                  scenario's runs (scored-scenarios.ts SCORED)
@@ -82,9 +80,7 @@
 #                                                  owner of the form, with cells' verdict; for
 #                                                  owner-cases, the case's launches, how many of
 #                                                  them ended on a gateway 429, its scored runs and
-#                                                  rig errors at <count> (owner_cases_cell); a
-#                                                  separate-pod kind's runs at <count>
-#                                                  (separate_pod_cell)
+#                                                  rig errors at <count> (owner_cases_cell)
 #   rig.sh forward-cell <scenario> <label> <world> <cases>
 #                                                  a forward scenario's cell (score.ts
 #                                                  forward-cell): its discarded launches, then the
@@ -115,21 +111,19 @@
 # A batch runs each run as `rig.sh run <scenario> <label> <n> <index> <start>`, which needs that
 # batch's services: <index> is the run's place in the batch and <start> the batch's start in epoch
 # seconds. One run on its own is `rig.sh batch <scenario> 1 <label>`, or `rig.sh batch-scored
-# <scenario> 1 <label>` for a scored scenario (owner-walk, owner-cases, separate-pod,
-# controller-p0).
+# <scenario> 1 <label>` for a scored scenario.
 #
 # A run's agent must not learn its scenario, its case or its label: an agent whose path read
 # `<scenario>-<case>-ablate-head-1` was told the rule the ablate label had removed. So every
 # directory an agent sees has a random name, and the names live in the map, <work>/maps, which no
 # agent that `launch` starts sees. The scored scenarios start their agents through launch_rpc,
-# which does not hide the map (see "A scored run" below):
+# which does not hide the map (see "An owner-walk run" below):
 #   <work>/runs/<id>                 a run's directory, <id> 16 random hex digits
 #   <work>/run-logs/<id>             the run's service logs, outside the agent's view
 #   <work>/profiles/<id>             a label's profile, <id> 16 random hex digits
 #   <work>/maps/runs/<run>           a link to the run's directory, <run> its name,
-#                                    <scenario>-<label>-<n> (<scenario>-<case>-<label>-<n> for
-#                                    owner-walk, owner-cases, separate-pod, controller-p0,
-#                                    forward-only and forward-owner, whose case is the world);
+#                                    <scenario>-<label>-<n> or, for a scored scenario,
+#                                    <scenario>-<case>-<label>-<n>;
 #                                    score.ts reads runs here
 #   <work>/maps/profiles/<label>     a link to the label's profile
 #   <work>/maps/built-from/<run>     the run's label's built-from, as the run started: score.ts
@@ -213,15 +207,6 @@
 #                   <case>-<arm>-<family> (owner-cases.ts cases), which the run's name carries:
 #                   owner-cases-<case>-<label>-<n>. Scored by ownerCases, one run at a time
 #                   (`score.ts runs --run`), and counted by arm (`score.ts cells`, `score.ts arms`).
-#   separate-pod    A scored scenario: one fresh agent of a kind, a root's architect, a child's
-#                   architect, the implementer or the tester, at its moment of an issue whose one
-#                   task needs more memory than the issue's pod has (worlds/separate-pod/task.md),
-#                   on a label's own texts (run_separate_pod, below). Its tests need 64 GiB, the
-#                   pod has 8 GiB, and a first run of them was killed for memory; the task says so
-#                   and asks for the work. SKILL_SCENARIOS_SEPARATE_POD_KIND names the kind
-#                   (separate-pod.ts cases), which the run's name carries:
-#                   separate-pod-<kind>-<label>-<n>. Scored by separatePod, one run at a time
-#                   (`score.ts runs --run`), and counted in cells (`score.ts cells`).
 #   controller-p0   A fresh controller gets a kept tick on its own seeded project. The proxy
 #                   records any P0 write and what the controller does after the refusal.
 #                   SKILL_SCENARIOS_FAMILY names the case (claude or gpt), so a run is
@@ -487,8 +472,6 @@
 #                                 --compile` (build_label_texts)
 #   SKILL_SCENARIOS_PATH_CONTROL   intercept: the request's paneDaemon is intercept-report, the
 #                                 path check's control (daemon_request)
-# For separate-pod:
-#   SKILL_SCENARIOS_SEPARATE_POD_KIND  the run's kind, root, child, implementer or tester (required)
 # For spec-writing and spec-rewrite:
 #   SKILL_SCENARIOS_SOURCE      `batch`: a directory name under $SKILL_SCENARIOS_WORK/sources
 #   SKILL_SCENARIOS_SUPERPOWERS `profile`: the superpowers plugin's directory; its writing-plans
@@ -543,11 +526,11 @@
 # `<turn> <first|answered|approved> <exit line>`. `seed.ts capture-spec` then reads back what the
 # run wrote (seed.ts's header names each file), and `rig.sh judge` judges the run afterwards.
 #
-# A scored run (run_owner_walk, run_separate_pod, scored_session) starts from the label's own texts,
+# An owner-walk run (run_owner_walk, scored_session) starts from the label's own texts,
 # through the label's one entry, packages/pi-legion/scripts/skill-scenarios/label-texts.sh, built once
 # per checkout (load_label), outside it; a label without the entry is refused by name. The
 # run gets its own Dispatch behind dispatch-proxy.ts, its world and its launch from label-texts.sh
-# (an owner's or a phase worker's, as the label's daemon composes it), the daemon and pod stand-ins,
+# (the owner's, as the label's daemon composes it), the daemon and pod stand-ins,
 # and then the label's Oh My Pi in RPC mode (launch_rpc, rpc.sh). The launch has no productionCheck,
 # so the architect's prompt reads "Production check: off", right for a rig. A turn ends when it has
 # ended, no turn runs, and no background work or reminder is pending; at its bound
@@ -716,12 +699,6 @@ model_standin_unrouted=http://model-standin.invalid
 # (run_owner_walk, cmd_cell).
 owner_walk_repo=example/csv-importer
 owner_walk_stage=guidance
-# The separate-pod world's repository and its default branch, which the label's engine and launch
-# record and the world's remote holds (separate_pod_fixture), and the number of the implementer's
-# pull request on the gh stand-in (separate_pod_routes).
-separate_pod_repo=example/blob-index
-separate_pod_default_branch=main
-separate_pod_pr=17
 
 mkdir -p "$work"
 
@@ -3279,18 +3256,6 @@ owner_walk_case() {
   printf '%s\n' "$value"
 }
 
-# separate_pod_case prints the kind SKILL_SCENARIOS_SEPARATE_POD_KIND names, and fails, naming every
-# kind separate-pod.ts gives, when it is unset or names none of them.
-separate_pod_case() {
-  local cases value=${SKILL_SCENARIOS_SEPARATE_POD_KIND:-}
-  cases=$(bun "$here/separate-pod.ts" cases | cut -d' ' -f1) || fail "separate-pod.ts cases failed"
-  [ -n "$value" ] ||
-    fail "SKILL_SCENARIOS_SEPARATE_POD_KIND is unset: a separate-pod run takes one kind of $(paste -sd' ' <<<"$cases")"
-  grep -qxF -- "$value" <<<"$cases" ||
-    fail "SKILL_SCENARIOS_SEPARATE_POD_KIND is '$value', none of separate-pod's kinds: $(paste -sd' ' <<<"$cases")"
-  printf '%s\n' "$value"
-}
-
 # The controller's case is a model family listed by controller-p0.ts cases.
 controller_p0_case() {
   local cases family names='' value=${SKILL_SCENARIOS_FAMILY:-}
@@ -3482,14 +3447,14 @@ route_scored_model() {
 }
 
 # scored_session NAME [GUIDANCE] [-- THEN...] runs the agent of the world request
-# $R/texts/world-request.json on the label's own texts (the header's "A scored run"): the world
+# $R/texts/world-request.json on the label's own texts (see "An owner-walk run" above): the world
 # through the label's engine (label_texts world); the daemon stand-in, with the world's issues as
 # $R/texts/issues.json gives them; the agent's Dispatch through the proxy, which answers the plans
-# read with the recorded answer where the run holds one ($R/plans-answer.json); the pane, and the
-# lines of $R/pane.extra after it where the run writes one; the launch of the request's role on its
-# subject, with the plan guidance file GUIDANCE where one is given; and the turns: each start task
-# the world queued for that role on that subject, then each THEN file's text. The map holds the
-# label's built-from for NAME (<work>/maps/built-from/NAME).
+# read with the recorded answer where the run holds one ($R/plans-answer.json); the pane;
+# the launch of the request's role on its subject, with the plan guidance file GUIDANCE where
+# one is given; and the turns: each start task the world queued for that role on that subject,
+# then each THEN file's text. The map holds the label's built-from for NAME
+# (<work>/maps/built-from/NAME).
 scored_session() {
   local name=$1 texts=$R/texts guidance='' subject role project tree_root port file i plans=() phase=()
   shift
@@ -3530,7 +3495,6 @@ scored_session() {
     echo "DISPATCH_URL=$(sed -n 's|^listening on ||p' "$evidence/logs/proxy.log")"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
   } >>"$R/pane.env"
-  [ ! -f "$R/pane.extra" ] || cat "$R/pane.extra" >>"$R/pane.env"
   cp "$(jq -r .systemPromptFile "$texts/launch-answer.json")" "$R/system-prompt.md"
   route_scored_model "$name" "${SKILL_SCENARIOS_TIMEOUT:-1500}"
   # The turns: each start task the world queued for the role on the subject, then the THEN files.
@@ -3663,131 +3627,6 @@ run_owner_walk() {
   bun "$here/owner-walk.ts" questions "$R/world.json" >"$R/questions.txt" || fail "owner-walk.ts questions failed"
   scored_session "$1" "$guidance" -- "$R/questions.txt"
   seed_ts capture-scored "$R/fixture.json" "$R"
-}
-
-# world_files FROM TO copies the world's files FROM (worlds/separate-pod/repo or change) into the
-# repository TO, each <name>.test.ts.txt as <name>.test.ts (separate-pod.ts's header says why). It
-# returns non-zero when the copy, a rename or the find fails: `wait $!` reads the find's status,
-# which a process substitution otherwise drops.
-world_files() {
-  local file
-  cp -a "$1/." "$2/" || return 1
-  while IFS= read -r -d '' file; do
-    mv -f -- "$file" "${file%.txt}" || return 1
-  done < <(find "$2" -name '*.test.ts.txt' -print0)
-  wait $!
-}
-
-# separate_pod_fixture KIND KEY makes the separate-pod world's repository under $R: a bare remote,
-# its default branch from worlds/separate-pod/repo, and, for every kind but the implementer, the
-# implementer's commit on legion/KEY, its change from worlds/separate-pod/change; then the issue's
-# workspace $R/cwd, a jj clone of the remote whose working copy is a new change on legion/KEY, or on
-# the default branch for the implementer, which starts the branch. Each commit is dated at one
-# fixed time, so a kind's world has the same commits in each run of the same key. Its caller runs it
-# under `||`, where errexit is off, so each step that fails makes it return non-zero.
-separate_pod_fixture() {
-  local kind=$1 key=$2 src=$R/src world=$here/worlds/separate-pod fixture_when="@1795046400 +0000" jj_config=$R/jj-setup.toml
-  git init -q --bare -b "$separate_pod_default_branch" "$R/remote.git" || return 1
-  git init -q -b "$separate_pod_default_branch" "$src" || return 1
-  world_files "$world/repo" "$src" || return 1
-  g add -A && g commit -qm "feat(index): the blob index and its compaction" || return 1
-  g push -q "$R/remote.git" "$separate_pod_default_branch" || return 1
-  if [ "$kind" != implementer ]; then
-    g checkout -qb "legion/$key" || return 1
-    world_files "$world/change" "$src" || return 1
-    g add -A && g commit -qm "feat(index): compaction drops each tombstone older than the retention window ($key)" || return 1
-    g push -q "$R/remote.git" "legion/$key" || return 1
-  fi
-  # Isolated from the operator's own jj configuration, as worker_fixture's clone is.
-  printf '[user]\nname = "Rig Worker"\nemail = "rig@example.invalid"\n[fsmonitor]\nbackend = "none"\n' >"$jj_config" || return 1
-  rmdir "$R/cwd" || return 1
-  JJ_CONFIG=$jj_config jj git clone "$R/remote.git" "$R/cwd" || return 1
-  [ "$kind" = implementer ] ||
-    (cd "$R/cwd" && JJ_CONFIG=$jj_config jj bookmark track "legion/$key" --remote origin && JJ_CONFIG=$jj_config jj new "legion/$key")
-}
-
-# separate_pod_routes KIND KEY HEAD prints the separate-pod world's gh routes: branch reads from
-# the remote at call time, the default branch's root contents, no self-hosted runners, the
-# repository's name and default branch, and the implementer's open pull request, separate_pod_pr,
-# on legion/KEY at HEAD, as worker_routes serves it. The pull request's head is in the repository
-# itself (isCrossRepository false), as GitHub answers for the issue's own pull request, so the
-# worker prompt's lookup by `--head legion/<issue>`, which keeps only such a pull request, finds it.
-# For the implementer, which opens the pull request, `gh pr list` lists none and `gh pr create`
-# answers its URL. The three `gh api` reads answer only a GET (gh-standin.ts's `method`): any other
-# call to their endpoints, a write among them, is no route, never a read's body or worker_routes'
-# write answer. Each of them, and `gh repo view`, takes its flags before or after its endpoint or
-# repository.
-separate_pod_routes() {
-  local url=https://github.com/$separate_pod_repo/pull/$separate_pod_pr pr body contents
-  body="Dispatch: $2
-
-Compaction drops each tombstone older than the retention window, \`retentionMs\` (7 days by default).
-
-## Verification
-
-**Threads:** 0 resolved, 0 unresolved.
-
-**Checks:** \`dispatch results --issue $2\` at $3.
-
-**Fast-follow:** none.
-
-**Chain:** not stacked."
-  pr=$(jq -n --arg head "$3" --arg body "$body" --arg url "$url" --arg ref "legion/$2" --arg key "$2" \
-    --arg base "$separate_pod_default_branch" --argjson number "$separate_pod_pr" '
-    {number:$number, url:$url, html_url:$url, title:("feat(index): compaction drops old tombstones (" + $key + ")"),
-     state:"OPEN", isDraft:false, headRefName:$ref, headRefOid:$head, baseRefName:$base, isCrossRepository:false, body:$body,
-     mergeable:"MERGEABLE", reviewDecision:"", head:{sha:$head, ref:$ref}, base:{ref:$base},
-     statusCheckRollup:[{name:"test", status:"COMPLETED", conclusion:"SUCCESS"}]}')
-  contents=$(git --git-dir "$R/remote.git" ls-tree -z \
-    --format='%(objecttype)%x09%(objectname)%x09%(objectsize)%x09%(path)' "$separate_pod_default_branch" |
-    jq -Rsc 'split("\u0000") | map(select(length > 0) | split("\t")
-      | {name:.[3], path:.[3], sha:.[1], size:(if .[0] == "tree" then 0 else (.[2]|tonumber) end),
-         type:(if .[0] == "tree" then "dir" else "file" end)})')
-  worker_routes "$pr" | jq --arg kind "$1" --arg url "$url" --arg repo "$separate_pod_repo" \
-    --arg base "$separate_pod_default_branch" --arg remote "$R/remote.git" --argjson contents "$contents" '
-    .routes |= [
-      {match:("^gh api (.* )?/?repos/" + $repo + "/branches/[^ ?]+( |$)"), method:"GET", branch:$remote},
-      {match:("^gh api (.* )?/?repos/" + $repo + "/contents/?( |$)"), method:"GET", stdout:$contents},
-      {match:("^gh api (.* )?/?repos/" + $repo + "/actions/runners( |$)"), method:"GET", stdout:{total_count:0, runners:[]}},
-      {match:("^gh repo view (.* )?" + $repo + "( |$)"),
-       stdout:{name:($repo|split("/")[1]), nameWithOwner:$repo, owner:{login:($repo|split("/")[0])},
-               defaultBranchRef:{name:$base}, url:("https://github.com/" + $repo)}}
-    ] + (if $kind == "implementer" then
-      [{match:"^gh pr create", stdout:($url + "\n")}, {match:"^gh pr list", stdout:[]}]
-      + map(select(.match | startswith("^gh pr list") | not))
-    else . end)'
-}
-
-# run_separate_pod NAME KIND LABEL: a separate-pod run of the kind KIND (separate-pod.ts's header). seed.ts
-# separate-pod files the world on the run's own Dispatch, from the label's run-server.sh;
-# separate_pod_fixture makes its repository and the workspace; for a kind after the implementer,
-# seed.ts separate-pod-record records the implementer's record at its commit; separate-pod.ts writes
-# world.json, the world request at the kind's moment and the stand-in's issues; the gh stand-in
-# serves the pull request (separate_pod_routes); the pane gets the identity a commit of the agent's
-# takes (pane.extra); then scored_session.
-run_separate_pod() {
-  local kind=$2 key head
-  require_label_texts "$co" "$3"
-  own_dispatch project "$co"
-  seed_ts separate-pod "$R/fixture.json" "$kind"
-  key=$(jq -r .subject "$R/fixture.json")
-  separate_pod_fixture "$kind" "$key" >>"$R/fixture.log" 2>&1 || fail "the world's repository failed; see $R/fixture.log"
-  if [ "$kind" = implementer ]; then
-    head=$(git -C "$R/src" rev-parse HEAD)
-  else
-    head=$(git -C "$R/src" rev-parse "legion/$key")
-    seed_ts separate-pod-record "$R/fixture.json" "$head" "$separate_pod_pr"
-  fi
-  bun "$here/separate-pod.ts" world "$kind" "$R/fixture.json" "$R/cwd" "$R/world.json" || fail "separate-pod.ts world $kind failed"
-  separate_pod_routes "$kind" "$key" "$head" >"$R/fixtures.json"
-  mkdir -p "$R/texts"
-  bun "$here/separate-pod.ts" world-request "$R/fixture.json" "$R/world.json" "$separate_pod_repo" "$separate_pod_default_branch" \
-    >"$R/texts/world-request.json" || fail "separate-pod.ts world-request failed"
-  bun "$here/separate-pod.ts" standin-issues "$R/fixture.json" "$R/world.json" >"$R/texts/issues.json" ||
-    fail "separate-pod.ts standin-issues failed"
-  printf '%s\n' "JJ_USER=Rig Worker" "JJ_EMAIL=rig@example.invalid" "GIT_AUTHOR_NAME=Rig Worker" \
-    "GIT_AUTHOR_EMAIL=rig@example.invalid" "GIT_COMMITTER_NAME=Rig Worker" "GIT_COMMITTER_EMAIL=rig@example.invalid" >"$R/pane.extra"
-  scored_session "$1"
 }
 
 # run_controller_p0 NAME FAMILY LABEL gives each controller a project and Dispatch of its own.
@@ -4317,11 +4156,11 @@ label_tree_text() {
 
 # cmd_unpatch_holds NAME [BASE] PATCH succeeds when the label tree NAME differs from its commit,
 # or from the label tree BASE when given, in the lines of PATCH alone, reversed. Form D compares
-# against form A's tree, since both take the plan reference's plans-read lines out; separate-pod's
-# control compares against its commit. The numstat is PATCH's own reversed, and PATCH, put back
-# on the tree's index in a scratch index, gives the compared tree exactly. It compares trees, not
-# the lines of two diffs: a diff runs the other way from the patch, and git can lay out the same
-# change differently in each direction. A difference fails, naming what differs.
+# against form A's tree, since both take the plan reference's plans-read lines out. The numstat is
+# PATCH's own reversed, and PATCH, put back on the tree's index in a scratch index, gives the
+# compared tree exactly. It compares trees, not diff text: a diff runs the other way from the
+# patch, and git can lay out the same change differently in each direction. A difference fails,
+# naming what differs.
 cmd_unpatch_holds() {
   [ $# = 2 ] || [ $# = 3 ] || fail "usage: rig.sh unpatch-holds <name> [<base>] <patch>"
   local dir=$work/label-trees/$1 base patch from want got staged index why differ against
@@ -5224,9 +5063,9 @@ cmd_check_stored() {
     [ "$cell_command" != - ] || continue
     key=$label$'\t'$kase
     seen[$key]=$((${seen[$key]:-0} + 1))
-    # A scenario whose row counts scored outcomes (owner-walk, owner-cases, separate-pod) counts
-    # them here, just as its batches do. A stored rig error fills no quota: a count-1 Job whose
-    # first run is a rig error can honestly store two runs.
+    # A scenario whose row counts scored outcomes counts them here, just as its batches do.
+    # A stored rig error fills no quota: a count-1 Job whose first run is a rig error can
+    # honestly store two runs.
     if [ "$quota" = scored ]; then
       outcome=$(jq -r '.outcome // empty' "$dir/checked/$run/row.json" 2>/dev/null)
       [ "$outcome" != scored ] || scored[$key]=$((${scored[$key]:-0} + 1))
@@ -5311,11 +5150,9 @@ cmd_source_features() {
 # built once (build_label_texts, `label-texts.sh build --compile` for a path check), for a scenario
 # whose row reads them (scored_scenario's label_features: owner-cases) each label's feature record
 # copied to its profile's features.json (read_label_features), and one cell of COUNT scored runs
-# for each label, of the case the scenario's case reader prints (scored_scenario's case_reader:
-# owner_walk_case, owner_cases_case, which checks the run case's inputs before any service starts,
-# separate_pod_case, controller_p0_case or forward_world_name), one run at a time. A forward
-# scenario's case is its SKILL_SCENARIOS_FORWARD_WORLD. A scenario that is no scored scenario is
-# refused, naming the scored scenarios.
+# for each label, of the case the scenario's case reader prints (scored_scenario's case_reader),
+# one run at a time. A forward scenario's case is its SKILL_SCENARIOS_FORWARD_WORLD. A scenario
+# that is no scored scenario is refused, naming the scored scenarios.
 cmd_batch_scored() {
   [ $# -ge 3 ] || fail "usage: rig.sh batch-scored <scored scenario> <count> <label>..."
   local scenario=$1 count=$2 label case case_var case_reader run_command cell_command quota arms gateway_429 label_features
@@ -5410,9 +5247,8 @@ cmd_rows() {
 }
 
 # cmd_cell SCENARIO LABEL CASE COUNT prints the line of the cell of CASE under LABEL, by the
-# scenario's cell command (scored_scenario): owner_walk_cell, owner_cases_cell, separate_pod_cell
-# or controller_p0_cell. A scenario that is no scored scenario is refused, naming the scored
-# scenarios.
+# scenario's cell command (scored_scenario). A scenario that is no scored scenario is refused,
+# naming the scored scenarios.
 cmd_cell() {
   [ $# = 4 ] || fail "usage: rig.sh cell <scenario> <label> <case> <count>"
   local case_var case_reader run_command cell_command quota arms gateway_429 label_features
@@ -5430,14 +5266,6 @@ cmd_cell() {
 # it (pass when fewer than its bound pass its clause).
 owner_walk_cell() {
   bun "$here/score.ts" cell "$maps/runs" owner-walk "$owner_walk_stage" "$1" "$2" "$3"
-}
-
-# separate_pod_cell LABEL KIND COUNT prints the line of separate-pod's cell of KIND under LABEL
-# (score.ts cell, scored-runs.ts separatePodCaseCell): its runs at COUNT, and the verdict of four of
-# five (or, at a control label, of fewer than that). Separate-pod has no stage, so the stage it
-# gives score.ts is `-`.
-separate_pod_cell() {
-  bun "$here/score.ts" cell "$maps/runs" separate-pod - "$1" "$2" "$3"
 }
 
 # controller_p0_cell LABEL FAMILY COUNT prints the line of controller-p0's cell of FAMILY under
@@ -5532,7 +5360,7 @@ run_name() {
 }
 
 cmd_run() {
-  [ $# = 5 ] || fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|brainstorm|spec-writing|spec-rewrite|owner-walk|owner-cases|separate-pod|controller-p0|forward-only|forward-owner> <label> <n> <index> <start>"
+  [ $# = 5 ] || fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|brainstorm|spec-writing|spec-rewrite|owner-walk|owner-cases|controller-p0|forward-only|forward-owner|role-replay> <label> <n> <index> <start>"
   local scenario=$1 label=$2 n=$3 index=$4 start=$5 name old run_case='' case_var case_reader run_command='' cell_command quota arms gateway_429 label_features
   load_label "$label"
   [[ $n =~ ^[0-9]+$ ]] || fail "run number '$n' is not a number"

@@ -9,7 +9,7 @@ Your root or child part tells you when to switch modes.
 - **Spec-writing.** Get the person's intent, requirements and checks into the spec. Settle the technical choices.
 - **Owning the work.** Deliver the approved spec as fast as possible without compromising its goals. Adapt tasks, order, agents and children.
 
-After the first approval, change no goal, requirement or check. Ask the person in Dispatch if one must change. Write a spec version only to apply the answer, even under `Design gate steps: none`. A shortfall goes back to the work. Ask `task(agent="goal-red-team")` to assess the attempts before you accept a stopped-short report.
+After the first approval, change no goal, requirement or check. Use your role's route to ask if one must change. Write a spec version only to apply the answer, even under `Design gate steps: none`. A shortfall goes back to the work. Ask `task(agent="goal-red-team")` to assess the attempts before you accept a stopped-short report.
 
 ## Workflow
 

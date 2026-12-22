@@ -733,7 +733,7 @@ const DIRECT_FILTER = /^(?:grep|cut|sort|head|tail|wc|jq|sed)$/;
 const DATA_FILTER = /^(?:jq|cut)$/;
 const SHELL = /^(?:bash|sh|dash|ash|ksh|zsh)$/;
 
-/** Whether a literal program name identifies one of the shells inspected by both scorers. */
+/** Whether a literal program name identifies a shell the scorer inspects. */
 export function isShell(name: string | undefined): boolean {
   return name !== undefined && SHELL.test(basename(name));
 }
@@ -743,11 +743,10 @@ export interface ShellOperands {
   end: number;
 }
 
-/** Read the shell options shared by command snippets and stdin scripts. */
+/** Read the shell options that precede a command snippet. */
 function shellOptions(words: readonly ShellWord[], first: number) {
   let start = first + 1;
   let readsCommand = false;
-  let readsStdin = false;
   for (; start < words.length; start++) {
     const option = literalWord(words[start]);
     if (option === "--" || option === "-") {
@@ -760,19 +759,11 @@ function shellOptions(words: readonly ShellWord[], first: number) {
     }
     if (option === undefined || !/^(?:--[a-z][a-z-]*|[+-][a-zA-Z]+)$/.test(option)) break;
     readsCommand ||= /^-[a-zA-Z]*c/.test(option);
-    readsStdin ||= /^-[a-zA-Z]*s/.test(option);
     // Bash gives each o or O in a short-option cluster the next word; dash gives each o
     // the next word and refuses -O. For example, `-euo pipefail` consumes `pipefail`.
     if (!option.startsWith("--")) start += option.match(/[oO]/g)?.length ?? 0;
   }
-  return { start, readsCommand, readsStdin };
-}
-
-/** Whether a known shell reads stdin as commands, rather than -c text or a script file. */
-export function shellReadsStdin(words: readonly ShellWord[], first: number): boolean {
-  if (!isShell(plainWord(words[first]))) return false;
-  const { start, readsCommand, readsStdin } = shellOptions(words, first);
-  return !readsCommand && (readsStdin || start === words.length);
+  return { start, readsCommand };
 }
 
 export function shellOperands(

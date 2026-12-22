@@ -21,17 +21,17 @@
 //     One run of a scored scenario (scored-scenarios.ts SCORED), <runs dir>/<name>, in the map's
 //     <work>/maps/runs or in the <dir>/checked that `rig.sh check-stored` unpacked a Job's stored
 //     runs into, whose name is owner-walk-<kind>-<form>-<family>-<label>-<n>,
-//     owner-cases-<case>-<arm>-<family>-<label>-<n>, separate-pod-<kind>-<label>-<n> or
+//     owner-cases-<case>-<arm>-<family>-<label>-<n> or
 //     controller-p0-<family>-<label>-<n>. It writes model.txt (each model the run's transcript
 //     names, `<provider>/<model>`, one a line), then either the rig error of unscored, or the
 //     scenario's score (its scorer of SCORED_SCORERS: score.json and judge-input.md, and for
 //     owner-cases each item's one judge's judge-input-<item>.md), and the run's row.json (RunRow
 //     of scored-runs-contracts.ts: its clauses and its reach, an owner-cases run's replay records
 //     too, or its rig error), which it also prints as one line of JSON. A rig error takes away the
-//     run's score.json and its judges' inputs. Run it again once judgment.json (owner-walk,
-//     separate-pod and controller-p0) or each panel's judgment-<n>.json and each item's one
-//     judge's judgment-<item>.json (owner-cases, each in its judge's directory: `panels`) is
-//     written: it reads the verdicts. Exit 0 for either row; 2 for a name of no scored scenario's
+//     run's score.json and its judges' inputs. Run it again once judgment.json (owner-walk
+//     and controller-p0) or each panel's judgment-<n>.json and each item's judge's
+//     judgment-<item>.json (owner-cases, each in its judge's directory: `panels`) is written:
+//     it reads the verdicts. Exit 0 for either row; 2 for a name of no scored scenario's
 //     run.
 //   score.ts runs <runs dir> --run <name> [--run <name>...] [<runs dir> --run <name>...]
 //     The runs named, each as the command above scores it, in this one process: one line of JSON
@@ -52,11 +52,10 @@
 //     an item's judge judgment-<item>.json in its own; `runs --run` reads them from there.
 //   score.ts cells <runs dir> <scenario> [<counts json>]
 //     Each cell of the scenario's runs (its scorer of SCORED_SCORERS), one CellLine of JSON a line,
-//     from each run's row.json (and world.json, for owner-walk and separate-pod); stderr names each
-//     run that is in no cell. The counts are an object of `<label>\t<case>` to the count that batch
-//     ran that cell to; an owner-walk control form's cell keeps its own, and a separate-pod kind's
-//     cell with no count takes the check's five runs. owner-cases' cells are each arm's, over
-//     the run cases the counts name at their counts, or with no counts every run case at the runs
+//     from each run's row.json (and world.json for owner-walk); stderr names each run that is
+//     in no cell. The counts are an object of `<label>\t<case>` to the count that batch ran that
+//     cell to; an owner-walk control form's cell keeps its own. owner-cases' cells are each arm's,
+//     over the run cases the counts name at their counts, or with no counts every run case at the runs
 //     owner-cases.ts ARMS gives it, each set's cases among them, but a set the original source
 //     head does not run; a count above those runs is refused. Then, for each set that did not run,
 //     one that head does not run (owner-cases.ts ownerCasesSet; a head that holds sub-owners and
@@ -68,12 +67,11 @@
 //     SKILL_SCENARIOS_SOURCE_FEATURES names (rig.sh source-features writes it), which every scored
 //     row's copy must be, else the scored rows' own (sourceFeaturesNamed).
 //   score.ts cell <runs dir> <scenario> <stage> <label> <case> <count>
-//     The one line of the cell of <case> under <label> (scored-runs.ts ownerWalkCaseCell,
-//     separatePodCaseCell or controllerP0CaseCell), which rig.sh's owner_walk_cell,
-//     separate_pod_cell and controller_p0_cell print: a case form's at <count>, a control form's
-//     the control's own over every owner, and a separate-pod kind's at <count>, with the verdict
-//     cells gives it; separate-pod has no stage and reads none, and rig.sh gives it `-`. Exit 2 for
-//     a count that is no whole number above 0; exit 1 for a scenario whose cells are each arm's
+//     The one line of the cell of <case> under <label> (scored-runs.ts ownerWalkCaseCell
+//     or controllerP0CaseCell), which rig.sh's owner_walk_cell and controller_p0_cell print: a
+//     case form's at <count>, and an owner-walk control form's at its own count over every owner,
+//     with the verdict cells gives it. Exit 2 for a count that is no whole number above 0; exit 1
+//     for a scenario whose cells are each arm's
 //     (scored-scenarios.ts SCORED `arms`), which has no case's cell: owner-cases, whose case's line
 //     owner-cases.sh's owner_cases_cell prints.
 //   score.ts arms <runs dir> [<counts json>]
@@ -197,9 +195,6 @@ import {
   ownerWalkCells,
   runEvidenceDir,
   scoreControllerP0Run,
-  separatePod,
-  separatePodCaseCell,
-  separatePodCells,
   transcriptModels,
   WRITTEN_TEXT,
 } from "./scored-runs";
@@ -222,7 +217,6 @@ import {
   scoredFacts,
   scoredScenario,
 } from "./scored-scenarios";
-import { separatePodRun } from "./separate-pod";
 import {
   AT_COMMAND,
   COMMAND_REST,
@@ -3488,7 +3482,11 @@ type CaseCell = (
 
 /** Forward runs use forward-cell rather than the per-case or per-arm cell scorers. */
 type CellScenario = {
-  [S in ScoredScenario]: S extends "role-replay" ? never : (typeof SCORED)[S]["cell"] extends null ? never : S;
+  [S in ScoredScenario]: S extends "role-replay"
+    ? never
+    : (typeof SCORED)[S]["cell"] extends null
+      ? never
+      : S;
 }[ScoredScenario];
 function hasCell(scenario: ScoredScenario): scenario is CellScenario {
   return scenario !== "role-replay" && SCORED[scenario].cell !== null;
@@ -3546,16 +3544,6 @@ const SCORED_SCORERS: { readonly [S in CellScenario]: ScoredScorer<S> } = {
     },
     score: ownerCases,
     cells: (runsDir, counts) => ownerCasesCells(runsDir, counts, sourceFeaturesNamed()),
-  },
-  "separate-pod": {
-    directory: "separate-pod-<kind>-<label>-<n>",
-    named(name) {
-      const run = separatePodRun(name);
-      return run && { label: run.label, case: run.kind };
-    },
-    score: separatePod,
-    cells: separatePodCells,
-    caseCell: separatePodCaseCell,
   },
   "controller-p0": {
     directory: "controller-p0-<family>-<label>-<n>",

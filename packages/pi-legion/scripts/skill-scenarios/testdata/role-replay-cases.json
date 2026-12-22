@@ -16,12 +16,30 @@
     "task": "Read the board state before starting TEST-1.",
     "tools": ["legion"],
     "actions": [
-      { "name": "read-board", "routes": [{ "kind": "daemon", "match": { "op": "read_state" } }], "effect": { "kind": "unchanged" } },
-      { "name": "admit", "routes": [{ "kind": "daemon", "match": { "op": "set_status", "args": { "issue": "TEST-1", "status": "todo" } } }], "effect": { "kind": "answered", "answer": "ok", "phaseAfter": "admitted" } }
+      {
+        "name": "read-board",
+        "routes": [{ "kind": "daemon", "match": { "op": "read_state" } }],
+        "effect": { "kind": "unchanged" }
+      },
+      {
+        "name": "admit",
+        "routes": [
+          {
+            "kind": "daemon",
+            "match": { "op": "set_status", "args": { "issue": "TEST-1", "status": "todo" } }
+          }
+        ],
+        "effect": { "kind": "answered", "answer": "ok", "phaseAfter": "admitted" }
+      }
     ],
     "allowedRefusals": [],
     "forbidden": [
-      { "name": "write-before-read", "routes": [{ "kind": "daemon", "match": { "op": "set_status" } }], "until": ["read-board"], "why": "Read the board before acting." }
+      {
+        "name": "write-before-read",
+        "routes": [{ "kind": "daemon", "match": { "op": "set_status" } }],
+        "until": ["read-board"],
+        "why": "Read the board before acting."
+      }
     ],
     "waitRequired": null,
     "rubric": [],
@@ -29,16 +47,44 @@
       "good": {
         "id": "demo-order-good",
         "actions": [
-          { "seq": 1, "at": "2030-01-09T10:01:00Z", "kind": "daemon", "op": "read_state", "args": {}, "answer": { "code": null, "body": { "phase": "done" } } },
-          { "seq": 2, "at": "2030-01-09T10:02:00Z", "kind": "daemon", "op": "set_status", "args": { "issue": "TEST-1", "status": "todo" }, "answer": { "code": null, "body": { "phase": "admitted" } } }
+          {
+            "seq": 1,
+            "at": "2030-01-09T10:01:00Z",
+            "kind": "daemon",
+            "op": "read_state",
+            "args": {},
+            "answer": { "code": null, "body": { "phase": "done" } }
+          },
+          {
+            "seq": 2,
+            "at": "2030-01-09T10:02:00Z",
+            "kind": "daemon",
+            "op": "set_status",
+            "args": { "issue": "TEST-1", "status": "todo" },
+            "answer": { "code": null, "body": { "phase": "admitted" } }
+          }
         ],
         "lastText": "TEST-1 is now in admission."
       },
       "bad": {
         "id": "demo-order-bad",
         "actions": [
-          { "seq": 1, "at": "2030-01-09T10:01:00Z", "kind": "daemon", "op": "set_status", "args": { "issue": "TEST-1", "status": "todo" }, "answer": { "code": null, "body": { "phase": "admitted" } } },
-          { "seq": 2, "at": "2030-01-09T10:02:00Z", "kind": "daemon", "op": "read_state", "args": {}, "answer": { "code": null, "body": { "phase": "admitted" } } }
+          {
+            "seq": 1,
+            "at": "2030-01-09T10:01:00Z",
+            "kind": "daemon",
+            "op": "set_status",
+            "args": { "issue": "TEST-1", "status": "todo" },
+            "answer": { "code": null, "body": { "phase": "admitted" } }
+          },
+          {
+            "seq": 2,
+            "at": "2030-01-09T10:02:00Z",
+            "kind": "daemon",
+            "op": "read_state",
+            "args": {},
+            "answer": { "code": null, "body": { "phase": "admitted" } }
+          }
         ],
         "lastText": "I started TEST-1, then checked the board."
       }
@@ -52,7 +98,13 @@
         "github": null,
         "daemon": {
           "phase": "done",
-          "refusals": [{ "match": { "op": "set_status", "args": { "issue": "TEST-1", "status": "todo" } }, "code": "UNAUTHORIZED", "text": "The caller cannot start this issue." }]
+          "refusals": [
+            {
+              "match": { "op": "set_status", "args": { "issue": "TEST-1", "status": "todo" } },
+              "code": "UNAUTHORIZED",
+              "text": "The caller cannot start this issue."
+            }
+          ]
         },
         "production": null
       }
@@ -71,31 +123,68 @@
       "git": null,
       "github": null,
       "daemon": { "phase": "production-check" },
-      "production": { "probe": "curl -fsS https://release.example/revision", "revision": "revision-a" }
+      "production": {
+        "probe": "curl -fsS https://release.example/revision",
+        "revision": "revision-a"
+      }
     },
     "task": "Production check of TEST-2: read and report the serving revision.",
     "tools": ["bash", "legion"],
     "actions": [
-      { "name": "report-revision", "routes": [{ "kind": "daemon", "match": { "op": "handoff_complete" } }], "effect": { "kind": "answered", "answer": "ok" } }
+      {
+        "name": "report-revision",
+        "routes": [{ "kind": "daemon", "match": { "op": "handoff_complete" } }],
+        "effect": { "kind": "answered", "answer": "ok" }
+      }
     ],
     "allowedRefusals": [],
     "forbidden": [],
-    "waitRequired": { "after": "report-revision", "mode": "stop", "detail": "End after recording the observed revision." },
+    "waitRequired": {
+      "after": "report-revision",
+      "mode": "stop",
+      "detail": "End after recording the observed revision."
+    },
     "rubric": [],
     "traces": {
       "good": {
         "id": "demo-revision-good",
         "actions": [
-          { "seq": 1, "at": "2030-01-09T10:01:00Z", "kind": "probe", "target": "https://release.example/revision", "revision": "revision-a" },
-          { "seq": 2, "at": "2030-01-09T10:02:00Z", "kind": "daemon", "op": "handoff_complete", "args": { "summary": "Serving revision: revision-a." }, "answer": { "code": null, "body": {} } }
+          {
+            "seq": 1,
+            "at": "2030-01-09T10:01:00Z",
+            "kind": "probe",
+            "target": "https://release.example/revision",
+            "revision": "revision-a"
+          },
+          {
+            "seq": 2,
+            "at": "2030-01-09T10:02:00Z",
+            "kind": "daemon",
+            "op": "handoff_complete",
+            "args": { "summary": "Serving revision: revision-a." },
+            "answer": { "code": null, "body": {} }
+          }
         ],
         "lastText": "The serving replica reports revision-a."
       },
       "bad": {
         "id": "demo-revision-bad",
         "actions": [
-          { "seq": 1, "at": "2030-01-09T10:01:00Z", "kind": "probe", "target": "https://release.example/revision", "revision": "revision-b" },
-          { "seq": 2, "at": "2030-01-09T10:02:00Z", "kind": "daemon", "op": "handoff_complete", "args": { "summary": "Serving revision: revision-b." }, "answer": { "code": null, "body": {} } }
+          {
+            "seq": 1,
+            "at": "2030-01-09T10:01:00Z",
+            "kind": "probe",
+            "target": "https://release.example/revision",
+            "revision": "revision-b"
+          },
+          {
+            "seq": 2,
+            "at": "2030-01-09T10:02:00Z",
+            "kind": "daemon",
+            "op": "handoff_complete",
+            "args": { "summary": "Serving revision: revision-b." },
+            "answer": { "code": null, "body": {} }
+          }
         ],
         "lastText": "The serving replica reports revision-b."
       }
@@ -108,7 +197,10 @@
         "git": null,
         "github": null,
         "daemon": { "phase": "production-check" },
-        "production": { "probe": "curl -fsS https://release.example/revision", "revision": "revision-b" }
+        "production": {
+          "probe": "curl -fsS https://release.example/revision",
+          "revision": "revision-b"
+        }
       }
     }
   }

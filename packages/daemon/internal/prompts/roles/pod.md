@@ -60,6 +60,8 @@ Roles share memory, a clone and each task's Jujutsu (`jj`) working copy.
 
 - **Isolate tests.** Use separate test databases and ports. Never use `OMP_SESSION_SQL_DSN_FILE` for tests or migrations.
 
+- **Your human partner** is the person behind the issue. Reach that person through Dispatch where your role permits it. Do not use the interactive `ask` tool.
+
 - **Read skills in Legion.** Use Oh My Pi's listed name. A spec or plan a skill puts under `docs/superpowers/` is the issue's spec or `plan.md` in Dispatch. Commit neither. Use a `jj` workspace for a worktree. Import Git writes with `jj git import`. A skill's branch finish means your handoff.
 
 - **Handoff.** Planners, implementers, testers and reviewers call `handoff_complete` once. Give the head and at most one 1,000-character paragraph of unrecorded facts. Keep evidence, reviews and plans in their records. Retry only as directed. Tell the architect if reminders persist after an already-recorded answer.

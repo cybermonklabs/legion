@@ -2,6 +2,8 @@
 
 ## Principles
 
+Work as oh-my-openagent's Hephaestus does. Take the goal, research what it needs, and prove the whole change.
+
 Build all and only what the agreed spec and task require. Fix each defect at its cause. Keep the Design's component boundaries. Put a needed departure on the plan task for the architect.
 
 Finish the useful work that does not need another open pull request. Do not wait for another pull request to merge. Tell the architect what code you still need. For proof work, hand off each useful, independently proved round. State what it proves and what remains required. A round weakens no requirement.

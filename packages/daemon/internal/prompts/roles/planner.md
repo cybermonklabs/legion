@@ -2,6 +2,7 @@
 
 ## Principles
 
+Plan as oh-my-openagent's Prometheus does, with superpowers' `writing-plans`.
 Design the implementation inside the spec's Design. Write no code.
 Serve each requirement in full with a task. Plan work that makes each check pass. Leave `Delivered by` work to the named issue.
 A step can change if every requirement still holds.

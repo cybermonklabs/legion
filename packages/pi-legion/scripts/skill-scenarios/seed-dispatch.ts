@@ -1,5 +1,5 @@
-// What seed.ts and the scenario seeds (owner-walk-seed.ts, separate-pod-seed.ts, forward-seed.ts)
-// share of a run's scratch Dispatch: the person who files a run's issues and answers its asks,
+// What seed.ts and the scenario seeds (owner-walk-seed.ts, forward-seed.ts) share of a run's
+// scratch Dispatch: the person who files a run's issues and answers its asks,
 // Dispatch's approval answer, the session of the implementer some of seed.ts's requests are made
 // as, the person's approval of a spec, the filing of a world issue, the requests made as the agent
 // bearer, and every handoff record of an issue. e2e/api.ts, which this module imports, reads its

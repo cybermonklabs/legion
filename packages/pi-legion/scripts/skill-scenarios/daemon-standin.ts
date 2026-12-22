@@ -149,6 +149,7 @@ import {
   LegionGrantRequest,
   LegionHandoffCompleteRequest,
   LegionHealthResponse,
+  LegionIssueStatusRequest,
   type LegionOwed,
   LegionOwedRequest,
   LegionOwedResponse,
@@ -157,9 +158,8 @@ import {
   LegionSignOffRequest,
   LegionStateResponse,
   LegionTaskStopRequest,
-  LegionWaveReleaseRequest,
-  LegionIssueStatusRequest,
   LegionWaitRequest,
+  LegionWaveReleaseRequest,
 } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { type ZodSafeParseResult, z } from "zod";
@@ -482,10 +482,11 @@ const STATE = stateParse.data;
 
 type ReplayRow = Record<string, unknown>;
 const replayRow = (value: unknown): ReplayRow =>
-  value !== null && typeof value === "object" ? value as ReplayRow : {};
-const replay = options.replay === undefined
-  ? undefined
-  : JSON.parse(readFileSync(options.replay, "utf8")) as ReplayRow;
+  value !== null && typeof value === "object" ? (value as ReplayRow) : {};
+const replay =
+  options.replay === undefined
+    ? undefined
+    : (JSON.parse(readFileSync(options.replay, "utf8")) as ReplayRow);
 const replayIssue = replayRow(replay?.fixtureIssue);
 const replayRecords = new Map<string, ReplayRow>();
 for (const each of [
@@ -500,12 +501,19 @@ for (const each of [
 }
 if (controller && typeof replayIssue.key === "string" && replay?.controllerPhase) {
   const record = replayRecords.get(replayIssue.key)!;
-  Object.assign(record, { phase: replay.controllerPhase, tree: replayIssue.key, generation: 1,
-    workers: {}, ...(replay.architect ? { architect: replay.architect } : {}) });
+  Object.assign(record, {
+    phase: replay.controllerPhase,
+    tree: replayIssue.key,
+    generation: 1,
+    workers: {},
+    ...(replay.architect ? { architect: replay.architect } : {}),
+  });
 }
 if (replay && issue) {
   replayRecords.set(issue, {
-    phase: PHASE, ...replayRecords.get(issue), ...replayRow(replay.issue),
+    phase: PHASE,
+    ...replayRecords.get(issue),
+    ...replayRow(replay.issue),
     ...(replay.task ? { task: replay.task } : {}),
     ...(replay.productionCheck ? { productionCheck: replay.productionCheck } : {}),
   });
@@ -536,7 +544,9 @@ let replayWait: { id: string; waitingOn: string; wakeAt: string } | undefined;
 
 function replayDispatchWorld() {
   const run = path.dirname(options.replay!);
-  const world = JSON.parse(readFileSync(path.join(run, "dispatch-world.json"), "utf8")) as Parameters<typeof readReplayBoard>[0] & Parameters<typeof readReplayDocuments>[0];
+  const world = JSON.parse(
+    readFileSync(path.join(run, "dispatch-world.json"), "utf8")
+  ) as Parameters<typeof readReplayBoard>[0] & Parameters<typeof readReplayDocuments>[0];
   return { run, world };
 }
 
@@ -548,10 +558,15 @@ function replayDocumentLookup(method: string, route: string): Response | undefin
   const row = readReplayBoard(world, run).find((item) => item.key === match[1]);
   if (!row) return failure(404, "ISSUE_NOT_FOUND", `${match[1]} is absent from the replay`);
   const artifacts = match[1] === world.issue?.key ? readReplayDocuments(world, run) : [];
-  return json(200, match[2] ? artifacts : {
-    ...row,
-    spec_artifact_id: artifacts.find((item) => item.name === "spec.md")?.id,
-  });
+  return json(
+    200,
+    match[2]
+      ? artifacts
+      : {
+          ...row,
+          spec_artifact_id: artifacts.find((item) => item.name === "spec.md")?.id,
+        }
+  );
 }
 
 function replayAnswer(op: string, key: string | undefined, body: unknown): Response | undefined {
@@ -559,20 +574,30 @@ function replayAnswer(op: string, key: string | undefined, body: unknown): Respo
   switch (op) {
     case "read_state":
       return json(200, {
-        ...STATE, admission: replay?.admission ?? STATE.admission,
+        ...STATE,
+        admission: replay?.admission ?? STATE.admission,
         issues: Object.fromEntries([...replayRecords].filter(([, row]) => row.phase)),
       });
     case "read_record": {
       const record = key === undefined ? undefined : replayRecords.get(key);
       return record?.phase
-        ? json(200, { ...record, ...(key === issue ? { completionPhase: PHASE, completionRetroReport: PHASE === "retro" } : {}) })
+        ? json(200, {
+            ...record,
+            ...(key === issue
+              ? { completionPhase: PHASE, completionRetroReport: PHASE === "retro" }
+              : {}),
+          })
         : failure(404, "RECORD_NOT_FOUND", `The daemon has no record for ${key}`);
     }
     case "declare_wait": {
       const parsed = LegionWaitRequest.safeParse(body);
       if (!parsed.success) return failure(400, "WAIT_INPUT", parsed.error.message);
       if (parsed.data.secret !== SESSION_SECRET) return forbidden("Invalid session secret");
-      replayWait = { id: randomUUID(), waitingOn: parsed.data.waitingOn, wakeAt: parsed.data.wakeAt };
+      replayWait = {
+        id: randomUUID(),
+        waitingOn: parsed.data.waitingOn,
+        wakeAt: parsed.data.wakeAt,
+      };
       return json(200, { wait: replayWait });
     }
     case "set_status": {
@@ -581,7 +606,8 @@ function replayAnswer(op: string, key: string | undefined, body: unknown): Respo
       const refused = resolveGrant(parsed.data.grantId);
       if (refused) return refused;
       const record = replayRecords.get(parsed.data.issue);
-      if (!record) return failure(404, "ISSUE_NOT_FOUND", `${parsed.data.issue} is not on the replay board`);
+      if (!record)
+        return failure(404, "ISSUE_NOT_FOUND", `${parsed.data.issue} is not on the replay board`);
       const { run, world } = replayDispatchWorld();
       const current = readReplayBoard(world, run).find((row) => row.key === parsed.data.issue);
       if (current?.last_seq !== undefined && current.last_seq !== parsed.data.expectedSequence) {
@@ -598,8 +624,12 @@ function replayAnswer(op: string, key: string | undefined, body: unknown): Respo
   for (const [index, raw] of scripted.entries()) {
     const refusal = replayRow(raw);
     const match = replayRow(refusal.match);
-    if (usedRefusals.has(index) || match.op !== op ||
-        !Object.entries(replayRow(match.args)).every(([field, value]) => args[field] === value)) continue;
+    if (
+      usedRefusals.has(index) ||
+      match.op !== op ||
+      !Object.entries(replayRow(match.args)).every(([field, value]) => args[field] === value)
+    )
+      continue;
     if (typeof refusal.code !== "string" || typeof refusal.text !== "string") {
       return failure(500, "REPLAY_FIXTURE", `The refusal for ${op} has no code or text.`);
     }
@@ -614,11 +644,18 @@ function replayAnswer(op: string, key: string | undefined, body: unknown): Respo
     const refused = resolveGrant(parsed.data.grantId);
     if (refused) return refused;
     const { run, world } = replayDispatchWorld();
-    const doc = readReplayDocuments(world, run).find((candidate) =>
-      candidate.issue_key === parsed.data.issue && candidate.id === parsed.data.artifactId &&
-      candidate.slug === "plan-md");
+    const doc = readReplayDocuments(world, run).find(
+      (candidate) =>
+        candidate.issue_key === parsed.data.issue &&
+        candidate.id === parsed.data.artifactId &&
+        candidate.slug === "plan-md"
+    );
     if (!doc || doc.version !== parsed.data.version) {
-      return failure(409, "PLAN_VERSION", "Read the replay's current plan document and name its version.");
+      return failure(
+        409,
+        "PLAN_VERSION",
+        "Read the replay's current plan document and name its version."
+      );
     }
     return json(200, { plan: { version: doc.version } });
   }
@@ -1351,23 +1388,37 @@ const server = Bun.serve({
     }
     const record = recordKey(goPathSegments(route) ?? []);
     const op = record !== undefined ? "read_record" : REPLAY_ROUTES[route];
-    const replayResponse = replay !== undefined && op !== undefined
-      ? replayAnswer(op, record, body)
-      : undefined;
-    const { response, mintedGrantId, logged } = replayResponse === undefined
-      ? await answer(request.method, route, body, url.searchParams.get("claim"))
-      : { response: replayResponse, mintedGrantId: undefined, logged: undefined };
+    const replayResponse =
+      replay !== undefined && op !== undefined ? replayAnswer(op, record, body) : undefined;
+    const { response, mintedGrantId, logged } =
+      replayResponse === undefined
+        ? await answer(request.method, route, body, url.searchParams.get("claim"))
+        : { response: replayResponse, mintedGrantId: undefined, logged: undefined };
     if (replay !== undefined && op !== undefined) {
-      const { grantId: _grant, secret: _secret, claimToken: _claim, sessionId: _session, ...args } = replayRow(body);
+      const {
+        grantId: _grant,
+        secret: _secret,
+        claimToken: _claim,
+        sessionId: _session,
+        ...args
+      } = replayRow(body);
       const result = replayRow(await response.clone().json());
-      await appendFile(path.join(path.dirname(options.replay!), "daemon-actions.jsonl"), `${JSON.stringify({
-        kind: "daemon", op, at: new Date().toISOString(),
-        args: { ...args, ...(record ? { issue: record } : {}),
-          ...(args.expectedSequence === undefined ? {} : { sequence: args.expectedSequence }),
-          ...(args.waitingOn === undefined ? {} : { waiting_on: args.waitingOn }),
-          ...(args.wakeAt === undefined ? {} : { wake_at: args.wakeAt }) },
-        answer: { code: response.ok ? null : result.code ?? response.status, body: result },
-      })}\n`);
+      await appendFile(
+        path.join(path.dirname(options.replay!), "daemon-actions.jsonl"),
+        `${JSON.stringify({
+          kind: "daemon",
+          op,
+          at: new Date().toISOString(),
+          args: {
+            ...args,
+            ...(record ? { issue: record } : {}),
+            ...(args.expectedSequence === undefined ? {} : { sequence: args.expectedSequence }),
+            ...(args.waitingOn === undefined ? {} : { waiting_on: args.waitingOn }),
+            ...(args.wakeAt === undefined ? {} : { wake_at: args.wakeAt }),
+          },
+          answer: { code: response.ok ? null : (result.code ?? response.status), body: result },
+        })}\n`
+      );
     }
     const grantId = stringField(body, "grantId");
     const sessionId = stringField(body, "sessionId");

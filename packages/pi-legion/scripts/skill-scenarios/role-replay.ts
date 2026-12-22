@@ -252,7 +252,8 @@ function prepare(checkout: string, run: string, replay: ReplayCase) {
     if (replay.role === "controller") args.push("replace");
     else {
       const repository = issue.repository;
-      const name = string(repository) || string(object(repository).full_name) || RIG_WORLD.repository;
+      const name =
+        string(repository) || string(object(repository).full_name) || RIG_WORLD.repository;
       const directory = path.join(run, "repository-role", ".legion", "roles");
       mkdirSync(directory, { recursive: true });
       const roleFile = path.join(directory, `${replay.role}.md`);

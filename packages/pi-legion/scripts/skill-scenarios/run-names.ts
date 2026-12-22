@@ -18,7 +18,6 @@ import {
   type FORWARD_SCENARIOS,
   OWNER_WALK_FORMS,
   OWNER_WALK_KINDS,
-  SEPARATE_POD_KINDS,
 } from "./scored-runs-contracts";
 import {
   isScoredScenario,
@@ -98,7 +97,6 @@ export const FORWARD_WORLDS: Readonly<
 export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {
   "owner-walk": OWNER_WALK_CASES,
   "owner-cases": OWNER_CASES_CASES,
-  "separate-pod": SEPARATE_POD_KINDS,
   "controller-p0": FAMILIES,
   ...FORWARD_WORLDS,
 };
