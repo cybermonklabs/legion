@@ -22,8 +22,9 @@ import (
 
 // TestTheRecordRouteAnswersAtTheObservedProjectSize uses the observed issue count, one synthetic
 // pull request per added issue, and the three-second readOwnerAccepting deadline.
+//
+//nolint:paralleltest // the record read has a three-second deadline that load from other tests could use up.
 func TestTheRecordRouteAnswersAtTheObservedProjectSize(t *testing.T) {
-	// Not parallel: the record read has a three-second deadline that load from other tests could use up.
 	r := newObservedRig(t)
 	ctx := t.Context()
 	const issueCount = 5978

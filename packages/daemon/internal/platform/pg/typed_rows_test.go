@@ -171,7 +171,8 @@ func reachableExec(v any) (reflect.Value, bool) {
 
 // Every statement of the typed transaction passes the argument rule (storableArgs): a string bound
 // by name, in pgx.NamedArgs or pgx.StrictNamedArgs, is stored with the store's text rule applied,
-// as a positional one is (the control) and as a COPY value is.
+// as a positional one is (the control) and as a COPY value is. The rule cleans a copy of a named
+// map (storableNamed), so the caller's map keeps its own string after the send.
 func TestEveryTypedStatementPassesTheArgumentRule(t *testing.T) {
 	t.Parallel()
 	pool, _ := tracedPool(t, "legion_pg_argument_rule")
@@ -179,17 +180,18 @@ func TestEveryTypedStatementPassesTheArgumentRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := Track(context.Background(), ClassAPI)
+	named, strict := pgx.NamedArgs{"body": "named\x00nul"}, pgx.StrictNamedArgs{"body": "strict\x00nul"}
 	for name, send := range map[string]func(ctx context.Context, tx Tx) error{
 		"positional (control)": func(ctx context.Context, tx Tx) error {
 			_, err := tx.Exec(ctx, Write("insert into statement_text values ($1)", "positional\x00nul"))
 			return err
 		},
 		"NamedArgs": func(ctx context.Context, tx Tx) error {
-			_, err := tx.Exec(ctx, Write("insert into statement_text values (@body)", pgx.NamedArgs{"body": "named\x00nul"}))
+			_, err := tx.Exec(ctx, Write("insert into statement_text values (@body)", named))
 			return err
 		},
 		"StrictNamedArgs": func(ctx context.Context, tx Tx) error {
-			_, err := tx.Exec(ctx, Write("insert into statement_text values (@body)", pgx.StrictNamedArgs{"body": "strict\x00nul"}))
+			_, err := tx.Exec(ctx, Write("insert into statement_text values (@body)", strict))
 			return err
 		},
 		"CopyFrom": func(ctx context.Context, tx Tx) error {
@@ -200,6 +202,9 @@ func TestEveryTypedStatementPassesTheArgumentRule(t *testing.T) {
 		if err := pool.Write(ctx, send); err != nil {
 			t.Errorf("%s: %v, want the text cleaned and stored", name, err)
 		}
+	}
+	if named["body"] != "named\x00nul" || strict["body"] != "strict\x00nul" {
+		t.Errorf("the caller's maps after the send hold %v and %v, want their own strings: the rule cleans a copy", named["body"], strict["body"])
 	}
 	// PostgreSQL holds no NUL in text, so a stored row is one the rule cleaned.
 	var stored int
