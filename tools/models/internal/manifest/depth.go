@@ -34,7 +34,11 @@ var heapPattern = fullMatch(`[1-9][0-9]*[kKmMgG]`)
 // DefaultTLCTimeout applies when neither an override nor a timeout is set.
 const DefaultTLCTimeout = "1800s"
 
-const deepMinutes = 350
+// DeepTimeoutSeconds bounds a deep depth's checks. Each leg of a deep depth is a Bazel test of
+// size enormous (tests/models/matrix-leg.sh), and the nightly run that alone runs them gives an
+// enormous test this many seconds: .bazelrc's test:nightly --test_timeout, which
+// TestDeepTimeoutMatchesTheNightlyConfig holds to this value.
+const DeepTimeoutSeconds = 21000
 
 type modelFacts struct {
 	dir, kind      string
@@ -149,9 +153,10 @@ func tlcBudget(config, depth object, props []property, faults []fault, stages []
 	return total
 }
 
-// budget holds the deep depth's check bounds to the nightly limit. A depth in legs counts as it does
-// without them: the stages that decide a property share a leg (legs.go), so the leg that runs
-// exhaustive runs every TLC check of the depth, and the other legs run none.
+// budget holds the deep depth's check bounds to the nightly timeout. A depth in legs counts as it
+// does without them: the stages that decide a property share a leg (legs.go), and legs split a
+// depth by stage, so the leg that runs exhaustive runs every TLC check of the depth and the other
+// legs run none.
 func (v validator) budget(depth object, facts *modelFacts) error {
 	if facts.kind == "lean" {
 		return v.withinBudget("depths.deep", new(big.Int).Mul(big.NewInt(int64(facts.deepFuzz)), big.NewInt(int64(duration(depth.get("fuzz"))))))
@@ -167,7 +172,7 @@ func (v validator) budget(depth object, facts *modelFacts) error {
 }
 
 func (v validator) withinBudget(field string, total *big.Int) error {
-	if total.Cmp(big.NewInt(int64(deepMinutes*time.Minute))) <= 0 {
+	if total.Cmp(big.NewInt(int64(DeepTimeoutSeconds*time.Second))) <= 0 {
 		return nil
 	}
 	whole, ns := new(big.Int), new(big.Int)
@@ -176,7 +181,7 @@ func (v validator) withinBudget(field string, total *big.Int) error {
 	if ns.Sign() != 0 {
 		seconds += strings.TrimRight(fmt.Sprintf(".%09d", ns.Int64()), "0")
 	}
-	return v.error(field, fmt.Sprintf("check bounds total %ss, exceeding the %d-minute job limit (%ds)", seconds, deepMinutes, deepMinutes*60))
+	return v.error(field, fmt.Sprintf("check bounds total %ss, exceeding the nightly timeout of an enormous test (%ds)", seconds, DeepTimeoutSeconds))
 }
 
 func (v validator) depths(value any, facts modelFacts) error {

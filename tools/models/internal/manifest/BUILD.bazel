@@ -40,6 +40,9 @@ go_test(
     data = [
         # The workspace and module files: TestRepositoryManifest validates the repository's
         # manifest, whose walk of each Go test's workspace reads the modules the root go.work uses.
+        # The nightly config's enormous timeout, which TestDeepTimeoutMatchesTheNightlyConfig holds
+        # to the deep budget.
+        "//:.bazelrc",  # keep
         "//:go_work",  # keep
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy/cmd/dispatch:all_files",  # keep

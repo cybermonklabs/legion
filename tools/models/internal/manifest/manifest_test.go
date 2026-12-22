@@ -426,7 +426,7 @@ func TestDeepBudgetIsPerModel(t *testing.T) {
 	f.add(second)
 	f.valid(2)
 	depth(second, "deep")["exhaustive"].(fields)["timeouts"].(fields)["hold"] = "350m"
-	f.refused("depths.deep", "21000.000000001s, exceeding the 350-minute job limit (21000s)", "models[1] (second)")
+	f.refused("depths.deep", "21000.000000001s, exceeding the nightly timeout of an enormous test (21000s)", "models[1] (second)")
 }
 
 func TestLeanProofsAcceptUniversalNewlines(t *testing.T) {
@@ -524,7 +524,7 @@ func TestLeanDeepBudgetCountsFuzzPerTarget(t *testing.T) {
 	f.valid(2)
 	f.addGo(lean, "two")["fuzz"] = "FuzzTwo"
 	addComparison(lean, "compareTwo", "two")
-	f.refused("depths.deep", "24000s, exceeding the 350-minute job limit (21000s)", "models[1] (lean)")
+	f.refused("depths.deep", "24000s, exceeding the nightly timeout of an enormous test (21000s)", "models[1] (lean)")
 }
 
 func TestDepthWithoutSearchNamesDepth(t *testing.T) {

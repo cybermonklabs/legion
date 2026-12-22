@@ -143,5 +143,5 @@ func TestDeepBudgetCountsALeggedDepthAsOne(t *testing.T) {
 	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "100m", "witness": "300m", "transpile": "1m"}
 	f.valid(1) // The hold run and one transpile, 101 minutes: simulation decides the witness.
 	f.depth("deep")["exhaustive"].(fields)["timeouts"].(fields)["hold"] = "400m"
-	f.refused("depths.deep", "check bounds total 24060s, exceeding the 350-minute job limit (21000s)")
+	f.refused("depths.deep", "check bounds total 24060s, exceeding the nightly timeout of an enormous test (21000s)")
 }

@@ -92,5 +92,5 @@ func TestDeepBudgetCountsEachFamilyOnce(t *testing.T) {
 	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"transpile": "1s"}
 	f.valid(1)
 	two["timeout"] = "159m59s1ns"
-	f.refused("depths.deep", "21000.000000001s, exceeding the 350-minute job limit")
+	f.refused("depths.deep", "21000.000000001s, exceeding the nightly timeout of an enormous test")
 }

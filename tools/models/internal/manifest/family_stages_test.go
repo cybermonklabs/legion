@@ -10,5 +10,5 @@ func TestDeepBudgetOmitsFamiliesWithoutExhaustiveHolds(t *testing.T) {
 	f.prop(0)["stage"] = "simulate"
 	f.valid(1)
 	f.prop(0)["stage"] = "exhaustive"
-	f.refused("depths.deep", "exceeding the 350-minute job limit")
+	f.refused("depths.deep", "exceeding the nightly timeout of an enormous test")
 }

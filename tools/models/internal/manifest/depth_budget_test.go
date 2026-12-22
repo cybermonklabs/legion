@@ -1,6 +1,38 @@
 package manifest
 
-import "testing"
+import (
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// TestDeepTimeoutMatchesTheNightlyConfig: the validator holds a deep depth's bounds to the timeout
+// the nightly run gives an enormous test, and both name one number. The test runs in the checkout's
+// directory of this package (testcheckout), and its data holds //:.bazelrc.
+func TestDeepTimeoutMatchesTheNightlyConfig(t *testing.T) {
+	data, err := os.ReadFile("../../../../.bazelrc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), "test:nightly --test_timeout="); ok {
+			found = append(found, value)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf(".bazelrc has %d test:nightly --test_timeout lines, want 1: %q", len(found), found)
+	}
+	timeouts := strings.Split(found[0], ",")
+	enormous, err := strconv.Atoi(timeouts[len(timeouts)-1])
+	if err != nil || len(timeouts) != 4 {
+		t.Fatalf("test:nightly --test_timeout=%s: want four seconds values, short to enormous", found[0])
+	}
+	if enormous != DeepTimeoutSeconds {
+		t.Fatalf("test:nightly gives an enormous test %d s, but the deep budget is %d s", enormous, DeepTimeoutSeconds)
+	}
+}
 
 func TestDeepFuzzBudgetCountsSelectedFuzzGroupsNotProperties(t *testing.T) {
 	f := newFixture(t)
@@ -24,11 +56,11 @@ func TestDeepBudgetCountsAPerRunTimeoutInPlaceOfItsKindBound(t *testing.T) {
 	delete(deep, "simulate") // Without simulation, TLC runs the witness and the fault as well as the hold.
 	// A 1s transpile keeps the totals about the checks: one for the entry, one for the fault's tree.
 	deep["exhaustive"].(fields)["timeouts"] = fields{"hold": "100m", "witness": "200m", "fault": "100m", "transpile": "1s"}
-	f.refused("depths.deep", "24002s, exceeding the 350-minute job limit (21000s)")
+	f.refused("depths.deep", "24002s, exceeding the nightly timeout of an enormous test (21000s)")
 	f.prop(1)["timeout"] = "10m"
 	f.valid(1)
 	f.fault()["timeout"] = "300m"
-	f.refused("depths.deep", "24602s, exceeding the 350-minute job limit (21000s)")
+	f.refused("depths.deep", "24602s, exceeding the nightly timeout of an enormous test (21000s)")
 }
 
 // The transpile of an entry is one command however many checks read it, and a fault patches a
@@ -42,9 +74,9 @@ func TestDeepBudgetCountsOneTranspilePerEntryAndFault(t *testing.T) {
 	f.fault()["violates"] = "live"
 	deep := f.depth("deep")
 	delete(deep, "simulate")
-	// Four checks of 87 minutes, plus three 40-second transpiles, exactly fit 350 minutes.
+	// Four checks of 87 minutes, plus three 40-second transpiles, exactly fit the 21000 s timeout.
 	deep["exhaustive"].(fields)["timeouts"] = fields{"hold": "87m", "witness": "87m", "temporal": "87m", "fault": "87m", "transpile": "40s"}
 	f.valid(1)
 	deep["exhaustive"].(fields)["timeouts"].(fields)["transpile"] = "41s"
-	f.refused("depths.deep", "21003s, exceeding the 350-minute job limit")
+	f.refused("depths.deep", "21003s, exceeding the nightly timeout of an enormous test")
 }

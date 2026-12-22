@@ -95,7 +95,7 @@ func TestDepthFilterRemovesChecksAndFaultsFromDeepBudget(t *testing.T) {
 	// Only the witness remains at deep: one 200-minute run, not three.
 	f.valid(1)
 	delete(f.prop(0), "depths")
-	f.refused("depths.deep", "exceeding the 350-minute job limit")
+	f.refused("depths.deep", "exceeding the nightly timeout of an enormous test")
 }
 
 func TestModelsRetainStageAndDepthFields(t *testing.T) {

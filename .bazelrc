@@ -108,6 +108,12 @@ test:ci --experimental_ui_max_stdouterr_bytes=-1
 test:ci --test_env=GO_TEST_WRAP_TESTV=1
 # Each target's deadline bounds its whole run; eternal covers deadlines up to 4200 seconds.
 test:ci --test_timeout=60,300,900,4200
+# The nightly run on main is the one run of the deep formal-model targets (size enormous,
+# tests/models/matrix-leg.sh). It gives an enormous test the 21000 s a deep depth's check bounds may
+# total (tools/models/internal/manifest/depth.go's DeepTimeoutSeconds, held to this line by
+# TestDeepTimeoutMatchesTheNightlyConfig): bazel test --config=nightly --test_size_filters=enormous.
+test:nightly --config=ci
+test:nightly --test_timeout=60,300,900,21000
 # The environment the tests read to decide whether a missing tool fails or skips the test. A bare
 # --test_env passes a variable only where the job sets it. The URLs of the databases and NATS
 # servers a job starts reach no test from here: the test macros add them to the env_inherit of an
