@@ -75,13 +75,15 @@ type Group struct {
 // read. Where the window judged it, whatever the verdict and queued or not, Line is its rendered
 // verdict (mergewindow.PullRequestVerdict.Line), the line the window's check run at that head
 // shows, and Fact is empty. Where the window gave it no verdict, Fact is the snapshot fact that
-// kept it from judging it (WindowFactDraft, WindowFactOtherTrunk or WindowFactUnjudged), and Line
-// says so in words.
+// kept it from judging it (WindowFactDraft, WindowFactOtherTrunk with the trunk in Trunk, or
+// WindowFactUnjudged), and Line is empty: the cause that names it is written when a drop is
+// (StagingDrop), so the evidence holds nothing that differs from one pass to the next.
 type WindowVerdict struct {
 	Number int
 	Head   string
 	Line   string
 	Fact   string
+	Trunk  string
 }
 
 // The snapshot facts for which the merge window gives a pull request of its read no verdict.

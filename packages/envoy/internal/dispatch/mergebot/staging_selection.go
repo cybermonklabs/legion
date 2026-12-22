@@ -53,8 +53,8 @@ func leftOutCause(l LeftOut) string {
 }
 
 // omittedCause is why group does not hold m at its head: its left-out row at that head; else a
-// new head, at which the group leaves it out or the window judged it; else the window's verdict
-// at that head; else that the window's read behind the group did not include it.
+// new head, at which the group leaves it out or the window judged it; else the window's evidence
+// at that head (evidenceCause); else that the window's read behind the group did not include it.
 func omittedCause(group Group, m Member) string {
 	if i := slices.IndexFunc(group.LeftOut, func(l LeftOut) bool { return l.Number == m.Number && l.Head == m.Head }); i >= 0 {
 		return leftOutCause(group.LeftOut[i])
@@ -63,12 +63,26 @@ func omittedCause(group Group, m Member) string {
 		return movedCause(m.Head, group.LeftOut[i].Head)
 	}
 	if i := slices.IndexFunc(group.Verdicts, func(v WindowVerdict) bool { return v.Number == m.Number && v.Head == m.Head }); i >= 0 {
-		return group.Verdicts[i].Line
+		return evidenceCause(group, group.Verdicts[i])
 	}
 	if i := slices.IndexFunc(group.Verdicts, func(v WindowVerdict) bool { return v.Number == m.Number }); i >= 0 {
 		return movedCause(m.Head, group.Verdicts[i].Head)
 	}
 	return fmt.Sprintf("the merge window's read behind group %s did not include #%d", group.ID, m.Number)
+}
+
+// evidenceCause is the cause v gives: the window's line, or the words for its snapshot fact,
+// which name group for a pull request the window read and gave no verdict.
+func evidenceCause(group Group, v WindowVerdict) string {
+	switch v.Fact {
+	case "":
+		return v.Line
+	case WindowFactDraft:
+		return fmt.Sprintf("the merge window did not judge #%d: it is a draft", v.Number)
+	case WindowFactOtherTrunk:
+		return fmt.Sprintf("the merge window did not judge #%d: it lands on %s, not the default branch", v.Number, v.Trunk)
+	}
+	return fmt.Sprintf("the merge window's read behind group %s held #%d but gave it no verdict", group.ID, v.Number)
 }
 
 // holdCause is why hold h keeps its members out of a staging on base.

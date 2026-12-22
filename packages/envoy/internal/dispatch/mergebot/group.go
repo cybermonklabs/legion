@@ -2,7 +2,6 @@ package mergebot
 
 import (
 	"cmp"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -211,12 +210,18 @@ func Build(in Input) Group {
 // or not; else the snapshot fact for which the window, which judges only its subjects, gave it
 // none: a draft outside the queue, or a trunk, read, other than the default branch. A verdict with
 // no line is no evidence, and a merge group's head is no pull request's. A pull request not in the
-// snapshot has none.
+// snapshot has none. The evidence names nothing of the pass that recorded it, so a group's
+// evidence changes only when the window's own answer does (SameGroup).
 func omittedVerdicts(in Input, g Group, trunks map[int]mergewindow.Trunk) []WindowVerdict {
-	skip := func(number int) bool {
-		return !slices.Contains(in.EvidenceFor, number) ||
-			slices.ContainsFunc(g.Members, func(m Member) bool { return m.Number == number }) ||
-			slices.ContainsFunc(g.LeftOut, func(l LeftOut) bool { return l.Number == number })
+	wanted := make(map[int]bool, len(in.EvidenceFor))
+	for _, number := range in.EvidenceFor {
+		wanted[number] = true
+	}
+	for _, m := range g.Members {
+		delete(wanted, m.Number)
+	}
+	for _, l := range g.LeftOut {
+		delete(wanted, l.Number)
 	}
 	var out []WindowVerdict
 	judged := map[int]bool{}
@@ -226,21 +231,21 @@ func omittedVerdicts(in Input, g Group, trunks map[int]mergewindow.Trunk) []Wind
 				continue
 			}
 			judged[v.Number] = true
-			if v.Line != "" && !skip(v.Number) {
+			if v.Line != "" && wanted[v.Number] {
 				out = append(out, WindowVerdict{Number: v.Number, Head: h.Head, Line: v.Line})
 			}
 		}
 	}
 	for _, p := range in.Snapshot.PullRequests {
-		if judged[p.Number] || skip(p.Number) {
+		if judged[p.Number] || !wanted[p.Number] {
 			continue
 		}
-		v := WindowVerdict{Number: p.Number, Head: p.Head, Fact: WindowFactUnjudged,
-			Line: fmt.Sprintf("the merge window's read behind group %s held #%d but gave it no verdict", g.ID, p.Number)}
-		if t := trunks[p.Number]; p.Draft && !p.Queued {
-			v.Fact, v.Line = WindowFactDraft, fmt.Sprintf("the merge window did not judge #%d: it is a draft", p.Number)
+		v := WindowVerdict{Number: p.Number, Head: p.Head, Fact: WindowFactUnjudged}
+		t := trunks[p.Number]
+		if p.Draft && !p.Queued {
+			v.Fact = WindowFactDraft
 		} else if t.Known && in.Snapshot.DefaultBranch != "" && t.Branch != in.Snapshot.DefaultBranch {
-			v.Fact, v.Line = WindowFactOtherTrunk, fmt.Sprintf("the merge window did not judge #%d: it lands on %s, not %s", p.Number, t.Branch, in.Snapshot.DefaultBranch)
+			v.Fact, v.Trunk = WindowFactOtherTrunk, t.Branch
 		}
 		out = append(out, v)
 	}

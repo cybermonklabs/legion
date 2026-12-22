@@ -111,6 +111,8 @@ func (s *Store) nextHalfPage(ctx context.Context, repo string, inspect mergebot.
 			break
 		}
 		next := halfCursor{at: &p.at, id: &p.id, ordinal: &p.ordinal}
+		// A member whose read fails has no fact: it is unknown, so the half is not obsolete, and the
+		// facts read of the other members still stand.
 		facts := make([]mergebot.StagingPullFact, 0, len(p.candidates))
 		for _, member := range p.candidates {
 			var fact mergebot.StagingPullFact
@@ -121,8 +123,7 @@ func (s *Store) nextHalfPage(ctx context.Context, repo string, inspect mergebot.
 				fact, readErr = s.RecordedStagingPull(ctx, repo, member.Number)
 			}
 			if readErr != nil {
-				facts = nil
-				break
+				continue
 			}
 			facts = append(facts, fact)
 		}

@@ -374,6 +374,26 @@ func TestStagingGroupUnjudgedFactRecordsOneRow(t *testing.T) {
 	}
 }
 
+// Two builds of the same pass, which differ in their group id alone, hold the same evidence for a
+// pull request the window read and gave no verdict: the evidence names nothing of its pass, so
+// SameGroup answers true and RecordGroup writes one row.
+func TestMergeBotSameGroupIgnoresTheGroupIDInUnjudgedEvidence(t *testing.T) {
+	t.Parallel()
+	in := botInput(readyPulls(2), 4)
+	in.EvidenceFor = []int{in.Snapshot.PullRequests[1].Number}
+	in.Evaluation.Admissions = in.Evaluation.Admissions[:1]
+	in.Evaluation.Heads = nil
+	first := mergebot.Build(in)
+	in.ID = uuid.Must(uuid.NewV7())
+	second := mergebot.Build(in)
+	if len(first.Verdicts) != 1 || first.Verdicts[0].Fact != mergebot.WindowFactUnjudged {
+		t.Fatalf("the group's evidence is %+v, want one unjudged fact for #%d", first.Verdicts, in.EvidenceFor[0])
+	}
+	if first.ID == second.ID || !mergebot.SameGroup(first, second) {
+		t.Fatalf("two builds of one pass differ: %+v and %+v", first.Verdicts, second.Verdicts)
+	}
+}
+
 // A half retired with no staging of its own: one member's read fails and another's shows it
 // merged. The merged member is not told, whatever the other read did; the failed read leaves only
 // its own member unknown.
