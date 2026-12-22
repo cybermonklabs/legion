@@ -5,9 +5,12 @@ import (
 	"testing"
 )
 
+const baseMergeWaitsVersion = 20261222093044
+const baseMergeWaitsRelease = "the release that keeps base merge waits"
+
 func TestTheBaseMergeWaitWayBackRestoresTheReleaseBefore(t *testing.T) {
 	t.Parallel()
-	const version = 20261222093044
+	const version = baseMergeWaitsVersion
 	st := emptyStore(t)
 	migrateThrough(t, st, version-1)
 	before := schemaShape(t, st)
@@ -30,7 +33,7 @@ func TestTheBaseMergeWaitWayBackRestoresTheReleaseBefore(t *testing.T) {
 		t.Fatalf("legacy pull request without a creation clock = %v, want one row with NULL", got)
 	}
 	after := schemaShape(t, st)
-	undo := wayBackOf(t, version, "the release that keeps base merge waits")
+	undo := wayBackOf(t, version, baseMergeWaitsRelease)
 	for pass := 1; pass <= 2; pass++ {
 		execAll(t, st, undo)
 		if got := timesRecorded(t, st, version); got != 0 {

@@ -29,3 +29,4 @@ Stop every daemon that shares the database before running the way back in
 `packages/daemon/internal/store/migrations/20261222093044_pull_request_base_merge_waits.up.sql`.
 It removes the outstanding reads, the waits and their saved merge evidence, and the creation
 and retarget provenance columns. It leaves queued `base-merged` notices intact.
+If rolling back the tree write fence too, apply this way back first.

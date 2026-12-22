@@ -259,8 +259,9 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		"4 1 " + reviewer + " open '" + reviewStart + "' ''",
 	}
 	fenceWayBack := wayBackOf(t, treeFenceVersion, "the tree write fence")
+	waitsWayBack := wayBackOf(t, baseMergeWaitsVersion, baseMergeWaitsRelease)
 	for run := 1; run <= 2; run++ {
-		execAll(t, store, fenceWayBack, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease),
+		execAll(t, store, waitsWayBack, fenceWayBack, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease),
 			wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease),
 			wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 			wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease))
@@ -280,7 +281,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	readsCommits("after the roll forward", testing3, testStart, testEnd)
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
 
-	execAll(t, store, fenceWayBack)
+	execAll(t, store, waitsWayBack, fenceWayBack)
 	execAll(t, store, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease))
 	execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
 	execAll(t, store, wayBackOf(t, signOffTimeVersion, signOffTimeRelease))
