@@ -74,6 +74,8 @@ function askHostReads(traffic: ApiRequests, ids: ReadonlySet<string>, listPath: 
   const individual: string[] = [];
   const batched: string[] = [];
   const lists: string[] = [];
+  const openLists: string[] = [];
+  const threadedLists: string[] = [];
   for (const { method, path } of traffic.requests) {
     if (method !== "GET") continue;
     const { pathname, searchParams } = new URL(path, "http://ask-card.test");
@@ -82,11 +84,15 @@ function askHostReads(traffic: ApiRequests, ids: ReadonlySet<string>, listPath: 
       const id = /^\/api\/v1\/asks\/([^/?]+)(?:\?|$)/.exec(read)?.[1];
       if (id !== undefined && ids.has(id)) (batch ? batched : individual).push(id);
     }
-    if (pathname === listPath && searchParams.get("state") === "all") {
-      lists.push(searchParams.get("thread") ?? "bare");
+    if (pathname === listPath) {
+      const state = searchParams.get("state");
+      const thread = searchParams.get("thread");
+      if (state === "all") lists.push(thread ?? "bare");
+      if (state === "open") openLists.push(thread ?? "bare");
+      if (thread !== null) threadedLists.push(thread);
     }
   }
-  return { batched, individual, lists };
+  return { batched, individual, lists, openLists, threadedLists };
 }
 
 for (const surface of [
@@ -156,8 +162,7 @@ for (const surface of [
       const reads = askHostReads(traffic, ids, listPath);
       expect(reads.individual, route).toEqual([]);
       if (composed) {
-        // The Dashboard's aggregate may reach the shared thread cache before the margin asks.
-        // Permit fewer members than the control, but no extra member or duplicate for either ID.
+        // The companion margin may batch its own reads, without adding any member or duplicate.
         expect(new Set(reads.batched).size, route).toBe(reads.batched.length);
         expect(
           reads.batched.filter((id) => !marginMembers.includes(id)),
@@ -166,11 +171,16 @@ for (const surface of [
       } else {
         expect(reads.batched, route).toEqual([]);
       }
-      expect(
-        reads.lists.filter((shape) => shape === "1"),
-        route
-      ).toEqual(["1"]);
-      if (dashboard) expect(reads.lists, route).toContain("bare");
+      if (dashboard) {
+        expect(reads.openLists, route).toEqual(["bare"]);
+        expect(reads.threadedLists, route).toEqual([]);
+        expect(reads.lists, route).toContain("bare");
+      } else {
+        expect(
+          reads.lists.filter((shape) => shape === "1"),
+          route
+        ).toEqual(["1"]);
+      }
     }
   });
 }
