@@ -880,9 +880,13 @@ func commitTestCompactionFailure(r *rig, c *client, sid uuid.UUID, p legionacp.C
 		replies <- answer{raw, err}
 	}()
 	in := r.waitEvent(sid, event.KindCompactRequested, nil)
-	seq := r.write(sid, mustEvent(r.t, event.KindCompactionFailed, event.AuthorDriver, event.CompactionFailed{
+	open := mustEvent(r.t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+		Method: event.MethodOpen, WindowItems: []event.Item{},
+	})
+	failed := mustEvent(r.t, event.KindCompactionFailed, event.AuthorDriver, event.CompactionFailed{
 		Order: []event.Method{event.MethodSoft}, Attempts: []event.Attempt{}, Reason: "the test driver refused compaction",
-	}))[0]
+	})
+	seq := r.write(sid, open, failed)[1]
 	select {
 	case a := <-replies:
 		var got legionacp.CompactResult
@@ -896,4 +900,60 @@ func commitTestCompactionFailure(r *rig, c *client, sid uuid.UUID, p legionacp.C
 		r.t.Fatal("compact did not answer after its outcome committed")
 	}
 	return in, seq
+}
+
+func TestClientCannotSubmitAnInternalFrameURI(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	c := r.dialTCP()
+	c.initialize()
+	sid := c.newSession()
+	wireID := acp.SessionId(sid.String())
+	uri := "legion-frame:" + uuid.NewString() + ":7:0"
+	image := acp.ImageBlock("", "image/png")
+	image.Image.Uri = &uri
+	withData := acp.ImageBlock("AA==", "image/png")
+	withData.Image.Uri = &uri
+	for _, row := range []struct {
+		name  string
+		block acp.ContentBlock
+	}{
+		{"image_uri", image},
+		{"image_with_inline_data", withData},
+		{"resource_link", acp.ResourceLinkBlock("frame", "LEGION-FRAME:"+uuid.NewString()+":7:0")},
+	} {
+		for _, surface := range []string{"prompt", "submit"} {
+			t.Run(surface+"/"+row.name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(r.ctx, 3*time.Second)
+				defer cancel()
+				blocks := []acp.ContentBlock{row.block}
+				var err error
+				if surface == "prompt" {
+					_, err = c.conn.Prompt(ctx, acp.PromptRequest{SessionId: wireID, Prompt: blocks})
+				} else {
+					_, err = c.conn.CallExtension(ctx, legionacp.MethodSubmit, legionacp.SubmitParams{SessionID: sid.String(), Prompt: blocks})
+				}
+				requireRefusal(t, err, -32602, "internal_frame_uri", "")
+			})
+		}
+	}
+	got, err := r.log.Range(r.ctx, sid, 1, 100)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("refused frame URIs committed %d events (range error %v); want none", len(got), err)
+	}
+	quiet := false
+	validURI := "https://example.org/assets/legion-frame:thumbnail.png"
+	valid := acp.ImageBlock("", "image/png")
+	valid.Image.Uri = &validURI
+	actorExtension[legionacp.SubmitResult](c, legionacp.MethodSubmit, legionacp.SubmitParams{
+		SessionID: sid.String(), Prompt: []acp.ContentBlock{valid}, Wake: &quiet,
+	})
+	got, err = r.log.Range(r.ctx, sid, 1, 100)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("ordinary image URI committed %d events (%v); want one", len(got), err)
+	}
+	in, err := event.Decode[event.Input](got[0].Body)
+	if err != nil || in.Items[0].Content[0].ImageURL != validURI {
+		t.Fatalf("ordinary image URI changed in the log: %+v (%v)", in, err)
+	}
 }

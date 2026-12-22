@@ -76,6 +76,7 @@ func TestCompactionMethods(t *testing.T) {
 		t.Run("handoff_withdraws_tools", func(t *testing.T) { testHandoffWithdrawal(t, m) })
 		t.Run("foreign_provider_item", func(t *testing.T) { testForeignCompactionItem(t, m) })
 		t.Run("repeated_responses", func(t *testing.T) { testRepeatedResponsesCompaction(t, m) })
+		t.Run("native_retry_without_input", func(t *testing.T) { testNativeCompactionRetry(t, m) })
 		t.Run("new_window_notes", func(t *testing.T) { testCompactionNotes(t, m) })
 		t.Run("crash_before_checkpoint", func(t *testing.T) { testCompactionCrash(t, m) })
 		t.Run("compaction_failed", func(t *testing.T) { testCompactionFailure(t, m, true) })
@@ -124,7 +125,8 @@ func startCompactionCase(t *testing.T, m mode, api string, vision bool, order []
 	}
 	front := "---\nname: worker\nmodel: " + model + "\n"
 	if len(order) > 0 {
-		front += "compaction: [" + strings.Join(order, ", ") + "]\n"
+		path := r.file("compaction-config.yaml", "harness:\n  compaction:\n    order: ["+strings.Join(order, ", ")+"]\n")
+		r.driverArgs = append(r.driverArgs, "--config", path)
 	}
 	r.file("agents/worker.md", front+"---\nYou are a model fixture participant.\n")
 	r.startAll()
@@ -178,12 +180,25 @@ func mustCompact(t *testing.T, r *rig, sid uuid.UUID, method string, want event.
 	if code != 0 || !strings.HasPrefix(out, "method="+string(want)+" covers_to=") || strings.Count(out, "\n") != 0 {
 		t.Fatalf("harness compact --method %s: exit %d, %s; want one %s summary line", method, code, out, want)
 	}
-	return readOneCompaction(t, r, sid, want, before)
+	cp, ev := readOneCompaction(t, r, sid, want, before)
+	line := fmt.Sprintf("method=%s covers_to=%d tokens_before=%d tokens_after=%d frames=%d attempts=%s",
+		cp.Method, cp.CoversToSeq, cp.TokensBefore, cp.TokensAfter, cp.Frames, strings.Join(attemptNames(cp), ","))
+	if out != line {
+		t.Fatalf("harness compact printed %q; want the committed checkpoint summary %q", out, line)
+	}
+	return cp, ev
 }
 
 func readOneCompaction(t *testing.T, r *rig, sid uuid.UUID, want event.Method, before []event.Event) (event.Checkpoint, event.Event) {
 	t.Helper()
-	after := r.events(sid)
+	snapshot, err := r.log.Load(r.ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := r.log.Range(r.ctx, sid, 1, snapshot.Head.HeadSeq)
+	if err != nil {
+		t.Fatal(err)
+	}
 	last := before[len(before)-1].Seq
 	var found []event.Event
 	for _, e := range after {
@@ -199,6 +214,9 @@ func readOneCompaction(t *testing.T, r *rig, sid uuid.UUID, want event.Method, b
 		t.Fatalf("checkpoint method %q; want %q, attempts %+v", cp.Method, want, cp.Attempts)
 	}
 	assertCoveredEvents(t, before, after, cp.CoversToSeq)
+	if after[len(after)-1].Seq != snapshot.Head.HeadSeq {
+		t.Fatalf("history stopped at %d; want the committed head %d", after[len(after)-1].Seq, snapshot.Head.HeadSeq)
+	}
 	return cp, found[0]
 }
 
@@ -225,7 +243,7 @@ func assertCoveredEvents(t *testing.T, before, after []event.Event, covers int64
 func assertRequestContains(t *testing.T, r *rig, prompt, want string) modelRequest {
 	t.Helper()
 	for _, req := range r.model.requests(t) {
-		if req.Prompt == prompt && bytes.Contains(req.Request, []byte(want)) {
+		if strings.HasSuffix(req.Prompt, prompt) && bytes.Contains(req.Request, []byte(want)) {
 			return req
 		}
 	}
@@ -272,7 +290,17 @@ func testCoveredCompactionContents(t *testing.T, m mode) {
 	if code != 0 || !strings.HasPrefix(out, "method=soft") {
 		t.Fatalf("compaction failed: exit %d, %s", code, out)
 	}
-	if fault := os.Getenv("LEGION_TEST_COMPACTION_HISTORY_FAULT"); fault != "" {
+	faultPath := os.Getenv("LEGION_TEST_COMPACTION_HISTORY_FAULT_FILE")
+	if faultPath == "" {
+		faultPath = filepath.Join("testdata", "covered-events.txt")
+	}
+	command, err := os.ReadFile(faultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch fault := strings.TrimSpace(string(command)); fault {
+	case "preserve":
+	case "delete", "blank":
 		conn, err := pgxConnect(r.ctx, r.dsn)
 		if err != nil {
 			t.Fatal(err)
@@ -286,6 +314,8 @@ func testCoveredCompactionContents(t *testing.T, m mode) {
 		if err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("history control changed %d rows: %v", tag.RowsAffected(), err)
 		}
+	default:
+		t.Fatalf("unknown covered-events control %q", fault)
 	}
 	readOneCompaction(t, r, sid, event.MethodSoft, before)
 }
@@ -328,6 +358,10 @@ func testHandoffWithdrawal(t *testing.T, m mode) {
 			var want, got struct {
 				Tools      json.RawMessage `json:"tools"`
 				ToolChoice json.RawMessage `json:"tool_choice"`
+				Messages   []struct {
+					Role    string
+					Content json.RawMessage
+				}
 			}
 			if err := json.Unmarshal(normal.RequestBytes, &want); err != nil {
 				t.Fatal(err)
@@ -342,10 +376,43 @@ func testHandoffWithdrawal(t *testing.T, m mode) {
 				if string(got.ToolChoice) != `"none"` {
 					t.Fatalf("tool_choice = %s; want %q", got.ToolChoice, "none")
 				}
-			} else if !bytes.Contains(handoff[0].RequestBytes, []byte(`"tool_removal"`)) {
-				t.Fatal("Anthropic handoff lacked provider tool removal")
+			} else {
+				if len(got.Messages) == 0 {
+					t.Fatal("Anthropic handoff had no messages to withdraw tools from")
+				}
+				assertAnthropicWithdrawal(t, want.Tools, got.Messages[len(got.Messages)-1].Role, got.Messages[len(got.Messages)-1].Content)
 			}
 		})
+	}
+}
+
+func assertAnthropicWithdrawal(t *testing.T, tools json.RawMessage, role string, content json.RawMessage) {
+	t.Helper()
+	var declared []struct{ Name string }
+	var removed []struct {
+		Type string
+		Tool struct{ Type, Name string }
+	}
+	if err := json.Unmarshal(tools, &declared); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(content, &removed); err != nil || role != "system" {
+		t.Fatalf("the last Anthropic message is not a tool-removal system message: %s (%v)", content, err)
+	}
+	var want, got []string
+	for _, tool := range declared {
+		want = append(want, tool.Name)
+	}
+	for _, item := range removed {
+		if item.Type != "tool_removal" || item.Tool.Type != "tool_reference" {
+			t.Fatalf("not a tool_removal reference: %+v", item)
+		}
+		got = append(got, item.Tool.Name)
+	}
+	slices.Sort(want)
+	slices.Sort(got)
+	if len(want) == 0 || !slices.Equal(got, want) {
+		t.Fatalf("removed tools %q, want all declared tools %q", got, want)
 	}
 }
 
@@ -370,7 +437,7 @@ func testForeignCompactionItem(t *testing.T, m mode) {
 		t.Fatalf("resuming a foreign route read %d database bytes; tail %d plus 64 KiB allowed", readBytes, tailBytes)
 	}
 	for _, req := range r.model.requests(t) {
-		if req.Model == "d8-fallback" && req.Prompt == compactNext {
+		if req.Model == "d8-fallback" && strings.HasSuffix(req.Prompt, compactNext) {
 			if bytes.Contains(req.Request, []byte(`"type":"compaction"`)) || bytes.Contains(req.Request, []byte(`"encrypted_content"`)) || !bytes.Contains(req.Request, []byte(compactFact)) {
 				t.Fatal("foreign route saw a native item or missed the readable opening")
 			}
@@ -394,6 +461,44 @@ func testRepeatedResponsesCompaction(t *testing.T, m mode) {
 	}
 }
 
+func testNativeCompactionRetry(t *testing.T, m mode) {
+	r, c, sid := startCompactionCase(t, m, "openai-responses", false, []string{"remote"}, []mockFields{
+		compactionRule("pressure-tool", "d8 mid-turn pressure", mockFields{"calls": []mockFields{
+			{"name": "bash", "input": mockFields{"command": `head -c 26000 /dev/zero | tr '\0' x`}},
+		}}, mockFields{"text": "continued after pressure tool"}),
+	})
+	compactionPrompt(t, c, sid, compactSeed)
+	before := r.events(sid)
+	r.kill9(r.driverRole())
+	r.driverArgs = append(r.driverArgs, "--compact-at", "4000")
+	r.start(r.driverRole())
+	c = r.dial()
+	compactionPrompt(t, c, sid, "d8 mid-turn pressure")
+	cp, ev := readOneCompaction(t, r, sid, event.MethodRemote, before)
+	events := r.events(sid)
+	if ev.Seq < 2 || cp.CoversToSeq != ev.Seq-1 || events[ev.Seq-2].Kind != event.KindToolResult {
+		t.Fatalf("native retry checkpoint at %d covered through %d; want the newest mid-turn event", ev.Seq, cp.CoversToSeq)
+	}
+	type item struct{ Type, Role string }
+	for _, request := range r.model.requests(t) {
+		if request.Rule == "remote" || request.Prompt != "" {
+			continue
+		}
+		var wire struct{ Input []item }
+		if err := json.Unmarshal(request.Request, &wire); err != nil {
+			t.Fatal(err)
+		}
+		items := slices.DeleteFunc(wire.Input, func(i item) bool {
+			return i.Role == "system" || i.Role == "developer"
+		})
+		if len(items) != 1 || items[0].Type != "compaction" {
+			t.Fatalf("native retry sent %+v; want only the compaction item after its system prompt", items)
+		}
+		return
+	}
+	t.Fatal("no native retry with empty user input")
+}
+
 func testCompactionNotes(t *testing.T, m mode) {
 	const note = "D8-NOTES-SECOND-REVISION"
 	r, c, sid := startCompactionCase(t, m, "anthropic-messages", false, nil, []mockFields{
@@ -411,14 +516,22 @@ func testCompactionNotes(t *testing.T, m mode) {
 	for _, prompt := range []string{compactNext, "d8-note-followup"} {
 		compactionPrompt(t, c, sid, prompt)
 		req := assertRequestContains(t, r, prompt, note)
-		var body struct{ Messages []json.RawMessage }
-		if err := json.Unmarshal(req.Request, &body); err != nil || len(body.Messages) == 0 || !bytes.Contains(body.Messages[0], []byte(note)) {
-			t.Fatalf("notes did not open request %q: %v", prompt, err)
+		var body struct {
+			Messages []struct {
+				Content []json.RawMessage
+			}
 		}
-		if previous != nil && !bytes.Equal(previous, body.Messages[0]) {
+		if err := json.Unmarshal(req.Request, &body); err != nil || len(body.Messages) == 0 || len(body.Messages[0].Content) == 0 {
+			t.Fatalf("request %q had no opening note block: %v", prompt, err)
+		}
+		first := body.Messages[0].Content[0]
+		if !bytes.Contains(first, []byte(note)) {
+			t.Fatalf("notes did not open request %q", prompt)
+		}
+		if previous != nil && !bytes.Equal(previous, first) {
 			t.Fatal("notes prefix changed on the following request")
 		}
-		previous = body.Messages[0]
+		previous = first
 	}
 }
 
@@ -464,25 +577,28 @@ func testCompactionCrash(t *testing.T, m mode) {
 func testCompactionFailure(t *testing.T, m mode, running bool) {
 	r, c, sid := startCompactionCase(t, m, "anthropic-messages", false, []string{"remote"}, []mockFields{
 		{"name": "remote-refusal", "compact": true, "steps": []mockFields{{"fail": "bad_request"}}},
-		compactionRule("held-turn", "d8-hold-running-turn", mockFields{"signal_file": "model-running", "wait_file": "finish-turn", "text": "late reply"}),
+		compactionRule("held-turn", "d8-hold-running-turn", mockFields{"calls": []mockFields{
+			{"name": "bash", "input": mockFields{"command": "sleep 300"}},
+		}}, mockFields{"text": "late reply"}),
 	})
 	compactionPrompt(t, c, sid, compactSeed)
-	var pending *pending
+	var prompt *pending
+	method := "remote"
 	if running {
-		pending = c.prompt(sid, "d8-hold-running-turn", "")
-		testwait.Until(t, "ordinary model call held", func() (bool, bool) {
-			_, err := os.Stat(filepath.Join(r.dir, "model-running"))
-			return err == nil, err == nil
+		method = ""
+		last := r.events(sid)
+		prompt = c.prompt(sid, "d8-hold-running-turn", "")
+		r.waitEvent(sid, "the tool of the running turn to start", event.KindToolStarted, func(ev event.Event) bool {
+			return ev.Seq > last[len(last)-1].Seq
 		})
 	}
 	before := r.events(sid)
-	out, code := compactionCLI(t, r, sid, "remote")
+	out, code := compactionCLI(t, r, sid, method)
 	if code != 1 || out != "compaction_failed attempts=remote:failed" {
 		t.Fatalf("forcing remote: exit %d, %q; want one compaction_failed line", code, out)
 	}
-	if pending != nil {
-		r.file("finish-turn", "continue")
-		end, err := pending.end(time.Minute)
+	if prompt != nil {
+		end, err := prompt.end(time.Minute)
 		if err != nil || end.Code != string(event.CodeContextOverflow) {
 			t.Fatalf("running turn ended %+v, %v; want context_overflow", end, err)
 		}

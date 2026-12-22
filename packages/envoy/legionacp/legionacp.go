@@ -142,6 +142,8 @@ const (
 	ErrSessionNotFound = "session_not_found"
 	// ErrInvalidParams refuses a request whose params or _meta the gateway cannot take.
 	ErrInvalidParams = "invalid_params"
+	// ErrInternalFrameURI refuses a checkpoint frame URI supplied as client input.
+	ErrInternalFrameURI = "internal_frame_uri"
 	// ErrForbidden means the request's actor may not take the action on the session.
 	ErrForbidden = "forbidden"
 	// ErrDeliveryTaken means another actor or relay already used the delivery id.

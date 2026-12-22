@@ -31,6 +31,12 @@ func promptInput(blocks []acp.ContentBlock, deliveryID string, wake *bool, sourc
 	}
 	parts := make(event.Parts, 0, len(blocks))
 	for i, b := range blocks {
+		if clientFrameURI(b) {
+			return event.Input{}, acp.NewInvalidParams(legionacp.ErrorData{
+				Code:   legionacp.ErrInternalFrameURI,
+				Detail: fmt.Sprintf("prompt block %d: legion-frame URIs are internal to the harness", i),
+			})
+		}
 		part, err := promptPart(b)
 		if err != nil {
 			return event.Input{}, invalidParams("prompt block %d: %v", i, err)
@@ -39,6 +45,22 @@ func promptInput(blocks []acp.ContentBlock, deliveryID string, wake *bool, sourc
 	}
 	in.Items = []event.Item{{Type: event.ItemMessage, Role: event.RoleUser, Content: parts}}
 	return in, nil
+}
+
+func clientFrameURI(b acp.ContentBlock) bool {
+	var uri string
+	switch {
+	case b.Image != nil && b.Image.Uri != nil:
+		uri = *b.Image.Uri
+	case b.ResourceLink != nil:
+		uri = b.ResourceLink.Uri
+	case b.Resource != nil && b.Resource.Resource.TextResourceContents != nil:
+		uri = b.Resource.Resource.TextResourceContents.Uri
+	case b.Resource != nil && b.Resource.Resource.BlobResourceContents != nil:
+		uri = b.Resource.Resource.BlobResourceContents.Uri
+	}
+	scheme, _, ok := strings.Cut(uri, ":")
+	return ok && strings.EqualFold(scheme, "legion-frame")
 }
 
 func promptPart(b acp.ContentBlock) (event.Part, error) {
