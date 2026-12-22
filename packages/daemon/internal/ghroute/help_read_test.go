@@ -36,8 +36,9 @@ import (
 // the read a timeout of its own of two days, longer than any of those waits, and each stand-in
 // sleeps about a day, so a stop that never comes fails the row by name, no timeout of the read's
 // own ends it first, and no sleep ends by itself before it.
+//
+//nolint:paralleltest // it sets the package variable helpTimeout.
 func TestAHelpReadThatTimesOutStopsWhatGhStarted(t *testing.T) {
-	// Not parallel: it sets the package variable helpTimeout.
 	if _, err := os.ReadFile("/proc/self/cmdline"); err != nil {
 		t.Fatalf("/proc does not answer (%v): this row reads from it whether gh's helper is still running", err)
 	}
