@@ -21,6 +21,8 @@ go_binary(
 
 go_test(
     name = "coldmigration_test",
+    # medium: its own PostgreSQL server and a migration of the whole set, within its 180 s deadline.
+    size = "medium",
     srcs = [
         "cold_migration_time_test.go",
         "main_test.go",

@@ -194,8 +194,17 @@ func migrate(ctx context.Context, databaseURL string) error {
 // blocksOf is the shared-buffer blocks the backends of the database name have hit or read
 // (pg_stat_database's blks_hit and blks_read), read once no backend is attached to it: a backend
 // adds its counts there as it exits. The database is new and only the store's open and its
-// migration reached it, so the count is theirs.
+// migration reached it, so the count is theirs. A server that collects no counts (track_counts
+// off), or a count of no block, is no measurement: a migration of the whole set reads blocks, so a
+// zero means the counts were never kept or were reset, and it must not pass the bound.
 func blocksOf(ctx context.Context, serverURL, name string) (int64, error) {
+	var tracking string
+	if err := adminRow(ctx, serverURL, `select current_setting('track_counts')`, nil, &tracking); err != nil {
+		return 0, fmt.Errorf("read whether the server counts blocks (track_counts): %w", err)
+	}
+	if tracking != "on" {
+		return 0, fmt.Errorf("the server keeps no block counts (track_counts is %q)", tracking)
+	}
 	for deadline := time.Now().Add(detachWait); ; {
 		var attached int
 		if err := adminRow(ctx, serverURL, `select count(*) from pg_stat_activity where datname = $1`, []any{name}, &attached); err != nil {
@@ -212,6 +221,9 @@ func blocksOf(ctx context.Context, serverURL, name string) (int64, error) {
 	var blocks int64
 	if err := adminRow(ctx, serverURL, `select blks_hit + blks_read from pg_stat_database where datname = $1`, []any{name}, &blocks); err != nil {
 		return 0, fmt.Errorf("read the blocks of the database %s: %w", name, err)
+	}
+	if blocks <= 0 {
+		return 0, fmt.Errorf("the database %s counted %d blocks after a migration of the whole set: its counts were not kept or were reset", name, blocks)
 	}
 	return blocks, nil
 }
