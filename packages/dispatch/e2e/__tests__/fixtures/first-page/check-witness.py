@@ -41,10 +41,11 @@ def check(events):
     begins = {}
     ends = {}
     steps = {}
-    durations = {}
     attached = {}
     for event in events:
-        params = event["params"]
+        params = event.get("params", {})
+        if params is None:
+            continue
         method = event["method"]
         if method == "onProject":
             for entry in descend(params["project"]["suites"], "entries"):
@@ -52,14 +53,15 @@ def check(events):
                     titles[entry["testId"]] = entry["title"]
         elif method in ("onTestBegin", "onTestEnd"):
             result = params["result"]
-            key = (params["testId"], result["id"])
+            test_id = params["testId"] if method == "onTestBegin" else params["test"]["testId"]
+            key = (test_id, result["id"])
             results = begins if method == "onTestBegin" else ends
             assert key not in results, f"duplicate {method} {key}"
             results[key] = result
         elif method in ("onAttach", "onStepBegin", "onStepEnd"):
             key = (params["testId"], params["resultId"])
             if method == "onAttach":
-                attached.setdefault(key, []).append(params["attachment"])
+                attached.setdefault(key, []).extend(params["attachments"])
             elif method == "onStepBegin":
                 steps.setdefault(key, []).append(params["step"])
             else:
@@ -125,10 +127,10 @@ def main(directory):
     assert titles == {title: row["receipt"] for title, row in rows.items()}
 
     def marker_for(event, title):
-        params = event["params"]
+        params = event.get("params")
         return (
             event["method"] == "onAttach"
-            and params["attachment"]["name"] == NAME
+            and any(a["name"] == NAME for a in params["attachments"])
             and params["testId"] == rows[title]["testId"]
             and params["resultId"] == rows[title]["resultId"]
         )
