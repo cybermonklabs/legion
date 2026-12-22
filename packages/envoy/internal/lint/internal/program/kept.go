@@ -2,7 +2,6 @@ package program
 
 import (
 	"go/ast"
-	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -774,18 +773,11 @@ func (k *keepReader) handedTo(p *ast.CallExpr, argument ast.Expr, results []*kep
 	}
 }
 
-// wrapsAlone reports whether p, a call of fmt.Errorf, has a constant format with one %w verb, and
-// that verb's operand is argument.
+// wrapsAlone reports whether p, a call of fmt.Errorf, has a format wrapOperands reads with one %w
+// verb, and that verb's operand is argument.
 func (k *keepReader) wrapsAlone(p *ast.CallExpr, argument ast.Expr) bool {
-	if len(p.Args) == 0 || p.Ellipsis.IsValid() {
-		return false
-	}
-	format := k.info.Types[p.Args[0]].Value
-	if format == nil || format.Kind() != constant.String {
-		return false
-	}
-	wraps := wrapOperands(constant.StringVal(format))
-	return len(wraps) == 1 && wraps[0]+1 < len(p.Args) && p.Args[wraps[0]+1] == argument
+	wraps, ok := wrapOperands(k.info, p)
+	return ok && len(wraps) == 1 && wraps[0]+1 < len(p.Args) && p.Args[wraps[0]+1] == argument
 }
 
 // logCall reports whether c calls a function or method of log/slog or log.

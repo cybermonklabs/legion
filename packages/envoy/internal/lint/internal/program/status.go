@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
 // ReadKind is how a value the capability census reads at a sink is read where it meets it: the
@@ -90,14 +91,14 @@ const (
 	// ReadOutside is the error of a call outside the module that the capability census may read as
 	// carrying no error a writer maps: Name is "<path>.<function>" (a method by its type, and a
 	// method of a package-level variable by the variable), and Value is 1 where the call meets the
-	// condition of its form: fmt.Errorf's constant format that holds no %w, errors.New and
-	// context.Context's Err always, and any other function, or method of a package-level variable
-	// of an inert type, where every argument is inert (inert). As a func value (FuncOrigins), it is
-	// result Result of Call, a call of a function outside the module (a context's cancel function;
-	// in a Read, Call is the call's index + 1 in Calls where the summary keeps it, as it keeps a
-	// call of an interface's method), which runs that code and what it can run of the module
-	// through the call's arguments: Of reads each argument of a func type, an interface type or a
-	// named type of the module with methods (ReadArgument).
+	// condition of its form: fmt.Errorf's format that wrapOperands reads and that holds no %w,
+	// errors.New and context.Context's Err always, and any other function, or method of a
+	// package-level variable of an inert type, where every argument is inert (inert). As a func
+	// value (FuncOrigins), it is result Result of Call, a call of a function outside the module (a
+	// context's cancel function; in a Read, Call is the call's index + 1 in Calls where the summary
+	// keeps it, as it keeps a call of an interface's method), which runs that code and what it can
+	// run of the module through the call's arguments: Of reads each argument of a func type, an
+	// interface type or a named type of the module with methods (ReadArgument).
 	ReadOutside
 	// ReadArgument is argument Value of a call that runs a function outside the module, one whose
 	// value can run code of the module: Of reads one of a func type as a func value; one of an
@@ -1340,11 +1341,8 @@ func (s *Sink) outside(c *ast.CallExpr, fn *types.Func) (Origin, bool) {
 	}
 	switch name {
 	case "fmt.Errorf":
-		var format constant.Value
-		if len(c.Args) > 0 {
-			format = s.info.Types[c.Args[0]].Value
-		}
-		inert = format != nil && format.Kind() == constant.String && !c.Ellipsis.IsValid() && len(wrapOperands(constant.StringVal(format))) == 0
+		wraps, ok := wrapOperands(s.info, c)
+		inert = ok && len(wraps) == 0
 	case "errors.New":
 	default:
 		for _, argument := range c.Args {
@@ -2023,9 +2021,10 @@ var DatabaseReceivers = []string{
 // databaseStatements are the methods of a DatabaseReceivers type whose error is the database's own.
 var databaseStatements = []string{"Begin", "BeginCurrent", "BeginTx", "Commit", "CopyFrom", "Exec", "Query", "Rollback", "SendBatch"}
 
-// wrapped is each operand c, a call of fn, wraps where fn wraps errors: fmt.Errorf's %w operands,
-// read off its constant format, and errors.Join's operands. ok is false for any other function,
-// for a format that is no constant, and for errors.Join given a slice.
+// wrapped is each operand c, a call of fn, wraps where fn wraps errors: fmt.Errorf's %w operands
+// (wrapOperands), and errors.Join's operands. ok is false for any other function, for a format
+// wrapOperands does not read, holds no %w or holds one with no argument left, and for errors.Join
+// given a slice.
 func (s *Sink) wrapped(c *ast.CallExpr, fn *types.Func) ([]ast.Expr, bool) {
 	switch {
 	case fn.Pkg().Path() == "errors" && fn.Name() == "Join" && fn.Signature().Recv() == nil:
@@ -2033,13 +2032,13 @@ func (s *Sink) wrapped(c *ast.CallExpr, fn *types.Func) ([]ast.Expr, bool) {
 			return nil, false
 		}
 		return c.Args, true
-	case fn.Pkg().Path() == "fmt" && fn.Name() == "Errorf" && len(c.Args) > 0:
-		format := s.info.Types[c.Args[0]].Value
-		if format == nil || format.Kind() != constant.String || c.Ellipsis.IsValid() {
+	case fn.Pkg().Path() == "fmt" && fn.Name() == "Errorf":
+		wraps, ok := wrapOperands(s.info, c)
+		if !ok {
 			return nil, false
 		}
 		var operands []ast.Expr
-		for _, at := range wrapOperands(constant.StringVal(format)) {
+		for _, at := range wraps {
 			if at+1 >= len(c.Args) {
 				return nil, false
 			}
@@ -2050,56 +2049,37 @@ func (s *Sink) wrapped(c *ast.CallExpr, fn *types.Func) ([]ast.Expr, bool) {
 	return nil, false
 }
 
-// wrapOperands is the index, among the arguments after a format, of each argument a %w verb of
-// format takes, as fmt counts them: each verb takes the next argument, or the one an explicit
-// [n] names, and a * width or precision takes one besides.
-func wrapOperands(format string) []int {
-	var wraps []int
-	next := 0
-	at := 0
-	for at < len(format) {
-		if format[at] != '%' {
-			at++
-			continue
-		}
-		at++
-	modifiers:
-		for at < len(format) {
-			switch char := format[at]; {
-			case char == '[':
-				end := strings.IndexByte(format[at:], ']')
-				if end < 0 {
-					return wraps
-				}
-				number, err := strconv.Atoi(format[at+1 : at+end])
-				if err != nil {
-					return wraps
-				}
-				next = number - 1
-				at += end + 1
-			case char == '*':
-				next++
-				at++
-			case strings.IndexByte("+-# 0123456789.", char) >= 0:
-				at++
-			default:
-				break modifiers
-			}
-		}
-		if at >= len(format) {
-			break
-		}
-		verb := format[at]
-		at++
-		if verb == '%' {
-			continue
-		}
-		if verb == 'w' {
-			wraps = append(wraps, next)
-		}
-		next++
+// wrapOperands is the index, among the arguments after the format of c, a call of fmt.Errorf, of
+// each argument a %w verb of the format takes, as fmt reads the format (sqltext.Printf); a %w
+// with no argument left takes the argument count, which names none. ok is false for a format that
+// is no constant, for a spread call, whose argument count is unknown, and for a format with a
+// directive that does not parse (fmt's BADINDEX and NOVERB): fmt reads on past such a directive by
+// the rules of its error recovery, a bad index taking no argument, and the census does not take
+// those rules as what the format wraps.
+func wrapOperands(info *types.Info, c *ast.CallExpr) (wraps []int, ok bool) {
+	if len(c.Args) == 0 || c.Ellipsis.IsValid() {
+		return nil, false
 	}
-	return wraps
+	value := info.Types[c.Args[0]].Value
+	if value == nil || value.Kind() != constant.String {
+		return nil, false
+	}
+	format := constant.StringVal(value)
+	reading := sqltext.NewPrintf(len(c.Args) - 1)
+	for at := 0; at < len(format); at++ {
+		if format[at] != '%' {
+			continue
+		}
+		verb, end, argument := reading.Directive(format, at)
+		at = end - 1
+		switch {
+		case argument < 0 && verb != '%':
+			return nil, false
+		case verb == 'w':
+			wraps = append(wraps, argument)
+		}
+	}
+	return wraps, true
 }
 
 // variadicParam is the index of the variadic parameter expression names; -1 for any other
