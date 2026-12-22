@@ -55,10 +55,10 @@ theorem rejectedAttestation_shape (st : Stepping) (t : Task) (row : Row) :
     | exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun _ h => absurd h hcontra⟩
     | exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ h => absurd h hcontra⟩
 
-/-- What LEGION's rejection that returns nothing tells (2026-12-17 22:48Z (i)(b), (iii), (iv)): at most one role
-message, to the reviewer's role. -/
+/-- A rejection appends at most one reviewer message or clarification (`core/workflow/review.go:834–850,864–882`). -/
 def ReviewerTells (l : List Effect) : Prop :=
-  l.length ≤ 1 ∧ ∀ f ∈ l, f.kind = EffectRoleMessage ∧ f.message.role = Reviewer
+  l.length ≤ 1 ∧ ∀ f ∈ l, (f.kind = EffectRoleMessage ∧ f.message.role = Reviewer) ∨
+    (f.kind = EffectTell ∧ f.tell.role = Reviewer)
 
 /-- A step that writes only the state's told records and its effect allocator, and appends only the reviewer's tell
 (`ReviewerTells`). -/
@@ -84,16 +84,29 @@ theorem tellReviewerOnce_shape (st : Stepping) (t : Task) (row : Row) (other : N
     · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerTells]⟩, rfl⟩
     · exact ⟨⟨_, _, rfl⟩, ⟨[], by simp, by simp [ReviewerTells]⟩, rfl⟩
 
-/-- `tellRejection` tells only (`TellsOnly`). -/
-theorem tellRejection_shape (st : Stepping) (t : Task) (row : Row) (other : Nat) :
-    TellsOnly st (tellRejection st t row other) := by
+theorem tellClarification_shape (st : Stepping) (t : Task) (row : Row) (inputs : List String) :
+    TellsOnly st (tellClarification st t row inputs) := by
+  unfold tellClarification
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact TellsOnly.refl st
+  · split
+    · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerTells]⟩, rfl⟩
+    · exact ⟨⟨_, _, rfl⟩, ⟨[], by simp, by simp [ReviewerTells]⟩, rfl⟩
+
+theorem tellRejection_shape (st : Stepping) (t : Task) (row : Row) (other : Nat) (by_ : String) :
+    TellsOnly st (tellRejection st t row other by_) := by
   unfold tellRejection
   split
-  · exact tellReviewerOnce_shape _ _ _ _ _ _
+  · split
+    · split
+      · exact tellClarification_shape _ _ _ _
+      · exact TellsOnly.refl st
+    · exact tellReviewerOnce_shape _ _ _ _ _ _
   · exact TellsOnly.refl st
 
-theorem tellRejection_tasks (st : Stepping) (t : Task) (row : Row) (other : Nat) :
-    (tellRejection st t row other).s.tasks = st.s.tasks := (tellRejection_shape st t row other).tasks
+theorem tellRejection_tasks (st : Stepping) (t : Task) (row : Row) (other : Nat) (by_ : String) :
+    (tellRejection st t row other by_).s.tasks = st.s.tasks := (tellRejection_shape st t row other by_).tasks
 
 /-- The round (`openRound`, LEGION 2026-12-17 23:07Z) writes only the effect allocator and appends its effect. -/
 theorem openRound_state (st : Stepping) (ti : Nat) (w : StepRecord) :

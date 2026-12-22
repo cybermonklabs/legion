@@ -424,21 +424,25 @@ private theorem linkedRules_member (t : Core.Time) (row : Row) (entry : Run) :
 theorem round_names_a_member (s : State) (T : Task) (row : Row) (t : Core.Time) (n : Nat)
     (h : (reviewRound s T row t).other = n + 1) : InRound (s.linked.getD n default) := by
   rw [← roundRule_other] at h
-  unfold roundRule at h
-  split at h
-  · simp at h
-  · split at h
-    · simp at h
-    · let own := pullRule t row row.decision
-        (if s.pullRequest.state ≠ "" ∧ taskOwnsApproval T s.pullRequest = true then some s.pullRequest else none) true
-      let entry := (entryRun s.runs T.id row.place row.role).1
-      change (linkedRules t row entry s.linked 1 (own.1, own.2, 0)).2.2 = n + 1 at h
-      rcases linkedRules_member t row entry s.linked 1 (own.1, own.2, 0) with hc | ⟨k, hk, hmem⟩
-      · rw [h] at hc
-        simp at hc
+  by_cases hs : RoundStands T ∧ CurrentRerunDecision s T row
+  · let own := pullRule t row row.decision
+      (if s.pullRequest.state ≠ "" ∧ taskOwnsApproval T s.pullRequest = true then some s.pullRequest else none) true
+    let entry := (entryRun s.runs T.id row.place row.role).1
+    let initial : Judged := (own.1, own.2, 0)
+    have ho : (if (initial.1 == .roundRejected || !worksLinks T) = true then initial
+        else linkedRules t row entry s.linked 1 initial).2.2 = n + 1 := by
+      simpa only [roundRule, hs, not_true_eq_false, ↓reduceIte] using h
+    by_cases hstop : (initial.1 == .roundRejected || !worksLinks T) = true
+    · rw [if_pos hstop] at ho
+      simp [initial] at ho
+    · rw [if_neg hstop] at ho
+      rcases linkedRules_member t row entry s.linked 1 initial with hc | ⟨k, hk, hmem⟩
+      · rw [ho] at hc
+        simp [initial] at hc
       · have : k = n := by omega
         subst k
         exact hmem
+  · simp [roundRule, hs] at h
 
 theorem copy_outcome {s : State} {T : Task} {row : Row} {t : Core.Time} {o : RoundOutcome}
     (h : (roundRule s T row t).1 = o) : (reviewRound s T row t).outcome = o := by

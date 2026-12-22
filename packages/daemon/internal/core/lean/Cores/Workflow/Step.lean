@@ -240,8 +240,9 @@ def takesMergeNow (s : State) (t : Task) : Bool :=
 def bindMergePull (st : Stepping) (ti : Nat) : Stepping :=
   let t := st.s.tasks.getD ti default
   if t.mergePull != 0 || t.pullNumber == 0 || t.pullState != PullRequestOpen || standing t != Merging then st
-  else { st with s.tasks := putTask st.s.tasks ti
-    { t with mergePull := t.pullNumber, mergePullHead := t.pullHead } }
+  else
+    let bound := { t with mergePull := t.pullNumber, mergePullHead := t.pullHead }
+    { st with s.tasks := putTask st.s.tasks ti bound }
 
 def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) : Stepping := Id.run do
   let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
@@ -426,8 +427,8 @@ def rerunAgain (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (n
     | none => false
     | some first => before.reruns.contains first && rerunDelivered st.s before first
   let st := supersedeReruns st before
-  let st := { st with s.tasks := putTask st.s.tasks ti
-    { before with reruns := joined, rerunWhy := if joined.isEmpty then "" else why } }
+  let next := { before with reruns := joined, rerunWhy := if joined.isEmpty then "" else why }
+  let st := { st with s.tasks := putTask st.s.tasks ti next }
   if newCommit || !delivered then oweRerun st ti why else st
 
 def legacyReviewPlace (t : Task) (merge : Int64) : Int64 × Bool :=
@@ -877,8 +878,8 @@ def stuckWord (r : Round) : String :=
 /-- S3: the task at `ti` leaves its merge's reruns: a step that ran again there failed, or a request for changes
 returned it (LEGION's Q2: "that return leaves the merge"). -/
 def clearReruns (st : Stepping) (ti : Nat) : Stepping :=
-  { st with s.tasks := putTask st.s.tasks ti
-    { st.s.tasks.getD ti default with reruns := [], rerunWhy := "" } }
+  let t := { st.s.tasks.getD ti default with reruns := [], rerunWhy := "" }
+  { st with s.tasks := putTask st.s.tasks ti t }
 
 /-- S3 (LEGION, 2026-12-17 23:31Z, point 2): the stale step at `place` passed again in place at the merge. Its run ends
 passed, so the task no longer holds that step's agent (S3OnMain's finding of 2026-12-20 10:58Z: kept, two tasks'
@@ -1399,9 +1400,9 @@ def resetForReplacement (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run 
   let restart := newCode || t.reruns.head?.any fun p =>
     let step := (stepAt t p).1
     step.phase == Reviewing || step.type == TypeReview
-  let mut st := { st with s.tasks := putTask st.s.tasks ti
-    { t with mergePull := t.pullNumber, mergePullHead := t.pullHead },
-    s.pullRequest.approval := default, s.pullRequest.resetWhy := why }
+  let bound := { t with mergePull := t.pullNumber, mergePullHead := t.pullHead }
+  let st := { st with s.tasks := putTask st.s.tasks ti bound }
+  let mut st := { st with s.pullRequest.approval := default, s.pullRequest.resetWhy := why }
   let place := rolePlace t Reviewer
   if place != 0 then
     let (row, found) := rowOf st.s.rows t.id place Reviewer
@@ -1588,7 +1589,7 @@ among `Linked`, its decision kept and taken back where it no longer stands at th
 def changeOn (st : Stepping) (ti : Nat) (p : PullRequestEvent) : Stepping := Id.run do
   let pr := p.pullRequest
   let t := st.s.tasks.getD ti default
-  if pr.task == t.id && st.s.pullRequest.task == t.id && st.s.ownsPullRequest pr then
+  if taskOwnsApproval t pr && st.s.pullRequest.task == t.id && st.s.ownsPullRequest pr then
     let moved := st.s.pullRequest.head != pr.head
     let (unbacked, st) := if moved || standing t == Merging then discardUnbackedApproval st t else (false, st)
     let old := st.s.pullRequest
