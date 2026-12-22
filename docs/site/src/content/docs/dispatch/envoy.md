@@ -182,14 +182,29 @@ differ, it shows which top-level member differs. It is empty when a member's nam
 body is not a JSON object. Each successful
 CI observation store logs `github recorded` with
 `delivery`, `target_id`, `kind`, `repository`, `object_id`, `head_sha`, `status` and `conclusion`.
+A `check_run` or completed `check_suite` delivery that names no pull request (GitHub lists only
+open pull requests on a check run, so a run that ends or is rerun after its pull request merges
+names none) goes onto every record the listener already holds of that commit, under any spelling
+of the repository; it makes no record. Each record it changes logs one `github recorded` line with
+the same fields, plus `number`, that record's pull request, and `held="true"`; a record that
+already holds the run changes nothing and logs no line, and a record past its bounds keeps none
+of it: its refusal logs `github ci record refused` (or `github ci suite record refused`), the line
+the webhook-refused alarm counts. The delivery goes on to the commit's other records and then to
+any envelope and configured CI copy. While the listener's copy of the CI records cannot be served
+(until it has read them whole after a start, or after it has stopped following them for longer
+than its 2-minute stale bound), the delivery gets a 503 (`github ci record failed`, or
+`github ci suite record failed` for a suite) and publishes neither an envelope nor a CI copy.
+The redelivery sweep asks for it again.
 Body-derived string fields in these two lines are cut to their first 256 bytes before quoting;
 `member_digests` is not cut, since a cut list would leave members out.
 A delivery that finishes successfully logs `github delivery outcome` with `delivery`, `target_id`
 and `effect`: `published`, `ci-recorded` or `ignored`. A CI-branch outcome also has `records`, the
-number of successful stores, including zero when all observations were ignored. A stored CI copy
-makes the outcome `published` only for a `workflow_job` or `workflow_run`; for every other CI kind
-the outcome is what it is without the copy. A failed delivery
-logs no outcome, though it can have recorded or published some observations before the failure.
+number of successful stores, including zero when all observations were ignored. A check delivery
+that names no pull request is `published` if it publishes a regular envelope (such as a finished
+Actions job on the default branch). Otherwise it is `ci-recorded` with the `records` count if it
+changes any held records, or `ignored` if it changes none. A stored CI copy changes the outcome
+to `published` only for `workflow_job` and `workflow_run`. A failed delivery logs no outcome,
+though it may have recorded or published some observations before the failure.
 Fields in these lines are quoted except the numeric `records`.
 
 A failed delivery's line, `github publish failed: <error>` (or `refused`, `in process`, or a CI
@@ -281,6 +296,31 @@ Both copies carry the same event ID and dedupe key, so a host that follows both 
 If the stored event has no project, Dispatch publishes it only on the key-only issue subject.
 
 Unlinked project documents and project settings keep their own subjects.
+
+A Legion run's records go out on a family of their own:
+
+```text
+notifications.dispatch.record.<PROJECT>.<KEY>.<type>     a Legion run's step.recorded and plan.recorded
+```
+
+Each write of a step record or of a run's plan that sets a field appends one `step.recorded` or `plan.recorded`; a write that sets none appends none.
+The event is a row of Dispatch's event log that no issue owns, so it never moves the issue's `last_seq`: no `expected_sequence` fence, no unread mark and no list of the issue's events sees it, and no Legion daemon receives it.
+It carries `id`, `issue_key` and `project` (the issue the record is about), `type`, `seq` 0, `quiet: true` and the payload: the record as its route answers it (`GET /api/v2/issues/<KEY>/steps` for a step, but with `plan_document` null, since a write does not read the plan), with `id` the workflow node's id and `changed` the fields of the record that write set.
+`changed` names each field the write stored, a field it stored as null among them: a default plan's first write names `artifact_id` and `version`, which it stores empty.
+So a reader learns each run's plan, when each run of a step started and ended, its result, and the step a failed or stopped run sent the issue back to (`returned_to`).
+A run's `attempt` is its place among the issue's runs of its task, step and kind as that write left them: a later write of another run of the same step can move it with no event of its own, so a reader that needs it current orders those runs by `generation`, then `started_at` (a run with none first), then `id`.
+The records wake no session, and a session's Envoy plugin shows them only to a Legion controller; a controller that wants them subscribes to `notifications.dispatch.record.<PROJECT>.<KEY>.>`.
+A session receives the records of a project it holds and no other, as it receives an issue's events.
+A record can reach a reader twice, since the outbox sends a failed send again, and the records of one run can arrive out of order, since each write's record is sent on its own: keep one copy per event `id`, and take a run's newest write by event `id`, which rises with the order the run's writes committed in.
+An event past the largest message the bus takes, as a plan of thousands of tasks can be, goes out as Dispatch's stand-in: its payload holds only the payload's short fields (the record's `id`, `issue` and `changed` among them) and `payload_omitted: true`, and the event keeps its `id`.
+A reader that needs the rest reads it from `GET /api/v1/events/log?after=<id - 1>&limit=1`, which serves every row of the log whatever owns it, with `issue_key` null and the issue in `payload.issue`.
+An agent that wants a run's state reads `GET /api/v2/issues/<KEY>/steps`.
+
+Each build says whether it publishes the records: its `notifications.dispatch.server.started` announcement carries `emits`, `["step.recorded", "plan.recorded"]` for a build with these events, and `emits_fields`, the fields the build adds to events that existed before it, each `<event type>:<field>`, and Dispatch stores both lists in the build's row of `server_build_announcements`.
+A row without the lists is a build that publishes neither event and adds no field.
+While a release rolls, a process of the release before that holds the outbox reads a record row as a row with no owner and settles it unpublished, so the writes it settles reach no message; after a rollback it settles so every record row the newer build wrote and had not yet published.
+A build is announced only once every process serves it, so the writes of a roll forward come before the newer build's `announced_at`, and those of a rollback after the `announced_at` of the build rolled back from.
+A reader that needs every write therefore reads from `server_build_announcements`, which outlives any bus message, which builds publish the records, and takes the writes around each change of build from the step and plan tables.
 
 All of them are kept in the stream. Some are also delivered straight to an agent:
 
