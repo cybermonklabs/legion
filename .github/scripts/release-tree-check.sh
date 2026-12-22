@@ -3,7 +3,7 @@
 # so that a release is cut only from a tree some CI run passed.
 #
 # Staging and dispatch runs are matched by tree, not commit, because a tested group lands on main
-# as new squash commits, and only the last of them can have the tree its run tested.
+# as new squash commits, not as the commit its run tested.
 #
 # A dispatch's inputs are read from its event-fields artifact because no field the runs API serves
 # records its route, and a dispatch that named a job or two-builds-previous ran part of CI while
