@@ -97,12 +97,15 @@ func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 }
 
 // The same move delivered through the intake, at a commit a results read holds: the delivery's
-// claim (claimEffect) is the transaction's first write and opens the window, so the read of the
-// commit's holds and their delete (endCommitPullReads) run inside it. The window holds the claim,
-// the row's advisory lock, the read of the holds, their delete, the read of the row's stored
-// spelling, the row's locked read of the issue it held, the row's upsert, the attribution's claim,
-// the lock of both issues' owners, the one batch, the write of the delivery row's issue, and the
-// COMMIT.
+// claim (claimEffect) is the transaction's first write and opens the window, so every statement
+// after it runs inside the window: the read of the commit's holds (commitPullReadsHeld), and the
+// bounds of the head row's try and of the attribution's claim, each a round trip of its own so that
+// it is in force when its statement is parsed (store.TryWriteRows, claimEffect). The holds' delete
+// is a try sent with the write of the delivery row's issue (store.WriteBatch.QueueTry). The window
+// holds the claim, the try of the row's advisory lock, the read of the holds, the read of the row's
+// stored spelling, the bound of the row's try, the row's locked read of the issue it held, the
+// row's upsert, the bound of the attribution's claim, the claim, the try of both issues' owners, the
+// one batch, the tries that delete the holds and write the delivery row's issue, and the COMMIT.
 func TestXidWindowDeliveredAttributionMoveEndsAHold(t *testing.T) {
 	// Not parallel: the xid rig measures only in a test that runs alone in the process
 	// (XidTracer.Measure fails in a parallel test).
@@ -136,10 +139,11 @@ func TestXidWindowDeliveredAttributionMoveEndsAHold(t *testing.T) {
 	if held, err := AnsweredCommitPulls(ctx, traced, []string{moved.HeadSHA}, claimed); err != nil || len(held) != 0 {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the holds of the head's commit after the write = %v, %v; want none", held, err)
 	}
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(12,
-		"the delivery's claim, the row's advisory lock, the read of the commit's holds, their delete, "+
-			"the read of the row's stored spelling, the row's locked read of the issue it held, the row's upsert, "+
-			"the attribution's claim, the lock of both issues' owners, one batch appending both "+
-			"issue.pull_request_attribution_changed events and unparking the owed link read, "+
-			"the write of the delivery row's issue, and the COMMIT"))
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(13,
+		"the delivery's claim, the try of the row's advisory lock, the read of the commit's holds, "+
+			"the read of the row's stored spelling, the bound of the row's try, the row's locked read of the issue it held, "+
+			"the row's upsert, the bound of the attribution's claim, the attribution's claim, the try of both issues' owners, "+
+			"one batch appending both issue.pull_request_attribution_changed events, unparking the owed link read and "+
+			"setting the next try's bound, the tries that delete the commit's holds and write the delivery row's issue, "+
+			"and the COMMIT"))
 }

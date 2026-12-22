@@ -618,8 +618,10 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	// The row is tried in that locked read (headIssueTry): a writer of it that takes no head link
 	// read lock (the reconcile's stamps, the CI expiry, the record watch, a mark of it unread, the
 	// walk) can hold it, and that holder sends the write back to wait for the row outside
-	// (headWriteBusy), so no statement below waits for it. The read is the try, so the try adds no
-	// statement to the transaction's xid window (TestXidWindowAttributionMoveRecorded).
+	// (headWriteBusy), so no statement below waits for it. The read is the try, so where it is the
+	// transaction's first write the try adds no statement to its xid window
+	// (TestXidWindowAttributionMoveRecorded); after a delivery's claim, the try's bound is one
+	// (TestXidWindowDeliveredAttributionMoveEndsAHold).
 	left, stored, err := headIssueTry(ctx, tx, head.Repo, head.Number)
 	if errors.Is(err, store.ErrRowsBusy) {
 		return headWritten{}, markHeadNotStored(headWriteBusy{refused: err, site: "head-row", what: "the head row of " + head.Repo + "#" + strconv.Itoa(head.Number)})
