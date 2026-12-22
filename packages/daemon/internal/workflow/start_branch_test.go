@@ -27,9 +27,9 @@ func startRowOf(t *testing.T, tx pgx.Tx, issue string, start record.SuperviseReq
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatal(err)
+	payload, unreadable := record.DecodeOutboxPayload(row)
+	if unreadable != nil {
+		t.Fatal(unreadable)
 	}
 	return payload.(record.SuperviseRequest)
 }

@@ -250,6 +250,10 @@ type overrides struct {
 	holdOutbox func(record.OutboxRow) bool
 	// outboxLaneCount observes the granted permit count in whole-daemon tests.
 	outboxLaneCount func(int)
+	// outboxAttached is handed the workflow's outbox once attach has built it, so a whole-daemon
+	// test reads what the runner holds (the test daemon's UnreadableRows). nil, in production, is
+	// handed nothing.
+	outboxAttached func(*outbox)
 	// beforeStartTask runs on a start row's lane once the start has asked the claim's machine to
 	// bring the claim back and before it hands the claim the task the row carries (the outbox's
 	// supervise, its start), naming the row and its payload, on a context that ends with the lane;
@@ -682,10 +686,11 @@ type plan struct {
 	// enqueueOnce also marks an event in processed_events, for adoption notices across restarts.
 	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
 	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead, afterSignOffStatusWrite,
-	// beforeOutboxStatusWrite, dropConsumedEvent and failOutboxFinish are the overrides of those
-	// names; nil holds, runs, tells, drops and fails nothing.
+	// beforeOutboxStatusWrite, dropConsumedEvent, failOutboxFinish and outboxAttached are the
+	// overrides of those names; nil holds, runs, tells, drops, fails and hands nothing.
 	holdOutbox              func(record.OutboxRow) bool
 	outboxLaneCount         func(int)
+	outboxAttached          func(*outbox)
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	gateRegistrationRead    func(ctx context.Context, issue string)
 	statusWriteRead         func(ctx context.Context, route, issue string)
@@ -811,7 +816,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
-		outboxLaneCount:         o.outboxLaneCount,
+		outboxLaneCount: o.outboxLaneCount, outboxAttached: o.outboxAttached,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		fleetAlerts: o.fleetAlerts,

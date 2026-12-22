@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
 )
 
 // The writer of this release's one-time rename pass: the daemon writes
@@ -86,6 +88,9 @@ var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, Ren
 var renamedPayloadKinds = builtSQL("'" + strings.Join([]string{string(OutboxKindMergeQueueRead), string(OutboxKindMergeQueueRemoval),
 	string(OutboxKindConflictConfirm), string(OutboxKindMergeForward),
 	string(OutboxKindPullRequestLinkRead), string(OutboxKindPullRequestBranchRead)}, "', '") + "'")
+
+// renamedOutboxRows is the outbox rows of issue $1 whose payload names the old name $2.
+var renamedOutboxRows = builtSQL(`issue = $1 and kind in (` + string(renamedPayloadKinds) + `) and lower(payload->>'repo') = lower($2)`)
 
 // RenameCandidate is one issue whose stored rows name a rename's old name: Rows is how many rows
 // of each table (RenameTables) do, which is what its write changes, and Spellings each spelling
@@ -303,23 +308,30 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		return RenameWrite{}, fmt.Errorf("write %s over %s on the cleared pull requests of %s: %w", to, from, issue, err)
 	}
 	written.Rows[RenameTableClearedPullRequests] = cleared
-
+	// The outbox rows the rename writes are those outboxread.LockReadable locks and reads: a row
+	// this build cannot read keeps the name it holds.
+	locked, err := outboxread.LockReadable(ctx, tx, string(renamedOutboxRows), issue, from)
+	if err != nil {
+		return RenameWrite{}, fmt.Errorf("write %s over %s on the %s rows of %s: %w", to, from, RenameTableOutbox, issue, err)
+	}
+	rename := []any{issue, from, to}
 	for _, write := range []struct {
 		table RenameTable
 		sql   string
+		args  []any
 	}{
-		{RenameTableProductionChecks, "update production_checks set repo = $3 where issue = $1 and lower(repo) = lower($2)"},
-		{RenameTableRepoNotes, "update repo_notes set resolved_repo = $3 where issue = $1 and lower(resolved_repo) = lower($2)"},
+		{RenameTableProductionChecks, "update production_checks set repo = $3 where issue = $1 and lower(repo) = lower($2)", rename},
+		{RenameTableRepoNotes, "update repo_notes set resolved_repo = $3 where issue = $1 and lower(resolved_repo) = lower($2)", rename},
 		{RenameTableMergeSnapshot, `update issues set
 			merge_repo = case when lower(merge_repo) = lower($2) then $3 else merge_repo end,
 			next_change_follows_repo = case when lower(next_change_follows_repo) = lower($2) then $3 else next_change_follows_repo end
-			where key = $1 and (lower(merge_repo) = lower($2) or lower(next_change_follows_repo) = lower($2))`},
-		{RenameTablePullRequestLinks, "update pull_request_links set repo = $3 where issue = $1 and lower(repo) = lower($2)"},
+			where key = $1 and (lower(merge_repo) = lower($2) or lower(next_change_follows_repo) = lower($2))`, rename},
+		{RenameTablePullRequestLinks, "update pull_request_links set repo = $3 where issue = $1 and lower(repo) = lower($2)", rename},
 		{RenameTableOutbox, `update outbox set payload = jsonb_set(payload, '{repo}', to_jsonb($3::text))
-			where issue = $1 and kind in (` + string(renamedPayloadKinds) + `) and lower(payload->>'repo') = lower($2)`},
-		{RenameTableReviewAssignments, "update review_assignments set repo = $3 where issue = $1 and lower(repo) = lower($2)"},
+			where ` + string(renamedOutboxRows) + ` and outbox.id = any($4) and ` + string(outboxReadable), []any{issue, from, to, locked.IDs}},
+		{RenameTableReviewAssignments, "update review_assignments set repo = $3 where issue = $1 and lower(repo) = lower($2)", rename},
 	} {
-		tag, err := tx.Exec(ctx, write.sql, issue, from, to)
+		tag, err := tx.Exec(ctx, write.sql, write.args...)
 		if err != nil {
 			return RenameWrite{}, fmt.Errorf("write %s over %s on the %s row of %s: %w", to, from, write.table, issue, err)
 		}

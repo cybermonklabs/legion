@@ -214,8 +214,10 @@ func TestAWriteThatMovesAnIssueToOrFromP0QueuesItsGatewayClassRow(t *testing.T) 
 						if row.Issue != tc.after.Key {
 							t.Errorf("row.Issue = %q, want %q", row.Issue, tc.after.Key)
 						}
-						decoded, err := DecodeOutboxPayload(row)
-						must(t, err)
+						decoded, unreadable := DecodeOutboxPayload(row)
+						if unreadable != nil {
+							t.Fatal(unreadable)
+						}
 						wantPayload := GatewayClass{Issue: tc.after.Key}
 						if decoded != wantPayload {
 							t.Errorf("decoded payload = %#v, want %#v", decoded, wantPayload)

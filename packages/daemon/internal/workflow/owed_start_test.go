@@ -67,7 +67,7 @@ func startRowsOf(t *testing.T, pool *pgxpool.Pool, issue string, now time.Time) 
 	var rows []startRow
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		store := record.NewStore()
-		due, err := store.DueRows(t.Context(), tx, "LEGION", issue, []record.OutboxKind{record.OutboxKindSupervise}, now)
+		due, err := store.DueRows(t.Context(), tx, "LEGION", issue, record.LaneLifecycle, nil, now)
 		if err != nil {
 			return err
 		}

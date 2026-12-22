@@ -156,6 +156,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	}
 	w.attachPodPass(supervision)
 	w.workspaceHeld = workspaceHeldBy(supervision.supervisor.deps.Runtime, w.stateDir)
+	if supervision.plan.outboxAttached != nil {
+		supervision.plan.outboxAttached(w.outbox)
+	}
 }
 
 // attachPodPass wires the pod pass (tickIdle) over a runtime that runs a pod per issue and can say

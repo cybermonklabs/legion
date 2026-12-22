@@ -1629,11 +1629,12 @@ type Store interface {
 	// the issues whose work came back (Waiting). An issue holding two of them appears twice,
 	// oldest first.
 	OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error)
-	// DueRows is every row of project a lane may run at now — due, under no live lease, in order
-	// behind none of its issue's older rows, and, for a lifecycle row, with no other lifecycle row
-	// of its issue under a live lease — oldest first, with no lease taken. Issue "" is every issue
-	// of project, kinds nil every kind.
-	DueRows(ctx context.Context, tx pgx.Tx, project, issue string, kinds []OutboxKind, now time.Time) ([]OutboxRow, error)
+	// DueRows is every row of project's lane a lane may run at now — due, under no live lease, in
+	// order behind none of its issue's older rows, and, for a lifecycle row, with no other
+	// lifecycle row of its issue under a live lease — oldest first, with no lease taken, less the
+	// kinds of except. Issue "" is every issue of project, lane "" every lane. A row's lane is its
+	// stored lane, or for a row with none its kind's (EffectiveLane).
+	DueRows(ctx context.Context, tx pgx.Tx, project, issue string, lane OutboxLane, except []OutboxKind, now time.Time) ([]OutboxRow, error)
 	// ClaimRow leases row id for leaseFor from now if a lane may still run it at now, in one
 	// conditional update: false is another holder's lease, a lifecycle row of its issue since
 	// leased, or a row no longer due, in order, or in the outbox. leaseFor must be positive.
@@ -1641,9 +1642,9 @@ type Store interface {
 	// RenewOutboxLease moves the lease on row id to until while leaseToken holds it; renewed false
 	// is a lease no longer the caller's, and gone is a row finished rather than leased by another.
 	RenewOutboxLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, until time.Time) (renewed, gone bool, err error)
-	// NextDue is the earliest next_at after now among issue's rows of kinds no live lease holds;
-	// false is none. Kinds nil is every kind.
-	NextDue(ctx context.Context, tx pgx.Tx, issue string, kinds []OutboxKind, now time.Time) (time.Time, bool, error)
+	// NextDue is the earliest next_at after now among issue's rows of lane, less the kinds of
+	// except, that no live lease holds; false is none. Lane "" is every lane.
+	NextDue(ctx context.Context, tx pgx.Tx, issue string, lane OutboxLane, except []OutboxKind, now time.Time) (time.Time, bool, error)
 	// BranchQueued says whether the outbox still holds an issue_branch row of issue, whatever its
 	// lease or its next_at: the branch the row creates may not exist on GitHub yet. It is
 	// OutboxQueued of that kind.
@@ -1674,8 +1675,8 @@ type Store interface {
 	// next. The earliest waiting row is the one answered, and it is held until tx ends, so no lane
 	// claims it before the change that relies on it commits.
 	OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error)
-	// UnfinishedLanes is each (issue, lane) with a row of project still in the outbox, by issue
-	// then lane.
+	// UnfinishedLanes is each (issue, effective lane) with a row of project still in the outbox,
+	// by issue then lane, a lane this build does not run included.
 	UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error)
 	// HeldRows is every due, unleased lifecycle row of project held at now behind a lifecycle row
 	// of its issue under a live lease — the oldest such; for a start fenced by its issue_branch
@@ -1824,6 +1825,11 @@ type Store interface {
 	// lock and finds the acceptance recorded, so it writes nothing back (the outbox's
 	// overAcceptance).
 	DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error
+	// DropEndedCorePoints deletes the core_point rows (CorePoint) of project that core asked for
+	// obligation and that no lane has leased, in the transaction that ends the obligation: a point
+	// a lane is running is left to that run, which finds the obligation ended and finishes its row
+	// with nothing done.
+	DropEndedCorePoints(ctx context.Context, tx pgx.Tx, project, core string, obligation ObligationRef) error
 	// DropOutboxRow deletes row by id, kind and issue, returning whether it removed the row.
 	// It takes the row so a caller can wake its lane after deletion. The executor restrictions
 	// of DropOutboxRows apply here too.
@@ -1867,6 +1873,8 @@ type Store interface {
 	// above 0) queued on issue for role, oldest first, whatever generation it carries: a look's
 	// start is fenced on its check, its look and the look's id rather than on the generation (the
 	// outbox's checkLookHolds), so a row queued before the issue's last run carries the generation
-	// before it. The boot reads it (workflow's RepairOpenChecks).
-	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error)
+	// before it. The boot reads it (workflow's RepairOpenChecks). The bool reports a queued look
+	// start row this build cannot read (DecodeOutboxPayload), which stays in the outbox as a start
+	// the reader cannot see into.
+	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, bool, error)
 }

@@ -180,7 +180,7 @@ func (r *childArchitectRig) drain() {
 	for range 8 {
 		settleOwedPasses(r.t, r.pool, r.handlers...)
 		testrank.Drain(r.t, r.pool, r.handlers...)
-		due, err := r.runner.listDue(r.ctx, "", nil, time.Now().UTC())
+		due, err := r.runner.listDue(r.ctx, "", "", nil, time.Now().UTC())
 		if err != nil {
 			r.t.Fatalf("list the due outbox rows: %v", err)
 		}

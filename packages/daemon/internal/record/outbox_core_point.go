@@ -1,6 +1,9 @@
 package record
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // CorePoint is one point of an obligation a composed core keeps (the composed step's ask_point:
 // the work, alert or outage point of an obligation it opened), carried whole on the outbox,
@@ -27,6 +30,10 @@ type CorePoint struct {
 
 func (CorePoint) OutboxKind() OutboxKind { return OutboxKindCorePoint }
 
+// corePoints is every point a core_point row carries, which CorePoint.validate and the predicate
+// of readable rows (enumeratedFields) both read.
+var corePoints = []string{"work", "alert", "outage"}
+
 // validate is the row's own check, which validateOutboxPayload runs: the core, the project, a
 // positive identity, a due time, the whole obligation, and one of the three points.
 func (p CorePoint) validate() error {
@@ -36,9 +43,7 @@ func (p CorePoint) validate() error {
 	if err := p.Obligation.validate(); err != nil {
 		return err
 	}
-	switch p.Point {
-	case "work", "alert", "outage":
-	default:
+	if !slices.Contains(corePoints, p.Point) {
 		return fmt.Errorf("a core point's point is %q, want work, alert or outage", p.Point)
 	}
 	return nil

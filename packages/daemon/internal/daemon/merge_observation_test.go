@@ -82,7 +82,7 @@ func readObservationReader(ctx context.Context, rig *readRig, reader string) err
 			return fmt.Errorf("read the second read's due time: %w", err)
 		}
 		rig.runner.now = func() time.Time { return due }
-		rows, err := rig.runner.listDue(ctx, "CAPTURE-1", []record.OutboxKind{record.OutboxKindConflictConfirm}, due)
+		rows, err := listDueOnly(ctx, rig.runner, "CAPTURE-1", due, record.OutboxKindConflictConfirm)
 		if err != nil {
 			return fmt.Errorf("list the due second reads: %w", err)
 		}

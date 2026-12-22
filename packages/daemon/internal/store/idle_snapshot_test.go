@@ -41,8 +41,8 @@ func putIdleClaim(t *testing.T, st *Store, state supervise.ClaimState) {
 // releaseRows is the unowned release's launcher check and teardown.
 func releaseRows(view pods.IdleView) IdleReleaseMark {
 	return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{
-		{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"launcher":true}`)},
-		{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`), Boundary: true},
+		{Kind: "issue_bundle", Lane: "lifecycle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"launcher":true}`)},
+		{Kind: "issue_release", Lane: "lifecycle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`), Boundary: true},
 	}}
 }
 
@@ -307,7 +307,7 @@ func TestAReleaseReadsTheViewAgainUnderTheFactLock(t *testing.T) {
 				}
 				if c.close {
 					return IdleReleaseMark{Close: true, Rows: []IdleReleaseRow{
-						{Kind: "issue_suspend", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
+						{Kind: "issue_suspend", Lane: "lifecycle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
 					}}, nil
 				}
 				mark := releaseRows(view)

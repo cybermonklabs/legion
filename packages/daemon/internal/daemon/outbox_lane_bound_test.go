@@ -286,7 +286,7 @@ func TestRunGrantedReleasesItsPermitOnEveryExit(t *testing.T) {
 	lane := &outboxLane{key: record.LaneKey{Issue: "LEGION-1", Lane: record.LaneBoard}, wake: make(chan struct{}, 1), permit: permits.ask()}
 	<-lane.permit
 	var next supervise.Cancel
-	_, _, stop := r.runGranted(ctx, lane, record.LaneKinds(lane.key.Lane), r.timers(), &next)
+	_, _, stop := r.runGranted(ctx, lane, nil, r.timers(), &next)
 	if !stop {
 		t.Fatal("runGranted on an ended context must tell the lane to stop")
 	}

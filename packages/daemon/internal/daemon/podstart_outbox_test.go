@@ -326,7 +326,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		}
 		drained := make(chan bool, 1)
 		go func() {
-			done, _ := r.runner.drain(context.Background(), pauseIssue, record.LaneKinds(record.LaneLifecycle))
+			done := drainOnly(context.Background(), r.runner, pauseIssue, record.LaneKinds(record.LaneLifecycle)...)
 			drained <- done
 		}()
 

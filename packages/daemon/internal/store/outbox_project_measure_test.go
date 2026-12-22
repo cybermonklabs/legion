@@ -15,8 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// TestMeasureProjectOutboxPauseWrites measures the actual resume and expedite writes on copies
-// of one seeded database. A production profile is measured again with ten times the outbox rows.
+// TestMeasureProjectOutboxPauseWrites measures the resume's lock of the readable rows
+// (outboxread.LockReadable) and its delete on copies of one seeded database. A production
+// profile is measured again with ten times the outbox rows.
 func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LEGION_OUTBOX_PRODUCTION_PROFILE") != "" && os.Getenv("LEGION_OUTBOX_REQUIRE_PRODUCTION") != "1" {
@@ -27,7 +28,7 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 		return
 	}
 	grown := measureProjectOutboxPauseWrites(t, 10)
-	for _, name := range []string{"Resume"} {
+	for _, name := range []string{"Resume lock", "Resume write"} {
 		for _, form := range []pgplan.Form{pgplan.Generic, pgplan.Custom} {
 			b, okB := base[name][form]
 			g, okG := grown[name][form]
@@ -119,8 +120,9 @@ func measureProjectOutboxPauseWrites(t *testing.T, growth int) map[string]map[pg
 		seed.Close()
 		t.Fatal(err)
 	}
-	_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ('supervise', $2, jsonb_build_object('op','pause_stop','pause',$1::bigint,'role','implementer'), 0, now() + interval '1 hour', '')`, pauseID, projectKey+"-100")
+	_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lane)
+		values ('supervise', $2, jsonb_build_object('op','pause_stop','pause',$1::bigint,'tree',$2::text,'role','implementer','generation',1),
+			0, now() + interval '1 hour', '', 'lifecycle')`, pauseID, projectKey+"-100")
 	if err != nil {
 		seed.Close()
 		t.Fatal(err)
@@ -155,9 +157,8 @@ func measureProjectOutboxPauseWrites(t *testing.T, growth int) map[string]map[pg
 	seed.Close()
 	now := time.Now().UTC()
 	cases := []struct {
-		name           string
-		call           func(*Store) error
-		allowDueCustom bool
+		name string
+		call func(*Store) error
 	}{
 		{"Resume", func(st *Store) error {
 			resumed, err := st.Resume(ctx, ResumeRequest{Project: projectKey, By: PauseActor{Kind: PauseByOperator}, At: now})
@@ -165,7 +166,7 @@ func measureProjectOutboxPauseWrites(t *testing.T, growth int) map[string]map[pg
 				return fmt.Errorf("Resume deleted %d fixture stops, want one", resumed.DeletedStopRows)
 			}
 			return err
-		}, false},
+		}},
 	}
 	measurements := make(map[string]map[pgplan.Form]pgplan.Measurement, len(cases))
 	for _, tc := range cases {
@@ -189,22 +190,21 @@ func measureProjectOutboxPauseWrites(t *testing.T, growth int) map[string]map[pg
 			witness.Require(t, caller, oracle)
 			oracle.Close()
 			statements := meter.Statements()
-			if len(statements) != 1 {
-				t.Fatalf("captured %d outbox statements, want one", len(statements))
+			if len(statements) != 2 || statements[0].Writes || !statements[1].Writes {
+				t.Fatalf("captured %d outbox statements, want two: the lock of the readable rows, then the write", len(statements))
 			}
 			for i, statement := range statements {
+				step := [...]string{"lock", "write"}[i]
+				name := tc.name + " " + step
 				t.Logf("call=%s statement=%d writes=%t SQL:\n%s\nparameters=%#v", tc.name, i+1, statement.Writes, statement.SQL, statement.Args)
 				if !strings.Contains(statement.SQL, "project = $") || strings.Contains(strings.ToLower(statement.SQL), "split_part") {
-					t.Errorf("%s: statement must filter on project and contain no split_part", tc.name)
+					t.Errorf("%s: statement must filter on project and contain no split_part", name)
 				}
-				if !statement.Writes {
-					t.Errorf("%s did not capture a write", tc.name)
-				}
-				measurements[tc.name] = make(map[pgplan.Form]pgplan.Measurement)
+				measurements[name] = make(map[pgplan.Form]pgplan.Measurement)
 				forms := map[pgplan.Form]bool{}
 				for _, measured := range statement.Measured {
 					forms[measured.Form] = true
-					measurements[tc.name][measured.Form] = measured
+					measurements[name][measured.Form] = measured
 					t.Logf("call=%s statement=%d form=%s plan=%s", tc.name, i+1, measured.Form, measured.Plan)
 					if seedProject != "" {
 						for _, node := range pgplan.Nodes(t, measured.Plan) {
@@ -216,7 +216,7 @@ func measureProjectOutboxPauseWrites(t *testing.T, growth int) map[string]map[pg
 					}
 					single := *statement
 					single.Measured = []pgplan.Measurement{measured}
-					pgplan.Require(t, tc.name, &single, "outbox", pgplan.Bound{Scans: []pgplan.Scan{
+					pgplan.Require(t, name, &single, "outbox", pgplan.Bound{Scans: []pgplan.Scan{
 						{Index: "outbox_project_kind", Key: []string{"project"}, Rows: int64(n) + 1},
 						{Index: "outbox_project_kind_due", Key: []string{"project"}, Rows: int64(n) + 1},
 						{Index: "outbox_due", Range: "next_at", Rows: int64(n) + 1},
@@ -232,21 +232,13 @@ func measureProjectOutboxPauseWrites(t *testing.T, growth int) map[string]map[pg
 						if (node.Index == "outbox_project_kind" || node.Index == "outbox_project_kind_due") && strings.Contains(node.IndexCond, "project") {
 							scoped = true
 						}
-						if tc.allowDueCustom && measured.Form == pgplan.Custom {
-							if node.Type == "Bitmap Heap Scan" {
-								t.Errorf("%s: custom plan uses a bitmap heap scan of outbox", tc.name)
-							}
-							if (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == "outbox_due" && strings.Contains(node.IndexCond, "next_at >") {
-								scoped = true
-							}
-						}
 					}
 					if !scoped {
-						t.Errorf("%s: no permitted scoped index for %s", measured.Form, tc.name)
+						t.Errorf("%s: no permitted scoped index for %s", measured.Form, name)
 					}
 				}
 				if len(statement.Measured) != 2 || !forms[pgplan.Generic] || !forms[pgplan.Custom] {
-					t.Errorf("%s: missing generic or custom plan: %v", tc.name, forms)
+					t.Errorf("%s: missing generic or custom plan: %v", name, forms)
 				}
 			}
 		})

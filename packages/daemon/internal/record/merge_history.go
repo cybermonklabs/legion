@@ -142,14 +142,17 @@ func (s *Postgres) MergeHistoryOf(ctx context.Context, tx pgx.Tx, key string) (M
 }
 
 // MergeReadsOf is what a request for new work on issue at done is decided from, read through store
-// and writing nothing: the merge read its request already waits for (nil for none) and its merge
-// history (MergeHistoryOf). The workflow's RouteRequest decides by them, and RequestRunsToday asks
-// the same question of them without deciding it. PendingMergeRead locks the row it reads, so a
-// caller reads them in a transaction that may take a lock, never a read-only one.
+// and writing nothing: the merge read its request already waits for (nil for none) and, unless
+// that row is unreadable, its merge history (MergeHistoryOf). The workflow's RouteRequest decides
+// by them, and RequestRunsToday asks the same question without deciding it. PendingMergeRead
+// locks the row it reads, so a caller reads them in a transaction that may take a lock.
 func MergeReadsOf(ctx context.Context, store Store, tx pgx.Tx, issue string) (*PendingMergeRead, MergeHistoryRow, error) {
 	pending, err := store.PendingMergeRead(ctx, tx, issue)
 	if err != nil {
 		return nil, MergeHistoryRow{}, err
+	}
+	if pending != nil && pending.Unreadable != nil {
+		return pending, MergeHistoryRow{}, nil
 	}
 	history, err := store.MergeHistoryOf(ctx, tx, issue)
 	return pending, history, err

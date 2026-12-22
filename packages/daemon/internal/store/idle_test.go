@@ -239,12 +239,12 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 		t.Fatalf("outbox rows = %d, want none written by a decision that released nothing", rows)
 	}
 
-	teardown := IdleReleaseRow{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`), Boundary: true}
+	teardown := IdleReleaseRow{Kind: "issue_release", Lane: "lifecycle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`), Boundary: true}
 	var seen pods.IdleView
 	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
 		seen = view
 		return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{
-			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"launcher":true}`)},
+			{Kind: "issue_bundle", Lane: "lifecycle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"launcher":true}`)},
 			teardown,
 		}}, nil
 	}, nil)
@@ -257,15 +257,18 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 
 	var ids []int64
 	var kinds []string
-	queued, err := st.Pool().Query(ctx, `select id, kind from outbox where issue = $1 order by id`, rootIssue)
+	queued, err := st.Pool().Query(ctx, `select id, kind, lane from outbox where issue = $1 order by id`, rootIssue)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for queued.Next() {
 		var id int64
-		var kind string
-		if err := queued.Scan(&id, &kind); err != nil {
+		var kind, lane string
+		if err := queued.Scan(&id, &kind, &lane); err != nil {
 			t.Fatal(err)
+		}
+		if lane != "lifecycle" {
+			t.Fatalf("queued %s in lane %q, want lifecycle", kind, lane)
 		}
 		ids, kinds = append(ids, id), append(kinds, kind)
 	}
@@ -325,8 +328,8 @@ func TestTheIdleReleaseQueuesNoRowOfAnotherProjectsIssue(t *testing.T) {
 	const theirs = "OTHERPROJECT-9"
 	marked, err := st.ReleaseIdleIssue(ctx, "legion", theirs, func(pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Generation: 1, Rows: []IdleReleaseRow{
-			{Kind: "issue_bundle", Payload: []byte(`{"tree":"OTHERPROJECT-9","generation":1,"treeGeneration":1,"role":"architect"}`)},
-			{Kind: "issue_release", Payload: []byte(`{"tree":"OTHERPROJECT-9","generation":1,"treeGeneration":1}`), Boundary: true},
+			{Kind: "issue_bundle", Lane: "lifecycle", Payload: []byte(`{"tree":"OTHERPROJECT-9","generation":1,"treeGeneration":1,"launcher":true}`)},
+			{Kind: "issue_release", Lane: "lifecycle", Payload: []byte(`{"tree":"OTHERPROJECT-9","generation":1,"treeGeneration":1}`), Boundary: true},
 		}}, nil
 	}, nil)
 	if !errors.Is(err, claim.ErrKeyOfAnotherProject) || marked {
@@ -350,7 +353,7 @@ func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	openRunningTree(t, st)
-	teardown := IdleReleaseRow{Kind: "issue_release",
+	teardown := IdleReleaseRow{Kind: "issue_release", Lane: "lifecycle",
 		Payload:  []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`),
 		Boundary: true}
 
@@ -1067,7 +1070,7 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 				t.Helper()
 				var due bool
 				if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-					rows, err := record.NewStore().DueRows(ctx, tx, "LEGION", rootIssue, []record.OutboxKind{record.OutboxKindSupervise}, time.Now().Add(time.Minute))
+					rows, err := record.NewStore().DueRows(ctx, tx, "LEGION", rootIssue, record.LaneLifecycle, nil, time.Now().Add(time.Minute))
 					if err != nil {
 						return err
 					}

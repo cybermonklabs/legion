@@ -24,8 +24,10 @@ func TestATaskBranchRowNamesItsTask(t *testing.T) {
 	if row.Kind != OutboxKindTaskBranch || string(row.Kind) != "task_branch" {
 		t.Fatalf("row kind = %q, want task_branch", row.Kind)
 	}
-	payload, err := DecodeOutboxPayload(row)
-	must(t, err)
+	payload, unreadable := DecodeOutboxPayload(row)
+	if unreadable != nil {
+		t.Fatal(unreadable)
+	}
 	if want := (TaskBranch{Generation: 2, Task: "b"}); !reflect.DeepEqual(payload, want) {
 		t.Fatalf("decoded %#v, want %#v", payload, want)
 	}
@@ -54,9 +56,6 @@ func TestATaskBranchRowNamesItsTask(t *testing.T) {
 // issue's own branch row does. While the row runs, the lifecycle lane holds the start behind it, as
 // it holds each lifecycle row of the issue behind the one that runs; once the row waits on its
 // backoff, the start is due. A start of another issue waits for nothing of this one.
-//
-// The control: the start of a role of an issue waits for each older task_branch row of its issue,
-// as it waits for the issue's own branch row, where the start stays behind the row on its backoff.
 func TestAStartWaitsForNoTaskBranchRowOfItsIssue(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -78,7 +77,7 @@ func TestAStartWaitsForNoTaskBranchRowOfItsIssue(t *testing.T) {
 	})
 	var branch OutboxRow
 	inTx(t, st, func(tx pgx.Tx) {
-		due, err := records.DueRows(ctx, tx, "LEGION", "", nil, now.Add(time.Hour))
+		due, err := records.DueRows(ctx, tx, "LEGION", "", "", nil, now.Add(time.Hour))
 		must(t, err)
 		if keys, want := outboxKeys(due), []string{"task_branch:LEGION-208", "supervise:LEGION-208:start", "supervise:LEGION-209:start"}; !reflect.DeepEqual(keys, want) {
 			t.Fatalf("due rows = %v, want %v: LEGION-208's start waits for no task's branch row", keys, want)
@@ -99,7 +98,7 @@ func TestAStartWaitsForNoTaskBranchRowOfItsIssue(t *testing.T) {
 		must(t, records.RetryOutbox(ctx, tx, branch.ID, branch.LeaseToken, now.Add(time.Minute), "GitHub answered 500", nil))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		due, err := records.DueRows(ctx, tx, "LEGION", "LEGION-208", nil, now)
+		due, err := records.DueRows(ctx, tx, "LEGION", "LEGION-208", "", nil, now)
 		must(t, err)
 		if keys, want := outboxKeys(due), []string{"supervise:LEGION-208:start"}; !reflect.DeepEqual(keys, want) {
 			t.Fatalf("due rows of LEGION-208 while its task's branch row waits on its backoff = %v, want %v", keys, want)

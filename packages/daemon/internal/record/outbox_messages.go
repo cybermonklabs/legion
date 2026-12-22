@@ -13,8 +13,8 @@ import (
 // marker. Artifact, when set, is a document the body links (dispatch://<issue>/artifact/<name>):
 // the runner puts it on the issue before it posts the body, so the link never comes before its
 // document. No message of this release sets Artifact: its one producer was the pod rescue's
-// message, removed with the rescue. The field stays because the outbox decodes a
-// payload strictly and refuses an unknown field, so a row an older daemon queued with an artifact
+// message, removed with the rescue. The field stays because a release before this one decoded a
+// payload strictly and refused an unknown field, and a row an older daemon queued with an artifact
 // must still decode and still put its document up. It, MessageArtifact and the outbox's upload
 // can go once no daemon of a release before this one shares the database and no unsent
 // dispatch_message row holds an artifact.

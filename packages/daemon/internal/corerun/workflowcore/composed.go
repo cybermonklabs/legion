@@ -213,12 +213,8 @@ func (c composedCore) SaveAt(ctx context.Context, tx pgx.Tx, subject string, at 
 				return fmt.Errorf("clear the ended obligation's start failure: %w", err)
 			}
 		}
-		// The ended obligation's points that no lane has claimed go with it. A point a lane is
-		// running is left to that run, which finds the obligation ended (PointEvent) and finishes
-		// its row with nothing done.
-		if _, err := tx.Exec(ctx, `delete from outbox where kind = $1 and project = $2 and lease_until is null
-			and payload @> jsonb_build_object('core', $3::text, 'obligation', jsonb_build_object('kind', $4::text, 'subject', $5::text, 'episode', $6::bigint))`,
-			string(record.OutboxKindCorePoint), project, Name, old.ID.Kind, old.ID.Subject, old.ID.Episode); err != nil {
+		if err := c.Core.store.DropEndedCorePoints(ctx, tx, project, Name,
+			record.ObligationRef{Kind: old.ID.Kind, Subject: old.ID.Subject, Episode: old.ID.Episode}); err != nil {
 			return fmt.Errorf("remove ended obligation points: %w", err)
 		}
 	}

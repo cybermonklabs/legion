@@ -146,6 +146,7 @@ Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this f
   is `run_database_url` on the DSN the variable NAME holds, read inside the function rather than passed by its caller, as `require_loopback_env` reads it.
   [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](../dispatch-live-stop.md#dispatch-live-stopsh) call it.
   [`leading-mark-reads.sh`](../leading-mark-reads.md#leading-mark-readssh) calls it once for each of its parts, each of which runs on a database of its own.
+  [`outbox-unreadable-two-builds.sh`](../outbox-unreadable-two-builds.md#outbox-unreadable-two-buildssh) calls it once, for the one database all its cases share.
   The skill-scenario rig's `services_up` also calls it, for the placeholder database it checks a batch's URL against.
 
 - `psql_env NAME ARG…`
@@ -153,6 +154,7 @@ Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this f
   runs `psql` on the DSN the variable NAME holds, with ARG… after it, and returns `psql`'s status; the DSN is read inside the function rather than passed by its caller, as `require_loopback_env` reads it.
   [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](../dispatch-live-stop.md#dispatch-live-stopsh) create and drop their run's database through it.
   [`leading-mark-reads.sh`](../leading-mark-reads.md#leading-mark-readssh) creates and drops each part's database through it.
+  [`outbox-unreadable-two-builds.sh`](../outbox-unreadable-two-builds.md#outbox-unreadable-two-buildssh) creates its run's database through it, sets `jit` off there, and drops it after a run that passed.
 
 - `empty_public_schema URL`
 

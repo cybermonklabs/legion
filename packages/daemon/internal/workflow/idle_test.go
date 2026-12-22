@@ -19,8 +19,8 @@ var (
 	idleContract = 47
 )
 
-// idleChild is a child issue's pod in the workflow under a live root: one live implementer on the
-// daemon's contract, beside a tester the daemon suspended, with nothing queued for either.
+// idleChild is a child issue's pod under a live root, with an idle implementer, a queued tester
+// and nothing queued for either.
 func idleChild() pods.IdleView {
 	return pods.IdleView{
 		Issue: "LEGION-209", Project: "legion", Tree: "LEGION-208", Found: true,

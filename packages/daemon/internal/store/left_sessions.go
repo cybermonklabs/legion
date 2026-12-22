@@ -34,6 +34,7 @@ import (
 // tests import this package, so the name is written here once, and left_sessions_test.go reads
 // every row this package queues back through record's decoder, which holds the two to one.
 const claimReleaseKind = "claim_release"
+const claimReleaseLane = "claim"
 
 // claimReleasePayload is the payload of that row, the shape of record.ClaimRelease when it names
 // the session the daemon left behind.
@@ -77,9 +78,9 @@ func enqueueLeftSessionRelease(ctx context.Context, tx pgx.Tx, issue, session st
 	if err != nil {
 		return fmt.Errorf("enqueue the claim release of %s's left session %s: %w", issue, session, err)
 	}
-	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ($1, $2, $3::jsonb, 0, $4, '')`,
-		claimReleaseKind, issue, string(payload), nextAt); err != nil {
+	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lane)
+		values ($1, $2, $3::jsonb, 0, $4, '', $5)`,
+		claimReleaseKind, issue, string(payload), nextAt, claimReleaseLane); err != nil {
 		return fmt.Errorf("enqueue %s for %s: %w", claimReleaseKind, issue, err)
 	}
 	return nil

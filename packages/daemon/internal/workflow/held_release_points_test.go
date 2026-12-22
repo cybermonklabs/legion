@@ -28,9 +28,9 @@ func heldReleaseDuePoints(t *testing.T, pool *pgxpool.Pool, engine *Engine, key 
 		now := engine.Now()
 		ran := false
 		for _, row := range issueOutboxOf(t, pool, key, string(record.OutboxKindCorePoint)) {
-			payload, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Kind: record.OutboxKindCorePoint, Issue: key, Payload: row.payload})
-			if err != nil {
-				t.Fatalf("decode the core_point row %d of %s: %v", row.id, key, err)
+			payload, unreadable := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Kind: record.OutboxKindCorePoint, Issue: key, Payload: row.payload})
+			if unreadable != nil {
+				t.Fatalf("decode the core_point row %d of %s: %v", row.id, key, unreadable)
 			}
 			carried := payload.(record.CorePoint)
 			if time.UnixMilli(carried.Due).After(now) {

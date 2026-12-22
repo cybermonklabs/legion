@@ -123,7 +123,7 @@ func TestAFirstMessageStartStopsWaitingOnceItsMessageCanNoLongerArrive(t *testin
 				t.Helper()
 				var due bool
 				if err := store.TransactWith(ctx, rig.runner.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-					rows, err := rig.runner.records.DueRows(ctx, tx, "LEGION", rig.issue.Key, nil, at.Add(time.Minute))
+					rows, err := rig.runner.records.DueRows(ctx, tx, "LEGION", rig.issue.Key, "", nil, at.Add(time.Minute))
 					for _, row := range rows {
 						due = due || row.ID == review.ID
 					}

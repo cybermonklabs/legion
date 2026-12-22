@@ -193,7 +193,7 @@ func (w *setBackWorld) setBackRow() int64 {
 // drain runs the issue's due rows of kind as its lane runs them.
 func (w *setBackWorld) drain(issue string, kind record.OutboxKind) {
 	w.t.Helper()
-	if drained, _ := w.rig.runner.drain(context.Background(), issue, []record.OutboxKind{kind}); !drained {
+	if !drainOnly(context.Background(), w.rig.runner, issue, kind) {
 		w.t.Fatalf("the %s lane of %s did not drain: %s", kind, issue, w.logs.String())
 	}
 }

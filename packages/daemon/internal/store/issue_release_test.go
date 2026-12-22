@@ -372,7 +372,7 @@ func releaseThroughTheStore(t *testing.T, st *Store, issue string) (first, bound
 	ctx := context.Background()
 	marked, err := st.ReleaseIdleIssue(ctx, "legion", issue, func(view pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{
-			{Kind: "issue_release", Payload: []byte(fmt.Sprintf(`{"tree":%q,"generation":1,"treeGeneration":1}`, issue)), Boundary: true},
+			{Kind: "issue_release", Lane: "lifecycle", Payload: []byte(fmt.Sprintf(`{"tree":%q,"generation":1,"treeGeneration":1}`, issue)), Boundary: true},
 		}}, nil
 	}, nil)
 	if err != nil || !marked {
@@ -488,7 +488,7 @@ func TestADeclineWritesItsRowAndItsMessageOnceWithTheCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := time.Now().UTC().Truncate(time.Millisecond)
-	message := IdleReleaseRow{Kind: "role_message", Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"push your work"}`)}
+	message := IdleReleaseRow{Kind: "role_message", Lane: "board", Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"push your work"}`)}
 	decline := IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineUnpushedWork,
 		Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1, Message: &message}
 	counts := func() (declines, messages int) {
@@ -560,7 +560,7 @@ func TestADeclineOfTheSameWorkKeepsItsMomentAndTellsNobody(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	openRunningTree(t, st)
-	message := IdleReleaseRow{Kind: "role_message", Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"push your work"}`)}
+	message := IdleReleaseRow{Kind: "role_message", Lane: "board", Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"push your work"}`)}
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
 	decline := IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineUnpushedWork,
 		Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1, PodUID: "pod-a", Message: &message}
@@ -641,7 +641,7 @@ func TestALeftPodCloseDeclineRecordsWithNoMark(t *testing.T) {
 		State: supervise.StateIdle, LastStartRow: 7}); err != nil {
 		t.Fatal(err)
 	}
-	message := IdleReleaseRow{Kind: "role_message", Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"push your work"}`)}
+	message := IdleReleaseRow{Kind: "role_message", Lane: "board", Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"push your work"}`)}
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
 	decline := IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineUnpushedWork,
 		Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1, PodUID: "pod-a", Message: &message}
@@ -696,7 +696,7 @@ func TestADeclineToAnotherRoleIsToldAndAFailedReadKeepsTheWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	messageTo := func(role claim.Role) *IdleReleaseRow {
-		return &IdleReleaseRow{Kind: "role_message", Payload: []byte(fmt.Sprintf(`{"role":"legion-legion-legion-208-%s","body":"push your work"}`, role))}
+		return &IdleReleaseRow{Kind: "role_message", Lane: "board", Payload: []byte(fmt.Sprintf(`{"role":"legion-legion-legion-208-%s","body":"push your work"}`, role))}
 	}
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
 	work := IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineUnpushedWork,
@@ -796,7 +796,7 @@ func TestAFailedReadInAnotherPodKeepsNoWork(t *testing.T) {
 				t.Fatal(err)
 			}
 			at := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
-			message := IdleReleaseRow{Kind: "role_message", Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"push your work"}`)}
+			message := IdleReleaseRow{Kind: "role_message", Lane: "board", Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"push your work"}`)}
 			if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, IdleReleaseDecline{At: at, Role: claim.RoleArchitect,
 				Reason: pods.DeclineUnpushedWork, Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1, PodUID: "pod-a",
 				Message: &message}); err != nil {

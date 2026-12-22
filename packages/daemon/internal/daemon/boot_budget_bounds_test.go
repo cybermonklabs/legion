@@ -1134,12 +1134,13 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 		{"5", "expedite pause stops", func(t *testing.T) {
 			// The lock is taken at overrides.supervising; between it and the expedite the boot
 			// writes the names it holds, and the stops' ask, which with no live claim writes no
-			// outbox row.
+			// outbox row. The expedite's first outbox statement is its lock of readable stops
+			// (outboxread.LockReadable); match its start because pg_stat_activity truncates long queries.
 			cfg := workflowConfig(t, workflowNATS(t))
 			st := openTestStore(t, cfg)
 			pause := openPause(t, st, cfg)
 			b, lock := workflowRowBoot(t, cfg, st, expeditePauseStopsCall, bound, "the table outbox", "lock table outbox in access exclusive mode")
-			ended := b.statementEnd(t, st.Pool(), "the boot's expedite of the pause's stops", "%update outbox set next_at = $2%", lock)
+			ended := b.statementEnd(t, st.Pool(), "the boot's expedite of the pause's stops", "%select id, kind, issue, payload from outbox where (%next_at > $2) and (%", lock)
 			b.requireFailedAtBound(t, ended, lock, fmt.Sprintf("ask the stops of pause %d: make the stops of pause %d due: ", pause, pause))
 		}},
 		{"6", "read controller claim", func(t *testing.T) {

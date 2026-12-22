@@ -87,7 +87,7 @@ type intakeNotice struct {
 }
 
 // intakeNotices is every intake-gave-up controller notice row of the outbox, oldest first, each
-// decoded by the outbox's own strict decode, so a row that would fail at its publish fails here.
+// decoded by the outbox's own decode (DecodeOutboxPayload), so a row that would fail at its publish fails here.
 func intakeNotices(t *testing.T, st *store.Store) []intakeNotice {
 	t.Helper()
 	ctx := context.Background()
@@ -100,9 +100,9 @@ func intakeNotices(t *testing.T, st *store.Store) []intakeNotice {
 		for rows.Next() {
 			row, err := scanOutbox(rows)
 			must(t, err)
-			payload, err := DecodeOutboxPayload(row)
-			if err != nil {
-				t.Fatalf("decode the intake-gave-up notice %d: %v", row.ID, err)
+			payload, unreadable := DecodeOutboxPayload(row)
+			if unreadable != nil {
+				t.Fatalf("decode the intake-gave-up notice %d: %v", row.ID, unreadable)
 			}
 			notices = append(notices, intakeNotice{row: row, notice: payload.(ControllerNotice)})
 		}

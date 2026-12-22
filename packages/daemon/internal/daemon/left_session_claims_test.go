@@ -682,7 +682,7 @@ func (r *leftRig) runSuspends(issue string) {
 // them: each leased, run and settled (outbox.runRow).
 func (r *leftRig) releases() {
 	r.t.Helper()
-	due, err := r.runner.listDue(r.ctx, "", []record.OutboxKind{record.OutboxKindClaimRelease}, r.clock.Now().UTC())
+	due, err := listDueOnly(r.ctx, r.runner, "", r.clock.Now().UTC(), record.OutboxKindClaimRelease)
 	if err != nil {
 		r.t.Fatalf("list the due claim releases: %v", err)
 	}
@@ -706,7 +706,7 @@ func (r *leftRig) later() {
 func (r *leftRig) drain() {
 	r.t.Helper()
 	for range 10 {
-		due, err := r.runner.listDue(r.ctx, "", nil, r.clock.Now().UTC())
+		due, err := r.runner.listDue(r.ctx, "", "", nil, r.clock.Now().UTC())
 		if err != nil {
 			r.t.Fatalf("list the due outbox rows: %v", err)
 		}

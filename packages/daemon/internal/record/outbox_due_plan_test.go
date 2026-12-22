@@ -46,7 +46,7 @@ func TestTheListOfOneIssuesDueRowsReusesAGenericPlanThatReadsByItsIssue(t *testi
 			t.Fatalf("leave the choice of plan to Postgres: %v", err)
 		}
 		for i := range 10 {
-			if _, err := records.DueRows(ctx, tx, "LEGION", issue(i), nil, now); err != nil {
+			if _, err := records.DueRows(ctx, tx, "LEGION", issue(i), "", nil, now); err != nil {
 				t.Fatalf("DueRows(%s): %v", issue(i), err)
 			}
 		}
@@ -59,7 +59,7 @@ func TestTheListOfOneIssuesDueRowsReusesAGenericPlanThatReadsByItsIssue(t *testi
 			t.Errorf("ten lists of one issue's due rows took %d custom plans and no generic plan: each list is planned again", custom)
 		}
 		meter := pgplan.New(t, "outbox")
-		if _, err := records.DueRows(ctx, meter.Tx(tx), "LEGION", issue(3), nil, now); err != nil {
+		if _, err := records.DueRows(ctx, meter.Tx(tx), "LEGION", issue(3), "", nil, now); err != nil {
 			t.Fatalf("measure DueRows(%s): %v", issue(3), err)
 		}
 		statements := meter.Statements()
@@ -139,7 +139,7 @@ func TestTheStateLanesListReadsOnlyItsHeadOverABacklog(t *testing.T) {
 
 	inTx(t, st, func(tx pgx.Tx) {
 		meter := pgplan.New(t, "outbox")
-		due, err := records.DueRows(ctx, meter.Tx(tx), project, project, LaneKinds(LaneState), now)
+		due, err := records.DueRows(ctx, meter.Tx(tx), project, project, LaneState, nil, now)
 		if err != nil {
 			t.Fatalf("measure the state lane's list: %v", err)
 		}

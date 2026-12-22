@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"reflect"
 	"testing"
 )
@@ -14,19 +13,17 @@ const coreRunnerVersion = 20261217084903
 // The release before the composed workflow core decodes each outbox row strictly, and it knows no
 // core_outage kind, no core_point kind, no core-obligation-owner notice, no
 // core-obligation-controller or core-obligation-alert controller notice, and no owedEffect,
-// obligation or obligationGeneration key of a queued start. The ways back above
-// coreRunnerVersion-1, run newest first for the project LEGION on a store that holds every
-// migration, delete each core_outage and core_point row and each of the three notices, take the
-// three keys off each queued start and keep every other row and key, the alert's message on its
-// issue among them, and leave the schema of the release before. The control is each way back
-// without its delete or its strip, under which that row or that key stays.
+// obligation or obligationGeneration key of a queued start. Run the ways back newest first
+// for project LEGION, stopping short of the later outbox lane migration, which has no way back.
+// They delete each core_outage and core_point row and each of the three notices, take the three
+// keys off each queued start, keep every other row and key (including the message on the alert's
+// issue), and leave the schema of the release before. The control is each way back without its
+// delete or strip, under which that row or key stays.
 func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	st := emptyStore(t)
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	const through = 20261219051418 - 1
+	migrateThrough(t, st, through)
 	execAll(t, st, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 		('core_outage', 'LEGION-208', '{"action": "join"}', 0, now(), ''),
 		('core_point', 'LEGION-208', '{"core": "workflow", "project": "LEGION", "id": 4, "due": 1, "obligation": {"kind": "step", "subject": "s", "episode": 3}, "point": "work"}', 0, now(), ''),
@@ -37,7 +34,7 @@ func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *tes
 		('notice', 'LEGION-208', '{"kind": "worker-background-stalled"}', 0, now(), ''),
 		('supervise', 'LEGION-208', '{"op": "start", "role": "implementer", "task": "continue", "owedEffect": 3, "obligation": {"kind": "step", "subject": "s", "episode": 3}, "obligationGeneration": 1}', 0, now(), ''),
 		('dispatch_status', 'LEGION-208', '{}', 0, now(), '')`)
-	runTheWaysBack(t, openWayBackConn(t, st), coreRunnerVersion-1, 0, "LEGION")
+	runTheWaysBack(t, openWayBackConn(t, st), coreRunnerVersion-1, through, "LEGION")
 	if got, want := rowsAsText(t, st, `select kind || ' ' || payload::text from outbox order by id`), []string{
 		`dispatch_message {"body": "open at its alert point"}`,
 		`notice {"kind": "worker-background-stalled"}`,

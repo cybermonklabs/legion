@@ -77,7 +77,7 @@ func TestTheArchitectIsToldOnceForEachKeptPod(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					decline.Message = &IdleReleaseRow{Kind: string(message.Kind), Payload: message.Payload}
+					decline.Message = &IdleReleaseRow{Kind: string(message.Kind), Lane: string(record.LaneOf(message.Kind)), Payload: message.Payload}
 				}
 				got, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, decline)
 				if err != nil {

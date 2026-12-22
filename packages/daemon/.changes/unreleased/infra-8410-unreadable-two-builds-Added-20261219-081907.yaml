@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    `scripts/e2e/outbox-unreadable-two-builds.sh --base-commit <rev>` boots this build's daemon and the earlier build's on one database: the earlier build boots on the schema this build migrated and runs its rows; this build leaves each outbox row it cannot read in place, unclaimed and unretried, holds only that row's lane, logs it once and counts it by kind; the earlier build retries such a row with no end. A test also holds that a row a rewrite makes unreadable after its lane listed it is neither claimed nor changed by the settle's finish, retry or lease renewal.
+time: 2026-12-19T08:19:07Z
+custom:
+    Issue: INFRA-8410

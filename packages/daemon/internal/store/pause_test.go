@@ -62,7 +62,7 @@ func pauseStopRow(pause Pause, stop PauseStopClaim) (PauseRow, error) {
 	if err != nil {
 		return PauseRow{}, err
 	}
-	return PauseRow{Issue: row.Issue, Kind: string(row.Kind), Payload: row.Payload}, nil
+	return PauseRow{Issue: row.Issue, Kind: string(row.Kind), Lane: string(record.LaneOf(row.Kind)), Payload: row.Payload}, nil
 }
 
 // pauseNoticeRow is the controller's notice of a pause or a resume, encoded as the daemon encodes it.
@@ -76,7 +76,7 @@ func pauseNoticeRow(kind record.NoticeKind) func(Pause) (PauseRow, error) {
 		if err != nil {
 			return PauseRow{}, err
 		}
-		return PauseRow{Issue: row.Issue, Kind: string(row.Kind), Payload: row.Payload}, nil
+		return PauseRow{Issue: row.Issue, Kind: string(row.Kind), Lane: string(record.LaneOf(row.Kind)), Payload: row.Payload}, nil
 	}
 }
 

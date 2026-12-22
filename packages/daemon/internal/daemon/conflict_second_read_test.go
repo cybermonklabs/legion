@@ -242,7 +242,7 @@ func runSecondReads(t *testing.T, runner *outbox, now time.Time) int {
 	t.Helper()
 	ctx := context.Background()
 	runner.now = func() time.Time { return now }
-	rows, err := runner.listDue(ctx, "CAPTURE-1", []record.OutboxKind{record.OutboxKindConflictConfirm}, now)
+	rows, err := listDueOnly(ctx, runner, "CAPTURE-1", now, record.OutboxKindConflictConfirm)
 	if err != nil {
 		t.Fatalf("list the due second reads: %v", err)
 	}

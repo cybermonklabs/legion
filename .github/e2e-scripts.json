@@ -1114,6 +1114,10 @@
       "needs": "a commit of this repository's own history to build the earlier daemon from, which it takes with `git archive` from `--base-commit`: a CI checkout is shallow and carries none but its own head, and the commit this proof needs is the daemon release before hook prompts wait for their role, legion-v23.21.0, which no job can pick for it. It is the proof that the daemon that keeps a hook prompt's row waiting ships before the listener that refuses to keep a role publish naming no source session: the earlier daemon's own test loses a released role's hook prompts against this checkout's listener and delivers them against its own. The property this checkout's daemon holds is covered in CI by the Go tests of internal/daemon that run the same test against this checkout's listener (idle_release_just_released_test.go, hook_prompt_undelivered_test.go); the script is run by hand from a full checkout with go, git, tar, jj, a loopback JetStream nats-server named in LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL, and a loopback PostgreSQL (LEGION_TEST_PG_DSN)"
     },
     {
+      "script": "outbox-unreadable-two-builds.sh",
+      "needs": "a loopback PostgreSQL (LEGION_TEST_PG_DSN) whose role may create databases, go, git with this repository's history for --base-commit, jj 0.38 or later, tar, awk, psql, python3 with libpq, and a build Job: it builds two daemon drivers, and the nats-server of packages/envoy's pin unless LEGION_E2E_NATS_BIN names one"
+    },
+    {
       "script": "dispatch-github-verified.sh",
       "needs": "the two commits production serves, Dispatch's and the GitHub webhook listener's (--dispatch-commit and --listener-commit), which only the after-merge check that reads production can give it. It runs from a clone of this repository whose origin is https://github.com/cybermonklabs/legion, at a merged commit of main, in a container of the CI browser image that dispatch-browser.yaml's shard job pins, as a user other than root, with go and the Bun .bun-version pins on PATH; it builds both commits itself and starts a PostgreSQL 18 and a file store of its own (scripts/e2e/docs/dispatch-github-verified.md)"
     },

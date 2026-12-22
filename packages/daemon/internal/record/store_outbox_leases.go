@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -42,6 +43,9 @@ import (
 // across an executor. intake.ApplyFact's advisory lock (hashtext('legion.apply_fact')) is a
 // different key, and no transaction takes both — a lane claims in a transaction of its own, and no
 // fact handler claims a row — so no lock ordering arises between them.
+//
+// The advisory locks come before the row's lock (outboxread.LockReadable), so that a claim and
+// DropCatchUps, which takes the catch-up lock before its own row locks, lock in one order.
 func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.Time, leaseFor time.Duration) (OutboxRow, bool, error) {
 	if leaseFor <= 0 {
 		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: lease duration must be positive", id)
@@ -63,7 +67,11 @@ func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.T
 	if err := pg.TakeLockEach(ctx, tx, pg.KeyOutboxCatchUp, id, string(OutboxKindNotice)); err != nil {
 		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: %w", id, err)
 	}
-	row, err := scanOutbox(tx.QueryRow(ctx, string(claimRowSQL), outboxDueArgs(now, id, token, now.Add(leaseFor))...))
+	locked, err := outboxread.LockReadable(ctx, tx, string(claimRowCandidates), outboxDueArgs(now, id)...)
+	if err != nil {
+		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: %w", id, err)
+	}
+	row, err := scanOutbox(tx.QueryRow(ctx, string(claimRowSQL), outboxDueArgs(now, id, token, now.Add(leaseFor), locked.IDs)...))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OutboxRow{}, false, nil
 	}
@@ -79,9 +87,16 @@ func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.T
 // false is a lease no longer the caller's, and gone says whether that is because the row is
 // finished rather than leased by another. gone is read by a statement of its own, after the
 // update: an update that waited on the lock of a transaction finishing the row finds it deleted
-// once that commits, which only a later statement's snapshot shows.
+// once that commits, which only a later statement's snapshot shows. A row this build cannot read
+// (outboxread.LockReadable) is not renewed, and answers renewed false and gone false, as a row
+// another lease holds does.
 func (s *Postgres) RenewOutboxLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, until time.Time) (renewed, gone bool, err error) {
-	tag, err := tx.Exec(ctx, "update outbox set lease_until = $3 where id = $1 and "+heldUnder("$2"), id, leaseToken, until)
+	locked, err := outboxread.LockReadable(ctx, tx, "id = $1 and "+heldUnder("$2"), id, leaseToken)
+	if err != nil {
+		return false, false, fmt.Errorf("renew the lease of outbox row %d: %w", id, err)
+	}
+	tag, err := tx.Exec(ctx, "update outbox set lease_until = $3 where id = $1 and "+heldUnder("$2")+" and outbox.id = any($4) and "+string(outboxReadable),
+		id, leaseToken, until, locked.IDs)
 	if err != nil {
 		return false, false, fmt.Errorf("renew the lease of outbox row %d: %w", id, err)
 	}
@@ -106,7 +121,12 @@ func (s *Postgres) OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseT
 }
 
 func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error) {
-	tag, err := tx.Exec(ctx, "update outbox set next_at = $2 where id = $1 and next_at > $2", row.ID, now)
+	locked, err := outboxread.LockReadable(ctx, tx, "id = $1 and next_at > $2", row.ID, now)
+	if err != nil {
+		return false, fmt.Errorf("expedite outbox row %d: %w", row.ID, err)
+	}
+	tag, err := tx.Exec(ctx, "update outbox set next_at = $2 where id = $1 and next_at > $2 and outbox.id = any($3) and "+string(outboxReadable),
+		row.ID, now, locked.IDs)
 	if err != nil {
 		return false, fmt.Errorf("expedite outbox row %d: %w", row.ID, err)
 	}
@@ -144,12 +164,17 @@ func heldUnder(p string) string {
 // the run held it (queuedAgainMark) is freed instead, as the row that enqueue would have inserted
 // after the delete: no lease, no attempt, no error and no wait for its pod (awaits_pod_since), due
 // at the next_at it holds, which is past, so the lane's next list runs it again at once with what
-// the change made. The delete is the first
-// statement, so an enqueue that marks the row while the delete waits on the row's lock leaves the
-// delete nothing, and the free, a later statement, reads the mark that enqueue committed; an
-// enqueue that waits on the delete's lock instead inserts a fresh row once the delete commits.
+// the change made. The row is locked first, under either form of its lease
+// (outboxread.LockReadable), so an enqueue that marks it either committed before the lock, and the
+// free reads the mark, or waits on the lock and inserts a fresh row once the delete commits. A row
+// this build cannot read is neither deleted nor freed, and false is answered as for a lease lost.
 func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error) {
-	tag, err := tx.Exec(ctx, "delete from outbox where id = $1 and lease_token = $2", id, leaseToken)
+	locked, err := outboxread.LockReadable(ctx, tx, "id = $1 and "+heldUnder("$2"), id, leaseToken)
+	if err != nil {
+		return false, fmt.Errorf("finish outbox row %d: %w", id, err)
+	}
+	tag, err := tx.Exec(ctx, "delete from outbox where id = $1 and lease_token = $2 and outbox.id = any($3) and "+string(outboxReadable),
+		id, leaseToken, locked.IDs)
 	if err != nil {
 		return false, fmt.Errorf("finish outbox row %d: %w", id, err)
 	}
@@ -157,7 +182,7 @@ func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (b
 		return true, nil
 	}
 	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null
-		where id = $1 and lease_token = $2::text || '`+queuedAgainMark+`'`, id, leaseToken)
+		where id = $1 and lease_token = $2::text || '`+queuedAgainMark+`' and outbox.id = any($3) and `+string(outboxReadable), id, leaseToken, locked.IDs)
 	if err != nil {
 		return false, fmt.Errorf("free outbox row %d, queued again while it ran: %w", id, err)
 	}
@@ -189,7 +214,8 @@ func (s *Postgres) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, 
 // in one message (StateRowsAfter). A lease no longer head's is ErrOutboxLeaseLost, as
 // FinishLeasedOutbox answers, and the caller's transaction then finishes none of them, so only the
 // runner that holds head finishes the rows of its message. Those rows hold no lease of their own
-// to fence on: while head is unfinished no lane can claim them (outboxInOrder).
+// to fence on: while head is unfinished no lane can claim them (outboxInOrder). A row of those
+// this build cannot read (outboxread.LockReadable) stays.
 func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRow, through int64) error {
 	if err := s.FinishLeasedOutbox(ctx, tx, head.ID, head.LeaseToken); err != nil {
 		return err
@@ -197,8 +223,13 @@ func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRo
 	if through <= head.StateSeq {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `delete from outbox where issue = $1 and state_tx = $2 and state_seq > $3 and state_seq <= $4
-		and state_tx is not null`, head.Issue, head.StateTx, head.StateSeq, through); err != nil {
+	const stateRowsThrough = `issue = $1 and state_tx = $2 and state_seq > $3 and state_seq <= $4 and state_tx is not null`
+	locked, err := outboxread.LockReadable(ctx, tx, stateRowsThrough, head.Issue, head.StateTx, head.StateSeq, through)
+	if err != nil {
+		return fmt.Errorf("finish the state rows of row %d through sequence %d: %w", head.ID, through, err)
+	}
+	if _, err := tx.Exec(ctx, `delete from outbox where `+stateRowsThrough+` and outbox.id = any($5) and `+string(outboxReadable),
+		head.Issue, head.StateTx, head.StateSeq, through, locked.IDs); err != nil {
 		return fmt.Errorf("finish the state rows of row %d through sequence %d: %w", head.ID, through, err)
 	}
 	return nil
@@ -214,11 +245,17 @@ func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRo
 // pod (runtime.ErrAwaitsPodUpdate), nil for a try that ended any other way. The same statement
 // writes the row's awaits_pod_since from it: a first wait sets the column to awaitsPodAt, a later
 // one keeps the moment the first set, and any other end clears it. That column, and never the
-// text of lastErr, is what every reader of such a wait tests (pods.StartWaitsForPodSQL).
+// text of lastErr, is what every reader of such a wait tests (pods.StartWaitsForPodSQL). A row this
+// build cannot read (outboxread.LockReadable) is left as it is, as a row the lease no longer holds.
 func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error {
+	locked, err := outboxread.LockReadable(ctx, tx, "id = $1 and "+heldUnder("$2"), id, leaseToken)
+	if err != nil {
+		return fmt.Errorf("retry outbox row %d: %w", id, err)
+	}
 	if _, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4,
 		awaits_pod_since = case when $5::timestamptz is null then null else coalesce(awaits_pod_since, $5::timestamptz) end,
-		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, storetext.FarSideError(lastErr), awaitsPodAt); err != nil {
+		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2")+` and outbox.id = any($6) and `+string(outboxReadable),
+		id, leaseToken, nextAt, storetext.FarSideError(lastErr), awaitsPodAt, locked.IDs); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", id, err)
 	}
 	return nil

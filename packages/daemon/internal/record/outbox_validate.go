@@ -663,7 +663,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !steprecord.PlaceHolds(value.Kind, value.Step) {
 			return fmt.Errorf("a step record's step %d is no place of a run of kind %q", value.Step, value.Kind)
 		}
-		if value.Result != nil && !slices.Contains([]string{steprecord.ResultPassed, steprecord.ResultFailed, steprecord.ResultStopped}, *value.Result) {
+		if value.Result != nil && !slices.Contains(stepRecordResults, *value.Result) {
 			return fmt.Errorf("a step record's result %q is no result of a run", *value.Result)
 		}
 		if value.PlanRating != nil && (value.PlanRating.Rating == 0 || value.PlanRating.Reason == "") {
@@ -717,7 +717,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("an attestation record names the attesting run's step record by its uuid, or none; it names %q", value.Step)
 			}
 		}
-		if value.SourceHead == "" || value.ReadHead == "" || !slices.Contains([]string{"pass", "fail", "read"}, value.Verdict) {
+		if value.SourceHead == "" || value.ReadHead == "" || !slices.Contains(attestationVerdicts, value.Verdict) {
 			return fmt.Errorf("an attestation record carries both heads and a verdict of pass, fail or read; it carries %q, %q and %q",
 				value.SourceHead, value.ReadHead, value.Verdict)
 		}
@@ -854,26 +854,24 @@ func namedClaim(named claim.Token, issue string) error {
 	return nil
 }
 
+var validSuperviseOps = []SuperviseOp{"start", "end_session", "step_stop", "tree_close", "issue_close",
+	"retire_task", "retire_look", "pause_stop", "compact", "fresh_session"}
+
 func validSuperviseOp(op SuperviseOp) bool {
-	switch op {
-	case "start", "end_session", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop", "compact", "fresh_session":
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(validSuperviseOps, op)
 }
 
-// validWakeKind says whether kind is one of the pods wake kinds, the one vocabulary a start's
-// WakeKind is held to.
+// validWakeKinds is the one vocabulary a supervise start's WakeKind is held to.
+var validWakeKinds = []string{pods.WakeDelivery, pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage,
+	pods.WakeFollowedTopic, pods.WakePause, pods.WakeWaitTime}
+
 func validWakeKind(kind string) bool {
-	switch kind {
-	case pods.WakeDelivery, pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakePause,
-		pods.WakeWaitTime:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(validWakeKinds, kind)
 }
+
+var stepRecordResults = []string{steprecord.ResultPassed, steprecord.ResultFailed, steprecord.ResultStopped}
+
+var attestationVerdicts = []string{"pass", "fail", "read"}
 
 // validAgentDecision checks that a notice of kind carries a decision's account when, and only
 // when, it is an agent-decision notice, and that the account names its decision's id.

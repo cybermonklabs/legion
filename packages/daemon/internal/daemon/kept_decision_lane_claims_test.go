@@ -51,7 +51,8 @@ func (a *keptLaneAudit) before(site string, row record.OutboxRow) {
 	now := time.Now().UTC()
 	var rule string
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		due, err := r.records.DueRows(r.ctx, tx, "LEGION", row.Issue, []record.OutboxKind{row.Kind}, now)
+		lane, except := laneListing(row.Kind)
+		due, err := r.records.DueRows(r.ctx, tx, "LEGION", row.Issue, lane, except, now)
 		if err != nil {
 			return err
 		}

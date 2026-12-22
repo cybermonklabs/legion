@@ -125,14 +125,14 @@ func claimNamingPauseStopRow(pause Pause, stop PauseStopClaim) (PauseRow, error)
 	if err != nil {
 		return PauseRow{}, err
 	}
-	return PauseRow{Issue: row.Issue, Kind: string(row.Kind), Payload: row.Payload}, nil
+	return PauseRow{Issue: row.Issue, Kind: string(row.Kind), Lane: string(record.LaneOf(row.Kind)), Payload: row.Payload}, nil
 }
 
 // pauseStopNamesClaim is whether a `pause_stop` row of pause the outbox holds names want, the
 // claim it stops, as the executor reads it (record.SuperviseRequest.ClaimOf over its ClaimIssue).
 func pauseStopNamesClaim(t *testing.T, st *Store, pause int64, want claim.Token) bool {
 	t.Helper()
-	rows, err := st.Pool().Query(context.Background(), `select issue, payload from outbox
+	rows, err := st.Pool().Query(context.Background(), `select issue, payload, lane from outbox
 		where kind = 'supervise' and payload->>'op' = 'pause_stop' and (payload->>'pause')::bigint = $1`, pause)
 	if err != nil {
 		t.Fatalf("read the pause_stop rows of pause %d: %v", pause, err)
@@ -140,10 +140,13 @@ func pauseStopNamesClaim(t *testing.T, st *Store, pause int64, want claim.Token)
 	defer rows.Close()
 	var found bool
 	for rows.Next() {
-		var issue string
+		var issue, lane string
 		var payload []byte
-		if err := rows.Scan(&issue, &payload); err != nil {
+		if err := rows.Scan(&issue, &payload, &lane); err != nil {
 			t.Fatalf("scan a pause_stop row of pause %d: %v", pause, err)
+		}
+		if lane != "lifecycle" {
+			t.Fatalf("the pause_stop row of pause %d is in lane %q, want lifecycle", pause, lane)
 		}
 		var req record.SuperviseRequest
 		if err := json.Unmarshal(payload, &req); err != nil {
@@ -166,7 +169,7 @@ func pauseStopNamesClaim(t *testing.T, st *Store, pause int64, want claim.Token)
 // its machines hold live that the pause asked none of (AskPauseStops, through askPauseStopsTx); and
 // the boot's pass while the project is paused, which reads the live claims itself
 // (AskLivePauseStops: liveClaimsOf, then askPauseStopsTx). For the catch-up and the boot's pass the
-// second claim stands suspended when the pause reads the claims and launching after it, as a
+// second claim stands queued when the pause reads the claims and launching after it, as a
 // launch that passed the gate before the pause's flag was set does. Each asks the second claim's
 // stop, a stop row and a `pause_stop` row that names the claim, and the role's own claim's once,
 // in the pause's transaction. A read of the claim by role — the live claims read as the role's own

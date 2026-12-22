@@ -74,7 +74,8 @@ func (e *Engine) FirstMessageWorker(ctx context.Context, tx pgx.Tx, issue record
 // claim of an issue of this daemon's project (claim.Token.Issue, claim.KeyOfProject), for an issue
 // the record does not hold, for a token no live task's step runs on (FirstMessageWorker), for a
 // role that has a claim already, and for one whose start is already queued, so a repeated report of
-// the same message, or a second message before the role came up, starts it once.
+// the same message, or a second message before the role came up, starts it once. A queued row of
+// the role's run this build cannot read (record.QueuedSupervise.Unreadable) counts as that start.
 func (e *Engine) firstMessageWake(ctx context.Context, tx pgx.Tx, token claim.Token) error {
 	key, ok := token.Issue()
 	if !ok || !claim.KeyOfProject(e.cfg.Project, key) {
@@ -96,7 +97,7 @@ func (e *Engine) firstMessageWake(ctx context.Context, tx pgx.Tx, token claim.To
 		return nil
 	}
 	for _, queued := range run.Queued {
-		if queued.Request.Op == "start" {
+		if queued.Unreadable != nil || queued.Request.Op == "start" {
 			return nil
 		}
 	}

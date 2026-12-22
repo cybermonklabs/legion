@@ -142,6 +142,13 @@ const (
 // another request may not take its place (endPendingRead). It writes no other request row and
 // moves no issue: the doors place the issue, and StartNextChange's one guard decides whether a
 // change may start. It decides alone, so every door asks one rule.
+//
+// A standing read this build cannot read (record.PendingMergeRead.Unreadable) holds the request
+// behind it before anything is written: its asker is unknown, so the door can neither end it nor
+// keep the read's request, and a change started past it could start again when a build that
+// reads it runs the read. A person's request the event brings is kept already: every event of an
+// issue with a standing read passes pendingRequestEvent before a door routes it, and keeping it
+// here too would keep it twice.
 func (e *Engine) RouteRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, req Request) (RequestRoute, error) {
 	switch issue.Phase {
 	case phase.Verifying:
@@ -153,6 +160,9 @@ func (e *Engine) RouteRequest(ctx context.Context, tx pgx.Tx, issue record.Issue
 	pending, history, err := record.MergeReadsOf(ctx, e.store, tx, issue.Key)
 	if err != nil {
 		return RequestRunsToday, err
+	}
+	if pending != nil && pending.Unreadable != nil {
+		return RequestWaits, nil
 	}
 	answered := history.Class == record.MergeHistoryAnswered
 	if answered && !history.MissingMetadata {
@@ -459,23 +469,28 @@ func requestedChangeReasons(open []record.Defect, generation uint64) []record.De
 // change the read starts carries beside it (StartRequestedChange). A later request of a session,
 // the controller's or an architect's, changes nothing, nor does an edit, an echo or the listing.
 // An issue whose record, read in this transaction, shows no such request (Issue.MergeReadWaits)
-// writes nothing.
+// writes nothing. A pending row this build cannot read (record.PendingMergeRead.Unreadable) is
+// read before the refresh and gets none: its asker is unknown, so a person's later request takes
+// nothing over and is kept as its own row, whatever the refresh would answer, and every other
+// event writes nothing.
 func (e *Engine) pendingRequestEvent(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
 	if !issue.MergeReadWaits {
 		return nil
 	}
-	refreshed, err := e.store.RefreshMergeRead(ctx, tx, issue.Key, e.now())
-	if err != nil || !refreshed {
+	pending, err := e.store.PendingMergeRead(ctx, tx, issue.Key)
+	if err != nil || pending == nil {
 		return err
 	}
 	moved := statusMoved(&issue, fact) || fact.Status != issue.DispatchStatus
-	if fact.Status != "todo" || !moved || fact.PersonActor == "" {
-		return nil
+	personsRequest := fact.Status == "todo" && moved && fact.PersonActor != ""
+	if pending.Unreadable != nil {
+		if !personsRequest {
+			return nil
+		}
+		return e.KeepRequest(ctx, tx, issue, RequestOf(fact))
 	}
-	// The refresh above answered that the row stands, and its update holds the row's lock, so the
-	// row read here stands.
-	pending, err := e.store.PendingMergeRead(ctx, tx, issue.Key)
-	if err != nil {
+	refreshed, err := e.store.RefreshMergeRead(ctx, tx, issue.Key, e.now())
+	if err != nil || !refreshed || !personsRequest {
 		return err
 	}
 	req := RequestOf(fact)
@@ -515,13 +530,14 @@ func (e *Engine) pendingRequestEvent(ctx context.Context, tx pgx.Tx, issue recor
 // after such a move, other than the daemon's own write, is a move all the same, since Dispatch
 // showed another status: dispatchIssue takes it on the one path of a done, and its leave ran at
 // the close. A done move, and every move of an issue whose merge is known or that never closed,
-// goes on as today.
+// goes on as today. A standing read this build cannot read (record.PendingMergeRead.Unreadable)
+// stands through the move: its asker is unknown, so the move neither ends it nor keeps its request.
 func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	pending, err := e.store.PendingMergeRead(ctx, tx, issue.Key)
 	if err != nil {
 		return false, err
 	}
-	if pending != nil {
+	if pending != nil && pending.Unreadable == nil {
 		if err := e.endPendingRead(ctx, tx, issue, Request{}, pending); err != nil {
 			return false, err
 		}
@@ -612,15 +628,15 @@ func unconfirmedMerge(history record.MergeHistoryRow, pending *record.PendingMer
 // again under the fact lock: the issue as its record holds it and who asked, what and which person,
 // from the standing merge_read row as it stands now (requestOfRead), never from the executor's copy
 // (D17, "The merge read", step 4). It answers false where the fact applies to nothing: the record
-// holds another generation, the issue is no longer at done with the status todo, or no row of the
-// fact's generation stands.
+// holds another generation, the issue is no longer at done with the status todo, no row of the
+// fact's generation stands, or the row that stands is one this build cannot read.
 func (e *Engine) MergeReadRequest(ctx context.Context, tx pgx.Tx, fact intake.MergeRead) (record.Issue, Request, bool, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || issue.Generation != fact.Generation || issue.Phase != phase.Done || issue.Status != "todo" {
 		return record.Issue{}, Request{}, false, err
 	}
 	pending, err := e.store.PendingMergeRead(ctx, tx, fact.Issue)
-	if err != nil || pending == nil || pending.Read.Generation != fact.Generation {
+	if err != nil || pending == nil || pending.Unreadable != nil || pending.Read.Generation != fact.Generation {
 		return record.Issue{}, Request{}, false, err
 	}
 	return *issue, requestOfRead(pending.Read), true, nil
@@ -662,12 +678,12 @@ func (e *Engine) mergeRead(ctx context.Context, tx pgx.Tx, fact intake.MergeRead
 }
 
 // mergeUnread applies the merge read's report that it found no candidate that answers
-// (intake.MergeUnread): while the request still waits on the row of that generation, and its
-// controller was never told of it, the controller is told now (tellMergeUnread). The daily turn
-// tells it again once each UTC day after (tellEachMergeUnread).
+// (intake.MergeUnread): while the request still waits on a row of that generation this build
+// reads, and its controller was never told of it, the controller is told now (tellMergeUnread). The
+// daily turn tells it again once each UTC day after (tellEachMergeUnread).
 func (e *Engine) mergeUnread(ctx context.Context, tx pgx.Tx, fact intake.MergeUnread) (intake.Result, error) {
 	pending, err := e.store.PendingMergeRead(ctx, tx, fact.Issue)
-	if err != nil || pending == nil || pending.Read.Generation != fact.Generation || !pending.Read.ToldAt.IsZero() {
+	if err != nil || pending == nil || pending.Unreadable != nil || pending.Read.Generation != fact.Generation || !pending.Read.ToldAt.IsZero() {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.tellMergeUnread(ctx, tx, *pending, fact.Cause)

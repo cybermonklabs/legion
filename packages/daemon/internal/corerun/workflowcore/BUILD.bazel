@@ -53,6 +53,7 @@ go_test(
         "composed_project_test.go",
         "composed_result_test.go",
         "draft_load_test.go",
+        "ended_points_test.go",
         "enter_test.go",
         "entries_test.go",
         "entry_zero_runs_test.go",

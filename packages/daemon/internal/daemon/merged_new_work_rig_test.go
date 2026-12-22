@@ -344,7 +344,7 @@ var mnwTurnKinds = []record.OutboxKind{record.OutboxKindMergeRead, record.Outbox
 // due.
 func (r *mnwRig) turn() {
 	r.t.Helper()
-	if drained, _ := r.runner.drain(r.ctx, "", mnwTurnKinds); !drained {
+	if !drainOnly(r.ctx, r.runner, "", mnwTurnKinds...) {
 		r.t.Fatal("the outbox's turn left a due row it could not claim")
 	}
 }

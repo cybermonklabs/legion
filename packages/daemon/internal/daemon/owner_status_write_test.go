@@ -278,7 +278,7 @@ func (r *ownerMoveRig) inFlight(beforeRead bool, first *int64, moves ...string) 
 // another order than the one it names.
 func (r *ownerMoveRig) run() {
 	r.t.Helper()
-	if drained, _ := r.runner.drain(context.Background(), ownerMoveChild, []record.OutboxKind{record.OutboxKindDispatchStatus}); !drained {
+	if !drainOnly(context.Background(), r.runner, ownerMoveChild, record.OutboxKindDispatchStatus) {
 		r.t.Fatalf("the child's status lane did not drain: %s", r.logs.String())
 	}
 	if r.dispatch.onRead != nil || r.dispatch.onWrite != nil {

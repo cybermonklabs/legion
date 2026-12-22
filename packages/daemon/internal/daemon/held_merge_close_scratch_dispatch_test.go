@@ -81,8 +81,8 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 		var due []record.OutboxRow
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			due, err = records.DueRows(ctx, tx, "LEGION", child,
-				[]record.OutboxKind{record.OutboxKindDispatchStatus, record.OutboxKindCloseWaitPublish}, time.Now())
+			lane, except := laneListing(record.OutboxKindDispatchStatus, record.OutboxKindCloseWaitPublish)
+			due, err = records.DueRows(ctx, tx, "LEGION", child, lane, except, time.Now())
 			return err
 		}); err != nil {
 			t.Fatalf("read the due rows of %s: %v", child, err)

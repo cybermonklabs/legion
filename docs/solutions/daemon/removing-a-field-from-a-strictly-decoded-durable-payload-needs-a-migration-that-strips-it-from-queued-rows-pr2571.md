@@ -7,7 +7,7 @@ tags:
   - strict-decoding
   - rolling-upgrade
 date: 2026-10-31
-status: active
+status: superseded in part by INFRA-8410 — the outbox decoder of this daemon ignores a key no payload type declares (and refuses a row whose `crit` names one), so a removed field no longer stalls this build's lane; a migration that strips the key from queued rows is still owed to every release before INFRA-8410 that may share the database or be rolled back to, since those decode strictly
 module: packages/daemon/internal/store
 related_issues:
   - "sjawhar/legion#2571"

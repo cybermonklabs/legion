@@ -772,9 +772,9 @@ func TestAHeadThatIsNoCommitIDIsNeitherKeptNorSent(t *testing.T) {
 	if err := rig.pool.QueryRow(context.Background(), `select payload from outbox where id = $1`, row).Scan(&payload); err != nil {
 		t.Fatalf("read task d's row: %v", err)
 	}
-	decoded, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row, Kind: record.OutboxKindTaskBranch, Issue: taskBranchIssue.Key, Payload: payload})
-	if err != nil || len(decoded.(record.TaskBranch).Heads) != 0 {
-		t.Fatalf("task d's row after the refused head = %s (%v), want it to decode with no head kept", payload, err)
+	decoded, unreadable := record.DecodeOutboxPayload(record.OutboxRow{ID: row, Kind: record.OutboxKindTaskBranch, Issue: taskBranchIssue.Key, Payload: payload})
+	if unreadable != nil || len(decoded.(record.TaskBranch).Heads) != 0 {
+		t.Fatalf("task d's row after the refused head = %s (%v), want it to decode with no head kept", payload, unreadable)
 	}
 	if err := rig.execute(row); err != nil {
 		t.Fatalf("the row's next run: %v", err)
@@ -827,9 +827,9 @@ func TestATaskBranchRowThatServesNoStartingTaskFinishesWithoutActing(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			payload, err := record.DecodeOutboxPayload(row)
-			if err != nil {
-				t.Fatal(err)
+			payload, unreadable := record.DecodeOutboxPayload(row)
+			if unreadable != nil {
+				t.Fatal(unreadable)
 			}
 			if got, want := payload.(record.TaskBranch).Attempt, rig.task(t, "b").JoinAttempt; got == 0 || got != want {
 				t.Fatalf("b's row names attempt %d, want its current attempt %d", got, want)

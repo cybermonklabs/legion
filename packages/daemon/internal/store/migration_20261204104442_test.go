@@ -50,9 +50,9 @@ func queueAndDecodeTaskAndWaitKinds(t *testing.T, st *Store) {
 			Scan(&stored.ID, &stored.Kind, &stored.Issue, &stored.Payload); err != nil {
 			t.Fatalf("read the durable %s row: %v", row.Kind, err)
 		}
-		decoded, err := record.DecodeOutboxPayload(stored)
-		if err != nil || stored.ID != id || stored.Issue != row.Issue || !reflect.DeepEqual(decoded, payload) {
-			t.Fatalf("durable %s row %d decodes as %#v, %v; want %#v for %s", row.Kind, id, decoded, err, payload, row.Issue)
+		decoded, unreadable := record.DecodeOutboxPayload(stored)
+		if unreadable != nil || stored.ID != id || stored.Issue != row.Issue || !reflect.DeepEqual(decoded, payload) {
+			t.Fatalf("durable %s row %d decodes as %#v, %v; want %#v for %s", row.Kind, id, decoded, unreadable, payload, row.Issue)
 		}
 	}
 }

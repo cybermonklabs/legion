@@ -128,10 +128,11 @@ type RoleRun struct {
 // sweep's own reading keeps for a role with no claim at all (workflow's ArchitectStartPending), and
 // the owner walk's reading of whether an architect whose session ended is coming (StartsComing). A
 // start queued for news alone is not one: it reaches no claim that does not exist, and it hands no
-// entry's work to one that does.
+// entry's work to one that does. An unreadable row counts as a start, so no second start is queued
+// behind it.
 func (r RoleRun) StartQueued() bool {
 	for _, queued := range r.Queued {
-		if queued.Request.StartsWork() {
+		if queued.Unreadable != nil || queued.Request.StartsWork() {
 			return true
 		}
 	}
@@ -173,12 +174,13 @@ func (r RoleRun) StartQueued() bool {
 // measures from the row it runs (internal/daemon's awaitFirstMessageTurn) and the reviewer's launch
 // from this (internal/daemon's workflowRuntime.firstMessageKeepEnds), so both read the one moment.
 type QueuedSupervise struct {
-	ID       int64
-	Request  SuperviseRequest
-	Attempts int
-	Running  bool
-	Age      time.Duration
-	QueuedAt time.Time
+	ID         int64
+	Request    SuperviseRequest
+	Unreadable *Unreadable
+	Attempts   int
+	Running    bool
+	Age        time.Duration
+	QueuedAt   time.Time
 }
 
 // RoleClaim is a claim as RoleRun reads it: its state, its launch (generation), the word for what

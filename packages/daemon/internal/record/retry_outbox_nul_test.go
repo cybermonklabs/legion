@@ -28,7 +28,7 @@ func TestRetryOutboxStoresAnInvalidFarSideErrorBoundedTo2048Runes(t *testing.T) 
 	inTx(t, st, func(tx pgx.Tx) {
 		var err error
 		id, err = records.EnqueueID(ctx, tx, OutboxRow{Kind: OutboxKindDispatchStatus, Issue: "LEGION-208",
-			Payload: json.RawMessage(`{"status":"testing"}`), NextAt: now})
+			Payload: json.RawMessage(`{"kind":"ordinary","status":"testing"}`), NextAt: now})
 		must(t, err)
 	})
 	var leased OutboxRow

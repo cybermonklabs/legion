@@ -92,12 +92,13 @@ func TestTheCatchUpMigrationRewritesTheGateKeyAsTheSpecStepsEntry(t *testing.T) 
 	}
 }
 
-// decodeNotice decodes the notice row id holds, as the outbox runner does.
+// decodeNotice decodes the notice row id holds as a release that decodes strictly does
+// (decodeStrictly).
 func decodeNotice(t *testing.T, store *Store, id int64) (any, error) {
 	t.Helper()
 	var payload []byte
 	if err := store.pool.QueryRow(context.Background(), "select payload from outbox where id = $1", id).Scan(&payload); err != nil {
 		t.Fatalf("read row %d: %v", id, err)
 	}
-	return record.DecodeOutboxPayload(record.OutboxRow{ID: id, Kind: record.OutboxKindNotice, Payload: payload})
+	return decodeStrictly(record.OutboxRow{ID: id, Kind: record.OutboxKindNotice, Payload: payload})
 }

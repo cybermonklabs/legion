@@ -172,7 +172,7 @@ func claimDueOutboxRow(t *testing.T, pool *store.Pool, records record.Store, now
 	t.Helper()
 	var claimed record.OutboxRow
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		due, err := records.DueRows(context.Background(), tx, "LEGION", "", nil, now)
+		due, err := records.DueRows(context.Background(), tx, "LEGION", "", "", nil, now)
 		if err != nil {
 			return err
 		}
@@ -1062,9 +1062,9 @@ func TestAMigratedStatusRowRunsUnderItsOwnRule(t *testing.T) {
 			t.Fatalf("read %s after the migration: %v", row.name, err)
 		}
 		stored := record.OutboxRow{Kind: record.OutboxKindDispatchStatus, Issue: row.issue, Payload: payload}
-		decoded, err := record.DecodeOutboxPayload(stored)
-		if err != nil {
-			t.Fatalf("%s does not decode after the migration (%s): %v", row.name, payload, err)
+		decoded, unreadable := record.DecodeOutboxPayload(stored)
+		if unreadable != nil {
+			t.Fatalf("%s does not decode after the migration (%s): %v", row.name, payload, unreadable)
 		}
 		write := decoded.(record.StatusWrite)
 		if write.Kind != row.want {

@@ -100,9 +100,9 @@ func TestAStepStopSuspendsTheAgentThatRanTheStoppedStep(t *testing.T) {
 	if got := untouched.Claim().State; got != supervise.StateReady {
 		t.Fatalf("the agent in the later phase row = %s, want ready", got)
 	}
-	decoded, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatal(err)
+	decoded, unreadable := record.DecodeOutboxPayload(row)
+	if unreadable != nil {
+		t.Fatal(unreadable)
 	}
 	assertClaimTarget(t, key, decoded.(record.SuperviseRequest), worker, worker)
 }

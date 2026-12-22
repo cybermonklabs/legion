@@ -82,7 +82,7 @@ func (d *heldRoleHoldersPublish) drain(t *testing.T, r *roleHoldersRig, issue st
 	var drained bool
 	go func() {
 		defer close(exited)
-		drained, _ = r.runner.drain(ctx, issue, []record.OutboxKind{record.OutboxKindRoleHoldersPublish})
+		drained = drainOnly(ctx, r.runner, issue, record.OutboxKindRoleHoldersPublish)
 	}()
 	t.Cleanup(func() {
 		cancel()

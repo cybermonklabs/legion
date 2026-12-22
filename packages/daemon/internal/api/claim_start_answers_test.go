@@ -104,7 +104,7 @@ func claimableStarts(t *testing.T, h *harness, issue string) []record.OutboxRow 
 	var due []record.OutboxRow
 	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		due, err = record.NewStore().DueRows(ctx, tx, testDispatchProject, issue, []record.OutboxKind{record.OutboxKindSupervise}, time.Now().Add(time.Minute))
+		due, err = record.NewStore().DueRows(ctx, tx, testDispatchProject, issue, record.LaneLifecycle, nil, time.Now().Add(time.Minute))
 		return err
 	}); err != nil {
 		t.Fatalf("read the due rows of %s: %v", issue, err)

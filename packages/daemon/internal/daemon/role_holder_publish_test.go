@@ -142,7 +142,7 @@ func (r *roleHoldersRig) enqueueAt(issue string, at time.Time) {
 // was told since the last call.
 func (r *roleHoldersRig) published() []roleHoldersPublished {
 	r.t.Helper()
-	if drained, _ := r.runner.drain(r.ctx, "", []record.OutboxKind{record.OutboxKindRoleHoldersPublish}); !drained {
+	if !drainOnly(r.ctx, r.runner, "", record.OutboxKindRoleHoldersPublish) {
 		r.t.Fatal("the role-holders lane did not drain")
 	}
 	return r.client.taken()
@@ -587,7 +587,7 @@ func TestARepairedEndIsPublishedWhenItsWriteLands(t *testing.T) {
 				now: func() time.Time { return time.Now().UTC() }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().UTC() }}
 			published := func() []roleHoldersPublished {
 				t.Helper()
-				if drained, _ := lane.drain(rig.ctx, "", []record.OutboxKind{record.OutboxKindRoleHoldersPublish}); !drained {
+				if !drainOnly(rig.ctx, lane, "", record.OutboxKindRoleHoldersPublish) {
 					t.Fatal("the role-holders lane did not drain")
 				}
 				return client.taken()
@@ -777,7 +777,7 @@ func TestARoleHoldersPublicationWaitsForADispatchThatHasNoRouteForIt(t *testing.
 	r.runner.dispatch = dispatch.New(server.URL, dispatch.BearerTransport("agent-token", nil))
 	run := func() {
 		t.Helper()
-		if drained, _ := r.runner.drain(r.ctx, "", []record.OutboxKind{record.OutboxKindRoleHoldersPublish}); !drained {
+		if !drainOnly(r.ctx, r.runner, "", record.OutboxKindRoleHoldersPublish) {
 			t.Fatal("the role-holders lane did not drain")
 		}
 	}

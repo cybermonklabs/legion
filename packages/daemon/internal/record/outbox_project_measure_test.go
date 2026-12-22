@@ -363,8 +363,8 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		t.Fatal(err)
 	}
 	_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ('supervise', $1, '{"op":"start","role":"implementer","needsSlot":true}'::jsonb, 0, now() - interval '1 hour', ''),
-		       ('supervise', $2, '{"op":"start","role":"architect"}'::jsonb, 0, now() - interval '1 hour', '')`, issue, otherIssue)
+		values ('supervise', $1, jsonb_build_object('op', 'start', 'tree', $1::text, 'role', 'implementer', 'phase', 'implementing', 'task', 'Implement.', 'needsSlot', true), 0, now() - interval '1 hour', ''),
+		       ('supervise', $2, jsonb_build_object('op', 'start', 'tree', $2::text, 'role', 'architect'), 0, now() - interval '1 hour', '')`, issue, otherIssue)
 	if err != nil {
 		seed.Close()
 		t.Fatal(err)
@@ -451,6 +451,10 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 	sp := profile != nil
 	project := outboxStatementPlan{filter: "project = $", generic: outboxProjectIndex, custom: outboxProjectIndex, singleProject: sp}
 	dueProject := outboxStatementPlan{filter: "outbox.project = $", generic: outboxProjectIndex, custom: outboxProjectIndex, singleProject: sp}
+	// dueLocked is dueProject for a write over the ids outboxread.LockReadable answered, whose
+	// custom plan, given those ids, reads them by the primary key.
+	dueLocked := dueProject
+	dueLocked.custom = outboxPrimaryIndex
 	unfinished := project
 	unfinished.laneListing = true
 	dueIssue := outboxStatementPlan{filter: "outbox.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectOrIssueIndex, noBitmapGeneric: true, noBitmapCustom: true, singleProject: sp}
@@ -472,10 +476,10 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			_, e := s.HolderClaimsOfIssue(ctx, tx, strings.ToLower(projectKey), projectKey, issue)
 			return e
 		}, []outboxStatementPlan{holderIssue}},
-		{"DueRows/project", func(tx pgx.Tx) error { _, e := s.DueRows(ctx, tx, projectKey, "", nil, now); return e }, []outboxStatementPlan{dueProject}},
-		{"DueRows/issue", func(tx pgx.Tx) error { _, e := s.DueRows(ctx, tx, projectKey, issue, nil, now); return e }, []outboxStatementPlan{dueIssue}},
+		{"DueRows/project", func(tx pgx.Tx) error { _, e := s.DueRows(ctx, tx, projectKey, "", "", nil, now); return e }, []outboxStatementPlan{dueProject}},
+		{"DueRows/issue", func(tx pgx.Tx) error { _, e := s.DueRows(ctx, tx, projectKey, issue, "", nil, now); return e }, []outboxStatementPlan{dueIssue}},
 		{"DueRows/state", func(tx pgx.Tx) error {
-			rows, e := s.DueRows(ctx, tx, projectKey, projectKey, []OutboxKind{OutboxKindStateChange}, now)
+			rows, e := s.DueRows(ctx, tx, projectKey, projectKey, LaneState, nil, now)
 			if e == nil && len(rows) != 1 {
 				return fmt.Errorf("state head returned %d rows, want one", len(rows))
 			}
@@ -520,14 +524,14 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 				return fmt.Errorf("MarkPauseHeldRows marked no fixture rows")
 			}
 			return e
-		}, []outboxStatementPlan{dueProject}},
+		}, []outboxStatementPlan{dueProject, dueLocked}},
 		{"WaitingNotices", func(tx pgx.Tx) error { _, e := s.WaitingNotices(ctx, tx, projectKey, now); return e }, []outboxStatementPlan{project}},
 		{"PendingStatusWrites", func(tx pgx.Tx) error { _, e := s.PendingStatusWrites(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
 		{"UnreadMergeReads", func(tx pgx.Tx) error { _, e := s.UnreadMergeReads(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
 		{"countIntakeGiveUp", func(tx pgx.Tx) error {
 			_, e := s.countIntakeGiveUp(ctx, tx, projectKey, NoticeGiveUp{ID: 1, Consumer: "fixture", Subject: "fixture"}, now)
 			return e
-		}, []outboxStatementPlan{project, primary}},
+		}, []outboxStatementPlan{project, primary, primary}},
 	}
 	for _, tc := range cases {
 		meter := pgplan.New(t, "outbox", openWrite)

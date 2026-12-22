@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
 )
 
 // RetroOutcome is how a retro Legion ran as a task of no phase, after its issue's close or beside
@@ -227,12 +228,19 @@ func (s *Postgres) OpenRetroAfterClose(ctx context.Context, tx pgx.Tx, issue str
 
 // DropRetroQueued deletes every queued retro_bound row and every queued supervise start naming run
 // generation of issue from the outbox: called when the merger's return stops an open retro beside
-// the merge, so no bound or start for that stopped retro stays queued.
+// the merge, so no bound or start for that stopped retro stays queued. A row this build cannot
+// read (outboxread.LockReadable) is left as it is.
 func (s *Postgres) DropRetroQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error {
-	if _, err := tx.Exec(ctx, `delete from outbox where issue = $1 and (
+	const retroRows = `issue = $1 and (
 		(kind = 'retro_bound' and payload->>'generation' = $2)
 		or (kind = 'supervise' and payload->>'op' = 'start' and payload->>'retroRun' = $2)
-	)`, issue, fmt.Sprintf("%d", generation)); err != nil {
+	)`
+	run := fmt.Sprintf("%d", generation)
+	locked, err := outboxread.LockReadable(ctx, tx, retroRows, issue, run)
+	if err != nil {
+		return fmt.Errorf("drop queued retro rows of %s run %d: %w", issue, generation, err)
+	}
+	if _, err := tx.Exec(ctx, `delete from outbox where `+retroRows+` and outbox.id = any($3) and `+string(outboxReadable), issue, run, locked.IDs); err != nil {
 		return fmt.Errorf("drop queued retro rows of %s run %d: %w", issue, generation, err)
 	}
 	return nil

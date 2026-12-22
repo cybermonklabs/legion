@@ -1484,9 +1484,33 @@ var lifecycleKindInList = builtSQL(func() string {
 // embedding the predicates takes: the sequence rule is the state lane's alone.
 var stateKindNames = kindNames(laneKinds[LaneState])
 
-// dueRowsWhere is the project, kind and claimability filter shared by both due-row reads.
+// outboxOnLane is the lane rule of DueRows and NextDue, over the three parameters from $first on
+// that laneArgs supplies, $lane, $kinds and $except: the empty lane is every lane; a row whose
+// writer stored a lane is that lane's; a row with no stored lane is the lane's whose kinds ($kinds)
+// hold its kind, and LaneKindUnknown's where no lane of this build runs its kind
+// (everyKindInList); a kind in $except is no lane's. A lane this build does not run has no kinds,
+// so it lists the rows that store it alone.
+func outboxOnLane(first int) builtSQL {
+	lane, kinds, except := fmt.Sprintf("$%d::text", first), fmt.Sprintf("$%d::text[]", first+1), fmt.Sprintf("$%d::text[]", first+2)
+	return builtSQL(`(` + lane + ` = '' or outbox.lane = ` + lane + ` or (outbox.lane is null and (outbox.kind = any(` + kinds + `)
+			or (` + lane + ` = ` + sqlText(string(LaneKindUnknown)) + ` and outbox.kind not in ` + string(everyKindInList) + `))))
+		and outbox.kind <> all(` + except + `)`)
+}
+
+// everyKindInList is every kind a lane of this build runs, as an SQL IN-list of literals.
+var everyKindInList = builtSQL(func() string {
+	var names []string
+	for _, lane := range OutboxLanes() {
+		for _, kind := range laneKinds[lane] {
+			names = append(names, sqlText(string(kind)))
+		}
+	}
+	return `(` + strings.Join(names, ", ") + `)`
+}())
+
+// dueRowsWhere is the project, lane and claimability filter shared by both due-row reads.
 var dueRowsWhere builtSQL = ` where outbox.project = $8
-		and (cardinality($9::text[]) = 0 or outbox.kind = any($9::text[]))
+		and ` + outboxOnLane(9) + `
 		and ` + outboxClaimable
 
 // dueRowsSQL lists due rows for every issue of the project.
@@ -1496,17 +1520,22 @@ var dueRowsSQL = `select ` + outboxColumns + ` from outbox` + dueRowsWhere + ` o
 // issue read separate from the due filter: otherwise a generic plan can intersect outbox_issue
 // with outbox_due, reading every due row of the project to answer one issue.
 var dueRowsOfIssueSQL = `select ` + outboxColumns + ` from
-		(select * from outbox where issue = $10::text offset 0) outbox` + dueRowsWhere + ` order by next_at, id`
+		(select * from outbox where issue = $12::text offset 0) outbox` + dueRowsWhere + ` order by next_at, id`
 
-// stateHeadSQL is DueRows' list of the state lane of issue $3: its head, the state row ($5 is the
-// state lane's kinds) with the lowest sequence, kept where its kind is one of the kinds asked for
-// ($4), it is due at $1 and under no live lease (outboxUnleasedDue), and its project is $2, the
-// scope of DueRows' other lists. The inner read takes the first entry of issue $3 in
-// outbox_state_seq_unique (issue, state_seq), whose predicate its `state_seq is not null` matches,
-// so it reads one row however many are queued behind the head, in a generic plan as in a custom
-// one. PostgreSQL pushes no condition into a subquery that has a limit, so the outer tests run on
-// the head alone: a head that is not due, is leased or is of a kind not asked for answers nothing,
-// never the row behind it.
+// nextDueSQL is NextDue's read of issue $1's rows of a lane (outboxOnLane) at $5.
+var nextDueSQL = `select min(next_at) from outbox
+		where issue = $1 and ` + outboxOnLane(2) + `
+		and next_at > $5 and (lease_until is null or lease_until <= $5)`
+
+// stateHeadSQL is DueRows' list of the state lane of issue $3: its head, the row of the state lane
+// (stored, or with no stored lane one of the state kinds, $5) with the lowest sequence, kept where
+// its kind is not one excepted ($4), it is due at $1 and under no live lease (outboxUnleasedDue),
+// and its project is $2, the scope of DueRows' other lists. The inner read takes the first entry of
+// issue $3 in outbox_state_seq_unique (issue, state_seq), whose predicate its `state_seq is not
+// null` matches, so it reads one row however many are queued behind the head, in a generic plan as
+// in a custom one. PostgreSQL pushes no condition into a subquery that has a limit, so the outer
+// tests run on the head alone: a head that is not due, is leased or is of a kind excepted answers
+// nothing, never the row behind it.
 //
 // That is what outboxClaimable admits of a state row. The state kinds are in neither the lifecycle
 // lane (outboxLaneFree) nor the rows a pause holds (outboxPauseFree), outboxInOrder's other rules
@@ -1515,15 +1544,24 @@ var dueRowsOfIssueSQL = `select ` + outboxColumns + ` from
 // sequence, which this read passes over, but a state row lacks one only inside the transaction
 // that queued it: the commit trigger of migration 20261126163320_state_events gives each its
 // sequence when that transaction commits (TestEveryCommittedStateRowCarriesItsSequence).
-var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from outbox head
-		where head.issue = $3::text and head.kind = any($5::text[]) and head.state_seq is not null
+var stateHeadSQL = builtSQL(`select ` + outboxColumns + ` from (select * from outbox head
+		where head.issue = $3::text and (head.lane = ` + sqlText(string(LaneState)) + ` or (head.lane is null and head.kind = any($5::text[])))
+			and head.state_seq is not null
 		order by head.state_seq limit 1) outbox
-		where outbox.project = $2 and outbox.kind = any($4::text[]) and ` + outboxUnleasedDue
+		where outbox.project = $2 and outbox.kind <> all($4::text[]) and ` + outboxUnleasedDue)
 
-// claimRowSQL is ClaimRow's update, built once from the outbox's rules (outboxClaimable).
+// claimRowSQL is ClaimRow's update, built once from the outbox's rules (outboxClaimable), over the
+// ids outboxread.LockReadable answered ($11) and the predicate of readable rows.
 var claimRowSQL builtSQL = `update outbox set lease_token = $9, lease_until = $10
-		where outbox.id = $8 and ` + outboxClaimable + `
+		where outbox.id = $8 and outbox.id = any($11) and ` + outboxClaimable + ` and ` + outboxReadable + `
 		returning ` + outboxColumns
+
+// claimRowCandidates is the row ClaimRow locks and reads (outboxread.LockReadable) before its
+// update, built once.
+var claimRowCandidates = `outbox.id = $8 and ` + outboxClaimable
+
+// lockedRowSQL reads row $1, which outboxread.LockReadable locked and admitted, built once.
+var lockedRowSQL = `select ` + outboxColumns + ` from outbox where id = $1 and ` + outboxReadable
 
 // heldRowsSQL is HeldRows' statement, built once from the outbox's rules (outboxClaimable,
 // outboxLaneFree). The lifecycle-kind filter is written as an IN-list of SQL literals
@@ -1544,13 +1582,14 @@ var heldRowsSQL builtSQL = `select ` + outboxColumns + `, (select min(running.id
 var pauseHeld builtSQL = `outbox.project = $2 and ` + outboxUnleasedDue + ` and not ` + outboxPauseFree
 
 // pauseHeldRowsSQL is PauseHeldRows' statement, and markPauseHeldRowsSQL MarkPauseHeldRows', which
-// writes the pause $3 on each row it answers; both are built once from the rows a pause holds
-// (pauseHeld).
+// writes the pause $3 on each row it answers of the ids outboxread.LockReadable answered ($4); both
+// are built once from the rows a pause holds (pauseHeld).
 var (
 	pauseHeldRowsSQL builtSQL = `select ` + outboxColumns + `, coalesce(outbox.payload->>'role', ''), coalesce(outbox.payload->>'claim', '') from outbox
 		where ` + pauseHeld + `
 		order by next_at, id`
 	markPauseHeldRowsSQL builtSQL = `with held as (update outbox set held_by_pause = $3 where ` + pauseHeld + `
+			and outbox.id = any($4) and ` + outboxReadable + `
 			returning ` + outboxColumns + `, coalesce(outbox.payload->>'role', '') as role, coalesce(outbox.payload->>'claim', '') as named)
 		select * from held order by next_at, id`
 )
