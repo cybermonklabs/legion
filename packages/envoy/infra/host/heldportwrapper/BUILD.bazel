@@ -40,6 +40,10 @@ go_test(
     ],
     deadline = 1800,  # keep
     embed = [":heldportwrapper_lib"],
+    # The race detector checks heldport.HoldPort's server goroutine, which these tests drive
+    # through real wrapper processes. Neither heldport nor the wrapper imports the Pulumi SDKs, so
+    # the race build compiles none of them.
+    race = "on",  # keep
     # Its tests run the wrapper and the listener Bazel built (cmdtest's ENVOY_TEST_BINARIES), not
     # host go builds, against NATS servers they start in the process, so they run in the sandbox
     # and Bazel can reuse their result.
@@ -60,7 +64,7 @@ go_test(
         },
     ])},  # keep
     deps = [
-        "//packages/envoy/infra/internal/pulumitest",
+        "//packages/envoy/infra/internal/heldport",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/sockettest",

@@ -38,6 +38,7 @@ go_test(
     embed = [":host"],
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/heldport",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
