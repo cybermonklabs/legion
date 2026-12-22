@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -43,7 +44,7 @@ func keptPodStart(st *store.Store) runtime.KeptPodStart {
 func faultedStore(t *testing.T, st *store.Store) (*store.Store, *testdb.CommitFault) {
 	t.Helper()
 	dsn, fault := testdb.CommitFaults(t, st.Pool().Config().ConnString())
-	faulted, err := store.Open(context.Background(), dsn)
+	faulted, err := testpg.OpenStore(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("open the store through the fault proxy: %v", err)
 	}
