@@ -50,12 +50,4 @@ export interface TokenSource {
     signal?: AbortSignal,
     leastLifeMs?: number
   ): Promise<T>;
-  /**
-   * Opens, ahead of a trade the token client has scheduled, the connections reading this
-   * identity makes, for a source that reads it over the network through `fetch`: Bun's
-   * `fetch.preconnect` looks the host's name up and connects, so the read finds the connection
-   * open (`WARM_LEAD_MS`, token-client.ts). It returns at once and never throws. A source without
-   * it opens nothing ahead.
-   */
-  warm?(): void;
 }
