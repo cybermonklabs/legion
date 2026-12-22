@@ -309,11 +309,13 @@ func TestRegisterPlanRevisesFutureStepsAndNextAttempt(t *testing.T) {
 		p.steps["a"] = "implementer reviewer:ar"
 		takeRevision(t, r, artifact, r.planText(p), 2)
 		assertRevisionKeepsRun(t, r, active, worker)
+		// A reports while B, its new need, is still unfinished: A keeps the base it started on, so
+		// its pull request against main is taken as it is.
+		r.implement(worker, step)
+		reviewer, review := revisionPrompt(r, "a", phase.Reviewing)
 		r.implement(b, bStep)
 		bTester, bTest := revisionPrompt(r, "b", phase.Testing)
 		r.test(bTester, bTest)
-		r.implement(worker, step)
-		reviewer, review := revisionPrompt(r, "a", phase.Reviewing)
 		r.review(reviewer, review)
 	})
 }
