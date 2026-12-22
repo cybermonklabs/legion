@@ -109,6 +109,18 @@ TOOLS = {
         data = ["@playwright_chromium_linux_amd64//:browsers"],
         env = {"PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS": "1"},
     ),
+    # Playwright's pinned Firefox and ffmpeg, with Debian libraries and fonts, as playwright_chromium.
+    "playwright_firefox": struct(
+        dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_firefox_linux_amd64//:fonts.conf"},
+        data = ["@playwright_firefox_linux_amd64//:browsers"],
+        env = {"PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS": "1"},
+    ),
+    # Playwright's pinned WebKit and ffmpeg, with Debian libraries and fonts, as playwright_chromium.
+    "playwright_webkit": struct(
+        dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_webkit_linux_amd64//:fonts.conf"},
+        data = ["@playwright_webkit_linux_amd64//:browsers"],
+        env = {"PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS": "1"},
+    ),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     # The PostgreSQL 18 tree of //bazel/postgres (checksum-pinned, with pgvector and pg_textsearch
     # merged in): its bin/ first on PATH (postgres, initdb, pg_ctl, psql, pg_isready, pg_config) and
