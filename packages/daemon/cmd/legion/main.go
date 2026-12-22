@@ -26,6 +26,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -616,6 +617,11 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 		}
 	}()
 
+	// Here, not in main or at the top of start: main serves the CLI and the shim too, a start
+	// refused before the team's claim returns, as main_test's in-process starts do, and a second
+	// Start in one process panics. The replica is the project, which every line the daemon logs
+	// about itself names, since one daemon serves a project.
+	eventline.Start(eventline.Daemon, cfg.Project)
 	if err := daemon.Run(ctx, cfg, log, inherited, dispatchRelease()); err != nil {
 		printRefusal(stderr, "legion start", err)
 		return 1
