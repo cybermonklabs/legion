@@ -282,7 +282,7 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 // timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, the CI
 // views of 20261222030100_issue_ci_wait, the visit versions of
 // 20261222063453_stage_visit_versions and the visit segments of
-// 20261222061623_stage_visit_segments; each has a public view, <name>_public, that legion_reader
+// 20261222084810_stage_visit_segments; each has a public view, <name>_public, that legion_reader
 // reads.
 var timelineViews = []string{"issue_lives", "issue_state_spans", "issue_pull_requests", "person_waits", "stage_visits",
 	"issue_intervals", "issue_timeline", "issue_events", "issues_finished", "stage_stats", "issue_type_summaries",

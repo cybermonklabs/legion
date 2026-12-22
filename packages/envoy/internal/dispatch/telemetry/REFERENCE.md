@@ -1355,7 +1355,7 @@ The public rows of `events.issue_ci_totals`.
 
 ### Each stage visit's segments
 
-Migration `20261222061623_stage_visit_segments` cuts each stage visit's time (`events.stage_visits`, from its start to its end, or to now while it is open) into segments by what held the issue's work at each moment. A moment takes the first of these that covers it, so the segments never overlap and add up to the visit:
+Migration `20261222084810_stage_visit_segments` cuts each stage visit's time (`events.stage_visits`, from its start to its end, or to now while it is open) into segments by what held the issue's work at each moment. A moment takes the first of these that covers it, so the segments never overlap and add up to the visit:
 
 1. `ci`: CI on the issue's pull requests, the intervals `events.issue_ci_summary` unions: a closed job's runner queue and execution, and a completed workflow attempt that no captured job can belong to. A visit's `ci` seconds are the observed queue, run and unsplit seconds of `events.issue_ci_totals` that fall inside the visit, so an issue whose CI all falls inside its visits has `ci` seconds that sum to that total.
 2. `merge_queue`: a credited pull request's stay in the merge queue (`events.issue_pull_requests`' `queue_stays`), to no end while it stays.
