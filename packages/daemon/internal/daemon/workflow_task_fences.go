@@ -217,6 +217,17 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 	return hears, nil
 }
 
+func (w *workflowRuntime) rootRun(ctx context.Context, c supervise.Claim) (uint64, error) {
+	root, err := w.recordedIssue(ctx, c.Tree)
+	if err != nil {
+		return 0, fmt.Errorf("read the run the root of %s stands in: %w", c.Tree, err)
+	}
+	if root == nil {
+		return 0, nil
+	}
+	return root.ArchitectGeneration(), nil
+}
+
 func (w *workflowRuntime) treeClosable(ctx context.Context, c supervise.Claim) (bool, error) {
 	issue, err := w.recordedIssue(ctx, c.Tree)
 	if err != nil {

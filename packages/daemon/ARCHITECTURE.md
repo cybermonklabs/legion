@@ -155,7 +155,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A phase worker may declare a wait, only on its own current run, up to 24 hours from when the daemon records it; a wake time that has passed is due at once.
   The daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
-  While the wait stands, the daemon's owed answer names it, so the session's phase reminder sends no ordinary reminder (`packages/pi-shared/ARCHITECTURE.md`), and the daemon sends no silence repair or backstop wake.
+  While the wait stands, the daemon's owed answer names it, so the session's phase reminder sends no ordinary reminder (`packages/pi-shared/ARCHITECTURE.md`), and the daemon sends no silence repair.
   The wait survives a restart of the same session and a pod update.
   News that reaches the session, by its own report or by a delivery, message, followed topic or CI result, new work, its wake time, a later declaration or a fresh session ends it, and so does whatever ends the phase step it waits in: the run's end or completion, a hold or stop of its task, a new generation, the issue leaving the workflow or its tree closing.
   The wait of an open retro of no phase of the issue's current run, beside the merge or after the close, belongs to its own retro run: that run's end, a new generation or a fresh session ends it, never the merge, the close, its tree's linger or a hold of its task at the merge, and it holds neither the merge nor the close.

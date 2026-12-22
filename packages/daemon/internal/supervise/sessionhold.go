@@ -432,7 +432,7 @@ func (m *Machine) mayForget(ctx context.Context, request string) error {
 	}
 	var refusal claim.Refusal
 	if !errors.As(err, &refusal) {
-		return fmt.Errorf("%s: ask whether %s holds session %s before clearing it: %w", request, m.claim.Token, session, err)
+		return storeUnanswered{fmt.Errorf("%s: ask whether %s holds session %s before clearing it: %w", request, m.claim.Token, session, err)}
 	}
 	if m.deps.RoleHolder == nil {
 		return nil

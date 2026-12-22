@@ -103,9 +103,10 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 		return err
 	case err != nil:
 		m.recorded(ctx, err)
-		return m.writeFailed("AdmitClaim", err)
+		return m.writeUnanswered("AdmitClaim", err)
 	}
 	m.confirmWork(c.WorkAdvance)
+	m.claim.MessageMarkAt = bound.MessageMarkAt
 	m.rowState, m.claim.Over = bound.State, bound.Over
 	m.settleOwedWrite(ctx, "AdmitClaim")
 	m.recorded(ctx, nil)
@@ -145,19 +146,80 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, req
 		"request", request, "state", found, "writesWaitUntil", until)
 	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, func(ctx context.Context) error {
 		m.claim.State = found
-		switch err := m.startHolds(ctx, start); {
-		case errors.Is(err, ErrStartLeft):
-			m.log.Info("supervise: the start whose launch waited out the window is of work its issue has left; the claim stays as the request found it, with no process started",
-				"state", found, "error", err)
-			return nil
-		case err != nil:
-			m.log.Warn("supervise: the read of the work of the start whose launch waited out the window failed; it is read again at the probe interval",
-				"state", found, "error", err)
-			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, requested, start, newSession, admitted)
-			return nil
+		err := m.settle(ctx)
+		admissionLanded := false
+		if err == nil {
+			switch held := m.startHolds(ctx, start); {
+			case errors.Is(held, ErrStartLeft):
+				m.log.Info("supervise: the start whose launch waited out the window is of work its issue has left; the claim stays as the request found it, with no process started",
+					"state", found, "error", held)
+				return held
+			case held != nil:
+				m.log.Warn("supervise: the read of the work of the start whose launch waited out the window failed; it is read again at the probe interval",
+					"state", found, "error", held)
+				m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, requested, start, newSession, admitted)
+				return nil
+			}
+			err = m.revive(ctx, request, exempt, requested, nil, start, newSession, func() {
+				admissionLanded = true
+				if admitted != nil {
+					admitted()
+				}
+			})
 		}
-		return m.revive(ctx, request, exempt, requested, nil, start, newSession, admitted)
+		if m.relaunch != nil || !m.launchUnmade(ctx, err, found) {
+			return err
+		}
+		m.log.Warn("supervise: the store did not answer the launch made at the window's end; trying it again at the probe interval",
+			"request", request, "state", found, "error", err)
+		if admissionLanded {
+			return m.retryLaunchAtProbe(ctx, WakeLaunch, func(ctx context.Context) error {
+				return m.launchAfter(ctx, false, exempt, requested, nil, noEnd)
+			}, err)
+		}
+		m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, requested, start, newSession, admitted)
+		return nil
 	})
+	m.relaunch.beforeAdmission = found
+}
+
+func (m *Machine) endBootRelaunch(ctx context.Context, err error) {
+	if !m.bootRelaunching {
+		return
+	}
+	if m.relaunch == nil && m.relaunchUnmade(ctx, err) {
+		m.relaunchUnfinishedAtProbe(err)
+	}
+	m.bootRelaunching = false
+}
+
+func (m *Machine) relaunchUnmade(ctx context.Context, err error) bool {
+	return m.launchUnmade(ctx, err, StateQueued)
+}
+
+func (m *Machine) launchUnmade(ctx context.Context, err error, state ClaimState) bool {
+	return errors.As(err, new(storeUnanswered)) && ctx.Err() == nil && m.refusal == nil &&
+		!errors.Is(err, ErrStartLeft) && !treeRefusal(err) && !errors.As(err, new(*RefusedError)) &&
+		m.claim.State == state && m.claim.Locator == nil
+}
+
+func (m *Machine) relaunchUnfinishedAtProbe(err error) {
+	m.log.Warn("supervise: the store did not answer the boot's relaunch of a launch the previous daemon left; trying it again at the probe interval",
+		"error", err)
+	m.relaunchLater(m.deps.Timeouts.Probe, WakeLaunch, func(ctx context.Context) error {
+		m.claim.State, m.bootRelaunchOwed = StateQueued, true
+		defer func() { m.bootRelaunchOwed = false }()
+		if err := m.settle(ctx); err != nil {
+			return err
+		}
+		return spawn(m, ctx, RequestSpawn{Claim: m.claim.Token, Unfinished: true})
+	})
+	m.relaunch.beforeAdmission = StateQueued
+}
+
+func treeRefusal(err error) bool {
+	return errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrEpochStale) ||
+		errors.Is(err, treelifecycle.ErrLifecycleClosed) || errors.Is(err, treelifecycle.ErrLifecycleAbsent)
 }
 
 func (m *Machine) checkLaunch(ctx context.Context) error {
@@ -166,14 +228,27 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 
 func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
 	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
-		if (errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrEpochStale) ||
-			errors.Is(err, treelifecycle.ErrLifecycleClosed) || errors.Is(err, treelifecycle.ErrLifecycleAbsent)) && m.spendStart() {
+		if !treeRefusal(err) {
+			return storeUnanswered{err}
+		}
+		if m.spendStart() {
 			return errors.Join(err, m.persistSpentStart(ctx))
 		}
 		return err
 	}
-	if errors.Is(err, treelifecycle.ErrCleanupReserved) {
-		m.log.Warn("supervise: the tree's cleanup is reserved and the retired process is stopped; ending the claim's session for the tree's close", "error", err)
+	if errors.Is(err, treelifecycle.ErrEpochStale) {
+		start, open, read := m.openRunTask(ctx)
+		if read != nil {
+			m.log.Warn("supervise: the read of whether the task the claim holds is of the tree's open run failed, where its relaunch's epoch is stale; trying the relaunch again at the probe interval",
+				"error", read)
+			return m.retryLaunchAtProbe(ctx, kind, relaunch, storeUnanswered{read})
+		}
+		if open {
+			return m.admitForOpenRun(ctx, kind, relaunch, start, err)
+		}
+	}
+	if treeRefusal(err) {
+		m.log.Warn("supervise: the tree's lifecycle refuses the relaunch of a claim whose process is let go; ending the claim's session", "error", err)
 		return errors.Join(err, m.ended(ctx, daemonEnd, stopOwed))
 	}
 	if !wait.OnlyRoutine(err) {
@@ -189,6 +264,67 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 	m.launchCheckWaiting = true
 	m.log.Log(ctx, level, relaunchWaitLine, "error", err)
 	return m.persist(ctx)
+}
+
+func (m *Machine) openRunTask(ctx context.Context) (StartWork, bool, error) {
+	p := m.claim.Pending
+	if p == nil {
+		return StartWork{}, false, nil
+	}
+	root := m.rootTaskOfRun(*p)
+	if p.Phase == "" && p.RetroRun == 0 && !p.RetroWake() && p.CheckLook.Look <= 0 && !root {
+		return StartWork{}, false, nil
+	}
+	holds, err := m.pendingWorkHolds(ctx)
+	if err == nil && holds && root {
+		holds, err = m.rootRunHolds(ctx, *p)
+	}
+	if err != nil || !holds {
+		return StartWork{}, false, err
+	}
+	if p.Phase == "" {
+		return StartWork{Agent: p.Agent}, true, nil
+	}
+	return StartWork{Phase: p.Phase, Generation: p.Generation, PlanTask: p.PlanTask, Agent: p.Agent}, true, nil
+}
+
+func (m *Machine) rootTaskOfRun(d Delivery) bool {
+	return d.Phase == "" && d.Generation != 0 && m.claim.treeRoot()
+}
+
+func (m *Machine) rootRunHolds(ctx context.Context, d Delivery) (bool, error) {
+	if m.deps.RootRun == nil {
+		return false, nil
+	}
+	run, err := m.deps.RootRun(ctx, m.claim)
+	if err != nil {
+		return false, fmt.Errorf("read the run the root of %s stands in: %w", m.claim.Token, err)
+	}
+	if run != d.Generation {
+		return false, nil
+	}
+	return m.rootHears(ctx, d)
+}
+
+func (m *Machine) admitForOpenRun(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, start StartWork, stale error) error {
+	m.log.Info("supervise: the tree reopened at a later epoch while the claim's launch waited, and the claim holds a task of the open run; admitting it at the open epoch for that task",
+		"error", stale, "delivery", m.claim.Pending.ID, "phase", string(start.Phase), "generation", start.Generation, "agent", string(start.Agent))
+	admitted := false
+	m.claim.State = StateQueued
+	err := m.revive(ctx, "relaunch", false, true, nil, start, "", func() {
+		admitted = true
+		m.claim.State = StateLaunching
+		m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""
+	})
+	if err == nil || admitted || m.relaunch != nil || m.refusal != nil {
+		return err
+	}
+	if m.launchUnmade(ctx, err, StateQueued) || errors.Is(err, ErrForgetWaitsForRole) {
+		m.log.Warn("supervise: the admission at the open epoch waits; trying the relaunch again at the probe interval", "error", err)
+		return m.retryLaunchAtProbe(ctx, kind, relaunch, err)
+	}
+	m.claim.State = StateLaunching
+	return errors.Join(err, m.ended(ctx, daemonEnd, stopOwed))
 }
 
 func (m *Machine) retryLaunchAtProbe(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
@@ -227,20 +363,23 @@ func (m *Machine) watchAgain() {
 }
 
 type waitingRelaunch struct {
-	retry func(context.Context) error
-	kind  WakeKind
-	until time.Time
+	retry           func(context.Context) error
+	kind            WakeKind
+	until           time.Time
+	boot            bool
+	beforeAdmission ClaimState
 }
 
 func (m *Machine) relaunchLater(wait time.Duration, kind WakeKind, relaunch func(context.Context) error) {
 	m.claim.State = StateLaunching
-	m.relaunch = &waitingRelaunch{retry: relaunch, kind: kind}
+	m.relaunch = &waitingRelaunch{retry: relaunch, kind: kind, boot: m.bootRelaunching}
 	m.arm(TimerRelaunch, wait, "")
 }
 
 func relaunchAgain(m *Machine, ctx context.Context, _ Event) error {
 	relaunch := m.relaunch
 	m.relaunch = nil
+	m.bootRelaunching = relaunch.boot
 	return relaunch.retry(ctx)
 }
 

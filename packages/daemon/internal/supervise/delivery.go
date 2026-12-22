@@ -988,6 +988,8 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	retired.WorkAdvance = WorkAdvance{}
 	retired.CompletionWrite = PhaseCompletion{}
 	retired.Over = m.claim.Over
+	storedState := retired.State
+	retired.State = m.claim.State
 	m.claim, m.unsaved = retired, false
 	if m.deps.DeliveryHoldEnds != nil {
 		m.deps.DeliveryHoldEnds(m.claim, PendingTaskHold)
@@ -1010,9 +1012,9 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 		m.owedWrite.completion = completion
 		m.owedWrite.retire = p.ID
 		m.recorded(ctx, err)
-		return err
+		return storeUnanswered{err}
 	}
-	m.retirementLanded(ctx, retired.State)
+	m.retirementLanded(ctx, storedState)
 	return nil
 }
 
@@ -1290,7 +1292,7 @@ func (m *Machine) settle(ctx context.Context) error {
 		}
 		holds, err := m.lookHolds(ctx, *p)
 		if err != nil {
-			return err
+			return storeUnanswered{err}
 		}
 		if holds {
 			return nil

@@ -404,6 +404,7 @@ type Deps struct {
 	RetroWakeHolds          func(ctx context.Context, issue string) (bool, error)
 	RetroAfterCloseHolds    func(ctx context.Context, issue string, run RetroRun) (bool, error)
 	RootHears               func(ctx context.Context, c Claim, d Delivery) (bool, error)
+	RootRun                 func(ctx context.Context, c Claim) (uint64, error)
 	RootTask                func(ctx context.Context, c Claim, d Delivery) (task string, kept, news []byte, err error)
 	DesignNews              func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	TaskText                func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
@@ -590,6 +591,7 @@ type Machine struct {
 	relaunch              *waitingRelaunch
 	launchCheckWaiting    bool
 	bootRelaunchOwed      bool
+	bootRelaunching       bool
 	bootReleaseRefused    bool
 	startMu               sync.Mutex
 	cancelStart           context.CancelCauseFunc
@@ -885,6 +887,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		defer func() { m.reviewRaising = false }()
 	}
 	if request, ok := ev.(RequestSpawn); ok && request.Unfinished {
+		m.bootRelaunching = true
 		defer func() { m.bootRelaunchOwed = false }()
 	}
 	defer func() {
@@ -893,6 +896,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 		m.settleRefusal(ctx)
 	}()
+	defer func() { m.endBootRelaunch(ctx, err) }()
 	m.decide(ev)
 	if token := claimOf(ev); token != m.claim.Token {
 		return fmt.Errorf("supervise: %T for claim %s reached the machine of %s", ev, token, m.claim.Token)
@@ -3312,7 +3316,7 @@ func (m *Machine) writeCarried(ctx context.Context) error {
 	if !m.carriesPending() {
 		return nil
 	}
-	return m.writeFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx))
+	return m.writeUnanswered(m.pendingWriteMethod(), m.putClaimAndPending(ctx))
 }
 
 func (m *Machine) putDelivery(ctx context.Context, d Delivery) error {
@@ -3484,6 +3488,10 @@ func (m *Machine) stored() Claim {
 	}
 	m.claim.AnsweredModel = m.endedAnswer()
 	c := StoredClaim(m.claim)
+	if r := m.relaunch; r != nil && m.claim.State == StateLaunching && m.claim.Locator == nil &&
+		(r.beforeAdmission == StateQueued || r.beforeAdmission == StateFailed) {
+		c.State = r.beforeAdmission
+	}
 	c.WorkAdvance = m.workAdvance
 	if m.deps.WakePace.Pacer != nil {
 		c.WakePlace = m.keptPlace.Save()

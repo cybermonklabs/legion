@@ -75,7 +75,9 @@ func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	var over bool
 	var wrote error
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		over, wrote = s.putClaim(ctx, tx, c)
+		var written rowWritten
+		written, wrote = s.putClaim(ctx, tx, c)
+		over = written.over
 		return wrote
 	}); err != nil {
 		if wrote == nil {
@@ -201,7 +203,7 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 	return report, true, nil
 }
 
-func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
+func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (rowWritten, error) {
 	holders, state, left := s.queuesRoleHolders(c), s.queuesState(c), s.queuesLeftSessionRelease(c)
 	worker := s.queuesWorker(c)
 	if !holders && state == nil && !left && worker == nil {
@@ -209,16 +211,16 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 	}
 	stored, err := lockedClaim(ctx, tx, c, state)
 	if err != nil {
-		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
+		return rowWritten{}, fmt.Errorf("put claim %s: %w", c.Token, err)
 	}
-	over, err := upsertClaimAndWork(ctx, tx, c)
+	written, err := upsertClaimAndWork(ctx, tx, c)
 	if err != nil {
-		return false, err
+		return rowWritten{}, err
 	}
-	if holders && (roleHolder(c.State, c.Session) != roleHolder(stored.state, stored.session) || over != stored.over) {
+	if holders && (roleHolder(c.State, c.Session) != roleHolder(stored.state, stored.session) || written.over != stored.over) {
 		queued, err := EnqueueRoleHolders(ctx, tx, c.Project, c.Issue, time.Now().UTC())
 		if err != nil {
-			return false, fmt.Errorf("put claim %s: %w", c.Token, err)
+			return rowWritten{}, fmt.Errorf("put claim %s: %w", c.Token, err)
 		}
 		if queued {
 			pg.OnCommit(ctx, func() { s.wakeRoleHolders(c.Issue) })
@@ -227,7 +229,7 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 	if state != nil {
 		queued, err := queueClaimState(ctx, tx, state, c, stored)
 		if err != nil {
-			return false, fmt.Errorf("put claim %s: %w", c.Token, err)
+			return rowWritten{}, fmt.Errorf("put claim %s: %w", c.Token, err)
 		}
 		if queued {
 			pg.OnCommit(ctx, state.woken)
@@ -235,16 +237,16 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 	}
 	if worker != nil {
 		if err := queueClaimWorker(ctx, tx, worker, c, stored); err != nil {
-			return false, err
+			return rowWritten{}, err
 		}
 	}
 	if left && stored.session != "" && c.Session != stored.session {
 		if err := enqueueLeftSessionRelease(ctx, tx, c.Issue, stored.session, time.Now().UTC()); err != nil {
-			return false, fmt.Errorf("put claim %s: %w", c.Token, err)
+			return rowWritten{}, fmt.Errorf("put claim %s: %w", c.Token, err)
 		}
 		pg.OnCommit(ctx, func() { s.wakeLeftSessionRelease(c.Issue) })
 	}
-	return over, nil
+	return written, nil
 }
 
 type storedClaim struct {
@@ -283,7 +285,7 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 	return stored, nil
 }
 
-func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
+func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (rowWritten, error) {
 	for _, fit := range []struct {
 		what  string
 		value uint64
@@ -300,17 +302,17 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		{"generation of the start it is owed", c.StartOwedGeneration},
 	} {
 		if fit.value > math.MaxInt64 {
-			return false, refusedRow(supervise.RuleBigintFit, "put claim %s: its %s %d does not fit a bigint", c.Token, fit.what, fit.value)
+			return rowWritten{}, refusedRow(supervise.RuleBigintFit, "put claim %s: its %s %d does not fit a bigint", c.Token, fit.what, fit.value)
 		}
 	}
 	if column, unfit := unfitInt4(claimInt4Columns(c)); unfit {
-		return false, refusedRow(supervise.RuleInt4Fit, "put claim %s: %s %d does not fit an integer column", c.Token, column.name, column.value)
+		return rowWritten{}, refusedRow(supervise.RuleInt4Fit, "put claim %s: %s %d does not fit an integer column", c.Token, column.name, column.value)
 	}
 	var locator []byte
 	if c.Locator != nil {
 		encoded, err := json.Marshal(c.Locator)
 		if err != nil {
-			return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its locator: %w", c.Token, err)
+			return rowWritten{}, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its locator: %w", c.Token, err)
 		}
 		locator = encoded
 	}
@@ -318,7 +320,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 	if len(c.TurnOutcomes) > 0 {
 		encoded, err := json.Marshal(c.TurnOutcomes)
 		if err != nil {
-			return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its turn outcomes: %w", c.Token, err)
+			return rowWritten{}, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its turn outcomes: %w", c.Token, err)
 		}
 		outcomes = encoded
 	}
@@ -326,7 +328,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 	if c.Abandoned.Session != "" {
 		encoded, err := json.Marshal(c.Abandoned)
 		if err != nil {
-			return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its abandoned session: %w", c.Token, err)
+			return rowWritten{}, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its abandoned session: %w", c.Token, err)
 		}
 		abandoned = encoded
 	}
@@ -334,17 +336,17 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 	if c.EndedWork.Cause != "" {
 		encoded, err := json.Marshal(c.EndedWork)
 		if err != nil {
-			return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode what its last let-go ended: %w", c.Token, err)
+			return rowWritten{}, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode what its last let-go ended: %w", c.Token, err)
 		}
 		endedWork = encoded
 	}
 	sessionRun, err := json.Marshal(c.SessionRun)
 	if err != nil {
-		return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its session's run: %w", c.Token, err)
+		return rowWritten{}, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its session's run: %w", c.Token, err)
 	}
 	roleEntries, err := supervise.EncodeRoleEntries(c.RoleEntries)
 	if err != nil {
-		return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode the entries of its other roles: %w", c.Token, err)
+		return rowWritten{}, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode the entries of its other roles: %w", c.Token, err)
 	}
 	var enrollmentID, enrollmentIncarnation *string
 	if c.Enrollment != nil {
@@ -364,14 +366,14 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 	readmissions := []byte("{}")
 	if len(c.Readmissions) > 0 {
 		if readmissions, err = json.Marshal(c.Readmissions); err != nil {
-			return false, fmt.Errorf("put claim %s: encode its re-admissions: %w", c.Token, err)
+			return rowWritten{}, fmt.Errorf("put claim %s: encode its re-admissions: %w", c.Token, err)
 		}
 	}
 	var wakePlace []byte
 	if c.WakePlace != nil {
 		wakePlace, err = json.Marshal(storedWakePlace{SavedPlace: *c.WakePlace, ClaimState: string(c.State), ClaimGeneration: int64(c.Generation)})
 		if err != nil {
-			return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its wake position: %w", c.Token, err)
+			return rowWritten{}, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its wake position: %w", c.Token, err)
 		}
 	}
 	var answeredModel []byte
@@ -379,16 +381,16 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		answeredModel, err = json.Marshal(storedAnswer{Model: c.AnsweredModel, ClaimSession: c.Session,
 			ClaimState: string(c.State), ClaimGeneration: int64(c.Generation)})
 		if err != nil {
-			return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its answered model: %w", c.Token, err)
+			return rowWritten{}, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its answered model: %w", c.Token, err)
 		}
 	}
 	startObligation := []byte("{}")
 	if c.Start.Obligation != (supervise.StartObligation{}) {
 		if !c.Start.Obligation.Valid() {
-			return false, fmt.Errorf("put claim %s: incomplete start obligation", c.Token)
+			return rowWritten{}, fmt.Errorf("put claim %s: incomplete start obligation", c.Token)
 		}
 		if startObligation, err = json.Marshal(c.Start.Obligation); err != nil {
-			return false, fmt.Errorf("put claim %s: encode its start obligation: %w", c.Token, err)
+			return rowWritten{}, fmt.Errorf("put claim %s: encode its start obligation: %w", c.Token, err)
 		}
 	}
 	repository, repositoryRound := roundRepositoryColumns(c)
@@ -397,7 +399,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 	if c.SignOffMarkAt.IsZero() {
 		endedSignOff = c.SignOffMarkRow
 	}
-	var over bool
+	var written rowWritten
+	var mark *time.Time
 	err = tx.QueryRow(ctx, `with launched as (insert into claim_launches (claim, generation, role_profile)
 		select $1::text, $6::bigint, nullif($87::text, '') where $10::jsonb is not null and $6::bigint > 0 on conflict do nothing)
 		insert into claims (token, project, tree, issue, role, generation, tree_epoch,
@@ -569,7 +572,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		activity_next_reminder_at = case when claims.generation <> excluded.generation
 			then null else claims.activity_next_reminder_at end,
 		updated_at = now()
-		returning claims.over`,
+		returning claims.over, message_mark_at`,
 		string(c.Token), c.Project, c.Tree, c.Issue, string(c.Role), int64(c.Generation), int64(c.TreeEpoch),
 		c.Session, c.SessionFile, locator, string(c.State), c.Failure,
 		c.Budgets.LaunchFailures, c.Budgets.Deaths, c.Budgets.PromptFailures, c.Budgets.PromptRetires,
@@ -594,11 +597,17 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, c.EndKeptTask, wakePlace,
 		answeredModel, startObligation, c.ProjectReleaseStopped, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
-	).Scan(&over)
+	).Scan(&written.over, &mark)
 	if err != nil {
-		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
+		return rowWritten{}, fmt.Errorf("put claim %s: %w", c.Token, err)
 	}
-	return over, nil
+	written.mark = orZero(mark)
+	return written, nil
+}
+
+type rowWritten struct {
+	over bool
+	mark time.Time
 }
 
 func refusedRow(rule, format string, args ...any) error {
@@ -1142,14 +1151,14 @@ func (s *Store) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d su
 }
 
 func (s *Store) PutClaimAndDeliveryTx(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	over, err := s.putClaim(ctx, tx, c)
+	written, err := s.putClaim(ctx, tx, c)
 	if err != nil {
 		return false, err
 	}
 	if err := putDelivery(ctx, tx, c.Token, d); err != nil {
 		return false, err
 	}
-	return over, nil
+	return written.over, nil
 }
 
 func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) (bool, error) {
@@ -1158,8 +1167,9 @@ func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryI
 		if err := lockCompletionTarget(ctx, tx, &c); err != nil {
 			return err
 		}
-		var err error
-		if over, err = s.putClaim(ctx, tx, c); err != nil {
+		written, err := s.putClaim(ctx, tx, c)
+		over = written.over
+		if err != nil {
 			return err
 		}
 		var assignmentID, phaseName, planTask string

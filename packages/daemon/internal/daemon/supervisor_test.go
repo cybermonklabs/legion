@@ -193,11 +193,12 @@ func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) 
 func (s *relaunchingStore) PutClaim(_ context.Context, c supervise.Claim) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	held := s.current.PodReplacement
+	row := s.current
 	c.PodReplacement = supervise.PodReplacementHold{}
-	if held.Matches(c.Locator) {
-		c.PodReplacement = held
+	if row.PodReplacement.Matches(c.Locator) {
+		c.PodReplacement = row.PodReplacement
 	}
+	c.MessageMarkAt = supervisetest.WrittenMark(row, row.Token == c.Token, c)
 	s.currentHash = c.BootTokenHash
 	s.current = c
 	return c.Over, nil
@@ -208,8 +209,13 @@ func (s *relaunchingStore) ReleaseHolds(ctx context.Context, c supervise.Claim, 
 }
 
 func (s *relaunchingStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	_, err := s.PutClaim(ctx, c)
-	return c, err
+	if _, err := s.PutClaim(ctx, c); err != nil {
+		return supervise.Claim{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c.MessageMarkAt = s.current.MessageMarkAt
+	return c, nil
 }
 
 func (s *relaunchingStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }

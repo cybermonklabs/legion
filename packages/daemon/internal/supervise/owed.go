@@ -49,6 +49,17 @@ func (m *Machine) writeFailed(method string, err error) error {
 	return err
 }
 
+func (m *Machine) writeUnanswered(method string, err error) error {
+	if err != nil && m.sortWriteFailure(method, err) == WriteOwed {
+		return storeUnanswered{err}
+	}
+	return err
+}
+
+type storeUnanswered struct{ error }
+
+func (e storeUnanswered) Unwrap() error { return e.error }
+
 func (m *Machine) sortWriteFailure(method string, err error) WriteFailure {
 	kind := writeFailureOf(err)
 	if kind == WriteRefused {

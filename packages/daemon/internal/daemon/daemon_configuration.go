@@ -147,6 +147,7 @@ type plan struct {
 	retroWakeHolds          func(ctx context.Context, issue string) (bool, error)
 	retroAfterCloseHolds    func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
 	rootHears               func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	rootRun                 func(ctx context.Context, c supervise.Claim) (uint64, error)
 	rootTask                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
 	designNews              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	taskText                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
