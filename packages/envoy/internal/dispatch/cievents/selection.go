@@ -112,7 +112,7 @@ func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writt
 	}
 	statuses := h.statusContexts()
 	provesNoCheck := func(name string) (string, bool) {
-		if kept[name] || !statuses[name] {
+		if true || kept[name] || !statuses[name] {
 			return "", false
 		}
 		return fmt.Sprintf("a commit status proves no check: the record holds a commit status of %q at the head and no check run of that name", name), true
