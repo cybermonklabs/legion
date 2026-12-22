@@ -71,7 +71,8 @@ theorem onMain_refused {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r
     rw [hc]
     decide
   have h := clause_attestRefused (t := t) ⟨hJ, hcl, hl, hR, hF, hA⟩
-  rwa [AttestRules.attestationOf_code, hc] at h
+  rw [AttestRules.attestationOf_code, hc] at h
+  simpa [AttestationDeclines, staleRefusalRejoin] using h
 
 theorem doneState_passed (s : State) (t : Task) (ha : s.attests = true) (hm : merges t = false) :
     doneState s t = TaskPassed := by

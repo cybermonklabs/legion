@@ -621,11 +621,11 @@ theorem FixRel.retry_same {Z : Stepping} {S : State} (hF : FixRel Z S) {t : Task
     retriesListedInput S t (stepAt t t.«at»).1.role = retriesListedInput Z.s t (stepAt t t.«at»).1.role := by
   obtain ⟨j, hj, hjt⟩ := List.getElem_of_mem ht
   have hSj : S.tasks.getD j default = t := by simp [List.getD_eq_getElem?_getD, hj, hjt]
-  have he := hF.entry j (hSj ▸ ha)
-  rw [hSj] at he
-  unfold retriesListedInput
-  rw [he, failedInputs_eq_filter, failedInputs_eq_filter, attestedInputs_agree hF.views hF.attests t t.«at»]
-  simp only [failedEvidence, hF.evidence]
+  have ha' : Attesting (S.tasks.getD j default) := by simpa only [hSj] using ha
+  have he := hF.entry j ha'
+  simp only [hSj] at he
+  exact retriesListedInput_congr t (stepAt t t.«at»).1.role
+    (attestedInputs_agree hF.views hF.attests t t.«at») hF.evidence he
 
 theorem completionInputs_ready_implementing {s : State} {t : Task} {p : Int64}
     (hi : implements t = true)
@@ -997,14 +997,12 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
         joinedCurrent Z.s.tasks t = false)) := fun ⟨h1, h3⟩ => rW ⟨h1, hws, h3⟩
     have hnoRetry : ¬ SettleAttest.ListedRetry Z.s t := by
       intro hretry
-      have hRetryS : SettleAttest.ListedRetry S t := by
-        unfold SettleAttest.ListedRetry at hretry ⊢
-        rw [hF.retry_same ht ha]
-        exact hretry
+      have hguard : retriesListedInput S t (stepAt t t.«at»).1.role = true :=
+        (hF.retry_same ht ha).trans hretry
       have hImpl : implements t = true := by
-        unfold SettleAttest.ListedRetry retriesListedInput at hRetryS
-        simp only [Bool.and_eq_true] at hRetryS
-        exact hRetryS.1.1.2
+        unfold retriesListedInput at hguard
+        simp only [Bool.and_eq_true] at hguard
+        exact hguard.1.1.2
       have hReady : (completionInputs Z.s t t.«at»).2 = true := by
         apply completionInputs_ready_implementing hImpl
         intro id hid

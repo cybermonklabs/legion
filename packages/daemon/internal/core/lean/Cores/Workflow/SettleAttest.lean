@@ -1216,6 +1216,24 @@ theorem attestedInputs_from_view {a b : State} (ha : a.attests = b.attests)
   unfold attestedInputs attestationTargets
   rw [ha, ht]
 
+theorem staleListedJoin_from_view {a b : State} (hv : a.tasks.map view = b.tasks.map view) (t : Task) :
+    staleListedJoin a t = staleListedJoin b t := by
+  have reads (id : String) :
+      (taskOf a.tasks id).2 = (taskOf b.tasks id).2 ∧
+      implements (taskOf a.tasks id).1 = implements (taskOf b.tasks id).1 ∧
+      stepsPassed (taskOf a.tasks id).1 = stepsPassed (taskOf b.tasks id).1 ∧
+      (taskOf a.tasks id).1.passedHead = (taskOf b.tasks id).1.passedHead := by
+    obtain ⟨hf, hview⟩ := taskOf_view hv id
+    obtain ⟨-, -, hline, hhead, -, hpass⟩ := view_eq hview
+    exact ⟨hf, by unfold implements; rw [hline], hpass, hhead⟩
+  unfold staleListedJoin
+  simp only [fun id => (reads id).1, fun id => (reads id).2.1, fun id => (reads id).2.2.1,
+    fun id => (reads id).2.2.2]
+
+theorem finishAttested_staleListedJoin (st : Stepping) (t : Task) :
+    staleListedJoin (finishAttested st).s t = staleListedJoin st.s t :=
+  staleListedJoin_from_view (finishAttested_rows_view st).2 t
+
 theorem retriesListedInput_from_view {a b : State} (ha : a.attests = b.attests)
     (he : a.evidence = b.evidence) (hr : a.runs = b.runs)
     (hv : a.tasks.map view = b.tasks.map view) (t : Task) (role : String) :
@@ -2275,12 +2293,13 @@ theorem twin_rejoinPlace {T y : Task} (h : DoneOrSame T y) :
   rcases h with rfl | ⟨-, rfl⟩ <;> rfl
 
 theorem Rejoins.source {s : State} {t : Task} (h : Rejoins s t) :
-    t.wait = WaitAttestation ∨ implements t = false := by
-  rcases h with hi | hw | hu | hl
-  · exact Or.inr hi.1
-  · exact Or.inr hw.1
-  · exact Or.inr hu.1
-  · exact Or.inl hl.2.1
+    (t.wait = WaitAttestation ∨ implements t = false) ∨ RejoinsStaleListed s t := by
+  rcases h with hi | hw | hu | hl | hs
+  · exact Or.inl (Or.inr hi.1)
+  · exact Or.inl (Or.inr hw.1)
+  · exact Or.inl (Or.inr hu.1)
+  · exact Or.inl (Or.inl hl.2.1)
+  · exact Or.inr hs
 
 theorem RejoinsListed.implements {s : State} {t : Task} (h : RejoinsListed s t) :
     implements t = true := by
@@ -2323,7 +2342,7 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
   dsimp only [Id.run, pure, bind] at hy
   rw [hti] at hy
   dsimp only at hy
-  rw [joinInputs_view hView, joinedCurrent_view hView, finishAttested_runs] at hy
+  rw [joinInputs_view hView, joinedCurrent_view hView, finishAttested_runs, finishAttested_staleListedJoin] at hy
   have hTU : DoneOrSame (st.s.tasks.getD n default) ((finishAttested st).s.tasks.getD n default) := hW.2 n
   have hUx : DoneOrSame ((finishAttested st).s.tasks.getD n default) (x.s.tasks.getD n default) :=
     hQ.1.2 n (Nat.le_refl n)
@@ -2378,7 +2397,16 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
       (hView : DoneOrSame T (x.s.tasks.getD n default))
       (hAt : rejoinAttester x n c = settleAt st (n + 1)) : LoopQ st (n + 1) (rejoinAttester x n c) := by
     obtain ⟨hF, -⟩ := rejoin_frame x n c
-    refine hQ.step (rejoin_step hQ.1 (by rw [hT]; exact elig.source) (fun _ _ _ _ => hSx n))
+    have hframe : Inv st (finishAttested st).s.tasks (n + 1) (rejoinAttester x n c) := by
+      rcases elig.source with hsrc | hstale
+      · exact rejoin_step hQ.1 (by rw [hT]; exact hsrc) (fun _ _ _ _ => hSx n)
+      · have hUT := hrun hstale.2.1
+        apply stale_rejoin_step hQ.1 hn
+        · rw [joinInputs_view hView, ← hU, hUT]; exact hstale.1
+        · rw [← hU, hUT]; exact hstale.2.1
+        · rw [finishAttested_staleListedJoin, ← hU, hUT]; exact hstale.2.2
+        · exact fun _ _ _ _ => hSx n
+    refine hQ.step hframe
       hF (fun k hk hkl => rowsOf_rejoin x n (hRk k hk hkl)) (by rw [hU]; exact hDone)
       (hGood _ (fun _ hok => ⟨fun hv => ?_, fun hv => ?_⟩) (fun hm => absurd hm hNoMove)) hAt
       (hStep _ (fun _ => ⟨fun hok => ?_, fun hok => ?_⟩) (fun hm => absurd hm hNoMove)
@@ -2415,11 +2443,26 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
       hNoMove hd hxT hyAt
   · rename_i hc1
     split at hy
+    · rename_i hstale
+      injection hy with he
+      subst he
+      have hs := RejoinsStaleListed.of_guard hstale
+      have hUT := hTU.of_ne (by rw [hs.2.1]; exact running_ne_passed)
+      rw [hUT] at hs
+      have hNoMove : ¬ MovesOn st.s T := fun hm => hs.wait.trans_ne (by decide) hm.1.2.1
+      have hNoUnjoined : ¬ RejoinsUnjoined st.s T := fun hu => Bool.false_ne_true (hu.1.symm.trans hs.implements)
+      exact takeRejoin false (Rejoins.staleListed hs) (decide_eq_false hNoUnjoined)
+        hNoMove (by rw [hUT, hs.2.1]; decide) (by rw [← hUT]; exact hUx) hyAt
+    rename_i hstale
+    have hNoStale : ¬ RejoinsStaleListed st.s T := fun hs => by
+      rw [hrun hs.2.1] at hstale
+      exact hstale (by simp [show (joinInputs st.s.tasks T).2 = true from hs.1, hs.2.1, hs.2.2])
+    split at hy
     · rename_i hg
       injection hy with hy
       subst hy
       have hRno : ¬ Rejoins st.s T := by
-        rintro (c | c | c)
+        rintro (c | c | c | c | c)
         · have hUT := hidle c
           subst hUT
           exact hc1 (idle_c1 c)
@@ -2439,6 +2482,7 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
             simp [c.1, c.2.1, hj, c.2.2.2.1]
           rw [he] at hg
           exact Bool.false_ne_true hg
+        · exact hNoStale c
       have hMno : ¬ MovesOn st.s T := by
         intro c
         have hUT := hwaits c.1
@@ -2483,11 +2527,12 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
             simp only [Bool.and_eq_true] at htrue
             exact htrue.1.1.2
           have hRno : ¬ Rejoins st.s T := by
-            rintro (c | c | c | c)
+            rintro (c | c | c | c | c)
             · exact idleNo c hr hw
             · exact Bool.false_ne_true (c.1.symm.trans hImp)
             · exact Bool.false_ne_true (c.1.symm.trans hImp)
             · exact hnotready c.2.2.2.2.2
+            · exact hNoStale c
           exact hQ.skip (hGood _ (fun c _ => absurd c hRno) (fun c => absurd c hMno)) hyAt
             (hStep _ (fun c => absurd c hRno) (fun c => absurd c hMno) (fun _ _ => rfl))
       have hfalse : retriesListedInput st.s T (stepAt T T.«at»).1.role = false := Bool.of_not_eq_true hRetry
@@ -2507,11 +2552,12 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
           injection hy with hy
           subst hy
           have hRno : ¬ Rejoins st.s T := by
-            rintro (c | c | c | c)
+            rintro (c | c | c | c | c)
             · exact idleNo c hr hw
             · rw [stands_r1 c.2.1.2.2.2.2] at hr1; exact Bool.false_ne_true hr1
             · exact hu (unjoined_u c)
             · exact hRetry c.2.2.2.2.1
+            · exact hNoStale c
           have hMno : ¬ MovesOn st.s T := fun c => by
             rw [stands_r1 c.1.2.2.2.2] at hr1; exact Bool.false_ne_true hr1
           exact hQ.skip (hGood _ (fun c _ => absurd c hRno) (fun c => absurd c hMno)) hyAt
@@ -2532,11 +2578,12 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
             injection hy with hy
             subst hy
             have hRno : ¬ Rejoins st.s T := by
-              rintro (c | c | c | c)
+              rintro (c | c | c | c | c)
               · exact idleNo c hr hw
               · exact hr2 (waiting_r2 c)
               · exact hr1 (unjoined_r1 c)
               · exact hRetry c.2.2.2.2.1
+              · exact hNoStale c
             have hMno : ¬ MovesOn st.s T := fun c => by
               rw [moves_r3 c] at hr3; exact Bool.false_ne_true hr3
             exact hQ.skip (hGood _ (fun c _ => absurd c hRno) (fun c => absurd c hMno)) hyAt
@@ -3501,7 +3548,8 @@ theorem settle_moves (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                       (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
            (holdable (st.s.tasks.getD j default) = true ∧
-            out.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
+            out.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying }) ∨
+           StaleJoinEffect st j m) ∧
       (st.s.attests = true → st.s.lingers = false →
         (∀ j, j < st.s.tasks.length → AttestRule st j (out.s.tasks.getD j default) m) ∧
         SettleChain st out) := by
@@ -3509,11 +3557,12 @@ theorem settle_moves (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
   obtain ⟨h1, h2, h3, h4, m, hm, hall⟩ := pass_moves_frame st hN
   refine ⟨h1, h2, h3, h4, m, hm, ?_, fun ha hl => ⟨fun j hj => ?_, settle_chain st hN ha hl⟩⟩
   · intro j
-    rcases hall j with h | h | h | ⟨hp, -, -, he⟩
+    rcases hall j with h | h | h | ⟨hp, -, -, he⟩ | h
     · exact Or.inl h
     · exact Or.inr (Or.inl h)
     · exact Or.inr (Or.inr (Or.inl h))
-    · exact Or.inr (Or.inr (Or.inr ⟨hp, he⟩))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hp, he⟩)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr h)))
   obtain ⟨m', hm', hr⟩ := settle_rule st hN ha hl
   rw [hm] at hm'
   have := List.append_cancel_left hm'

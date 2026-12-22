@@ -2218,7 +2218,7 @@ theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st
     (hl : s.lingers = false)
     (hc : C5Frames.DistinctTasks s → ∀ t ∈ s.tasks,
       t.id = (st.s.tasks.getD ti default).id → t.line = (st.s.tasks.getD ti default).line →
-      implements (st.s.tasks.getD ti default) = false ∨ C5Frames.ListedRetryJoin t) :
+      implements (st.s.tasks.getD ti default) = false ∨ C5Frames.ListedRetryJoin t ∨ C5Frames.StaleListedJoinSource t) :
     Ok s e A (rejoinAttester st ti c) := by
   apply h.rejoinAttester_cause
   intro hok
@@ -2889,6 +2889,18 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
       exact ⟨_, rfl, Ok.rejoinAttester hx hev hsa hsl (fun _ _ _ _ _ => Or.inl hi),
         fun _ => SettleFrame.rejoin_step hxi' ((hW.2 n).rejoinSource (Or.inr hin)) (fun _ _ _ _ => hW.2 n)⟩
     split
+    · rename_i hstale
+      simp only [Bool.and_eq_true, beq_iff_eq] at hstale
+      have hxEq : x.s.tasks.getD n default = (Workflow.finishAttested st).s.tasks.getD n default :=
+        (hxi'.2 n (Nat.le_refl n)).of_ne (by rw [hstale.1.2]; exact SettleFrame.running_ne_passed)
+      have hC : Ok s e A (rejoinAttester x n false) := by
+        apply Ok.rejoinAttester hx hev hsa hsl
+        intro _ original _ hid hline
+        rw [hxEq] at hid hline
+        exact Or.inr (Or.inr ⟨st, n, hn, hid.symm, hline.symm, hstale.1.1, hstale.1.2, hstale.2⟩)
+      exact ⟨_, rfl, hC, fun _ => SettleFrame.stale_rejoin_step hxi' hn hstale.1.1 hstale.1.2 hstale.2
+        (fun _ _ _ _ => hW.2 n)⟩
+    split
     · exact ⟨_, rfl, hx, fun _ => hxi'.skip⟩
     rename_i hB
     obtain ⟨hr, hw⟩ := SettleFrame.guard_bools hB
@@ -2925,7 +2937,7 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
           apply Ok.rejoinAttester hx hev hsa hsl
           intro _ original _ hid hline
           rw [hxn] at hid hline
-          exact Or.inr ⟨st, n, hn, hid.symm, hline.symm, hImpl, hr, hw, hj, hok, hretry, hready⟩
+          exact Or.inr (Or.inl ⟨st, n, hn, hid.symm, hline.symm, hImpl, hr, hw, hj, hok, hretry, hready⟩)
         exact ⟨_, rfl, hC, fun _ => SettleFrame.rejoin_step hxi' hsrc (fun _ _ _ _ => hS n)⟩
       · exact ⟨_, rfl, hx, fun _ => hxi'.skip⟩
     repeat' split

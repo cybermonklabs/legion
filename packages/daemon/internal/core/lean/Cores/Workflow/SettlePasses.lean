@@ -106,7 +106,8 @@ def AttestationsSettled (st A : Stepping) : Prop :=
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                     (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
          (holdable (st.s.tasks.getD j default) = true ∧
-          A.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
+          A.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying }) ∨
+         SettleFrame.StaleJoinEffect st j m) ∧
     (st.s.attests = true → st.s.lingers = false →
       (∀ j, j < st.s.tasks.length → SettleAttest.AttestRule st j (A.s.tasks.getD j default) m) ∧
       SettleAttest.SettleChain st A)

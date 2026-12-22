@@ -7162,7 +7162,8 @@ def SettleFacts (pre : Stepping) (out : State × List Effect) : Prop :=
           ((out.1.tasks.getD j default).wait = WaitAttestation ∨
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (pre.s.tasks.getD j default).id) ∨
                     (f.kind = EffectJoin ∧ f.join.task = (pre.s.tasks.getD j default).id))) ∨
-         SettleFrame.RepeatedHold pre out.1.tasks j
+         SettleFrame.RepeatedHold pre out.1.tasks j ∨
+         ∃ n, SettleRepeat.passes n pre = settleAttestations pre ∧ SettleFrame.StaleJoinBy pre m j n
 
 theorem settleFacts_of {pre : Stepping} {out : State × List Effect} (hS : Settles pre out)
     (hN : (pre.s.tasks.map (·.id)).Nodup) : SettleFacts pre out := by
