@@ -1677,6 +1677,9 @@ func main() {
 		log.Fatal(err)
 	}
 	brokerTokenAuth := newBrokerTokens(brokerConfig)
+	if brokerTokenAuth != nil {
+		brokerTokenAuth.logger = logger.Slog()
+	}
 	trustedProxies, err := parseTrustedProxyRanges(os.Getenv(trustedProxyRangesEnvVar))
 	if err != nil {
 		log.Fatal(err)
