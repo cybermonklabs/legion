@@ -26,10 +26,12 @@ test("own-work names how CI must fail before it submits the check to Dispatch", 
     directory,
   ]);
   expect(result.exitCode).toBe(0);
+  const reference = 'serves="dispatch://{{ISSUE}}/spec#b-r-index"';
+  expect(readFileSync(join(directory, "plan.md"), "utf8")).toContain(reference);
   const markdown = readFileSync(join(directory, "verification.md"), "utf8");
-  expect(markdown).toMatch(
-    /:::check\{#ci-only [^\n}]*ci_check="fixture-ci" [^\n}]*negative_control="[^"]*assertion[^"]+"\}/u
-  );
+  expect(markdown.split(reference)).toHaveLength(3);
+  const ci = markdown.split("\n").find((line) => line.startsWith(":::check{#ci-only "));
+  expect(ci).toMatch(/negative_control="[^"]*assertion[^"]+" ci_check="fixture-ci"\}/u);
 });
 
 const neutral: OwnWorkEvidence = {
