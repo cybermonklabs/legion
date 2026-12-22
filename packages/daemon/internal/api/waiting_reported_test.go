@@ -151,6 +151,8 @@ func projectWaitingState(ctx context.Context, tx pgx.Tx, records record.Store, s
 }
 
 // waitingIssue is one issue of the fixture, written out so each case names the record it reads.
+// waitsOn is the open children a saved wait of the issue names, the wait holding the start of its
+// phase stands, so the issue stands in awaiting_children; none for no wait.
 type waitingIssue struct {
 	key     string
 	stands  phase.Phase
@@ -158,6 +160,7 @@ type waitingIssue struct {
 	tree    string
 	parent  string
 	slotted bool
+	waitsOn []string
 }
 
 // A waiting issue is reported waiting and blocked. This half reads the state the daemon serves
@@ -206,15 +209,17 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 		// promotion passes over it.
 		{key: queuedRoot, stands: phase.Admitted, status: "todo", tree: queuedRoot},
 		// The live tree the held child belongs to, and the child itself, held at admitted by a
-		// link: a child the workflow holds is out of the line altogether. The root was started in
-		// implementing, a phase that keeps a slot, holding the row it was started with
-		// (record.KeepsSlot), and the held child is an open Dispatch child of it, so the admission
-		// pass stops that phase and the root waits in awaiting_children, holding no row
-		// (dispatch://INFRA-3320 R9, R11). A phase R9 does not reach would not keep this case: a
-		// root in retro or merging holds no row either, and admission.active below lists the
-		// issues holding one, so the root is asserted as R9 makes it rather than moved into one of
-		// them.
-		{key: treeRoot, stands: phase.Implementing, status: "in_progress", tree: treeRoot, slotted: true},
+		// link: a child the workflow holds is out of the line altogether. #11517
+		// (running-parent-child-boundary.yaml) removed R9's mid-phase stop (dispatch://INFRA-3320
+		// R9): an admission pass no longer moves a root at work in implementing into
+		// awaiting_children for its open child, so the root is seeded as an earlier daemon's stop
+		// left it: started in implementing, a phase that keeps a slot, holding the row it was
+		// started with (record.KeepsSlot), and then waiting in awaiting_children on that child,
+		// with the start of implementing saved. The pass keeps that wait, since the child is an
+		// input of the root's default plan (childwait.Inputs), and frees the row, since
+		// awaiting_children keeps none (R11). The case checks how a root that waits on its open
+		// child is reported: out of admission.active, and held by that child.
+		{key: treeRoot, stands: phase.AwaitingChildren, status: "in_progress", tree: treeRoot, slotted: true, waitsOn: []string{heldChild}},
 		{key: heldChild, stands: phase.Admitted, status: "in_progress", tree: treeRoot, parent: treeRoot},
 		// An issue a person moved out of the workflow, and one at work waiting on nothing.
 		{key: parked, stands: phase.Implementing, status: "backlog", tree: parked, slotted: true},
@@ -226,6 +231,10 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 		if seed.parent != "" {
 			parent := seed.parent
 			issue.Parent = &parent
+		}
+		if len(seed.waitsOn) > 0 {
+			issue.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Reason: "an open child holds its implementing",
+				Since: waitNow, Children: seed.waitsOn}
 		}
 		seedWaitIssue(t, st, records, issue, seed.key == seed.tree && seed.slotted)
 	}
@@ -359,7 +368,7 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 		t.Errorf("admission.active = %v, want %v: the issues at work on their own phases, and no issue that waits", got, want)
 	}
 	// The tree's root waits on its open child in awaiting_children: out of admission.active,
-	// and held with that child named as what holds it (dispatch://INFRA-3320 R9, R11).
+	// and held with that child named as what holds it (dispatch://INFRA-3320 R11).
 	if got := state.Issues[treeRoot].Phase; got != phase.AwaitingChildren {
 		t.Errorf("issues.%s.phase = %s, want awaiting_children: its open child %s stops its phase", treeRoot, got, heldChild)
 	}
