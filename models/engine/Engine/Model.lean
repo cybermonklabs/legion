@@ -251,15 +251,15 @@ inductive Step : State → Part → Action → State → Prop where
       (observed : s.daemon.observations.statuses i = some .todo)
       (fresh : s.freshAttempt ⟨.daemon, a, k⟩) :
       Step s .daemon (.requestStatus ⟨.daemon, a, k⟩ ⟨i, .todo, .in_progress⟩)
-        { s with daemon := { s.daemon with requests :=
-          put s.daemon.requests ⟨.daemon, a, k⟩ (some ⟨i, .todo, .in_progress⟩) } }
+        { s with daemon := { s.daemon with
+            requests := put s.daemon.requests ⟨.daemon, a, k⟩ (some ⟨i, .todo, .in_progress⟩) } }
   | requestDone (s : State) (a : SessionId) (k : Nat) (i : IssueId)
       (architect : s.daemon.sessions a = some ⟨i, .architect, .running⟩)
       (observed : s.agent.observations.statuses i = some .in_progress)
       (fresh : s.freshAttempt ⟨.architect, a, k⟩) :
       Step s .agent (.requestStatus ⟨.architect, a, k⟩ ⟨i, .in_progress, .done⟩)
-        { s with agent := { s.agent with requests :=
-          put s.agent.requests ⟨.architect, a, k⟩ (some ⟨i, .in_progress, .done⟩) } }
+        { s with agent := { s.agent with
+            requests := put s.agent.requests ⟨.architect, a, k⟩ (some ⟨i, .in_progress, .done⟩) } }
   | prioritize (s : State) (i : IssueId) (p : Nat) :
       Step s .controller (.prioritize i p) { s with controller :=
         { s.controller with priority := put s.controller.priority i (some p) } }

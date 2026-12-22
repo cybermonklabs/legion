@@ -189,4 +189,50 @@ theorem unpublishedChangeFailsFairness : ¬ DispatchEventuallyPublishes unpublis
   obtain ⟨m, _, published⟩ := fair 1 0 (by decide)
   cases m <;> exact (by decide : ¬ 0 < 0) published
 
+private def closeId : RequestId := ⟨.architect, 0, 0⟩
+private def closeRequest : StatusRequest := ⟨0, .in_progress, .done⟩
+
+private def closeWaiting (check : CheckState) : State := {
+  dispatch := {
+    status := put (fun _ => none) 0 (some .in_progress)
+    checks := put (fun _ => none) (0, 0) (some check)
+  }
+  daemon := { sessions := put (fun _ => none) 0 (some running) }
+  agent := {
+    observations := { statuses := put (fun _ => none) 0 (some .in_progress) }
+    requests := put (fun _ => none) closeId (some closeRequest)
+  }
+}
+
+theorem checkedCloseCanCommit : ∃ after,
+    Step (closeWaiting .holds) .dispatch (.statusAnswer closeId closeRequest .committed) after ∧
+    after.dispatch.status 0 = some .done := by
+  refine ⟨_, .answerStatus (closeWaiting .holds) closeId closeRequest .committed rfl rfl
+    ⟨rfl, fun _ => ?_⟩, rfl⟩
+  intro k v recorded
+  change (if (0, k) = (0, 0) then some CheckState.holds else none) = some v at recorded
+  split at recorded
+  · exact (Option.some.inj recorded).symm
+  · cases recorded
+
+theorem staleCheckRequiresRefusal : ∀ after,
+    ¬ Step (closeWaiting .stale) .dispatch (.statusAnswer closeId closeRequest .committed) after := by
+  intro after transition
+  cases transition with
+  | answerStatus _ _ valid =>
+    have impossible := valid.2 rfl 0 .stale rfl
+    cases impossible
+
+theorem refusedArchitectCanRetry : ∃ refused after,
+    Step (closeWaiting .stale) .dispatch
+      (.statusAnswer closeId closeRequest (.refused .checksNotHolding)) refused ∧
+    refused.dispatch.status 0 = some .in_progress ∧
+    Step refused .agent (.requestStatus ⟨.architect, 0, 1⟩ closeRequest) after := by
+  refine ⟨_, _, .answerStatus (closeWaiting .stale) closeId closeRequest
+    (.refused .checksNotHolding) rfl rfl ⟨rfl, ?_⟩, rfl, ?_⟩
+  · intro holds
+    have impossible := holds 0 .stale rfl
+    cases impossible
+  · exact .requestDone _ 0 1 0 rfl rfl ⟨rfl, Or.inr ⟨0, by decide, .checksNotHolding, rfl⟩⟩
+
 end Engine
