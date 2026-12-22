@@ -253,13 +253,14 @@ func TestAFileBacklogLeavesEveryRepositorysReadComplete(t *testing.T) {
 }
 
 // A pull request whose own read fails, here cut short by its own bound, goes behind every pull
-// request whose read never failed at its head, so lists GitHub never answers within the bound
-// cannot hold the front of every pass; a list the end of the file reads cut keeps its place. The
-// repository's read takes 9 s, a second for each pull request's checks. #7 to #14 list 30 pages of
-// five seconds each, longer than windowFileReadTimeout, and the first pass spends its four minutes on
-// them: #7 to #13 each meet their own bound at 30 s, and the end of the reads cuts #14. #15 lists at
-// once and is not reached. Fails at the commit before this change: the second pass tries #7 to #14
-// again first, in number order, and #15 stays unread.
+// request of its part (passFileHeads) whose read never failed at its head, so lists GitHub never
+// answers within the bound cannot hold the front of every pass; a list the end of the file reads
+// cut keeps its place. Every pull request here is approved with its checks passed, so all are one
+// part. The repository's read takes 9 s, a second for each pull request's checks. #7 to #14 list
+// 30 pages of five seconds each, longer than windowFileReadTimeout, and the first pass spends its
+// four minutes on them: #7 to #13 each meet their own bound at 30 s, and the end of the reads cuts
+// #14. #15 lists at once and is not reached. Fails where a failed read keeps its place in number
+// order: the second pass tries #7 to #14 again first, and #15 stays unread.
 func TestACutFileReadGoesBehindThePullRequestsNotYetTried(t *testing.T) {
 	t.Parallel()
 	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 15, 5*time.Second, 7, 8, 9, 10, 11, 12, 13, 14)
@@ -285,6 +286,43 @@ func TestACutFileReadGoesBehindThePullRequestsNotYetTried(t *testing.T) {
 		t.Fatalf("the second pass failed: %v", err)
 	}
 	requireSlowFilesRead(t, r, "the second pass", "acme/widgets", []int{15}, []int{7, 8, 9, 10, 11, 12, 13, 14})
+}
+
+// A pull request whose readiness answers its code owners unread has its changed files read before
+// those whose owners decide nothing yet, so a backlog of lower-numbered lists cannot keep its
+// readiness unread. #7 to #15 are all approved. #7 to #14 failed their required check, which
+// decides their readiness whatever their owners, and each lists 30 pages of five seconds, so the
+// eight take the pass's four minutes; #15's checks passed, and it changes no owned file. Fails where
+// the pass reads in number order alone: the end of the reads comes before #15, whose code owners
+// stay unread.
+func TestAnApprovedPullRequestWithNoOwnedFileIsJudgedAheadOfTheBacklog(t *testing.T) {
+	t.Parallel()
+	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 15, 5*time.Second, 7, 8, 9, 10, 11, 12, 13, 14)
+	red := cistore.State{Generation: 1, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "failure"}}}
+	ci := windowKeyedCI{cistore.Key("acme", "widgets", "15", "head-15"): windowGreenRecord}
+	for n := 7; n <= 14; n++ {
+		ci[cistore.Key("acme", "widgets", fmt.Sprint(n), fmt.Sprintf("head-%d", n))] = red
+	}
+	r.ci = ci
+	g.mu.Lock()
+	g.files[15] = []any{file("README.md", "")}
+	g.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the pass failed: %v", err)
+	}
+	s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 15 })
+	if i < 0 {
+		t.Fatal("the snapshot holds no #15")
+	}
+	p := s.PullRequests[i]
+	requireOwners(t, "#15 after the pass", p, mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}, nil, false)
+	if ready := mergewindow.Ready(p, s.RequiredChecks, s.ApprovalCheck); !ready.Ready || ready.Unread != "" {
+		t.Fatalf("#15 is %+v after the pass; want it ready, approved with no owned file changed", ready)
+	}
 }
 
 // The file reads have time of their own, which the repositories' reads cannot use up: when the

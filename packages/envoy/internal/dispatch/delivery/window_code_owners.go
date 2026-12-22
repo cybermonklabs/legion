@@ -37,9 +37,8 @@ const (
 	// about 0.8 s each, 24 s with the read that confirms its head. It is below windowFileReadsLeast,
 	// the least time a pass's file reads have, so the first read of every pass meets its own bound
 	// before their end: a list that never fits, such as 300 pages of 10 files or pages GitHub answers
-	// slowly, then records its failed read (merge_window_file_failures) and goes behind the pull
-	// requests whose read never failed at their head, rather than taking the whole of the file
-	// reads' time in every pass.
+	// slowly, then records its failed read (merge_window_file_failures), and from the next pass on
+	// goes behind the pull requests of its part (passFileHeads) whose read never failed at their head.
 	windowFileReadTimeout = 30 * time.Second
 )
 
@@ -158,10 +157,16 @@ func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time
 
 // passFileHeads chooses the pull requests of full whose changed files a pass reads: each the window
 // reads (ReadWindow) with none recorded at its head and base, at most windowFileReads of them,
-// where full's recorded rules require a code owner's review in review mode; first those whose own
-// read never failed at that head and base, in number order, then the least recently failed
-// (merge_window_file_failures). A pull request the end of the reads leaves unread keeps its code
-// owners unread until a later read, and its place.
+// where full's recorded rules require a code owner's review in review mode. First come those whose
+// readiness (mergewindow.Ready) answers their code owners unread, such as an approved pull request
+// whose required checks passed: their readiness stays unread until the window reads their files,
+// while the others' files decide nothing yet, and a backlog of those would otherwise take the
+// reads' time. Within each part, first those whose own read never failed at that head and base, in
+// number order, then the least recently failed (merge_window_file_failures). A failed read of the
+// first part stays ahead of the second part, so a read that failed once, as on a gateway timeout,
+// is tried again before any list of the second part rather than behind all of them; a pull request
+// of the second part moves to the first once its readiness waits on its owners. A pull request the
+// end of the reads leaves unread keeps its code owners unread until a later read, and its place.
 func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windowRepo, []PullRequestHead, error) {
 	repo, err := settingRepo(full)
 	if err != nil {
@@ -191,17 +196,29 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 	}); err != nil {
 		return repo, nil, err
 	}
-	var unread []PullRequestHead
+	reviews := windowReviewsOf(read)
+	var required []string
+	if read.Repository != nil {
+		required = read.Repository.RequiredChecks
+	}
+	var waiting, rest []PullRequestHead
 	for _, p := range read.PullRequests {
-		if !p.filesRead {
-			unread = append(unread, p.Head)
+		switch {
+		case p.filesRead:
+		case mergewindow.Ready(reviews(windowPullRequest(p), p), required, read.ApprovalCheck).Fact == mergewindow.UnreadCodeOwners:
+			waiting = append(waiting, p.Head)
+		default:
+			rest = append(rest, p.Head)
 		}
 	}
 	// The zero time, no failed read at that head and base, sorts first; ReadWindow answers in number
 	// order, which the stable sort keeps among equals.
-	slices.SortStableFunc(unread, func(a, b PullRequestHead) int {
+	byFailure := func(a, b PullRequestHead) int {
 		return failed[at{a.Number, a.HeadSHA, a.BaseRef}].Compare(failed[at{b.Number, b.HeadSHA, b.BaseRef}])
-	})
+	}
+	slices.SortStableFunc(waiting, byFailure)
+	slices.SortStableFunc(rest, byFailure)
+	unread := append(waiting, rest...)
 	return repo, unread[:min(len(unread), windowFileReads)], nil
 }
 
@@ -360,8 +377,8 @@ func (r *WindowReconcile) readCodeOwnersFile(ctx context.Context, repo windowRep
 // read takes at most windowFileReadTimeout; one it cuts short records no list. capped is whether it
 // recorded the list as unread. A read that fails on its own, its bound among the reasons but neither
 // a rate limit nor the end of outer, records its failure at head's head and base
-// (merge_window_file_failures), which puts that pull request behind those whose read never failed
-// there (passFileHeads).
+// (merge_window_file_failures), which puts that pull request behind those of its part whose read
+// never failed there (passFileHeads).
 func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, head PullRequestHead) (capped bool, err error) {
 	ctx, cancel := r.clock.WithTimeout(outer, windowFileReadTimeout)
 	defer cancel()
