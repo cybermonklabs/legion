@@ -208,6 +208,38 @@ func TestDispatchChildrenReadsEveryProject(t *testing.T) {
 	})
 }
 
+func TestTheHierarchyWaitKeepsOrdinaryChildrenButNotSelectedBindings(t *testing.T) {
+	t.Parallel()
+	st, root := migratedStore(t), issueFixture("LEGION-800")
+	const child, view, ordinary = "LEGION-801", "LEGION-802", "LEGION-803"
+	ctx, records := t.Context(), NewStore()
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, root))
+		for _, key := range []string{child, view, ordinary} {
+			must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: key, Project: root.Project, Seq: 1,
+				Status: Carry("todo"), Parent: Carry(root.Key)}))
+		}
+		version := PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 1,
+			ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
+		putPlan(t, tx, version, []PlanTask{
+			{Issue: root.Key, Generation: root.Generation, Task: "child", BlockID: "block-child", Owner: "architect", PlanVersion: 1, State: TaskWaiting},
+			{Issue: root.Key, Generation: root.Generation, Task: "inline", BlockID: "block-inline", Owner: "architect", PlanVersion: 1, State: TaskWaiting},
+		}, nil)
+		must(t, records.PutSubWorkflows(ctx, tx, root.Key, root.Generation, []SubWorkflow{
+			{Issue: root.Key, Child: child, Generation: root.Generation, Task: "child", Owner: "architect", Revision: 1},
+		}))
+		must(t, records.PutSubWorkflowBinding(ctx, tx, root.Key, root.Generation, "inline", view, 1))
+
+		children, err := records.DispatchChildren(ctx, tx, []string{root.Key})
+		must(t, err)
+		waits, err := OpenChildWaits(ctx, tx, records, root.Project, []Issue{root}, children, nil)
+		must(t, err)
+		if got := waits[root.Key].Open; len(got) != 1 || got[0].Key != ordinary {
+			t.Fatalf("ordinary hierarchy wait holds %v, want only %s; its bound task and view are not separate waits", got, ordinary)
+		}
+	})
+}
+
 // Each value keeps the sequence of the reading that wrote it, not the row's: a reading that does
 // not carry the parent leaves it at its own older sequence, so a reading between the two replaces
 // the parent alone, and the row's sequence stays the highest it took.
