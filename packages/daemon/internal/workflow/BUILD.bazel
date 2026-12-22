@@ -428,6 +428,7 @@ go_test(
         "plan_experiment_test.go",
         "plan_give_test.go",
         "plan_key_names_test.go",
+        "plan_link_review_linger_test.go",
         "plan_merge_passed_test.go",
         "plan_node_join_test.go",
         "plan_node_tasks_test.go",

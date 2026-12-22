@@ -14,7 +14,6 @@ import (
 // Using the issue's phase refuses a's report while b implements. Keeping that
 // phase gate only for the wait omits a's recorded defect from close-wait.md.
 // After both merge, using the issue's completion debt lets a report on b's debt.
-// Separate stored claims let the last control distinguish those two debts.
 func TestAMergerReportsOnItsOwnTasksMerge(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -33,6 +32,7 @@ func TestAMergerReportsOnItsOwnTasksMerge(t *testing.T) {
 		return records.DeletePlan(ctx, tx, waitRoot, waitGeneration)
 	})
 	merge := record.TaskPlace{Kind: record.PlaceMerge}
+	const aEntry, bEntry int64 = 1, 2
 	seedTasks(t, rig.pool, waitRoot, waitGeneration,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: merge},
 		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskRunning, place: stepPlace(1)})
@@ -58,6 +58,9 @@ func TestAMergerReportsOnItsOwnTasksMerge(t *testing.T) {
 			if err := records.MoveTask(ctx, tx, id, merge, record.TaskRunning); err != nil {
 				return err
 			}
+			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: token, StepTask: task}); err != nil {
+				return err
+			}
 			started := rig.now
 			_, err := records.StartRun(ctx, tx, id, merge, record.RunStart{Claim: token, StartedAt: started,
 				Entry: record.RunEntry{Entry: entry, Task: prompt, Given: prompt},
@@ -79,8 +82,29 @@ func TestAMergerReportsOnItsOwnTasksMerge(t *testing.T) {
 		}
 		return got.Defect.Defect
 	}
+	wantOwed := func(at phase.Phase, wantA, wantB int64) {
+		t.Helper()
+		if got := rig.issue(waitRoot).Phase; got != at {
+			t.Fatalf("issue stands in %s, want %s", got, at)
+		}
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			stored, err := records.Plan(ctx, tx, waitRoot, waitGeneration)
+			if err != nil {
+				return err
+			}
+			a, hasA := stored.TaskOf("a")
+			b, hasB := stored.TaskOf("b")
+			if !hasA || !hasB {
+				t.Fatal("plan must hold both tasks")
+			}
+			if a.MergerOwedEntry != wantA || b.MergerOwedEntry != wantB {
+				t.Fatalf("tasks a and b owe entries %d and %d, want %d and %d", a.MergerOwedEntry, b.MergerOwedEntry, wantA, wantB)
+			}
+			return nil
+		})
+	}
 
-	startMerge("a", mergerClaim, 1, "Merge pull request #42.")
+	startMerge("a", mergerClaim, aEntry, "Merge pull request #42.")
 	if issue := rig.issue(waitRoot); issue.Phase != phase.Implementing || len(issue.CloseWait) != 0 {
 		t.Fatalf("before the first report the issue stands in %s with wait %s, want implementing with no stored wait", issue.Phase, issue.CloseWait)
 	}
@@ -91,24 +115,21 @@ func TestAMergerReportsOnItsOwnTasksMerge(t *testing.T) {
 
 	mustTake(t, "merge a's pull request", rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitRootNumber,
 		MergeSHA: waitRootMerge, HeadSHA: headOne, MergedAt: rig.now}))
-	if issue := rig.issue(waitRoot); issue.Phase != phase.Implementing || !issue.MergerCompletionOwed {
-		t.Fatalf("after a merges, issue stands in %s with completion owed = %t, want implementing with a's debt", issue.Phase, issue.MergerCompletionOwed)
-	}
+	wantOwed(phase.Implementing, aEntry, 0)
 	wantRecorded(report(mergerClaim, headOne, "The retry omits its last error."))
+	if got := report(mergerB, headTwo, "The cache persists stale entries."); got.Refusal == nil || got.Refusal.Code != "DEFECT_BEFORE_LAST_STEP" || got.Defect != nil {
+		t.Errorf("b's report before its merge run = %+v, want DEFECT_BEFORE_LAST_STEP", got)
+	}
 
-	startMerge("b", mergerB, 2, "Merge pull request #44.")
+	startMerge("b", mergerB, bEntry, "Merge pull request #44.")
 	mustTake(t, "merge b's pull request", rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: bNumber,
 		MergeSHA: waitLaterMerge, HeadSHA: headTwo, MergedAt: rig.now}))
+	wantOwed(phase.Verifying, aEntry, bEntry)
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		owed, err := records.SetMergerOwed(ctx, tx, waitRoot, waitGeneration, "a", 0)
-		if err == nil && !owed {
-			t.Fatal("clearing a's debt also left b with no debt")
-		}
+		_, err := records.SetMergerOwed(ctx, tx, waitRoot, waitGeneration, "a", 0)
 		return err
 	})
-	if issue := rig.issue(waitRoot); issue.Phase != phase.Verifying || !issue.MergerCompletionOwed {
-		t.Fatalf("after both merge, issue stands in %s with completion owed = %t, want verifying with b's debt", issue.Phase, issue.MergerCompletionOwed)
-	}
+	wantOwed(phase.Verifying, 0, bEntry)
 	if got := report(mergerClaim, headOne, "The retry logs no attempts."); got.Refusal == nil || got.Refusal.Code != "DEFECT_CALLER_NOT_ALLOWED" || got.Defect != nil {
 		t.Errorf("a's report on b's debt = %+v, want DEFECT_CALLER_NOT_ALLOWED", got)
 	}

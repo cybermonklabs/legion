@@ -700,8 +700,13 @@ func (h heldLink) named() string {
 	return fmt.Sprintf("%s (linked on the issue; %s)", prName(h.link.Repo, h.link.Number), holds)
 }
 
-// A link alone does not add work to a stored plan. Both the move into verifying and the final
-// close use this set. Without a stored plan, the default workflow still counts its issue's links.
+func runNamesPullRequest(named []record.RunPullRequest, renames ghrepo.Renames, repo string, number int) bool {
+	return slices.ContainsFunc(named, func(pr record.RunPullRequest) bool {
+		return pr.Number == number && renames.Same(pr.Repo, repo)
+	})
+}
+
+// A link alone does not add work to an owner's plan. The default workflow still counts its links.
 func setHolds(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue string) ([]heldLink, error) {
 	links, err := store.PullRequestLinksOf(ctx, tx, issue)
 	if err != nil {
@@ -716,9 +721,7 @@ func setHolds(ctx context.Context, store record.Store, renames ghrepo.Renames, t
 	}
 	var holds []heldLink
 	for _, link := range links {
-		if planned && !slices.ContainsFunc(named, func(pr record.RunPullRequest) bool {
-			return pr.Number == link.Number && renames.Same(pr.Repo, link.Repo)
-		}) {
+		if planned && !runNamesPullRequest(named, renames, link.Repo, link.Number) {
 			continue
 		}
 		switch {

@@ -86,7 +86,7 @@ func TestOutboxForwardMergeReadUsesItsOwnTasksStanding(t *testing.T) {
 	var reads [2]record.ForwardMergeRead
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		for i, pr := range prs {
-			reads[i] = record.ForwardMergeRead{ID: "obs-" + pr.Task, Generation: pr.Generation, Task: pr.Task,
+			reads[i] = record.ForwardMergeRead{ID: "obs-" + pr.Task, Generation: uint64(pr.Generation), Task: pr.Task,
 				Repo: pr.Repo, Number: pr.Number, BaseBranch: pr.Base, From: "approved-" + pr.Task, Head: pr.HeadSHA}
 			pr.ForwardRead = &record.ForwardRead{ForwardMergeRead: reads[i]}
 			if err := records.PutPullRequest(ctx, tx, pr); err != nil {
@@ -156,7 +156,7 @@ func seedTaskPullReads(t *testing.T, pool *store.Pool, firstState record.TaskSta
 				return err
 			}
 			pr := openOn(86+i, branch, "head-"+task.Task)
-			pr.Task, pr.Base, pr.Generation = task.Task, "main", issue.Generation
+			pr.Task, pr.Base, pr.Generation = task.Task, "main", int64(issue.Generation)
 			if err := records.PutPullRequest(ctx, tx, pr); err != nil {
 				return err
 			}
@@ -188,7 +188,7 @@ func mergeBothTaskPulls(t *testing.T, pool *store.Pool, prs [2]record.PullReques
 	for i, pr := range prs {
 		if i != 0 {
 			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				task := storedTaskID(t, tx, records, pr.Issue, pr.Generation, pr.Task)
+				task := storedTaskID(t, tx, records, pr.Issue, uint64(pr.Generation), pr.Task)
 				if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
 					return err
 				}
