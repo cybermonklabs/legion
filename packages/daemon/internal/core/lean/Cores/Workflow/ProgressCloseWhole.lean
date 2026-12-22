@@ -260,7 +260,7 @@ theorem enterAgent_keeps {y : State} {at_ : Core.Time} {ti : Nat} {T : Task} {st
       · exact Or.inl rfl
       · exact Or.inr rfl
     have hmv : CloseMoved (y.tasks.getD ti default) { y.tasks.getD ti default with state } :=
-      Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, id⟩, Or.inl hrun,
+      Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, id⟩, Or.inl hrun,
         Or.inr (Or.inr ⟨hstate, hmerge hph⟩)⟩
     obtain ⟨h1, h2⟩ := moved_set hmv
     have hl : (enterReady { s := y, effects := [], «at» := at_ } (y.tasks.getD ti default) stp claim mb c reason default
