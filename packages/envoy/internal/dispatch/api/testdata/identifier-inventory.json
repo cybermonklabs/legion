@@ -8217,7 +8217,7 @@
         "warningStatus": 409,
         "warningCode": "RESTORE_NOT_AVAILABLE"
       },
-      "noControl": "At B (da72fb0f; since main a1356b078d) restoreArtifact refuses every restore 409 RESTORE_NOT_AVAILABLE and writes nothing, after its actor read warns of the lone CR, and the key stores that refusal; W serves no restore (warningBuild absent), so no build accepts a control form.",
+      "noControl": "At B (main da72fb0f) restoreArtifact refuses every restore 409 RESTORE_NOT_AVAILABLE and writes nothing, after its actor read warns of the lone CR, and the key stores that refusal; W serves no restore (warningBuild absent), so no build accepts a control form.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -8335,7 +8335,7 @@
         "warningStatus": 409,
         "warningCode": "RESTORE_NOT_AVAILABLE"
       },
-      "noControl": "At B (da72fb0f; since main a1356b078d) restoreArtifact refuses every restore 409 RESTORE_NOT_AVAILABLE and writes nothing, after its actor read warns of the lone CR, and the key stores that refusal; W serves no restore (warningBuild absent), so no build accepts a control form.",
+      "noControl": "At B (main da72fb0f) restoreArtifact refuses every restore 409 RESTORE_NOT_AVAILABLE and writes nothing, after its actor read warns of the lone CR, and the key stores that refusal; W serves no restore (warningBuild absent), so no build accepts a control form.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -13962,7 +13962,7 @@
         "warningStatus": 409,
         "warningCode": "RESTORE_NOT_AVAILABLE"
       },
-      "noControl": "At B (da72fb0f; since main a1356b078d) restoreArtifact refuses every restore 409 RESTORE_NOT_AVAILABLE and writes nothing, after its actor read warns of the lone CR, and the key stores that refusal; W serves no restore (warningBuild absent), so no build accepts a control form.",
+      "noControl": "At B (main da72fb0f) restoreArtifact refuses every restore 409 RESTORE_NOT_AVAILABLE and writes nothing, after its actor read warns of the lone CR, and the key stores that refusal; W serves no restore (warningBuild absent), so no build accepts a control form.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [],
@@ -14302,7 +14302,7 @@
         "warningStatus": 409,
         "warningCode": "RESTORE_NOT_AVAILABLE"
       },
-      "noControl": "At B (da72fb0f; since main a1356b078d) restoreArtifact refuses every restore 409 RESTORE_NOT_AVAILABLE and writes nothing, after its actor read warns of the lone CR, and the key stores that refusal; W serves no restore (warningBuild absent), so no build accepts a control form.",
+      "noControl": "At B (main da72fb0f) restoreArtifact refuses every restore 409 RESTORE_NOT_AVAILABLE and writes nothing, after its actor read warns of the lone CR, and the key stores that refusal; W serves no restore (warningBuild absent), so no build accepts a control form.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [],
