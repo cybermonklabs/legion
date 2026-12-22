@@ -850,7 +850,7 @@ func TestReconcileReadsAMergedHeadItReJudgedOnlyOnce(t *testing.T) {
 		})
 	})
 	fake.handle("GET /repos/acme/gadgets/pulls/61/commits", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{})
+		mustEncode(t, w, headCommitJSON(sha))
 	})
 
 	// A row stored before this build: merged, credited to nobody, stamped read, and judged by
@@ -1010,9 +1010,10 @@ func TestAReconcilePassRunsTheCloseAfterTheHeadRefresh(t *testing.T) {
 					})
 				},
 				// The title names the issue, but a commit trailer would outrank it, so the refresh
-				// reads the commit messages first. The empty page leaves the title to decide.
+				// reads the commit messages first. Its one commit names no issue, which leaves the
+				// title to decide.
 				"GET /repos/acme/widgets/pulls/56/commits": func(w http.ResponseWriter, _ *http.Request) {
-					mustEncode(t, w, []any{})
+					mustEncode(t, w, headCommitJSON(freshSHA))
 				},
 			})
 			var calls []time.Time

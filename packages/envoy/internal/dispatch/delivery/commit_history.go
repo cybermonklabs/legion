@@ -19,11 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 )
 
-// historyCaller is the caller kind of every call to GitHub a pull request's history read makes
-// (githubrate.WithCaller): its commit list's pages, its read of the pull request and its
-// comparison's pages, beneath whichever caller asked for the history, so the rate reading and
-// envoy_dispatch_github_requests_total count history reads apart, and the request line counts them
-// as github_history_calls (accesslog.HistoryCaller).
+// historyCaller is the caller kind of each request a pull request's history read sends GitHub
+// for its pages (githubrate.WithCaller): each try of its commit list's pages, of the read of the
+// pull request it makes itself and of its comparison's pages, beneath whichever caller asked for
+// the history, so the rate reading and envoy_dispatch_github_requests_total count those apart, and
+// the line of the request a read is part of counts them as github_history_calls
+// (accesslog.HistoryCaller). The installation token its pages wait for is asked outside this kind
+// (fetchCommitMessagesWithToken).
 const historyCaller = accesslog.HistoryCaller
 
 // errHistoryTooLong is the comparison's answer for a history past maxHistoryCommits
@@ -34,9 +36,12 @@ var errHistoryTooLong = githubapp.PageLimitError((maxHistoryCommits + comparePag
 var errCommitListIncomplete = errors.New("the pull request's commits do not add up to its whole history")
 
 // commitListIncompleteError is a history read whose answers do not add up to pull request
-// Number's whole history: GitHub counts Want commits between Base and Head, and Got is what the
-// read that did not agree found (Reason says which). Final is a pull request that is not open,
-// whose base and head do not move again, so the same read meets the same answers.
+// Number's whole history: GitHub counts Want commits between Base and Head, -1 where the read
+// holds no count, and Got is what the read that did not agree found (Reason says which). Final is
+// a pull request the read found not open: a merged one's base and head do not move again, and a
+// closed one's do not while it stays closed, so the same read meets the same answers until a
+// reopen. A short commit list that ends at another head than the caller's is not final, since a
+// later read of the pull request names its new head.
 type commitListIncompleteError struct {
 	Number     int
 	Want, Got  int
@@ -46,6 +51,9 @@ type commitListIncompleteError struct {
 }
 
 func (e *commitListIncompleteError) Error() string {
+	if e.Want < 0 {
+		return fmt.Sprintf("the history of PR #%d at %s...%s is incomplete: %s (the read found %d)", e.Number, e.Base, e.Head, e.Reason, e.Got)
+	}
 	return fmt.Sprintf("the history of PR #%d at %s...%s is incomplete: %s (GitHub counts %d commits, the read found %d)",
 		e.Number, e.Base, e.Head, e.Reason, e.Want, e.Got)
 }
@@ -68,9 +76,10 @@ type pullHistory struct {
 	open       bool
 }
 
-// historyOf is what payload, GitHub's answer for one pull request, says of its history. A caller
-// that holds only the list form of a pull request (a commit's pull requests), which carries no
-// count, holds none of it.
+// historyOf is what payload, GitHub's answer for one pull request, says of its history. The list
+// form of a pull request (a commit's pull requests) carries its base and head but no count, so a
+// caller that holds only that form passes no pull (payloadRead), and the history read reads the
+// pull request where it needs the count.
 func historyOf(payload pullRequestPayload) pullHistory {
 	return pullHistory{commits: payload.Commits, base: payload.Base.SHA, head: payload.Head.SHA, open: payload.State == "open"}
 }
@@ -79,8 +88,8 @@ func historyOf(payload pullRequestPayload) pullHistory {
 // asks of it.
 type historyOptions struct {
 	// head is the head commit the caller holds the pull request at, "" where it holds none: the
-	// key the request's memo keeps the read under (CommitMessageReads), and the head a read of the
-	// pull request must still answer.
+	// key the request's memo keeps the read under (CommitMessageReads), and the head a commit list
+	// under pullRequestCommitListCap must end at and a read of the pull request must still answer.
 	head string
 	// base is the base commit the caller holds the pull request at, "" where it holds none: with
 	// head, the key the process's memo of whole histories answers the read under before any page
@@ -97,22 +106,29 @@ type historyOptions struct {
 	reserve func(pagesLeft int) error
 	// bound, where set, is the deadline of the read's own (the intake's, intakeTuning.historyTimeout).
 	bound func(context.Context) (context.Context, context.CancelFunc)
-	// memo is the process's memo of whole histories (Attributor.WithCommitHistories), nil for an
-	// Attributor that holds none, whose reads read every time.
+	// memo is the process's memo of whole histories (Attributor.WithCommitHistories), nil where
+	// the Attributor holds none: then no memo of whole histories answers the read.
 	memo *CommitHistories
 	// fills is whether a whole history this read validates through a comparison fills memo: a
 	// writer's read. The zero value fills nothing.
 	fills bool
-	// logger, where set, is where the read writes one line of the calls it made (historyReadMessage):
-	// the Delivery reads set it, and the results reads, which the request line counts
-	// (accesslog's github_history_calls), leave it nil.
+	// logger, where set, is where the read writes one line of the pages it counts
+	// (historyReadMessage; fetchCommitMessagesWithToken says what it counts): the Delivery reads set
+	// it, and so does a recorded result's read-through (POST /results), whose nil memo sends the line
+	// to slog.Default(). The results reads leave it nil: a request's line counts their requests, each
+	// try, as github_history_calls, and the merge bot's gate reads, which have no request, count them
+	// on no line.
 	logger *slog.Logger
 }
 
-// historyReadMessage is the line a Delivery read whose attribution needs a history writes of it
-// (historyOptions.logger), whoever answers it: GitHub, the process's memo or the intake's memo of
-// its last read, with the repository, the number, the calls the read made and whether the history
-// is whole.
+// historyReadMessage is the line a read with no request's memo writes where its attribution needs
+// a history (historyOptions.logger): a Delivery read's, through its caller's logger, and a
+// recorded result's read-through's, through slog.Default(). It is written whoever answers the
+// read, GitHub, the process's memo or the intake's memo of its last read, and names the
+// repository, the number, the pages the read counts as calls (fetchCommitMessagesWithToken: a page
+// once however many tries, where github_history_calls counts each try) and whether the history is
+// whole. Where a stored row's keys stand in before any history read (readCommitPulls), none is
+// written.
 const historyReadMessage = "dispatch delivery: a pull request's history was read"
 
 // commitHistoryMemoFloor is the least the process's memo of whole histories holds, and its bound
@@ -123,9 +139,11 @@ const historyReadMessage = "dispatch delivery: a pull request's history was read
 // (NewCommitHistories).
 const commitHistoryMemoFloor = 64 << 20
 
-// commitHistoryReadBytes bounds one history the memo keeps: a history whose messages pass it is
-// read from GitHub at each read. At 451 bytes a commit, as measured, a history of
-// maxHistoryCommits takes 4.5 MB, so the memo keeps every history a read takes whole.
+// commitHistoryReadBytes bounds one history the memo keeps: a history whose messages and their
+// string headers pass it is not kept, so no later read takes it from the memo. At 451 bytes a
+// commit, as measured, a history of maxHistoryCommits takes 4.5 MB, so the memo keeps every
+// history of that measured size; one whose messages average more than about 1.6 KB a commit at
+// maxHistoryCommits, or that holds 256 messages at GitHub's 65,536-character cut, passes it.
 const commitHistoryReadBytes = 16 << 20
 
 // commitHistoryEntryBytes is what one kept history costs beside its messages (its key, the map's
@@ -140,12 +158,25 @@ const (
 // through a comparison (fetchCommitMessagesWithToken): each one's messages, oldest first, by the
 // repository, lowercased, and the base and head commits the comparison was made between, which fix
 // those messages. cmd/dispatch makes one and gives it to each Attributor it builds
-// (Attributor.WithCommitHistories), the API's among them, so a history one request or pass read
-// answers a later read of the same base and head with no call. It holds answers and never a read
-// under way, so no read waits on another's. Only a writer's whole read fills it (historyOptions.fills),
-// never a read-only caller's, and never a read that was cancelled, failed, capped or did not add
-// up. It drops the history it kept longest ago first once it holds more than its bound, and keeps
-// no history past its bound on one history. A nil memo holds nothing.
+// (Attributor.WithCommitHistories), the API's among them. A history read reads it with no call,
+// before any page, where its caller holds the pull request's base and head; where the caller holds
+// no base, as the intake's head write does, the read asks for the commit list and, where the list
+// does not decide, the pull request first, and reads the memo only once it would take the
+// comparison, before any page of it. It holds answers and never a read under way, so no read waits
+// on another's.
+//
+// Each whole read through a comparison but a read-only caller's fills it with that history
+// (historyOptions.fills), unless the history passes its bound on one history
+// (commitHistoryReadBytes): a writer's results read, a recorded result's read-through, an
+// intake's, the reconcile's, the merge window reconcile's and the close step's. It fills from no
+// read that was cancelled, failed, capped or did not add up, and from no history a commit list
+// held whole with no comparison. It drops the history it kept longest ago first once it holds more
+// than its bound. A nil memo holds nothing.
+//
+// No credit this build stores rests on a commit list GitHub cut: a history the read cannot take
+// whole leaves the credit incomplete, unless the keys of the pull request's stored whole read at
+// the same head and base branch stand in for it (storedHistory.keysFor). A record of the release
+// before may rest on such a list.
 type CommitHistories struct {
 	mu        sync.Mutex
 	held      map[commitHistoryKey]*list.Element
@@ -237,10 +268,11 @@ func (m *CommitHistories) keep(repoFull, base, head string, messages []string) {
 	}
 }
 
-// HistoryStop is what a history read the results read's history deadline stopped had made
-// (WithHistoryDeadline): the pull request it read, the head its caller held it at, the calls it
-// made, the pages of its comparison it had not read, -1 where page 1 had not answered so none is
-// known, and the time its calls waited on GitHub.
+// HistoryStop is what a history read a history deadline stopped had made (WithHistoryDeadline: the
+// results read's, whose report writes it, and a recorded result's read-through's, which reports
+// none): the pull request it read, the head its caller held it at, the pages it counts (Calls,
+// fetchCommitMessagesWithToken), the pages of its comparison it had not read, -1 where page 1 had
+// not answered so none is known, and the time its tries waited on GitHub, summed.
 type HistoryStop struct {
 	Repo       string
 	Number     int
@@ -265,7 +297,9 @@ type historyDeadline struct {
 // history read on it stops once stop ends, with stop's cause, which its error unwraps to, and tells
 // report what it had made (HistoryStop) where report is not nil. Every other read on ctx goes on
 // as it would. A read that stops this way while its caller still waits is incomplete and
-// unanswered: commitReadRefusedForGood does not count it, so the reconcile reads it again.
+// unanswered: commitReadRefusedForGood does not count it, so a writer's write leaves the row
+// incomplete and unread for the reconcile to read again, unless a stored row's keys stand in for
+// the history (headStandIn); a read-only caller's stores nothing.
 func WithHistoryDeadline(ctx, stop context.Context, report func(HistoryStop)) context.Context {
 	return context.WithValue(ctx, historyDeadlineKey{}, &historyDeadline{stop: stop, report: report})
 }
@@ -288,16 +322,14 @@ type historyStoppedError struct {
 }
 
 func (e *historyStoppedError) Error() string {
-	return fmt.Sprintf("the history read of %s PR #%d stopped at its deadline after %d calls: %v", e.stop.Repo, e.stop.Number, e.stop.Calls, e.cause)
+	return fmt.Sprintf("the history read of %s PR #%d stopped at its deadline after %d pages: %v", e.stop.Repo, e.stop.Number, e.stop.Calls, e.cause)
 }
 
 func (e *historyStoppedError) Unwrap() error { return e.cause }
 
-// historyMeterKey is the key of the meter a history read under a deadline counts its calls' time
-// on (askGitHubPage).
 type historyMeterKey struct{}
 
-// historyMeter is the time the calls of one history read waited on GitHub, for its HistoryStop.
+// historyMeter is the time the tries of one history read waited on GitHub, for its HistoryStop.
 type historyMeter struct {
 	waited atomic.Int64
 }
@@ -308,7 +340,7 @@ func historyMeterOf(ctx context.Context) *historyMeter {
 	return meter
 }
 
-// add counts one call's time; a nil meter counts nothing.
+// add counts one try's time; a nil meter counts nothing.
 func (m *historyMeter) add(spent time.Duration) {
 	if m != nil {
 		m.waited.Add(int64(spent))
@@ -327,48 +359,67 @@ func fetchCommitMessages(ctx context.Context, waits pageClock, client *githubapp
 	return messages, err
 }
 
-// comparePagesWidth is how many of a comparison's pages after page 1 a history read asks at once on
-// a context that carries no call slots: the reconcile's and the intakes'. Eight read
-// maxHistoryCommits' 40 pages as page 1 and five rounds: at 1.37 s a page, the slowest GitHub has
-// answered, the longest history a read takes costs some 14 s with its commit list and its pull
-// request, inside the intake's history deadline (intakeTuning.historyTimeout), where one page after
-// another costs about a minute.
-const comparePagesWidth = 8
-
 // comparePagesWide is how many of a comparison's pages after page 1 a history read on ctx asks at
 // once: the cap of the call slots ctx carries (WithCallSlots), past which a page would only wait for
-// one of its read's own calls, and comparePagesWidth where it carries none.
+// one of its read's own calls; else the width ctx carries (withHistoryWidth); else one, as for the
+// reconcile's reads, a recorded result's read-through (POST /results), and the merge window's
+// reconcile and the close step (freshPullRequestHead). At one page at a time, where GitHub serves
+// a comparison 250 commits a page (comparePageSize), maxHistoryCommits' 10,000 commits cost 44
+// calls one after another, about 60 s at 1.37 s a page, the slowest page #10241's reads measured,
+// inside the merge window pass's deadline (windowPassTimeout, 4 minutes).
 func comparePagesWide(ctx context.Context) int {
 	if slots, carries := ctx.Value(callSlotsKey{}).(callSlots); carries {
 		return cap(slots.limit)
 	}
-	return comparePagesWidth
+	if width, carries := ctx.Value(historyWidthKey{}).(int); carries {
+		return width
+	}
+	return 1
 }
 
 // fetchCommitMessagesWithToken is the one history read every caller makes: pull request number's
 // commit messages, oldest first, whole, or no messages and an error. Each page asks token for its
-// installation token, by readGitHubPage's rule, and waits between its tries on waits. It also
-// answers how many pages it asked GitHub for, of the list, the pull request and the comparison,
-// a failed one included, so a caller can count what a read cost (reconcileAttributionInputs' call
-// budget). Every call runs under historyCaller, under options.bound where it is set, and under the
-// history deadline ctx carries where it carries one (WithHistoryDeadline).
+// installation token, by readGitHubPage's rule, and waits between its tries on waits.
 //
-// GitHub's list of a pull request's commits holds its newest 250 at most and names no page after
-// them, so a list under pullRequestCommitListCap from a walk that maxCommitPages did not cap is
-// whole. Otherwise the read takes the pull request's count, base and head (options.pull, or a read
+// It also answers how many pages it set out to read, of the list, the pull request and the
+// comparison, so a caller can count what a read cost (reconcileAttributionInputs' call budget):
+// each page once its token is in hand, however many tries it then takes, a page that failed and
+// one cut before its first try among them, and neither a page whose token mint failed nor a read
+// of the pull request another caller's read answered (CommitMessageReads.pullRequest). Delivery's
+// history line (historyReadMessage) and HistoryStop count the same; a request's line counts each
+// try instead (accesslog's github_history_calls).
+//
+// Each try of its pages runs under historyCaller, under options.bound where it is set, and under
+// the history deadline ctx carries where it carries one (WithHistoryDeadline). The installation
+// token each page waits for is asked on the caller's context, outside all three: a mint the read
+// starts sends its POST with the caller's kind, under the GitHub deadline that context carries
+// where it carries one (mintToken); the installation lookup and the grant read a mint waits on are
+// fetches the client shares, which keep the context of the caller that started them; and a cached
+// token sends nothing.
+//
+// GitHub's REST documentation says its list of a pull request's commits holds 250 at most, so a
+// list under pullRequestCommitListCap from a walk that maxCommitPages did not cap is whole where
+// it ends at the caller's head (options.head), or the caller holds none, and a
+// *commitListIncompleteError that is not Final where the caller holds a head it does not end at.
+// A longer or capped list takes the pull request's count, base and head (options.pull, or a read
 // of the pull request through options.reads), and a list as long as that count, ending at that
 // head, is whole. Past that, the history is the comparison of base...head, its pages after page 1
-// asked side by side (comparePagesWide), accepted only where page 1's total is the count (checked
+// asked comparePagesWide at a time, accepted only where page 1's total is the count (checked
 // before any other page, so it costs one page), every page holds that total, the commits read are
-// that total, the last is the head and every listed commit is among them. Any miss is a
-// *commitListIncompleteError, and a comparison past maxHistoryCommits is errHistoryTooLong. A read
-// of the pull request whose head is not the caller's (options.head) is a miss too: the history read
-// is of another head than the one the caller writes.
+// that total, the last is the head and every listed commit is among them. A miss of the count, of
+// the head or of a listed commit is a *commitListIncompleteError, and so is a read of the pull
+// request whose head is not the caller's (options.head): the history read is of another head than
+// the one the caller writes. A later page whose total is not page 1's, and pages whose commits do
+// not add up to it, fail with CompareCommitList's own errors, which commitReadRefusedForGood does
+// not count; a comparison past maxHistoryCommits is errHistoryTooLong.
 //
-// The process's memo of whole histories (options.memo) answers the read with no call where it holds
-// the history between the pull request's base and head: before any page where the caller holds
-// both (options.base, options.head), and else once the read of the pull request names them, before
-// any page of the comparison. A whole comparison a writer's read validated fills it (options.fills).
+// The process's memo of whole histories (options.memo) answers the read where it holds the
+// history between the pull request's base and head: with no call, before any page, where the
+// caller holds both (options.base, options.head); and else once the commit list has not decided
+// and the pull request's count, base and head are known (options.pull, or the read of the pull
+// request), after the list's pages and that read and before any page of the comparison. A whole
+// comparison a writer's read validated fills it (options.fills). Which reads fill it, and why no
+// credit this build stores rests on a list GitHub cut, is CommitHistories'.
 func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, options historyOptions) (messages []string, calls int, err error) {
 	repoFull := owner + "/" + repo
 	if options.logger != nil {
@@ -415,6 +466,10 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 		return nil, calls, err
 	}
 	if !capped && len(list) < pullRequestCommitListCap {
+		if options.head != "" && (len(list) == 0 || list[len(list)-1].SHA != options.head) {
+			return nil, calls, &commitListIncompleteError{Number: number, Want: -1, Got: len(list), Base: options.base, Head: options.head,
+				Reason: "the commit list does not end at the head"}
+		}
 		return commitMessagesOf(list), calls, nil
 	}
 	pull := options.pull
@@ -427,7 +482,7 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 		history := historyOf(payload)
 		pull = &history
 	}
-	want := 0
+	want := -1
 	if pull.commits != nil {
 		want = *pull.commits
 	}
@@ -514,7 +569,8 @@ type historyKey struct {
 // number. Two commits of one read whose pull requests GitHub names as the same pull request at
 // the same head attribute it twice, and the second attribution takes the first's answer, whether
 // it read the messages or failed, rather than reading the history again: one read fetches each key
-// from GitHub once. A push between two of its reads is a new head, which reads the new head's
+// from GitHub once, but for a read whose caller went away first (below), which a caller waiting on
+// it reads again. A push between two of its reads is a new head, which reads the new head's
 // history. A results read attributes side by side, in its speculative reads
 // (api/results_comparison.go, comparisonReader.prefetchCommitPulls) and within one commit-pulls
 // read (readCommitPulls), so a caller of a key whose read is under way waits for that read's
@@ -529,20 +585,27 @@ type historyKey struct {
 // The reader makes one and drops it with its request, so what it holds reaches no other request.
 // What answers a later request is the process's memo of whole histories (CommitHistories), which
 // holds a whole history's messages and never a read under way or a failure, and which a read
-// through this memo fills only where Writer says so. Nil holds nothing and reads every time, which
-// every other caller of the attribution passes: the record-time read-through, the reconcile and
-// the intakes, but for an `edited` envelope that an intake's memo of its last commit read answers
-// (headCommitMessages.commitReads).
+// through this memo fills only where Writer says so. The commit keys of a pull request's stored
+// whole read answer one too, standing in for its history in the reads
+// docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md's "Read-only tokens" names
+// (storedHistory.keysFor). Nil holds nothing and reads every time, which every other caller of
+// the attribution passes: the record-time read-through, the reconcile, the merge window's
+// reconcile, the close step and the intakes, but for an `edited` envelope that an intake's memo of
+// its last commit read answers (headCommitMessages.commitReads).
 type CommitMessageReads struct {
 	// Writer is whether the request the memo holds the reads of writes what it reads (the
 	// comparison reader's, where its caller is not read-only): only a writer's whole read fills
 	// the process's memo of whole histories (CommitHistories), as a read-only caller's read stores
-	// nothing and keeps nothing after its request (branch.go, markSeen). The zero value fills
-	// nothing.
+	// nothing and keeps no answer of its own after its request (branch.go, markSeen). The zero
+	// value fills nothing.
 	Writer bool
-	// Logger is where the attributions that read through the memo write their lines: the results
-	// read's own (api's comparisonReader.log), which names its request's log_id. Nil, as in a memo
-	// a test builds as a literal, writes them to slog.Default(), as a nil memo does (logger).
+	// Logger is where the results routes' attributions through the memo write their lines
+	// (readCommitPulls, RefreshPullRequestHead and ReadPullRequestHead read it through logger): the
+	// results read's own (api's comparisonReader.log), which names the read's log_id, its request's
+	// or, for a merge bot gate read with no request, an id of the read's own (resultsLog). Nil, as in
+	// a memo a test builds as a literal, writes them to slog.Default(), as a nil memo given to those
+	// three does; the intake passes its own logger beside its memo of an edited envelope, and the
+	// reconcile and the merge window theirs beside a nil one.
 	Logger *slog.Logger
 	mu     sync.Mutex
 	reads  map[historyKey]*commitMessageRead
@@ -568,8 +631,9 @@ type pullRequestRead struct {
 	abandoned bool
 }
 
-// logger is where an attribution that reads through m writes its lines (Logger): slog.Default()
-// for a nil m and for one that carries none, read at each call, as slog.Info is.
+// logger is where the results routes' attributions through m write their lines (readCommitPulls,
+// RefreshPullRequestHead, ReadPullRequestHead): Logger, or slog.Default() for a nil m and for one
+// that carries none, read at each call, as slog.Info is.
 func (m *CommitMessageReads) logger() *slog.Logger {
 	if m == nil || m.Logger == nil {
 		return slog.Default()
@@ -583,7 +647,7 @@ func (m *CommitMessageReads) logger() *slog.Logger {
 // A read whose own ctx ended under it is no answer: m forgets it, and a caller that waited on it
 // reads the history again on its own ctx. The read fills the process's memo of whole histories
 // where m is a writer's (Writer). A nil m reads every time, and fills it where options say so.
-// Where options.logger is set, a caller m answers with no read writes its line too, of no call.
+// Where options.logger is set, a caller m answers with no read writes its line too, of no page.
 func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, options historyOptions) ([]string, error) {
 	if m == nil {
 		messages, _, err := fetchCommitMessagesWithToken(ctx, waits, client, token, owner, repo, number, options)
@@ -631,8 +695,8 @@ func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *
 // ReadError is the error of a read m holds of pull request number of repoFull's history, at any
 // head, that ended and failed, and nil where none did: a read whose caller went away is no answer,
 // and one still under way has none yet. The results read names it as the cause of a pull request
-// whose attribution that read left incomplete (api's comparisonReader), since the attribution
-// keeps no error of its own.
+// whose attribution that read left incomplete (api's comparisonReader), since the head row the
+// attribution answers carries the read's error only as the text of its stamp (incompleteRead).
 func (m *CommitMessageReads) ReadError(repoFull string, number int) error {
 	if m == nil {
 		return nil
@@ -665,9 +729,11 @@ func (m *CommitMessageReads) forget(drop func(), still func() bool) {
 }
 
 // pullRequest is pull request number of owner/repo as GitHub answers it (fetchPullRequestPayload,
-// under a token token answers) and the calls it made, read once for each key of m as read reads a
-// history: a later caller takes the first's answer, a read whose ctx ended under it is forgotten
-// and read again by a caller that waited on it, and a nil m reads every time.
+// under a token token answers) and the pages it counts: 1 where it read the pull request, however
+// many tries that took, and 0 where its token mint failed or another caller's read answered it.
+// It is read once for each key of m as read reads a history: a later caller takes the first's
+// answer, a read whose ctx ended under it is forgotten and read again by a caller that waited on
+// it, and a nil m reads every time.
 func (m *CommitMessageReads) pullRequest(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) (pullRequestPayload, int, error) {
 	fetch := func() (pullRequestPayload, int, error) {
 		current, err := token()

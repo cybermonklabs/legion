@@ -49,13 +49,14 @@ type mergeAnswer struct {
 	commit string
 }
 
-// mergeTimeFills is one results read's memo of the merged pull request rows it refreshed from
-// GitHub (refreshMerge), by the row's repository, lowercased, and number: listCheckResults makes it
-// before deriveCIResults, and the comparisonReader holds the same one (comparisonReader.fills), so
-// the read refreshes no row twice, whichever reader asked first. messages is the read's memo of
-// its commit-message reads (comparisonReader.messages), which a refresh pages a pull request's
-// commits through, so a refresh and a discovery of one read that name one pull request page its
-// commits once. log is the read's logger (comparisonReader.log).
+// mergeTimeFills is one results read's memo of the merged pull request rows it read again from
+// GitHub (recordRefresh: refreshMerge's and resolveUnproven's), by the row's repository,
+// lowercased, and number: listCheckResults makes it before deriveCIResults, and the
+// comparisonReader holds the same one (comparisonReader.fills), so the read refreshes no row
+// twice, whichever reader asked first. messages is the read's memo of its commit-message reads
+// (comparisonReader.messages), which a refresh pages a pull request's commits through, so a
+// refresh and a discovery of one read that name one pull request page its commits once. log is the
+// read's logger (comparisonReader.log).
 type mergeTimeFills struct {
 	refreshed map[mergeRow]refreshedMerge
 	readOnly  bool
@@ -72,26 +73,30 @@ type mergeRow struct {
 	number int
 }
 
-// refreshedMerge is a row as the store held it after a refresh: found is false where it holds no
-// merged row of it, a failed read of it included, and cause is why the refresh or the read of the
-// row after it failed, nil where neither did.
+// refreshedMerge is a row as the store held it after the read read it again (recordRefresh):
+// found is false where it holds no merged row of it, a failed read of it included, and causes is
+// why the read again of it failed and why the read of the row after it failed, each where it did,
+// none where neither did.
 type refreshedMerge struct {
-	pull  delivery.MergedPullRequest
-	found bool
-	cause *readCause
+	pull   delivery.MergedPullRequest
+	found  bool
+	causes []readCause
 }
 
 // fillMergeTimes reports whether rows, the merged pull request rows one read orders by when each
 // merged, can be ordered (ordered), and gives each row the time of its merge the read learned. A
 // set of fewer than two rows needs no order. A row with no time of merge is refreshed once
 // (refreshMerge) where the rule that last judged it is below this build's
-// (delivery.AttributionRuleVersion), since the reconcile will still offer it; a row the current rule
-// already offered and GitHub did not answer (delivery.MarkPullRequestHeadChecked) is not asked
-// again. A set holding a row that still has no time after that cannot be ordered, since the row
-// ordered last may have merged last, so no read names an older merge as the newest: the fill
-// stops there and refreshes no row after it, and answers why that row has no time (causes): its
-// refresh failed, or the current rule already read it (errNoMergeTime), naming the earlier read
-// that left the row so where the read did not refresh it itself (noMergeTime).
+// (delivery.AttributionRuleVersion), since the reconcile will still offer it, and answered from
+// the read's own refresh where resolveUnproven read it again. A row a write of the current rule
+// stamped read is not asked again, whatever left it with no time: a refresh GitHub refused
+// (delivery.MarkPullRequestHeadChecked), or a complete write that carried no time of merge, such
+// as an envelope's. A set holding a row that still has no time after that cannot be ordered, since
+// the row ordered last may have merged last, so no read names an older merge as the newest: the
+// fill stops there and refreshes no row after it, and answers why that row has no time (causes):
+// its read again in this read failed (refreshMerge, or resolveUnproven's of an unproven row), or
+// the read of the row after it, or the current rule already read it (errNoMergeTime), naming the
+// earlier read that left the row so where the read did not refresh it itself (noMergeTime).
 func (s *server) fillMergeTimes(ctx context.Context, fills *mergeTimeFills, rows []delivery.MergeTime) (ordered bool, causes []readCause) {
 	if len(rows) < 2 {
 		return true, nil
@@ -101,23 +106,22 @@ func (s *server) fillMergeTimes(ctx context.Context, fills *mergeTimeFills, rows
 		if row.MergedAt != nil {
 			continue
 		}
-		var cause *readCause
 		_, refreshed := fills.refreshed[mergeRowOf(row.Repo, row.Number)]
 		if refreshed || row.AttributionRule < delivery.AttributionRuleVersion {
 			learned := s.refreshMerge(ctx, fills, row.Repo, row.Number)
 			if row.MergedAt = learned.pull.MergedAt; row.MergedAt != nil {
 				continue
 			}
-			cause, refreshed = learned.cause, true
+			causes, refreshed = learned.causes, true
 		}
-		if cause == nil {
+		if len(causes) == 0 {
 			err := errNoMergeTime
 			if !refreshed {
 				err = s.noMergeTime(ctx, fills, row.Repo, row.Number)
 			}
-			cause = &readCause{key: causeKey{dependency: dependencyMergedPull, repo: row.Repo, number: row.Number}, err: err}
+			causes = []readCause{{key: causeKey{dependency: dependencyMergedPull, repo: row.Repo, number: row.Number}, err: err}}
 		}
-		return false, []readCause{*cause}
+		return false, causes
 	}
 	return true, nil
 }
@@ -144,12 +148,12 @@ func mergeRowOf(repo string, number int) mergeRow {
 
 // refreshMerge is pull request number of repo as the store holds it after one refresh from GitHub
 // in this read (delivery.Attributor.RefreshPullRequestHead), read back by its number
-// (delivery.MergedPullRequestOf) under the name the refresh writes it under, since the refresh
-// answers only whether it failed. A second ask in the same read answers from fills and asks GitHub
-// nothing. A refresh that failed leaves the row as it was, and a read that failed answers no row.
+// (recordRefresh), since the refresh answers only whether it failed or GitHub refused it. A second
+// ask in the same read answers from fills and asks GitHub nothing, as does a row resolveUnproven
+// read again. A refresh that failed leaves the row as it was, one GitHub refused leaves it
+// stamped read (delivery.MarkPullRequestHeadChecked), and a read that failed answers no row.
 func (s *server) refreshMerge(ctx context.Context, fills *mergeTimeFills, repo string, number int) refreshedMerge {
-	key := mergeRowOf(repo, number)
-	if learned, refreshed := fills.refreshed[key]; refreshed {
+	if learned, refreshed := fills.refreshed[mergeRowOf(repo, number)]; refreshed {
 		return learned
 	}
 	var refreshErr error
@@ -160,23 +164,40 @@ func (s *server) refreshMerge(ctx context.Context, fills *mergeTimeFills, repo s
 	} else {
 		refreshErr = s.deps.Attributor.RefreshPullRequestHead(ctx, s.deps.Store.Pool, s.deps.GitHub, s.deps.Events, fills.messages, repo, number, s.resultsNow())
 	}
-	var learned refreshedMerge
 	if refreshErr != nil {
 		fills.logger().Warn("dispatch: refresh a merged pull request a results read orders", "repo", repo, "number", number, "error", refreshErr)
-		learned.cause = &readCause{key: causeKey{dependency: dependencyPull, repo: repo, number: number}, err: refreshErr}
+	}
+	learned := s.recordRefresh(ctx, fills, repo, number, refreshErr)
+	fills.generation++
+	return learned
+}
+
+// recordRefresh records in fills pull request number of repo as the store holds it once this read
+// read it again from GitHub (refreshMerge, resolveUnproven), read back by its number under the
+// name the read again writes it under (delivery.MergedPullRequestOf), so no read of this request
+// reads it again. readErr is the read again's error: any error is a cause of the pull request's
+// read (dependencyPull), GitHub's refusal naming the read it refused where the row read back
+// holds that read's stamp (delivery.PullRequestRefused, delivery.MergedPullRequest.Incomplete),
+// and a read back that fails is a cause beside it.
+func (s *server) recordRefresh(ctx context.Context, fills *mergeTimeFills, repo string, number int, readErr error) refreshedMerge {
+	var learned refreshedMerge
+	if readErr != nil {
+		learned.causes = append(learned.causes, readCause{key: causeKey{dependency: dependencyPull, repo: repo, number: number}, err: readErr})
 	}
 	pull, found, err := delivery.MergedPullRequestOf(ctx, s.deps.Store.Pool, repo, number, *fills.answers)
 	if err != nil {
 		fills.logger().Warn("dispatch: read a refreshed merged pull request", "repo", repo, "number", number, "error", err)
-		learned.cause = &readCause{key: causeKey{dependency: dependencyMergedPull, repo: repo, number: number}, err: err}
+		learned.causes = append(learned.causes, readCause{key: causeKey{dependency: dependencyMergedPull, repo: repo, number: number}, err: err})
 	} else {
 		learned.pull, learned.found = pull, found
+		if found && delivery.PullRequestRefused(readErr) {
+			learned.causes[0].err = earlierReadErr(readErr, pull.Incomplete)
+		}
 	}
 	if fills.refreshed == nil {
 		fills.refreshed = map[mergeRow]refreshedMerge{}
 	}
-	fills.refreshed[key] = learned
-	fills.generation++
+	fills.refreshed[mergeRowOf(repo, number)] = learned
 	return learned
 }
 
@@ -225,9 +246,10 @@ func (c *comparisonReader) inMergeOrder(ctx context.Context, pulls []delivery.Me
 }
 
 // mergeSet is the merged pull requests of an issue in one repository, newest merge first
-// (mergesIn): read is false where the store's read failed, ordered false where the set cannot be
-// ordered by when each merged (fillMergeTimes), and causes is what its read met, which a later
-// answer of the memo meets again.
+// (mergesIn): read is false where the store's read failed or, in a read that names no commit, the
+// set holds an unproven merge (mergesIn); ordered is false where the set cannot be ordered by when
+// each merged (fillMergeTimes), and wherever read is false; and causes is what its read met, which
+// a later answer of the memo meets again.
 type mergeSet struct {
 	pulls   []delivery.MergedPullRequest
 	read    bool
@@ -250,10 +272,10 @@ func mergeRepoKey(repo string, linked bool) string {
 // (delivery.Attributor.MergeOfIssue), and for a linked one, the ones its external links name there
 // (delivery.Attributor.MergeIn), each set ordered by when each merged (inMergeOrder). In a read that
 // names no commit, a merge attributed to the issue whose credit no whole read proved, and which the
-// read's own read of it did not prove either (results_unproven.go), leaves the set unread: it may
-// be the issue's newest merge or no merge of the issue at all, so no branch, merge requirement or
-// order taken from the set stands. A read that failed, an unproven merge and a set that cannot be
-// ordered are met as causes at each answer of the set.
+// read's own read of it, where it made one, did not prove either (results_unproven.go), leaves the
+// set unread: it may be the issue's newest merge or no merge of the issue at all, so no branch,
+// merge requirement or order taken from the set stands. A read that failed, an unproven merge and a
+// set that cannot be ordered are met as causes at each answer of the set.
 func (c *comparisonReader) mergesIn(ctx context.Context, issueKey, repo string, linked bool) mergeSet {
 	key := [2]string{issueKey, mergeRepoKey(repo, linked)}
 	if set, memoized := c.mergeSets[key]; memoized {
@@ -370,8 +392,9 @@ func (c *comparisonReader) landingOf(ctx context.Context, repo, branch, merge st
 }
 
 // mergeCommitOf is pull's merge commit, and whether Dispatch holds one: a row that holds none is
-// refreshed from GitHub once per read (refreshMerge), and one GitHub's answer still names none for,
-// or whose refresh failed, has none, its cause met.
+// read again from GitHub once per read (refreshMerge, or resolveUnproven's read again of an unproven
+// merged row), and one whose read again or read back failed has none, each failure met as a cause;
+// errNoMergeCommit is met only where the read again answered and GitHub's answer names none.
 func (c *comparisonReader) mergeCommitOf(ctx context.Context, pull delivery.MergedPullRequest) (string, bool) {
 	if pull.MergeCommitSHA != "" {
 		return pull.MergeCommitSHA, true
@@ -380,8 +403,8 @@ func (c *comparisonReader) mergeCommitOf(ctx context.Context, pull delivery.Merg
 	if learned.found && learned.pull.MergeCommitSHA != "" {
 		return learned.pull.MergeCommitSHA, true
 	}
-	if learned.cause != nil {
-		c.met(*learned.cause)
+	if len(learned.causes) > 0 {
+		c.met(learned.causes...)
 	} else {
 		c.met(readCause{key: causeKey{dependency: dependencyMergedPull, repo: pull.Repo, number: pull.Number}, err: errNoMergeCommit})
 	}
@@ -390,8 +413,10 @@ func (c *comparisonReader) mergeCommitOf(ctx context.Context, pull delivery.Merg
 
 // holds is whether commit's history holds merge in repo, the repository of the commit, read once
 // per read of the results. A commit holds itself, and that costs no read; every other pair is
-// delivery's (delivery.Branches.CommitHolds), which keeps GitHub's answer for good. HoldUnknown is
-// met as a cause at each answer of it, with the error delivery answered beside it.
+// delivery's (delivery.Branches.CommitHolds), which keeps GitHub's answer for good where a
+// writer's read asked it and the store took it; a read-only caller's answer is kept for this read
+// alone (holdAnswers). HoldUnknown is met as a cause at each answer of it, with the error delivery
+// answered beside it.
 func (c *comparisonReader) holds(ctx context.Context, repo, commit, merge string) delivery.HoldAnswer {
 	if commit == merge {
 		return delivery.Holds

@@ -2,6 +2,7 @@ package githubapp
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/go-github/v93/github"
@@ -690,6 +692,38 @@ func TestAComparePageThatFailsEndsTheWalk(t *testing.T) {
 	slices.Sort(asked)
 	if !slices.Equal(asked, []int{1, 2, 3}) || got.read != 3 {
 		t.Errorf("the walk asked pages %v and counted %d calls, want pages 1 to 3, and none after the refused page", asked, got.read)
+	}
+}
+
+// TestAWidthUnder1ReadsEveryPageOneAtATime: readPagesSideBySide given a width under 1 still reads
+// every page, first to last, one at a time. It runs in a synctest bubble, so each read's wait holds
+// it under way until every other reader the walk started is under way too or done.
+func TestAWidthUnder1ReadsEveryPageOneAtATime(t *testing.T) {
+	t.Parallel()
+	for _, width := range []int{0, -1} {
+		t.Run(fmt.Sprintf("width %d", width), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var mu sync.Mutex
+				var read []int
+				var underWay, most int
+				err := readPagesSideBySide(t.Context(), 2, 6, width, func(_ context.Context, page int) error {
+					mu.Lock()
+					read = append(read, page)
+					underWay++
+					most = max(most, underWay)
+					mu.Unlock()
+					time.Sleep(time.Second)
+					mu.Lock()
+					underWay--
+					mu.Unlock()
+					return nil
+				})
+				if err != nil || !slices.Equal(read, []int{2, 3, 4, 5, 6}) || most != 1 {
+					t.Fatalf("the walk read pages %v, %d under way at most, and answered %v; want pages 2 to 6 in order, one at a time, and no error", read, most, err)
+				}
+			})
+		})
 	}
 }
 

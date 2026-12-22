@@ -1,17 +1,21 @@
 -- 20261220230601_pull_request_whole_commit_list.up.sql
 --
 -- Which stored attributions a whole read of the pull request's commits wrote. GitHub's list of a
--- pull request's commits stops at the newest 250 with no next link, and the builds before this
--- one counted such a cut list whole: a row they stored complete may hold the credit of a trailer
--- in the newest commits while an older commit's trailer names another issue. Nothing a row holds
--- says how its commits were read, and the release before this one names only its own columns, so
--- a raised rule or a one-time update alone would be undone by its writes during the roll. So:
+-- pull request's commits holds at most 250, the most GitHub's REST documentation says it lists,
+-- with no next link past them, and the builds before this one counted such a list of 250 whole: a
+-- row they stored complete may hold the credit of a trailer in the listed commits while an older
+-- commit's trailer names another issue. Nothing a row holds says how its commits were read, and the
+-- release before this one names only its own columns, so a raised rule or a one-time update alone
+-- would be undone by its writes during the roll. So:
 --
 --   pull_request_heads.attribution_whole_read_at
 --                        when a write that read every source whole, the commits included where
---                        they could decide, stored the row's attribution; null where none did:
---                        every row stored before this migration, every row the release before
---                        writes, and a row an incomplete write left.
+--                        they could decide (or judged them from the stored keys of a whole history
+--                        read at the same head and base branch, where its own history read
+--                        failed), stored the row's attribution; null where none did: every row
+--                        stored before this migration, every row the release before inserts or
+--                        updates to another head, base branch, issue, source or completeness, and
+--                        a row an incomplete write left.
 --   pull_request_heads.attribution_commit_trailer_keys, .attribution_commit_keys
 --                        the trailer keys and the mentioned keys of the commits of the last whole
 --                        history read, in commit order, '{}' where the history names none, and
@@ -32,17 +36,21 @@
 -- github_issue_link, so a value no build names is never trusted) and it holds no marker. The
 -- one-time update takes trust from every open or merged complete row of such a source, which a
 -- cut list may have credited; it reads only the stored source. It owes each credited issue's check
--- states, since check_states_owe_head_update now watches attribution_complete too. The rows of the
--- safe sources that rule 14 judged read rule 15, which judges them alike, since no history decides
--- them, so the reconcile's rule arm (< 15) offers the at-risk rows alone.
+-- states, since check_states_owe_head_update, redefined below, watches attribution_complete too.
+-- The open and merged rows of the safe sources that rule 14 judged read rule 15, which judges them
+-- alike, since no history decides them, so the reconcile's rule arm (< 15) offers none of them
+-- again; it still offers a row of any source judged below 14, and a safe row the release before
+-- writes at 14 during the roll.
 --
 -- pull_request_heads_whole_read, before insert or update, sorts after
 -- pull_request_heads_unread_write. An update that leaves the marker as it was while it changes the
 -- head, the base branch, the issue, the source or the completeness clears the marker, and one that
 -- changes the head or the base also clears the three key columns and attribution_history_decided,
 -- so keys never outlive the head and base they were read at, whoever writes. A complete row with no
--- marker and an at-risk source becomes incomplete at a rule of at most 14, which this build's rule
--- arm offers and the release before's (< 14) never does, so the two never loop. The row an upsert
+-- marker and an at-risk source becomes incomplete at a rule of at most 14, which this build's
+-- reconcile offers where the row is open or merged (its rule arm where the row is stamped read, its
+-- unread arm where not); the release before's (< 14) offers it only while its rule stays below 14,
+-- and that release's own write of the row stamps 14, so the two never loop. The row an upsert
 -- proposes for a key already stored is left as proposed: the conflict arm reads it as excluded and
 -- writes the stored row as an update, which the trigger judges then, so an upsert that changes no
 -- attribution fact keeps the marker. The check constraint holds the key columns null together, the
@@ -52,8 +60,9 @@
 -- delivery_pull_requests_whole_read clears the delivery row's marker on an update that changes
 -- any of the seven input columns and leaves the marker as it was, and delivery_pull_requests_changed
 -- ignores the marker, which no view reads. delivery_pull_requests_attribution_unread takes a row
--- with no marker, so the backfill reads every stored row whole again; the release before's
--- condition implies the new predicate, so every row it wants is in the new index.
+-- with no marker, so the backfill reads again every stored row that is not partial and not
+-- unfetchable; the release before's condition implies the new predicate, so every row it wants is
+-- in the new index.
 -- commit_pull_reads_whole_answer clears the pair's marker on any update that does not write it,
 -- such as the release before's upsert, which sets answered again and raises not_before.
 --
@@ -62,14 +71,17 @@
 -- commit_pull_reads, the order UpsertPullRequestHead locks the first two in, and the runner's one
 -- transaction holds each to the commit. The one-time update and the rule stamp read the open and
 -- merged rows of pull_request_heads once, and the index build reads the delivery population's
--- merged pull requests: thousands of rows, not millions.
+-- merged pull requests.
 --
 -- An image rollback leaves the columns and the triggers. The release before then writes each
--- at-risk attribution incomplete at rule 14, which its rule arm (< 14) never offers again, so the
--- checks of other issues that meet those rows read not known for as long as the rollback lasts,
--- and a merged row's own issue keeps the credit the row holds. The .down.sql restores the schema
--- before this migration and sets rule 13 on each incomplete row of an at-risk source, so the
--- release before's reconcile offers them again; an operator runs it on a lasting rollback.
+-- at-risk attribution it writes incomplete at rule 14, except a row this release proved whose
+-- head, base branch, issue, source and completeness that write leaves as they were, which keeps its
+-- marker and its credit. Its rule arm (< 14) never offers a row it wrote at 14 again, so the checks
+-- of other issues that meet those rows read not known for as long as the rollback lasts, and a
+-- merged row's own issue keeps the credit the row holds. The .down.sql restores the schema before
+-- this migration and sets rule 13 on each incomplete row of an at-risk source, so the release
+-- before's reconcile offers the open and merged ones again; an operator runs it on a lasting
+-- rollback.
 alter table pull_request_heads
   add column attribution_whole_read_at timestamptz,
   add column attribution_commit_trailer_keys text[],
@@ -166,7 +178,7 @@ end $$;
 -- The ALTER above already holds ACCESS EXCLUSIVE on the table until the commit, so a concurrent
 -- drop or build would block nothing less, and neither can run inside this transaction, which the
 -- ALTER needs to precede the build (the predicate names its column). The table holds the delivery
--- population's merged pull requests, thousands of rows.
+-- population's merged pull requests.
 -- squawk-ignore require-concurrent-index-deletion
 drop index delivery_pull_requests_attribution_unread;
 -- squawk-ignore require-concurrent-index-creation

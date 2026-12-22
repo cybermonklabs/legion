@@ -10,21 +10,23 @@
 # baseline commit, from the prior commit and from the commit before this checkout's change, each of
 # the last three fetched by name from the checkout's origin into a repository of the run's own and
 # built from an archive of its packages/envoy. The baseline is
-# f6e969538d9747d457ad3cf40e39593b7e7e07c6, the last main before the results read fetched its
-# historical commits' pull requests eight at a time: it reads them one at a time, so it is the read
-# whose timeout the head repairs and whose undelayed answer is the oracle every head answer is held
-# to. RESULTS_MANY_HEADS_BASELINE names another commit. The prior build is
-# 8e79a10179f1c7ecc5bdb72e02010c3f33810ec3, a main that bounds a commit's pull-request page at 1 MiB
-# and counts a pull request's cut commit list whole, which the history cells' controls run;
-# RESULTS_MANY_HEADS_PRIOR names another commit. The build before is
-# 414408504cf30abd606e70c350baac1ca2f548f0, which reads a history's compare pages one at a time and
-# waits out every try of a GitHub read outside a history, the control of the sized cells and of the
-# cells whose GitHub never answers; RESULTS_MANY_HEADS_BEFORE names another commit. A run whose
-# chosen cells need no prior build or no build before builds none. A binary built from a named
-# commit is kept in RESULTS_MANY_HEADS_CACHE_DIR (default $TMPDIR/results-many-heads-cache), keyed
-# by the commit and the Go toolchain, and so is the packed client, keyed by this checkout's commit,
-# its changes outside packages/envoy and scripts/e2e, and bun's version, so a later run rebuilds the
-# head alone.
+# f6e969538d9747d457ad3cf40e39593b7e7e07c6, a main whose results read fetches its historical
+# commits' pull requests one at a time (its api/results_comparison.go reads each result's commit
+# through in turn), so it is the read whose timeout the head repairs and whose undelayed answer is
+# the oracle every head answer is held to. RESULTS_MANY_HEADS_BASELINE names another commit. The
+# prior build is 8e79a10179f1c7ecc5bdb72e02010c3f33810ec3, a main that bounds a commit's
+# pull-request page at 1 MiB and counts a pull request's cut commit list whole, which the history
+# cells' and the first cold read's controls run; RESULTS_MANY_HEADS_PRIOR names another commit. The
+# build before is 414408504cf30abd606e70c350baac1ca2f548f0, which reads a history's compare pages
+# one at a time, in a results read and in Delivery's intake, ends a head's check runs' read at 10 s
+# and waits out every try of each other GitHub read outside a history: the control of the sized
+# histories' cells (9a and 9b), of the cells whose GitHub never answers and of the intake-width
+# cells; RESULTS_MANY_HEADS_BEFORE names another commit. A run whose chosen cells need no prior
+# build or no build before builds none. A binary built from a named commit is kept in
+# RESULTS_MANY_HEADS_CACHE_DIR (default $TMPDIR/results-many-heads-cache), keyed by the commit and
+# the Go toolchain, and so is the packed client, keyed by this checkout's commit, its changes outside
+# packages/envoy and scripts/e2e, and bun's version, so a later run rebuilds the head and natsd, and
+# repacks the client after a new commit.
 #
 # The clients are the packaged `dispatch` command, each run from its own package's bin/dispatch:
 # this checkout packed as the release packs it (scripts/e2e/lib/pack-plugin.sh pi-envoy), and the

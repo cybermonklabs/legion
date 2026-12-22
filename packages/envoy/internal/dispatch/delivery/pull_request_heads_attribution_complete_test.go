@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -89,7 +90,7 @@ func TestAnUpsertStoresWhetherItsAttributionIsComplete(t *testing.T) {
 	write("the refused complete write", complete(180, &other, sourceBranch, first))
 	expect("the complete write the event-time guard refused", 180, row{complete: false, issue: issue, source: string(sourceTitleBody)})
 
-	if err := MarkPullRequestHeadChecked(ctx, pool, "acme/widgets", 180, time.Now(), nil); err != nil {
+	if err := MarkPullRequestHeadChecked(ctx, silentLog, pool, "acme/widgets", 180, time.Now(), nil); err != nil {
 		t.Fatalf("stamp #180 checked: %v", err)
 	}
 	expect("the stamp of the incomplete row", 180, row{complete: false, checked: true, issue: issue, source: string(sourceTitleBody)})
@@ -101,7 +102,7 @@ func TestAnUpsertStoresWhetherItsAttributionIsComplete(t *testing.T) {
 	write("the refused incomplete write", incomplete(180, second))
 	expect("the incomplete write the event-time guard refused", 180, row{complete: true, issue: other, source: string(sourceBranch)})
 
-	if err := MarkPullRequestHeadChecked(ctx, pool, "acme/widgets", 180, time.Now(), nil); err != nil {
+	if err := MarkPullRequestHeadChecked(ctx, silentLog, pool, "acme/widgets", 180, time.Now(), nil); err != nil {
 		t.Fatalf("stamp #180 checked again: %v", err)
 	}
 	expect("the stamp of the complete row", 180, row{complete: true, checked: true, issue: other, source: string(sourceBranch)})
@@ -135,8 +136,8 @@ func TestAReadOnlyStampKeepsTheCompletenessOfTheRowItStamps(t *testing.T) {
 
 	now := eventAt.Add(time.Hour)
 	pulls, err := NewAttributor().ReadPullRequestHead(ctx, pool, fake.newTestClient(), nil, "acme/widgets", 182, now, HeadAnswers{})
-	if err != nil {
-		t.Fatalf("read #182, which GitHub answers 404 for: %v", err)
+	if !errors.Is(err, ErrPullRequestNotFound) {
+		t.Fatalf("read #182, which GitHub answers 404 for: %v, want GitHub's refusal", err)
 	}
 	if len(pulls.Heads) != 1 {
 		t.Fatalf("the read of #182 answered %d heads, want the stored row's stamp", len(pulls.Heads))
@@ -318,7 +319,7 @@ func TestTheIncompleteReadStampFollowsTheStoredCompleteness(t *testing.T) {
 	}
 	stamp := func(why string, number, at int, by string, cause error) {
 		t.Helper()
-		if err := MarkPullRequestHeadChecked(WithReadID(ctx, by), pool, "acme/widgets", number, minute(at), cause); err != nil {
+		if err := MarkPullRequestHeadChecked(WithReadID(ctx, by), silentLog, pool, "acme/widgets", number, minute(at), cause); err != nil {
 			t.Fatalf("%s: %v", why, err)
 		}
 	}
@@ -391,8 +392,8 @@ func TestARefusedReadNamesItselfOnTheIncompleteRowItStamps(t *testing.T) {
 	var answers HeadAnswers
 	for _, number := range []int{190, 191} {
 		pulls, err := NewAttributor().ReadPullRequestHead(WithReadID(ctx, "the read-only read"), pool, client, nil, "acme/widgets", number, now, HeadAnswers{})
-		if err != nil || len(pulls.Heads) != 1 {
-			t.Fatalf("the read-only read of #%d answered %+v and %v, want the stored row's stamp", number, pulls.Heads, err)
+		if !errors.Is(err, ErrPullRequestNotFound) || len(pulls.Heads) != 1 {
+			t.Fatalf("the read-only read of #%d answered %+v and %v, want the stored row's stamp and GitHub's refusal", number, pulls.Heads, err)
 		}
 		answers.Add(pulls)
 	}
@@ -402,8 +403,8 @@ func TestARefusedReadNamesItselfOnTheIncompleteRowItStamps(t *testing.T) {
 	}
 
 	for _, number := range []int{190, 191} {
-		if err := NewAttributor().RefreshPullRequestHead(WithReadID(ctx, "the writer's read"), pool, client, nil, nil, "acme/widgets", number, now); err != nil {
-			t.Fatalf("the writer's refresh of #%d: %v", number, err)
+		if err := NewAttributor().RefreshPullRequestHead(WithReadID(ctx, "the writer's read"), pool, client, nil, nil, "acme/widgets", number, now); !errors.Is(err, ErrPullRequestNotFound) {
+			t.Fatalf("the writer's refresh of #%d: %v, want GitHub's refusal", number, err)
 		}
 	}
 	written := readIncompleteStamp(t, ctx, pool, 191)
@@ -418,6 +419,143 @@ func TestARefusedReadNamesItselfOnTheIncompleteRowItStamps(t *testing.T) {
 	}
 	if want := (EarlierRead{By: "the read-only read", At: now, Cause: written.Cause}); laid[1].Number != 191 || !sameRead(laid[1].Incomplete, want) {
 		t.Errorf("the read-only read lays #191 as %+v, want #191 naming %+v, as the writer's stamp names its own read", laid[1], want)
+	}
+}
+
+// TestEachStampThatNamesAReadWritesItsLine: each write that stamps a pull request head with a read
+// GitHub refused, or with the read that left its attribution incomplete, writes one line at Info
+// through its caller's logger naming that read (read_id) and why (cause), so a later read that
+// names the read (api's earlier_log_id) finds the line. A results read's refresh of a pull request
+// GitHub answers 404 for writes it under the request's log_id, through the writer's stamp
+// (MarkPullRequestHeadChecked), a merge window repository's stamp (stampRefusedWindowHead) and a
+// read-only caller's stamp, which its request lays; an intake writes it for an envelope whose body
+// the listener cut and for one that names no head repository. A stamp that names no read writes
+// none: of a complete row, by a read whose context names none, and an envelope's write the
+// event-time guard refuses.
+func TestEachStampThatNamesAReadWritesItsLine(t *testing.T) {
+	t.Parallel()
+	wantLine := func(t *testing.T, lines []map[string]any, named bool, number int, readID, cause, logID string) {
+		t.Helper()
+		var stamped []map[string]any
+		for _, line := range lines {
+			if line["msg"] == headStampMessage {
+				stamped = append(stamped, line)
+			}
+		}
+		if !named {
+			if len(stamped) != 0 {
+				t.Errorf("the read wrote %v, want no line %q: its stamp names no read", stamped, headStampMessage)
+			}
+			return
+		}
+		if len(stamped) != 1 {
+			t.Errorf("the read wrote %d lines %q, want one; it wrote %v", len(stamped), headStampMessage, lines)
+			return
+		}
+		line := stamped[0]
+		text, _ := line["cause"].(string)
+		if line["level"] != slog.LevelInfo.String() || line["repo"] != "acme/widgets" || line["number"] != float64(number) ||
+			line["read_id"] != readID || !strings.Contains(text, cause) || (logID != "" && line["log_id"] != logID) {
+			t.Errorf("the stamp's line is %v, want #%d at Info naming read_id %q and a cause holding %q, under log_id %q",
+				line, number, readID, cause, logID)
+		}
+	}
+	for _, row := range []struct {
+		name             string
+		window, readOnly bool
+		// complete is whether the row is stored complete, and unnamed whether the read's context
+		// names no read: either stamp names no read.
+		complete, unnamed bool
+	}{
+		{name: "a results read's refresh"},
+		{name: "a results read's refresh in a merge window's repository", window: true},
+		{name: "a read-only caller's read", readOnly: true},
+		{name: "a results read's refresh of a complete row", complete: true},
+		{name: "a results read's refresh of a complete row in a merge window's repository", window: true, complete: true},
+		{name: "a read-only caller's read of a complete row", readOnly: true, complete: true},
+		{name: "a refresh whose context names no read", unnamed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 88)
+			eventAt := time.Date(2026, 3, 3, 0, 0, 0, 0, time.UTC)
+			head := attributedHeadRow(192, &issue, sourceTitleBody)
+			head.EventAt = &eventAt
+			if !row.complete {
+				head = attributedHeadRow(192, nil, sourceNone)
+				head.AttributionComplete, head.EventAt = false, &eventAt
+				head.incomplete = EarlierRead{By: "the intake's delivery", At: eventAt, Cause: errEnvelopeBodyCut.Error()}
+			}
+			if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+				t.Fatalf("store #192: %v", err)
+			}
+			fake := newFakeGitHub(t)
+			fake.handle("GET /repos/acme/widgets/pulls/192", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"message":"Not Found"}`)
+			})
+			logged := &logtest.Buffer{}
+			messages := &CommitMessageReads{Logger: slog.New(slog.NewJSONHandler(logged, nil)).With("log_id", "the request")}
+			attributor := NewAttributor()
+			if row.window {
+				attributor = attributor.WithMergeWindow([]string{"acme/widgets"})
+			}
+			read, now := WithReadID(ctx, "the request"), eventAt.Add(time.Hour)
+			if row.unnamed {
+				read = ctx
+			}
+			var err error
+			if row.readOnly {
+				_, err = attributor.ReadPullRequestHead(read, pool, fake.newTestClient(), messages, "acme/widgets", 192, now, HeadAnswers{})
+			} else {
+				err = attributor.RefreshPullRequestHead(read, pool, fake.newTestClient(), nil, messages, "acme/widgets", 192, now)
+			}
+			named := !row.complete && !row.unnamed
+			wantLine(t, logtest.JSONLines(t, logged.String()), named, 192, "the request", "Not Found", "the request")
+			if !errors.Is(err, ErrPullRequestNotFound) {
+				t.Errorf("the read of #192, which GitHub answers 404 for, answered %v, want GitHub's refusal", err)
+			}
+		})
+	}
+	for _, row := range []struct {
+		name    string
+		payload map[string]string
+		cause   error
+		// newer is whether the row holds an event newer than the envelope's, so the event-time guard
+		// refuses its write.
+		newer bool
+	}{
+		{"an intake's envelope whose body the listener cut", map[string]string{"body_truncated": "true", "head_repo": "acme/widgets"}, errEnvelopeBodyCut, false},
+		{"an intake's envelope that names no head repository", map[string]string{}, errNoHeadRepository, false},
+		{"an intake's cut envelope older than the row", map[string]string{"body_truncated": "true", "head_repo": "acme/widgets"}, errEnvelopeBodyCut, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 89)
+			if row.newer {
+				head := attributedHeadRow(193, &issue, sourceTitleBody)
+				newer := time.Date(2026, 3, 4, 0, 0, 0, 0, time.UTC)
+				head.EventAt = &newer
+				if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+					t.Fatalf("store #193 at a newer event: %v", err)
+				}
+			}
+			lines := captureIntakeLogs(t)
+			intake := newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), nil, nil, NewAttributor())
+			payload := map[string]string{
+				"kind": "pr", "action": "edited", "merged": "false", "state": "open", "repo": "acme/widgets",
+				"number": "193", "title": issue + " the work", "body": "The work, described at length.",
+				"head_ref": "legion/" + issue, "head_sha": sha("9"), "base_ref": "main",
+				"url": "https://github.com/acme/widgets/pull/193", "updated_at": "2026-03-03T00:00:00Z",
+			}
+			maps.Copy(payload, row.payload)
+			if _, err := intake.recordPullRequestHead(withDeliveryID(ctx, "the delivery"), payload, 193); err != nil {
+				t.Fatalf("record the envelope of #193: %v", err)
+			}
+			wantLine(t, lines(), !row.newer, 193, "the delivery", row.cause.Error(), "")
+		})
 	}
 }
 

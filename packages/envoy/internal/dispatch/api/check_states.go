@@ -1037,7 +1037,9 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 
 // checkStateBasis is one stored open or merged pull request head of an issue as a placement
 // basis: its repository, lower-cased, its commit, and whether its credit is unproven
-// (delivery.AttributedHead.Proven), which places a result there unknown for read_failed.
+// (delivery.AttributedHead.Proven). For the subjects open pull requests are at, a result at an
+// unproven basis reads unknown for read_failed unless a proven basis holds it too (place); the
+// placement for a former head reads no basis's proof.
 type checkStateBasis struct {
 	repo, head string
 	unproven   bool

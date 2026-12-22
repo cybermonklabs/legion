@@ -197,15 +197,14 @@ func (r RepositoryRead) String() string {
 
 // cachedBranch is what this process last learned about one repository's default branch: the
 // newest name GitHub gave for it, what the newest read said of Dispatch's access to the
-// repository, when that read was made, and the read's id and error where it named no branch, which
-// a read the entry answers names (EarlierReadError). A read that cannot name the branch holds the
-// name it already had rather than replacing it with nothing: the name is what a stored answer in
-// branch_commits is keyed under, so keeping it lets a commit Dispatch has already answered for
-// go on answering while the App cannot be read (ApplyCommitOnBranch), which is what it did
-// before an answer was keyed by a branch at all. The entry is held as long as any other answer,
-// so a repository the App cannot see is not asked about on every read; a read that failed is
-// believed by the branch steps of a read while it is fresh, the read that met it among them, and
-// never by a later read of the repository (branchOf).
+// repository, when that read was made, and the read's id and error where it failed or was
+// refused, which a read the entry answers names (EarlierReadError). A read that cannot name the
+// branch holds the name it already had rather than replacing it with nothing: the name is what a
+// stored answer in branch_commits is keyed under, so keeping it lets a commit Dispatch has already
+// answered for go on answering while the App cannot be read (ApplyCommitOnBranch). The entry is
+// held as long as any other answer, so a repository the App cannot see is not asked about on every
+// read; a read that failed is believed by the branch steps of a read while it is fresh, the read
+// that met it among them, and never by a later read of the repository (branchOf).
 type cachedBranch struct {
 	branch    string
 	read      RepositoryRead
@@ -232,10 +231,11 @@ type cachedBranch struct {
 // (api's comparisonReader.defaultBranchIn), so where the newest read failed it asks GitHub again
 // however fresh that failure is: a failure is believed by the branch steps of a read while it is
 // fresh, the read that met it among them (branchOf), and the next read asks the repository again.
-// The error is what GitHub answered a read this call made that did not name the branch, a refusal
-// or a failure; where the call answered from a held read that named no branch, an EarlierReadError
-// naming that read; and nil where the read named it, or a held read named none for no error, as a
-// process with no GitHub client's does (branchOf).
+// The error is the error of a read this call made that did not name the branch: GitHub's refusal
+// or failure, the token mint's, a name GitHub's names do not allow, the GitHub deadline's or the
+// caller's end. Where the call answered from a held read that named no branch for an error, it is
+// an EarlierReadError naming that read. It is nil where the read named the branch, or where a held
+// read named none for no error, as in a process with no GitHub client (branchOf).
 func (c *Branches) DefaultBranchOf(
 	ctx context.Context, client *githubapp.Client, repoFull string, now time.Time,
 ) (string, RepositoryRead, error) {
@@ -369,12 +369,17 @@ func (c *Branches) ReadDefaultBranchOf(
 // mint installation tokens (githubapp.Client.RepositoryToken), and the lapsed holds it reads are
 // deleted (unseenHeld, isDefaultBranch).
 //
-// The error is why the answer is BranchUnknown or BranchUnseen, nil beside the other two: what
-// GitHub answered the compare read or the read of the repository this call made, the stored row's
-// read that failed, or, where no read of this call failed, the hold or the failed read of the
-// repository it believed (errRepositoryNotRead, errBranchHeldUnseen), as an EarlierReadError that
-// names the read refused or failed where this process holds it. The results read names it as the
-// cause of a result it leaves not known.
+// The error is why the answer is BranchUnknown or BranchUnseen, nil beside the other two. Where
+// the read of the repository could not name its default branch, it is that read's error, this
+// call's own or an EarlierReadError naming the held read it believed (errRepositoryHeld), or
+// errRepositoryNotRead where neither holds an error, as in a process with no GitHub client; where
+// the call then read the stored row and that read failed, the stored row's error is joined to it.
+// Where a hold answered, it is errBranchHeldUnseen, as an EarlierReadError naming the refused read
+// where this process holds the pair. Otherwise it is the error of the compare read, this call's or
+// the prefetch's (fetched): GitHub's refusal alone, and any other failure (GitHub's, the token
+// mint's, a name GitHub's names do not allow, the GitHub deadline's or the caller's end) joined
+// with the stored row's read where that read failed. The results read names it as the cause of a
+// result it leaves not known.
 func (c *Branches) ApplyCommitOnBranch(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
 	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
@@ -388,10 +393,11 @@ func (c *Branches) ApplyCommitOnBranch(
 	return read.answer, read.err
 }
 
-// errRepositoryNotRead is the cause of a branch answer that the newest read of the repository,
-// made before this one, could not name a default branch for (readCommitOnBranch): the read that
-// failed or was refused is the one this answer believes.
-var errRepositoryNotRead = errors.New("the newest read of the repository named no default branch, and no stored answer stands")
+// errRepositoryNotRead is the cause of a branch answer where no read of the repository names its
+// default branch and none failed or was refused, as in a process with no GitHub client, whose
+// branchOf reads nothing (readCommitOnBranch). Where a read failed or was refused, its error, or
+// errRepositoryHeld naming it, is the cause instead.
+var errRepositoryNotRead = errors.New("no read of the repository named its default branch, and no stored answer stands")
 
 // errRepositoryHeld is the cause of an answer about a repository that an earlier read's answer,
 // held for BranchCommitStaleAfter, gave where that read named no default branch (branchOf).
@@ -566,10 +572,11 @@ func branchAnswerOf(onBranch bool) BranchAnswer {
 // GitHub answers is carried in it in place of the cache, so the read-only read's later steps read
 // its own read where a writer's later steps read the entry the writer's read put.
 //
-// The error is what GitHub answered the read this call made where that read named no branch, the
-// App's refusal or a failure; where the call answered from a held read that named no branch for an
-// error, an EarlierReadError naming that read (errRepositoryHeld), for a read of another request
-// or another step of its own; and nil where the read named the branch, or the held read named none
+// The error is the error of the read this call made where that read named no branch: the App's
+// refusal, GitHub's failure, the token mint's, a malformed name, the GitHub deadline's or the
+// caller's end. Where the call answered from a held read that named no branch for an error, it is
+// an EarlierReadError naming that read (errRepositoryHeld), for a read of another request or
+// another step of its own; and nil where the read named the branch, or the held read named none
 // for no error, as a process with no GitHub client's does.
 func (c *Branches) branchOf(
 	ctx context.Context, client *githubapp.Client, carry *BranchCarry, repoFull string, now time.Time, askFailed bool,
@@ -893,9 +900,13 @@ func repositoryRead(ctx context.Context, client *githubapp.Client, repoFull stri
 	return owner, repo, token, nil
 }
 
-// mintToken is owner/repo's installation token (githubapp.Client.RepositoryToken), waited for under
-// the GitHub deadline ctx carries (GitHubCall), so a mint that does not answer ends there for a
-// read waiting on it; the client's shared fetch of the token goes on for its other callers.
+// mintToken is owner/repo's installation token (githubapp.Client.RepositoryToken), asked under the
+// GitHub deadline ctx carries, where it carries one (GitHubCall): at that deadline the mint's own
+// POST is cut, and the read stops waiting on the installation lookup and the grant read, which the
+// client shares, so those go on for its other callers (packages/envoy/ARCHITECTURE.md states the
+// deadline whole). With no GitHub deadline it is bounded by ctx and the client's own deadlines: a
+// try's githubapp.RequestTimeout for the POST, and the shared fetches' own bound
+// (githubapp's ttlCache.get).
 func mintToken(ctx context.Context, client *githubapp.Client, owner, repo string) (string, error) {
 	call, done := GitHubCall(ctx)
 	token, err := client.RepositoryToken(call, owner, repo)

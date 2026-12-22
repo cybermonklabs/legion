@@ -244,9 +244,9 @@ func wantReadFailed(t *testing.T, read issueResults, check string) {
 }
 
 // holdUntilGivenUp makes GitHub hold each request of key until the client gives it up, as a
-// request GitHub never answers is, or until t ends: a request no read waits on any longer, as the
-// installation token's mint the client shares between its callers is, ends there, so the stand-in's
-// close does not wait out the client's own bound.
+// request GitHub never answers is, or until t ends: a request no read waits on any longer, as an
+// installation lookup or a grant read the client shares between its callers is, ends there, so
+// the stand-in's close does not wait out the client's own bound.
 func holdUntilGivenUp(t *testing.T, rig *diagnosticsRig, matches func(r *http.Request, key string) bool) {
 	ended := make(chan struct{})
 	testcleanup.Add(t, func() { close(ended) })
@@ -299,7 +299,7 @@ var discoveryTooMany = discoveryAnswer{
 const diagnosticsTimeout = 2 * time.Second
 
 // githubDeadlineCause is the cause of every GitHub call of a results read its GitHub deadline cut.
-const githubDeadlineCause = "the results read's GitHub deadline passed"
+var githubDeadlineCause = errResultsGitHubDeadline.Error()
 
 // stoppedDeadline is the results read's GitHub deadline (testServerOptions.resultsGitHubDeadline)
 // of the rows in which GitHub never answers one route, whose GitHub client keeps production's bound
@@ -969,6 +969,56 @@ func TestAStoredIncompleteRowNamesTheReadThatLeftIt(t *testing.T) {
 	if asked := second.github.snapshot()[pullsKey(parityRepo, unheadedCommit)]; asked != 0 {
 		t.Errorf("the second Dispatch asked GitHub for the pull requests of the commit %d times, want none: the first's record holds it off", asked)
 	}
+}
+
+// unreadRunsCommit is the head of the subject whose check runs GitHub fails to answer
+// (TestANotKnownSubjectsCheckRunFailureWritesItsCause).
+const unreadRunsCommit = "cbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcb"
+
+// TestANotKnownSubjectsCheckRunFailureWritesItsCause: a check compares with two open heads of the
+// issue, and its pass reads no from pull request 42 at headCommit while the other subject reads not
+// known. The read writes the cause of that subject all the same. c1, a check CI proves, reads no
+// from 42's failed run, and GitHub answers the check runs of pull request 41, at unreadRunsCommit,
+// 500, so 41 reads unknown with its CI unread: the line names 41's check runs. k1, a check no CI
+// proves, reads no from its fail at 42, and pull request 62, open at unheadedCommit, where k1 holds
+// no result, is credited by a commit trailer no whole read proved and its read again answers 500, so
+// 62 reads unknown for read_failed: the line names the read again of 62.
+func TestANotKnownSubjectsCheckRunFailureWritesItsCause(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	failed := fmt.Sprintf("pull request 42 at %.7s", headCommit)
+	t.Run("a subject whose check runs answer 500", func(t *testing.T) {
+		t.Parallel()
+		rig := newDiagnosticsRig(t, appKey, "NSA", nil)
+		rig.upload(t, ciCheckBlock("c1", ciCheckKept))
+		storeParityHead(t, rig.stack.rig.database, 42, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+		storeParityHead(t, rig.stack.rig.database, 41, unreadRunsCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+		rig.stack.github.listsRuns(headCommit, completedRun(1, ciCheckRun, "failure"))
+		rig.github.holds(func(w http.ResponseWriter, r *http.Request, key string) bool {
+			if key != parityCheckRuns+" of "+parityRepo || r.PathValue("sha") != unreadRunsCommit {
+				return false
+			}
+			discoveryServerError.write(w)
+			return true
+		})
+		read, logID, lines := rig.readLogged(t, discoveryWriter, "the read whose second subject's check runs answer 500")
+		wantPass(t, read, "c1", model.PassStandsNo, failed+": no (fail)",
+			fmt.Sprintf("pull request 41 at %.7s: unknown (read_failed)", unreadRunsCommit))
+		wantCause(t, lines, logID, causeWant{dependencyCheckRuns, map[string]any{"repo": parityRepo, "commit": unreadRunsCommit}, "500"})
+	})
+	t.Run("an unproven subject with no result at its head", func(t *testing.T) {
+		t.Parallel()
+		rig := newDiagnosticsRig(t, appKey, "NSB", nil)
+		rig.upload(t, parityBeforeMergeCheck)
+		storeParityHead(t, rig.stack.rig.database, 42, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+		rig.record(t, "k1's fail at 42's head", "k1", "fail", headCommit)
+		storeUnprovenHead(t, rig.stack.rig.database, parityRepo, 62, "open", unheadedCommit, rig.issue)
+		rig.github.answer(parityPull+" of "+parityRepo, discoveryServerError)
+		read, logID, lines := rig.readLogged(t, discoveryWriter, "the read whose second subject stays unproven")
+		wantPass(t, read, "k1", model.PassStandsNo, failed+": no (fail)",
+			fmt.Sprintf("pull request 62 at %.7s: unknown (read_failed)", unheadedCommit))
+		wantCause(t, lines, logID, causeWant{dependencyPull, map[string]any{"repo": parityRepo, "number": float64(62)}, "500"})
+	})
 }
 
 // twoReadsAtOnce: two reads of two issues of one Dispatch, under way at once, each with a failed

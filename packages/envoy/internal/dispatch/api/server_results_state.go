@@ -48,11 +48,11 @@ type serverResultsState struct {
 	// event of its own once the reads it waits for have ended, never on a clock a stopped
 	// scheduler runs past, on that test's server alone.
 	ciReadHold func(ctx context.Context) (context.Context, context.CancelFunc)
-	// resultsPrefetched is called by each results read once its planning has ended and its fetches
-	// of commits' pull requests have started, and before its walk applies any of them
-	// (comparisonReader.learn); nil, which every server the deployment builds leaves it, calls
-	// nothing. Only a test sets it, to hold a read between the two while it moves resultsClock or
-	// changes what the walk will find.
+	// resultsPrefetched is called by each results read at the present time that names no commit,
+	// once its planning has ended and its fetches of commits' pull requests, if any, have started,
+	// and before its walk applies any of them (comparisonReader.learn); nil, which every server the
+	// deployment builds leaves it, calls nothing. Only a test sets it, to hold a read between the
+	// two while it moves resultsClock or changes what the walk will find.
 	resultsPrefetched func()
 	// resultsFetchRefused is asked by each fetch of a commit's pull requests a results read planned
 	// (prefetchCommitPulls), at the fetch's start and before the pool guard, with the repository and
@@ -116,30 +116,35 @@ type serverResultsState struct {
 	// nil in production.
 	checkStatesHooks checkStatesHooks
 	// resultsReads holds the GitHub-capable results computations of this server to
-	// resultsComputationConcurrency (8). Their GitHub calls come from the process's one pool of
-	// results calls (resultsCalls, resultsCallPoolSize: 64), which the results server and the merge
-	// bot's gate reader share through their one Deps: every page a computation's delivery reads ask,
-	// its branch and holds compares and its reads of a default branch take a call of the pool for
-	// the length of that call alone, at most resultsReadCallCap (32) of one computation at once,
-	// whichever worker or history read asks it (delivery.WithCallSlots, startResultsComputation),
-	// and each head of its check-run read takes one for the length of that head's read
-	// (readCIRuns). So results keep at most 64 GitHub calls in flight, the check-run reads among
-	// them; token mints and a recorded result's read-through take none. The job intake's eight and
-	// reconcile's eight bring these components to 80, below GitHub's documented limit of 100. The
-	// first read creates the channel, including on servers constructed directly in tests.
+	// resultsComputationConcurrency (8). Their GitHub calls but the token mints, installation
+	// lookups and grant reads come from the process's one pool of results calls (resultsCalls,
+	// resultsCallPoolSize: 64), which the results server and the merge bot's gate reader share
+	// through their one Deps: each try of a page a computation's delivery reads ask, its branch and
+	// holds compares and its reads of a default branch take a call of the pool for the length of
+	// that call alone, at most resultsReadCallCap (32) of one computation at once, whichever worker
+	// or history read asks it (delivery.WithCallSlots, startResultsComputation), and each head of
+	// its check-run read takes one once its installation token is minted, for the rest of that
+	// head's read (readCIRunPages). So the results computations keep at most 64 calls of the pool
+	// in flight, the check-run reads among them, while the token mints, installation lookups and
+	// grant reads and a recorded result's read-through take none: their part of the process's call
+	// allowance, which the call-allowance bullet of packages/envoy/ARCHITECTURE.md states whole.
+	// The first read creates the channel, including on servers constructed directly in tests.
 	resultsReads     chan struct{}
 	resultsReadsOnce sync.Once
-	// resultsCallSlots is the cap of the process's results calls one results computation keeps in
-	// flight (callSlots); zero, which every server the deployment builds leaves it, means
-	// resultsReadCallCap. Only a test sets it (testServerOptions' resultsCallSlots): to show what a
-	// computation of one call leaves of its side-by-side reads, or to hold a read to the eight calls
-	// a row counts.
+	// resultsCallSlots is the cap of the process's results calls one results computation's
+	// delivery reads keep in flight (callSlots), beside which its check-run read takes up to
+	// ciHeadReadConcurrency of the pool; zero, which every server the deployment builds leaves it,
+	// means resultsReadCallCap. Only a test sets it (testServerOptions' resultsCallSlots): to show
+	// what a computation of one call leaves of its side-by-side reads, or to hold a read to the
+	// eight calls a row counts.
 	resultsCallSlots int
-	// resultsGitHubDeadline is how long a results read's GitHub calls may run from the moment it
-	// starts to wait for its results slot, and a recorded result's read-through's GitHub calls from
-	// its own start (gitHubDeadline); zero, which every server the deployment builds leaves it, as
-	// NewGateReader's bare server does, means resultsGitHubTimeout. Only a test sets it
-	// (testServerOptions' resultsGitHubDeadline), to stop a read it holds without waiting 40 s.
+	// resultsGitHubDeadline is how long a results read waits on GitHub from the moment it starts
+	// to wait for its results slot, and a recorded result's read-through from once it has read the
+	// stored heads (gitHubDeadline): each GitHub call of its own is cut there, and a shared
+	// installation lookup or grant read it waits on goes on past it; zero, which every server the
+	// deployment builds leaves it, as NewGateReader's bare server does, means resultsGitHubTimeout.
+	// Only a test sets it (testServerOptions' resultsGitHubDeadline), to stop a read it holds
+	// without waiting 40 s.
 	resultsGitHubDeadline time.Duration
 	// ownResultsCalls is the pool of results calls of a server whose Deps hold none
 	// (server.resultsCalls), made once at its first use.
@@ -148,14 +153,18 @@ type serverResultsState struct {
 }
 
 // resultsGitHubTimeout is a results read's GitHub deadline, from the moment the read starts to
-// wait for its results slot (startResultsComputation): every GitHub call the read makes ends 40 s
-// after it, its history reads and its check runs' read (ciReadDeadline, 10 s, inside it) among
-// them, so a read whose GitHub never answers still answers inside 50 s, 10 s inside the client's
-// 60 s, whatever githubapp.RequestTimeout and a page's three tries add up to. It is a guard, which
-// a whole history read stays far inside: a comparison's pages after page 1 are asked side by side,
-// so #10241's 6,829 commits take about six call latencies. A recorded result's read-through takes
-// the same bound for every GitHub call of its own (readThroughPullRequests), so POST /results
-// answers inside the client's bound too.
+// wait for its results slot (startResultsComputation): the read waits on no GitHub call past 40 s
+// after it. Each call of its own is cut there, whatever githubapp.RequestTimeout and a page's three
+// tries add up to, its history reads and its check runs' read (ciReadDeadline, 10 s, inside it)
+// among them, and its wait on a shared installation lookup or grant read ends there while that
+// fetch goes on. So a read whose GitHub never answers stops asking it 40 s after it starts to wait
+// for its slot; its database reads and writes go on past that, and its wait for the slot ends only
+// with its own context (takeResultsRead). It is a guard, which a whole history read stays far
+// inside: a comparison's pages after page 1 are asked side by side, so #10241's 6,829 commits take
+// about six call latencies. A recorded result's read-through takes the same bound for each GitHub
+// call of its own, from once it has read the stored heads (readThroughPullRequests), so its GitHub
+// calls add at most 40 s to POST /results; the record's reads of GitHub before it
+// (refuseUnknownCommit) have no such bound.
 const resultsGitHubTimeout = 40 * time.Second
 
 // errResultsGitHubDeadline is the cause of each GitHub call a results read's GitHub deadline ended
@@ -166,13 +175,15 @@ var errResultsGitHubDeadline = errors.New("the results read's GitHub deadline pa
 // (startResultsComputation).
 const historyStopMessage = "dispatch: a results read's history read stopped at the results history deadline"
 
-// callSlots is how many of the process's results calls one results computation keeps in flight at
-// most (resultsCallSlots): its cap, and the width of its side-by-side fetches (fetchSideBySide).
+// callSlots is how many of the process's results calls one results computation's delivery reads
+// keep in flight at most (resultsCallSlots), and the width of its side-by-side fetches
+// (fetchSideBySide); its check-run read takes up to ciHeadReadConcurrency of the pool beside them.
 func (s *server) callSlots() int {
 	return cmp.Or(s.resultsCallSlots, resultsReadCallCap)
 }
 
-// gitHubDeadline is how long a results read's GitHub calls may run (resultsGitHubDeadline).
+// gitHubDeadline is a results read's GitHub deadline, and a recorded result's read-through's
+// (resultsGitHubDeadline).
 func (s *server) gitHubDeadline() time.Duration {
 	return cmp.Or(s.resultsGitHubDeadline, resultsGitHubTimeout)
 }
@@ -181,8 +192,10 @@ func (s *server) gitHubDeadline() time.Duration {
 // (accesslog.LogID), or, where ctx carries no request, as the merge bot gate's reads do not, an id
 // of the read's own. It answers ctx carrying the id (delivery.WithReadID), which the holds the read
 // fails and the incomplete-read stamps its writes leave name, so a later read that rests on them
-// names this read, and the server's logger naming it, which the read writes its lines through
-// (comparisonReader.log).
+// names this read, and the server's logger naming it, which the read writes its own lines through
+// (comparisonReader.log), Delivery's lines of its attributions among them
+// (delivery.CommitMessageReads.Logger). Which other lines carry log_id or read_id is
+// docs/site/src/content/docs/dispatch/server/access-log.md's.
 func (s *server) resultsLog(ctx context.Context) (context.Context, *slog.Logger) {
 	id := accesslog.LogID(ctx)
 	if id == "" {
@@ -196,14 +209,16 @@ func (s *server) resultsLog(ctx context.Context) (context.Context, *slog.Logger)
 // call slots, a cap of callSlots over the process's pool of results calls (resultsCalls,
 // delivery.WithCallSlots), and its GitHub deadline (gitHubDeadline), armed on the server's clock
 // before the wait for the slot, so the time the read waits for one comes out of it. The deadline is
-// one stop that two delivery values carry: every GitHub call the computation makes ends at it with
-// errResultsGitHubDeadline (delivery.WithGitHubDeadline), deriveCIResults' among them (readCIRuns),
-// and a history read it stops (delivery.WithHistoryDeadline) writes historyStopMessage through log,
-// the read's own (resultsLog): the dependency, the pull request and head it read, the calls it made,
-// its comparison's pages left (-1 where page 1 had not answered), the time its calls waited on
-// GitHub, and the time the read waited for its results slot, so a stop a slot wait caused is told
-// from one GitHub's pace caused. The computation's context does not end at the stop: its database
-// reads and writes go on, and each dependency the stop ended reads not known with its cause.
+// one stop that two delivery values carry: each GitHub call of the computation's own is cut at it
+// with errResultsGitHubDeadline (delivery.WithGitHubDeadline), deriveCIResults' check-run reads
+// among them unless their own ciReadDeadline passes first (readCIRuns), and its wait on a shared
+// installation lookup or grant read ends there while that fetch goes on; and a history read it
+// stops (delivery.WithHistoryDeadline) writes historyStopMessage through log, the read's own
+// (resultsLog): the dependency, the pull request and head it read, the calls it made, its
+// comparison's pages left (-1 where page 1 had not answered), the time its calls waited on GitHub,
+// and the time the read waited for its results slot, so a stop a slot wait caused is told from one
+// GitHub's pace caused. The computation's context does not end at the stop: its database reads and
+// writes go on, and each dependency the stop ended reads not known with its cause.
 func (s *server) startResultsComputation(ctx context.Context, issueKey string, log *slog.Logger) (context.Context, func(), error) {
 	waitedFrom := s.clock().Now()
 	stop, release := s.clock().WithTimeoutCause(ctx, s.gitHubDeadline(), errResultsGitHubDeadline)
@@ -226,10 +241,11 @@ func (s *server) startResultsComputation(ctx context.Context, issueKey string, l
 	}, nil
 }
 
-// resultsReadConcurrency is each results computation's share of the process's results calls: the
-// pool holds resultsComputationConcurrency of them (resultsCallPoolSize), and one computation may
-// take up to resultsReadCallCap of the pool at once. It matches CI's head-read bound
-// (ciHeadReadConcurrency).
+// resultsReadConcurrency is the width the pool is sized by: the pool holds
+// resultsComputationConcurrency × resultsReadConcurrency calls (resultsCallPoolSize), which the
+// results server's and the gate reader's computations, up to resultsComputationConcurrency on each,
+// share, and one computation may take up to resultsReadCallCap of the pool at once. It matches CI's
+// head-read bound (ciHeadReadConcurrency).
 const resultsReadConcurrency = ciHeadReadConcurrency
 
 // resultsComputationConcurrency bounds how many GitHub-capable results computations run at once on
@@ -237,12 +253,13 @@ const resultsReadConcurrency = ciHeadReadConcurrency
 const resultsComputationConcurrency = 8
 
 // resultsReadCallCap is how many of the process's results calls (resultsCallPool) one results
-// computation keeps in flight at most: half the pool, so a lone read runs its fetches and
-// histories that wide, and still never holds every call of the process.
+// computation's delivery reads keep in flight at most: half the pool, so a lone read runs its
+// fetches and histories that wide, and still never holds every call of the process.
 const resultsReadCallCap = 32
 
-// resultsCallPoolSize is how many GitHub calls the results computations and their check-run reads
-// of one process keep in flight at most (resultsCallPool).
+// resultsCallPoolSize is how many calls of the pool the results computations and their check-run
+// reads of one process keep in flight at most (resultsCallPool): each of their GitHub calls but the
+// token mints, installation lookups and grant reads, which take none.
 const resultsCallPoolSize = resultsComputationConcurrency * resultsReadConcurrency
 
 // resultsCallPool is the process's pool of results calls, resultsCallPoolSize of them. Only
@@ -272,9 +289,10 @@ func (p *resultsCallPool) take(ctx context.Context) (func(), error) {
 	}
 }
 
-// resultsCalls is the pool of results calls s takes its GitHub calls from: the process's, which
-// NewDeps made for s's Deps, or, for a server whose Deps did not come from NewDeps, one of its own,
-// made at its first use.
+// resultsCalls is the pool of results calls s's results computations take their GitHub calls
+// from, but for the token mints, installation lookups and grant reads (resultsReads): the
+// process's, which NewDeps made for s's Deps, or, for a server whose Deps did not come from
+// NewDeps, one of its own, made at its first use.
 func (s *server) resultsCalls() *resultsCallPool {
 	if s.deps.resultsCalls != nil {
 		return s.deps.resultsCalls

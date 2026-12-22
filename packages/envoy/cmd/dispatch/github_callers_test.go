@@ -47,8 +47,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// historyKind is the caller kind of a pull request's history read beneath any caller (delivery's
-// historyCaller).
+// historyKind is the caller kind of the calls a pull request's history read makes for its history,
+// beneath whichever caller asked for it (delivery's historyCaller); the token mint those calls
+// wait on counts under that caller's own kind.
 const historyKind = accesslog.HistoryCaller
 
 // Every caller of the GitHub client in the server counts its calls under a caller kind of its own
@@ -450,8 +451,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		stepped.Step(t.Context())
 	}
 
-	// readsHistory is each row whose caller reads a pull request's history, whose calls count
-	// under historyKind beneath it: the merged pull request the GitHub intake completes.
+	// readsHistory is each row whose caller must read a pull request's history, whose calls count
+	// under historyKind beneath it: the merged pull request the GitHub intake completes. Another
+	// row's calls may count under historyKind too, where its fixtures lead it to a history read.
 	readsHistory := map[string]bool{"github_intake": true}
 	for _, row := range []struct {
 		name, caller, kind string

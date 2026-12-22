@@ -6,11 +6,15 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The release before 20261220230601 writes no marker and no key column: each statement below is
@@ -148,8 +152,9 @@ func historyWrite(number int, issue *string, source attributionSource, head, bas
 	return write
 }
 
-// incompleteWrite is a write whose history read failed: it credits nobody, reads every other source,
-// and carries checked as its read time, nil where GitHub failed to answer now.
+// incompleteWrite is a write whose history read failed with no stored keys standing in for it
+// (headStandIn): it credits nobody, reads every other source, and carries checked as its
+// read time, nil where GitHub failed to answer now.
 func incompleteWrite(number int, head, base string, at time.Time, checked *time.Time) PullRequestHead {
 	write := attributedHeadRow(number, nil, sourceNone)
 	write.AttributionComplete = false
@@ -245,7 +250,7 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 	})
 	t.Run("MarkPullRequestHeadChecked", func(t *testing.T) {
 		releaseBefore("the release before writes #916", historyWrite(916, &issue, sourceTitleBody, "h916", "main", start, nil, false))
-		if err := MarkPullRequestHeadChecked(ctx, pool, "acme/widgets", 916, start.Add(time.Minute), nil); err != nil {
+		if err := MarkPullRequestHeadChecked(ctx, silentLog, pool, "acme/widgets", 916, start.Add(time.Minute), nil); err != nil {
 			t.Fatal(err)
 		}
 		exec("the release before stamps #916", releaseBeforeStamp, "acme/widgets", 916, start.Add(2*time.Minute))
@@ -357,16 +362,14 @@ func unread(t *testing.T, ctx context.Context, pool *store.Pool, number int) boo
 	return slices.ContainsFunc(listed, func(pr DeliveryPullRequest) bool { return pr.Repo == "acme/widgets" && pr.Number == number })
 }
 
-// TestAnIncompleteWriteLeavesAProvenRowAsItIs: an incomplete write at the head and base a whole
-// history read decided a row's credit at leaves the row's attribution, completeness, marker, keys
-// and attribution_history_decided as they stand, and writes no stamp of its read, since the row
-// stays complete, and sets its read time as the incomplete write would: unread, or stamped where
-// GitHub refused the read for good, which the rule arm then offers no more. Every other row takes
-// the incomplete write: incomplete, with no marker, and its keys only where its
-// head and base did not move, and with the stamp of the write's read. A write in the row's own
+// TestTheCommitKeysFollowTheHeadAndBaseTheRowEndsWith: a row keeps the commit keys of a whole
+// history read only while it holds the head and base they were read at (upsertHeadKeys). An
+// incomplete write over a row a whole history read proved leaves the row incomplete, with no
+// marker, not history decided and stamped with the write's read, keeping its issue, and keeps the
+// keys at the same head and base and drops them at a moved head or base. A write in the row's own
 // second at another head, and a complete copy of the head a push replaced, keep the keys to the
 // head the row ends with, so the check constraint refuses neither.
-func TestAnIncompleteWriteLeavesAProvenRowAsItIs(t *testing.T) {
+func TestTheCommitKeysFollowTheHeadAndBaseTheRowEndsWith(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 941)
@@ -379,68 +382,35 @@ func TestAnIncompleteWriteLeavesAProvenRowAsItIs(t *testing.T) {
 			t.Fatalf("%s: %v", why, err)
 		}
 	}
-	proven := func(t *testing.T, number int) wholeReadRow {
-		t.Helper()
-		write(t, "the whole history read", historyWrite(number, &issue, sourceCommitMessage, "h1", "main", start, keys, true))
-		row := readWholeReadRow(t, ctx, pool, number)
-		if !row.complete || !row.marked || !row.keysAt("h1") || !row.historyDecided() || row.rule != AttributionRuleVersion {
-			t.Fatalf("#%d after its whole history read = %+v, want it proven with its keys at h1 at rule %d", number, row, AttributionRuleVersion)
-		}
-		return row
+	for _, row := range []struct {
+		name       string
+		number     int
+		head, base string
+		keysKept   bool
+	}{
+		{"an incomplete write at the same head and base", 951, "h1", "main", true},
+		{"an incomplete write at a moved head", 952, "h2", "main", false},
+		{"an incomplete write at the same head with a moved base", 953, "h1", "release", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			write(t, "the whole history read", historyWrite(row.number, &issue, sourceCommitMessage, "h1", "main", start, keys, true))
+			if got := readWholeReadRow(t, ctx, pool, row.number); !got.complete || !got.marked || !got.keysAt("h1") || !got.historyDecided() {
+				t.Fatalf("#%d after its whole history read = %+v, want it proven with its keys at h1", row.number, got)
+			}
+			failed := incompleteWrite(row.number, row.head, row.base, start.Add(time.Minute), nil)
+			failed.incomplete = EarlierRead{By: fmt.Sprintf("read-%d", row.number), At: start.Add(time.Minute), Cause: "status 502 for the comparison"}
+			write(t, "the incomplete write", failed)
+			got := readWholeReadRow(t, ctx, pool, row.number)
+			if got.complete || got.marked || got.historyDecided() || (got.keysHead != nil) != row.keysKept || got.issue != issue ||
+				got.rule != AttributionRuleVersion {
+				t.Errorf("#%d after %s = %+v, want it incomplete, credited to %s still, with no marker, not history decided, keys kept %v, at rule %d",
+					row.number, row.name, got, issue, row.keysKept, AttributionRuleVersion)
+			}
+			if stamp := readIncompleteStamp(t, ctx, pool, row.number); !sameRead(stamp, failed.incomplete) {
+				t.Errorf("#%d after %s names the read %+v, want the write's, %+v", row.number, row.name, stamp, failed.incomplete)
+			}
+		})
 	}
-	stands := func(t *testing.T, why string, got, want wholeReadRow, checked bool) {
-		t.Helper()
-		want.checked = checked
-		if got.complete != want.complete || got.marked != want.marked || got.issue != want.issue || got.source != want.source ||
-			!sameText(got.keysHead, want.keysHead) || !slices.Equal(got.trailers, want.trailers) || !slices.Equal(got.mentions, want.mentions) ||
-			got.historyDecided() != want.historyDecided() || got.checked != checked {
-			t.Errorf("after %s the row = %+v, want it as it stood, %+v", why, got, want)
-		}
-	}
-	applies := func(t *testing.T, why string, got wholeReadRow, keysKept bool) {
-		t.Helper()
-		if got.complete || got.marked || got.historyDecided() || (got.keysHead != nil) != keysKept || got.rule != AttributionRuleVersion {
-			t.Errorf("after %s the row = %+v, want it incomplete, with no marker, keys kept %v, not history decided, at rule %d",
-				why, got, keysKept, AttributionRuleVersion)
-		}
-	}
-
-	t.Run("an incomplete write at the same head and base, then a refresh refused for good", func(t *testing.T) {
-		before := proven(t, 951)
-		failed := incompleteWrite(951, "h1", "main", start.Add(time.Minute), nil)
-		failed.incomplete = EarlierRead{By: "read-951", At: start.Add(time.Minute), Cause: "status 502 for the comparison"}
-		write(t, "the incomplete write", failed)
-		stands(t, "an incomplete write at the same head and base", readWholeReadRow(t, ctx, pool, 951), before, false)
-		if stamp := readIncompleteStamp(t, ctx, pool, 951); stamp != (EarlierRead{}) {
-			t.Errorf("#951 after an incomplete write at the same head and base names the read %+v, want none: the row stays complete", stamp)
-		}
-		refused := start.Add(2 * time.Minute)
-		refusal := incompleteWrite(951, "h1", "main", refused, &refused)
-		refusal.incomplete = EarlierRead{By: "read-951-again", At: refused, Cause: "status 422 for the comparison"}
-		write(t, "the refresh refused for good", refusal)
-		stands(t, "a refresh refused for good", readWholeReadRow(t, ctx, pool, 951), before, true)
-		if stamp := readIncompleteStamp(t, ctx, pool, 951); stamp != (EarlierRead{}) {
-			t.Errorf("#951 after a refresh refused for good names the read %+v, want none: the row stays complete", stamp)
-		}
-		if offered(t, ctx, pool, 951) {
-			t.Error("#951 after a refresh refused for good is offered to the reconcile again")
-		}
-	})
-	t.Run("an incomplete write at a moved head", func(t *testing.T) {
-		proven(t, 952)
-		failed := incompleteWrite(952, "h2", "main", start.Add(time.Minute), nil)
-		failed.incomplete = EarlierRead{By: "read-952", At: start.Add(time.Minute), Cause: "status 502 for the comparison"}
-		write(t, "the incomplete write", failed)
-		applies(t, "an incomplete write at a moved head", readWholeReadRow(t, ctx, pool, 952), false)
-		if stamp := readIncompleteStamp(t, ctx, pool, 952); !sameRead(stamp, failed.incomplete) {
-			t.Errorf("#952 after an incomplete write at a moved head names the read %+v, want the write's, %+v", stamp, failed.incomplete)
-		}
-	})
-	t.Run("an incomplete write at the same head with a moved base", func(t *testing.T) {
-		proven(t, 953)
-		write(t, "the incomplete write", incompleteWrite(953, "h1", "release", start.Add(time.Minute), nil))
-		applies(t, "an incomplete write with a moved base", readWholeReadRow(t, ctx, pool, 953), false)
-	})
 	t.Run("a stored-keys write at one head over a same-second whole read at another", func(t *testing.T) {
 		write(t, "the whole read at h2", historyWrite(954, &issue, sourceCommitMessage, "h2", "main", start, keys, true))
 		standIn := historyWrite(954, &issue, sourceTitleBody, "h1", "main", start, nil, true)
@@ -448,69 +418,6 @@ func TestAnIncompleteWriteLeavesAProvenRowAsItIs(t *testing.T) {
 		got := readWholeReadRow(t, ctx, pool, 954)
 		if got.head != "h1" || got.keysHead != nil || got.historyDecided() {
 			t.Errorf("#954 after a same-second stand-in write at another head = %+v, want it at h1 with no keys and not history decided", got)
-		}
-	})
-	t.Run("a title mention after a whole history read", func(t *testing.T) {
-		write(t, "the whole read", historyWrite(955, &issue, sourceTitleBody, "h1", "main", start, &commitKeys{trailers: []string{}, mentions: []string{}}, true))
-		before := readWholeReadRow(t, ctx, pool, 955)
-		write(t, "the incomplete write", incompleteWrite(955, "h1", "main", start.Add(time.Minute), nil))
-		stands(t, "an incomplete write over a title mention a whole read decided", readWholeReadRow(t, ctx, pool, 955), before, false)
-	})
-	t.Run("a whole read that credits no issue", func(t *testing.T) {
-		write(t, "the whole read", historyWrite(956, nil, sourceNone, "h1", "main", start, &commitKeys{trailers: []string{}, mentions: []string{}}, true))
-		before := readWholeReadRow(t, ctx, pool, 956)
-		write(t, "the incomplete write", incompleteWrite(956, "h1", "main", start.Add(time.Minute), nil))
-		stands(t, "an incomplete write over a whole read that credits nobody", readWholeReadRow(t, ctx, pool, 956), before, false)
-	})
-	t.Run("a stored-keys write at the same head and base", func(t *testing.T) {
-		proven(t, 957)
-		write(t, "the stand-in's write", historyWrite(957, &issue, sourceTitleBody, "h1", "main", start.Add(time.Minute), nil, true))
-		before := readWholeReadRow(t, ctx, pool, 957)
-		if !before.keysAt("h1") || !before.historyDecided() {
-			t.Fatalf("#957 after the stand-in's write = %+v, want its keys kept and history decided", before)
-		}
-		write(t, "the incomplete write", incompleteWrite(957, "h1", "main", start.Add(2*time.Minute), nil))
-		stands(t, "an incomplete write over a stand-in's credit", readWholeReadRow(t, ctx, pool, 957), before, false)
-	})
-	t.Run("a body trailer after a whole history read", func(t *testing.T) {
-		proven(t, 958)
-		write(t, "the body trailer's write", historyWrite(958, &other, sourceTitleBody, "h1", "main", start.Add(time.Minute), nil, false))
-		if got := readWholeReadRow(t, ctx, pool, 958); !got.keysAt("h1") || got.historyDecided() {
-			t.Fatalf("#958 after the body trailer's write = %+v, want its keys kept and not history decided", got)
-		}
-		write(t, "the incomplete write", incompleteWrite(958, "h1", "main", start.Add(2*time.Minute), nil))
-		applies(t, "an incomplete write over a body trailer's credit", readWholeReadRow(t, ctx, pool, 958), true)
-	})
-	t.Run("a merged row the walk moved to a link since gone", func(t *testing.T) {
-		merged := historyWrite(959, &issue, sourceCommitMessage, "h1", "main", start, keys, true)
-		merged.State, merged.MergeCommitSHA, merged.MergedAt = "merged", "m959", &start
-		write(t, "the merge", merged)
-		if _, err := pool.Exec(ctx, moveHeadRow, "acme/widgets", 959, other, string(sourceExternalLink)); err != nil {
-			t.Fatalf("the walk's move: %v", err)
-		}
-		if got := readWholeReadRow(t, ctx, pool, 959); got.historyDecided() || !got.marked {
-			t.Fatalf("#959 after the walk's move = %+v, want a fresh marker and not history decided", got)
-		}
-		gone := incompleteWrite(959, "h1", "main", start.Add(time.Minute), nil)
-		gone.State, gone.MergeCommitSHA, gone.MergedAt = "merged", "m959", &start
-		write(t, "the incomplete write", gone)
-		applies(t, "an incomplete write over the walk's move", readWholeReadRow(t, ctx, pool, 959), true)
-	})
-	t.Run("a body trailer with no keys whose trailer is gone", func(t *testing.T) {
-		write(t, "the body trailer's write", historyWrite(960, &issue, sourceTitleBody, "h1", "main", start, nil, false))
-		write(t, "the incomplete write", incompleteWrite(960, "h1", "main", start.Add(time.Minute), nil))
-		got := readWholeReadRow(t, ctx, pool, 960)
-		applies(t, "an incomplete write over a body trailer's credit with no keys", got, false)
-		if got.source != string(sourceTitleBody) {
-			t.Errorf("#960 = %+v, want it unproven: an at-risk source with no marker", got)
-		}
-	})
-	t.Run("keys kept under an external link since gone", func(t *testing.T) {
-		proven(t, 961)
-		write(t, "the link's write", historyWrite(961, &other, sourceExternalLink, "h1", "main", start.Add(time.Minute), nil, false))
-		write(t, "the incomplete write", incompleteWrite(961, "h1", "main", start.Add(2*time.Minute), nil))
-		if got := readWholeReadRow(t, ctx, pool, 961); got.complete || got.marked {
-			t.Errorf("#961 after an incomplete write over the link's credit = %+v, want it incomplete with no marker", got)
 		}
 	})
 	t.Run("a complete copy of the head a push replaced", func(t *testing.T) {
@@ -523,6 +430,406 @@ func TestAnIncompleteWriteLeavesAProvenRowAsItIs(t *testing.T) {
 		got := readWholeReadRow(t, ctx, pool, 962)
 		if got.head != "h2" || !got.keysAt("h2") || !slices.Equal(got.trailers, []string{issue}) || got.historyDecided() {
 			t.Errorf("#962 after a complete copy of the replaced head = %+v, want it at h2 with h2's keys and not history decided", got)
+		}
+	})
+}
+
+// historyWhoseComparisonFails is pull request number of deliveryRepo, titled title, whose history of
+// 300 commits is past the 250 GitHub lists, so a history read reads its comparison, which GitHub
+// answers with fail.
+func historyWhoseComparisonFails(number int, title string, fail func(w http.ResponseWriter)) *servedHistory {
+	return &servedHistory{repo: deliveryRepo, number: number, base: fmt.Sprintf("%08x%032x", number, 0), title: title, branch: "topic",
+		history: historyOfLength(number, 300, func(i int) string { return fmt.Sprintf("step %d", i) }),
+		fail: func(w http.ResponseWriter, _ *http.Request, what string, _ int) bool {
+			if what != "compare" {
+				return false
+			}
+			fail(w)
+			return true
+		}}
+}
+
+// answerServerError is GitHub's 500, a failure a later read may answer.
+func answerServerError(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusInternalServerError)
+	fmt.Fprint(w, `{"message":"Server Error"}`)
+}
+
+// answerValidationFailed is GitHub's 422, a refusal for good (commitReadRefusedForGood).
+func answerValidationFailed(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusUnprocessableEntity)
+	fmt.Fprint(w, `{"message":"Validation Failed"}`)
+}
+
+// answerTokenRateLimited is GitHub's rate limit on an installation's token.
+func answerTokenRateLimited(w http.ResponseWriter) {
+	w.Header().Set("X-RateLimit-Remaining", "0")
+	w.Header().Set("Retry-After", "60")
+	w.WriteHeader(http.StatusForbidden)
+	fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
+}
+
+// TestAFailedHistoryReadIsJudgedFromTheStoredKeys: a writer whose history read fails at the
+// comparison, a refusal for good among the failures, judges the pull request from the commit keys
+// of its stored whole read where they stand in, at its head and base under this build's rule
+// (storedHistory.keysFor), ranked with the write's own links, cited issue, branch, title and body,
+// as a commit-pulls read judges with them, and its recheck judges with them too. The intake's edit
+// and the reconcile's refresh then store the row complete, with a fresh marker, and read, owing the
+// merge window no read, after a rate limit at the intake too, and a title that now names another
+// issue wins over the commit mention that decided the stored credit. A refresh that meets a rate
+// limit still returns it and writes nothing. Where no keys stand in (a whole read under an older
+// rule), the edit leaves the row incomplete, stamped and unread, and a refresh GitHub refused for
+// good leaves it incomplete, stamped and read. An edit whose recheck under the row's lock a link
+// overtook leaves the row incomplete and unread, and owes the merge window its read.
+func TestAFailedHistoryReadIsJudgedFromTheStoredKeys(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 943)
+	other := seedHeadIssue(t, ctx, pool, 944)
+	start := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	trailerKeys := &commitKeys{trailers: []string{issue}, mentions: []string{issue}}
+	mentionKeys := &commitKeys{trailers: []string{}, mentions: []string{issue}}
+	attributor := func() *Attributor { return NewAttributor().WithMergeWindow([]string{deliveryRepo}) }
+	served := func(t *testing.T, h *servedHistory, keys *commitKeys) *githubapp.Client {
+		t.Helper()
+		fake := newFakeGitHub(t)
+		serveHistory(t, fake, h)
+		if err := UpsertPullRequestHead(ctx, pool, nil, historyWrite(h.number, &issue, sourceCommitMessage, h.headSHA(), "main", start, keys, true)); err != nil {
+			t.Fatalf("the whole history read of #%d: %v", h.number, err)
+		}
+		if got := readWholeReadRow(t, ctx, pool, h.number); !got.complete || !got.marked || !got.keysAt(h.headSHA()) || !got.historyDecided() ||
+			got.rule != AttributionRuleVersion {
+			t.Fatalf("#%d after its whole history read = %+v, want it proven with its keys at its head at rule %d", h.number, got, AttributionRuleVersion)
+		}
+		return fake.newTestClient()
+	}
+	olderRule := func(t *testing.T, number int) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `update pull_request_heads set attribution_rule = 14 where repo = 'acme/widgets' and number = $1`, number); err != nil {
+			t.Fatalf("judge #%d by rule 14: %v", number, err)
+		}
+	}
+	envelope := func(h *servedHistory, title string) map[string]string {
+		return map[string]string{
+			"kind": "pr", "action": "edited", "merged": "false", "state": "open", "repo": deliveryRepo,
+			"number": strconv.Itoa(h.number), "title": title, "body": "The work, described at length.",
+			"head_ref": "topic", "head_repo": deliveryRepo, "head_sha": h.headSHA(), "base_ref": "main",
+			"url": h.url(), "updated_at": start.Add(time.Minute).Format(time.RFC3339),
+		}
+	}
+	edit := func(t *testing.T, client *githubapp.Client, h *servedHistory, title string) (delivery string, from time.Time) {
+		t.Helper()
+		intake := newIntake(tuningFor(t), nil, pool, nil, client, nil, nil, attributor())
+		delivery, from = fmt.Sprintf("the edit of #%d", h.number), time.Now()
+		if _, err := intake.recordPullRequestHead(withDeliveryID(ctx, delivery), envelope(h, title), h.number); err != nil {
+			t.Fatalf("record the edit of #%d: %v", h.number, err)
+		}
+		return delivery, from
+	}
+	refresh := func(t *testing.T, client *githubapp.Client, h *servedHistory, now time.Time) error {
+		t.Helper()
+		return attributor().RefreshPullRequestHead(WithReadID(ctx, "the refresh"), pool, client, nil, nil, deliveryRepo, h.number, now)
+	}
+	judged := func(t *testing.T, h *servedHistory, credited string, source attributionSource) {
+		t.Helper()
+		got := readWholeReadRow(t, ctx, pool, h.number)
+		if !got.complete || !got.marked || !got.checked || got.issue != credited || got.source != string(source) || !got.keysAt(h.headSHA()) ||
+			got.rule != AttributionRuleVersion {
+			t.Errorf("#%d = %+v, want it complete, with a fresh marker and its keys, read at rule %d, credited to %s from %s",
+				h.number, got, AttributionRuleVersion, credited, source)
+		}
+		if stamp := readIncompleteStamp(t, ctx, pool, h.number); stamp != (EarlierRead{}) {
+			t.Errorf("#%d names the read %+v, want none: the row is complete", h.number, stamp)
+		}
+		if offered(t, ctx, pool, h.number) {
+			t.Errorf("#%d, which its stored keys judged, is offered to the reconcile", h.number)
+		}
+		if linkReadOwed(t, ctx, pool, deliveryRepo, h.number) {
+			t.Errorf("#%d, which its stored keys judged, owes the merge window a read", h.number)
+		}
+	}
+	incomplete := func(t *testing.T, number int, checked bool) {
+		t.Helper()
+		if got := readWholeReadRow(t, ctx, pool, number); got.complete || got.marked || got.historyDecided() || got.checked != checked || got.issue != issue {
+			t.Errorf("#%d = %+v, want it incomplete, credited to %s still, with no marker, not history decided, read %v", number, got, issue, checked)
+		}
+	}
+	stamped := func(t *testing.T, number int, by string, from, to time.Time, cause string) {
+		t.Helper()
+		stamp := readIncompleteStamp(t, ctx, pool, number)
+		if stamp.By != by || stamp.At.Before(from.Truncate(time.Microsecond)) || stamp.At.After(to) || !strings.Contains(stamp.Cause, cause) {
+			t.Errorf("#%d names the read %+v, want %q, made from %v to %v, its cause holding %q", number, stamp, by, from, to, cause)
+		}
+	}
+
+	t.Run("an edit with stored keys of a commit trailer", func(t *testing.T) {
+		h := historyWhoseComparisonFails(981, "The work", answerServerError)
+		edit(t, served(t, h, trailerKeys), h, "The work")
+		judged(t, h, issue, sourceCommitMessage)
+	})
+	t.Run("a refresh with stored keys of a commit mention, under a title that now names another issue", func(t *testing.T) {
+		h := historyWhoseComparisonFails(982, other+" the work", answerServerError)
+		if err := refresh(t, served(t, h, mentionKeys), h, time.Now()); err != nil {
+			t.Fatalf("refresh #982: %v", err)
+		}
+		judged(t, h, other, sourceTitleBody)
+	})
+	t.Run("an edit with stored keys of a commit trailer, after a rate limit", func(t *testing.T) {
+		h := historyWhoseComparisonFails(983, "The work", answerTokenRateLimited)
+		edit(t, served(t, h, trailerKeys), h, "The work")
+		judged(t, h, issue, sourceCommitMessage)
+	})
+	t.Run("a refresh that meets a rate limit returns it and writes nothing", func(t *testing.T) {
+		h := historyWhoseComparisonFails(984, "The work", answerTokenRateLimited)
+		err := refresh(t, served(t, h, trailerKeys), h, time.Now())
+		if _, limited := githubapp.AsRateLimit(err); !limited {
+			t.Errorf("the refresh of #984 answered %v, want the rate limit, which stops the reconcile's batch", err)
+		}
+		if got := readWholeReadRow(t, ctx, pool, 984); !got.complete || !got.marked || !got.keysAt(h.headSHA()) || got.issue != issue {
+			t.Errorf("#984 after a rate-limited refresh = %+v, want it as its whole history read left it", got)
+		}
+	})
+	t.Run("no stored keys: an edit over a whole read under an older rule", func(t *testing.T) {
+		h := historyWhoseComparisonFails(985, "The work", answerServerError)
+		client := served(t, h, trailerKeys)
+		olderRule(t, 985)
+		delivery, from := edit(t, client, h, "The work")
+		incomplete(t, 985, false)
+		stamped(t, 985, delivery, from, time.Now(), "500")
+		if !offered(t, ctx, pool, 985) {
+			t.Error("#985 is not offered to the reconcile, which must read it whole")
+		}
+	})
+	t.Run("no stored keys: a refresh GitHub refused for good", func(t *testing.T) {
+		h := historyWhoseComparisonFails(986, "The work", answerValidationFailed)
+		client := served(t, h, trailerKeys)
+		olderRule(t, 986)
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		if err := refresh(t, client, h, now); err != nil {
+			t.Fatalf("refresh #986: %v", err)
+		}
+		incomplete(t, 986, true)
+		stamped(t, 986, "the refresh", now, now, "422")
+		if offered(t, ctx, pool, 986) {
+			t.Error("#986, whose history GitHub refused for good, is offered to the reconcile again")
+		}
+	})
+	// whileLinked runs write, a write of h, while the test holds h's row, and links other to h's pull
+	// request while the write waits for that row's lock.
+	whileLinked := func(t *testing.T, h *servedHistory, write func() error) {
+		t.Helper()
+		holder, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release := sync.OnceFunc(func() { _ = holder.Rollback(context.Background()) })
+		t.Cleanup(release)
+		if _, err := holder.Exec(ctx, `select from pull_request_heads where repo = 'acme/widgets' and number = $1 for no key update`, h.number); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- write() }()
+		storetest.WaitForLockWaiters(t, holder, 1)
+		if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, other, h.url()); err != nil {
+			t.Fatalf("link %s to #%d while the write waits for the row's lock: %v", other, h.number, err)
+		}
+		release()
+		if err := testwait.Receive(t, "the write once the row's lock is released", done); err != nil {
+			t.Fatalf("write #%d: %v", h.number, err)
+		}
+	}
+	editWhileLinked := func(t *testing.T, client *githubapp.Client, h *servedHistory) {
+		t.Helper()
+		intake := newIntake(tuningFor(t), nil, pool, nil, client, nil, nil, attributor())
+		whileLinked(t, h, func() error {
+			_, err := intake.recordPullRequestHead(withDeliveryID(ctx, fmt.Sprintf("the edit of #%d", h.number)), envelope(h, "The work"), h.number)
+			return err
+		})
+	}
+	t.Run("an edit whose stand-in's recheck a link overtook", func(t *testing.T) {
+		h := historyWhoseComparisonFails(987, "The work", answerServerError)
+		editWhileLinked(t, served(t, h, trailerKeys), h)
+		incomplete(t, 987, false)
+		if !linkReadOwed(t, ctx, pool, deliveryRepo, 987) {
+			t.Error("#987, whose recheck a link overtook, owes the merge window no read")
+		}
+	})
+	t.Run("an edit whose recheck a link overtook", func(t *testing.T) {
+		h := &servedHistory{repo: deliveryRepo, number: 989, base: fmt.Sprintf("%08x%032x", 989, 0), title: "The work", branch: "topic",
+			history: historyOfLength(989, 300, func(i int) string { return fmt.Sprintf("step %d", i) })}
+		editWhileLinked(t, served(t, h, trailerKeys), h)
+		incomplete(t, 989, false)
+		if !offered(t, ctx, pool, 989) {
+			t.Error("#989 is not offered to the reconcile, which must read it again")
+		}
+		if !linkReadOwed(t, ctx, pool, deliveryRepo, 989) {
+			t.Error("#989, whose recheck a link overtook, owes the merge window no read")
+		}
+	})
+	// The refresh rechecks after its write (leaveUnreadIfOvertaken), which only leaves the row
+	// unread, so the row keeps the completeness its write stored.
+	t.Run("a refresh whose stand-in's recheck a link overtook", func(t *testing.T) {
+		h := historyWhoseComparisonFails(990, "The work", answerServerError)
+		client := served(t, h, trailerKeys)
+		whileLinked(t, h, func() error { return refresh(t, client, h, time.Now()) })
+		if got := readWholeReadRow(t, ctx, pool, 990); !got.complete || !got.marked || got.checked || got.issue != issue ||
+			got.source != string(sourceCommitMessage) {
+			t.Errorf("#990 = %+v, want it as the write stored it, complete with a fresh marker, credited to %s from its stored keys, and unread", got, issue)
+		}
+		if !offered(t, ctx, pool, 990) {
+			t.Error("#990 is not offered to the reconcile, which must read it again")
+		}
+		if !linkReadOwed(t, ctx, pool, deliveryRepo, 990) {
+			t.Error("#990, whose recheck a link overtook, owes the merge window no read")
+		}
+	})
+}
+
+// TestAReadOnlyRefreshTakesTheStoredKeysAsTheWritersDoes: a read-only caller's refresh of a pull
+// request whose history read fails at the comparison (ReadPullRequestHead, a read-only results
+// read's merge-time refresh) judges it from the commit keys of its stored whole read, as the
+// writer's refresh does (RefreshPullRequestHead): the read-only answer credits what the writer's
+// write stores, complete and read, the writer owes the merge window no read, and the issue's heads
+// read lays the answer as it reads the writer's row.
+func TestAReadOnlyRefreshTakesTheStoredKeysAsTheWritersDoes(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 945)
+	h := historyWhoseComparisonFails(988, "The work", answerServerError)
+	fake := newFakeGitHub(t)
+	serveHistory(t, fake, h)
+	start := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	keys := &commitKeys{trailers: []string{issue}, mentions: []string{issue}}
+	if err := UpsertPullRequestHead(ctx, pool, nil, historyWrite(988, &issue, sourceCommitMessage, h.headSHA(), "main", start, keys, true)); err != nil {
+		t.Fatalf("the whole history read of #988: %v", err)
+	}
+	client := fake.newTestClient()
+	attributor := NewAttributor().WithMergeWindow([]string{deliveryRepo})
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	read, err := attributor.ReadPullRequestHead(ctx, pool, client, &CommitMessageReads{}, deliveryRepo, 988, now, HeadAnswers{})
+	if err != nil || len(read.Heads) != 1 {
+		t.Fatalf("the read-only refresh of #988 = %+v, %v; want its one head", read, err)
+	}
+	if answer := read.Heads[0]; !answer.AttributionComplete || answer.CheckedAt == nil || creditedTo(answer.IssueKey) != issue ||
+		answer.AttributionSource != string(sourceCommitMessage) {
+		t.Errorf("the read-only refresh answers #988 as %+v, want it complete and read, credited to %s from its stored keys' trailer", answer, issue)
+	}
+	var answers HeadAnswers
+	answers.Add(read)
+	laid, err := attributor.HeadsAttributedTo(ctx, pool, issue, answers)
+	if err != nil {
+		t.Fatalf("the read-only read of %s's heads: %v", issue, err)
+	}
+	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, deliveryRepo, 988, now); err != nil {
+		t.Fatalf("the writer's refresh of #988: %v", err)
+	}
+	if got := readWholeReadRow(t, ctx, pool, 988); !got.complete || !got.marked || !got.checked || got.issue != issue ||
+		got.source != string(sourceCommitMessage) {
+		t.Errorf("the writer's refresh stores #988 as %+v, want it complete, with a fresh marker, read and credited to %s from its stored keys' trailer", got, issue)
+	}
+	if linkReadOwed(t, ctx, pool, deliveryRepo, 988) {
+		t.Error("the writer's refresh of #988, which its stored keys judged, owes the merge window a read")
+	}
+	stored, err := attributor.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+	if err != nil {
+		t.Fatalf("the writer's read of %s's heads: %v", issue, err)
+	}
+	if got, want := describeAttributedHeads(laid), describeAttributedHeads(stored); got != want || len(stored) != 1 || !stored[0].Proven {
+		t.Errorf("the read-only read lays %s's heads as %s, want the writer's, %s, #988 proven", issue, got, want)
+	}
+}
+
+// TestACutBodyOverAHistoryDecidedRowLeavesItIncomplete: an `edited` envelope of a head in the pull
+// request's own repository, at the head and base a whole history read decided a row's credit at,
+// whose body the listener cut, leaves the row incomplete, with no marker, not history decided,
+// stamped with the cut and unread, for the reconcile to read whole: a body trailer past the cut
+// outranks the commit trailer that decided the stored credit (a fork's cut body stays complete:
+// TestACutEnvelopeOfAForksPullRequestIsComplete). So does an envelope that names no head repository.
+// The control is GitHub's answer that names none, a deleted fork's, which every source of the pull
+// request decides: the refresh stores it complete and read.
+func TestACutBodyOverAHistoryDecidedRowLeavesItIncomplete(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 963)
+	const head = "9710000000000000000000000000000000000000"
+	start := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	edited := start.Add(time.Minute)
+	keys := &commitKeys{trailers: []string{issue}, mentions: []string{issue}}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("#%s's commit messages were paged; it reads none", r.PathValue("number"))
+		mustEncode(t, w, []any{})
+	})
+	fake.handle("GET /repos/acme/widgets/pulls/973", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{
+			"number": 973, "title": "The work", "body": "The work, described at length.", "html_url": "https://github.com/acme/widgets/pull/973",
+			"state": "open", "merged": false, "updated_at": edited.Format(time.RFC3339), "commits": 3,
+			"head": map[string]any{"ref": "topic", "sha": head, "repo": nil},
+			"base": map[string]any{"ref": "main", "sha": fmt.Sprintf("%040x", 973), "repo": map[string]any{"full_name": "acme/widgets"}},
+		})
+	})
+	client := fake.newTestClient()
+	intake := newIntake(tuningFor(t), nil, pool, nil, client, nil, nil, NewAttributor())
+	proven := func(t *testing.T, number int) {
+		t.Helper()
+		if err := UpsertPullRequestHead(ctx, pool, nil, historyWrite(number, &issue, sourceCommitMessage, head, "main", start, keys, true)); err != nil {
+			t.Fatalf("the whole history read of #%d: %v", number, err)
+		}
+		if got := readWholeReadRow(t, ctx, pool, number); !got.complete || !got.marked || !got.keysAt(head) || !got.historyDecided() {
+			t.Fatalf("#%d after its whole history read = %+v, want it proven, with its keys at its head", number, got)
+		}
+	}
+	for _, row := range []struct {
+		name   string
+		number int
+		edit   map[string]string
+		cause  error
+	}{
+		{"a cut body", 971, map[string]string{"body_truncated": "true"}, errEnvelopeBodyCut},
+		{"an envelope that names no head repository", 972, map[string]string{"head_repo": ""}, errNoHeadRepository},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			proven(t, row.number)
+			payload := map[string]string{
+				"kind": "pr", "action": "edited", "merged": "false", "state": "open", "repo": "acme/widgets",
+				"number": strconv.Itoa(row.number), "title": "The work", "body": "The work, described at length.",
+				"head_ref": "topic", "head_repo": "acme/widgets", "head_sha": head, "base_ref": "main",
+				"url": "https://github.com/acme/widgets/pull/" + strconv.Itoa(row.number), "updated_at": edited.Format(time.RFC3339),
+			}
+			for field, value := range row.edit {
+				payload[field] = value
+			}
+			// Each edit is a delivery of its own, since a delivery writes the head once.
+			delivery := fmt.Sprintf("the edit of #%d", row.number)
+			from := time.Now()
+			if _, err := intake.recordPullRequestHead(withDeliveryID(ctx, delivery), payload, row.number); err != nil {
+				t.Fatalf("record the edit of #%d: %v", row.number, err)
+			}
+			got := readWholeReadRow(t, ctx, pool, row.number)
+			if got.complete || got.marked || got.historyDecided() || got.checked || got.issue != issue {
+				t.Errorf("#%d after the edit = %+v, want it incomplete, credited to %s still, with no marker, not history decided and unread",
+					row.number, got, issue)
+			}
+			stamp := readIncompleteStamp(t, ctx, pool, row.number)
+			if stamp.By != delivery || stamp.Cause != row.cause.Error() ||
+				stamp.At.Before(from.Truncate(time.Microsecond)) || stamp.At.After(time.Now()) {
+				t.Errorf("#%d names the read %+v, want %q, made from %v, for %q", row.number, stamp, delivery, from, row.cause)
+			}
+			if !offered(t, ctx, pool, row.number) {
+				t.Errorf("#%d after the edit is not offered to the reconcile, which must read it whole", row.number)
+			}
+		})
+	}
+	t.Run("control: GitHub's answer that names no head repository, a deleted fork's", func(t *testing.T) {
+		proven(t, 973)
+		if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, deliveryRepo, 973, time.Now()); err != nil {
+			t.Fatalf("refresh #973: %v", err)
+		}
+		if got := readWholeReadRow(t, ctx, pool, 973); !got.complete || !got.marked || !got.checked || got.issue != "" || got.source != string(sourceNone) {
+			t.Errorf("#973 after the refresh = %+v, want it complete, with a fresh marker, read and credited to nobody", got)
+		}
+		if stamp := readIncompleteStamp(t, ctx, pool, 973); stamp != (EarlierRead{}) {
+			t.Errorf("#973 names the read %+v, want none: the row is complete", stamp)
 		}
 	})
 }
@@ -667,7 +974,7 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 				t.Errorf("the first pass offers #%d, a complete row of a safe source, at place %d, before an incomplete row", head.Number, index)
 			}
 			listed[head.Number] = true
-			if err := MarkPullRequestHeadChecked(ctx, pool, head.Repo, head.Number, now, nil); err != nil {
+			if err := MarkPullRequestHeadChecked(ctx, silentLog, pool, head.Repo, head.Number, now, nil); err != nil {
 				t.Fatal(err)
 			}
 		}

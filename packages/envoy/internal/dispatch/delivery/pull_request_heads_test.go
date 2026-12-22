@@ -265,7 +265,7 @@ func TestALinkChangeLeavesThePullRequestsRowUnreadForOneRead(t *testing.T) {
 		mustEncode(t, w, payload)
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{})
+		mustEncode(t, w, headCommitJSON(head))
 	})
 
 	// The moment of the rows' read an hour back and of both passes below, read once.
@@ -808,14 +808,14 @@ func TestNewestPullRequestHeadTakesTheOpenOneElseTheMergedOne(t *testing.T) {
 	writeHead(909, newerMerged, "merged", issue)
 	writeHead(912, closed, "closed", issue)
 	writeHead(920, othersOpen, "open", other)
-	if head, found := newest(issue); !found || head != (NewestHead{Repo: "acme/widgets", Number: 909, HeadSHA: newerMerged, Proven: true}) {
+	if head, found := newest(issue); !found || head != (NewestHead{Repo: "acme/widgets", Number: 909, HeadSHA: newerMerged}) {
 		t.Fatalf("NewestPullRequestHead(%s) with no open pull request = %+v, %v; want the merged #909 at %s",
 			issue, head, found, newerMerged)
 	}
 
 	writeHead(903, olderOpen, "open", issue)
 	writeHead(907, newerOpen, "open", issue)
-	if head, found := newest(issue); !found || head != (NewestHead{Repo: "acme/widgets", Number: 907, HeadSHA: newerOpen, Proven: true}) {
+	if head, found := newest(issue); !found || head != (NewestHead{Repo: "acme/widgets", Number: 907, HeadSHA: newerOpen}) {
 		t.Fatalf("NewestPullRequestHead(%s) = %+v, %v; want the open #907 at %s over the merged #909 and the closed #912",
 			issue, head, found, newerOpen)
 	}
@@ -879,9 +879,10 @@ func TestAPullRequestTitledAfterAnotherRepositorysIssueKeepsItsOwn(t *testing.T)
 
 	fake := newFakeGitHub(t)
 	// Both paths read the commit messages before accepting a title mention, since a commit
-	// trailer would outrank it. The empty page leaves the title's first held candidate in place.
+	// trailer would outrank it. The one commit names no issue, which leaves the title's first held
+	// candidate in place.
 	fake.handle("GET /repos/acme/gadgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{})
+		mustEncode(t, w, headCommitJSON(sha))
 	})
 	fake.handle("GET /repos/acme/gadgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{map[string]any{
@@ -1252,7 +1253,7 @@ func TestAReadThroughKeepsAnAttributionOnlyTheCommitMessagesName(t *testing.T) {
 		mustEncode(t, w, []any{pull(31), pull(32)})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/31/commits", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "HEAD-6: tidy the walk"}}})
+		mustEncode(t, w, []any{map[string]any{"sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "commit": map[string]any{"message": "HEAD-6: tidy the walk"}}})
 	})
 	// #32's commit messages are refused, which is no rate limit: the read-through writes the row
 	// incomplete, so it deletes nothing and leaves the row unread.
@@ -1708,7 +1709,7 @@ func TestFreshPullRequestHeadKeepsIncompleteWindowAttributionPending(t *testing.
 			})
 			fake.handle("GET /repos/acme/gadgets/pulls/533/commits", func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(row.commitStatus)
-				mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": issue + ": the work"}}})
+				mustEncode(t, w, []any{map[string]any{"sha": sha, "commit": map[string]any{"message": issue + ": the work"}}})
 			})
 			now := time.Now().Truncate(time.Microsecond)
 			head, answered, err := attributor.FreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, gadgetsRepo, number, now)
@@ -1775,11 +1776,12 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 			mustEncode(t, w, payload)
 		})
 		// A head in this repository has its commit messages read before its title decides, since
-		// a commit trailer would outrank the title; the empty page leaves the title's issue in
-		// place. A fork's head attributes nobody, so its commit messages are never read.
+		// a commit trailer would outrank the title; its one commit names no issue, which leaves the
+		// title's issue in place. A fork's head attributes nobody, so its commit messages are never
+		// read.
 		if tt.headRepo == gadgetsRepo {
 			fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", gadgetsRepo, tt.number), func(w http.ResponseWriter, _ *http.Request) {
-				mustEncode(t, w, []any{})
+				mustEncode(t, w, headCommitJSON(sha))
 			})
 		}
 	}
@@ -2132,7 +2134,7 @@ func TestAttributionAndAHeadRefreshAnswerWithRepoProjectsDropped(t *testing.T) {
 		mustEncode(t, w, gadgetsPullPayload(524, title, head))
 	})
 	fake.handle("GET /repos/acme/gadgets/pulls/524/commits", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{})
+		mustEncode(t, w, headCommitJSON(head))
 	})
 	fake.handle("GET /repos/acme/gadgets/commits/"+head+"/pulls", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{gadgetsPullPayload(524, title, head)})

@@ -80,7 +80,7 @@ func deliveryGitHub(t *testing.T, issue string, run time.Time) *fakeGitHub {
 			mustEncode(t, w, []any{})
 			return
 		}
-		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
+		mustEncode(t, w, []any{map[string]any{"sha": fmt.Sprintf("%040x", 4241), "commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
 	})
 	stamp := run.UTC().Format(time.RFC3339)
 	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}", func(w http.ResponseWriter, r *http.Request) {

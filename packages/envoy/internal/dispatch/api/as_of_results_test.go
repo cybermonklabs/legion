@@ -68,7 +68,7 @@ func newPastResultsRig(t *testing.T, statements *markedStatements) (http.Handler
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	github := &pastResultsGitHub{t: t}
-	mux := http.NewServeMux()
+	mux, heads := http.NewServeMux(), &pullHeads{}
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read","checks":"read"}}`)
 	})
@@ -92,9 +92,7 @@ func newPastResultsRig(t *testing.T, statements *markedStatements) (http.Handler
 		}
 		fmt.Fprint(w, answer(r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("sha")))
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `[]`)
-	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", heads.serveCommitList)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"status":"behind"}`)
 	})
@@ -105,7 +103,7 @@ func newPastResultsRig(t *testing.T, statements *markedStatements) (http.Handler
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store:         storetest.TracedStore(t, storetest.Open(t), statements),
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: github.serve(mux)}),
+		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: heads.recording(github.serve(mux)).ServeHTTP}),
 	})
 	return handler, github, served
 }

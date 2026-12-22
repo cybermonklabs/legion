@@ -65,14 +65,17 @@ var resultsHeadsReads = []resultsHeadsRead{
 // answers: the one that passes them to a read's statement as its parameters
 // (headsStatement.query), the branch reads, which read no pull_request_heads row and read a
 // merge the request's read-throughs learned as the yes a writer's store of it would have written
-// (Branches.PrefetchDefaultBranchCommit, Branches.ApplyCommitOnBranch), and the commit-pulls read,
+// (Branches.PrefetchDefaultBranchCommit, Branches.ApplyCommitOnBranch), the commit-pulls read,
 // which passes them to the read of the stored rows its pull requests' histories stand in from
-// (Attributor.ReadCommitPulls, Attributor.readCommitPulls).
+// (Attributor.ReadCommitPulls, Attributor.readCommitPulls), and the refresh, which passes them to
+// a failed history read's stand-in (Attributor.readPullRequestHead, headStandIn.judge).
 // A function is named by its name, and a method as Type.Method.
 var answeredReads = []string{
 	"headsStatement.query",
 	"readMerged",
 	"Attributor.ReadPullRequestHead",
+	"Attributor.readPullRequestHead",
+	"headStandIn.judge",
 	"Branches.PrefetchDefaultBranchCommit",
 	"Branches.ApplyCommitOnBranch",
 	"Branches.readCommitOnBranch",
@@ -214,8 +217,9 @@ func (q foldQuestion) String() string {
 // rolled back once the writer's read has run in it. The read-only form must give the oracle's
 // answer to every question (foldQuestions). The request must hold at most three answers for each
 // run of equal answers (foldAnswerRuns, plan D33). Where a history names the answers HeadStoredAt
-// must give (foldStoredAtWants), or the stamp of the read that left a row's attribution incomplete
-// (foldStampWants), both paths must give them.
+// must give (foldStoredAtWants), the stamp of the read that left a row's attribution incomplete
+// (foldStampWants), or whether a head's stamp records a read GitHub refused (foldRefusedWants),
+// both paths must give them.
 //
 // The negative control for the histories "an answer of a merge's own second that says the merged
 // pull request is open" and "an answer of the row's own second at another head" is the read-only
@@ -232,7 +236,7 @@ func (q foldQuestion) String() string {
 // true in "two answers of one request in two cases of one name".
 func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 	t.Parallel()
-	wants, stamps := foldStoredAtWants(), foldStampWants()
+	wants, stamps, refusals := foldStoredAtWants(), foldStampWants(), foldRefusedWants()
 	for _, history := range foldHistories() {
 		t.Run(history.name, func(t *testing.T) {
 			t.Parallel()
@@ -281,6 +285,17 @@ func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 					}
 				}
 			}
+			for _, refused := range refusals[history.name] {
+				question := foldQuestion{read: "headsAttributedQuery", args: []string{foldIssue}}
+				for path, answers := range map[string]map[string]string{"the read-only read": got, "the writer's path": want} {
+					heads := strings.Split(strings.Trim(answers[question.String()], "[]"), "; ")
+					if !slices.ContainsFunc(heads, func(head string) bool {
+						return strings.HasPrefix(head, fmt.Sprintf("#%d ", refused.number)) && strings.Contains(head, fmt.Sprintf(" refused %t ", refused.want))
+					}) {
+						t.Errorf("%s: %s answered %s, want #%d refused %t", question, path, answers[question.String()], refused.number, refused.want)
+					}
+				}
+			}
 		})
 	}
 }
@@ -325,7 +340,7 @@ type foldStamp struct {
 func foldStampWants() map[string][]foldStamp {
 	return map[string][]foldStamp{
 		"an incomplete answer at the same head and base over a row a history read decided": {
-			{deliveryRepo, 5, EarlierRead{}},
+			{deliveryRepo, 5, foldFailedRead("read-b", 6)},
 		},
 		"a stamped incomplete answer over a complete row": {
 			{deliveryRepo, 5, foldFailedRead("read-b", 6)},
@@ -336,9 +351,32 @@ func foldStampWants() map[string][]foldStamp {
 		"an older stamped incomplete answer over a stamped incomplete row": {
 			{deliveryRepo, 5, foldFailedRead("read-a", 3)},
 		},
+		"a refused read's stamp of an incomplete row": {
+			{deliveryRepo, 5, foldFailedRead("read-b", 20)},
+		},
+		"a cut body's copy of the row's own second over a proven row": {
+			{deliveryRepo, 5, foldFailedRead("the delivery", 11)},
+		},
 		"a complete answer over a stamped incomplete row": {
 			{deliveryRepo, 5, EarlierRead{}},
 		},
+	}
+}
+
+// foldRefused is whether a history's head of deliveryRepo's pull request number, among foldIssue's
+// (headsAttributedQuery), must read as one whose stamp records a read GitHub refused, on both paths.
+type foldRefused struct {
+	number int
+	want   bool
+}
+
+// foldRefusedWants is the refusals the histories that stamp a row must end with, by history: a
+// refused read's stamp, whose moment is the row's read time, and a copy that keeps the row's read
+// time beside a stamp of its own moment.
+func foldRefusedWants() map[string][]foldRefused {
+	return map[string][]foldRefused{
+		"a refused read's stamp of an incomplete row":                 {{5, true}},
+		"a cut body's copy of the row's own second over a proven row": {{5, false}},
 	}
 }
 
@@ -503,9 +541,9 @@ func foldHistories() []foldHistory {
 			answered(timed(foldHead(gadgetsRepo, 70, sha("2")), at(5), read(20))),
 		}},
 		// A delivery's write that read the whole history at sha 1 on main, whose commit trailer
-		// decided the credit; the request's read at that head and base fails to read the history.
-		// The writer keeps the row's credit, completeness and proof, writes no stamp of the read,
-		// and leaves it unread (headLaidRules' keep), and so must the read-only laying.
+		// decided the credit; the request's answer at that head and base is incomplete. The writer
+		// stores it as any incomplete write: incomplete, with no marker, not history decided,
+		// stamped with the answer's read and unread, and so must the read-only laying.
 		{"an incomplete answer at the same head and base over a row a history read decided", []foldStep{
 			delivered(timed(historyRead(credited(head(5, sha("1")), foldIssue), true), at(5), read(10))),
 			answered(timed(stamped(incomplete(head(5, sha("1"))), "read-b", 6), at(6), nil)),
@@ -534,6 +572,24 @@ func foldHistories() []foldHistory {
 		{"a complete answer over a stamped incomplete row", []foldStep{
 			delivered(timed(stamped(incomplete(credited(head(5, sha("2")), foldIssue)), "read-a", 3), at(3), nil)),
 			answered(timed(credited(head(5, sha("2")), foldIssue), at(4), read(20))),
+		}},
+		// A complete write credited the row to the issue, and an intake then left it incomplete,
+		// keeping the issue; the request's refresh of it, which GitHub refused, stamps it read with
+		// that read, both at minute 20, as a read-only caller's stamp answers the row
+		// (ReadPullRequestHead): the row reads refused on both paths.
+		{"a refused read's stamp of an incomplete row", []foldStep{
+			delivered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
+			delivered(timed(stamped(incomplete(head(5, sha("1"))), "read-a", 3), at(3), nil)),
+			answered(timed(stamped(incomplete(head(5, sha("1"))), "read-b", 20), at(3), read(20))),
+		}},
+		// A whole read proved the row, read at minute 10; the intake's copy of an envelope of the row's
+		// own second whose body the listener cut leaves it incomplete, keeping its read time, with a
+		// stamp of minute 11: no refusal, on either path. The request's answer of another pull
+		// request makes the read-only read lay its answers.
+		{"a cut body's copy of the row's own second over a proven row", []foldStep{
+			delivered(timed(historyRead(credited(head(5, sha("1")), foldIssue), true), at(5), read(10))),
+			delivered(copied(timed(stamped(incomplete(head(5, sha("1"))), "the delivery", 11), at(5), nil))),
+			answered(timed(credited(head(6, sha("6")), foldIssue), at(1), read(20))),
 		}},
 		// The same, but a link decided the credit after the whole read: the keys stay, the credit is
 		// no history's, and the incomplete answer applies.
@@ -748,6 +804,12 @@ func eventless(head PullRequestHead, readAt *time.Time) PullRequestHead {
 // merged is head merged into base by the merge commit commit.
 func merged(head PullRequestHead, base, commit string) PullRequestHead {
 	head.State, head.BaseRef, head.MergeCommitSHA = "merged", base, commit
+	return head
+}
+
+// copied is head as an event's copy of the pull request writes it (PullRequestHead.FromEvent).
+func copied(head PullRequestHead) PullRequestHead {
+	head.FromEvent = true
 	return head
 }
 
@@ -1208,12 +1270,14 @@ func (s *foldStandIn) attribute(ctx context.Context, q store.Queryer, attributor
 }
 
 // describeAttributedHeads is heads in short, in their order: each pull request's number, branch,
-// head, two times and linked repository.
+// head, two times, linked repository, proof, whether its stamp records a refused read, and the
+// stamp.
 func describeAttributedHeads(heads []AttributedHead) string {
 	described := make([]string, 0, len(heads))
 	for _, head := range heads {
-		described = append(described, fmt.Sprintf("#%d from %q at %.7s read %s updated %s linked %q proven %t",
-			head.Number, head.HeadRef, head.HeadSHA, describeFoldTime(head.CheckedAt), describeFoldTime(head.EventAt), head.LinkedRepo, head.Proven))
+		described = append(described, fmt.Sprintf("#%d from %q at %.7s read %s updated %s linked %q proven %t refused %t stamp %s",
+			head.Number, head.HeadRef, head.HeadSHA, describeFoldTime(head.CheckedAt), describeFoldTime(head.EventAt), head.LinkedRepo,
+			head.Proven, head.Refused, describeStamp(head.Incomplete)))
 	}
 	return "[" + strings.Join(described, "; ") + "]"
 }
@@ -1223,7 +1287,7 @@ func describeNewestHead(head NewestHead, found bool) string {
 	if !found {
 		return "no head"
 	}
-	return fmt.Sprintf("%s#%d at %.7s proven %t", head.Repo, head.Number, head.HeadSHA, head.Proven)
+	return fmt.Sprintf("%s#%d at %.7s", head.Repo, head.Number, head.HeadSHA)
 }
 
 // describeFoldTime is a stored time in UTC, and "-" for none.

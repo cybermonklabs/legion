@@ -1195,7 +1195,7 @@ func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options te
 	t.Helper()
 	pemText := fixtureAppPEM(t)
 	linked.stateReads, linked.readThroughs, linked.compares = map[string]int{}, map[string]int{}, map[string]int{}
-	mux := http.NewServeMux()
+	mux, heads := http.NewServeMux(), &pullHeads{}
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
 		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
 		if slices.Contains(linked.uninstalled, repo) {
@@ -1302,9 +1302,7 @@ func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options te
 			"head":{"ref":"work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
 			number, repo, number, r.PathValue("sha"), repo)
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `[]`)
-	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", heads.serveCommitList)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
 		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
 		base, head, _ := strings.Cut(r.PathValue("basehead"), "...")
@@ -1321,7 +1319,7 @@ func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options te
 			fmt.Fprint(w, `{"status":"diverged"}`)
 		}
 	})
-	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP, Record: func(r *http.Request) {
+	upstream := githubtest.Server(t, githubtest.Spec{Handle: heads.recording(mux).ServeHTTP, Record: func(r *http.Request) {
 		linked.mu.Lock()
 		linked.served = append(linked.served, r.Method+" "+r.URL.Path)
 		linked.mu.Unlock()
@@ -2382,7 +2380,7 @@ func TestBeforeMergeResultStaysUnknownAtAnotherRepositorysHead(t *testing.T) {
 func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *testing.T) {
 	t.Parallel()
 	pemText := fixtureAppPEM(t)
-	mux := http.NewServeMux()
+	mux, heads := http.NewServeMux(), &pullHeads{}
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
 	})
@@ -2396,10 +2394,8 @@ func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *test
 			"state":"open","merged":false,"updated_at":"2026-01-01T00:00:00Z",
 			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main"}}]`, issueKey+" work", headCommit)
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `[]`)
-	})
-	upstream := httptest.NewServer(mux)
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", heads.serveCommitList)
+	upstream := httptest.NewServer(heads.recording(mux))
 	testcleanup.Add(t, upstream.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
@@ -2437,7 +2433,7 @@ func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *test
 func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsAtIt(t *testing.T) {
 	t.Parallel()
 	pemText := fixtureAppPEM(t)
-	mux := http.NewServeMux()
+	mux, heads := http.NewServeMux(), &pullHeads{}
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
 	})
@@ -2458,12 +2454,10 @@ func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsA
 			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
 			title, repo, headCommit, repo)
 	})
-	// The read-through checks commit trailers before accepting a title mention. The empty
-	// commit page leaves the title's first held candidate in place.
-	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `[]`)
-	})
-	upstream := httptest.NewServer(mux)
+	// The read-through checks commit trailers before accepting a title mention. The one commit
+	// GitHub lists, whose message names no issue, leaves the title's first held candidate in place.
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", heads.serveCommitList)
+	upstream := httptest.NewServer(heads.recording(mux))
 	testcleanup.Add(t, upstream.Close)
 	handler, _, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
@@ -2613,14 +2607,15 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 // GET /repos/{owner}/{repo}/commits/{sha}/pulls from the body its test set last, so a test can
 // open a pull request between two reads, and counts every such ask per repository, so a test can
 // show what one read of an issue's results spent. It also counts every request it is sent, on
-// any path (sent), and answers a pull request's commit list from listsCommits's body, an empty
-// page until a test sets one.
+// any path (sent), and answers a pull request's commit list from listsCommits's body, and until a
+// test sets one with one commit at the pull request's head (heads).
 type commitPullsFake struct {
 	mu         sync.Mutex
 	asked      map[string]int
 	answer     func(repo, sha string) string
 	commitList func(repo, number string) string
 	requests   int
+	heads      pullHeads
 }
 
 // listsCommits sets what GET /repos/{owner}/{repo}/pulls/{number}/commits answers from now on:
@@ -2649,7 +2644,7 @@ func (f *commitPullsFake) serveCommitList(w http.ResponseWriter, r *http.Request
 	list := f.commitList
 	f.mu.Unlock()
 	if list == nil {
-		fmt.Fprint(w, `[]`)
+		f.heads.serveCommitList(w, r)
 		return
 	}
 	fmt.Fprint(w, list(r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("number")))
@@ -2683,6 +2678,97 @@ func (f *commitPullsFake) serveCommitPulls(w http.ResponseWriter, r *http.Reques
 	fmt.Fprint(w, answer(repo, r.PathValue("sha")))
 }
 
+// pullHeads is the list of a pull request's commits (GET /repos/{owner}/{repo}/pulls/{number}/commits)
+// a GitHub stand-in that scripts none answers: one commit, the pull request's head as the
+// stand-in's newest answer naming the pull request named it, with a message that names no issue,
+// as GitHub lists a pull request of one commit. A list that does not end at the pull request's
+// head is no whole history (delivery's fetchCommitMessagesWithToken), so an empty one would leave
+// every attribution that reads it incomplete.
+type pullHeads struct {
+	mu    sync.Mutex
+	heads map[string]string
+}
+
+// recording is next, a stand-in's handler, with p learning the head of each pull request one of
+// its answers names: an answer naming a commit's pull requests
+// (GET /repos/{owner}/{repo}/commits/{sha}/pulls) or one pull request
+// (GET /repos/{owner}/{repo}/pulls/{number}).
+func (p *pullHeads) recording(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		if len(path) < 5 || path[0] != "repos" ||
+			!(len(path) == 6 && path[3] == "commits" && path[5] == "pulls" || len(path) == 5 && path[3] == "pulls") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		answer := &recordedAnswer{ResponseWriter: w}
+		next.ServeHTTP(answer, r)
+		p.learn(path[1]+"/"+path[2], answer.body)
+	})
+}
+
+// learn records the head of each pull request body, a stand-in's answer about repo, names.
+func (p *pullHeads) learn(repo string, body []byte) {
+	type named struct {
+		Number int `json:"number"`
+		Head   struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
+	}
+	var pulls []named
+	if json.Unmarshal(body, &pulls) != nil {
+		var one named
+		if json.Unmarshal(body, &one) != nil {
+			return
+		}
+		pulls = []named{one}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, pull := range pulls {
+		if pull.Number == 0 || pull.Head.SHA == "" {
+			continue
+		}
+		if p.heads == nil {
+			p.heads = map[string]string{}
+		}
+		p.heads[fmt.Sprintf("%s#%d", strings.ToLower(repo), pull.Number)] = pull.Head.SHA
+	}
+}
+
+// commitList is the list of pull request number of repo's commits (pullHeads), and an empty one
+// where no answer of the stand-in named that pull request's head.
+func (p *pullHeads) commitList(repo, number string) string {
+	p.mu.Lock()
+	head := p.heads[strings.ToLower(repo)+"#"+number]
+	p.mu.Unlock()
+	if head == "" {
+		return `[]`
+	}
+	return commitListAt(head)
+}
+
+// commitListAt is GitHub's list of the commits of a pull request of one commit, head, whose message
+// names no issue.
+func commitListAt(head string) string {
+	return fmt.Sprintf(`[{"sha":%q,"commit":{"message":"Go on with the work"}}]`, head)
+}
+
+func (p *pullHeads) serveCommitList(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprint(w, p.commitList(r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("number")))
+}
+
+// recordedAnswer is a response a handler writes, with the body it wrote (pullHeads.recording).
+type recordedAnswer struct {
+	http.ResponseWriter
+	body []byte
+}
+
+func (a *recordedAnswer) Write(b []byte) (int, error) {
+	a.body = append(a.body, b...)
+	return a.ResponseWriter.Write(b)
+}
+
 // openPullAt is GitHub's answer for a commit that is the head of one open pull request titled
 // after issueKey, in whichever repository was asked about.
 func openPullAt(number int, issueKey string) func(repo, sha string) string {
@@ -2708,8 +2794,8 @@ func readThroughGitHub(t *testing.T, repos ...string) (http.Handler, *store.Stor
 // than one Dispatch process can read (process). The App is installed on repos and on nothing
 // else, every repository it can read answers `main` as its default branch (so a commit heading
 // no pull request is `other_commit` rather than `unknown`), each pull request's commit messages
-// are the fake's (an empty page until a test sets one), and one commit's pull requests are the
-// fake's, which counts the asks.
+// are the fake's (one commit at the pull request's head until a test sets them), and one commit's
+// pull requests are the fake's, which counts the asks.
 type readThroughStandIn struct {
 	pem, upstream string
 	fake          *commitPullsFake
@@ -2742,7 +2828,7 @@ func newReadThroughStandIn(t *testing.T, repos ...string) readThroughStandIn {
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", fake.serveCommitList)
 	return readThroughStandIn{
 		pem:      fixtureAppPEM(t),
-		upstream: githubtest.Server(t, githubtest.Spec{Record: fake.record, Handle: mux.ServeHTTP}),
+		upstream: githubtest.Server(t, githubtest.Spec{Record: fake.record, Handle: fake.heads.recording(mux).ServeHTTP}),
 		fake:     fake,
 	}
 }
@@ -4571,9 +4657,8 @@ func readOnlyResultsRig(t *testing.T) readOnlyResultsFixture {
 		}
 		fmt.Fprint(w, answer(r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("sha")))
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `[]`)
-	})
+	heads := &pullHeads{}
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", heads.serveCommitList)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
 		base, head, _ := strings.Cut(r.PathValue("basehead"), "...")
 		github.mu.Lock()
@@ -4586,7 +4671,7 @@ func readOnlyResultsRig(t *testing.T) readOnlyResultsFixture {
 		}
 		fmt.Fprintf(w, `{"status":%q}`, answer)
 	})
-	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	upstream := githubtest.Server(t, githubtest.Spec{Handle: heads.recording(mux).ServeHTTP})
 	documents := clocktest.New(time.Now())
 	rig := newBrokerTokenRigOn(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},

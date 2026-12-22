@@ -898,14 +898,16 @@ function causeChecksOf(line: LogFields): string[] {
     .filter((id) => id !== "");
 }
 
-/** The checks of an answer that read not known: a pass that reads unknown, a result that does, or
- *  a CI the read left unread. */
+/** The checks of an answer that rest on a not-known read, as the server's restsOnNotKnownRead
+ *  counts them: the pass, a result's commit or a subject of the pass reads unknown, or the CI
+ *  reads unread, a check whose pass reads no beside such a subject among them. */
 export function notKnownChecks(answer: JsonValue): string[] {
   return checksOfAnswer(answer)
     .filter(
       (check) =>
         passOf(check).startsWith("unknown") ||
         objectsOf(check.results).some((result) => standsOf(result).startsWith("unknown")) ||
+        subjectsOf(check).some((subject) => subject.answer === "unknown") ||
         objectOf(check.ci).state === "unread"
     )
     .map((check) => textOf(check.block_id));
@@ -1359,6 +1361,71 @@ export function reconcileProblems(evidence: ReconcileEvidence): string[] {
     );
   }
   return problems;
+}
+
+/** `intakeHistoryWidth` (delivery): the compare pages after page 1 an intake's history read asks
+ *  at once. */
+export const intakeHistoryWidth = 2;
+/** `intakeTuning.historyTimeout` (delivery/intake_tuning.go): the deadline of an intake's own
+ *  history read, two thirds of its 60 s message timeout. */
+export const intakeHistoryDeadlineMs = 40_000;
+
+/** What the intake-width cell (9q) kept of the intake of a pull request of maxHistoryCommits
+ *  commits whose history calls the fake served at a measured latency: when the driver published
+ *  its envelope, its head row after the intake and when a whole read marked it
+ *  (attribution_whole_read_at), each moment in milliseconds since the epoch on the runner's clock,
+ *  and the fake's counts since the envelope: the peak of compare pages in flight, the list and
+ *  compare pages asked, and when the last history call of the pull request ended. */
+export interface IntakeWidthEvidence {
+  readonly number: number;
+  readonly announced_ms: number;
+  readonly complete: boolean;
+  /** null where no whole read marked the row. */
+  readonly whole_read_ms: number | null;
+  readonly compare_peak: number;
+  readonly list_pages: number;
+  readonly compare_pages: number;
+  /** The compare pages a whole read of its history walks. */
+  readonly want_pages: number;
+  readonly last_history_ms: number | null;
+}
+
+/** The intake reads the pull request's whole history, its 3 list pages and every compare page,
+ *  asking at most intakeHistoryWidth compare pages at once, and stores its head row complete,
+ *  marked by that whole read, before the intake's history deadline from the envelope. */
+export function intakeWidthProblems(evidence: IntakeWidthEvidence): string[] {
+  const problems: string[] = [];
+  const { announced_ms: announced, complete, number, whole_read_ms: whole } = evidence;
+  if (!complete || whole === null) {
+    problems.push(
+      `#${number}'s head row is stored ${complete ? "complete" : "incomplete"}${whole === null ? " without" : " with"} a whole read's marker, want complete with one before the intake's ${intakeHistoryDeadlineMs} ms history deadline`
+    );
+  } else if (whole - announced >= intakeHistoryDeadlineMs) {
+    problems.push(
+      `#${number}'s head row was read whole ${whole - announced} ms after the envelope, not before the intake's ${intakeHistoryDeadlineMs} ms history deadline`
+    );
+  }
+  problems.push(...historyPeakProblems(evidence.compare_peak, { atMost: intakeHistoryWidth }));
+  if (evidence.list_pages !== 3) {
+    problems.push(`the intake asked ${evidence.list_pages} list pages of #${number}, want 3`);
+  }
+  if (evidence.compare_pages !== evidence.want_pages) {
+    problems.push(
+      `the intake asked ${evidence.compare_pages} compare pages of #${number}, want ${evidence.want_pages}`
+    );
+  }
+  return problems;
+}
+
+/** The control of the intake-width cell: the build before, which asks the compare pages one at a
+ *  time, must leave the row without a whole read at the intake's history deadline from the
+ *  envelope, so a row read whole inside it shows nothing the head repairs. */
+export function intakeWidthControlProblems(evidence: IntakeWidthEvidence): string[] {
+  const { announced_ms: announced, complete, number, whole_read_ms: whole } = evidence;
+  if (!complete || whole === null || whole - announced >= intakeHistoryDeadlineMs) return [];
+  return [
+    `#${number}'s head row was read whole ${whole - announced} ms after the envelope, inside the intake's ${intakeHistoryDeadlineMs} ms history deadline, where the build before must leave it incomplete`,
+  ];
 }
 
 /** The rate reading's message (githubrate.Msg). */

@@ -6,8 +6,9 @@
 -- delivery_pull_requests_attribution_unread as 20261215043907 left them, and none of the three
 -- triggers, their functions, the check constraint or the added columns. With no trigger standing,
 -- each incomplete row of an at-risk source reads rule 13, so the release before's reconcile, whose
--- rule arm offers a rule below 14, reads each again. It deletes the migration's version row last,
--- so the next boot of a release that carries it applies it again.
+-- rule arm offers an open or merged row of a rule below 14, reads each open or merged one again. It
+-- deletes the migration's version row last, so the next boot of a release that carries it applies
+-- it again.
 drop trigger pull_request_heads_whole_read on pull_request_heads;
 drop function pull_request_heads_whole_read();
 

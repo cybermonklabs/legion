@@ -448,9 +448,11 @@ func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha st
 // ErrCommitPageUndecodable marks a page of a pull request's commits, or of a comparison's, whose
 // body does not decode as GitHub's answer: PullRequestCommitList and CompareCommitList wrap it beside
 // the decoder's error, and its words open that error's text ("decode commits of PR #<n> page <p>:
-// <the decoder's error>"). A comparison's page 1 that holds no commit of a total above 0 is one too.
-// The same read meets the same body again, so the delivery attribution counts it among the commit
-// reads GitHub refuses for good.
+// <the decoder's error>", or "decode commits of the comparison of <o>/<r> <base>...<head> page
+// <p>: <the decoder's error>" for a comparison). A comparison's page 1 that holds no commit of a
+// total above 0 is one too, whose text says so in place of a decoder's error. The same read meets
+// the same body again, so the delivery attribution counts it among the commit reads GitHub refuses
+// for good.
 var ErrCommitPageUndecodable = errors.New("decode commits")
 
 // Commit is one commit of a pull request's history: its sha and its message.
@@ -481,11 +483,12 @@ const pullRequestCommitsPerPage = 100
 
 // PullRequestCommitList reads pull request number's commits as GitHub lists them, oldest first
 // (`GET /repos/{owner}/{repo}/pulls/{number}/commits`), 100 to a page, each page within limit and
-// under a token of its own, following GitHub's next-page links. GitHub lists a pull request's newest
-// 250 commits at most and names no page after them, so a longer pull request's list is cut with no
-// sign of it: only a caller that holds GitHub's count of the commits can tell a whole list. A next
-// page past maxPages ends the read with PageLimitError(maxPages) and the commits read before it. The
-// request count includes a page that failed to read, but not a token mint that failed before it.
+// under a token of its own, following GitHub's next-page links. GitHub's REST documentation says it
+// lists 250 commits of a pull request at most, so a list of 250 may be cut: only a caller that
+// holds GitHub's count of the commits can tell whether it is whole. A next page past maxPages ends
+// the read with PageLimitError(maxPages) and the commits read before it. The count it answers is of
+// pages, each once however many tries the retry made: it includes a page that failed to read, but
+// not a token mint that failed before it.
 func (c *Client) PullRequestCommitList(ctx context.Context, owner, repo string, number, maxPages int, limit int64, token func() (string, error), retry PageRetry) ([]Commit, int, error) {
 	if c == nil {
 		return nil, 0, ErrNoAppKey
@@ -537,9 +540,11 @@ func (c *Client) PullRequestCommitList(ctx context.Context, owner, repo string, 
 // holds no commit of a total above 0, as ErrCommitPageUndecodable, before afterFirst; where the
 // commits its pages hold pass the total or fall short of it; on a page past limit
 // (*ResponseTooLargeError); and on a page that does not decode (ErrCommitPageUndecodable). A page
-// that fails ends the walk with its error: the pages under way beside it are cut through their
-// context, and no page is asked after it. The request count includes a page that failed to read, a
-// cut one among them, but not a token mint that failed before it.
+// that fails ends the walk with its error; past page 1 it cuts the walk's context, which cuts the
+// pages under way beside it, and the readers take no page once they see the cut
+// (readPagesSideBySide). The count it answers is of pages, each once however many tries the retry
+// made: it includes a page that failed to read, a cut one among them, but not a token mint that
+// failed before it.
 func (c *Client) CompareCommitList(ctx context.Context, owner, repo, base, head string, perPage, maxCommits, width int, limit int64, token func() (string, error), retry PageRetry, afterFirst func(total, pagesLeft int) error) ([]Commit, int, error) {
 	if c == nil {
 		return nil, 0, ErrNoAppKey
@@ -634,8 +639,9 @@ func (c *Client) CompareCommitList(ctx context.Context, owner, repo, base, head 
 
 // readPagesSideBySide reads pages first to last through read, width of them (at least 1) under way
 // at once: it asks them in ascending order, the next as soon as a read under way ends. The first
-// read that fails ends the walk with its error: the reads under way are cut through their context
-// and no later page is asked. A ctx that ends before every page was read ends it with ctx's cause.
+// read that fails ends the walk with its error: it cuts the reads under way through their context,
+// and no reader takes a page once it sees the cut. A ctx that ends before every page was read ends
+// it with the error of a read it cut, or with ctx's cause where no read under way failed.
 func readPagesSideBySide(ctx context.Context, first, last, width int, read func(ctx context.Context, page int) error) error {
 	walk, cut := context.WithCancel(ctx)
 	defer cut()
@@ -644,7 +650,7 @@ func readPagesSideBySide(ctx context.Context, first, last, width int, read func(
 	var failure error
 	var failed sync.Once
 	var readers sync.WaitGroup
-	for range min(width, last-first+1) {
+	for range min(max(width, 1), last-first+1) {
 		readers.Go(func() {
 			for walk.Err() == nil {
 				page := int(next.Add(1) - 1)

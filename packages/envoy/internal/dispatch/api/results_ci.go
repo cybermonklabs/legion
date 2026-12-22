@@ -60,7 +60,8 @@ func (s *server) ciReadBound(ctx context.Context) (context.Context, context.Canc
 // ciHeadReadConcurrency is how many heads' check runs one results read reads at one time: the
 // number the reconcile reads pull requests with (delivery's reconcilePartialConcurrency), so an
 // issue with eleven open pull requests takes two rounds within the one ciReadDeadline. Each head's
-// read takes one of the process's results calls besides (readCIRuns).
+// read takes one of the process's results calls besides once its installation token is minted, for
+// the rest of that head's read (readCIRunPages); a head whose mint fails takes none.
 const ciHeadReadConcurrency = 8
 
 // ciCheckRunPages bounds the pages of one head's check runs, a hundred runs a page, as
@@ -652,21 +653,21 @@ func ciRepoScopeOf(repo string) string {
 	return strings.ToLower(repo)
 }
 
-// readCIRuns reads every page of the check runs of head's commit, in head's own repository,
-// under one ciReadDeadline and the results read's GitHub deadline ctx carries
-// (delivery.GitHubCall), whichever passes first, on one of the process's results calls
-// (server.resultsCalls), which it takes after its token mint and waits for on those bounds, never
-// the request's, so a full pool costs the read its own deadline at most. It answers one run of each
-// name in names (ciRunReplaces): the run of the highest id, since GitHub keeps every attempt of a
-// run and the newest decides (classify.mergeAttemptSets in the daemon keeps one name's run the same
-// way), except that a run of ci-ok's from contracts.CIOKEvidenceEnd on never takes the place of one
-// from before it. A row whose repository is no name GitHub allows
-// (refs.SplitGitHubRepo) is the error before any GitHub call: an earlier release could key a row
-// by `acme/..`, the name a repository rename stored before the routes held names to that rule
-// gave it, and its halves would go into the paths as they are. A deployment holding no App key, a
-// token GitHub would not mint, an HTTP error, a rate limit and either deadline are each the error,
-// worded as GitHub answered it, the GitHub deadline's naming its cause. The token never reaches
-// it: it is sent in a header, and no answer names it.
+// readCIRuns reads every page of the check runs of head's commit, in head's own repository, under
+// one ciReadDeadline and the results read's GitHub deadline ctx carries (delivery.GitHubCall),
+// whichever passes first, on one of the process's results calls (server.resultsCalls), which it
+// takes after its token mint and waits for on those bounds and on the end of its context, so a full
+// pool costs the read its own deadline at most. It answers one run of each name in names
+// (ciRunReplaces): the run of the highest id, since GitHub keeps every attempt of a run and the
+// newest decides (classify.mergeAttemptSets in the daemon keeps one name's run the same way),
+// except that a run of ci-ok's from contracts.CIOKEvidenceEnd on never takes the place of one from
+// before it. A row whose repository is no name GitHub allows (refs.SplitGitHubRepo) is the error
+// before any GitHub call: an earlier release could key a row by `acme/..`, the name a repository
+// rename stored before the routes held names to that rule gave it, and its halves would go into the
+// paths as they are. A deployment holding no App key, a token GitHub would not mint, an HTTP error,
+// a rate limit and either deadline are each the error, worded as its source gave it, the GitHub
+// deadline's naming its cause and ciReadDeadline's the bound it passed. The token never reaches it:
+// it is sent in a header, and no answer names it.
 func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}) (map[string]*ciRun, error) {
 	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
 	if err != nil {

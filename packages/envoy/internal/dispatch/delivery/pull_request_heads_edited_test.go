@@ -59,9 +59,11 @@ func TestAnEditedEnvelopeAtAnUnchangedHeadCallsGitHubNoMore(t *testing.T) {
 	)
 	fake := newFakeGitHub(t)
 	var calls, commitReads atomic.Int32
+	// listed is the head GitHub lists the commits up to: the head of the envelope being handled.
+	var listed atomic.Pointer[string]
 	fake.handle("GET /repos/acme/widgets/pulls/"+strconv.Itoa(number)+"/commits", func(w http.ResponseWriter, _ *http.Request) {
 		commitReads.Add(1)
-		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "fix: the typo\n\nDispatch: " + key}}})
+		mustEncode(t, w, []any{map[string]any{"sha": *listed.Load(), "commit": map[string]any{"message": "fix: the typo\n\nDispatch: " + key}}})
 	})
 	client := newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -71,6 +73,7 @@ func TestAnEditedEnvelopeAtAnUnchangedHeadCallsGitHubNoMore(t *testing.T) {
 	deliver := func(action, head, base, title string) int32 {
 		t.Helper()
 		before := calls.Load()
+		listed.Store(&head)
 		payload := map[string]string{
 			"kind": "pr", "action": action, "repo": "acme/widgets", "number": strconv.Itoa(number),
 			"title": title, "body": "", "head_ref": "fix/typo", "head_repo": "acme/widgets",

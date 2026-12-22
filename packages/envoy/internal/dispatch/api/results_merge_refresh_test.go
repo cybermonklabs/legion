@@ -6,10 +6,16 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -105,5 +111,152 @@ func TestMergeRefreshReattributionChangesBothSubjectsAndCI(t *testing.T) {
 	if len(check.PassStands.Subjects) != 1 || check.PassStands.Subjects[0].Basis.PullRequest == nil ||
 		*check.PassStands.Subjects[0].Basis.PullRequest != 5 || check.PassStands.Answer != model.PassStandsYes {
 		t.Fatalf("subjects and successful CI disagree after reattribution: %+v; want a standing pass at pull request 5", check.PassStands)
+	}
+}
+
+// TestAFailedMergeTimeRefillNamesThePullRequestsCause: a merged pull request of the issue whose
+// time of merge or merge commit the read needs, and whose read again in this read fails, leaves the
+// check not known for the failed read of the pull request, never for errNoMergeTime or
+// errNoMergeCommit, which say that a read answered and named none.
+//
+// k1's issue holds two merged pull requests and none open: 51, with its time of merge and a whole
+// read's marker, and 62, credited by a commit trailer no whole read proved, with no time of merge.
+// The read reads 62 again, and GitHub answers that read 502 at every try, so the read cannot tell
+// which of the two merged last. m1, an after_merge check, compares with the branch its issue's one
+// merge, 51, merged into, which holds no merge commit, and GitHub answers 51's refresh 502 at every
+// try. And where the request ends before the read again of 62 starts, the read records no refresh
+// of 62, and the order it reads after names no errNoMergeTime.
+func TestAFailedMergeTimeRefillNamesThePullRequestsCause(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	noReadAnswered := func(t *testing.T, lines []map[string]any, logID string) {
+		t.Helper()
+		for _, line := range lines {
+			text, _ := line["error"].(string)
+			if line["log_id"] == logID && (strings.Contains(text, errNoMergeTime.Error()) || strings.Contains(text, errNoMergeCommit.Error())) {
+				t.Errorf("the read names a cause no read failed with: %v", line)
+			}
+		}
+	}
+	t.Run("an unproven merge with no time beside a second merge", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig := newDiagnosticsRig(t, appKey, "MRF", nil)
+			rig.upload(t, parityBeforeMergeCheck)
+			writeKnownMergeOnBase(t, rig.stack.rig.database, parityRepo, 51, headCommit, rig.issue, "main", mergeCommit)
+			storeUnprovenHead(t, rig.stack.rig.database, parityRepo, 62, "merged", unheadedCommit, rig.issue)
+			rig.github.answer(parityPull+" of "+parityRepo, discoveryBadGateway)
+			read, logID, lines := rig.readLogged(t, caller, "the read whose read again of #62 answers 502")
+			wantNotKnown(t, read, "k1")
+			wantCause(t, lines, logID, causeWant{dependencyPull, map[string]any{"repo": parityRepo, "number": float64(62)}, "502"})
+			noReadAnswered(t, lines, logID)
+		})
+	})
+	t.Run("an after_merge check whose merge holds no merge commit", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig := newDiagnosticsRig(t, appKey, "MRG", nil)
+			rig.upload(t, parityAfterMergeCheck)
+			rig.stack.github.answersCompare(func(string, string) (int, string) { return http.StatusOK, "behind" })
+			rig.record(t, "m1's pass on main", "m1", "pass", diagnosticsOnMain)
+			writeKnownMergeOnBase(t, rig.stack.rig.database, parityRepo, 51, headCommit, rig.issue, "main", "")
+			rig.github.answer(parityPull+" of "+parityRepo, discoveryBadGateway)
+			read, logID, lines := rig.readLogged(t, caller, "the read whose refresh of #51 answers 502")
+			wantNotKnown(t, read, "m1")
+			wantCause(t, lines, logID, causeWant{dependencyPull, map[string]any{"repo": parityRepo, "number": float64(51)}, "502"})
+			noReadAnswered(t, lines, logID)
+		})
+	})
+	t.Run("a read again the request's end passed over", func(t *testing.T) {
+		t.Parallel()
+		rig := newDiagnosticsRig(t, appKey, "MRH", nil)
+		writeKnownMergeOnBase(t, rig.stack.rig.database, parityRepo, 51, headCommit, rig.issue, "main", mergeCommit)
+		storeUnprovenHead(t, rig.stack.rig.database, parityRepo, 62, "merged", unheadedCommit, rig.issue)
+		rig.github.answer(parityPull+" of "+parityRepo, discoveryServerError)
+		// The read of the heads answers after the request ended, as one under way at its end does.
+		rig.served.resultsReadContext = func(ctx context.Context, dependency string) context.Context {
+			if dependency == dependencyIssueHeads {
+				return context.WithoutCancel(ctx)
+			}
+			return ctx
+		}
+		ended, end := context.WithCancel(t.Context())
+		end()
+		reader := newComparisonReader(ended, rig.served, noCommitNamed, slog.New(slog.DiscardHandler))
+		reader.resolveUnproven(ended, []displaymodel.CheckBlock{{IssueKey: rig.issue}})
+		if learned, filled := reader.fills.refreshed[mergeRowOf(parityRepo, 62)]; filled {
+			t.Errorf("the read recorded %+v as its refresh of #62, which the request's end passed over", learned)
+		}
+		heads, err := reader.attributedHeads(t.Context(), rig.issue)
+		if err != nil {
+			t.Fatalf("read the issue's heads: %v", err)
+		}
+		rows := make([]delivery.MergeTime, len(heads))
+		for index, head := range heads {
+			rows[index] = head.MergeTime()
+		}
+		ordered, causes := rig.served.fillMergeTimes(t.Context(), reader.fills, rows)
+		if ordered {
+			t.Errorf("the merges %+v are ordered, want them not, since #62 holds no time", rows)
+		}
+		for _, cause := range causes {
+			if errors.Is(cause.err, errNoMergeTime) {
+				t.Errorf("the order names %v, though no read of #62 answered", cause)
+			}
+		}
+	})
+}
+
+// mergedReadBack is a part of the text of the statement a read sends to read a merged pull
+// request back by its number after its refresh (delivery.MergedPullRequestOf), and of no other
+// statement of the read.
+const mergedReadBack = "and number = $2 and state = 'merged'"
+
+// TestARefusedMergeRefreshNamesTheRefusedRead: m1, an after_merge check, compares with the branch
+// its issue's one merge, 51, merged into, which holds no merge commit, and GitHub answers the
+// read's refresh of 51 404. m1 reads not known for the refused read of the pull request, never for
+// errNoMergeCommit, which says that a read answered and named no merge commit. Where the read of the
+// row after the refresh fails too, m1 names both.
+func TestARefusedMergeRefreshNamesTheRefusedRead(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	merged := map[string]any{"repo": parityRepo, "number": float64(51)}
+	for _, row := range []struct {
+		name, project string
+		// readBack is whether the read of the row after the refresh fails.
+		readBack bool
+	}{
+		{name: "the refresh alone fails", project: "MRR"},
+		{name: "the read of the row after the refresh fails too", project: "MRS", readBack: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+				failing := &failingStatement{marker: mergedReadBack}
+				var configure func(*testServerOptions)
+				if row.readBack {
+					configure = func(options *testServerOptions) { options.tracer = failing }
+				}
+				rig := newDiagnosticsRig(t, appKey, row.project, configure)
+				rig.upload(t, parityAfterMergeCheck)
+				rig.stack.github.answersCompare(func(string, string) (int, string) { return http.StatusOK, "behind" })
+				rig.record(t, "m1's pass on main", "m1", "pass", diagnosticsOnMain)
+				writeKnownMergeOnBase(t, rig.stack.rig.database, parityRepo, 51, headCommit, rig.issue, "main", "")
+				read, logID, lines := rig.readLogged(t, caller, "the read whose refresh of #51 GitHub answers 404")
+				wantNotKnown(t, read, "m1")
+				wantCause(t, lines, logID, causeWant{dependencyPull, merged, delivery.ErrPullRequestNotFound.Error()})
+				for _, line := range lines {
+					if text, _ := line["error"].(string); line["log_id"] == logID && strings.Contains(text, errNoMergeCommit.Error()) {
+						t.Errorf("the read names a merge commit GitHub's answer did not name: %v", line)
+					}
+				}
+				if row.readBack {
+					if failing.failed.Load() == 0 {
+						t.Fatal("setup: no read of #51 after its refresh failed")
+					}
+					wantCause(t, lines, logID, causeWant{dependencyMergedPull, merged, "canceled"})
+				}
+			})
+		})
 	}
 }

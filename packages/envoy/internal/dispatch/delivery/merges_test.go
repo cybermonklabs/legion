@@ -275,9 +275,9 @@ func TestTheReconcileOffersEachMergedRowOnceForItsTime(t *testing.T) {
 	})
 	client := fake.newTestClient()
 	now := time.Now()
-	for _, number := range []int{31, 32} {
-		if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/widgets", number, now); err != nil {
-			t.Fatalf("refresh #%d: %v", number, err)
+	for number, refused := range map[int]bool{31: false, 32: true} {
+		if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/widgets", number, now); refused != errors.Is(err, ErrPullRequestNotFound) || !refused && err != nil {
+			t.Fatalf("refresh #%d answered %v; want GitHub's 404 returned for #32 alone", number, err)
 		}
 	}
 
@@ -557,7 +557,7 @@ func TestTheNewestMergeReadsBreakATieByRepository(t *testing.T) {
 	read := func(plan string, q store.Queryer) {
 		t.Helper()
 		newest, found, err := NewestPullRequestHead(ctx, q, issue, HeadAnswers{})
-		if err != nil || !found || newest != (NewestHead{Repo: "acme/a", Number: 70, HeadSHA: headOfTen, Proven: true}) {
+		if err != nil || !found || newest != (NewestHead{Repo: "acme/a", Number: 70, HeadSHA: headOfTen}) {
 			t.Errorf("%s: NewestPullRequestHead(%s) = %+v, %t, %v; want acme/a#70 at %s", plan, issue, newest, found, err, headOfTen)
 		}
 		pulls, err := NewAttributor().MergeOfIssue(ctx, q, issue, HeadAnswers{})

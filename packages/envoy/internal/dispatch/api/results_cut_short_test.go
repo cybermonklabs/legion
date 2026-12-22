@@ -10,9 +10,11 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -257,9 +259,9 @@ func TestAFetchTheCutInterruptedIsNotKept(t *testing.T) {
 	issue, commits, _ := cutShortIssue(t, handler, served, "MID")
 	fake.answers(openPullAt(97, issue))
 	holds := newCutShortHolds(t)
-	fake.listsCommits(func(_, number string) string {
+	fake.listsCommits(func(repo, number string) string {
 		holds.hold(t.Context(), number)
-		return `[]`
+		return fake.heads.commitList(repo, number)
 	})
 	found := parityStored(t, database)
 	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
@@ -298,6 +300,9 @@ func TestKeptAnswersDiscardAFetchedAnswerAtAHeadTheyAlreadyStored(t *testing.T) 
 		}
 		return openPullAt(97, issue)(repo, head)
 	})
+	// GitHub holds 97 at the first answer's head, commits[0], and lists its commits up to it, so
+	// the older observation's view of 97 is the one whose history reads short.
+	standIn.fake.listsCommits(func(string, string) string { return commitListAt(commits[0]) })
 	holds := newCutShortHolds(t)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		served.resultsFetched = func(_, sha string) { holds.hold(r.Context(), "the landed fetch of "+sha) }
@@ -437,6 +442,91 @@ func TestAnAnswerStoredAsTheCallerLeavesIsRecordedForEveryProcess(t *testing.T) 
 			if asked := standIn.fake.asks(parityRepo) - spent; asked != 0 {
 				t.Errorf("the second process asked about the already-stored answer %d times, want none", asked)
 			}
+		})
+	}
+}
+
+// TestACommitPullsAskCutByTheReadsDeadlineReleasesTheClaim: a writer's read whose own GitHub
+// deadline cuts its ask of a result commit's pull requests, the ask itself or the read of the commit
+// list of a pull request GitHub names for the commit, past it, reads the result not known for the
+// deadline's cause and leaves no failed claim, so a second read on the same server asks GitHub for
+// the commit at once. GitHub's own failure of the ask, 502 at every try, still fails the claim, and
+// the second read asks GitHub nothing about the commit.
+func TestACommitPullsAskCutByTheReadsDeadlineReleasesTheClaim(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	pulls := pullsKey(parityRepo, unheadedCommit)
+	for _, row := range []struct {
+		name, project string
+		// plant makes GitHub answer the first read, and answers the key of the request GitHub holds
+		// until the read's deadline cuts it, "" where GitHub fails the ask itself.
+		plant func(rig *diagnosticsRig) string
+		want  causeWant
+		// failed is whether a failed claim holds the commit after the first read.
+		failed bool
+	}{
+		{name: "the commit's pull requests held past the deadline", project: "CPA",
+			plant: func(*diagnosticsRig) string { return pulls },
+			want:  causeWant{dependencyCommitPulls, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, githubDeadlineCause}},
+		{name: "the commit list of the pull request GitHub names held past the deadline", project: "CPB",
+			plant: func(rig *diagnosticsRig) string {
+				rig.namesPullPast()
+				return messagesKey(parityRepo, 62)
+			},
+			want: causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, githubDeadlineCause}},
+		{name: "the commit's pull requests answering 502 at every try", project: "CPC",
+			plant: func(rig *diagnosticsRig) string {
+				rig.github.answer(pulls, discoveryBadGateway)
+				return ""
+			},
+			want: causeWant{dependencyCommitPulls, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, "502"}, failed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			clock := clocktest.New(historyClockStart)
+			rig := newDiagnosticsRig(t, appKey, row.project, onTheClock(clock, 0))
+			rig.upload(t, parityBeforeMergeCheck)
+			rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+			cut := row.plant(rig)
+			arrived := make(chan struct{}, 1)
+			if cut != "" {
+				rig.github.holds(func(_ http.ResponseWriter, r *http.Request, key string) bool {
+					if key != cut {
+						return false
+					}
+					select {
+					case arrived <- struct{}{}:
+					default:
+					}
+					select {
+					case <-r.Context().Done():
+					case <-t.Context().Done():
+					}
+					return true
+				})
+			}
+			mark := rig.logged.Len()
+			response := rig.start(t, t.Context(), discoveryWriter)
+			if cut != "" {
+				testwait.Receive(t, "the first read's ask to be held at GitHub", arrived)
+				awaitArmedAt(t, clock, "the results read's GitHub deadline", historyClockStart.Add(testHistoryDeadline))
+				clock.Advance(testHistoryDeadline)
+			}
+			read := rig.finish(t, testwait.Receive(t, "the first read's answer", response), discoveryWriter, "the first read")
+			lines := logtest.JSONLines(t, rig.logged.String()[mark:])
+			rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
+			wantCause(t, lines, rig.logID(t, lines), row.want)
+			if held := rig.served.commitPulls.Held(parityRepo, unheadedCommit, rig.clock.now()); (held == delivery.CommitPullFailed) != row.failed {
+				t.Errorf("after the first read %v holds %s, want a failed claim %v", held, unheadedCommit, row.failed)
+			}
+			rig.github.holds(nil)
+			rig.github.answer(pulls, discoveryAnswered("[]"))
+			want := 1
+			if row.failed {
+				want = 0
+			}
+			_, asked := rig.read(t, discoveryWriter, "the second read")
+			wantAsked(t, asked, pulls, want)
 		})
 	}
 }

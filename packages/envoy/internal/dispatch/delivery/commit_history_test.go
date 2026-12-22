@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -139,6 +140,12 @@ func commitsJSON(commits []githubapp.Commit) []any {
 		}}
 	}
 	return answer
+}
+
+// headCommitJSON is the commit list of a pull request whose one commit is its head, a commit whose
+// message names no issue, as GitHub answers it.
+func headCommitJSON(head string) []any {
+	return commitsJSON([]githubapp.Commit{{SHA: head, Message: "the work"}})
 }
 
 // requestedPage is the page r asks for, 1 where it names none.
@@ -321,6 +328,118 @@ func TestCommitMessageReadsKeysByHead(t *testing.T) {
 	}
 	if got := calls.list.Load(); got != 2 {
 		t.Fatalf("the three reads asked GitHub for %d commit lists, want one for each head", got)
+	}
+}
+
+// TestAShortCommitListThatEndsAtAnotherHeadIsIncomplete: a commit list under the 250 commits
+// GitHub lists is whole only where it ends at the head its caller holds the pull request at
+// (historyOptions.head). Here the caller holds the head before the pull request's last push, and
+// GitHub lists the commits up to the pushed head. The read is a *commitListIncompleteError that is
+// not final, since a later read of the pull request names its new head; it fills nothing in the
+// process's memo, and an intake's head write at the caller's head is incomplete, crediting nobody,
+// with no whole-read marker and no history keys stored as its proof. A list that ends at the
+// caller's head is whole on its one page, with no other call.
+func TestAShortCommitListThatEndsAtAnotherHeadIsIncomplete(t *testing.T) {
+	t.Parallel()
+	t.Run("the history read", func(t *testing.T) {
+		t.Parallel()
+		fake := newFakeGitHub(t)
+		h := &servedHistory{repo: "acme/widgets", number: 7, base: fmt.Sprintf("%040d", 0),
+			history: historyOfLength(7, 3, func(i int) string { return fmt.Sprintf("step %d", i) })}
+		calls := serveHistory(t, fake, h)
+		client := fake.newTestClient()
+		token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
+		memo := newCommitHistories(64<<20, 16<<20)
+		read := func(head string) ([]string, int, error) {
+			return fetchCommitMessagesWithToken(t.Context(), noPageWaits{}, client, token, "acme", "widgets", h.number,
+				historyOptions{head: head, base: h.base, memo: memo, fills: true})
+		}
+		before := h.history[1].SHA
+		messages, made, err := read(before)
+		var incomplete *commitListIncompleteError
+		if !errors.As(err, &incomplete) || incomplete.Final || messages != nil {
+			t.Fatalf("the read at the head before the push answered %d messages and %v, want none and an incomplete history that is not final", len(messages), err)
+		}
+		for _, head := range []string{before, h.headSHA()} {
+			if _, held := memo.at(h.repo, h.base, head); held {
+				t.Fatalf("the memo holds a history at %s after the read failed, want none", head)
+			}
+		}
+		if made != 1 || calls.total() != 1 {
+			t.Fatalf("the read counted %d calls and GitHub served %d, want the list's one page", made, calls.total())
+		}
+		messages, made, err = read(h.headSHA())
+		if err != nil || !slices.Equal(messages, messagesOfCommits(h.history)) {
+			t.Fatalf("the read at the list's own head answered %q and %v, want the whole list %q", messages, err, messagesOfCommits(h.history))
+		}
+		if made != 1 || calls.list.Load() != 2 || calls.pull.Load() != 0 || calls.compare.Load() != 0 {
+			t.Fatalf("the whole read counted %d calls, and GitHub served %d list pages, %d pull request reads and %d comparison pages in both reads; want 1 call and 2, 0 and 0",
+				made, calls.list.Load(), calls.pull.Load(), calls.compare.Load())
+		}
+	})
+	t.Run("an intake's head write", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		issues := seedFirstSourceIssues(t, ctx, pool)
+		const number = 6151
+		h := &servedHistory{repo: "acme/gadgets", number: number, base: fmt.Sprintf("%040d", 0), title: "feat: the work", branch: "topic",
+			history: historyOfLength(number, 3, func(i int) string {
+				if i == 2 {
+					return "The pushed step\n\nDispatch: " + issues.own
+				}
+				return fmt.Sprintf("step %d", i)
+			})}
+		fake := newFakeGitHub(t)
+		serveHistory(t, fake, h)
+		tuning := tuningFor(t)
+		tuning.clock = fakeIntakeClock()
+		intake := newIntake(tuning, nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+		before := h.history[1].SHA
+		pull := h.pullJSON(false)
+		pull["head"].(map[string]any)["sha"] = before
+		envelope := envelopePayload(t, map[string]any{"action": "opened", "repository": map[string]any{"full_name": h.repo}, "pull_request": pull})
+		if _, err := intake.handlePullRequestEnvelope(ctx, nil, envelope); err != nil {
+			t.Fatalf("handle the envelope at the head before the push: %v", err)
+		}
+		var complete, wholeRead, keysKept bool
+		if err := pool.QueryRow(ctx, `select attribution_complete, attribution_whole_read_at is not null, attribution_commit_keys_head is not null
+			from pull_request_heads where repo = $1 and number = $2`, h.repo, number).Scan(&complete, &wholeRead, &keysKept); err != nil {
+			t.Fatalf("read the head of #%d: %v", number, err)
+		}
+		if head := readHead(t, ctx, pool, h.repo, number); head.HeadSHA != before || complete || wholeRead || keysKept || head.IssueKey != nil {
+			t.Fatalf("the head of #%d is at %s, complete = %t, with a whole-read marker %t and history keys %t, credited to %q; want it at %s, incomplete, crediting nobody, with neither",
+				number, head.HeadSHA, complete, wholeRead, keysKept, creditedTo(head.IssueKey), before)
+		}
+	})
+}
+
+// TestAPullRequestThatNamesNoCountGivesNoCount: a history past the 250 commits GitHub lists whose
+// read of the pull request names no count of its commits is incomplete, and its error names no
+// count of GitHub's, since GitHub gave none.
+func TestAPullRequestThatNamesNoCountGivesNoCount(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHub(t)
+	h := longHistory("acme/widgets", 7, "")
+	h.fail = func(w http.ResponseWriter, _ *http.Request, what string, _ int) bool {
+		if what != "pull" {
+			return false
+		}
+		mustEncode(t, w, h.pullJSON(true))
+		return true
+	}
+	serveHistory(t, fake, h)
+	client := fake.newTestClient()
+	token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
+	_, _, err := fetchCommitMessagesWithToken(t.Context(), noPageWaits{}, client, token, "acme", "widgets", h.number, historyOptions{head: h.headSHA()})
+	var incomplete *commitListIncompleteError
+	if !errors.As(err, &incomplete) || !strings.Contains(err.Error(), "names no count") {
+		t.Fatalf("the read answered %v, want an incomplete history whose pull request names no count", err)
+	}
+	if incomplete.Want != -1 {
+		t.Fatalf("the incomplete history holds GitHub's count as %d, want -1: GitHub's answer named none", incomplete.Want)
+	}
+	if strings.Contains(err.Error(), "GitHub counts") {
+		t.Fatalf("the error reads %q, want no count of GitHub's: its answer named none", err)
 	}
 }
 

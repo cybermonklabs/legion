@@ -555,7 +555,7 @@ func (g *driveGitHub) serve(t *testing.T) string {
 	}).handler(t)
 	installed := map[string]bool{"acme/widgets": true, architectureRepo: true}
 	repoOf := func(r *http.Request) string { return r.PathValue("owner") + "/" + r.PathValue("repo") }
-	mux := http.NewServeMux()
+	mux, heads := http.NewServeMux(), &pullHeads{}
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
 		if !installed[repoOf(r)] {
 			w.WriteHeader(http.StatusNotFound)
@@ -611,9 +611,7 @@ func (g *driveGitHub) serve(t *testing.T) string {
 		}
 		fmt.Fprint(w, answer(repoOf(r), r.PathValue("sha")))
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `[]`)
-	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", heads.serveCommitList)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
 		base, head, _ := strings.Cut(r.PathValue("basehead"), "...")
 		g.mu.Lock()
@@ -655,7 +653,7 @@ func (g *driveGitHub) serve(t *testing.T) string {
 		}
 		WriteJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"repository": found}})
 	})
-	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	return githubtest.Server(t, githubtest.Spec{Handle: heads.recording(mux).ServeHTTP})
 }
 
 // driveListener is the Envoy listener the seeded store is read through: it lists the sessions of

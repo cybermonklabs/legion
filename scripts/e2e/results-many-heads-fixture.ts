@@ -760,34 +760,35 @@ export const comparePageCommits = 250;
 const sizedCommits = 6_829;
 
 /** The bytes of compare pages 2 to 17 of pull request 10241's history when it held 4,205
- *  commits, as GitHub served them at 250 commits a page; the last of them held
- *  earlierLastPageCommits. */
+ *  commits, as GitHub served them at 250 commits a page, the last of them its last page. */
 const earlierPageBytes = [
   1_074_200, 1_016_186, 1_014_315, 988_774, 1_134_695, 1_285_277, 1_236_990, 1_202_839, 1_267_823,
   1_234_857, 1_195_343, 1_218_847, 1_271_283, 965_022, 732_960, 359_029,
 ] as const;
-const earlierLastPageCommits = 205;
 
 /** The bytes of each compare page, page 1 first, of pull request 10241's history of sizedCommits
  *  at 250 commits a page, 28 pages: page 1 as GitHub served it, 1,347,317 bytes; each full page
  *  after it one of the earlier history's full pages in turn, since only page 1 of the merged
- *  history was measured; and the last page, its 79 commits, at the bytes a commit of the earlier
- *  history's last page took. */
+ *  history was measured; and the last page, its 79 commits, the earlier history's last page, as
+ *  the Go tests' copies (api/results_history_cost_test.go and delivery/reconcile_test.go,
+ *  sizedPageBytes) give it. */
 const sizedPageBytes: readonly number[] = (() => {
   const full = earlierPageBytes.slice(0, -1);
-  const lastBytes = earlierPageBytes.at(-1) ?? 0;
   const fullPages = Math.floor(sizedCommits / comparePageCommits);
-  const lastCommits = sizedCommits - fullPages * comparePageCommits;
   return [
     1_347_317,
     ...Array.from({ length: fullPages - 1 }, (_, index) => full[index % full.length] ?? 0),
-    Math.round((lastBytes * lastCommits) / earlierLastPageCommits),
+    earlierPageBytes.at(-1) ?? 0,
   ];
 })();
 
 /** The bytes of page 1, with its 7 files, of a 2,292-commit history's compare of
  *  cybermonklabs/legion (pull request 10593) at 250 commits a page. */
 const secondPageOneBytes = 1_055_087;
+
+/** The commits of the pull request the 9q cell announces: maxHistoryCommits (delivery), the most a
+ *  history read reads, 40 compare pages at comparePageCommits. */
+const widthCommits = 10_000;
 
 /** The bytes of each shared open pull request's body. Page 1 of a commit-pulls answer that names
  *  29 of them beside the merged pull request, at GitHub's 30 a page, comes to about 1.4 MB, past
@@ -815,7 +816,8 @@ export type HistoryPullName =
   | "seeded"
   | "own_w8"
   | "own_w10"
-  | "own_y10";
+  | "own_y10"
+  | "width";
 
 /** When the run publishes a history pull request's `pull_request` envelope: in the baseline's
  *  seed, in the prior build's seed, in a cell of its own, or never, so only a read's discovery or
@@ -846,8 +848,7 @@ export interface HistoryPull {
   readonly title: string;
   readonly body: string;
   /** Its commits' messages, oldest first. The fake derives each commit's sha from the pull
-   *  request's number and the commit's place (historyCommitOf), and the last one's is `head`
-   *  where `history` is set. */
+   *  request's number and the commit's place (historyCommitOf), and the last one's is `head`. */
   readonly messages: readonly string[];
   readonly history?: HistoryShape;
   readonly merge_commit?: string;
@@ -858,8 +859,8 @@ export interface HistoryPull {
 }
 
 /** The commit at `index` (0-based, oldest first) of pull request `number`'s messages, as the fake
- *  GitHub derives it (fake-github.ts, commitsOf); the last commit of a pull request with a history
- *  is its head instead. */
+ *  GitHub derives it (fake-github.ts, commitsOf); the last commit is the pull request's head
+ *  instead. */
 function historyCommitOf(number: number, index: number): string {
   return `${number.toString(16).padStart(32, "0")}${(index + 1).toString(16).padStart(8, "0")}`;
 }
@@ -924,7 +925,9 @@ export function historyPullOf(pulls: readonly HistoryPull[], name: HistoryPullNa
  *    at their own open one's.
  *  - #12200, which the prior build's seed announces, is #12003's case for x_seeded and y_seeded:
  *    x_seeded passes at its oldest commit and y_seeded at its head.
- *  - #12015, which the 9i cell announces, is #12003's case for y15, passing at its head. */
+ *  - #12015, which the 9i cell announces, is #12003's case for y15, passing at its head.
+ *  - #12020, which the 9q cell announces, holds widthCommits, and its title, body, branch and
+ *    commits name no issue, so only a whole read of its history completes its row. */
 export function historyCaseOf(keys: HistoryKeys): HistoryCase {
   const base = (number: number) => sha(`history-${number}-base`);
   const head = (number: number) => sha(`history-${number}-head`);
@@ -1044,6 +1047,13 @@ export function historyCaseOf(keys: HistoryKeys): HistoryCase {
       total_commits: 10_001,
     }),
     cut("a15", 12015, "cell", keys.y15, keys.held_newest),
+    open("width", 12020, "cell", {
+      body: "A change in the history repository.",
+      head_ref: "work/change-12020",
+      history: {},
+      messages: plain(widthCommits),
+      title: "A change of 10,000 commits' history",
+    }),
     {
       ...cut("closed_a8", 12108, "never", keys.w8, keys.held_newest, { total_commits: 299 }),
       state: "closed",

@@ -761,12 +761,14 @@ its first reading, and after GitHub no longer has the repository it read before.
   counts as `architecture_import` too), `ci_verify` (the CI verify loop), `merge_window` (the
   merge window's reconcile and its evaluator, including the reads that confirm the conflict
   worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's
-  reads), `webhook_intake` (the delivery intakes), `results` (the results read, whichever route
-  reads it), `commit_history` (a pull request's history read: its commit list, its read of the
-  pull request and its comparison, whichever of the parts here asked for it, so those calls count
-  here and not under that part), `proxy` (the GitHub proxy), `api` (every other route of the API),
-  `rate_reading` (the reading itself) and `other` (a call no part of Dispatch names, which none
-  makes).
+  reads, the results reads of its gate among them), `webhook_intake` (the delivery intakes),
+  `results` (the check-run reads of a results read on a route of the API, whose history reads
+  count under `commit_history` and other calls under `api`), `commit_history` (a pull request's
+  history read: its commit list, its read of the pull request and its comparison, whichever of the
+  parts here asked for it, so those calls count here and not under that part), `proxy` (the GitHub
+  proxy), `api` (every other call a route of the API makes),
+  `rate_reading` (the reading itself) and `other` (a call whose context no part of Dispatch tagged
+  with its kind, `githubrate.Other`).
   `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token; today
   it calls with the App's own credential alone. The merge-group cancel calls with the cancel
   App's tokens, so its calls count under the cancel App's installations, which the reading never

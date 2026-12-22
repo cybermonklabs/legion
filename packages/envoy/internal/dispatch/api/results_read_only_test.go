@@ -664,13 +664,16 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 				return parityOpenPull(61, headCommit, issue)
 			}
 			// This answer would move 61 away and add 62 if applied. A title mention does not end
-			// the walk before the commit trailers, so the writer's read pages three empty commit
-			// lists: 61's at each head a fetch names it at, since the read's commit-message memo
-			// keys a history by the head its caller holds (delivery.CommitMessageReads), and 62's
-			// in this fetch, although the entire fetch is discarded.
+			// the walk before the commit trailers, so the writer's read pages three commit lists of
+			// one commit each: 61's at each head a fetch names it at, since the read's commit-message
+			// memo keys a history by the head its caller holds (delivery.CommitMessageReads), and
+			// 62's in this fetch, although the entire fetch is discarded.
 			return "[" + parityOpenPullTitled(61, newHeadCommit, issue+" moved") + "," +
 				parityOpenPullTitled(62, strayCommit, "Tidy the build") + "]"
 		})
+		// GitHub holds 61 at headCommit, the head the applied fetch names, and lists its commits up
+		// to it, so the discarded fetch's other view of 61 is the one whose history reads short.
+		pair.github.headsAt(61, headCommit)
 		read := pair.read(t, issue, "the read that discards an attributed fetch")
 		fromPull61(t, pair, read)
 		read.calls(t, parityPulls, 2)
@@ -1091,8 +1094,9 @@ func (c *parityClock) set(at time.Time) {
 // refuses to list for a rate limit (limitsCommitsOf), the check runs it lists at each of its commits
 // (listsRuns), parityLinkedRepo, which the stand-in holds only once the test gives it one
 // (linksTo), and a test's own intercept, which answers a request in the script's place where it
-// takes one (intercepts). A row changes the script through parityScript, which makes each change
-// on the script of every stack.
+// takes one (intercepts). A pull request's commit list ends at the head GitHub holds for it now: the
+// one a row sets (headsAt), and else the one the stand-in's answers last named (pullHeads). A row
+// changes the script through parityScript, which makes each change on the script of every stack.
 type parityGitHub struct {
 	mu         sync.Mutex
 	unreadable bool
@@ -1101,6 +1105,7 @@ type parityGitHub struct {
 	limited    map[int]bool
 	runs       map[string][]map[string]any
 	details    map[int]string
+	heads      map[int]string
 	linked     *parityLinked
 	intercept  func(w http.ResponseWriter, r *http.Request, route string) bool
 }
@@ -1165,6 +1170,18 @@ func (g *parityGitHub) listsRuns(sha string, runs ...map[string]any) {
 	g.runs[sha] = runs
 }
 
+// headsAt makes GitHub list the commits of parityRepo's pull request number up to head from now
+// on, the head it holds for that pull request now, whatever head an answer of a moment before
+// named for it.
+func (g *parityGitHub) headsAt(number int, head string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.heads == nil {
+		g.heads = map[int]string{}
+	}
+	g.heads[number] = head
+}
+
 // loseRepository makes every read of parityRepo, and of parityLinkedRepo where the stand-in holds
 // it, answer 404 from now on, as GitHub answers a repository the App is no longer installed on.
 // The client keeps the token it minted, so the repository's own read is what says so.
@@ -1224,6 +1241,10 @@ func (s parityScript) listsRuns(sha string, runs ...map[string]any) {
 	s.pair.each(func(stack *parityStack) { stack.github.listsRuns(sha, runs...) })
 }
 
+func (s parityScript) headsAt(number int, head string) {
+	s.pair.each(func(stack *parityStack) { stack.github.headsAt(number, head) })
+}
+
 func (s parityScript) loseRepository() {
 	s.pair.each(func(stack *parityStack) { stack.github.loseRepository() })
 }
@@ -1278,10 +1299,12 @@ func (c *parityCalls) since(before map[string]int) map[string]int {
 	return made
 }
 
-// parityStandIn serves script to one stack and counts that stack's requests in calls.
+// parityStandIn serves script to one stack and counts that stack's requests in calls. A pull
+// request's commit list is one commit at its head (pullHeads), the head the stand-in's answers,
+// scripted or a row's own, last named.
 func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) string {
 	t.Helper()
-	mux := http.NewServeMux()
+	mux, heads := http.NewServeMux(), &pullHeads{}
 	repoOf := func(r *http.Request) string { return r.PathValue("owner") + "/" + r.PathValue("repo") }
 	route := func(pattern string, serve func(w http.ResponseWriter, r *http.Request)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -1391,6 +1414,10 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) strin
 		number, _ := strconv.Atoi(r.PathValue("number"))
 		script.mu.Lock()
 		limited := repoOf(r) == parityRepo && script.limited[number]
+		pinned := ""
+		if repoOf(r) == parityRepo {
+			pinned = script.heads[number]
+		}
 		script.mu.Unlock()
 		if limited {
 			w.Header().Set("X-RateLimit-Remaining", "0")
@@ -1399,7 +1426,11 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) strin
 			fmt.Fprint(w, `{"message":"API rate limit exceeded for installation ID 77."}`)
 			return
 		}
-		fmt.Fprint(w, `[]`)
+		if pinned != "" {
+			fmt.Fprint(w, commitListAt(pinned))
+			return
+		}
+		fmt.Fprint(w, heads.commitList(repoOf(r), r.PathValue("number")))
 	})
 	route(parityCheckRuns, func(w http.ResponseWriter, r *http.Request) {
 		if unread(w, r) {
@@ -1446,7 +1477,7 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) strin
 		}
 		fmt.Fprintf(w, `{"status":%q}`, comparison)
 	})
-	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	return githubtest.Server(t, githubtest.Spec{Handle: heads.recording(mux).ServeHTTP})
 }
 
 // parityOpenPull is GitHub's answer naming one open pull request of parityRepo whose head is

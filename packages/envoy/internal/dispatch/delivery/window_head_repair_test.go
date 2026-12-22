@@ -132,7 +132,7 @@ func TestAnIncompleteHeadRepairDoesNotFreeTheWindow(t *testing.T) {
 		defer fake.mu.Unlock()
 		commitReads++
 		if commitsReadable {
-			mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "LINK-1: the work"}}})
+			mustEncode(t, w, []any{map[string]any{"sha": "head-40", "commit": map[string]any{"message": "LINK-1: the work"}}})
 			return
 		}
 		w.WriteHeader(http.StatusBadGateway)

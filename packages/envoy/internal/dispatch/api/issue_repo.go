@@ -68,10 +68,11 @@ func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
 }
 
 // checkIssueRepository is the repository a check's issue resolves to: its own, the nearest one
-// above it, or its project's default (refs.IssueRepository). It answers three
-// states, and every caller says which it has: a repository; nil with no error, the issue that
-// resolves to none; and nil with the read's error, where Dispatch cannot say which of the two the
-// issue is. q is the pool or transaction the read is made on.
+// above it, or its project's default (refs.IssueRepository). It answers three states: a
+// repository; nil with no error, the issue that resolves to none; and nil with the read's error,
+// where Dispatch cannot say which of the two the issue is. The results read keeps the three apart
+// (comparisonReader.repositoryOf), and the record route takes the repository alone (below). q is
+// the pool or transaction the read is made on.
 //
 // The two nothings part here, where the read is made and the error is in hand, rather than as
 // one nil standing for both that every caller has to guess the meaning of, because the guess has

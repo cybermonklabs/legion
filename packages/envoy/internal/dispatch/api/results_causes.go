@@ -12,15 +12,18 @@ import (
 // results_causes.go holds what a results read says of each read of its own that failed: the cause
 // (readCause) a check it answers not known rests on. Each place a read fails keeps its cause beside
 // the answer it gives, in the memo entry the answer is kept in, and hands it to the read's open
-// capture frames (met); answer captures what its check met, and where the check reads not known, a
-// result unknown, its pass unknown or its CI unread, it serves each cause it met. Once every check
-// is answered the read writes one line per cause it served (writeCauses), at Info, through its own
-// logger, which names the request's log_id (comparisonReader.log), with the checks the cause
-// served. So each not-known answer names its causes, and a cause is named once per request,
-// whatever the number of checks it serves: two requests at once write two sets of lines, each
-// under its own log_id. A cause that rests on an earlier read's failure, another request's, another
-// process's or the intake's, also names that read (delivery.EarlierReadError): its id, its moment
-// and its error.
+// capture frames (met); answer captures what its check met, and where the check's answer rests on a
+// read that did not answer, its pass unknown, a result unknown, its CI unread or a subject not
+// known (restsOnNotKnownRead), it serves each cause it met. Once every check is answered the read
+// writes one line per cause it served (writeCauses), at Info, through its own logger, which names
+// the read's log_id (resultsLog: its request's, or an id a merge bot gate read mints, having no
+// request), with the checks the cause served. So the answer of each such check names the causes it
+// met, and a cause is named once per read, whatever the number of checks it serves: two reads at
+// once write two sets of lines, each under its own log_id. A cause that rests on an earlier read's
+// failure, another request's, a merge bot gate read's, the intake's, or a pass of the delivery
+// reconcile or the merge window's, in this process or another, also names that read where the
+// claim, the hold or the row it believes holds that read's stamp (delivery.EarlierReadError): its
+// moment and its error, and its id where that read named one.
 
 // resultsCauseMessage is the line a results read writes of a cause it served (writeCauses).
 const resultsCauseMessage = "dispatch: a results read answers not known for a read that failed"
@@ -36,6 +39,7 @@ const (
 	dependencyDefaultBranch      = "the repository's default branch"
 	dependencyCheckRuns          = "a head's check runs"
 	dependencyStoredHeads        = "the pull request heads stored at a commit"
+	dependencyAttributionRows    = "the stored rows a commit's pull requests are judged by"
 	dependencyStore              = "the store of a commit's pull requests"
 	dependencyIssueRepository    = "the repository an issue resolves to"
 	dependencyIssueHeads         = "the pull request heads of an issue"
@@ -46,15 +50,16 @@ const (
 	dependencyDeploys            = "the current deploys of a repository"
 )
 
-// The errors of a cause no read of this request failed with, where an answer it believes says no
-// read could answer: the failure is an earlier read's, which the cause names where the claim, the
-// hold or the stored row it believes holds it (earlierReadErr).
+// The errors of a cause no read of this request failed with: an answer it believes, a stored row or
+// an answer GitHub gave, leaves nothing to answer with. Where that answer is an earlier read's
+// failure, the cause names that read where the claim, the hold or the stored row holds its stamp
+// (earlierReadErr).
 var (
-	errClaimFailed           = errors.New("another read's ask of GitHub for the commit's pull requests failed within its claim's span")
-	errStoredHeadIncomplete  = errors.New("a pull request head stored at the commit has an attribution a read left incomplete")
+	errClaimFailed           = errors.New("another read of the commit's pull requests failed its claim within the claim's span")
+	errStoredHeadIncomplete  = errors.New("a pull request head stored at the commit holds an attribution that is incomplete or that no whole read proved")
 	errAttributionIncomplete = errors.New("the pull request's attribution is incomplete")
-	errRefusedForGood        = errors.New("GitHub refused the pull request's whole history for good within the span a refusal is believed")
-	errStillUnproven         = errors.New("the read of the pull request did not prove its credit")
+	errRefusedRecently       = errors.New("GitHub refused the read of the pull request, its repository or its history within the span a refusal is believed")
+	errStillUnproven         = errors.New("no read of the pull request in this request proved its credit")
 	errNoMergeTime           = errors.New("the merged pull request holds no time of merge, and the current rule already read it")
 	errNoBaseBranch          = errors.New("the merged pull request names no base branch")
 	errNoMergeCommit         = errors.New("GitHub's answer for the merged pull request names no merge commit")
@@ -75,9 +80,9 @@ func storedHeadsCause(repo, sha string, err error) readCause {
 }
 
 // unattributedCauses is the cause of each of heads, the rows stored at sha of repo, that is
-// unattributed for the asking issue (delivery.StoredHead.Unattributed), by its number: a row an
-// incomplete write left, naming the read whose write left it so where the row holds that read's
-// stamp. None means no row stored there is unattributed.
+// unattributed for the asking issue (delivery.StoredHead.Unattributed), by its number: a row whose
+// attribution is incomplete, an unproven row among them, naming the read whose write left it so
+// where the row holds that read's stamp. None means no row stored there is unattributed.
 func unattributedCauses(repo, sha string, heads []delivery.StoredHead) []readCause {
 	var causes []readCause
 	for _, head := range heads {
@@ -100,10 +105,18 @@ func earlierReadErr(err error, read delivery.EarlierRead) error {
 	return &delivery.EarlierReadError{Err: err, Read: read}
 }
 
-// checkNotKnown is whether a read answered check not known: its pass unknown, a result's commit
-// unknown, or its CI unread.
-func checkNotKnown(check displaymodel.CheckBlock) bool {
-	if check.PassStands.Answer == model.PassStandsUnknown || check.CI != nil && check.CI.State == model.CIStateUnread {
+// restsOnNotKnownRead is whether a read's answer of check rests on a read that did not answer: its
+// pass unknown, a result's commit unknown, its CI unread, or a subject unknown with its CI unread or
+// for read_failed, as a head whose credit no whole read proved reads with no result at it, though
+// the pass reads no from another subject.
+func restsOnNotKnownRead(check displaymodel.CheckBlock) bool {
+	unread := func(ci *model.CheckCI) bool { return ci != nil && ci.State == model.CIStateUnread }
+	if check.PassStands.Answer == model.PassStandsUnknown || unread(check.CI) {
+		return true
+	}
+	if slices.ContainsFunc(check.PassStands.Subjects, func(subject model.PassStandsSubject) bool {
+		return unread(subject.CI) || subject.Answer == model.PassStandsUnknown && subject.Reason == model.PassSubjectReasonReadFailed
+	}) {
 		return true
 	}
 	return slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
@@ -118,7 +131,8 @@ type causeKey struct {
 	number                                         int
 }
 
-// readCause is one read that failed: its key and the error it failed with.
+// readCause is one cause of a not-known answer, a read that failed or an answer it believes that
+// leaves nothing to answer with, by its key and its error.
 type readCause struct {
 	key causeKey
 	err error
@@ -132,6 +146,13 @@ func causesErr(causes []readCause) error {
 		errs[index] = cause.err
 	}
 	return errors.Join(errs...)
+}
+
+// cutByTheDeadline is whether the read's own GitHub deadline cut every read behind causes
+// (errResultsGitHubDeadline): a cut that is no answer of GitHub's, so it holds no later read off
+// GitHub (storeClaimed).
+func cutByTheDeadline(causes []readCause) bool {
+	return !slices.ContainsFunc(causes, func(cause readCause) bool { return !errors.Is(cause.err, errResultsGitHubDeadline) })
 }
 
 // attrs is the cause's line's fields after the log_id its logger names: the dependency, each key

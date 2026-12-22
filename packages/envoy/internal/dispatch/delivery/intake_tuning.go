@@ -164,11 +164,12 @@ func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts 
 
 // historyTimeout is the deadline of a pull request's history read of the intake's own
 // (recordPullRequestHead), armed on the intake's clock inside the handler's messageTimeout: two
-// thirds of it, 40 s of production's minute. A cold history of #10241's 6,829 commits, its
-// comparison's 27 pages after page 1 asked 8 at a time (comparePagesWidth), takes eight or nine
-// rounds of calls, about 12 s at 1.37 s a call, so it fits it, and the head write that follows
-// keeps the rest. A read past it leaves the head row incomplete and unread, for the reconcile,
-// which has no such deadline, to read whole.
+// thirds of it, 40 s of production's minute. A cold history of #10241's 6,829 commits costs 32
+// calls: its commit list's 3 pages, the pull request and its comparison's page 1, one after
+// another, and then 27 pages two at a time (intakeHistoryWidth), 19 rounds of calls in all, about
+// 26 s at 1.37 s a page, so it fits it, as the longest history a read takes does
+// (intakeHistoryWidth), and the head write that follows keeps the rest. A read past it leaves the
+// head row incomplete and unread, for the reconcile, which has no such deadline, to read whole.
 func (t *intakeTuning) historyTimeout() time.Duration {
 	return t.messageTimeout * 2 / 3
 }

@@ -498,7 +498,7 @@ func TestAHistoryStoppedAtItsDeadlineStaysIncompleteForTheRequest(t *testing.T) 
 	reported := slices.Clone(stops)
 	mu.Unlock()
 	if len(reported) != 1 || reported[0].Repo != "acme/widgets" || reported[0].Number != h.number || reported[0].Calls != 5 || reported[0].PagesLeft != 1 {
-		t.Fatalf("the deadline was told %+v, want one stop of acme/widgets#%d after 5 calls (3 list pages, 2 comparison pages) with 1 page left", reported, h.number)
+		t.Fatalf("the deadline was told %+v, want one stop of acme/widgets#%d after 5 pages (3 list pages, 2 comparison pages) with 1 page left", reported, h.number)
 	}
 	before := calls.total()
 	if _, err := reads.read(t.Context(), noPageWaits{}, client, token, "acme", "widgets", h.number, options); !errors.Is(err, cause) || calls.total() != before {
@@ -869,4 +869,211 @@ func TestAReadWithNoRequestMemoReadsItsHistoriesInTurn(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAHistoryReadAsksTheWidthItsCallerGives: a history read asks its comparison's pages after
+// page 1 as many at a time as its context gives (comparePagesWide): a results read as many as its
+// call slots' cap, an intake's head write intakeHistoryWidth, and a read whose context carries
+// neither, as the reconcile's and a recorded result's read-through's do, one at a time, as it does
+// for a width under 1. Each row's comparison has 10 pages after page 1, and the fake holds each of
+// them it is asked until the row's width of them are under way, so a read that asks one more is
+// seen.
+func TestAHistoryReadAsksTheWidthItsCallerGives(t *testing.T) {
+	t.Parallel()
+	pool, _ := deliveryTestPool(t)
+	// direct is a read of h on the context on gives, by a caller that holds h's count, base and
+	// head.
+	direct := func(on func(context.Context) context.Context) func(t *testing.T, fake *fakeGitHub, h *servedHistory) func() error {
+		return func(t *testing.T, fake *fakeGitHub, h *servedHistory) func() error {
+			client, ctx := fake.newHoldingClient(), on(t.Context())
+			token := func() (string, error) { return client.RepositoryToken(ctx, "acme", "widgets") }
+			return func() error {
+				messages, _, err := fetchCommitMessagesWithToken(ctx, noPageWaits{}, client, token, "acme", "widgets", h.number, historyOptionsOf(h))
+				if err == nil && len(messages) != len(h.history) {
+					return fmt.Errorf("the read answered %d messages, want the %d of the whole history", len(messages), len(h.history))
+				}
+				return err
+			}
+		}
+	}
+	for i, row := range []struct {
+		name  string
+		width int
+		// start readies the row's read of h in the test's goroutine and answers the read, which
+		// runs in another.
+		start func(t *testing.T, fake *fakeGitHub, h *servedHistory) func() error
+	}{
+		{name: "a results read's call slots", width: 3, start: direct(func(ctx context.Context) context.Context { return withCallSlots(ctx, 3) })},
+		{name: "an intake's head write", width: intakeHistoryWidth, start: func(t *testing.T, fake *fakeGitHub, h *servedHistory) func() error {
+			tuning := tuningFor(t)
+			tuning.clock = fakeIntakeClock()
+			intake := newIntake(tuning, nil, pool, deliveryTestLeases(t, pool), fake.newHoldingClient(), events.NewBroker(), nil, NewAttributor())
+			envelope := envelopePayload(t, map[string]any{"action": "opened", "repository": map[string]any{"full_name": h.repo}, "pull_request": h.pullJSON(false)})
+			ctx := t.Context()
+			return func() error {
+				if _, err := intake.handlePullRequestEnvelope(ctx, nil, envelope); err != nil {
+					return err
+				}
+				var complete bool
+				if err := pool.QueryRow(ctx, `select attribution_complete from pull_request_heads where repo = $1 and number = $2`, h.repo, h.number).Scan(&complete); err != nil {
+					return fmt.Errorf("read the head of #%d: %w", h.number, err)
+				}
+				if !complete {
+					return fmt.Errorf("the head of #%d is incomplete, want it written from its whole history", h.number)
+				}
+				return nil
+			}
+		}},
+		{name: "no call slots and no width", width: 1, start: direct(func(ctx context.Context) context.Context { return ctx })},
+		{name: "a width under 1", width: 1, start: direct(func(ctx context.Context) context.Context { return withHistoryWidth(ctx, 0) })},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			number := 841 + i
+			h := &servedHistory{repo: deliveryRepo, number: number, base: fmt.Sprintf("%08x%032x", number, 0), title: "Tidy the build", branch: "topic",
+				history: historyOfLength(number, 11*comparePageSize, func(i int) string { return fmt.Sprintf("step %d", i) })}
+			release := make(chan struct{})
+			letGo := sync.OnceFunc(func() { close(release) })
+			defer letGo()
+			var held atomic.Int32
+			reached, past := make(chan struct{}), make(chan int32, 1)
+			reach := sync.OnceFunc(func() { close(reached) })
+			fake := newFakeGitHub(t)
+			peak := commitPullsHistories(t, fake, deliveryRepo, func(_ http.ResponseWriter, r *http.Request, _ *servedHistory) bool {
+				if requestedPage(r) == 1 {
+					return false
+				}
+				select {
+				case <-release:
+					return false
+				default:
+				}
+				switch n := held.Add(1); {
+				case n == int32(row.width):
+					reach()
+				case n > int32(row.width):
+					select {
+					case past <- n:
+					default:
+					}
+				}
+				select {
+				case <-release:
+					return false
+				case <-r.Context().Done():
+					return true
+				}
+			}, h)
+			read := row.start(t, fake, h)
+			done := make(chan error, 1)
+			go func() { done <- read() }()
+			testwait.Receive(t, "the row's width of comparison pages after page 1 to be under way", reached)
+			testwait.Quiet(t, "the count of comparison pages under way past the row's width", past, 500*time.Millisecond,
+				"no state the test reads shows the read deciding to ask no more pages while these are held: its pages "+
+					"arrive over real HTTP, which keeps it out of a synctest bubble, and the one later action whose effect "+
+					"would show it, letting the held pages go, is what lets the read ask more")
+			letGo()
+			if err := testwait.Receive(t, "the history read to end", done); err != nil {
+				t.Fatalf("the history read: %v", err)
+			}
+			if got := peak.Load(); got != int32(row.width) {
+				t.Fatalf("%d of the comparison's pages were under way at once, want %d", got, row.width)
+			}
+		})
+	}
+}
+
+// TestAnIntakeHistoryOfMaxCommitsFitsItsDeadlineAtWidthTwo: the intake's head write
+// (recordPullRequestHead) of a pull request of maxHistoryCommits' 10,000 commits, every page of
+// whose history GitHub answers after the slowest latency #10241's reads measured, 1.37 s on the
+// intake's clock, reads it whole inside its history deadline (intakeTuning.historyTimeout, 40 s) at
+// intakeHistoryWidth, 44 calls in 25 rounds, and stores the row complete.
+// TestAnIntakeHistoryOfMaxCommitsPassesItsDeadlineAtWidthOne is its control.
+func TestAnIntakeHistoryOfMaxCommitsFitsItsDeadlineAtWidthTwo(t *testing.T) {
+	t.Parallel()
+	if complete, took := writeIntakeHeadOfMaxCommits(t, 851, intakeHistoryWidth); !complete {
+		t.Fatalf("the head row is incomplete after %s on the intake's clock at %d pages at a time, want it complete inside the history deadline", took, intakeHistoryWidth)
+	}
+}
+
+// TestAnIntakeHistoryOfMaxCommitsPassesItsDeadlineAtWidthOne: the control of
+// TestAnIntakeHistoryOfMaxCommitsFitsItsDeadlineAtWidthTwo, the same head write one page at a
+// time (withHistoryWidth(ctx, 1)): its 44 rounds pass the history deadline, and the row is stored
+// incomplete.
+func TestAnIntakeHistoryOfMaxCommitsPassesItsDeadlineAtWidthOne(t *testing.T) {
+	t.Parallel()
+	if complete, took := writeIntakeHeadOfMaxCommits(t, 852, 1); complete {
+		t.Fatalf("the head row is complete after %s on the intake's clock one page at a time, want it incomplete past the history deadline", took)
+	}
+}
+
+// writeIntakeHeadOfMaxCommits runs the intake's head write of pull request number, a history of
+// maxHistoryCommits whose every page GitHub answers 1.37 s after it is asked on the intake's fake
+// clock, width pages of its comparison at a time, and answers whether the row is stored complete
+// and how far the clock moved. It moves the clock one latency only once the round's pages, the
+// commit list's 3, the pull request and the comparison's page 1 one at a time and then
+// min(width, pages left), are waiting on it, and fails where a round asks more.
+func writeIntakeHeadOfMaxCommits(t *testing.T, number, width int) (complete bool, took time.Duration) {
+	t.Helper()
+	const latency = 1370 * time.Millisecond
+	pool, _ := deliveryTestPool(t)
+	clock := fakeIntakeClock()
+	h := &servedHistory{repo: deliveryRepo, number: number, base: fmt.Sprintf("%08x%032x", number, 0), title: "Tidy the build", branch: "topic",
+		history: historyOfLength(number, maxHistoryCommits, func(i int) string { return fmt.Sprintf("step %d", i) }),
+		fail: func(_ http.ResponseWriter, r *http.Request, _ string, _ int) bool {
+			select {
+			case <-clock.After(latency):
+				return false
+			case <-r.Context().Done():
+				return true
+			}
+		}}
+	fake := newFakeGitHub(t)
+	serveHistory(t, fake, h)
+	tuning := tuningFor(t)
+	tuning.clock = clock
+	intake := newIntake(tuning, nil, pool, deliveryTestLeases(t, pool), fake.newHoldingClient(), events.NewBroker(), nil, NewAttributor())
+	handling, cancel := clock.WithTimeout(t.Context(), tuning.messageTimeout)
+	defer cancel()
+	envelope := envelopePayload(t, map[string]any{"action": "opened", "repository": map[string]any{"full_name": h.repo}, "pull_request": h.pullJSON(false)})
+	start := clock.Now()
+	cut := start.Add(tuning.historyTimeout())
+	done := make(chan error, 1)
+	go func() {
+		_, err := intake.recordPullRequestHead(withHistoryWidth(handling, width), envelope, number)
+		done <- err
+	}()
+	rounds := []int{1, 1, 1, 1, 1}
+	for left := maxHistoryCommits/comparePageSize - 1; left > 0; left -= width {
+		rounds = append(rounds, min(width, left))
+	}
+	waiting := func(armed []time.Time, due time.Time) int {
+		count := 0
+		for _, at := range armed {
+			if at.Equal(due) {
+				count++
+			}
+		}
+		return count
+	}
+	for round, asked := range rounds {
+		due := clock.Now().Add(latency)
+		armed := clock.AwaitArmedWhere(t, fmt.Sprintf("round %d's %d pages to wait on GitHub's latency", round+1, asked), func(armed []time.Time) bool {
+			return waiting(armed, due) >= asked
+		})
+		if got := waiting(armed, due); got != asked {
+			t.Fatalf("round %d asked %d pages at once, want %d", round+1, got, asked)
+		}
+		clock.Advance(latency)
+		if !clock.Now().Before(cut) {
+			break
+		}
+	}
+	if err := testwait.Receive(t, "the head write", done); err != nil {
+		t.Fatalf("write the head of #%d: %v", number, err)
+	}
+	if err := pool.QueryRow(t.Context(), `select attribution_complete from pull_request_heads where repo = $1 and number = $2`, h.repo, number).Scan(&complete); err != nil {
+		t.Fatalf("read the head of #%d: %v", number, err)
+	}
+	return complete, clock.Now().Sub(start)
 }

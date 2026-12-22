@@ -1,23 +1,28 @@
 -- 20261221041105_pull_request_incomplete_stamp.up.sql
 --
 -- Which read left a stored attribution incomplete. A results read that meets such a row reads the
--- result at its commit not known, and the read whose failure it rests on is another request's,
--- another process's or the intake's, whose own lines name it under its own id; only the row can
--- carry that id to the read that meets it. So:
+-- result at its commit not known, and the read whose failure it rests on is another read, on this
+-- process or another: a results read (a request's or a merge-bot gate read's), a result's record,
+-- an intake, or a delivery or merge window reconcile pass; or one that names no id: a write of the
+-- release before, 20261220230601's one-time update, or this migration's judgement. Only the row can
+-- carry that read's id to the read that meets it; which lines name the id is
+-- docs/site/src/content/docs/dispatch/server/access-log.md's. So:
 --
 --   pull_request_heads.attribution_incomplete_by
 --                        the id of the read whose write left the attribution incomplete: a results
---                        read's log_id, the intake's GitHub delivery id or a reconcile pass's id,
---                        each of which that read's own lines name; null where the write named none.
+--                        read's log_id (its request's, or the id a merge-bot gate read makes), a
+--                        result record's log_id, the intake's GitHub delivery id, or a delivery or
+--                        merge window reconcile pass's id; null where the write named none.
 --   pull_request_heads.attribution_incomplete_cause
 --                        why that read left it incomplete, the history read's error among them, cut
 --                        to githubreads.CauseLimit bytes.
 --   pull_request_heads.attribution_incomplete_at
 --                        when that read was made.
 --
--- This build writes the three on an incomplete write and clears them on a write that leaves the row
--- complete, so they stand on an incomplete row alone; a stamp of checked_at alone of an incomplete
--- row writes the read that stamped it.
+-- This build writes the three on an incomplete write and clears them on a complete one, so they
+-- stand on an incomplete row alone; a write the upsert's guard refuses (an event older than the
+-- row's, or a write that says a merged row is not merged) changes none of them, and a stamp of
+-- checked_at alone of an incomplete row for a cause writes the read that stamped it.
 --
 -- pull_request_heads_whole_read is replaced by a body that does all 20261220230601's did and, where
 -- it takes trust from a complete row of an at-risk source with no marker, on insert and update
@@ -25,7 +30,8 @@
 -- commit-history read', the moment of the write. pull_request_heads_whole_read_stamp, before
 -- update, sorts after it: an update that changes attribution_complete, event_at, head_sha or state
 -- and leaves the three as they were clears them, so a write of the release before, which names none
--- of them, never leaves the stamp of another read beside its own.
+-- of them, clears the stamp of the read before it where it changes one of those four columns; a
+-- write of it that changes none of them, a stamp of checked_at alone among them, keeps that stamp.
 --
 -- Each column is nullable with no default, a change to the catalog alone. The alter table takes
 -- ACCESS EXCLUSIVE on pull_request_heads, which the runner's one transaction holds to the commit;

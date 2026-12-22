@@ -3411,10 +3411,15 @@ func (f *mergedPullRequestFake) serve(t *testing.T, process string) string {
 			`"additions":1,"deletions":1,"head":{"ref":"a-branch","sha":"%040d","repo":{"full_name":"acme/deploy"}},`+
 			`"base":{"ref":"main"}}`, number, number, mergedPullRequestAuthor, number, number)
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
+		number, err := strconv.Atoi(r.PathValue("number"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `[{"sha":"0000000000000000000000000000000000000001",`+
-			`"commit":{"message":"A change.","author":{"date":"2026-10-26T00:00:00Z"},"committer":{"date":"2026-10-26T00:00:00Z"}}}]`)
+		_, _ = fmt.Fprintf(w, `[{"sha":"%040d",`+
+			`"commit":{"message":"A change.","author":{"date":"2026-10-26T00:00:00Z"},"committer":{"date":"2026-10-26T00:00:00Z"}}}]`, number)
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		status, body := githubFakeAnswer(r)

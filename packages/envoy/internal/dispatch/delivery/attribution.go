@@ -106,10 +106,14 @@ import (
 // 14 is the rule of 12 with commit trailers above title and body mentions: quoted evidence in a
 // body must not outrank a commit's own statement of its issue.
 // 15 is the rule of 14 with a pull request's whole history read where GitHub cuts its commit list
-// at 250 (fetchCommitMessagesWithToken): a row a write of 14 stored complete from a cut list holds
-// no whole-read marker, so migration 20261220230601 takes its trust, and the rule arm offers it to a
-// read of 15. The commit keys a row stores (attribution_commit_keys, UpsertPullRequestHead) are read
-// under 15, so a later raise that changes how commit keys are read clears them in its migration.
+// at 250 (fetchCommitMessagesWithToken). No row a write of 14 stored holds a whole-read marker,
+// and none can say whether its list was cut, so migration 20261220230601 takes the trust of every
+// complete open or merged row of a source a history can change, and the rule arm offers those
+// rows to a read of 15. It moves the open and merged rows of rule 14 of the sources no history
+// decides (branch, external_link and github_issue_link, which rank above the commits) to 15, so
+// the rule arm offers none of them again. The commit keys a row stores (attribution_commit_keys,
+// UpsertPullRequestHead) are read under 15, so a later raise that changes how commit keys are read
+// clears them in its migration.
 //
 // Raising this is how a later change to the attribution, or to what a merged row stores, reaches
 // the rows already stored. Nothing else revisits every one — the reconcile reads an open or merged
@@ -209,9 +213,11 @@ func commitTrailerKeys(messages []string) []string {
 }
 
 // attributionFacts is what GitHub says about one pull request that the attribution reads.
-// historyKeys is the keys of the whole history a stored row's whole read holds, which stand in for
-// the commit messages where its read is answered from that row and no messages were read
-// (readCommitPulls, storedHistory.keysFor): nil wherever messages were read or none stands in.
+// historyKeys is the keys of the whole history a stored row's whole read holds
+// (storedHistory.keysFor), which stand in for the commit messages where no messages were read:
+// before any history read in a commit-pulls read (readCommitPulls), and after a failed one in a
+// refresh or an intake's head write (headStandIn). Nil wherever messages were read or no keys
+// stand in.
 type attributionFacts struct {
 	Repo           string
 	URL            string
@@ -712,7 +718,7 @@ func resolvedCandidatesQuery() string {
 // none by default, approvalCheck the window's approval check (WithApprovalCheck), none by
 // default, waits the clock its own reads wait on between a page's tries (WithPageWaits), the
 // real clock by default, and histories the process's memo of whole histories
-// (WithCommitHistories), which every Attributor cmd/dispatch builds holds, none by default.
+// (WithCommitHistories), which the Attributor cmd/dispatch builds holds, none by default.
 type Attributor struct {
 	mergeWindow        []string
 	approvalCheck      mergewindow.ApprovalCheck
@@ -761,11 +767,11 @@ func (a *Attributor) WithPageWaits(waits pageClock) *Attributor {
 	return a
 }
 
-// WithCommitHistories gives a the process's memo of whole histories (CommitHistories), which every
-// history read a makes reads before it asks GitHub and a writer's whole read fills: the one memo
-// cmd/dispatch makes, which the reconcile's, the intakes' and the merge window's Attributor and the
-// API's (api.NewDeps) all hold. With none, as NewAttributor leaves it, every read reads GitHub. It
-// answers a.
+// WithCommitHistories gives a the process's memo of whole histories (CommitHistories), whose
+// comment says which history reads it answers and which fill it: the one memo cmd/dispatch makes,
+// which the reconcile's, the intakes', the merge window's and the close step's Attributor and the
+// API's (api.NewDeps) all hold. With none, as NewAttributor leaves it, no memo of whole histories
+// answers a's reads. It answers a.
 func (a *Attributor) WithCommitHistories(histories *CommitHistories) *Attributor {
 	a.histories = histories
 	return a

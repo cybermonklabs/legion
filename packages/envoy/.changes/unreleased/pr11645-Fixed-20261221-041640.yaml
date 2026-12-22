@@ -1,45 +1,101 @@
 kind: Fixed
 body: |-
-  Dispatch credits a pull request to an issue from its whole commit history. GitHub lists only a
-  pull request's newest 250 commits (`GET /repos/{owner}/{repo}/pulls/{number}/commits`), and
-  Dispatch used to take that cut list as the whole history: a trailer in the newest commits could
-  credit the pull request to one issue while an older commit named another. Where the list holds
-  250 commits and the pull request counts more, Dispatch now reads the history through GitHub's
-  comparison of its base and head, 250 commits a page, up to 10,000 commits, and takes it only
-  where the counts add up and the history ends at the head. A history it cannot read whole leaves
-  the pull request's credit incomplete, so a results read answers each check it could change not
-  known (`read_failed`), never with the cut list's credit. Each call of a history read counts under
-  the caller kind `commit_history` in the rate reading and in
-  `envoy_dispatch_github_requests_total`, and a request's access-log line counts its history calls
-  as `github_history_calls`.
+  Dispatch credits a pull request to an issue from its whole commit history. GitHub lists at most
+  250 of a pull request's commits (`GET /repos/{owner}/{repo}/pulls/{number}/commits`, as GitHub's
+  REST documentation of that endpoint states), and Dispatch used to take a list of 250 as the whole
+  history: a trailer in the listed commits could credit the pull request to one issue while an older
+  commit named another. Where the list holds 250 commits and the pull request counts more, Dispatch
+  now reads the history through GitHub's comparison of its base and head, 250 commits a page, up to
+  10,000 commits, and takes it only where the counts add up and the history ends at the head; a
+  shorter list that ends at another commit than the head the read holds is incomplete too. A
+  history it cannot read whole leaves the pull request's credit incomplete, unless the pull
+  request's stored row, which a whole read proved at the same head and base branch under this
+  build's rule, holds that history's commit keys: a read of a commit's pull requests takes them in
+  place of the history, and a write, or a read-only caller's read of one pull request, whose own
+  history read failed, refused for good included, is judged from them, ranked with its own links,
+  cited issue, branch, title and body. A body the listener cut, an envelope that names no head
+  repository and an overtaken recheck leave the row incomplete. So a results read that names no
+  commit answers each check an incomplete credit could change not known (`read_failed`), never with
+  the cut list's credit, while a read that names a commit (`?at=`, the merge bot gate's read at a
+  head) answers from the stored rows as they stand. Each call of a history read counts under the
+  caller kind `commit_history` in the rate reading and in `envoy_dispatch_github_requests_total`,
+  and a request's access-log line counts its history calls as `github_history_calls`.
 
-  A credit a commit history could change is trusted only where a whole read stored it: migration
-  `20261220230601` marks each credit a whole read stores (`attribution_whole_read_at`) and takes
-  trust from every open or merged head row of such a source that holds no mark, rows an older build
-  writes while a release rolls included. A results read that names no commit reads each such head
-  and merge of its issues again, once and side by side; where that read does not prove the credit,
-  the head reads `unknown` for `read_failed` and the issue's merges there read unread. The delivery
-  reconcile reads those rows again, 50 a pass.
+  A credit a commit history could change is trusted by a results read that names no commit only
+  where a whole read made it: migration `20261220230601` marks each credit a whole read stores
+  (`attribution_whole_read_at`) and takes trust from every open or merged head row of such a source
+  that holds no mark, rows an older build writes while a release rolls included. A results read at
+  the present time that names no commit, on a Dispatch that holds a GitHub App, reads each such head
+  and merge of its issues again, once and side by side, but not the rows of an issue whose heads it
+  could not read, nor a row whose stamp records that GitHub refused it for good under this build's
+  rule within the last hour (`delivery.CommitPullSettledFor`); where that read does not prove the
+  credit, or is not made, the head reads `unknown` for `read_failed` and the issue's merges there
+  read unread. The delivery reconcile reads again the open and merged ones it is offered: one a
+  write left unread with the other unread rows, and one stamped read under an older rule at most 50
+  a pass. One that this build stamped read after GitHub refused it for good (its history, the pull
+  request or its repository) it does not read again until a write leaves it unread.
 
-  A results read keeps inside the client's bound: every GitHub call it makes, the installation-token
-  mint it waits on included, ends 40 s after it starts to wait for its results slot, whatever the
-  GitHub client's timeout and tries add up to, and each check that rests on a call it cut reads not
-  known, its cause naming `the results read's GitHub deadline passed`; a result's record ends each
-  GitHub call of its read of the commit's pull requests 40 s after that read starts; a history's
-  comparison pages after page 1 are read side by side; each process keeps at most 64 GitHub calls
-  of its results reads in flight, one pool that the API's reads and the merge bot's gate reads
-  share, from which one read takes at most 32 at once for its pages, its branch and holds compares
-  and its default-branch reads, and one for each head its check-run read reads, so a lone read asks
-  about its commits and reads the histories it needs side by side, 32 wide; each process keeps a
-  memo of the whole histories its writers' reads validated; and a stored row a whole history read
-  proved at the pull request's head and base branch stands in for that history on every process. A
-  cold read writes a pull request's row only where its facts changed since the read last wrote it,
-  drops the expired records of answered commits once, and applies each commit's answer as soon as
-  that commit's fetch lands, so its database work runs while later fetches are still under way.
+  A results read stops asking GitHub 40 s after it starts to wait for its results slot: each GitHub
+  call of its own ends there, the mint of an installation token among them, whatever the GitHub
+  client's timeout and tries add up to, and its read of every head's check runs ends within its own
+  10 s; an installation lookup or grant read, which the client runs once for all its callers, goes
+  on, and the read stops waiting for it then. Each answer that rests on a call the read cut or
+  stopped waiting for reads not known, its cause naming `the results read's GitHub deadline passed`.
+  A writer's ask of a commit's pull requests whose only cause is that deadline releases the writer's
+  claim, so the next read asks GitHub at once, while one that GitHub, the token mint or the database
+  failed holds that commit's reads on the process off GitHub for the rest of the claim's five
+  minutes. A result's record ends each GitHub call of its read of the commit's pull requests 40 s
+  after it has read the stored heads, and stops waiting for a shared lookup then. A history's
+  comparison pages after page 1 are asked side by side: 32 at once in a results read; 2 at once for
+  each message of the pull-request intake, so a 10,000-commit history, 25 calls, takes about 34 s at
+  1.37 s a call, the slowest page measured, inside the intake's 40 s history deadline; and one at a
+  time in every other read, the delivery reconcile's, the merge window's, the close step's and a
+  result's record's read-through among them. At 1.37 s a page, a record's read-through of a history
+  of 6,829 commits, 32 calls, is cut at its 40 s, and that row stays incomplete until a later read
+  or the reconcile reads it whole. Each process keeps at most 64 GitHub calls of its results reads in
+  flight: one pool that the API's reads and the merge bot's gate reads share, from which one read
+  takes at most 32 at once for its pages, its branch and holds compares and its default-branch
+  reads, and one for each head whose check runs it reads. Beside them it keeps at most 8 of the job
+  intake, 8 of the reconcile and 8 of the pull-request intake, 88 in all, under the 100 concurrent
+  requests GitHub's documentation allows; token mints, installation lookups, grant reads,
+  `RepositoryHoldsCommit`, each result's record's read-through and the process's other GitHub loops
+  come on top, and two replicas each keep their own (`packages/envoy/ARCHITECTURE.md`). Each process
+  keeps a memo, within a share of its memory, of the whole histories its writers validated through
+  GitHub's comparison, and a results read's or a result's record's read of a commit's pull requests,
+  on every process of this release, takes the commit keys of a stored row that a whole read proved
+  at the pull request's head and base branch under this build's rule in place of that history. A
+  cold read's discoveries write no row of a pull request whose facts the read's last store of it
+  already wrote, a read that recorded answers drops the expired records of answered commits once,
+  after its last record, and a read applies each commit's answer, in the order it planned them, once
+  that commit's fetch has landed, so its database work runs while later fetches are still under way.
 
-  Each not-known answer of a results read now names its causes: the read writes one Info line,
-  `dispatch: a results read answers not known for a read that failed`, for each failed read the
-  answer rests on, with the request's `log_id`, which the request's access-log line also carries.
+  Each not-known answer of a results read at the present time now names its causes: the read writes
+  one Info line, `dispatch: a results read answers not known for a read that failed`, for each
+  failed read behind a check whose pass, a result's commit, its CI or a subject of its pass reads
+  not known, with the read's `log_id`, which the request's access-log line also carries; a merge-bot
+  gate read, which has no request, names an id of its own. A line whose failure is an earlier read's
+  names that read where the claim, the hold or the stored row it believes keeps that read's stamp:
+  its id, its time and its error, in the columns migration `20261221041105` adds. A row GitHub
+  refused (a pull request it answered 404 for, a repository the App cannot read, or a history it
+  refused for good) is named as that refusal, with the read GitHub refused, on the read that met the
+  refusal and on each read within the hour after it, while a row no read GitHub refused is read
+  again rather than answered as refused; a merge-time read again that fails names the failed read
+  of the pull request, and GitHub's refusal of it where GitHub refused it, both causes where the
+  read back after it fails too; and a database error inside a read of a commit's pull requests, in
+  its read of the stored rows those pull requests are judged by, is named as that read of
+  Dispatch's own database (`the stored rows a commit's pull requests are judged by`), on a line that
+  says the database failed, not GitHub. A read that stamps a pull request's head row with itself
+  now writes an Info line naming it wherever the stamp names that read: besides the history read's
+  own line, a stamp of a pull request or repository GitHub refused, by the reconcile, its close
+  step, the merge window or a results read, and the intake's write of a row left incomplete by a
+  body the listener cut or an envelope that names no head repository write
+  `dispatch delivery: a read stamps a pull request head it could not complete`, with the
+  repository, the number, the cause and the read's id as `read_id`, and a results read's line
+  carries its `log_id` too. An unproven head in a linked repository leaves the issue's own head at
+  the same commit and number proven, a proven basis at a commit decides over an unproven one, and a
+  results read reads the other processes' records of answered commits before it reads the issues'
+  heads, so it never holds a commit off GitHub while the head another process stored there is
+  missing from its bases.
 time: 2026-12-21T04:16:40Z
 custom:
     Issue: pr11645

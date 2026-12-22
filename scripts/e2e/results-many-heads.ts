@@ -104,6 +104,11 @@ import {
   historyStopProblems,
   historyTimingProblems,
   hungCauseProblems,
+  type IntakeWidthEvidence,
+  intakeHistoryDeadlineMs,
+  intakeHistoryWidth,
+  intakeWidthControlProblems,
+  intakeWidthProblems,
   isRequestLine,
   type JsonObject,
   type JsonValue,
@@ -261,8 +266,8 @@ function writeJson(path: string, value: unknown): void {
 
 /** The server a cell runs on: the baseline, this checkout, the prior build the history cells'
  *  controls run, or the build before this checkout's change, whose history walk reads one page at
- *  a time and whose reads of GitHub wait out every try, the control of the never-answering and the
- *  sized cells. */
+ *  a time and whose reads of GitHub wait out every try, the control of the never-answering, the
+ *  sized and the intake-width cells. */
 type ServerLabel = "base" | "head" | "prior" | "before";
 /** The seeded database a cell's own is copied from: the baseline's seed, the prior build's seed
  *  on a copy of it (seed-prior), or the head's cold read on another copy of it (seed-read). */
@@ -290,7 +295,8 @@ type HistoryCaseName =
   | "claim"
   | "overlap"
   | "a15"
-  | "diagnosis";
+  | "diagnosis"
+  | "intake-width";
 
 /** A dependency a diagnostics cell plants a failure on, and the status it answers: the read of a
  *  pull request again is through the unproven re-read (`pull-unproven`) or the merge refresh
@@ -339,12 +345,12 @@ interface ReadSpec {
  *  head cells of cells 5, 5h, 6 and 7 (docs/results-many-heads.md). `words` holds the text the
  *  head's client prints beside the text the `released` client prints, each read on the cell's
  *  one stack. `history` is a head cell of the history case, held beside a prior cell's answer
- *  where `beside` names one, and `history-control` is a prior cell that must show the defect the
- *  head repairs; `stop-control` is the build before's read of a history the head walks side by
- *  side, which must meet the history deadline or the client's bound. `hang` is a head cell of a
- *  GitHub that never answers a route (9m). `cold-read` is a head cell of the cold-read cells, and
- *  `cold-read-control` the prior build's cold read, which must end past the bound the head's is
- *  held to. */
+ *  where `beside` names one, and `history-control` is a prior cell, or the build before's
+ *  intake-width cell, that must show the defect the head repairs; `stop-control` is the build
+ *  before's read of a history the head walks side by side, which must meet the history deadline
+ *  or the client's bound. `hang` is a head cell of a GitHub that never answers a route (9m).
+ *  `cold-read` is a head cell of the cold-read cells, and `cold-read-control` the prior build's
+ *  cold read, which must end past the bound the head's is held to. */
 type Judge =
   | { readonly kind: "oracle" }
   | { readonly kind: "client-oracle" }
@@ -364,7 +370,7 @@ type Judge =
 
 interface Cell {
   readonly id: string;
-  /** The cell's number in `docs/results-many-heads.md`: 1 to 7, 5a to 5i, 5b2, or 9a to 9o. */
+  /** The cell's number in `docs/results-many-heads.md`: 1 to 7, 5a to 5i, 5b2, 9a to 9o, or 9q. */
   readonly plan: string;
   readonly server: ServerLabel;
   readonly delayMs: number;
@@ -823,6 +829,25 @@ function historyCellsOf(): Cell[] {
       );
     }
   }
+  // 9q: the intake reads a pull request of the most commits Dispatch reads at the history latency;
+  // the build before, which asks its compare pages one at a time, is the control.
+  cells.push(
+    cell({
+      history: "intake-width",
+      id: "c9q-intake-width-before",
+      judge: { kind: "history-control" },
+      plan: "9q",
+      reads: [],
+      server: "before",
+    }),
+    cell({
+      history: "intake-width",
+      id: "c9q-intake-width-head",
+      plan: "9q",
+      reads: [],
+      server: "head",
+    })
+  );
   return cells;
 }
 
@@ -1698,16 +1723,16 @@ function diagnosisOf(
  *  request of its route unanswered until its caller goes away, the cause lines its read must
  *  write, the dependencies a read makes one call after another there, of which the read's
  *  deadline must cut one (`chained`), and the checks that route could change, each of which must
- *  read not known for read_failed, or null where a failed read of it reaches no check the
- *  fixture names alone. A read of three tries (a commit's pull requests, a pull request, a
- *  history's commit list or compare pages) meets the read's deadline, so its error holds that
- *  deadline's cause; a check runs' read ends at its own ciReadDeadline, and one try of a compare
- *  or of a repository's read at githubapp.RequestTimeout, so their errors hold either. */
+ *  read not known for read_failed. A read of three tries (a commit's pull requests, a pull
+ *  request, a history's commit list or compare pages) meets the read's deadline, so its error
+ *  holds that deadline's cause; a check runs' read ends at its own ciReadDeadline, and one try of
+ *  a compare or of a repository's read at githubapp.RequestTimeout, so their errors hold
+ *  either. */
 interface Hang {
   readonly fault: HangFault;
   readonly causes: readonly HungCause[];
   readonly chained: readonly string[];
-  readonly checks: readonly string[] | null;
+  readonly checks: readonly string[];
 }
 
 /** A fault of the fake GitHub (FakeFault, fake-github.ts) whose status `never` holds each request
@@ -1814,6 +1839,11 @@ function hangOf(kind: HangKind, manifest: Manifest): Hang {
       };
     }
     case "repository":
+      // The failed read of the own repository fails the discovery of each of its result commits
+      // the read reads through, the unannounced #404's head among them, which leaves every
+      // before_merge check not known (readThroughHead), and leaves c-after, c-default and the
+      // d-branch checks, whose results are all of the own repository, without its default branch
+      // and with their merges unread (branchesIn): every check of the main issue.
       return {
         causes: [own, ...manifest.linked].map((repo) => ({
           dependency: dependencies.defaultBranch,
@@ -1822,7 +1852,7 @@ function hangOf(kind: HangKind, manifest: Manifest): Hang {
           repo,
         })),
         chained: [dependencies.defaultBranch],
-        checks: null,
+        checks: manifest.checks.filter((check) => check.issue === "main").map((check) => check.id),
         fault: never({ route: "repository" }),
       };
   }
@@ -1848,11 +1878,17 @@ function historyFaultsOf(cell: Cell, manifest: Manifest): Record<string, unknown
 }
 
 /** The delays a cell sets on the fake GitHub before its reads (PUT /__fixture/delays): the
- *  measured history latency for the cells that time the history read and the reconcile's,
- *  production's latency for the cold-read cells, and the control delay elsewhere. */
+ *  measured history latency for the cells that time the history read, the reconcile's and the
+ *  intake-width cell's, production's latency for the cold-read cells, and the control delay
+ *  elsewhere. */
 function delaysOf(cell: Cell): Readonly<Record<string, unknown>> {
   if (cell.coldRead !== undefined) return productionLatency;
-  if (cell.history === "merged31" || cell.history === "sized" || cell.history === "reconcile") {
+  if (
+    cell.history === "merged31" ||
+    cell.history === "sized" ||
+    cell.history === "reconcile" ||
+    cell.history === "intake-width"
+  ) {
     return { history: historyLatencyMs };
   }
   return cell.delayMs > 0 ? { commit_pulls: cell.delayMs } : {};
@@ -1863,6 +1899,7 @@ function delaysOf(cell: Cell): Readonly<Record<string, unknown>> {
 function envelopesOf(cell: Cell): HistoryPullName[] {
   if (cell.history === "intake") return ["a3", "a4", "a5"];
   if (cell.history === "a15") return ["a15"];
+  if (cell.history === "intake-width") return ["width"];
   return [];
 }
 
@@ -1877,6 +1914,8 @@ function judgedPullsOf(cell: Cell): HistoryPullName[] {
       return ["a10"];
     case "a15":
       return ["a15"];
+    case "intake-width":
+      return ["width"];
     case "reconcile":
       return ["sized"];
     case "seeded-x":
@@ -1917,11 +1956,13 @@ async function storedHeadsOf(
 }
 
 /** One envelope a cell published, by the pull request's name, with its event id: the delivery id
- *  the intake's writes carry (the envelope's source_event_id). */
+ *  the intake's writes carry (the envelope's source_event_id), and the moment the driver published
+ *  it, in milliseconds since the epoch. */
 interface PublishedEnvelope {
   readonly name: HistoryPullName;
   readonly number: number;
   readonly event_id: string;
+  readonly published_ms: number;
 }
 
 /** Publishes each named history pull request's envelope and waits, bounded by `waitMs`, for the
@@ -1938,6 +1979,7 @@ async function publishHistoryEnvelopes(
     const pull = historyPullOf(history.pulls, name);
     const payload = historyEnvelopeOf(pull);
     const eventId = `results-many-heads-${name}-${pull.number}-${payload.action}-${pull.head.slice(0, 7)}`;
+    const publishedMs = Date.now();
     await publishPullRequestEnvelope(
       nats,
       historyRepo,
@@ -1945,7 +1987,7 @@ async function publishHistoryEnvelopes(
       "results-many-heads-history",
       eventId
     );
-    published.push({ event_id: eventId, name, number: pull.number });
+    published.push({ event_id: eventId, name, number: pull.number, published_ms: publishedMs });
   }
   const numbers = published.map((each) => each.number).join(", ");
   const deadline = Date.now() + waitMs;
@@ -2013,6 +2055,54 @@ async function reconcileEvidenceOf(stack: Stack, manifest: Manifest): Promise<Re
     list_pages: requestsOf("pull_commits", sized.key),
     pull_reads: requestsOf("pull", sized.key),
     want_pages: sized.pages,
+  };
+}
+
+/** What the intake-width cell keeps of its intake of the width pull request, once the intake
+ *  stored its head row, which it writes once, after its history read: the moment the driver
+ *  published the envelope; the row's completeness and the moment a whole read marked it
+ *  (attribution_whole_read_at, the database's clock_timestamp() at the write, which runs on the
+ *  runner's clock as the driver does); and the fake's counts since the envelope, kept as
+ *  intake.github-requests.json: the peak of compare pages in flight, the list and compare pages
+ *  asked, and when the last history call of the pull request ended. */
+async function intakeWidthEvidenceOf(
+  stack: Stack,
+  manifest: Manifest,
+  published: readonly PublishedEnvelope[]
+): Promise<IntakeWidthEvidence> {
+  const width = manifest.history.pulls.width;
+  const announced = published.find((each) => each.name === "width")?.published_ms;
+  if (announced === undefined) {
+    throw new Error(`the cell published no envelope of #${width.number}`);
+  }
+  const row = await psql(
+    databaseUrl,
+    `select attribution_complete, round(extract(epoch from attribution_whole_read_at) * 1000) from pull_request_heads where lower(repo) = lower('${manifest.history.repo}') and number = ${width.number}`
+  );
+  const requests = await fixture(stack, "GET", "/__fixture/requests");
+  writeJson(join(stack.cell_dir, "intake.github-requests.json"), requests);
+  const routes = objectOf(requests.routes);
+  const pagesOf = (route: string, key: string | null) =>
+    key === null ? 0 : Object.keys(objectOf(objectOf(objectOf(routes[route])[key]).pages)).length;
+  const historyEnds = objectsOf(requests.log)
+    .filter((entry) =>
+      entry.route === "compare_history"
+        ? entry.key === width.compare_key
+        : (entry.route === "pull_commits" || entry.route === "pull") && entry.key === width.key
+    )
+    .map((entry) => numberOf(entry.t1) ?? 0)
+    .filter((t1) => t1 > 0);
+  const [complete = "", wholeRead = ""] = row.split("|");
+  return {
+    announced_ms: announced,
+    compare_pages: pagesOf("compare_history", width.compare_key),
+    compare_peak: numberOf(objectOf(requests.peak_in_flight).compare_history) ?? 0,
+    complete: complete === "t",
+    last_history_ms: historyEnds.length === 0 ? null : Math.max(...historyEnds),
+    list_pages: pagesOf("pull_commits", width.key),
+    number: width.number,
+    want_pages: width.pages,
+    whole_read_ms: wholeRead === "" ? null : Number(wholeRead),
   };
 }
 
@@ -2461,8 +2551,8 @@ function jwtShaped(header: Record<string, string>, claims: Record<string, string
 
 /** What a history cell kept beside its reads for its judge: the envelopes it published, the
  *  judged pull requests' head rows after the intake and after its reads, the commit_history calls
- *  /metrics counted by installation, the first core read the fake recorded, and the reconcile's
- *  pass. */
+ *  /metrics counted by installation, the first core read the fake recorded, the reconcile's pass,
+ *  and the intake-width cell's intake. */
 interface HistoryEvidence {
   readonly envelopes: readonly PublishedEnvelope[];
   readonly rows_after_intake: Readonly<Record<string, StoredHead | null>>;
@@ -2470,11 +2560,12 @@ interface HistoryEvidence {
   readonly metrics: Readonly<Record<string, number>> | null;
   readonly first_core_read_ms: number | null;
   readonly reconcile: ReconcileEvidence | null;
+  readonly intake_width: IntakeWidthEvidence | null;
 }
 
-/** What cell.json holds: the cell, the server and its build, the delay, the faults and the gate it
- *  set, the runner's CPU count, every read's record, the credential table, a history cell's
- *  evidence and diagnosed reads, and the verdict. */
+/** What cell.json holds: the cell, the server and its build, the control delay, the delays, the
+ *  faults and the gate it set, the runner's CPU count, every read's record, the credential table, a
+ *  history cell's evidence and diagnosed reads, and the verdict. */
 interface StoredCell {
   readonly id: string;
   readonly plan: string;
@@ -2484,6 +2575,9 @@ interface StoredCell {
     readonly sha256: string;
   };
   readonly delay_ms: number;
+  /** Each body of PUT /__fixture/delays the cell sent, in order: the 9i cell's hold before its
+   *  intake, then none before its read; every other cell's delaysOf. */
+  readonly delays_set: readonly Readonly<Record<string, unknown>>[];
   readonly fault: FaultName | null;
   readonly faults_set: readonly Record<string, unknown>[];
   readonly gate_set: Record<string, unknown> | null;
@@ -2857,11 +2951,12 @@ function serverLinesOf(dir: string): LogFields[] {
 }
 
 /** The problems and notes of the head read of a never-answering cell (docs/results-many-heads.md,
- *  cell 9m), and the read its diagnostics judge held to its causes: the read exits 0 inside the
- *  client's bound with a complete answer and asks GitHub each key once; its request line's
- *  elapsed_ms is at most answerBoundMs; each check the hung route could change reads not known
- *  for read_failed; each check it reads not known is among a cause line's checks; and its cause
- *  lines name the hung route as hangOf says. */
+ *  cell 9m), and the read its diagnostics judge held to their causes: the read exits 0 inside the
+ *  client's bound with a complete answer, asks GitHub each key once and keeps compare_history at
+ *  most resultsReadCallCap in flight; its request line's elapsed_ms is at most answerBoundMs;
+ *  each check the hung route could change reads not known for read_failed; each check it reads
+ *  not known is among a cause line's checks; and its cause lines name the hung route as hangOf
+ *  says. */
 function hangVerdict(
   kind: HangKind,
   dir: string,
@@ -2879,10 +2974,11 @@ function hangVerdict(
     .map(([key, counts]) => `${key} ${JSON.stringify(objectOf(counts).statuses)}`);
   const problems = [
     ...boundProblems(read, routes, true),
+    ...historyPeakProblems(read.record.github.peak_compare_history_in_flight, {
+      atMost: resultsReadCallCap,
+    }),
     ...answerBoundProblems(read.record.request?.elapsed_ms ?? null),
-    ...(answer === undefined || hang.checks === null
-      ? []
-      : readFailedProblems(answer, hang.checks)),
+    ...(answer === undefined ? [] : readFailedProblems(answer, hang.checks)),
     ...diagnosticsProblems(lines, [diagnosed]),
     ...hungCauseProblems(lines, diagnosed.log_id, hang.causes, hang.chained),
   ];
@@ -2900,7 +2996,7 @@ function hangVerdict(
 
 /** The problems and notes of a history cell, and the reads its diagnostics judge held to their
  *  causes (docs/results-many-heads.md, "The history cells"). A head cell's problems are what it
- *  must answer; a prior cell's (history-control) are each way it did not show the defect the head
+ *  must answer; a control's (history-control) are each way it did not show the defect the head
  *  repairs. */
 function historyVerdict(
   cell: Cell,
@@ -3129,9 +3225,10 @@ function historyVerdict(
           `the result at #${a10.number}'s head stands ${result === undefined ? "nowhere" : standsOf(result)}, want unknown`
         );
       }
-      if (evidence?.rows.a10?.complete === true) {
+      const a10Row = evidence?.rows.a10 ?? null;
+      if (a10Row === null || a10Row.complete) {
         problems.push(
-          `#${a10.number}'s head row is complete, want incomplete: its compare's total passes ${maxHistoryCommits} commits`
+          `#${a10.number}'s head row is ${a10Row === null ? "not stored" : "complete"}, want stored incomplete: its compare's total passes ${maxHistoryCommits} commits`
         );
       }
       const pages = pagesOf(first, "compare_history", a10.compare_key);
@@ -3270,6 +3367,26 @@ function historyVerdict(
         const target: DiagnosedTarget = { names: { number: String(a15.number) }, repo: h.repo };
         diagnosed.push(diagnosedOf(first, "read", target, delivery));
       }
+      break;
+    }
+    case "intake-width": {
+      const intake = evidence?.intake_width ?? null;
+      if (intake === null) {
+        problems.push("the cell kept nothing of the intake");
+        break;
+      }
+      const { announced_ms: announced, last_history_ms: last, whole_read_ms: whole } = intake;
+      const marked =
+        whole === null
+          ? "with no whole read's marker"
+          : `marked whole ${whole - announced} ms after the envelope`;
+      notes.push(
+        `#${intake.number}'s head row is ${intake.complete ? "complete" : "incomplete"}, ${marked}; its last history call ended ${last === null ? "never" : `${last - announced} ms after the envelope`}; compare_history peaked at ${intake.compare_peak} in flight; the intake asked ${intake.list_pages} list pages and ${intake.compare_pages} of ${intake.want_pages} compare pages`,
+        control
+          ? `expected of the build before at ${historyLatencyMs} ms a call: 44 calls one after another, about 60 s, past the intake's ${intakeHistoryDeadlineMs} ms history deadline`
+          : `expected at ${historyLatencyMs} ms a call: 44 calls in 25 rounds, ${intakeHistoryWidth} compare pages at a time, about 34 s, about 6 s inside the intake's ${intakeHistoryDeadlineMs} ms history deadline`
+      );
+      problems.push(...(control ? intakeWidthControlProblems : intakeWidthProblems)(intake));
       break;
     }
     case "diagnosis": {
@@ -3555,7 +3672,12 @@ function judge(
       `control delay: ${cell.delayMs} ms added by the fake GitHub to each commit-pulls request, a stated control and not a GitHub latency`
     );
   }
-  if (cell.history === "merged31" || cell.history === "sized" || cell.history === "reconcile") {
+  if (
+    cell.history === "merged31" ||
+    cell.history === "sized" ||
+    cell.history === "reconcile" ||
+    cell.history === "intake-width"
+  ) {
     notes.push(
       `history latency: ${historyLatencyMs} ms added by the fake GitHub to each history call, the slowest compare page timed for pull request 10241's 6,829-commit history; every other read keeps its own cost`
     );
@@ -3590,12 +3712,9 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   let faults = faultsOfCell(cell, manifest);
   // The 9i cell holds the announced pull request's compare pages past the intake's history
   // deadline; every other cell sets its delays for its reads.
-  await fixture(
-    stack,
-    "PUT",
-    "/__fixture/delays",
-    cell.history === "a15" ? { compare_history: intakeHoldMs } : delaysOf(cell)
-  );
+  const firstDelays = cell.history === "a15" ? { compare_history: intakeHoldMs } : delaysOf(cell);
+  const delays: Readonly<Record<string, unknown>>[] = [firstDelays];
+  await fixture(stack, "PUT", "/__fixture/delays", firstDelays);
   await fixture(stack, "PUT", "/__fixture/faults", faults);
   const gate = cell.fault === "5b2" ? rateLimitGate(manifest) : null;
   const server = provenance.servers[cell.server];
@@ -3607,6 +3726,8 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   let published: PublishedEnvelope[] = [];
   let rowsAfterIntake: Record<string, StoredHead | null> = {};
   if (envelopes.length > 0) {
+    // The fake's counts start at the envelopes, so the intake-width cell's are its intake's alone.
+    await fixture(stack, "PUT", "/__fixture/requests", {});
     published = await publishHistoryEnvelopes(
       nats,
       manifest,
@@ -3626,6 +3747,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
       `insert into commit_pull_reads (repo, sha, not_before, answered, answered_whole_at) values ('${manifest.history.repo}', '${a15.head}', now() + interval '1 hour', true, clock_timestamp()) on conflict (repo, sha) do update set not_before = excluded.not_before, answered = true, answered_whole_at = clock_timestamp()`
     );
     faults = [{ count: 1_000_000, key: a15.compare_key, route: "compare_history", status: 502 }];
+    delays.push({});
     await fixture(stack, "PUT", "/__fixture/delays", {});
     await fixture(stack, "PUT", "/__fixture/faults", faults);
   }
@@ -3655,7 +3777,11 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   let reconcile: ReconcileEvidence | null = null;
   let metrics: Record<string, number> | null = null;
   let firstCoreRead: number | null = null;
+  let intakeWidth: IntakeWidthEvidence | null = null;
   if (cell.history === "reconcile") reconcile = await reconcileEvidenceOf(stack, manifest);
+  if (cell.history === "intake-width") {
+    intakeWidth = await intakeWidthEvidenceOf(stack, manifest, published);
+  }
   if (cell.history === "sized" && cell.server === "head") {
     metrics = await historyMetricsOf(stack);
     firstCoreRead = await awaitRateReading(stack, manifest);
@@ -3666,6 +3792,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
       : {
           envelopes: published,
           first_core_read_ms: firstCoreRead,
+          intake_width: intakeWidth,
           metrics,
           reconcile,
           rows: await storedHeadsOf(manifest.history, judgedPullsOf(cell), cell.server),
@@ -3677,6 +3804,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
     cpus: provenance.cpus,
     credentials: rows,
     delay_ms: cell.delayMs,
+    delays_set: delays,
     diagnosed: verdict.diagnosed,
     fault: cell.fault ?? null,
     faults_set: faults,
@@ -4172,6 +4300,47 @@ function negativeControls(
       (problem) => problem.includes("no diagnostic line of its request names")
     );
   }
+  // The intake-width judge, fed its cell's own evidence with one thing moved: one compare page more
+  // in flight than the intake's width, the row read whole only past the intake's history deadline,
+  // and the row stored incomplete, as the history deadline leaves it where the pages are asked one
+  // at a time.
+  const widthCell = "c9q-intake-width-head";
+  const intake = loadCell(widthCell)?.history?.intake_width ?? null;
+  const widthPlants: readonly [
+    string,
+    (evidence: IntakeWidthEvidence) => IntakeWidthEvidence,
+    (problem: string) => boolean,
+  ][] = [
+    [
+      `its compare_history peak moved to ${intakeHistoryWidth + 1}`,
+      (evidence) => ({ ...evidence, compare_peak: intakeHistoryWidth + 1 }),
+      (problem) =>
+        problem.startsWith(`compare_history peaked at ${intakeHistoryWidth + 1} in flight`),
+    ],
+    [
+      `its row read whole ${intakeHistoryDeadlineMs + 1} ms after the envelope`,
+      (evidence) => ({
+        ...evidence,
+        whole_read_ms: evidence.announced_ms + intakeHistoryDeadlineMs + 1,
+      }),
+      (problem) => problem.includes("not before the intake's"),
+    ],
+    [
+      "its row still incomplete at the history deadline, with no whole read's marker",
+      (evidence) => ({ ...evidence, complete: false, whole_read_ms: null }),
+      (problem) => problem.includes("head row is stored incomplete"),
+    ],
+  ];
+  for (const [moved, move, names] of widthPlants) {
+    const planted = intake === null ? undefined : move(intake);
+    plant(
+      `${widthCell}'s evidence with ${moved}`,
+      [widthCell],
+      planted === undefined ? undefined : { ...planted },
+      () => (planted === undefined ? [] : intakeWidthProblems(planted)),
+      names
+    );
+  }
   // 5i's full text with h-selectors' words replaced by the bare tally a released client prints.
   const formsCell = "c5i-head-full";
   const formsRead = firstReadOf(formsCell);
@@ -4290,7 +4459,7 @@ function report(): number {
         `The client ${label} is ${client.version} (${client.integrity}, ${client.source}).`
     ),
     `The ${controlDelayMs} ms delay on each commit-pulls request of cells 3, 4 and 6 is a stated control, not a GitHub latency.`,
-    `The ${historyLatencyMs} ms latency on each history call of cells 9a, 9b and 9c is the slowest compare page timed for pull request 10241's 6,829-commit history; every other read keeps its own cost and is timed at no measured latency.`,
+    `The ${historyLatencyMs} ms latency on each history call of cells 9a, 9b, 9c and 9q is the slowest compare page timed for pull request 10241's 6,829-commit history; every other read keeps its own cost and is timed at no measured latency.`,
     "Cell 9m's fake GitHub holds each request of the route it never answers until its caller goes away, and its servers keep production's GitHub settings (githubapp.RequestTimeout 20 s, three tries a page).",
     ...(calibration === null
       ? []

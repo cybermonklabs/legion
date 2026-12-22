@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -2234,5 +2235,111 @@ func allowHeadWrites(t *testing.T, database *store.Store) {
 		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
 			t.Fatalf("allow the writes of pull request heads again: %v", err)
 		}
+	}
+}
+
+// TestARecheckFailureLeavesTheSecondCheckNotKnown: k1 holds a pass and k3 a fail at
+// unheadedCommit, for which GitHub names pull request 62, open and headed there, whose title, body
+// and branch name no issue and whose commit list GitHub answers 500, so its attribution stays
+// incomplete. The read-through of the commit, made once for both checks, stores or lays the row,
+// and readThroughHead's recheck of the stored heads finds it unattributed for the issue: the
+// discovery fails for 62's history read, the recheck's cause. Both results, the one the read reads
+// through and the second check's at the same commit, read not known for read_failed, and the line
+// of 62's history read names both checks among those it served.
+func TestARecheckFailureLeavesTheSecondCheckNotKnown(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	const failAtUnheaded = "k3's fail at a commit no head names"
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig := newDiagnosticsRig(t, appKey, "RCK", nil)
+		rig.upload(t, siblingChecks)
+		rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+		rig.record(t, failAtUnheaded, "k3", "fail", unheadedCommit)
+		rig.namesUnattributedPull()
+		rig.github.answer(messagesKey(parityRepo, 62), discoveryServerError)
+		read, logID, lines := rig.readLogged(t, caller, "the read whose recheck finds pull request 62 unattributed")
+		rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
+		rig.wantStands(t, read, "k3", failAtUnheaded, notKnownResult)
+		history := causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, "500"}
+		wantCause(t, lines, logID, history)
+		for _, line := range causeLines(lines, logID, history) {
+			if checks, _ := line["checks"].([]any); !slices.Contains(checks, any("k1")) || !slices.Contains(checks, any("k3")) {
+				t.Errorf("the line of 62's history read serves the checks %v, want k1 and k3", line["checks"])
+			}
+		}
+	})
+}
+
+// storedKeysRead is a part of the text of the statement a commit-pulls read sends to read the
+// stored rows of the pull requests GitHub named for the commit (delivery's storedHistoryKeys), and
+// of no other statement of a read that reads no unproven row again.
+const storedKeysRead = "left join history_keys k on k.repo = h.repo"
+
+// TestADatabaseFailureInsideACommitPullsReadIsNamedAsTheDatabase: GitHub names pull request 62,
+// open and headed at unheadedCommit, where k1 holds a pass, and Dispatch's read of the stored rows
+// that pull request is judged by fails, as a statement the database does not answer fails. k1 reads
+// not known for a cause that names that read of Dispatch's own (dependencyAttributionRows), and the
+// read's line of the failed read names the database, not GitHub. The control is a rate limit
+// GitHub answers for 62's commit list inside the same read, which stays GitHub's not answering the
+// commit's pull requests.
+func TestADatabaseFailureInsideACommitPullsReadIsNamedAsTheDatabase(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	commit := map[string]any{"repo": parityRepo, "commit": unheadedCommit}
+	for _, row := range []struct {
+		name, project string
+		// stored is whether the read of the stored rows fails.
+		stored bool
+		// limited is whether GitHub answers 62's commit list a rate limit.
+		limited bool
+		want    causeWant
+		// line is the message of the read's line of the failed read, and not the one it does not write.
+		line, not string
+	}{
+		{name: "the read of the stored rows fails", project: "DBF", stored: true,
+			want: causeWant{dependencyAttributionRows, commit, "canceled"}, line: discoveryDatabaseMessage, not: discoveryGitHubMessage},
+		{name: "control: GitHub answers the commit list of 62 a rate limit", project: "DBG", limited: true,
+			want: causeWant{dependencyCommitPulls, commit, "rate-limited"}, line: discoveryGitHubMessage, not: discoveryDatabaseMessage},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+				failing := &failingStatement{marker: storedKeysRead}
+				var configure func(*testServerOptions)
+				if row.stored {
+					configure = func(options *testServerOptions) {
+						options.store = storetest.TracedStore(t, storetest.Open(t), failing)
+					}
+				}
+				rig := newDiagnosticsRig(t, appKey, row.project, configure)
+				rig.upload(t, parityBeforeMergeCheck)
+				rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+				rig.namesUnattributedPull()
+				if row.limited {
+					rig.github.answer(messagesKey(parityRepo, 62), discoveryRateLimited)
+				}
+				read, logID, lines := rig.readLogged(t, caller, "the read whose read of the commit's pull requests fails")
+				if row.stored && failing.failed.Load() == 0 {
+					t.Fatal("setup: no read of the stored rows of the commit's pull requests failed")
+				}
+				wantNotKnown(t, read, "k1")
+				wantCause(t, lines, logID, row.want)
+				written := false
+				for _, line := range lines {
+					if line["log_id"] != logID {
+						continue
+					}
+					switch line["msg"] {
+					case row.line:
+						written = true
+					case row.not:
+						t.Errorf("the read wrote %v, want its line of the failed read to be %q", line, row.line)
+					}
+				}
+				if !written {
+					t.Errorf("the read wrote no line %q of its failed read of the commit's pull requests", row.line)
+				}
+			})
+		})
 	}
 }

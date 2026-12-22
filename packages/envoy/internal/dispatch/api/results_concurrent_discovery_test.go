@@ -3,12 +3,15 @@ package api
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -286,4 +289,133 @@ func (g *raceGates) hook(point racePoint) func(ctx context.Context, repo, sha st
 // open lets the read the gate holds, and every later one, through.
 func (g *claimGate) open() {
 	g.opened.Do(func() { close(g.release) })
+}
+
+// TestLearnReadsTheAnsweredRecordsBeforeTheHeads: k1 holds a pass at unheadedCommit, for which
+// GitHub names pull request 61 of the issue, open and headed past it at pastHeadCommit. Another
+// process stores pull request 61 and records GitHub's answer for the commit as stored for every
+// process, between the read's read of the issue's heads and its read of the answered records,
+// whichever of the two comes first (storeBesideTheHeadsRead). The read then either compares k1
+// with pull request 61 or asks GitHub for the commit: it never holds the commit off GitHub while
+// pull request 61 is missing from its bases.
+func TestLearnReadsTheAnsweredRecordsBeforeTheHeads(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	learned := fmt.Sprintf("pull request 61 at %.7s", pastHeadCommit)
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig, _ := newDiscoveryIssue(t, appKey, false)
+		rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+		rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered(parityOpenPull(61, pastHeadCommit, rig.issue)))
+		end := storeBesideTheHeadsRead(t, rig, 61, pastHeadCommit, unheadedCommit)
+		read, asked := rig.read(t, caller, "the read beside another process's store")
+		end()
+		bases := parityBases(checkOf(t, read, "k1"))
+		if asked[pullsKey(parityRepo, unheadedCommit)] == 0 && !slices.Contains(bases, learned) {
+			t.Errorf("the read held %s off GitHub while k1 compares with %v, without %s", unheadedCommit, bases, learned)
+		}
+	})
+}
+
+// storeBesideTheHeadsRead lands another process's write of pull request number of parityRepo, open
+// at head and attributed to the rig's issue with a whole read's marker, and its record that GitHub's
+// answer for sha is stored (delivery.RecordCommitPullAnswered), between the rig's next read's first
+// read of the issue's heads and its read of the answered records, whichever of the two comes first.
+// At that read of the heads (server.resultsReadContext) a transaction of the test's takes
+// commit_pull_reads, so a read of the records waits on it, and writes the pull request, which no
+// other transaction sees before the commit. It runs on a connection of its own (store.Pool.Dedicated),
+// so it holds none of the connections the read takes from the server's pool. Once a backend waits on
+// the transaction (pg_blocking_pids), it writes the record and commits. end rolls the transaction
+// back where no backend waited on it, and returns once it has ended.
+func storeBesideTheHeadsRead(t *testing.T, rig *discoveryRig, number int, head, sha string) (end func()) {
+	t.Helper()
+	pool := rig.stack.rig.database.Pool
+	notBefore, learnedAt := rig.clock.now().Add(delivery.CommitPullSettledFor), rig.clock.now().Add(-time.Minute)
+	done, ended := make(chan struct{}), make(chan struct{})
+	var begun, stopped sync.Once
+	hold := func() {
+		ctx := context.Background()
+		conn, err := pool.Dedicated(ctx, "the other process")
+		if err != nil {
+			t.Errorf("open the other process's connection: %v", err)
+			close(ended)
+			return
+		}
+		finish := func() {
+			_ = conn.Close(ctx)
+			close(ended)
+		}
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Errorf("begin the other process's transaction: %v", err)
+			finish()
+			return
+		}
+		var pid int64
+		if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+			t.Errorf("read the other process's backend: %v", err)
+			_ = tx.Rollback(ctx)
+			finish()
+			return
+		}
+		for _, statement := range []struct {
+			sql  string
+			args []any
+		}{
+			{`lock table commit_pull_reads in access exclusive mode`, nil},
+			{`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at,
+				attribution_whole_read_at)
+			values ($1, $2, $3, 'legion/x', 'main', 'open', $4, $5, $5, clock_timestamp())`,
+				[]any{parityRepo, number, head, rig.issue, learnedAt}},
+		} {
+			if _, err := tx.Exec(ctx, statement.sql, statement.args...); err != nil {
+				t.Errorf("the other process's write %q: %v", statement.sql, err)
+				_ = tx.Rollback(ctx)
+				finish()
+				return
+			}
+		}
+		go func() {
+			defer finish()
+			for {
+				var waiting bool
+				if err := tx.QueryRow(ctx, `select exists (select 1 from pg_stat_activity
+					where datname = current_database() and $1::integer = any(pg_blocking_pids(pid)))`, pid).Scan(&waiting); err != nil {
+					t.Errorf("read what waits on the other process's transaction: %v", err)
+					_ = tx.Rollback(ctx)
+					return
+				}
+				if waiting {
+					if _, err := tx.Exec(ctx, `insert into commit_pull_reads (repo, sha, not_before, answered, answered_whole_at)
+						values ($1, $2, $3, true, clock_timestamp())`, parityRepo, sha, notBefore); err != nil {
+						t.Errorf("record the other process's answer: %v", err)
+						_ = tx.Rollback(ctx)
+						return
+					}
+					if err := tx.Commit(ctx); err != nil {
+						t.Errorf("commit the other process's store: %v", err)
+					}
+					return
+				}
+				select {
+				case <-done:
+					_ = tx.Rollback(ctx)
+					return
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+		}()
+	}
+	rig.served.resultsReadContext = func(ctx context.Context, dependency string) context.Context {
+		if dependency == dependencyIssueHeads {
+			begun.Do(hold)
+		}
+		return ctx
+	}
+	end = func() {
+		begun.Do(func() { close(ended) })
+		stopped.Do(func() { close(done) })
+		<-ended
+	}
+	testcleanup.Add(t, end)
+	return end
 }

@@ -204,7 +204,7 @@ func newAfterMergeRig(t *testing.T) *afterMergeRig {
 		pulls: map[int]map[string]any{}, pullStatus: map[int]int{},
 		compares: map[string]int{}, pullReads: map[int]int{},
 	}
-	mux := http.NewServeMux()
+	mux, heads := http.NewServeMux(), &pullHeads{}
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
 	})
@@ -223,10 +223,8 @@ func newAfterMergeRig(t *testing.T) *afterMergeRig {
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", github.compare)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}", github.pull)
-	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `[]`)
-	})
-	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", heads.serveCommitList)
+	upstream := githubtest.Server(t, githubtest.Spec{Handle: heads.recording(mux).ServeHTTP})
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream,

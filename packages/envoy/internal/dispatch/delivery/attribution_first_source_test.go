@@ -142,12 +142,17 @@ func firstSourceEnvelope(t *testing.T, number int, action string, pull firstSour
 	})
 }
 
-// firstSourceCommitsJSON is pull's commit messages as GitHub writes the commit list of its pull
-// request, each authored at firstSourceUpdated.
-func firstSourceCommitsJSON(pull firstSourcePull) []any {
+// firstSourceCommitsJSON is the commit messages of pull, pull request number, as GitHub writes the
+// commit list of its pull request, each authored at firstSourceUpdated, the last at its head
+// (firstSourceHead).
+func firstSourceCommitsJSON(number int, pull firstSourcePull) []any {
 	commits := []any{}
-	for _, message := range pull.commits {
-		commits = append(commits, map[string]any{"commit": map[string]any{
+	for i, message := range pull.commits {
+		sha := fmt.Sprintf("%032x%08x", number, i+1)
+		if i == len(pull.commits)-1 {
+			sha = firstSourceHead(number)
+		}
+		commits = append(commits, map[string]any{"sha": sha, "commit": map[string]any{
 			"message": message, "author": map[string]any{"date": firstSourceUpdated},
 		}})
 	}
@@ -177,7 +182,7 @@ func serveFirstSourcePullWith(t *testing.T, fake *fakeGitHub, number int, pull *
 		if beforeCommits != nil && beforeCommits(w) {
 			return
 		}
-		mustEncode(t, w, firstSourceCommitsJSON(*pull))
+		mustEncode(t, w, firstSourceCommitsJSON(number, *pull))
 	})
 	return &commitReads
 }

@@ -545,6 +545,19 @@ const intakeMessageTimeout = time.Minute
 // the intake's own maxAckPending (intakeTuning).
 const intakeMaxAckPending = 4
 
+// intakeHistoryWidth is how many of a comparison's pages after page 1 each history read of a
+// pull-request envelope asks at once (withHistoryWidth, handlePullRequestEnvelope). The longest
+// history a read takes, maxHistoryCommits' 10,000 commits, costs 44 calls: 3 pages of its commit
+// list, the pull request and its comparison's page 1, one after another, and then 39 pages two at
+// a time, 25 rounds of calls in all, about 34 s at 1.37 s a page, about 6 s inside the head
+// write's history deadline (intakeTuning.historyTimeout, 40 s). That holds where GitHub serves a
+// comparison 250 commits a page (comparePageSize); 1.37 s is the slowest page #10241's reads
+// measured, not a figure GitHub states. Each message's read has its own two, so what the intake's
+// other messages read takes none of them. The intake's share of the process's GitHub calls
+// (packages/envoy/ARCHITECTURE.md) is 8: intakeMaxAckPending messages at once, at most 2 calls
+// each.
+const intakeHistoryWidth = 2
+
 // ackWait is how long NATS waits for an acknowledgement before redelivering. Derived from the
 // intake's maxAckPending and messageTimeout rather than chosen: when every outstanding message is
 // one key's, the last of maxAckPending waits for the ones before it, so the bound is their total
@@ -1035,6 +1048,7 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 	if payload["kind"] != "pr" {
 		return false, nil
 	}
+	ctx = withHistoryWidth(ctx, intakeHistoryWidth)
 	repoFull := payload["repo"]
 	number, err := strconv.Atoi(payload["number"])
 	if err != nil {
@@ -1143,8 +1157,8 @@ func envelopeHeadMove(payload map[string]string) (before string, reopened bool) 
 // non-nil read spares this the same history read a second time; a nil one reads it whole
 // (fetchCommitMessages), taking the count, base and head FetchPullRequest read (fetched.history)
 // rather than reading the pull request again, the process's memo of whole histories with it. Its
-// pages wait between their tries on waits, the caller's clock (readGitHubPage), and its line of
-// calls goes to logger, the caller's (historyReadMessage).
+// pages wait between their tries on waits, the caller's clock (readGitHubPage), and its line goes
+// to logger, the caller's (historyReadMessage).
 func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string) error {
 	messages := read
 	if messages == nil {
@@ -1230,13 +1244,16 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 }
 
 // maxCommitPages bounds the walk of a pull request's commit list (fetchCommitMessagesWithToken):
-// GitHub lists pullRequestCommitListCap commits at most, three pages of 100, so a list it names a
-// page past five for is not the list it documents, and the read takes the comparison instead.
+// GitHub's REST documentation says it lists pullRequestCommitListCap commits at most, three pages
+// of 100, so a list it names a page past five for is not the list it documents, and the read does
+// not take it whole by its count. It takes the history from the process's memo or the comparison
+// where the last commit listed is the pull request's head, and answers it incomplete
+// (commitListIncompleteError) where it is not.
 const maxCommitPages = 5
 
-// pullRequestCommitListCap is the most commits GitHub lists of a pull request
-// (`GET /repos/{o}/{r}/pulls/{n}/commits`): its newest 250, with no next page named after them, so
-// a list that long is whole only where the pull request counts as many.
+// pullRequestCommitListCap is the most commits GitHub's REST documentation says it lists of a pull
+// request (`GET /repos/{o}/{r}/pulls/{n}/commits`), so a list that long is whole only where the
+// pull request counts as many and the list ends at its head (fetchCommitMessagesWithToken).
 const pullRequestCommitListCap = 250
 
 // comparePageSize is the commits a history read asks of each page of a comparison
@@ -1257,8 +1274,8 @@ const maxHistoryCommits = 10_000
 // measured 1,694,058 bytes, its largest commit 202,339 bytes (a message cut to 65,536 characters
 // and a payload of 127,720), and the comparison's pages of #10241, 250 commits each, measured up to
 // 1,347,317 bytes, its page 1 with its files. Sixteen MiB holds 100 commits of 167,772
-// bytes each, about ten times that list page's mean commit. A page is read whole and only its
-// commits' shas and messages are decoded.
+// bytes each, about ten times that list page's mean commit. A page is read whole, and only its
+// commits' shas and messages, and a comparison page's status and total, are decoded.
 const commitPageLimit = 16 << 20
 
 // sessionTrailers is every `Omp-Session:` commit trailer across messages (LEGION-294's rule,

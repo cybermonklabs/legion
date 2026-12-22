@@ -297,7 +297,7 @@ const seed = {
   },
 };
 
-test("a pull request with a history lists its newest 250 commits with next links and reads with its count and base, and one without lists every commit with no next link and reads with no count or base sha", async () => {
+test("a pull request with a history lists its newest 250 commits with next links and reads with its count and base, and one without lists every commit, ending at its head, with no next link and reads with no count or base sha", async () => {
   await withFakeGithub(async (origin) => {
     expect((await putFixture(origin, "/__fixture/repos", seed)).status).toBe(200);
     const path = "/repos/acme/widgets/pulls/41/commits?per_page=100";
@@ -330,7 +330,8 @@ test("a pull request with a history lists its newest 250 commits with next links
       plain.push(...((await answer.json()) as Commit[]));
     }
     expect(plain.map((each) => each.commit.message)).toEqual(messages.slice(0, 300));
-    expect(plain.some((each) => each.sha === plainHead)).toBe(false);
+    expect(plain.at(-1)?.sha).toBe(plainHead);
+    expect(plain.slice(0, -1).some((each) => each.sha === plainHead)).toBe(false);
     const untouched = await okJSON<Pulled>(origin, "/repos/acme/widgets/pulls/42");
     expect(untouched.commits).toBeUndefined();
     expect(untouched.base).toEqual({ ref: "main", repo: { archived: false } });

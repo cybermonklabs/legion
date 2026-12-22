@@ -182,9 +182,10 @@ type Deps struct {
 	Architecture *architecture.Importer
 	// resultsCalls is the process's pool of results calls (resultsCallPool), which NewDeps makes
 	// once, as it makes Architecture: every results computation and check-run read of a server on
-	// these Deps takes its GitHub calls from it, the results server's and the merge bot's gate
-	// reader's (NewGateReader) alike, since both are given copies of the one Deps. Deps built
-	// otherwise hold none, and each server on them makes its own (server.resultsCalls).
+	// these Deps takes its GitHub calls from it, but for its token mints, installation lookups and
+	// grant reads, which take none, the results server's and the merge bot's gate reader's
+	// (NewGateReader) alike, since both are given copies of the one Deps. Deps built otherwise hold
+	// none, and each server on them makes its own (server.resultsCalls).
 	resultsCalls *resultsCallPool
 	// Attributor attributes the pull requests a results read or a recorded result reads through
 	// for (delivery.Attributor.ReadThroughCommitPulls), owes the merge window the reads of the
@@ -533,8 +534,10 @@ type DepsInput struct {
 	MergeWindowRepos []string
 	// CommitHistories is the process's memo of whole histories (delivery.CommitHistories), which
 	// cmd/dispatch makes once and gives the delivery reconcile's, the intakes' and the merge
-	// window's Attributor too: Deps.Attributor's history reads read it, and a writer's whole read
-	// fills it (delivery.Attributor.WithCommitHistories). Nil reads every history from GitHub.
+	// window's Attributor too: Deps.Attributor's history reads read it, and their whole reads but a
+	// read-only caller's fill it, each only with a history validated through a comparison
+	// (delivery.Attributor.WithCommitHistories; delivery.CommitHistories says which reads fill it
+	// and when it answers). Nil reads every history from GitHub.
 	CommitHistories *delivery.CommitHistories
 	// MergeWindowQueueCaps is each repository's merge queue cap, as the boot reads
 	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS (cmd/dispatch's main); a repository it does not name has

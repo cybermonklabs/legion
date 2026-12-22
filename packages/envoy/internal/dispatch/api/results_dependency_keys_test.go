@@ -574,7 +574,7 @@ func newKeyedGitHub(t *testing.T, lapsing bool) *keyedGitHub {
 		pulls: map[string]string{}, merged: map[string]linkedMerge{}, histories: map[string]keyedHistory{}, carries: map[string]bool{},
 		runs: map[string][]map[string]any{}, faults: map[string][]int{}, lapsing: lapsing,
 	}
-	mux := http.NewServeMux()
+	mux, heads := http.NewServeMux(), &pullHeads{}
 	g.route(mux, parityInstallation, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
 	})
@@ -647,7 +647,7 @@ func newKeyedGitHub(t *testing.T, lapsing bool) *keyedGitHub {
 		history, long := g.histories[pullKey(standInRepo(r), r.PathValue("number"))]
 		g.mu.Unlock()
 		if !long {
-			fmt.Fprint(w, `[]`)
+			heads.serveCommitList(w, r)
 			return
 		}
 		listed := history.commits[len(history.commits)-250:]
@@ -707,7 +707,7 @@ func newKeyedGitHub(t *testing.T, lapsing bool) *keyedGitHub {
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"message":"Not Found"}`)
 	})
-	g.url = githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	g.url = githubtest.Server(t, githubtest.Spec{Handle: heads.recording(mux).ServeHTTP})
 	return g
 }
 

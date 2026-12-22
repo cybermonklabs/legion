@@ -965,9 +965,9 @@ func newStandInRow(t *testing.T, project string, row provenHistory, title, body 
 // caller; the writer's row stays complete and read, decided by its history, owes the merge window
 // no link read, and keeps its keys, so a second read makes no history call either. A row whose
 // title mention decides through the stand-in, its history naming no issue, makes no history call,
-// stores that its history decided, and a later incomplete write at the same head and base keeps
-// that. A row at another head, whose keys were read there, on another base, or of an older rule
-// reads the history.
+// and stores that its history decided; a later incomplete write at the same head and base leaves it
+// incomplete, with no marker and not history decided, keeping its issue and its keys. A row at
+// another head, whose keys were read there, on another base, or of an older rule reads the history.
 func TestAProvenRowStandsInForTheHistory(t *testing.T) {
 	t.Parallel()
 	proven := func() provenHistory {
@@ -1024,8 +1024,9 @@ func TestAProvenRowStandsInForTheHistory(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("write #62 incomplete at its head and base: %v", err)
 		}
-		if stored := readStoredHistoryRow(t, database, 62); !stored.complete || !stored.marked || !stored.historyDecided() || stored.issue != rig.issue {
-			t.Errorf("the incomplete write left #62 %s, want it as the stand-in's write left it", stored)
+		if stored := readStoredHistoryRow(t, database, 62); stored.complete || stored.marked || stored.historyDecided() || stored.issue != rig.issue ||
+			!stored.keysAt(pastHeadCommit) {
+			t.Errorf("the incomplete write left #62 %s, want it incomplete, with no marker, not decided by its history, credited to %s and its keys kept", stored, rig.issue)
 		}
 	})
 	for _, row := range []struct {

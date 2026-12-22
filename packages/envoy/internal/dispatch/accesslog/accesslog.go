@@ -27,10 +27,10 @@
 //
 // The four timing fields and github_calls are on every line write emits, immediately after bytes
 // and before the optional fields, and read zero when nothing was counted; a member's line (Member)
-// carries none. github_history_calls, the calls of them a pull request's history read sent,
-// follows github_calls on the line of a request that sent one, and is left out of every other.
-// A request whose work asked for its log id (LogID) carries it as log_id among the optional fields,
-// and so does each line that work wrote of a read that failed.
+// carries none. github_history_calls, the calls of them sent under HistoryCaller, follows
+// github_calls on the line of a request that sent one, and is left out of every other.
+// A request whose work asked for its log id (LogID) carries it as log_id among the optional fields.
+// docs/site/src/content/docs/dispatch/server/access-log.md says which other lines carry it.
 // The priorities production check (packages/dispatch/e2e/acceptance/priorities-production.sh)
 // reads user_agent, status, elapsed_ms and bytes as adjacent fields; nothing goes between them.
 //
@@ -233,15 +233,15 @@ func (rec *recorder) log() *slog.Logger {
 // pool tracer adds each statement's time from its send to its end, and how many it sent), its
 // waits for a pooled connection, as db_wait_ms (that tracer again), its reads of the listener's
 // session list, as roster_wait_ms (api's readRouteRoster), and its requests to GitHub, as
-// github_calls, and those of them a pull request's history read sent, as github_history_calls
-// (GitHubTransport). They add through the request's context (TimingOf), so work run
-// on another context - the server's lifetime, a background worker's, a context Detached masks -
-// adds nothing to the line. That work is the listener fetch behind roster_wait_ms and its write of
-// the stored copy (api's readRouteRoster), the work a request hands to the background, which is a
-// broadcast's delivery, a question's answering run and the store of display trees (api's
-// detachedFrom, each on a context that masks the request's line), and a websocket's heartbeat
-// checks of its caller (api's whileCallerResolves). Each add is atomic: statements a request runs
-// side by side each add their own time, so db_ms can pass elapsed_ms.
+// github_calls, and those of them sent under HistoryCaller, a pull request's history read's calls
+// for its history, as github_history_calls (GitHubTransport). They add through the request's
+// context (TimingOf), so work run on another context - the server's lifetime, a background
+// worker's, a context Detached masks - adds nothing to the line. That work is the listener fetch
+// behind roster_wait_ms and its write of the stored copy (api's readRouteRoster), the work a
+// request hands to the background, which is a broadcast's delivery, a question's answering run and
+// the store of display trees (api's detachedFrom, each on a context that masks the request's line),
+// and a websocket's heartbeat checks of its caller (api's whileCallerResolves). Each add is atomic:
+// statements a request runs side by side each add their own time, so db_ms can pass elapsed_ms.
 // The time is the real clock's, whatever clock elapsed_ms is read on (HandlerOn), and each sum
 // is kept in nanoseconds and cut to milliseconds once, when the line is written.
 type Timing struct {
@@ -304,9 +304,13 @@ func GitHubTransport(base http.RoundTripper) http.RoundTripper {
 	return gitHubTransport{base: cmp.Or(base, http.DefaultTransport)}
 }
 
-// HistoryCaller is the caller kind (githubrate.WithCaller) of every call to GitHub a pull
-// request's history read makes (delivery's fetchCommitMessagesWithToken): the requests of it a
-// request sends are its line's github_history_calls, beside github_calls, which counts them too.
+// HistoryCaller is the caller kind (githubrate.WithCaller) of the calls a pull request's history
+// read makes for its history (delivery's fetchCommitMessagesWithToken): its commit list's pages,
+// its read of the pull request and its comparison's pages. The token those calls are sent with is
+// asked for on the context of the caller that asked for the history, so its mint, and an
+// installation lookup or grant read the mint starts, count under that caller's kind. The requests
+// of HistoryCaller a request sends are its line's github_history_calls, beside github_calls, which
+// counts them too.
 const HistoryCaller = "commit_history"
 
 type gitHubTransport struct {
@@ -664,10 +668,12 @@ func Detached(ctx context.Context) context.Context {
 
 // LogID is the id of ctx's request, minted (uuid.NewString) at the first call of any goroutine of
 // the request and the same at every later call, which its line writes as log_id once minted. A
-// line of the request's own work, such as a results read's line of a read that failed, carries it,
-// so a reader finds the request each such line was written for, and never another's: the id is
-// unique across processes, since two processes write into one log. A context no request made, and
-// one Detached masks, answers "" and mints nothing. request_id is the browser's timing id.
+// line of the request's own work carries it where its writer adds it, as a results read's logger
+// does (api's resultsLog), so a reader finds the request each such line was written for, and never
+// another's: the id is unique across processes, since two processes write into one log. Which lines
+// carry it is docs/site/src/content/docs/dispatch/server/access-log.md's. A context no request
+// made, and one Detached masks, answers "" and mints nothing. request_id is the browser's timing
+// id.
 func LogID(ctx context.Context) string {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -1250,8 +1256,8 @@ const (
 	fieldRequestID = "request_id"
 
 	// fieldLogID is the request's id for the lines of its own work, minted by LogID, on the line of
-	// a request that minted one and on no other: each line a results read writes of a read that
-	// failed names it too, so those lines are found by the request they were written for.
+	// a request that minted one and on no other. Another line carries it only where its writer adds
+	// it (api's resultsLog); docs/site/src/content/docs/dispatch/server/access-log.md says which.
 	fieldLogID = "log_id"
 
 	// fieldUploadSource marks the file-picker upload NoteFilePickerUpload recorded, only on a
