@@ -14,19 +14,32 @@ import (
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// A CI delivery that names no pull request writes the webhook line its held write makes it: stored
-// where the write changed a record, a check run's with the observation change; ignored where it
-// changed none or the one record of its commit was past its bounds, since the delivery goes on
-// past that refusal; and refused where the write failed, even beside a record it changed. The Log
-// is the process's and the package's other tests write lines beside this one, so each delivery
-// carries a hook id of its own and the test reads only those lines.
+// A CI delivery that names no pull request writes the webhook line its held write makes it, from
+// what each record of its commit decided (heldDecision): new where any record took it as new,
+// otherwise change where any took it as a transition, and otherwise redelivery where each record
+// held it already. So it is stored, a check run's with the observation new or change, where a
+// record took it as new or changed; a duplicate, a check run's with the observation redelivery,
+// where each record of the commit held it already, though none changed; ignored where the commit
+// has no record or its one record was past its bounds, since the delivery goes on past that
+// refusal; and refused where the write failed, even beside a record it changed. The Log is the
+// process's and the package's other tests write lines beside this one, so each delivery carries a
+// hook id of its own and the test reads only those lines.
 func TestAHeldCIDeliveryWritesTheLineItsRecordsMakeIt(t *testing.T) {
 	t.Parallel()
 	lines := eventlinetest.Install(t, eventline.Listener, "held-line", time.Hour)
-	held := []contracts.CIHead{{Owner: "example-org", Repo: "example-repo", Number: "7", SHA: heldSHA}}
+	record := func(number string, decision cistore.Decision, changed bool) cistore.HeldRecord {
+		return cistore.HeldRecord{
+			CIHead:   contracts.CIHead{Owner: "example-org", Repo: "example-repo", Number: number, SHA: heldSHA},
+			Decision: decision, Changed: changed,
+		}
+	}
+	newTo := []cistore.HeldRecord{record("7", cistore.DecisionNew, true)}
+	changed := []cistore.HeldRecord{record("7", cistore.DecisionTransition, true)}
+	redelivered := []cistore.HeldRecord{record("7", cistore.DecisionRepeat, false)}
 	tooLarge := fmt.Errorf("record example-org/example-repo#7: %w", bus.ErrTooLarge)
 	run := heldRunBody("unit", "15368", "feature/x", []any{})
 	suite := map[string]any{
@@ -41,22 +54,35 @@ func TestAHeldCIDeliveryWritesTheLineItsRecordsMakeIt(t *testing.T) {
 		name        string
 		event       string
 		body        map[string]any
-		heads       []contracts.CIHead
+		records     []cistore.HeldRecord
 		err         error
 		status      int
 		result      string
 		observation string
 	}{
-		{"a run that changed a record", "check_run", run, held, nil, http.StatusOK, "stored", "change"},
-		{"a suite that changed a record", "check_suite", suite, held, nil, http.StatusOK, "stored", ""},
-		{"a run that changed no record", "check_run", run, nil, nil, http.StatusOK, "ignored", ""},
+		{"a run new to a record", "check_run", run, newTo, nil, http.StatusOK, "stored", "new"},
+		{"a run that changed a record", "check_run", run, changed, nil, http.StatusOK, "stored", "change"},
+		{"a suite that changed a record", "check_suite", suite, changed, nil, http.StatusOK, "stored", ""},
+		{"a run's redelivery, which changed no record", "check_run", run, redelivered, nil, http.StatusOK, "duplicate", "redelivery"},
+		{"a suite's redelivery, which changed no record", "check_suite", suite, redelivered, nil, http.StatusOK, "duplicate", ""},
+		{
+			"a run a record held already and another took as new", "check_run", run,
+			[]cistore.HeldRecord{record("7", cistore.DecisionRepeat, false), record("8", cistore.DecisionTransition, true), record("9", cistore.DecisionNew, true)},
+			nil, http.StatusOK, "stored", "new",
+		},
+		{
+			"a run a record held already and another changed", "check_run", run,
+			[]cistore.HeldRecord{record("7", cistore.DecisionRepeat, false), record("8", cistore.DecisionTransition, true)},
+			nil, http.StatusOK, "stored", "change",
+		},
+		{"a run whose commit has no record", "check_run", run, nil, nil, http.StatusOK, "ignored", ""},
 		{"a run its one record refused past its bounds", "check_run", run, nil, tooLarge, http.StatusOK, "ignored", ""},
-		{"a run that changed a record beside one past its bounds", "check_run", run, held, tooLarge, http.StatusOK, "stored", "change"},
-		{"a run whose held write failed after a record it changed", "check_run", run, held, errors.New("store unavailable"), http.StatusServiceUnavailable, "refused", ""},
+		{"a run that changed a record beside one past its bounds", "check_run", run, changed, tooLarge, http.StatusOK, "stored", "change"},
+		{"a run whose held write failed after a record it changed", "check_run", run, changed, errors.New("store unavailable"), http.StatusServiceUnavailable, "refused", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			hook := fmt.Sprintf("held-line-%d", i)
-			recorder := &mockRecorder{heldHeads: row.heads, heldErr: row.err}
+			hook := fmt.Sprintf("%d", 9000+i)
+			recorder := &mockRecorder{heldRecords: row.records, heldErr: row.err}
 			handler := GitHubHandler("s", "@legion", "77", &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 			raw, err := json.Marshal(row.body)
 			if err != nil {

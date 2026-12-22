@@ -64,13 +64,13 @@ func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBud
 			http.Error(w, "invalid signature", http.StatusUnauthorized)
 			return
 		}
-		line := webhookLine{route: eventline.RouteSlack, bodyBytes: len(body)}
+		line := &webhookLine{ResponseWriter: w, route: eventline.RouteSlack, bodyBytes: len(body)}
+		w = line
 		defer line.write()
 		var payload map[string]any
 		err = json.Unmarshal(body, &payload)
 		line.event = contracts.SlackKind(payload)
 		if err != nil {
-			line.refused = true
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
@@ -87,7 +87,6 @@ func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBud
 					continue
 				}
 				if err := publisher.PublishEachWithin(ctx, item, func(_ string, duplicate, resent bool) { line.published(duplicate, resent) }); err != nil {
-					line.refused = true
 					deliveryFailed(w, "slack publish", err, failedOn{stringValue(payload["event_id"]), typeName(inner["type"]), item.Topic})
 					return
 				}

@@ -27,11 +27,15 @@ var programs = map[string][]string{
 }
 
 // jsapiSeeds are the methods every JetStream API request of nats.go is sent through, its legacy
-// JetStream context's and its jetstream package's: the JS set grows from them as the REQ set
-// grows from requestSeeds.
+// JetStream context's and its jetstream package's, and the Stop of each of its two key-value
+// watchers: the JS set grows from them as the REQ set grows from requestSeeds. A watcher's Stop
+// unsubscribes the ordered consumer nats.go made for the watch, which deletes that consumer with a
+// CONSUMER.DELETE and answers its error, through the Unsubscribe the set leaves out (jsapiLeftOut).
 var jsapiSeeds = []seed{
 	{natsModule, "js", "apiRequestWithContext"},
 	{natsModule + "/jetstream", "jetStream", "apiRequest"},
+	{natsModule, "watcher", "Stop"},
+	{natsModule + "/jetstream", "watcher", "Stop"},
 }
 
 // jsapiLeftOut are the methods of nats.go that the JS set leaves out, so that nothing joins it
@@ -39,7 +43,8 @@ var jsapiSeeds = []seed{
 // and the API request that a pull of an ordered consumer sends, its consumer's create again when
 // it resets, is nats.go's own. And a subscription's Unsubscribe: it deletes a consumer only for a
 // subscription whose consumer nats.go made itself, and each request of nats.go unsubscribes its
-// own reply subscription, so through it every request and every publish would join.
+// own reply subscription, so through it every request and every publish would join; the
+// key-value watchers' Stop, whose subscription is always one such, are seeds instead.
 var jsapiLeftOut = []string{
 	keyOf(natsModule, "Subscription", "Fetch"),
 	keyOf(natsModule, "Subscription", "FetchBatch"),

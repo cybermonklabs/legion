@@ -38,3 +38,11 @@ func write(p putter, key string) error {
 func readDirect(kv bus.KeyValue, key string) error {
 	return kv.Get(key)
 }
+
+// stop calls the bus watcher's Stop, whose body deletes the watch's consumer: a site, which writes
+// its line.
+func stop(w *bus.KeyWatcher) error {
+	err := w.Stop()
+	eventline.APIError("stop", "CONSUMER.DELETE", err)
+	return err
+}

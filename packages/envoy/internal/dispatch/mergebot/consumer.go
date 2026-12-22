@@ -278,7 +278,8 @@ func (c *RunnerConsumer) ReadOne(ctx context.Context) error {
 	if err := msg.AckSync(natsgo.Context(ctx)); err != nil {
 		return errors.Join(errAck, err)
 	}
-	runnerEventAnswered(msg, eventline.AckAck)
+	metadata, _ := msg.Metadata()
+	eventline.NewDurableAck(bus.DispatchMergeBotRunnerDurable, msg.Subject, metadata, eventline.AckAck).Write()
 	return nil
 }
 
@@ -286,19 +287,9 @@ func (c *RunnerConsumer) ReadOne(ctx context.Context) error {
 // it.
 func nakRunnerEvent(msg *natsgo.Msg) {
 	if msg.Nak() == nil {
-		runnerEventAnswered(msg, eventline.AckNak)
+		metadata, _ := msg.Metadata()
+		eventline.NewDurableAck(bus.DispatchMergeBotRunnerDurable, msg.Subject, metadata, eventline.AckNak).Write()
 	}
-}
-
-// runnerEventAnswered writes the line of outcome, the answer NATS took of msg on the runner
-// durable (eventline.DurableAck), with msg's stream sequence and delivery count as its metadata
-// names them.
-func runnerEventAnswered(msg *natsgo.Msg, outcome eventline.AckOutcome) {
-	var seq, delivered uint64
-	if meta, err := msg.Metadata(); err == nil {
-		seq, delivered = meta.Sequence.Stream, meta.NumDelivered
-	}
-	eventline.NewDurableAck(bus.DispatchMergeBotRunnerDurable, seq, msg.Subject, outcome, delivered).Write()
 }
 
 // applyFailed returns msg, whose apply failed with applyErr, to the durable after applyRetryDelay,
@@ -328,12 +319,12 @@ func (c *RunnerConsumer) applyFailed(ctx context.Context, msg *natsgo.Msg, apply
 		if err := msg.NakWithDelay(applyRetryDelay); err != nil {
 			return applyError{errors.Join(applyErr, fmt.Errorf("return the event to the durable: %w", err))}
 		}
-		runnerEventAnswered(msg, eventline.AckNak)
+		eventline.NewDurableAck(bus.DispatchMergeBotRunnerDurable, msg.Subject, metadata, eventline.AckNak).Write()
 		return applyError{applyErr}
 	}
 	if err := c.store.ParkRunnerEvent(ctx, streamID, sequence, msg.Subject, msg.Data, applyErr.Error(), metadata.NumDelivered); err != nil {
 		if msg.NakWithDelay(applyRetryDelay) == nil {
-			runnerEventAnswered(msg, eventline.AckNak)
+			eventline.NewDurableAck(bus.DispatchMergeBotRunnerDurable, msg.Subject, metadata, eventline.AckNak).Write()
 		}
 		return applyError{errors.Join(applyErr, fmt.Errorf("park the event: %w", err))}
 	}
@@ -344,7 +335,7 @@ func (c *RunnerConsumer) applyFailed(ctx context.Context, msg *natsgo.Msg, apply
 	if err := msg.AckSync(natsgo.Context(ctx)); err != nil {
 		return errors.Join(errAck, err)
 	}
-	runnerEventAnswered(msg, eventline.AckGiveUp)
+	eventline.NewDurableAck(bus.DispatchMergeBotRunnerDurable, msg.Subject, metadata, eventline.AckGiveUp).Write()
 	return nil
 }
 

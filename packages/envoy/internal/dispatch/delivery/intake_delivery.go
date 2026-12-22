@@ -584,7 +584,8 @@ func (d *intakeDelivery) publishHandBack(msg *natsgo.Msg, after time.Duration) b
 		if err := msg.NakWithDelay(after); err != nil {
 			return struct{}{}, err
 		}
-		d.answered(msg, eventline.AckNak)
+		metadata, _ := msg.Metadata()
+		eventline.NewDurableAck(d.durable, msg.Subject, metadata, eventline.AckNak).Write()
 		return struct{}{}, nil
 	}, "subject", msg.Subject, "delay", after)
 	return true
@@ -700,23 +701,13 @@ func (d *intakeDelivery) acknowledge(msg *natsgo.Msg, outcome eventline.AckOutco
 		if err := msg.Ack(); err != nil {
 			return true, err
 		}
-		d.answered(msg, outcome)
+		metadata, _ := msg.Metadata()
+		eventline.NewDurableAck(d.durable, msg.Subject, metadata, outcome).Write()
 		return false, nil
 	}, "subject", msg.Subject)
 	if answered && failed {
 		d.handBack(msg)
 	}
-}
-
-// answered writes the line of outcome, the answer NATS took of this delivery for msg
-// (eventline.DurableAck), with msg's stream sequence and delivery count as its metadata names
-// them.
-func (d *intakeDelivery) answered(msg *natsgo.Msg, outcome eventline.AckOutcome) {
-	var seq, delivered uint64
-	if meta, err := msg.Metadata(); err == nil {
-		seq, delivered = meta.Sequence.Stream, meta.NumDelivered
-	}
-	eventline.NewDurableAck(d.durable, seq, msg.Subject, outcome, delivered).Write()
 }
 
 // receive is the subscription's callback, and only routes: a message once stopping is set, or once

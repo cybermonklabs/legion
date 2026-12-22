@@ -82,15 +82,6 @@ func answerCode(err error) int {
 	return 0
 }
 
-// readCode is answerCode of an answer readConfig read with missing as its missing code: readConfig
-// answers that code as found false with no error.
-func readCode(found bool, err error, missing uint16) int {
-	if !found && err == nil {
-		return int(missing)
-	}
-	return answerCode(err)
-}
-
 // peerOfflineDescription is the description of nats-server v2.15.4's ErrCodeNoSuitablePeers
 // answer whose one reason is a peer offline (selectPeerError.Error,
 // server/jetstream_cluster.go:11076-11122).
@@ -204,28 +195,31 @@ var errReadBound = errors.New("the read's bound passed")
 
 // readConfig reads the config object of the info answer on subject, a stream's or a consumer's,
 // bounded by requestTimeout within ctx, and reports false, with no error, where the answer is the
-// error code missing: a stream or a consumer the hub lacks. A read that bound ends while ctx lasts
-// returns an UnansweredRead.
-func readConfig(ctx context.Context, conn Requester, subject string, missing uint16) (rawConfig, bool, error) {
+// error code missing: a stream or a consumer the hub lacks. It also returns the answer's error
+// code, missing among them and 0 for an answer with none, which the caller's line of the answer
+// carries (eventline.APIErrorCode). A read that bound ends while ctx lasts returns an
+// UnansweredRead.
+func readConfig(ctx context.Context, conn Requester, subject string, missing uint16) (rawConfig, bool, int, error) {
 	bounded, cancel := context.WithTimeoutCause(ctx, requestTimeout, errReadBound)
 	defer cancel()
 	var answer struct {
 		Config rawConfig `json:"config"`
 	}
 	err := request(bounded, conn, subject, nil, &answer)
-	if isAPIError(err, missing) {
-		return nil, false, nil
+	code := answerCode(err)
+	if code == int(missing) {
+		return nil, false, code, nil
 	}
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && context.Cause(bounded) == errReadBound {
-		return nil, false, &UnansweredRead{Err: err}
+		return nil, false, code, &UnansweredRead{Err: err}
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, false, code, err
 	}
 	if answer.Config == nil {
-		return nil, false, fmt.Errorf("the answer on %s holds no config", subject)
+		return nil, false, code, fmt.Errorf("the answer on %s holds no config", subject)
 	}
-	return answer.Config, true, nil
+	return answer.Config, true, code, nil
 }
 
 // legacyConfig is held decoded as nats.go's legacy configuration type C, the type streamFields,

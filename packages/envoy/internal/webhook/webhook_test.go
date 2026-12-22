@@ -17,6 +17,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -46,17 +47,18 @@ func (m *mockPublisher) MaxPayload(context.Context) (int64, bool) {
 	return 0, false
 }
 
-// mockRecorder records CIRecorder calls for test assertions. heldHeads is what RecordHeld answers
-// for a delivery that names no pull request, the records a store changed of its commit, and
-// heldErr its error, which a store answers beside the heads it changed before the failed write.
+// mockRecorder records CIRecorder calls for test assertions. heldRecords is what RecordHeld
+// answers for a delivery that names no pull request, each record a store held of its commit with
+// what it decided, and heldErr its error, which a store answers beside the records it wrote before
+// the failed write.
 type mockRecorder struct {
-	calls      []contracts.CIObservation
-	suiteCalls []contracts.CIObservation
-	heldCalls  []contracts.CIObservation
-	heldHeads  []contracts.CIHead
-	err        error
-	suiteErr   error
-	heldErr    error
+	calls       []contracts.CIObservation
+	suiteCalls  []contracts.CIObservation
+	heldCalls   []contracts.CIObservation
+	heldRecords []cistore.HeldRecord
+	err         error
+	suiteErr    error
+	heldErr     error
 }
 
 func (m *mockRecorder) Record(_ context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
@@ -75,9 +77,9 @@ func (m *mockRecorder) RecordSuite(_ context.Context, observation contracts.CIOb
 	return cistore.DecisionNew, nil
 }
 
-func (m *mockRecorder) RecordHeld(_ context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
+func (m *mockRecorder) RecordHeld(_ context.Context, observation contracts.CIObservation) ([]cistore.HeldRecord, error) {
 	m.heldCalls = append(m.heldCalls, observation)
-	return m.heldHeads, m.heldErr
+	return m.heldRecords, m.heldErr
 }
 
 // filterDate and filterTime are the date and time fields the listener's webhook alarm filters
@@ -177,5 +179,40 @@ func TestAWebhookDeliveryStillInProcessIsNotLoggedAsAFailedPublish(t *testing.T)
 				}
 			})
 		}
+	}
+}
+
+// A delivery's line is refused exactly where the first status its route commits after the
+// signature checked is 400 or more, whatever code wrote that answer: a later status changes
+// nothing, an informational status is no answer, and a body written with no status is a 200.
+func TestAWebhookLineIsRefusedWhereTheRoutesFirstAnswerFails(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		answer func(w http.ResponseWriter)
+		want   eventline.WebhookResult
+	}{
+		{"an error answer", func(w http.ResponseWriter) { http.Error(w, "invalid json", http.StatusBadRequest) }, eventline.WebhookRefused},
+		{"a failed publish's answer", func(w http.ResponseWriter) {
+			deliveryFailed(w, githubPublishAction, errors.New("nats: timeout"), failedOn{delivery: "d", event: "push"})
+		}, eventline.WebhookRefused},
+		{"an informational status, then a refusal", func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusEarlyHints)
+			w.WriteHeader(http.StatusUnprocessableEntity)
+		}, eventline.WebhookRefused},
+		{"a 200, then a 503", func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusOK)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}, eventline.WebhookIgnored},
+		{"a body written with no status", func(w http.ResponseWriter) { _, _ = w.Write([]byte("ok")) }, eventline.WebhookIgnored},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			line := &webhookLine{ResponseWriter: httptest.NewRecorder(), route: eventline.RouteGitHub}
+			row.answer(line)
+			if got := line.result(); got != row.want {
+				t.Fatalf("the line's result is %q, want %q", got, row.want)
+			}
+		})
 	}
 }

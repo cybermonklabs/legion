@@ -1074,8 +1074,14 @@ Every line, a mark among them, carries these keys:
 A line holds no message body, header, full subject, credential or hook URL: a line about a stored message names its subject family (`eventline.SubjectFamily`), never its subject.
 
 A program starts its `Log` once (`eventline.Start`), before its first NATS connection, so that no answer of its start goes unwritten: the listener and Dispatch in `main`, the intake receiver in `run` once its settings are read, and the daemon in its command's `start` right before `daemon.Run`.
+Dispatch's `main` also starts it before `redeliver-webhooks`, the one subcommand that connects to NATS, and stops it before that subcommand's exit; no other subcommand starts a `Log` or writes a line.
 A second start in one process panics, since a process has one lifetime.
 Before the start, and in a program that never starts one (`envoy-infra`, `envoy-mcp`, `natstail`), every write does nothing.
+
+A write waits for no output, so a line written under a lock or in an ordered or timed step holds none of them up: the `Log` gives the line its number and its time in one step and puts it in a queue of 4096 lines, and one goroutine writes the queue to standard error in the order of the numbers.
+A line that finds the queue full, because standard error takes nothing, is lost, and its number is a gap.
+Each program stops its `Log` right before it exits (`eventline.Stop`): the stop ends the marks and writes what is queued, waiting at most 5 seconds, so a clean stop loses no line unless standard error takes nothing for that long, and a line written after it is still queued and written.
+An exit that skips the stop, such as `os.Exit` at a failed start, can lose the lines still queued.
 
 The listener's own delivery lines (`Logger.DeliveryLog`) stay as they are, and so does its role-send line `listener publish role send`, which names the holder, not the caller.
 They are operator lines at its decision points, some at debug level, with no stamp and no line sequence, and no count reads them.
@@ -1083,12 +1089,12 @@ They are operator lines at its decision points, some at debug level, with no sta
 ### The line sequence and the marks
 
 The line sequence starts at 1 in each lifetime and counts every line of every kind, the marks included.
-Every 60 seconds the `Log` writes an `envoy.mark` line, which takes the next number and names the number issued before it in `last_line`, so a lost line, a lost mark among them, shows as a gap in one lifetime's sequence (`docs/queries/line_gaps.sql`); a test build of the listener or of Dispatch sets the interval with `-X main.eventMarkIntervalBuild=<d>`.
+Every 60 seconds the `Log` writes an `envoy.mark` line, which takes the next number and names the number issued before it in `last_line`, so a lost line, a lost mark among them, shows as a gap in one lifetime's sequence (`docs/queries/line_gaps.sql`); a test build of the listener, of Dispatch or of the intake receiver sets the interval with `-X main.eventMarkIntervalBuild=<d>`.
 The listener's marks also carry `roles_held`, the number of roles its copy of the role claim bucket names a holder of (`store.Registry.RolesHeld`), which leaves a deleted claim out.
 So the listener writes its first mark once its registry's cache warm-up returns (`registry.WaitForCacheReady`, which gives up after 30 seconds), when it registers that count (`eventline.RegisterRolesHeld`), and every other program writes its first mark at its start.
 The census records ("Census records", below) have a record sequence of their own, so a gap in one never reads as a gap in the other.
 
-The gaps do not show three losses: one after a lifetime's last kept mark; one before its first kept line or mark in the copy, where none of the lifetime is kept in the 5 minutes before the day; and a lifetime of any program with no kept line at all.
+The gaps do not show three losses: one after a lifetime's last kept mark, which also holds the lines that a stop that waited out its bound, or an exit that skipped the stop, did not write; one before its first kept line or mark in the copy, where none of the lifetime is kept in the 5 minutes before the day; and a lifetime of any program with no kept line at all.
 The delivery-outcome counters ("Delivery and traffic series", above) count the same outcomes at the same places, so for each replica and minute a reading compares the count of lines, the marks left out by their `event`, with the growth of the counter, which shows a loss that the gaps cannot.
 The listener writes no mark before that warm-up returns, so a loss among its lines before then, in a start that ends before it returns, shows only in that comparison.
 
@@ -1135,19 +1141,20 @@ What the outcome counter does not count writes no line: a relay's move, the pres
 
 Each program that answers a message on a service durable writes one `envoy.durable_ack` line for each acknowledgement, nak, term and give-up that it sends, naming the durable by its logical name, whatever name the consumer naming mode gives it on the server.
 A give-up writes one `give_up` line and no `ack` or `term` line, whether the program acknowledges the message to the server, as Dispatch does, or terms it, as the daemon does.
+Each builds the line with `eventline.NewDurableAck` from the delivery's metadata, in nats.go's form or in jetstream's: its stream sequence and delivery count, both 0 where the metadata did not parse.
 
-- The listener, on its own durable, `listener-<machineID>` (`bus.ListenerDurable`): `jetStreamDeliveryHandler`'s acknowledgements and `finalize` and `finalizeAfter` (`cmd/listener/delivery.go`) write `ack` and `nak`, each only where the client sent the answer (`deliveryMessage.answered`, `durableAnswered`).
+- The listener, on its own durable, `listener-<machineID>` (`bus.ListenerDurable`): `jetStreamDeliveryHandler`'s acknowledgements and `finalize` and `finalizeAfter` (`cmd/listener/delivery.go`) write `ack` and `nak`, each only where the client sent the answer (`deliveryMessage.answered`).
   The listener answers that durable only with `Ack` and `NakWithDelay`, so it writes no `term` and no `give_up`: a nak at the last delivery is a `nak`.
   An answer on a session's consumer (`takeOverFrame`) writes none.
 
-- Dispatch, on `delivery-events` and `delivery-jobs`, the delivery intake's durables (`internal/dispatch/delivery`), and on `legion-state-events`, the legion intake's (`internal/dispatch/legion`), each line only once NATS took the answer (`intakeDelivery.answered`).
+- Dispatch, on `delivery-events` and `delivery-jobs`, the delivery intake's durables (`internal/dispatch/delivery`), and on `legion-state-events`, the legion intake's (`internal/dispatch/legion`), each line only once NATS took the answer.
   Every acknowledgement writes `ack` (`intakeDelivery.acknowledge`), and every hand-back, with a delay or without, writes `nak` (`publishHandBack`).
   The event intake (`Intake.deliver`) gives up a message whose capped write is still not done when its deliveries are spent: a pull request's head row, a merge group's record, a settlement's mark of its issues' check states, a push's hand-over to the architecture importer, or a merged head's kept runs; its acknowledgement writes `give_up` and no `ack`.
   The event intake also acknowledges, without decoding it, each message its durable's filters deliver that it does not handle, GitHub's job messages among them, so a job message writes an `ack` on `delivery-events` as well as the one the job intake (`JobIntake.deliver`, `jobs.go`) writes on `delivery-jobs`.
   The legion intake (`legion.Intake.deliver`) answers through `HeldMessage`: a message released after `stateMaxHolds` hand-backs with its read still owed is acknowledged with `HeldMessage.GiveUp`, which writes `give_up`, and a message whose hold a write of the project's Legion setting ended, superseded by that write, with `HeldMessage.Ack`, which writes `ack`.
-  The merge bot's runner consumer (`mergebot.RunnerConsumer`), on `merge-bot-runner-events` (`bus.DispatchMergeBotRunnerDurable`), writes `ack` for the acknowledgement of an event that applied, `nak` for each send-back, whether its stream's identity was unread or not the bound one or its apply failed, and `give_up` and no `ack` for the acknowledgement that parks an event at its `poisonBound`th failed apply, each only where the client sent the answer (`runnerEventAnswered`).
+  The merge bot's runner consumer (`mergebot.RunnerConsumer`), on `merge-bot-runner-events` (`bus.DispatchMergeBotRunnerDurable`), writes `ack` for the acknowledgement of an event that applied, `nak` for each send-back, whether its stream's identity was unread or not the bound one or its apply failed, and `give_up` and no `ack` for the acknowledgement that parks an event at its `poisonBound`th failed apply, each only where the client sent the answer.
 
-- The daemon, on its `legion-go-<project>-*` durables (`internal/intake`), naming each by `consumernames.LogicalOf`: `ackMessage` writes `ack`, `nakResolve` writes `nak`, and `termMessage`, whose every caller is a give-up, writes `give_up`, each only where the client sent the answer.
+- The daemon, on its `legion-go-<project>-*` durables (`internal/intake`), naming each by `consumernames.LogicalOf`, and with no name where the metadata did not parse: `ackMessage` writes `ack`, `nakResolve` writes `nak`, and `termMessage`, whose every caller is a give-up, writes `give_up`, each only where the client sent the answer.
 
 ClickHouse's reader writes every message it takes into ClickHouse and no line, so `clickhouse-notifications`' count is a query of ClickHouse ("The ClickHouse count", below).
 A durable that no program of this repository answers writes no line, and a program outside this repository that writes the same line with these keys into a store the measurement copies is a source of these counts there.
@@ -1157,18 +1164,21 @@ A durable that no program of this repository answers writes no line, and a progr
 Each webhook delivery whose signature checks writes one `envoy.webhook` line: the listener's in `internal/webhook` (`GitHubHandler`, `SlackHandler`, through `webhookLine`), as the handler returns, and the intake receiver's in `internal/intake/receiver` (`answer`).
 A delivery whose signature fails writes none.
 `webhook_event` is GitHub's event or a Slack delivery's kind (`contracts.SlackKind`), and `action` is the payload's action and `hook` the hook's id, each empty where the delivery has none.
-A listener delivery takes one result, however many topics it publishes to: `refused` where the route refused it after its signature checked or its CI record or a publish failed; otherwise `stored` where any publish stored a message or the CI record took an observation as new or changed; otherwise `duplicate` where a publish or the record found a copy it held already; and `ignored` where it published and recorded nothing.
+GitHub's event and the hook's id come from headers the signature does not cover, so a signed body sent again with other headers chooses them, and the line writes each in a fixed form (`eventline.NewWebhook`): an event of lower-case letters, digits and `_` of at most 64 bytes, and a hook empty, `none` or of at most 20 digits; any other value is written `other`.
+A listener delivery takes one result, however many topics it publishes to: `refused` where the route's first answer after its signature checked has a status of 400 or more, as it has where its CI record or a publish failed (`webhookLine`, which keeps that status as the route commits it); otherwise `stored` where any publish stored a message or the CI record took an observation as new or changed; otherwise `duplicate` where a publish or the record found a copy it held already; and `ignored` where it published and recorded nothing.
 A check run that the listener records also carries `observation`, what its CI record made of the delivery: `new`, `change` or `redelivery` (`cistore.DecisionNew`, `DecisionTransition`, `DecisionRepeat`).
-A delivery that names no pull request, which the listener folds into each record it holds of the commit (`cistore.Store.RecordHeld`), is `stored` where it changed one or more of those records, and a check run's observation is then `change`, since the store answers which records changed and not what each one decided.
-One that changed none adds nothing to the result, and neither does a record past its bounds that refused it, which the delivery goes on past.
+A delivery that names no pull request, which the listener folds into each record it holds of the commit (`cistore.Store.RecordHeld`), takes one decision from what each of those records decided (`heldDecision`): new where any record took it as new, otherwise a change where any changed with it, and otherwise a redelivery, each record having held it already.
+So it is `stored` where it was new to or changed any record, a check run's observation `new` or `change`, and `duplicate` where each record of the commit held it already, a check run's observation `redelivery`.
+A commit with no record adds nothing to the result, and neither does a record past its bounds that refused the delivery, which the delivery goes on past.
 The receiver records no check run, and its line for Slack's `url_verification` has the result `ignored`.
 A reading takes the lines of the program that serves the public route, never the listener's and the receiver's added together.
 
 ### Deregistrations
 
-Each answer of `DELETE /v1/sessions/{session_id}` writes one `envoy.deregistration` line (`deregistrationWriter`, `deleteSessionHandler`), once, at the answer's first final status.
+Each answer the route's handler gives to `DELETE /v1/sessions/{session_id}` writes one `envoy.deregistration` line (`deregistrationWriter`, `deleteSessionHandler`), once, at the answer's first final status.
 Its `caller` is `daemon_clean_stop` where the route admits a Legion daemon's clean stop of another session's registration, and `session` otherwise.
 Its `result` is `abandoned` where the caller went before the answer, whatever the answer was; otherwise `refused` for a 4xx and `unavailable` for a 5xx; and otherwise the outcome the route decided for its 200: `deleted`, `kept_another_instance`, `kept_later_registration` or `kept_lost_race`.
+An answer the API's own layer (`apiAuth`) gives before the route's handler runs is no deregistration and writes none: a refused credential, a request through a trusted proxy with no broker token, a 421 for a host the listener does not serve and a 415 for a body that is not JSON.
 
 ### Session starts and ends
 
@@ -1184,7 +1194,7 @@ Each role send has one `envoy.role_send` line, written once where the send enter
 
 - `publish`: the publish route's role path (`sendToRole`), and a publish to a role lane that the route refuses before that path, such as one past the sender's limit (`requestRecord.write`).
 
-- `send`: the send route, where a send marked with a role goes to a target that does not hold that role (`answerRoleSend`).
+- `send`: the send route (`sendHandler`), where a send marked with a role goes to a target that does not hold that role, before the route answers it as the role's (`answerRoleSend`).
 
 - `core_lane`: the role lane of core NATS (`roleTopicDelivery`).
 
@@ -1197,9 +1207,11 @@ A request that the route refuses before it reads a topic, such as an unreadable 
 A kept lane's later walk of the send (`walkKeptRole`) writes no second line.
 
 The outbox's line has the class and caller `dispatch`, and names the event's id, the role route as `role:<role>` and the event's actor (`writeRoleSend`, `eventline.NewOutboxRoleSend`).
-The outbox writes it in `settleEvent`, on each pass that settles the event without releasing it, for each role route the pass settles by itself, whatever the event comes to: a route reached, as a forward, a keep, the echo skip of its holder's own event, or the skip of a role name no claim can name; a forward NATS refused for good; a route backed off; and a route the batch dropped because a mention of the comment leaves its copy to that mention (`suppressesCurrentRoute`, `batchEvent.leftToAMention`).
+The outbox writes it in `settleEvent`, for each role route the pass settles by itself, whatever the event comes to.
+A route reached, as a forward, a keep, the echo skip of its holder's own event, or the skip of a role name no claim can name, and a forward NATS refused for good are final, since the batch's record keeps them and no later pass sends them again, so their lines are written on every pass that settles them, one that releases the event included.
+A route backed off, and a route the batch dropped because a mention of the comment leaves its copy to that mention (`suppressesCurrentRoute`, `batchEvent.leftToAMention`), have their lines only on a pass that does not release the event.
 It also writes it where the batch first holds a role route as a `comment_fallback_copies` row (`holdFallbackCopy`, whose insert wrote the row), so that a held route has its line whatever ends that row.
-A pass that releases the event writes none, since the pass that settles it writes them, and neither does a route that waits on a mention or that an earlier event holds back, nor the fallback pass (`publishFallbackCopies`).
+A pass that releases the event writes no line for a route backed off or left to a mention, since the pass that settles the event writes them, and no route that waits on a mention or that an earlier event holds back has a line, nor does the fallback pass (`publishFallbackCopies`).
 A route can have lines from more than one pass, so a count counts each pair of event id and role route once (`docs/queries/role_sends.sql`), and the outbox keeps no state for it.
 
 ### JetStream API errors
@@ -1217,7 +1229,7 @@ These answers write no line:
 
 - nats.go's `ErrJetStreamNotEnabled` value (10076), which nats.go returns in place of a request that no server answered; jetstream's `AccountInfo` returns that value for a 10076 that a server sent, so that answer writes none either;
 
-- the answer to a key-value write or to a body's put, which is a publish acknowledgement, not an API answer;
+- the answer to a key-value write, which is a publish acknowledgement, not an API answer, and the answer to a body's put, whose one error carries its publishes' acknowledgements and also the answers to nats.go's own read of the object's meta and its purges of the object's chunks (`obs.Put`), so no line can name an API answer of it alone;
 
 - an answer that nats.go handles inside itself, such as a durable bind's own consumer read inside `Subscribe`, which reaches no call site;
 
@@ -1252,10 +1264,11 @@ At ten times the load, one node's listeners can pass that rate, and the agent ca
 ## Census records
 
 The listener writes four kinds of INFO record for the empty-instance count, the count of accepted registrations whose client instance id is empty: registration records, relay-socket records, process records and a stopping record (`cmd/listener/census_records.go`).
-They are always written, with no setting, through the listener's own logger (`logging.New`, whose keys are `time`, `level` and `msg`), not `eventline`'s handler, and they stay apart from the relay log records above: their own message, `envoy census record`, and their own keys.
+They are always written, with no setting, through the listener's own logger's handler (`logging.New`, whose keys are `time`, `level` and `msg`), not `eventline`'s handler, and they stay apart from the relay log records above: their own message, `envoy census record`, and their own keys.
+Each record takes the lines' path to standard error (`eventline.Hand`): it goes into the `Log`'s queue in its turn among the lines and waits for no output, and one the full queue has no room for is lost, as a gap in the record sequence ("The form of a line", above).
 The listener serves no metric series for them.
 No record carries a payload, a request body, a frame, a token or a DPoP proof.
-No record changes a request, a delivery, a wait, a role outcome, the panic handling of `net/http` or a close frame.
+No record changes a request, a delivery, a wait, a role outcome, the panic handling of `net/http` or a close frame, and none waits for standard error.
 No record joins a connection to a registration: a registration record and a relay-socket record share no key that ties one to the other, and a reading takes none as such a join.
 
 Every record carries these keys, beside the logger's `time`, `level`, `msg`, `machine_id` and `instance`:
@@ -1299,7 +1312,7 @@ A missing `client_instance_id_empty` is no evidence of an empty instance id.
 
 An edge listener writes a `relay_socket_opened` record right after each successful WebSocket upgrade, and a `relay_socket_closed` record at every end of such a socket.
 Both hold `session_id` and `pairing`, a number the process mints at the open only to pair the two, from one counter across every session.
-A closed record also holds `ended_by`: `listener`, with the close frame's `code` and `reason`, or `client_or_connection` for a client's close frame, a lost connection or a write that failed.
+A closed record also holds `ended_by`: `listener`, with the close frame's `code` and `reason`, the `1009` that gorilla/websocket writes for a frame past the read limit among them; or `client_or_connection` for a client's close frame, a lost connection or a write that failed.
 A socket upgraded while the listener stops, before it is attached, records the listener's `1012` `stopping` close before that close frame is written.
 
 ### Process and stopping records
@@ -1373,9 +1386,10 @@ The tests pin the DuckDB command-line release, 2.0.1, by version and sha256 for 
 `TestTheQueryFiles` (`internal/linequery`) holds each file's counting and window rules over hand-made entries and reads, and each program's live test runs the files that read its lines over the lines it kept.
 
 `census -jsapi` (`internal/measurebounds/census`) checks that each site that handles a JetStream API answer writes its line.
-It type-checks the non-test files of every package the listener, Dispatch, the intake receiver and the daemon build, and takes as a site each call, outside a request helper's or a wrapper's own body, of a JetStream method of nats.go that sends a `$JS.API.` request (publishes and pulls left out), of a bus request helper or wrapper method, of one of the module's own interface methods whose implementation makes such a request, or of a request handed a `$JS.API.` subject.
-A site passes where its own function calls `eventline.APIError` or `eventline.APIErrorCode` with a constant caller spelled as the census names that function (`Recv.Method` for a method, the function's name otherwise), or where `jsapi-exceptions.txt` beside the command names the site with the reason its answer gets no line there: nats.go handles the answer itself, the answer is a publish acknowledgement (a key-value write, a body's put), or the function forwards the answer unread to a caller whose site writes it.
+It type-checks the non-test files of every package the listener, Dispatch, the intake receiver and the daemon build, and takes as a site each call, outside a request helper's or a wrapper's own body, of a JetStream method of nats.go that sends a `$JS.API.` request (publishes, pulls and a subscription's `Unsubscribe` left out, but a key-value watcher's `Stop` in, since it deletes the consumer nats.go made for the watch), of a bus request helper or wrapper method, of one of the module's own interface methods whose implementation makes such a request, or of a request handed a `$JS.API.` subject.
+A site passes where its own function calls `eventline.APIError` or `eventline.APIErrorCode` with a constant caller spelled as the census names that function (`Recv.Method` for a method, the function's name otherwise), or where `jsapi-exceptions.txt` beside the command names the site with the reason its answer gets no line there: nats.go handles the answer itself, the answer is a publish acknowledgement (a key-value write) or a body's put, whose one error carries nats.go's own meta read and purge answers with its publishes' acknowledgements, or the function forwards the answer unread to a caller whose site writes it.
 The census prints `MISSING` for any other site.
+The census reads no family from a line helper call, so one call passes every site of its function: a function with sites of two families passes on the line of one, and a reader of the census holds each such site to its own line.
 It prints `INNER` for a line helper call in a request helper's or a wrapper's own body whose caller is that body's function, a body that handles an answer itself, which no call of it hands its caller; and `UNTRACED` for one in a function with no site that hands a request a subject the census cannot read, such as a parameter or a prefix its caller gives, whose request can be a JetStream API request no site names.
 Any other line helper call whose caller is not the function of a site in its own function is `STRAY`.
 `TestTheProgramsWriteALineAtEachJetStreamAPISite` (`//packages/envoy/internal/measurebounds/census:census_programs_test`) runs it over this module and the daemon's and fails on each `MISSING` and `STRAY` line, while `INNER` and `UNTRACED` lines fail nothing; its deadline, 1800 seconds, takes it past a moderate timeout, so a pull request leaves it to the merge group.

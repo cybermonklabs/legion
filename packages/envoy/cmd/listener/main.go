@@ -3114,11 +3114,13 @@ func listenerStopHTTPGrace() time.Duration {
 }
 
 // shutdownListener is the ordered shutdown every end of a start that serves /v1 comes to, a
-// signal, a fatal error or a bind that did not complete. It stops the listener and exits non-zero
-// so the runtime's restart policy restores the listener.
+// signal, a fatal error or a bind that did not complete. It stops the listener, writes the lines
+// and census records still queued (eventline.Stop), the records that follow the stopping record
+// among them, and exits non-zero so the runtime's restart policy restores the listener.
 func shutdownListener(logger *logging.Logger, parts listenerParts, loops listenerLoops) {
 	stopListener(logger, parts, loops)
 	parts.records.testHooks().exiting()
+	eventline.Stop()
 	os.Exit(1)
 }
 

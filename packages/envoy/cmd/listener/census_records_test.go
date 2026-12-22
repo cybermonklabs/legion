@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -393,6 +394,88 @@ func TestARegistrationRecordNamesItsTopicsAndResumePoint(t *testing.T) {
 			records := censusRecordsOf(t, logs.String())
 			if len(records) != 1 || records[0]["session_id"] != row.body.SessionID || records[0]["topics"] != row.topics || records[0]["resume"] != row.resume {
 				t.Fatalf("the registration wrote the census records %v, want one naming %v topics and resume %t", records, row.topics, row.resume)
+			}
+		})
+	}
+}
+
+// A registration record names the refusal the route's answer writes: the code and the expected
+// fields of an API error, the reason and the expected fields of an edge refusal, and the reason of a
+// delivery refusal, the value the route writes for a registration it can give no session consumer
+// (subscribeHandler's answerRefusal).
+func TestARegistrationRecordNamesTheRefusalItsAnswerWrites(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		status int
+		answer any
+		code   any
+		fields any
+	}{
+		{"an API error", http.StatusConflict, listenerwire.APIError{Code: "interest_plan_conflict", Error: "the plan moved", Expected: []string{"topics"}}, "interest_plan_conflict", []any{"topics"}},
+		{"an edge refusal", http.StatusForbidden, listenerwire.EdgeRefusal{Error: "not in the project", Reason: "not_in_project", Expected: []string{"project"}}, "not_in_project", []any{"project"}},
+		{"a delivery refusal", http.StatusServiceUnavailable, listenerwire.DeliveryRefusal{Error: "no session consumer", Reason: string(refusedConsumerError)}, string(refusedConsumerError), nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logs := &cmdtest.LockedBuffer{}
+			c := newTestCensusRecords(t, logs)
+			c.registrationRoute(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, row.status, row.answer)
+			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, subscribeRoute, nil))
+			records := censusRecordsOf(t, logs.String())
+			if len(records) != 1 || records[0]["status"] != float64(row.status) || records[0]["refusal_code"] != row.code || fmt.Sprint(records[0]["refusal_fields"]) != fmt.Sprint(row.fields) {
+				t.Fatalf("the refused registration wrote the census records %v, want one naming status %d, the refusal code %v and the fields %v", records, row.status, row.code, row.fields)
+			}
+		})
+	}
+}
+
+// A relay socket's closed record names who ended it: the listener, with the code it closed with,
+// its 1009 for a frame past the read limit among them, which gorilla/websocket writes for it before
+// the read fails; and the client or the connection for the client's own close frame.
+func TestARelaySocketsClosedRecordNamesWhoEndedIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		end  func(t *testing.T, client *relaySocketClient)
+		want map[string]any
+	}{
+		{"a frame past the read limit", func(t *testing.T, client *relaySocketClient) {
+			client.send(map[string]any{"op": "pub", "subject": "notifications.envoy.relayreply.padded", "data": "", "padding": strings.Repeat("a", relaySocketReadLimit)})
+			if code, _ := client.closeCode(10 * time.Second); code != websocket.CloseMessageTooBig {
+				t.Fatalf("a frame over the read limit closed the socket %d, want %d", code, websocket.CloseMessageTooBig)
+			}
+		}, map[string]any{"ended_by": censusSocketEndedByListener, "code": float64(websocket.CloseMessageTooBig), "reason": ""}},
+		{"the client's close frame", func(t *testing.T, client *relaySocketClient) {
+			client.writeMu.Lock()
+			err := client.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "the client closes"), time.Now().Add(5*time.Second))
+			client.writeMu.Unlock()
+			if err != nil {
+				t.Fatalf("close the socket: %v", err)
+			}
+			client.closeCode(10 * time.Second)
+		}, map[string]any{"ended_by": censusSocketEndedByClient, "code": nil, "reason": nil}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRelaySocketRig(t)
+			logs := &cmdtest.LockedBuffer{}
+			rig.sockets.records = newTestCensusRecords(t, logs)
+			client, _ := rig.open(t, "ses_census_socket_end")
+			row.end(t, client)
+			closed := testwait.Until(t, "the socket's closed record", func() (map[string]any, bool) {
+				for _, record := range censusRecordsOf(t, logs.String()) {
+					if record["kind"] == censusRecordSocketClosed {
+						return record, true
+					}
+				}
+				return nil, false
+			})
+			for key, want := range row.want {
+				if closed[key] != want {
+					t.Fatalf("the closed record's %s is %v, want %v: %v", key, closed[key], want, closed)
+				}
 			}
 		})
 	}

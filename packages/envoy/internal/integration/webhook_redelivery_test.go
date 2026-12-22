@@ -145,7 +145,7 @@ func (r refusingRecorder) RecordSuite(context.Context, contracts.CIObservation) 
 	return r.refuse("suite")
 }
 
-func (r refusingRecorder) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
+func (r refusingRecorder) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
 	_, err := r.refuse("held")
 	return nil, err
 }

@@ -56,7 +56,7 @@ type roleFrame struct {
 //
 // The read keeps the topic, the role mark and the event id alone, and leaves every other field to
 // envelope: the session relay makes this read of every frame it judges, before it reads a claim
-// (sessionRelays.takeOverFrame), so it makes no allocation for each key a frame holds, and reads
+// (sessionRelays.takeOverRead), so it makes no allocation for each key a frame holds, and reads
 // the others only for a role message it copies. Its error names a field and the JSON type it
 // holds, or a key quoted and cut to shownChars characters, and never a whole value or key, which
 // can be as long as the message: the kept lane's walk logs it (judgeKeptRoleCopy). The answer is
@@ -92,16 +92,6 @@ func readRoleFrame(data []byte) (roleFrame, error) {
 		return roleFrame{}, fmt.Errorf("%w: %w", errRoleFrameUnreadable, err)
 	}
 	return frame, nil
-}
-
-// messageRole is the role whose message data is (readRoleFrame), empty for a message of no role
-// and for one whose role no read can tell.
-func messageRole(data []byte) string {
-	frame, err := readRoleFrame(data)
-	if err != nil {
-		return ""
-	}
-	return frame.role
 }
 
 // eachTopLevelField reads data, past JSON whitespace, as a JSON object, and calls visit with each

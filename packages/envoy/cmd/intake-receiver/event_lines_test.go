@@ -14,18 +14,31 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/stretchr/testify/require"
 )
 
 // stampKeys are the keys every line of the receiver's Log carries besides those of its kind.
 var stampKeys = []string{"time", "severity", "message", "event", "program", "replica", "lifetime_id", "lifetime_start", "line"}
 
+// eventLinesMarkEvery is the mark interval of the receiver's line build (main.eventMarkIntervalBuild;
+// cmd/intake-receiver/BUILD.bazel declares the same build as intake_receiver_test_event_lines).
+const eventLinesMarkEvery = 500 * time.Millisecond
+
+// eventLinesBinary is that build.
+func eventLinesBinary(t *testing.T) string {
+	t.Helper()
+	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-intake-receiver-event-lines", Flags: []string{
+		"-ldflags", "-X main.eventMarkIntervalBuild=" + eventLinesMarkEvery.String(),
+	}})
+}
+
 func TestTheReceiverWritesOneLineForEachSignedDelivery(t *testing.T) {
 	t.Run("a delivery with each result and one with a bad signature", func(t *testing.T) {
 		t.Parallel()
 		url := testnats.URL(t)
 		intaketest.MakeStores(t, testnats.Connect(t, url))
-		process, public, observations := receiverProcess(t, url)
+		process, public, observations := receiverProcessOf(t, eventLinesBinary(t), url, false)
 		awaitCLIHealth(t, process, observations, "/readyz", 200)
 
 		const hookURL = "https://hooks.example.test/receiver-lines"
@@ -50,6 +63,10 @@ func TestTheReceiverWritesOneLineForEachSignedDelivery(t *testing.T) {
 		require.Equal(t, 200, intaketest.Send(t, slack(challenge)))
 		require.Equal(t, 400, intaketest.Send(t, slack(notAnObject)))
 		require.Equal(t, 401, intaketest.Send(t, badSignature))
+		testwait.Until(t, "a mark after the receiver's last line that names that line's number", func() (string, bool) {
+			output := process.Output.String()
+			return output, aMarkNamesTheLastLine(output)
+		})
 		process.Terminate(t)
 		process.WaitExit(t, "the deliveries")
 
@@ -120,6 +137,35 @@ func receiverLines(t *testing.T, process *cmdtest.Process) []map[string]any {
 		}
 	}
 	return lines
+}
+
+// aMarkNamesTheLastLine says whether output's whole lines hold a mark whose last_line is the
+// number of the receiver's last line that is no mark.
+func aMarkNamesTheLastLine(output string) bool {
+	end := strings.LastIndexByte(output, '\n')
+	if end < 0 {
+		return false
+	}
+	var last float64
+	var named []float64
+	for _, text := range strings.Split(output[:end], "\n") {
+		var line map[string]any
+		if json.Unmarshal([]byte(text), &line) != nil {
+			continue
+		}
+		switch event, _ := line["event"].(string); event {
+		case "":
+		case "envoy.mark":
+			if lastLine, ok := line["last_line"].(float64); ok {
+				named = append(named, lastLine)
+			}
+		default:
+			if number, ok := line["line"].(float64); ok {
+				last = max(last, number)
+			}
+		}
+	}
+	return last > 0 && slices.Contains(named, last)
 }
 
 func keysOf(line map[string]any) []string {

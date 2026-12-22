@@ -116,3 +116,16 @@ func lookupLine(err error) {
 func namedByItsCaller(caller string, err error) {
 	eventline.APIError(caller, "STREAM.INFO", err)
 }
+
+// stopWatch stops a key-value watch, which deletes the consumer nats.go made for it: a site,
+// though the Unsubscribe it reaches the delete through is left out, and it writes its line.
+func stopWatch(w nats.KeyWatcher) error {
+	err := w.Stop()
+	eventline.APIError("stopWatch", "CONSUMER.DELETE", err)
+	return err
+}
+
+// stopKeyWatch stops a watch of the jetstream package: a site too, which writes no line.
+func stopKeyWatch(w jetstream.KeyWatcher) error {
+	return w.Stop()
+}

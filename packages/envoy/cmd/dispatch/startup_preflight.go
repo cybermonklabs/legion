@@ -18,9 +18,6 @@ import (
 func prepareStartup() *startupState {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	env := processSettings()
-	if len(os.Args) > 1 {
-		os.Exit(runSubcommand(context.Background(), os.Args[1:], env, os.Stdout, os.Stderr))
-	}
 	boot, err := resolveBootConfig(env)
 	if err != nil {
 		slog.Error("dispatch: resolve boot config", "error", err)

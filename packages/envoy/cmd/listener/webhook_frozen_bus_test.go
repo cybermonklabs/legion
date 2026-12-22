@@ -154,7 +154,7 @@ func (r observedCIRecord) RecordSuite(ctx context.Context, observation contracts
 	return decision, err
 }
 
-func (r observedCIRecord) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
+func (r observedCIRecord) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]cistore.HeldRecord, error) {
 	heads, err := r.CIRecorder.RecordHeld(ctx, observation)
 	r.run <- err
 	return heads, err

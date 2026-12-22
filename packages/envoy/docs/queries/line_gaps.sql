@@ -9,8 +9,10 @@
 -- Each lifetime numbers its lines 1, 2, 3 and so on across every kind, its marks included, so a
 -- lost line or a lost mark is a number between two kept entries. The gaps are read over every
 -- kept entry of the copy, which runs past each bound of the window, so a line lost just inside the
--- window has kept neighbours outside it; a gap is named where those neighbours' times enclose part
--- of the window.
+-- window has kept neighbours outside it. A line takes its number before its time, so a line
+-- numbered after another can carry the earlier time: a gap spans its neighbours' times from the
+-- earlier to the later, both included, and is named where that span shares an instant with the
+-- window, so neighbours written at one time inside it name the gap at that time.
 -- The gaps do not show a loss after a lifetime's last kept entry, a loss before its first kept
 -- entry where none of it is kept before the window, or a lifetime with no kept entry: a comparison,
 -- for each replica and minute, of the count of lines with the growth of the program's counter of
@@ -63,17 +65,29 @@ neighbours AS (
         lead(written_at) OVER lifetime AS next_written_at
     FROM numbered
     WINDOW lifetime AS (PARTITION BY lifetime_id ORDER BY line)
+),
+
+gaps AS (
+    SELECT
+        program,
+        replica,
+        lifetime_id,
+        line + 1 AS first_missing,
+        next_line - 1 AS last_missing,
+        least(written_at, next_written_at) AS lost_from,
+        greatest(written_at, next_written_at) AS lost_to
+    FROM neighbours
+    WHERE next_line > line + 1
 )
 
 SELECT
     program,
     replica,
     lifetime_id,
-    line + 1 AS first_missing,
-    next_line - 1 AS last_missing,
-    greatest(written_at, window_start) AS span_start,
-    least(next_written_at, window_end) AS span_end
-FROM neighbours, window_bounds
-WHERE next_line > line + 1
-    AND greatest(written_at, window_start) < least(next_written_at, window_end)
+    first_missing,
+    last_missing,
+    greatest(lost_from, window_start) AS span_start,
+    least(lost_to, window_end) AS span_end
+FROM gaps, window_bounds
+WHERE lost_from < window_end AND lost_to >= window_start
 ORDER BY program, replica, lifetime_id, first_missing;

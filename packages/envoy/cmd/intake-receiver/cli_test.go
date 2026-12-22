@@ -31,7 +31,13 @@ func receiverProcess(t *testing.T, url string, environment ...string) (*cmdtest.
 
 func receiverProcessWithPort(t *testing.T, url string, platformPort bool, environment ...string) (*cmdtest.Process, string, string) {
 	t.Helper()
-	binary := cmdtest.Build(t, name)
+	return receiverProcessOf(t, cmdtest.Build(t, name), url, platformPort, environment...)
+}
+
+// receiverProcessOf starts binary, a build of the receiver, as receiverProcessWithPort starts the
+// plain build.
+func receiverProcessOf(t *testing.T, binary, url string, platformPort bool, environment ...string) (*cmdtest.Process, string, string) {
+	t.Helper()
 	var process *cmdtest.Process
 	var public, observations string
 	err := testport.RetryAddressInUse(func() error {

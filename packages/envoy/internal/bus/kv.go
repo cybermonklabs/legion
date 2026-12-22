@@ -2202,7 +2202,7 @@ func stopAside(watcher jetstream.KeyWatcher) <-chan struct{} {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		_ = watcher.Stop()
+		eventline.APIError("stopAside", "CONSUMER.DELETE", watcher.Stop())
 	}()
 	return stopped
 }

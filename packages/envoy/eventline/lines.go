@@ -1,6 +1,12 @@
 package eventline
 
-import "log/slog"
+import (
+	"log/slog"
+	"strings"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+)
 
 // The event name of each kind of line, which a line writes as its event and its message.
 const (
@@ -133,11 +139,29 @@ type DurableAck struct {
 	deliveryCount uint64
 }
 
-// NewDurableAck is how the durable of logical name durable ended its deliveryCount-th delivery of
-// the message at streamSeq, stored on subject. The line writes the subject's family, never the
-// subject.
-func NewDurableAck(durable string, streamSeq uint64, subject string, outcome AckOutcome, deliveryCount uint64) DurableAck {
-	return DurableAck{durable: durable, streamSeq: streamSeq, subject: subject, outcome: outcome, deliveryCount: deliveryCount}
+// Metadata is a delivery's JetStream metadata, in nats.go's form or in jetstream's, as a
+// message's Metadata answers it: nil where its reply subject did not parse.
+type Metadata interface {
+	*nats.MsgMetadata | *jetstream.MsgMetadata
+}
+
+// NewDurableAck is how the durable of logical name durable ended the delivery that metadata
+// describes of a message stored on subject: at metadata's stream sequence and delivery count, both
+// 0 where metadata is nil, since the answer was sent all the same. The line writes the subject's
+// family, never the subject.
+func NewDurableAck[M Metadata](durable, subject string, metadata M, outcome AckOutcome) DurableAck {
+	a := DurableAck{durable: durable, subject: subject, outcome: outcome}
+	switch m := any(metadata).(type) {
+	case *nats.MsgMetadata:
+		if m != nil {
+			a.streamSeq, a.deliveryCount = m.Sequence.Stream, m.NumDelivered
+		}
+	case *jetstream.MsgMetadata:
+		if m != nil {
+			a.streamSeq, a.deliveryCount = m.Sequence.Stream, m.NumDelivered
+		}
+	}
+	return a
 }
 
 // Write writes the line through the process's Log.
@@ -211,18 +235,46 @@ type Webhook struct {
 
 // NewWebhook is a webhook of route: event is GitHub's event or the Slack delivery's kind
 // (contracts.SlackKind), action the payload's action and hook the hook's id, each empty where the
-// delivery has none, and bodyBytes the size of its body.
+// delivery has none, and bodyBytes the size of its body. event and hook are written in their fixed
+// forms (webhookEvent, webhookHook).
 func NewWebhook(route WebhookRoute, event, action, hook string, result WebhookResult, bodyBytes int) Webhook {
-	return Webhook{route: route, event: event, action: action, hook: hook, result: result, bodyBytes: bodyBytes}
+	return Webhook{route: route, event: webhookEvent(event), action: action, hook: webhookHook(hook), result: result, bodyBytes: bodyBytes}
 }
 
 // NewCheckRunWebhook is a GitHub check run the listener records, with what the record made of it.
 // Only such a webhook carries an observation.
 func NewCheckRunWebhook(action, hook string, result WebhookResult, bodyBytes int, observation Observation) Webhook {
 	return Webhook{
-		route: RouteGitHub, event: "check_run", action: action, hook: hook, result: result,
+		route: RouteGitHub, event: "check_run", action: action, hook: webhookHook(hook), result: result,
 		bodyBytes: bodyBytes, observation: observation,
 	}
+}
+
+// webhookOther is the event or hook a line writes for a value outside its fixed form.
+const webhookOther = "other"
+
+// webhookEvent is event in its fixed form: lower-case letters, digits and _, at most 64 bytes, as
+// GitHub's event names and Slack's kinds are, and other for any other value. GitHub's event comes
+// from a header its signature does not cover, so a signed body sent again with another header
+// would choose the text of the line.
+func webhookEvent(event string) string {
+	if len(event) > 64 || strings.ContainsFunc(event, func(r rune) bool { return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' }) {
+		return webhookOther
+	}
+	return event
+}
+
+// webhookHook is hook in its fixed form: empty, none, or a hook id of at most 20 digits, a uint64's
+// most, and other for any other value, since it too comes from a header the signature does not
+// cover.
+func webhookHook(hook string) string {
+	if hook == "" || hook == "none" {
+		return hook
+	}
+	if len(hook) > 20 || strings.ContainsFunc(hook, func(r rune) bool { return r < '0' || r > '9' }) {
+		return webhookOther
+	}
+	return hook
 }
 
 // Write writes the line through the process's Log.
@@ -368,12 +420,13 @@ func NewRoleSend(path RoleSendPath, role string, class CallerClass, caller strin
 	return RoleSend{path: path, role: role, class: class, caller: caller}
 }
 
-// NewOutboxRoleSend is a message Dispatch's outbox sent to role for its event eventID, by the role
-// route roleRoute, on behalf of actor. Dispatch is its caller and its caller's class.
-func NewOutboxRoleSend(role, eventID, roleRoute, actor string) RoleSend {
+// NewOutboxRoleSend is a message Dispatch's outbox sent to role for its event eventID, on behalf
+// of actor, by the role route role:<role>, the route named as an issue's route and a mention name
+// a role. Dispatch is its caller and its caller's class.
+func NewOutboxRoleSend(role, eventID, actor string) RoleSend {
 	return RoleSend{
 		path: viaOutbox, role: role, class: CallerDispatch, caller: string(CallerDispatch),
-		eventID: eventID, roleRoute: roleRoute, actor: actor,
+		eventID: eventID, roleRoute: "role:" + role, actor: actor,
 	}
 }
 

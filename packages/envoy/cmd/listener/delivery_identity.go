@@ -116,8 +116,10 @@ type relayPositions struct {
 	boundary, priorDelivered uint64
 }
 
-// relayReceipt is all a forgotten token needs to count a late reply. It retains neither the
-// frame's payload-bearing acker nor its run; release still owns the complete forgotten frames.
+// relayReceipt is all a reply's token needs to count the reply: a live frame's (onReply), or a
+// forgotten token's, which retains neither the frame's payload-bearing acker nor its run; release
+// still owns the complete forgotten frames. delivered is the delivery count of the copy the token
+// was sent on, which the reply's lines name, whatever copy of the message the relay framed since.
 // notice marks the token of a frame's too-large notice (relayFrame.noticeReply), whose answers
 // count no receipt or completion: the notice's publish counted the message's refusal, and a nak
 // of it counts as a nak (onReply).
@@ -125,6 +127,7 @@ type relayReceipt struct {
 	sessionID string
 	relay     *relayRecord
 	identity  *relayIdentity
+	delivered uint64
 	notice    bool
 }
 
@@ -154,12 +157,11 @@ type relayIdentity struct {
 	key relayIdentityKey
 	// storedAt is when the stream stored the message.
 	storedAt time.Time
-	// subject, role and delivered are what its outcomes' lines name (countedDelivery): the
-	// message's subject, the role whose message it is, empty for a session's own, and the delivery
-	// count of its latest copy, a received or done naming the copy the relay sent last.
-	subject   string
-	role      string
-	delivered uint64
+	// subject and role are what its outcomes' lines name (countedDelivery): the message's subject
+	// and the role whose message it is, empty for a session's own. Each line names the delivery
+	// count of the copy it is about: a frame's, a reply's copy (relayReceipt), or a refusal's.
+	subject string
+	role    string
 	// sends counts the copies the relay published.
 	sends int
 	// received is set at the relay's first receipt of the message, which opens it until its
@@ -451,7 +453,7 @@ func (m *sessionRelays) frameRecordedLocked(frame *relayFrame, msg bus.SessionMe
 	if identity.storedAt.IsZero() {
 		identity.storedAt = msg.StoredAt
 	}
-	identity.subject, identity.role, identity.delivered = frame.subject, frame.role, frame.delivered
+	identity.subject, identity.role = frame.subject, frame.role
 	switch {
 	case identity.nakPending:
 		identity.nakPending, frame.afterNak = false, true
@@ -498,9 +500,10 @@ func (m *sessionRelays) framePublishFailed(frame *relayFrame) {
 	}
 }
 
-// receiptLocked counts identity's first receipt in record: as a receipt after a hand-over at or
-// below the relay's boundary, as received above it. The receipt is open until its completion.
-func (m *sessionRelays) receiptLocked(record *relayRecord, identity *relayIdentity) {
+// receiptLocked counts identity's first receipt in record, from a reply to the copy whose delivery
+// count is delivered: as a receipt after a hand-over at or below the relay's boundary, as received
+// above it. The receipt is open until its completion.
+func (m *sessionRelays) receiptLocked(record *relayRecord, identity *relayIdentity, delivered uint64) {
 	if identity.received {
 		return
 	}
@@ -509,13 +512,14 @@ func (m *sessionRelays) receiptLocked(record *relayRecord, identity *relayIdenti
 	identity.open = true
 	record.open++
 	m.openReceipts++
-	m.outcomes().received(identity.delivery(record), identity.key.seq <= record.positions[identity.key.streamID].boundary)
+	m.outcomes().received(identity.delivery(record, delivered), identity.key.seq <= record.positions[identity.key.streamID].boundary)
 }
 
-// delivery is identity as its outcomes' lines name it, a message of record's session.
-func (identity *relayIdentity) delivery(record *relayRecord) countedDelivery {
+// delivery is identity as its outcomes' lines name it, a message of record's session, at the copy
+// whose delivery count is delivered.
+func (identity *relayIdentity) delivery(record *relayRecord, delivered uint64) countedDelivery {
 	return countedDelivery{streamSeq: identity.key.seq, subject: identity.subject, role: identity.role,
-		session: record.sessionID, deliveryCount: identity.delivered}
+		session: record.sessionID, deliveryCount: delivered}
 }
 
 func (m *sessionRelays) stopAwaitingLocked(record *relayRecord, identity *relayIdentity) {
@@ -616,14 +620,16 @@ func (m *sessionRelays) retireLocked(record *relayRecord, identity *relayIdentit
 	delete(record.identities, identity.key)
 }
 
-// replyCountedLocked counts reply in the message's relay record. A received, or a done with no
+// replyCountedLocked counts reply, heard on receipt's token, in the message's relay record, each
+// line at the delivery count of the copy that token was sent on. A received, or a done with no
 // received before it, is the message's receipt, and a done its completion; a nak is the session's
-// nak, of the message identity names even where the record settled it, and of one message of the
-// session where the reply's copy carried no identity. A reply the socket bridge wrote itself for a
-// frame the edge withholds, and a session's answer other than a nak to a too-large notice
-// (withheld, its reason beside it; onReply), is a refusal and none of those; its done lets the
-// message go.
-func (m *sessionRelays) replyCountedLocked(record *relayRecord, identity *relayIdentity, reply string, withheld bool, reason string) {
+// nak, of the message the receipt's identity names even where the record settled it, and of one
+// message of the session where the reply's copy carried no identity. A reply the socket bridge
+// wrote itself for a frame the edge withholds, and a session's answer other than a nak to a
+// too-large notice (withheld, its reason beside it; onReply), is a refusal and none of those; its
+// done lets the message go.
+func (m *sessionRelays) replyCountedLocked(receipt relayReceipt, reply string, withheld bool, reason string) {
+	record, identity, delivered := receipt.relay, receipt.identity, receipt.delivered
 	if record == nil || record.ended {
 		return
 	}
@@ -635,7 +641,7 @@ func (m *sessionRelays) replyCountedLocked(record *relayRecord, identity *relayI
 		if identity == nil {
 			return
 		}
-		m.refusedLocked(record, identity, reason)
+		m.refusedLocked(record, identity, reason, delivered)
 		if reply == bus.RelayReplyDone {
 			m.settleLocked(record, identity)
 		}
@@ -644,7 +650,7 @@ func (m *sessionRelays) replyCountedLocked(record *relayRecord, identity *relayI
 	switch reply {
 	case bus.RelayReplyNak:
 		if naked != nil {
-			m.outcomes().nak(naked.delivery(record))
+			m.outcomes().nak(naked.delivery(record, delivered))
 		} else {
 			m.outcomes().nakOf(record.sessionID)
 		}
@@ -653,14 +659,14 @@ func (m *sessionRelays) replyCountedLocked(record *relayRecord, identity *relayI
 		}
 	case bus.RelayReplyReceived:
 		if identity != nil {
-			m.receiptLocked(record, identity)
+			m.receiptLocked(record, identity, delivered)
 		}
 	case bus.RelayReplyDone:
 		if identity == nil {
 			return
 		}
-		m.receiptLocked(record, identity)
-		m.outcomes().done(identity.delivery(record))
+		m.receiptLocked(record, identity, delivered)
+		m.outcomes().done(identity.delivery(record, delivered))
 		if identity.open {
 			identity.open = false
 			record.open--
@@ -670,13 +676,14 @@ func (m *sessionRelays) replyCountedLocked(record *relayRecord, identity *relayI
 	}
 }
 
-// refusedLocked counts identity's first refusal in record, under reason.
-func (m *sessionRelays) refusedLocked(record *relayRecord, identity *relayIdentity, reason string) {
+// refusedLocked counts identity's first refusal in record, under reason, of the copy whose delivery
+// count is delivered.
+func (m *sessionRelays) refusedLocked(record *relayRecord, identity *relayIdentity, reason string, delivered uint64) {
 	if identity.refused {
 		return
 	}
 	identity.refused = true
-	m.outcomes().refused(identity.delivery(record), reason)
+	m.outcomes().refused(identity.delivery(record, delivered), reason)
 }
 
 // refuse counts the relay's refusal of msg, a message of the stream streamID that run did not
@@ -699,9 +706,9 @@ func (m *sessionRelays) refuse(run *relayRun, streamID string, msg bus.SessionMe
 		identity.storedAt = msg.StoredAt
 	}
 	if identity.subject == "" {
-		identity.subject, identity.role, identity.delivered = msg.Subject, role, msg.Delivered
+		identity.subject, identity.role = msg.Subject, role
 	}
-	m.refusedLocked(record, identity, reason)
+	m.refusedLocked(record, identity, reason, msg.Delivered)
 	if acked {
 		m.settleLocked(record, identity)
 	}
@@ -719,10 +726,10 @@ func (m *sessionRelays) forgottenLocked(token string, frame *relayFrame) {
 	if m.forgotten == nil {
 		m.forgotten = map[string]relayReceipt{}
 	}
-	m.forgotten[token] = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity}
+	m.forgotten[token] = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity, delivered: frame.delivered}
 	identity.forgotten = append(identity.forgotten, token)
 	if notice := frame.noticeToken(); notice != "" {
-		m.forgotten[notice] = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity, notice: true}
+		m.forgotten[notice] = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity, delivered: frame.delivered, notice: true}
 		identity.forgotten = append(identity.forgotten, notice)
 	}
 	if drop := len(identity.forgotten) - relayForgottenTokensKept; drop > 0 {

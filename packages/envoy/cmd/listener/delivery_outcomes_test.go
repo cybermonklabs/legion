@@ -50,8 +50,8 @@ func refusalSeries(reason string) string {
 	return deliveryRefusalsMetric + `{reason="` + reason + `"}`
 }
 
-func expirySeries(reason string) string {
-	return deliveryExpiriesMetric + `{reason="` + reason + `"}`
+func expirySeries[R ~string](reason R) string {
+	return deliveryExpiriesMetric + `{reason="` + string(reason) + `"}`
 }
 
 func owedSeries(state string) string {
@@ -2152,12 +2152,12 @@ func (r *floorRig) frame(streamID string, seq uint64) *relayFrame {
 	return frame
 }
 
-// reply counts the session's replies to frame, in order, as onReply does.
+// reply counts the session's replies to frame, in order, as onReply counts a reply to a live frame.
 func (r *floorRig) reply(frame *relayFrame, replies ...string) {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
 	for _, reply := range replies {
-		r.relays.replyCountedLocked(frame.relay, frame.identity, reply, false, "")
+		r.relays.replyCountedLocked(relayReceipt{sessionID: r.run.sessionID, relay: frame.relay, identity: frame.identity, delivered: frame.delivered}, reply, false, "")
 	}
 }
 
@@ -2711,11 +2711,11 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 0, outcomeSeries(outcomeDone): 0, outcomeSeries(outcomeNak): 0})
 		}},
 
-		"expiry/" + expiryKeptHour: {"a kept role copy dropped at its hour (keptRoleDroppedReport)", func(t *testing.T) {
+		"expiry/" + string(expiryKeptHour): {"a kept role copy dropped at its hour (keptRoleDroppedReport)", func(t *testing.T) {
 			met := keptHourRow(t)
 			requireCounts(t, met, outcomeCounts{expirySeries(expiryKeptHour): 1, outcomeSeries(outcomeExpired): 1})
 		}},
-		"expiry/" + expiryStreamRemoved: {"the presence observer's cycle (presenceObserver.cycle)", func(t *testing.T) {
+		"expiry/" + string(expiryStreamRemoved): {"the presence observer's cycle (presenceObserver.cycle)", func(t *testing.T) {
 			rig, _, frame := sentFrame(t)
 			if err := rig.harness.client.JS().PurgeStream(bus.Stream, natsgo.Context(testwait.Context(t))); err != nil {
 				t.Fatalf("purge the stream of the framed message %d: %v", frame.seq, err)
@@ -2725,7 +2725,7 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			observer.cycle(testwait.Context(t))
 			requireCounts(t, rig.met, outcomeCounts{expirySeries(expiryStreamRemoved): 1, outcomeSeries(outcomeExpired): 1})
 		}},
-		"expiry/" + expirySessionGone: {"a consumer the clean stop deleted (deleteConsumer)", func(t *testing.T) {
+		"expiry/" + string(expirySessionGone): {"a consumer the clean stop deleted (deleteConsumer)", func(t *testing.T) {
 			met := sessionGoneRow(t)
 			requireCounts(t, met, outcomeCounts{expirySeries(expirySessionGone): 2})
 		}},
@@ -3250,5 +3250,59 @@ func TestEachDeliveryOutcomeWritesOneLine(t *testing.T) {
 				t.Errorf("%s counted nothing beside its line", value)
 			}
 		})
+	}
+}
+
+// A reply's lines carry the delivery count of the copy the reply answers, the copy its token
+// names, whichever copy the relay framed last: copy 1's received, heard from its frame still live
+// once copy 2 went out, and copy 1's nak and done, heard through the token a forget kept
+// (forgottenLocked) once copy 2 went out, each name copy 1's count.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestALateReplyToAnEarlierCopyWritesThatCopysDeliveryCount(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "late-reply-lines", time.Hour)
+	rig := newFloorRig(presenceStart.Add(-time.Hour))
+	relays := rig.relays
+	relays.replyPrefix = "late.reply."
+	relays.frames = map[string]*relayFrame{}
+	const subject = "notifications.agent.ses_floor"
+	// sent records and counts a copy of the message at seq, framed at its delivered-th delivery
+	// under token, as publishFrame does.
+	sent := func(seq, delivered uint64, token string) {
+		frame := &relayFrame{run: rig.run, streamID: floorStream, streamSeq: seq, subject: subject, delivered: delivered, relay: rig.run.relay}
+		relays.framesMu.Lock()
+		relays.frameRecordedLocked(frame, bus.SessionMessage{Subject: subject, StreamSeq: seq, Delivered: delivered, StoredAt: presenceStoredAt(seq)})
+		relays.frames[token] = frame
+		relays.framesMu.Unlock()
+		relays.framePublished(frame)
+	}
+	forget := func(token string) {
+		relays.framesMu.Lock()
+		defer relays.framesMu.Unlock()
+		relays.forgottenLocked(token, relays.frames[token])
+		delete(relays.frames, token)
+	}
+	reply := func(token, word string) {
+		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + rig.run.sessionID + "." + token, Data: []byte(word)})
+	}
+	sent(7, 1, "live-1")
+	sent(7, 2, "live-2")
+	reply("live-1", bus.RelayReplyReceived)
+	sent(8, 1, "kept-1")
+	forget("kept-1")
+	sent(8, 2, "kept-2")
+	reply("kept-1", bus.RelayReplyNak)
+	reply("kept-1", bus.RelayReplyDone)
+
+	var got []string
+	for _, entry := range lines.Entries(t) {
+		if entry["event"] != "envoy.delivery" || entry["outcome"] == "sent" || entry["outcome"] == "redelivered" {
+			continue
+		}
+		got = append(got, fmt.Sprintf("%v %v at delivery %v", entry["stream_seq"], entry["outcome"], entry["delivery_count"]))
+	}
+	want := []string{"7 received at delivery 1", "8 nak at delivery 1", "8 received at delivery 1", "8 done at delivery 1"}
+	if !slices.Equal(got, want) {
+		t.Errorf("the replies to the first copies wrote %q, want %q", got, want)
 	}
 }

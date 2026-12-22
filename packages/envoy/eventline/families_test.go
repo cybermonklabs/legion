@@ -1,7 +1,6 @@
 package eventline_test
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/eventline"
@@ -40,22 +39,9 @@ func TestEachRowOfTheFamilyTableTakesItsSubjects(t *testing.T) {
 // A subject under no row of the family table is other: the CI lane, which is on a stream of its
 // own; a role lane, which the stream never stores; a subject a newer build adds to the deployed
 // stream; a family's own prefix with no token after it; and a subject outside the notifications
-// namespace. SubjectFamilies is every family SubjectFamily gives, in the table's order with other
-// last, and a fresh list at each call.
+// namespace.
 func TestASubjectOutsideTheTableIsOther(t *testing.T) {
 	t.Parallel()
-	want := []string{
-		"agent", "dispatch", "github", "slack", "legion", "ghostwispr", "whatsapp", "team",
-		"envoy_exceptions", "envoy_kept", "envoy_resume", "envoy_takeover", "other",
-	}
-	families := eventline.SubjectFamilies()
-	if !slices.Equal(families, want) {
-		t.Fatalf("SubjectFamilies() = %q, want %q", families, want)
-	}
-	families[0] = "changed"
-	if again := eventline.SubjectFamilies(); !slices.Equal(again, want) {
-		t.Errorf("SubjectFamilies() after a change to an earlier answer = %q, want %q", again, want)
-	}
 	for _, subject := range []string{
 		"notifications.ci.github.acme.widgets.pull.12",
 		"notifications.role.legion-infra-tester",

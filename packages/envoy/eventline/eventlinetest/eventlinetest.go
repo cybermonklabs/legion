@@ -15,6 +15,7 @@ import (
 
 // Lines is what a Log that Install installed has written: one JSON object a line.
 type Lines struct {
+	log *eventline.Log
 	mu  sync.Mutex
 	buf bytes.Buffer
 }
@@ -26,8 +27,10 @@ func (l *Lines) Write(p []byte) (int, error) {
 	return l.buf.Write(p)
 }
 
-// Bytes is a copy of everything written so far.
+// Bytes is a copy of everything written so far, every line written before the call among it: the
+// Log's writer has written its queue up to the call first.
 func (l *Lines) Bytes() []byte {
+	l.log.Flush()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return bytes.Clone(l.buf.Bytes())
@@ -55,13 +58,16 @@ func (l *Lines) Entries(t testing.TB) []map[string]any {
 }
 
 // Install installs, for t, a Log of program and replica that marks every markEvery, as Start
-// would, its first mark included, and answers the lines it writes. When t ends the Log's mark loop
-// has stopped and the Log installed before it is the process's again. A Log is the process's, so
-// t runs apart from every other test of its binary that writes lines.
+// would, its first mark included, and answers the lines it writes. When t ends the Log has ended,
+// its mark loop stopped and its queue written, and the Log installed before it is the process's
+// again. A Log is the process's, so t runs apart from every other test of its binary that writes
+// lines.
 func Install(t testing.TB, program eventline.Program, replica string, markEvery time.Duration, opts ...eventline.Option) *Lines {
 	t.Helper()
 	lines := &Lines{}
 	opts = append([]eventline.Option{eventline.MarkEvery(markEvery)}, opts...)
-	t.Cleanup(eventline.InstallForTest(program, replica, lines, opts...))
+	log, restore := eventline.InstallForTest(program, replica, lines, opts...)
+	lines.log = log
+	t.Cleanup(restore)
 	return lines
 }

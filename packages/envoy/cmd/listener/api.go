@@ -1239,7 +1239,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 			if holder != targetSession {
-				answerRoleSend(ctx, w, r, d, record, charge, &item, sender, request, targetSession, holder, keep)
+				// Where the send enters as a role send, its line comes first (roleSendCaller).
+				class, caller := roleSendCaller(r, d.dispatchPrincipal, item.SourceSession)
+				eventline.NewRoleSend(eventline.ViaSend, item.Role, class, caller).Write()
+				answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, keep)
 				return
 			}
 		}

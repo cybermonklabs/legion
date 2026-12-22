@@ -56,11 +56,12 @@ func githubSenderField(payload map[string]any, field string) string {
 // and RecordSuite take a delivery that names the record's pull request and answer what the
 // record's rules decided of it (cistore.Decision), or the error of a write that failed; RecordHeld
 // takes one that names no pull request and folds it into every record the store already holds of
-// its commit, answering those records' heads (cistore.Store.RecordHeld).
+// its commit, answering each of those records with what its rules decided and whether the write
+// changed it (cistore.Store.RecordHeld).
 type CIRecorder interface {
 	Record(context.Context, contracts.CIObservation) (cistore.Decision, error)
 	RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error)
-	RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error)
+	RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error)
 }
 
 // MergeStateObserver is told of each delivery the GitHub route published, as GitHub sent it
@@ -170,11 +171,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			http.Error(w, "invalid signature", http.StatusUnauthorized)
 			return
 		}
-		line := webhookLine{route: eventline.RouteGitHub, event: event, hook: r.Header.Get("X-GitHub-Hook-ID"), bodyBytes: len(body)}
+		line := &webhookLine{ResponseWriter: w, route: eventline.RouteGitHub, event: event, hook: r.Header.Get("X-GitHub-Hook-ID"), bodyBytes: len(body)}
+		w = line
 		defer line.write()
 		var payload map[string]any
 		if err := json.Unmarshal(body, &payload); err != nil {
-			line.refused = true
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
@@ -251,7 +252,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				if o.CheckName == "" {
 					decision, err := ci.RecordSuite(answer, o)
 					if err != nil {
-						line.refused = true
 						failures.deliveryFailed(w, "github ci suite record", err, failedOn{delivery: delivery, event: event})
 						return
 					}
@@ -265,7 +265,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				}
 				decision, err := ci.Record(answer, o)
 				if err != nil {
-					line.refused = true
 					failures.deliveryFailed(w, "github ci record", err, failedOn{delivery: delivery, event: event})
 					return
 				}
@@ -276,7 +275,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			// A copy's own github published line logs it; the outcome stays what the records make
 			// it, as for every CI kind but workflow_job and workflow_run (below).
 			if _, ok := publishCopy(); !ok {
-				line.refused = true
 				return
 			}
 			effect := "ignored"
@@ -293,12 +291,16 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// a check run, so a run that ends, or is rerun, after its pull request merges names none.
 		// It makes no record, and a finished default-branch Actions job is published below all the
 		// same.
-		var held []contracts.CIHead
+		changedHeld := 0
 		if o, ok := contracts.GithubCIUnattributed(event, payload, verdictAppID); ok && (o.CheckName == "" || githubVerdictKept(o, verdictAppID)) {
-			heads, err := ci.RecordHeld(answer, o)
-			for _, head := range heads {
+			records, err := ci.RecordHeld(answer, o)
+			for _, record := range records {
+				if !record.Changed {
+					continue
+				}
+				changedHeld++
 				recorded := o
-				recorded.Number = head.Number
+				recorded.Number = record.Number
 				logRecorded(recorded, true)
 			}
 			recordAction := "github ci record"
@@ -312,16 +314,12 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			if errors.Is(err, bus.ErrTooLarge) {
 				failures.logFailure(recordAction, err, on)
 			} else if err != nil {
-				line.refused = true
 				failures.deliveryFailed(w, recordAction, err, on)
 				return
 			}
-			// RecordHeld answers which records it changed, not what each one decided, so the line
-			// takes the delivery as a change of those records.
-			if len(heads) > 0 {
-				line.recorded(cistore.DecisionTransition, o.CheckName != "")
+			if decision, ok := heldDecision(records); ok {
+				line.recorded(decision, o.CheckName != "")
 			}
-			held = heads
 		}
 		trigger := mentionTrigger
 		if trigger == "" {
@@ -341,7 +339,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		carried := &deliveryBody{input: input, size: len(body)}
 		for _, item := range items {
 			if err := item.Validate(); err != nil {
-				line.refused = true
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
@@ -358,14 +355,12 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				err = publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, fields+carried.fields(item)))
 			}
 			if err != nil {
-				line.refused = true
 				failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, item.Topic})
 				return
 			}
 		}
 		copied, ok := publishCopy()
 		if !ok {
-			line.refused = true
 			return
 		}
 		// GitHub's lane goes first, the delivery's copy among it, so a CI-lane failure never holds
@@ -375,7 +370,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// contracts.GithubCIObservations reads check_run and check_suite alone.
 		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
 		if laneStored && !options.publishCILane(answer, w, failures, delivery, targetID, event, action, payload, body, line.published) {
-			line.refused = true
 			return
 		}
 		// A stored copy makes the outcome published only where the copy is the delivery's publish
@@ -385,11 +379,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		switch {
 		case len(items) > 0 || laneStored || (copied && copyIsThePublish(event)):
 			effect = "published"
-		case len(held) > 0:
+		case changedHeld > 0:
 			effect = "ci-recorded"
 		}
 		if effect == "ci-recorded" {
-			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", delivery, targetID, effect, len(held))
+			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", delivery, targetID, effect, changedHeld)
 		} else {
 			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)
 		}
@@ -401,7 +395,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		if options.mergeState != nil {
 			if err := options.mergeState.Observe(answer, event, payload); err != nil {
-				line.refused = true
 				failures.deliveryFailed(w, "github merge state record", err, failedOn{delivery: delivery, event: event})
 				return
 			}
@@ -460,6 +453,24 @@ func (l *webhookLine) recorded(decision cistore.Decision, checkRun bool) {
 	case cistore.DecisionRepeat:
 		l.observation = eventline.ObservationRedelivery
 	}
+}
+
+// heldDecision is the one decision a held write's records make of a delivery that names no pull
+// request (cistore.Store.RecordHeld), and false where the commit has no record that took it: new
+// where any record took the observation as new, otherwise a transition where any changed with it,
+// and otherwise a repeat, each record having held it already. So the delivery is stored where it
+// was new to or changed any record of its commit, and a redelivery only where it was none.
+func heldDecision(records []cistore.HeldRecord) (cistore.Decision, bool) {
+	decision := cistore.Decision("")
+	for _, record := range records {
+		switch {
+		case record.Decision == cistore.DecisionNew:
+			return cistore.DecisionNew, true
+		case record.Decision == cistore.DecisionTransition, decision == "":
+			decision = record.Decision
+		}
+	}
+	return decision, decision != ""
 }
 
 // mergeGroupFields is what a merge_group envelope's `github published` line writes after the

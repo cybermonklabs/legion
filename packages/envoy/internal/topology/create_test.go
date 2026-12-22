@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -149,30 +152,34 @@ func TestAConsumersLimitOfUnacknowledgedDeliveriesIsComparedWithItsRow(t *testin
 }
 
 // laggingMember answers the first info request of each subject in missing with the "not found"
-// error of its kind, as a member that has not applied the store's create does, and passes every
-// other request to the hub.
+// error of its kind, as a member that has not applied the store's create does, or every such
+// request where always, and passes every other request to the hub.
 type laggingMember struct {
 	reconcile.Requester
 	missing map[string]string
+	always  bool
 }
 
 func (l *laggingMember) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 	if answer, ok := l.missing[subject]; ok {
-		delete(l.missing, subject)
+		if !l.always {
+			delete(l.missing, subject)
+		}
 		return &nats.Msg{Subject: subject, Data: []byte(answer)}, nil
 	}
 	return l.Requester.RequestWithContext(ctx, subject, data)
 }
 
-// A "not found" answer to the first read of a stream and of a consumer that the hub holds at other
-// settings, as a lagging member gives, does not end CreateOnly: the create the hub refuses because
-// the store exists is followed by a second read, and CreateOnly returns each difference of the
-// store the hub holds and makes nothing.
-func TestCreateOnlyReadsAgainAStoreACreateFindsHeld(t *testing.T) {
-	t.Parallel()
-	_, url := testnats.Start(t)
-	conn := testnats.Connect(t, url)
-	t.Cleanup(conn.Close)
+// The "not found" answers a lagging member gives to the row's reads.
+const (
+	streamNotFound   = `{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`
+	consumerNotFound = `{"error":{"code":404,"err_code":10014,"description":"consumer not found"}}`
+)
+
+// holdAtOtherSettings makes, on the hub conn is connected to, the row's stream with twice its byte
+// limit and its consumer with twice its ack wait, and returns the row.
+func holdAtOtherSettings(t *testing.T, conn *nats.Conn) topology.Store {
+	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
@@ -188,9 +195,22 @@ func TestCreateOnlyReadsAgainAStoreACreateFindsHeld(t *testing.T) {
 	if _, err := js.AddConsumer(held.Name, &consumer, testnats.MaxWait(t)); err != nil {
 		t.Fatal(err)
 	}
+	return row
+}
+
+// A "not found" answer to the first read of a stream and of a consumer that the hub holds at other
+// settings, as a lagging member gives, does not end CreateOnly: the create the hub refuses because
+// the store exists is followed by a second read, and CreateOnly returns each difference of the
+// store the hub holds and makes nothing.
+func TestCreateOnlyReadsAgainAStoreACreateFindsHeld(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	row := holdAtOtherSettings(t, conn)
 	lagging := &laggingMember{Requester: conn, missing: map[string]string{
-		"$JS.API.STREAM.INFO.CREATE_ONLY":                      `{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`,
-		"$JS.API.CONSUMER.INFO.CREATE_ONLY.create-only-reader": `{"error":{"code":404,"err_code":10014,"description":"consumer not found"}}`,
+		"$JS.API.STREAM.INFO.CREATE_ONLY":                      streamNotFound,
+		"$JS.API.CONSUMER.INFO.CREATE_ONLY.create-only-reader": consumerNotFound,
 	}}
 	changes, differences, err := reconcile.CreateOnly(testwait.Context(t), lagging, row)
 	if err != nil || len(changes) != 0 {
@@ -205,6 +225,44 @@ func TestCreateOnlyReadsAgainAStoreACreateFindsHeld(t *testing.T) {
 	}
 	if !fields["/max_bytes"] || !fields["create-only-reader/ack_wait"] || len(differences) != 2 {
 		t.Fatalf("CreateOnly found %v, want the held stream's max_bytes and the held consumer's ack_wait", differences)
+	}
+}
+
+// A store the hub holds that a lagging member answers "not found" at both reads, the first and the
+// one after the create the hub refused because the store exists, ends CreateOnly with an error that
+// holds no answer, and each read writes the line of its "not found" answer, the second's included.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestASecondReadThatFindsNoStoreWritesItsLine(t *testing.T) {
+	for _, row := range []struct {
+		name, subject, answer, family string
+		code                          float64
+	}{
+		{"the stream", "$JS.API.STREAM.INFO.CREATE_ONLY", streamNotFound, "STREAM.INFO", 10059},
+		{"the consumer", "$JS.API.CONSUMER.INFO.CREATE_ONLY.create-only-reader", consumerNotFound, "CONSUMER.INFO", 10014},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, url := testnats.Start(t)
+			conn := testnats.Connect(t, url)
+			t.Cleanup(conn.Close)
+			store := holdAtOtherSettings(t, conn)
+			lines := eventlinetest.Install(t, eventline.Listener, "replica-a", time.Hour)
+			lagging := &laggingMember{Requester: conn, missing: map[string]string{row.subject: row.answer}, always: true}
+			changes, _, err := reconcile.CreateOnly(testwait.Context(t), lagging, store)
+			var answer *reconcile.APIError
+			if err == nil || errors.As(err, &answer) || len(changes) != 0 {
+				t.Fatalf("CreateOnly, whose second read of %s found none, made %v and ended with %v, want nothing made and an error that holds no answer", row.name, changes, err)
+			}
+			var codes []float64
+			for _, line := range lines.Entries(t) {
+				if line["event"] == "envoy.jetstream_api_error" && line["family"] == row.family && line["caller"] == "CreateOnly" {
+					codes = append(codes, line["code"].(float64))
+				}
+			}
+			if want := []float64{row.code, row.code}; !slices.Equal(codes, want) {
+				t.Fatalf("CreateOnly wrote the %s lines with the codes %v, want %v: the first read's and the second's", row.family, codes, want)
+			}
+		})
 	}
 }
 

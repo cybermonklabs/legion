@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -63,16 +64,38 @@ func main() {
 		slog.Error("dispatch: read the build's settings", "error", err)
 		os.Exit(1)
 	}
+	if len(os.Args) > 1 {
+		os.Exit(runCommand(os.Args[1:], marks))
+	}
 	startup := prepareStartup()
 	startup.intakeLimits = limits
-	// The host name, the pod's, is the name the rate reading, the document sockets and the
-	// outbox's holds give this process; its registry instance exists only once NATS is connected.
+	startLines(marks)
+	defer eventline.Stop()
+	runDispatch(startup)
+}
+
+// runCommand runs the subcommand args names in place of the server. redeliver-webhooks, the one
+// subcommand that connects to NATS, starts the process's Log first, as the server does, so its
+// JetStream answers' lines are written, and stops it before the process exits, so none it queued
+// is lost; every other subcommand writes no line.
+func runCommand(args []string, marks []eventline.Option) int {
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	if args[0] == "redeliver-webhooks" {
+		startLines(marks)
+		defer eventline.Stop()
+	}
+	return runSubcommand(context.Background(), args, processSettings(), os.Stdout, os.Stderr)
+}
+
+// startLines starts the process's Log (eventline.Start), named by the host name, the pod's: the
+// name the rate reading, the document sockets and the outbox's holds give this process, since its
+// registry instance exists only once NATS is connected.
+func startLines(marks []eventline.Option) {
 	replica, err := os.Hostname()
 	if err != nil {
 		slog.Warn("dispatch: the event lines name no replica: the host name could not be read", "error", err)
 	}
 	eventline.Start(eventline.Dispatch, replica, marks...)
-	runDispatch(startup)
 }
 
 // runDispatch serves Dispatch from startup, the state prepareStartup resolved, until it stops:

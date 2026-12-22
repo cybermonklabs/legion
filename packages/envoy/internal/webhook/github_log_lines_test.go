@@ -946,7 +946,7 @@ func (r *failNthCIRecorder) RecordSuite(ctx context.Context, o contracts.CIObser
 	return r.Record(ctx, o)
 }
 
-func (r *failNthCIRecorder) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
+func (r *failNthCIRecorder) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
 	return nil, nil
 }
 

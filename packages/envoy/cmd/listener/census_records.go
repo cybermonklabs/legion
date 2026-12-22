@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -67,7 +68,10 @@ func listenerCensusProcessRecordInterval() time.Duration {
 // pairings is the relay sockets' pairing counter, one for the process and apart from the record
 // sequence. A nil censusRecords writes nothing: a handler a test builds with no writer.
 type censusRecords struct {
-	logger   *logging.Logger
+	// handler is the listener logger's handler, with its machine_id and instance, which the
+	// eventline Log's writer writes each record through (eventline.Hand), so no record waits for
+	// standard error.
+	handler  slog.Handler
 	process  *metrics.ProcessIdentity
 	replica  string
 	pairings atomic.Uint64
@@ -80,23 +84,28 @@ type censusRecords struct {
 // newCensusRecords is the writer of the census records of process on logger, naming replica, with
 // the process-record ticker started at every interval.
 func newCensusRecords(logger *logging.Logger, process *metrics.ProcessIdentity, replica string, interval time.Duration) *censusRecords {
-	c := &censusRecords{logger: logger, process: process, replica: replica, hooks: startCensusRecordHooks(logger),
+	c := &censusRecords{handler: logger.Slog().Handler(), process: process, replica: replica, hooks: startCensusRecordHooks(logger),
 		stop: make(chan struct{}), ticked: make(chan struct{})}
 	go c.tick(interval)
 	return c
 }
 
-// write issues the next record sequence number and only then writes the record of kind with
-// attrs, after the keys every record carries.
+// write issues the next record sequence number and only then hands the record of kind with attrs,
+// after the keys every record carries, to be written.
 func (c *censusRecords) write(kind string, attrs ...slog.Attr) {
 	stamp := c.process.Issue()
-	c.logger.Info(censusRecordMessage, append([]slog.Attr{
+	now := time.Now()
+	record := slog.NewRecord(now, slog.LevelInfo, censusRecordMessage, 0)
+	record.AddAttrs(
+		slog.String("ts", now.UTC().Format(time.RFC3339Nano)),
 		slog.String("kind", kind),
 		slog.Uint64("record_seq", stamp.Sequence()),
 		slog.String("replica", c.replica),
 		slog.String("lifetime_id", stamp.Lifetime()),
 		slog.String("lifetime_start", stamp.Start().Format(time.RFC3339Nano)),
-	}, attrs...)...)
+	)
+	record.AddAttrs(attrs...)
+	eventline.Hand(c.handler, record)
 }
 
 // tick writes a process record at every interval until stop.
@@ -295,7 +304,7 @@ func noteRegistrationAnswer(w http.ResponseWriter, value any) {
 		note.refusalCode, note.refusalFields = answer.Code, answer.Expected
 	case listenerwire.EdgeRefusal:
 		note.refusalCode, note.refusalFields = answer.Reason, answer.Expected
-	case *deliveryRefusal:
-		note.refusalCode = string(answer.Reason)
+	case listenerwire.DeliveryRefusal:
+		note.refusalCode = answer.Reason
 	}
 }

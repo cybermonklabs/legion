@@ -1506,12 +1506,16 @@ func mentionWord(ch rune) bool {
 	return false
 }
 
-// SlackKind is a Slack event's kind: `mention` for an app_mention, and `message` for every other
-// event. Its subjects end in it (SlackSubject) and its payload names it, so both read one
-// function.
+// SlackKind is a Slack event's kind (SlackKindOf its event's type). Its subjects end in it
+// (SlackSubject) and its payload names it, so both read one function.
 func SlackKind(body map[string]any) string {
-	event := mapValue(body["event"])
-	if stringValue(event["type"]) == "app_mention" {
+	return SlackKindOf(stringValue(mapValue(body["event"])["type"]))
+}
+
+// SlackKindOf is the kind of a Slack event of type eventType: `mention` for an app_mention, and
+// `message` for every other event.
+func SlackKindOf(eventType string) string {
+	if eventType == "app_mention" {
 		return "mention"
 	}
 	return "message"

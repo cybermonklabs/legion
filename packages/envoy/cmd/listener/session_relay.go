@@ -3253,6 +3253,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		// gives back a frame whose copy did not store, so a redelivery marks the entry and a move
 		// or a restart before the session's next frame still sends the mark.
 		verdict := m.edgeWithholds(sessionID, msg)
+		// The message's role, empty for a message of no role and for one whose role no read can
+		// tell (readRoleFrame): the recipient its delivery lines name, and what takeOverRead judges.
+		read, _ := readRoleFrame(msg.Data)
 		switch verdict.action {
 		case frameHold:
 			// A frame of a session this replica admitted no registration of is left
@@ -3271,19 +3274,19 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			gap, owed = true, mark
 			// The relay's refusal of the message, counted once in its relay under the verdict's
 			// reason; acknowledged, the message is settled.
-			m.refuse(run, streamID, msg, messageRole(msg.Data), verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			m.refuse(run, streamID, msg, read.role, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
 			continue
 		case frameDrop:
 			m.endGiveBacks(sessionID, verdict)
-			m.refuse(run, streamID, msg, messageRole(msg.Data), verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			m.refuse(run, streamID, msg, read.role, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
 			continue
 		}
 		// A role message whose role another session holds, or none does, is copied to the role's
-		// kept lane rather than sent (takeOverFrame); a gap the restart named stays on the next
+		// kept lane rather than sent (takeOverRead); a gap the restart named stays on the next
 		// frame this run sends. A message it ended, copied and acknowledged, was not sent to the
 		// session, so a refusal of it the relay holds ends with its line there (endRefusal); one it
 		// gave back for a retry, or whose acknowledgement failed, comes back and keeps its refusals.
-		taken := m.takeOverFrame(ctx, sessionID, msg, nil)
+		taken := m.takeOverRead(ctx, sessionID, msg, read, nil)
 		if taken.handled {
 			if taken.ended {
 				m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndKeptLane)
@@ -3299,7 +3302,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 		}
 		m.endGiveBacks(sessionID, verdict)
-		if err := m.publishFrame(ctx, run, msg, taken.role, streamID, gap, gapReason, owed); err != nil {
+		if err := m.publishFrame(ctx, run, msg, read.role, streamID, gap, gapReason, owed); err != nil {
 			if ctx.Err() != nil {
 				return relayEnded
 			}
@@ -3920,7 +3923,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	live := frame != nil
 	var receipt relayReceipt
 	if live {
-		receipt = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: frame.identity, notice: notice}
+		receipt = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: frame.identity, delivered: frame.delivered, notice: notice}
 	} else {
 		var known bool
 		if receipt, known = m.forgotten[token]; !known {
@@ -3986,7 +3989,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	if receipt.notice && (withheld || reply != bus.RelayReplyNak) {
 		withheld, reason = true, refusalTooLarge
 	}
-	m.replyCountedLocked(receipt.relay, receipt.identity, reply, withheld, reason)
+	m.replyCountedLocked(receipt, reply, withheld, reason)
 	if !live {
 		m.framesMu.Unlock()
 		return

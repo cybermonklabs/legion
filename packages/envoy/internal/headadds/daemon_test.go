@@ -1,3 +1,5 @@
+//go:build headadds
+
 package headadds
 
 import (

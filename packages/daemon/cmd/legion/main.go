@@ -622,6 +622,7 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 	// Start in one process panics. The replica is the project, which every line the daemon logs
 	// about itself names, since one daemon serves a project.
 	eventline.Start(eventline.Daemon, cfg.Project)
+	defer eventline.Stop()
 	if err := daemon.Run(ctx, cfg, log, inherited, dispatchRelease()); err != nil {
 		printRefusal(stderr, "legion start", err)
 		return 1

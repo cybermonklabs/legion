@@ -31,31 +31,32 @@ const (
 	presenceBacklogMetric   = "envoy_session_delivery_presence_backlog"
 )
 
-// The outcomes envoy_session_delivery_outcomes_total counts, each written at 0 from the start.
+// The outcomes envoy_session_delivery_outcomes_total counts, each written at 0 from the start, by
+// the names their lines give them (eventline.DeliveryResult; an expiry's line writes expired).
 const (
 	// outcomeSent: a frame a session relay published, once for each copy; a connection probe is no
 	// frame of a relay and counts nothing.
-	outcomeSent = "sent"
+	outcomeSent = string(eventline.DeliverySent)
 	// outcomeReceived: the relay's first receipt of a message above its stream's boundary H:
 	// the delivered count.
-	outcomeReceived = "received"
+	outcomeReceived = string(eventline.DeliveryReceived)
 	// outcomeDone: the relay's first completion of a message by the session.
-	outcomeDone = "done"
+	outcomeDone = string(eventline.DeliveryDone)
 	// outcomeNak: a session's nak of a frame.
-	outcomeNak = "nak"
+	outcomeNak = string(eventline.DeliveryNak)
 	// outcomeRedelivered: a copy of an identity the relay sent before, with delivery count above 1,
 	// or at or below its stream's prior-delivered position; the copy after a session nak is excluded.
-	outcomeRedelivered = "redelivered"
+	outcomeRedelivered = string(eventline.DeliveryRedelivered)
 	// outcomeRefused: the relay's first refusal of a message, by its reason
 	// (envoy_session_delivery_refusals_total).
-	outcomeRefused = "refused"
+	outcomeRefused = string(eventline.DeliveryRefused)
 	// outcomeExpired: an owed copy the delivery path dropped, by its reason
 	// (envoy_session_delivery_expiries_total).
 	outcomeExpired = "expired"
 	// outcomeDeadLetter: a kept role copy that ended with a dead letter stored for its sender.
-	outcomeDeadLetter = "dead_letter"
+	outcomeDeadLetter = string(eventline.DeliveryDeadLetter)
 	// outcomeGap: a notice to a session that messages may be missing.
-	outcomeGap = "gap"
+	outcomeGap = string(eventline.DeliveryGap)
 )
 
 // deliveryOutcomeValues is the fixed list of envoy_session_delivery_outcomes_total's outcome label.
@@ -69,19 +70,19 @@ const refusalTooLarge = "too_large"
 // a frame too large to relay, and each verdict the edge withholds a frame for (edgeFrameVerdict).
 var deliveryRefusalReasons = []string{refusalTooLarge, withheldNotInProject, withheldProjectNotHeld, withheldAmbiguousKey, withheldPrototypeKey, withheldDispatchProjectUnread, withheldAnswerUnknown}
 
-// The reasons envoy_session_delivery_expiries_total counts an expiry by.
+// The reasons envoy_session_delivery_expiries_total counts an expiry by, its line's reasons.
 const (
 	// expiryKeptHour: a kept role copy dropped at the end of its keep window (keptRoleDroppedReport).
-	expiryKeptHour = "kept_hour"
+	expiryKeptHour = eventline.ExpiredKeptHour
 	// expiryStreamRemoved: a framed copy the stream removed before the session completed it.
-	expiryStreamRemoved = "stream_removed"
+	expiryStreamRemoved = eventline.ExpiredStreamRemoved
 	// expirySessionGone: the messages a session's consumer still owed when a delete took it
 	// (sessionDelivery.tryDelete).
-	expirySessionGone = "session_gone"
+	expirySessionGone = eventline.ExpiredSessionGone
 )
 
 // deliveryExpiryReasons is the fixed list of envoy_session_delivery_expiries_total's reason label.
-var deliveryExpiryReasons = []string{expiryKeptHour, expiryStreamRemoved, expirySessionGone}
+var deliveryExpiryReasons = []string{string(expiryKeptHour), string(expiryStreamRemoved), string(expirySessionGone)}
 
 // The states envoy_session_delivery_owed_oldest_seconds reads the oldest owed message by: the
 // state of the session it is owed to (session.SessionRegistry.Lookup). A session past its gone
@@ -175,112 +176,88 @@ func (d countedDelivery) write(outcome eventline.DeliveryOutcome) {
 	eventline.NewDelivery(d.streamSeq, d.subject, kind, recipient, outcome, d.deliveryCount).Write()
 }
 
+// count counts n messages of outcome: an expiry under outcomeExpired and under its reason, every
+// other outcome under its own name. A nil deliveryOutcomes counts nothing.
+func (o *deliveryOutcomes) count(outcome eventline.DeliveryOutcome, n uint64) {
+	if o == nil {
+		return
+	}
+	switch outcome := outcome.(type) {
+	case eventline.ExpiryReason:
+		o.outcomes.Add(int64(n), outcomeExpired)
+		o.expiries.Add(int64(n), string(outcome))
+	case eventline.DeliveryResult:
+		o.outcomes.Add(int64(n), string(outcome))
+	}
+}
+
+// one writes d's line of outcome and counts it.
+func (o *deliveryOutcomes) one(d countedDelivery, outcome eventline.DeliveryOutcome) {
+	d.write(outcome)
+	o.count(outcome, 1)
+}
+
+// many writes the line of n messages owed to session that came to outcome at once, and counts
+// them.
+func (o *deliveryOutcomes) many(session string, n uint64, outcome eventline.DeliveryOutcome) {
+	eventline.NewDeliveries(session, n, outcome).Write()
+	o.count(outcome, n)
+}
+
 // sent counts d, one copy a relay published, and redelivered beside it when the relay classified
 // it as a repeat by stored identity, server delivery count or that stream's prior-delivered
 // position.
 func (o *deliveryOutcomes) sent(d countedDelivery, redelivered bool) {
-	d.write(eventline.DeliverySent)
+	o.one(d, eventline.DeliverySent)
 	if redelivered {
-		d.write(eventline.DeliveryRedelivered)
-	}
-	if o == nil {
-		return
-	}
-	o.outcomes.Inc(outcomeSent)
-	if redelivered {
-		o.outcomes.Inc(outcomeRedelivered)
+		o.one(d, eventline.DeliveryRedelivered)
 	}
 }
 
 // received counts a relay's first receipt of d: as a receipt after a hand-over where its sequence
 // is at or below that stream's boundary, which no line names, and as received otherwise.
 func (o *deliveryOutcomes) received(d countedDelivery, handover bool) {
-	if handover {
-		if o != nil {
-			o.handovers.Inc()
-		}
-		return
-	}
-	d.write(eventline.DeliveryReceived)
-	if o != nil {
-		o.outcomes.Inc(outcomeReceived)
+	if !handover {
+		o.one(d, eventline.DeliveryReceived)
+	} else if o != nil {
+		o.handovers.Inc()
 	}
 }
 
 // done counts a relay's first completion of d by its session.
-func (o *deliveryOutcomes) done(d countedDelivery) {
-	d.write(eventline.DeliveryDone)
-	if o != nil {
-		o.outcomes.Inc(outcomeDone)
-	}
-}
+func (o *deliveryOutcomes) done(d countedDelivery) { o.one(d, eventline.DeliveryDone) }
 
 // nak counts a session's nak of d.
-func (o *deliveryOutcomes) nak(d countedDelivery) {
-	d.write(eventline.DeliveryNak)
-	if o != nil {
-		o.outcomes.Inc(outcomeNak)
-	}
-}
+func (o *deliveryOutcomes) nak(d countedDelivery) { o.one(d, eventline.DeliveryNak) }
 
 // nakOf counts a session's nak of a copy its relay holds no identity of, which names no message:
 // one message of session.
-func (o *deliveryOutcomes) nakOf(session string) {
-	eventline.NewDeliveries(session, 1, eventline.DeliveryNak).Write()
-	if o != nil {
-		o.outcomes.Inc(outcomeNak)
-	}
-}
+func (o *deliveryOutcomes) nakOf(session string) { o.many(session, 1, eventline.DeliveryNak) }
 
 // refused counts a relay's first refusal of d, under reason.
 func (o *deliveryOutcomes) refused(d countedDelivery, reason string) {
-	d.write(eventline.DeliveryRefused)
-	if o == nil {
-		return
+	o.one(d, eventline.DeliveryRefused)
+	if o != nil {
+		o.refusals.Inc(reason)
 	}
-	o.outcomes.Inc(outcomeRefused)
-	o.refusals.Inc(reason)
 }
 
 // expired counts n messages owed to session that the delivery path dropped at once, under reason:
 // one line of the n messages.
 func (o *deliveryOutcomes) expired(session string, reason eventline.ExpiryReason, n uint64) {
-	if n == 0 {
-		return
+	if n > 0 {
+		o.many(session, n, reason)
 	}
-	eventline.NewDeliveries(session, n, reason).Write()
-	if o == nil {
-		return
-	}
-	o.outcomes.Add(int64(n), outcomeExpired)
-	o.expiries.Add(int64(n), string(reason))
 }
 
 // keptExpired counts d, a kept role copy dropped at the end of its keep window.
-func (o *deliveryOutcomes) keptExpired(d countedDelivery) {
-	d.write(eventline.ExpiredKeptHour)
-	if o == nil {
-		return
-	}
-	o.outcomes.Inc(outcomeExpired)
-	o.expiries.Inc(expiryKeptHour)
-}
+func (o *deliveryOutcomes) keptExpired(d countedDelivery) { o.one(d, expiryKeptHour) }
 
 // deadLetter counts d, a kept role copy that ended with a dead letter stored for its sender.
-func (o *deliveryOutcomes) deadLetter(d countedDelivery) {
-	d.write(eventline.DeliveryDeadLetter)
-	if o != nil {
-		o.outcomes.Inc(outcomeDeadLetter)
-	}
-}
+func (o *deliveryOutcomes) deadLetter(d countedDelivery) { o.one(d, eventline.DeliveryDeadLetter) }
 
 // gap counts one notice to session that messages may be missing, which names no message: one.
-func (o *deliveryOutcomes) gap(session string) {
-	eventline.NewDeliveries(session, 1, eventline.DeliveryGap).Write()
-	if o != nil {
-		o.outcomes.Inc(outcomeGap)
-	}
-}
+func (o *deliveryOutcomes) gap(session string) { o.many(session, 1, eventline.DeliveryGap) }
 
 // relayEnded counts the open receipts of a relay the finisher ended.
 func (o *deliveryOutcomes) relayEnded(open int) {

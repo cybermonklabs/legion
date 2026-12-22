@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/eventline"
@@ -38,6 +40,7 @@ func TestAProcessCopy(t *testing.T) {
 		log := eventline.Start(eventline.Daemon, "replica-copy")
 		eventline.NewSessionStart("ses_copy").Write()
 		fmt.Printf("lifetime %s %s\n", log.LifetimeID(), log.LifetimeStart().Format(time.RFC3339Nano))
+		eventline.Stop()
 	case "start twice":
 		eventline.Start(eventline.Daemon, "replica-copy")
 		defer func() { fmt.Printf("second Start: %v\n", recover()) }()
@@ -49,6 +52,7 @@ func TestAProcessCopy(t *testing.T) {
 		eventline.Start(eventline.Listener, "replica-copy", eventline.AwaitRolesHeld())
 		writeEachLine()
 		eventline.RegisterRolesHeld(func() int { return 2 })
+		eventline.Stop()
 	default:
 		t.Fatalf("%s=%q names no role of a copy", copyRole, role)
 	}
@@ -378,4 +382,282 @@ func TestEachLineIsOneJSONObjectInCloudLoggingsForm(t *testing.T) {
 	if got := len(lines.Entries(t)); got != len(kinds)+1 {
 		t.Errorf("%d lines, want the mark and one of each kind, %d", got, len(kinds)+1)
 	}
+}
+
+// heldOutput is a Log's output that takes nothing while hold holds it: every write waits until
+// the hold's release, as a write to a standard error that takes nothing does.
+type heldOutput struct {
+	mu      sync.Mutex
+	text    bytes.Buffer
+	held    chan struct{}
+	waiting chan struct{}
+}
+
+func (o *heldOutput) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	held, waiting := o.held, o.waiting
+	o.waiting = nil
+	o.mu.Unlock()
+	if held != nil {
+		if waiting != nil {
+			close(waiting)
+		}
+		<-held
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.text.Write(p)
+}
+
+// hold makes every later write wait until release, and answers the channel closed once the first
+// of them waits.
+func (o *heldOutput) hold() (waiting <-chan struct{}, release func()) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	held, first := make(chan struct{}), make(chan struct{})
+	o.held, o.waiting = held, first
+	var once sync.Once
+	return first, func() { once.Do(func() { close(held) }) }
+}
+
+func (o *heldOutput) String() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.text.String()
+}
+
+// within fails t unless done is closed within five seconds.
+func within(t *testing.T, what string, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("five seconds passed before %s", what)
+	}
+}
+
+// sessionsAndLines is each line's session, or its event where it names none, and its number, in
+// the order the output took them.
+func sessionsAndLines(entries []map[string]any) []string {
+	got := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		name, ok := entry["session"]
+		if !ok {
+			name = entry["event"]
+		}
+		got = append(got, fmt.Sprintf("%v %v", name, entry["line"]))
+	}
+	return got
+}
+
+// A write waits for no output: while the Log's output takes nothing, each write returns at once,
+// and the lines take the next numbers in the order they were written, in which the output takes
+// them once it takes lines again.
+//
+//nolint:paralleltest // eventline.InstallForTest replaces the process's Log.
+func TestAWriteWaitsForNoOutputAndTheNextLinesTakeLaterNumbers(t *testing.T) {
+	output := &heldOutput{}
+	log, restore := eventline.InstallForTest(eventline.Dispatch, "replica-a", output, eventline.MarkEvery(time.Hour))
+	t.Cleanup(restore)
+	log.Flush()
+	waiting, release := output.hold()
+	t.Cleanup(release)
+	wrote := make(chan struct{})
+	go func() {
+		defer close(wrote)
+		for _, session := range []string{"ses_1", "ses_2", "ses_3"} {
+			eventline.NewSessionStart(session).Write()
+		}
+	}()
+	within(t, "three writes returned while the output took nothing; want each to return at once", wrote)
+	within(t, "the Log's writer wrote to the output", waiting)
+	release()
+	log.Flush()
+	want := []string{"envoy.mark 1", "ses_1 2", "ses_2 3", "ses_3 4"}
+	if got := sessionsAndLines(decodeLines(t, output.String())); !slices.Equal(got, want) {
+		t.Fatalf("the output took %q; want %q", got, want)
+	}
+}
+
+// A line the full queue has no room for is lost, and its number is a gap: while the output takes
+// nothing, the queue holds the 4096 lines written after the one the writer waits to write, every
+// later line is dropped with its number issued, and the first line written once the output takes
+// lines again takes the number after the dropped ones.
+//
+//nolint:paralleltest // eventline.InstallForTest replaces the process's Log.
+func TestALineTheFullQueueHasNoRoomForIsLostAsAGap(t *testing.T) {
+	const queueLength, dropped = 4096, 3
+	output := &heldOutput{}
+	log, restore := eventline.InstallForTest(eventline.Dispatch, "replica-a", output, eventline.MarkEvery(time.Hour))
+	t.Cleanup(restore)
+	log.Flush()
+	waiting, release := output.hold()
+	t.Cleanup(release)
+	wrote := make(chan struct{})
+	go func() {
+		defer close(wrote)
+		eventline.NewSessionStart("ses_written").Write()
+		<-waiting
+		for i := range queueLength + dropped {
+			eventline.NewSessionStart(fmt.Sprintf("ses_%d", i)).Write()
+		}
+	}()
+	within(t, "the writes returned while the output took nothing; want each to return at once", wrote)
+	release()
+	log.Flush()
+	eventline.NewSessionStart("ses_after").Write()
+	log.Flush()
+	entries := decodeLines(t, output.String())
+	var numbers []float64
+	sessions := map[string]float64{}
+	for _, entry := range entries {
+		numbers = append(numbers, number(entry, "line"))
+		if session, ok := entry["session"].(string); ok {
+			sessions[session] = number(entry, "line")
+		}
+	}
+	var want []float64
+	for line := 1; line <= 2+queueLength; line++ {
+		want = append(want, float64(line))
+	}
+	want = append(want, 2+queueLength+dropped+1)
+	if !slices.Equal(numbers, want) {
+		t.Fatalf("the output took %d lines numbered %v ... %v; want 1 to %d, then %v after a gap of %d", len(numbers),
+			numbers[:min(3, len(numbers))], numbers[max(0, len(numbers)-3):], 2+queueLength, 2+queueLength+dropped+1, dropped)
+	}
+	for i := queueLength; i < queueLength+dropped; i++ {
+		if line, ok := sessions[fmt.Sprintf("ses_%d", i)]; ok {
+			t.Errorf("the dropped line of ses_%d was written as line %v", i, line)
+		}
+	}
+	if sessions["ses_after"] != 2+queueLength+dropped+1 {
+		t.Errorf("the line written after the release is line %v; want %d, after the dropped lines' numbers", sessions["ses_after"], 2+queueLength+dropped+1)
+	}
+}
+
+// A stop writes what was queued before it: it waits for an output that takes lines again, and it
+// waits no longer than 5 seconds for one that takes nothing. A line written after it is still
+// written, in its turn, since a program can write one between its stop and its exit.
+//
+//nolint:paralleltest // eventline.InstallForTest replaces the process's Log.
+func TestAStopWritesWhatWasQueuedWithinItsBound(t *testing.T) {
+	t.Run("an output that takes lines again", func(t *testing.T) {
+		output := &heldOutput{}
+		log, restore := eventline.InstallForTest(eventline.Daemon, "replica-a", output, eventline.MarkEvery(time.Hour))
+		t.Cleanup(restore)
+		log.Flush()
+		waiting, release := output.hold()
+		t.Cleanup(release)
+		for i := range 100 {
+			eventline.NewSessionStart(fmt.Sprintf("ses_%d", i)).Write()
+		}
+		within(t, "the Log's writer wrote to the output", waiting)
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			eventline.Stop()
+		}()
+		select {
+		case <-stopped:
+			t.Fatal("the stop returned while the output held the first queued line; want it to wait")
+		case <-time.After(50 * time.Millisecond):
+		}
+		release()
+		within(t, "the stop returned", stopped)
+		entries := decodeLines(t, output.String())
+		if len(entries) != 101 || number(entries[100], "line") != 101 || entries[100]["session"] != "ses_99" {
+			t.Fatalf("after the stop the output holds %d lines, the last %v; want the mark and the 100 queued lines, ses_99 at 101", len(entries), entries[len(entries)-1])
+		}
+		eventline.NewSessionStart("ses_after_stop").Write()
+		log.Flush()
+		if after := decodeLines(t, output.String()); len(after) != 102 || after[101]["session"] != "ses_after_stop" || number(after[101], "line") != 102 {
+			t.Errorf("after a line written after the stop the output holds %v; want that line as line 102", after[100:])
+		}
+	})
+	t.Run("an output that takes nothing", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			output := &heldOutput{}
+			log, restore := eventline.InstallForTest(eventline.Daemon, "replica-a", output, eventline.MarkEvery(time.Hour))
+			defer restore()
+			log.Flush()
+			waiting, release := output.hold()
+			defer release()
+			eventline.NewSessionStart("ses_held").Write()
+			<-waiting
+			began := time.Now()
+			eventline.Stop()
+			if waited := time.Since(began); waited != 5*time.Second {
+				t.Errorf("the stop waited %v for an output that took nothing; want 5s", waited)
+			}
+		})
+	})
+}
+
+// A record handed to the Log waits for no output either: the Log's writer writes it through the
+// record's own handler, in its turn after the lines written before it. Before a Log is installed,
+// the handler writes it at once.
+//
+//nolint:paralleltest // eventline.InstallForTest replaces the process's Log.
+func TestARecordHandedToTheLogWaitsForNoOutput(t *testing.T) {
+	record := func(seq int) slog.Record {
+		r := slog.NewRecord(time.Now(), slog.LevelInfo, "a handed record", 0)
+		r.AddAttrs(slog.Int("record_seq", seq))
+		return r
+	}
+	t.Run("before a Log", func(t *testing.T) {
+		var text bytes.Buffer
+		eventline.Hand(slog.NewJSONHandler(&text, nil), record(1))
+		if !strings.Contains(text.String(), `"record_seq":1`) {
+			t.Fatalf("the handler wrote %q; want the record at once", text.String())
+		}
+	})
+	t.Run("with a Log whose output takes nothing", func(t *testing.T) {
+		output := &heldOutput{}
+		log, restore := eventline.InstallForTest(eventline.Listener, "replica-a", output, eventline.AwaitRolesHeld())
+		t.Cleanup(restore)
+		waiting, release := output.hold()
+		t.Cleanup(release)
+		handed := make(chan struct{})
+		go func() {
+			defer close(handed)
+			eventline.NewSessionStart("ses_before").Write()
+			eventline.Hand(slog.NewJSONHandler(output, nil), record(7))
+		}()
+		within(t, "the write and the hand returned while the output took nothing; want each to return at once", handed)
+		within(t, "the Log's writer wrote to the output", waiting)
+		release()
+		log.Flush()
+		entries := decodeLines(t, output.String())
+		if len(entries) != 2 || entries[0]["session"] != "ses_before" || entries[1]["msg"] != "a handed record" || entries[1]["record_seq"] != 7.0 {
+			t.Fatalf("the output took %v; want the line, then the handed record", entries)
+		}
+	})
+}
+
+// A Log whose start sets no interval marks every 60 seconds: at its start, and next 60 seconds
+// later, not a moment before.
+//
+//nolint:paralleltest // eventline.InstallForTest replaces the process's Log.
+func TestALogMarksEvery60SecondsUnlessItsStartSetsAnInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		output := &heldOutput{}
+		log, restore := eventline.InstallForTest(eventline.Daemon, "replica-a", output)
+		defer restore()
+		written := func() int {
+			synctest.Wait()
+			log.Flush()
+			return len(marks(decodeLines(t, output.String())))
+		}
+		if got := written(); got != 1 {
+			t.Fatalf("at its start the Log wrote %d marks; want 1", got)
+		}
+		time.Sleep(60*time.Second - time.Nanosecond)
+		if got := written(); got != 1 {
+			t.Fatalf("a nanosecond before 60 seconds the Log has written %d marks; want only its first", got)
+		}
+		time.Sleep(time.Nanosecond)
+		if got := written(); got != 2 {
+			t.Fatalf("at 60 seconds the Log has written %d marks; want its second", got)
+		}
+	})
 }

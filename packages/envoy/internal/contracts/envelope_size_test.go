@@ -41,7 +41,7 @@ func (c noCI) RecordSuite(context.Context, contracts.CIObservation) (cistore.Dec
 	return cistore.DecisionNew, nil
 }
 
-func (c noCI) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
+func (c noCI) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
 	c.t.Error("a pull request, review, push or workflow run recorded a CI observation onto a held record")
 	return nil, nil
 }

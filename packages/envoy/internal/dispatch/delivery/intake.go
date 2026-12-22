@@ -730,27 +730,32 @@ func consumerGenerationMetadata() map[string]string {
 // made, and nothing else calls deliver.
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
-	// notStored requests a delayed hand-back. Head and merge-group writes, a settlement's mark of
-	// its issues' check states, and a merged head's kept runs are capped (notStoredHandBack), and
-	// spent is such a write whose deliveries are spent, which the acknowledgement gives up.
-	// Authority failures follow the uncapped WARN/ERROR rule above. Every other path acknowledges.
-	notStored, spent := false, false
-	capped := func(handBack bool) { notStored, spent = handBack, !handBack }
+	// end is how the message is answered once its handling returns. Head and merge-group writes, a
+	// settlement's mark of its issues' check states, and a merged head's kept runs are capped
+	// (notStoredHandBack): handed back with a delay until their deliveries are spent, and then
+	// given up by the acknowledgement. Authority failures are handed back under the uncapped
+	// WARN/ERROR rule above. Every other path acknowledges.
+	end := deliverAcknowledge
+	capped := func(handBack bool) {
+		end = deliverGiveUp
+		if handBack {
+			end = deliverHandBack
+		}
+	}
 	defer func() {
 		if handling.Err() != nil {
 			in.tuning.log.Warn("dispatch delivery: the intake stopped before the event's handling finished; handing it back", "subject", msg.Subject)
 			d.handBack(msg)
 			return
 		}
-		if notStored {
+		switch end {
+		case deliverHandBack:
 			d.handBackOwn(msg, in.tuning.headWriteRedeliverAfter)
-			return
-		}
-		if spent {
+		case deliverGiveUp:
 			d.acknowledge(msg, eventline.AckGiveUp)
-			return
+		default:
+			d.acknowledge(msg, eventline.AckAck)
 		}
-		d.acknowledge(msg, eventline.AckAck)
 	}()
 	ctx, cancel := in.clock.WithTimeout(githubrate.WithCaller(handling, intakeCaller), in.tuning.messageTimeout)
 	defer cancel()
@@ -781,7 +786,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			"delivery_guid", envelope.SourceEventID))
 		return
 	case errors.Is(err, errGitHubAuthorityNotApplied):
-		notStored = true
+		end = deliverHandBack
 		in.logGitHubAuthorityHandBack(msg, err, envelope.SourceEventID)
 		return
 	case errors.Is(err, errCheckStatesNotMarked):
@@ -809,6 +814,17 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		in.tuning.log.Error("dispatch delivery: record event freshness", "error", err)
 	}
 }
+
+// deliverEnd is how deliver answers a message whose handling returned: an acknowledgement, a
+// hand-back after the head-write delay, or the acknowledgement that gives up a capped write whose
+// deliveries are spent.
+type deliverEnd int
+
+const (
+	deliverAcknowledge deliverEnd = iota
+	deliverHandBack
+	deliverGiveUp
+)
 
 // notStoredHandBack reports whether deliver hands msg back, an envelope whose write failed with
 // err (ErrHeadNotStored, errMergeGroupNotRecorded, errCheckStatesNotMarked, errPushNotHandedOver,

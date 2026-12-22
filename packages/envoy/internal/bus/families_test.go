@@ -24,8 +24,6 @@ import (
 // and team have no constant, and the stream's own subjects above name them.
 func TestEveryStoredSubjectPatternHasAFamily(t *testing.T) {
 	t.Parallel()
-	families := eventline.SubjectFamilies()
-	other := families[len(families)-1]
 	tails := []string{
 		"INFRA.ses_a",
 		"issue.INFRA.INFRA-12.comment.created",
@@ -46,7 +44,7 @@ func TestEveryStoredSubjectPatternHasAFamily(t *testing.T) {
 			subject := prefix + tail
 			forms := contracts.TopicForms(subject)
 			family := eventline.SubjectFamily(subject)
-			if family == other {
+			if family == eventline.OtherFamily {
 				t.Errorf("SubjectFamily(%q), under the stream subject %s, = %q, want a family of its own", subject, pattern, family)
 			}
 			for _, form := range forms {

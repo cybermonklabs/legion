@@ -2,8 +2,8 @@ package cistore
 
 import (
 	"errors"
-	"fmt"
 	"maps"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -118,6 +118,9 @@ func settledRecord(t *testing.T, s *Store, h head, fake *clocktest.Fake) State {
 // A check run of a commit that names no pull request goes onto every record the store holds of
 // that commit, under either spelling of the repository, and onto no record of another commit or
 // another repository. Each record it changed is re-armed, so the summary loop settles it again.
+// RecordHeld answers each record of the commit with what its rules decided: new for a run of a
+// name the record did not hold, a repeat that changed nothing for the run's redelivery, and a
+// transition for a later run of the name.
 func TestRecordHeldFoldsTheRunIntoEveryRecordOfItsCommit(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -134,16 +137,18 @@ func TestRecordHeldFoldsTheRunIntoEveryRecordOfItsCommit(t *testing.T) {
 		before[h.key()] = settledRecord(t, s, h, fake)
 	}
 	fake.Advance(time.Second)
-	heads, err := s.RecordHeld(t.Context(), heldRun("acme", "widgets", heldCommit))
+	answered := func(decision Decision, changed bool) []HeldRecord {
+		return []HeldRecord{
+			{CIHead: contracts.CIHead{Owner: seven.owner, Repo: seven.repo, Number: seven.number, SHA: seven.sha}, Decision: decision, Changed: changed},
+			{CIHead: contracts.CIHead{Owner: eight.owner, Repo: eight.repo, Number: eight.number, SHA: eight.sha}, Decision: decision, Changed: changed},
+		}
+	}
+	records, err := s.RecordHeld(t.Context(), heldRun("acme", "widgets", heldCommit))
 	if err != nil {
 		t.Fatalf("record the run onto the held records: %v", err)
 	}
-	want := []contracts.CIHead{
-		{Owner: seven.owner, Repo: seven.repo, Number: seven.number, SHA: seven.sha},
-		{Owner: eight.owner, Repo: eight.repo, Number: eight.number, SHA: eight.sha},
-	}
-	if fmt.Sprint(heads) != fmt.Sprint(want) {
-		t.Fatalf("RecordHeld answered %+v, want %+v, in that order", heads, want)
+	if want := answered(DecisionNew, true); !slices.Equal(records, want) {
+		t.Fatalf("RecordHeld answered %+v, want %+v, in that order", records, want)
 	}
 	for _, h := range []head{seven, eight} {
 		st := getState(t, s, h.owner, h.repo, h.number, h.sha)
@@ -162,6 +167,16 @@ func TestRecordHeldFoldsTheRunIntoEveryRecordOfItsCommit(t *testing.T) {
 			t.Fatalf("the record of %s changed to generation %d holding %v, want the record of another commit or repository untouched at generation %d",
 				h.key(), st.Generation, st.Checks, before[h.key()].Generation)
 		}
+	}
+	redelivered, err := s.RecordHeld(t.Context(), heldRun("acme", "widgets", heldCommit))
+	if want := answered(DecisionRepeat, false); err != nil || !slices.Equal(redelivered, want) {
+		t.Fatalf("RecordHeld of the run's redelivery answered %+v, %v, want %+v: each record held the run already", redelivered, err, want)
+	}
+	rerun := heldRun("acme", "widgets", heldCommit)
+	rerun.CheckRunID, rerun.URL, rerun.ObservedAt = 501, "https://example-host/runs/501", "2026-12-17T03:20:00Z"
+	rerunRecords, err := s.RecordHeld(t.Context(), rerun)
+	if want := answered(DecisionTransition, true); err != nil || !slices.Equal(rerunRecords, want) {
+		t.Fatalf("RecordHeld of a later run of the name answered %+v, %v, want %+v", rerunRecords, err, want)
 	}
 }
 

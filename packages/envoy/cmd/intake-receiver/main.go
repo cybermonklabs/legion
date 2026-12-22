@@ -26,6 +26,25 @@ import (
 
 const name = "envoy-intake-receiver"
 
+// eventMarkIntervalBuild is a test build's interval between the marks of the process's Log
+// (eventline.MarkEvery), a duration, which the receiver's line test sets with -ldflags -X
+// (cmd/intake-receiver/BUILD.bazel's intake_receiver_test_event_lines). It is empty in every other
+// build, which keeps eventline's interval.
+var eventMarkIntervalBuild string
+
+// eventLineOptions is the options of the process's Log that the build's settings ask for, or why
+// eventMarkIntervalBuild does not parse.
+func eventLineOptions() ([]eventline.Option, error) {
+	if eventMarkIntervalBuild == "" {
+		return nil, nil
+	}
+	every, err := time.ParseDuration(eventMarkIntervalBuild)
+	if err != nil || every <= 0 {
+		return nil, fmt.Errorf("main.eventMarkIntervalBuild=%q is no duration above zero", eventMarkIntervalBuild)
+	}
+	return []eventline.Option{eventline.MarkEvery(every)}, nil
+}
+
 func main() {
 	// Register before settings, listeners or a NATS connection can hold boot.
 	ctx, stop := serviceboot.SignalContext(context.Background())
@@ -59,6 +78,11 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		logger.Error("receiver settings refused", "error", err)
 		return 2
 	}
+	marks, err := eventLineOptions()
+	if err != nil {
+		logger.Error("receiver build setting refused", "error", err)
+		return 2
+	}
 	registry := metrics.New()
 	server := receiver.NewServer(values.Listen, values.MetricsListen, registry, logger, clock.Real())
 	if err := server.Open(); err != nil {
@@ -71,7 +95,8 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 	if err != nil {
 		logger.Warn("receiver lines name no replica: the host name is unreadable", "error", err)
 	}
-	eventline.Start(eventline.IntakeReceiver, replica)
+	eventline.Start(eventline.IntakeReceiver, replica, marks...)
+	defer eventline.Stop()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	boot := make(chan error, 1)

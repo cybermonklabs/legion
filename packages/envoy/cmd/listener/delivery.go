@@ -522,18 +522,8 @@ func (message deliveryMessage) finalizeAfter(delay time.Duration) {
 // nak at the stream's last delivery is a nak.
 func (message deliveryMessage) answered(outcome eventline.AckOutcome, sendErr error) {
 	if sendErr == nil {
-		durableAnswered(message.durable, message.msg, message.metadata, outcome)
+		eventline.NewDurableAck(message.durable, message.msg.Subject, message.metadata, outcome).Write()
 	}
-}
-
-// durableAnswered writes the line of outcome, the answer the listener's durable gave msg, at the
-// stream sequence and delivery count metadata names, both 0 for metadata that did not parse.
-func durableAnswered(durable string, msg *nats.Msg, metadata *nats.MsgMetadata, outcome eventline.AckOutcome) {
-	var seq, delivered uint64
-	if metadata != nil {
-		seq, delivered = metadata.Sequence.Stream, metadata.NumDelivered
-	}
-	eventline.NewDurableAck(durable, seq, msg.Subject, outcome, delivered).Write()
 }
 
 // jetStreamDeliveryHandler is the durable's handler. It reads the message's JetStream metadata
@@ -563,7 +553,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 		// read, and holds no envelope, so every listener's durable acknowledges it unread.
 		if isLegionHandoffSubject(msg.Subject) {
 			if msg.Ack() == nil {
-				durableAnswered(durable, msg, metadata, eventline.AckAck)
+				eventline.NewDurableAck(durable, msg.Subject, metadata, eventline.AckAck).Write()
 			}
 			return
 		}

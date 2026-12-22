@@ -142,7 +142,7 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 		return fmt.Errorf("watch the CI records: %w", err)
 	}
 	defer func() {
-		_ = watcher.Stop()
+		eventline.APIError("recordWatch.watch", "CONSUMER.DELETE", watcher.Stop())
 		go bus.DrainWatcher(watcher)
 	}()
 	if hook := w.tuning.recordWatchAttached.Load(); hook != nil {

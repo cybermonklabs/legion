@@ -114,12 +114,16 @@ func (kv *deregistrationFaults) hold(key string) (arrived <-chan struct{}, relea
 }
 
 // Each answer of DELETE /v1/sessions/<session_id> writes one line (eventline.Deregistration), at
-// its first final status: abandoned where the caller's request ended by then, whatever status
-// follows, 200 included; otherwise deleted for a 200 that removed the registration or found it
-// absent, each kept result for its 200, refused for each 4xx and unavailable for each 5xx, the
-// route's own budget running out while the caller waits among them; each by a session's caller.
-// The results the live test cannot stage (l-v-listener-lines) are staged here: a lost race, a
-// delete the bus does not answer, and callers that hang up.
+// its first final status, served as the listener serves it: through the API's own layer (apiAuth)
+// and the /v1 routes (registerV1Routes), under which a stop outlives its caller
+// (stopOutlivesItsCaller). Its result is abandoned where the caller's own request ended by then
+// (callerContext), whatever status follows, 200 included; otherwise deleted for a 200 that removed
+// the registration or found it absent, each kept result for its 200, kept_lost_race among them,
+// refused for each 4xx and unavailable for each 5xx, a delete the bus does not answer and the
+// route's own budget running out among them; each by a session's caller. An answer the API's
+// layer gives before the route's handler runs, a host it does not serve, is no deregistration and
+// writes none. The results the live test does not stage (l-v-listener-lines) are staged here: a
+// lost race, a delete the bus does not answer, and callers that hang up.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestEachDeregistrationAnswerWritesOneLine(t *testing.T) {
@@ -136,12 +140,21 @@ func TestEachDeregistrationAnswerWritesOneLine(t *testing.T) {
 	}
 	waitForSessions(t, sessions)
 	budget := clocktest.New(time.Now())
-	handler := deleteSessionHandler(&listenerDeps{sessions: sessions, clock: budget}, logging.New("test"))
-	serve := func(ctx context.Context, method, path string) int {
+	logger := logging.New("test")
+	routes := http.NewServeMux()
+	registerV1Routes(routes, &listenerDeps{sessions: sessions, clock: budget}, "test-machine", logger)
+	handler := apiAuth(listenerAPIAuth{logger: logger}, routes)
+	serveFor := func(ctx context.Context, host, method, path string) int {
 		t.Helper()
 		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, method, path, nil))
+		request := httptest.NewRequestWithContext(ctx, method, path, nil)
+		request.Host = host
+		handler.ServeHTTP(recorder, request)
 		return recorder.Code
+	}
+	serve := func(ctx context.Context, method, path string) int {
+		t.Helper()
+		return serveFor(ctx, "127.0.0.1:9020", method, path)
 	}
 	want := map[[2]string]int{}
 	expect := func(status, wantStatus int, result string) {
@@ -193,18 +206,23 @@ func TestEachDeregistrationAnswerWritesOneLine(t *testing.T) {
 	})
 	expect(testwait.Receive(t, "the budget row's answer", status), http.StatusServiceUnavailable, "unavailable")
 	release()
-	// abandoned: the caller's request ends while its delete waits, before the route's error.
+	// abandoned: the caller's request ends while its delete waits. The stop outlives its caller, so
+	// the delete lands once released and the route answers 200 to a caller that went.
 	putSessionForInstance(t, sessions, "ses_dereg_hung_up", "")
 	arrived, release = faults.hold("ses_dereg_hung_up")
 	caller, hangUp := context.WithCancel(ctx)
 	go func() { status <- serve(caller, http.MethodDelete, "/v1/sessions/ses_dereg_hung_up") }()
 	testwait.Receive(t, "the hung-up row's delete to arrive at the bucket", arrived)
 	hangUp()
-	if got := testwait.Receive(t, "the hung-up row's answer", status); got < http.StatusInternalServerError {
-		t.Fatalf("the request whose caller hung up during its delete answered %d, want the route's 5xx", got)
+	release()
+	if got := testwait.Receive(t, "the hung-up row's answer", status); got != http.StatusOK {
+		t.Fatalf("the request whose caller hung up during its delete answered %d, want the stop carried out: 200", got)
 	}
 	want[[2]string{"abandoned", "session"}]++
-	release()
+	// No deregistration: the API's layer refuses a host it does not serve before the route runs.
+	if got := serveFor(ctx, "example.com", http.MethodDelete, "/v1/sessions/ses_dereg_present"); got != http.StatusMisdirectedRequest {
+		t.Fatalf("the request for a host the listener does not serve answered %d, want 421", got)
+	}
 	// abandoned before the route reads anything: a request that ended before it arrived.
 	ended, end := context.WithCancel(ctx)
 	end()

@@ -447,14 +447,14 @@ func githubAction(body []byte) string {
 	return payload.Action
 }
 
-// slackKind is the kind contracts.SlackKind names a Slack payload by. SlackKind reads only its
-// event's type, which this decode keeps alone, so no other object of the event is decoded.
+// slackKind is the kind contracts.SlackKindOf names a Slack payload by, from its event's type,
+// which this decode keeps alone, so no other object of the event is decoded.
 func slackKind(payload map[string]json.RawMessage) string {
 	var event struct {
 		Type string `json:"type"`
 	}
 	_ = json.Unmarshal(payload["event"], &event)
-	return contracts.SlackKind(map[string]any{"event": map[string]any{"type": event.Type}})
+	return contracts.SlackKindOf(event.Type)
 }
 
 // refused reports whether err is the store's own refusal of a write (Store).

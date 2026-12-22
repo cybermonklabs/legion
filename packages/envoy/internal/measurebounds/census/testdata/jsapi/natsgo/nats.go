@@ -58,6 +58,21 @@ func (s *Subscription) Unsubscribe() error {
 	return err
 }
 
+// KeyWatcher is a watch of a bucket's keys.
+type KeyWatcher interface {
+	Stop() error
+}
+
+// watcher's Stop unsubscribes the consumer nats.go made for the watch, which deletes it, as
+// nats.go's key-value watcher's does.
+type watcher struct {
+	sub *Subscription
+}
+
+func (w *watcher) Stop() error {
+	return w.sub.Unsubscribe()
+}
+
 type PubAck struct{}
 
 type StreamInfo struct{}

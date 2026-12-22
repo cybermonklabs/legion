@@ -22,6 +22,10 @@
 -- a lifetime's tail at its end, and one before it bounds its start. A stopping record whose
 -- Shutdown completed with no relay socket open is the lifetime's last record, with no tail. A
 -- lifetime with no kept record is not seen.
+-- A record takes its number before its time, so a record numbered after another can carry the
+-- earlier time: a gap spans its neighbours' times from the earlier to the later. Each span holds
+-- both its ends and is named where it shares an instant with the window, so a gap whose neighbours
+-- were written at one time inside it is named at that time.
 
 SET TimeZone = 'UTC';
 
@@ -87,7 +91,7 @@ stops AS (
 
 spans AS (
     SELECT 'gap' AS kind, lifetime_id, record_seq + 1 AS first_missing, next_seq - 1 AS last_missing,
-        written_at AS span_start, next_written_at AS span_end
+        least(written_at, next_written_at) AS span_start, greatest(written_at, next_written_at) AS span_end
     FROM (
         SELECT
             *,
@@ -123,5 +127,7 @@ SELECT
     least(spans.span_end, window_end) AS span_end
 FROM spans
 JOIN lifetimes l USING (lifetime_id), window_bounds
-WHERE greatest(spans.span_start, window_start) < least(spans.span_end, window_end)
+WHERE spans.span_start <= spans.span_end
+    AND spans.span_start < window_end
+    AND spans.span_end >= window_start
 ORDER BY replica, lifetime_id, span_start, kind;

@@ -134,8 +134,8 @@ func Apply(ctx context.Context, conn Requester, stores []topology.Store, names C
 // the differences it refused, and the error that ended it.
 func applyStore(ctx context.Context, conn Requester, store topology.Store, names ConsumerNames) ([]Change, []error, error) {
 	name := store.Name()
-	held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
-	eventline.APIErrorCode("applyStore", "STREAM.INFO", readCode(found, err, errCodeStreamNotFound))
+	held, found, code, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
+	eventline.APIErrorCode("applyStore", "STREAM.INFO", code)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 	}
@@ -189,8 +189,8 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, names
 // streamReplicas copies, in the consumer-name mode names.
 func applyConsumer(ctx context.Context, conn Requester, stream string, streamReplicas int, consumer topology.Consumer, names ConsumerNames) ([]Change, []error, error) {
 	durable := consumer.Config.Durable
-	held, found, err := readConfig(ctx, conn, consumerInfoSubject(stream, durable), errCodeConsumerNotFound)
-	eventline.APIErrorCode("applyConsumer", "CONSUMER.INFO", readCode(found, err, errCodeConsumerNotFound))
+	held, found, code, err := readConfig(ctx, conn, consumerInfoSubject(stream, durable), errCodeConsumerNotFound)
+	eventline.APIErrorCode("applyConsumer", "CONSUMER.INFO", code)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s: %w", named(stream, durable), err)
 	}

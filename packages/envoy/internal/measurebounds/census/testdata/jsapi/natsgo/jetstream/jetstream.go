@@ -58,3 +58,18 @@ func (c *orderedConsumer) Fetch(batch int) (MessageBatch, error) {
 	_, err := c.js.apiRequest(context.Background(), "$JS.API.CONSUMER.CREATE."+c.stream)
 	return nil, err
 }
+
+// KeyWatcher is a watch of a bucket's keys.
+type KeyWatcher interface {
+	Stop() error
+}
+
+// watcher's Stop unsubscribes the consumer nats.go made for the watch through its legacy context,
+// which deletes it, as the jetstream package's key-value watcher's does.
+type watcher struct {
+	sub *nats.Subscription
+}
+
+func (w *watcher) Stop() error {
+	return w.sub.Unsubscribe()
+}

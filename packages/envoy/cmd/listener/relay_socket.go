@@ -559,8 +559,13 @@ func (socket *relaySocket) read() {
 			// for this answer; the answer is in, so the client is not kept waiting out the rest of
 			// that grace for its connection's end, which a client that reopens on it waits for.
 			// The closed connection fails a write the pump is in at once, and end has closed done,
-			// so the pump returns promptly.
-			socket.end(0, "")
+			// so the pump returns promptly. gorilla's 1009 is the listener's close all the same,
+			// and its census record says so.
+			recorded := 0
+			if errors.Is(err, websocket.ErrReadLimit) {
+				recorded = websocket.CloseMessageTooBig
+			}
+			socket.endRecorded(0, "", recorded)
 			_ = conn.Close()
 			<-socket.pumped
 			return
@@ -952,11 +957,16 @@ func (socket *relaySocket) endNATS(step string, err error) {
 // With code 0 - a read or a write that failed - it then drops the connection. Otherwise, after the
 // unsubscribes, drop and logging, the close frame's write and the client's answer share
 // relaySockets.closeGrace from then, whatever the client reads.
-func (socket *relaySocket) end(code int, reason string) {
+func (socket *relaySocket) end(code int, reason string) { socket.endRecorded(code, reason, code) }
+
+// endRecorded is end whose closed census record names recorded as the close's code: the code end
+// writes, or gorilla/websocket's own close where end writes none (code 0), its 1009 for a frame
+// past the read limit.
+func (socket *relaySocket) endRecorded(code int, reason string, recorded int) {
 	socket.endOnce.Do(func() {
 		// The closed census record comes first, before the early return of a connection whose
 		// read or write failed (code 0), so every end of an attached socket writes it once.
-		socket.sockets.records.socketClosed(socket.pairing, socket.session, code, reason)
+		socket.sockets.records.socketClosed(socket.pairing, socket.session, recorded, reason)
 		socket.ended.Store(true)
 		socket.subsMu.Lock()
 		subs := socket.subs

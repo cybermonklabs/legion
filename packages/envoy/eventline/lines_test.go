@@ -2,9 +2,12 @@ package eventline_test
 
 import (
 	"maps"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 )
@@ -57,7 +60,8 @@ var kinds = []struct {
 	{
 		name: "a durable's acknowledgement",
 		write: func() {
-			eventline.NewDurableAck("clickhouse-notifications", 44, "notifications.github.acme.widgets.push", eventline.AckGiveUp, 5).Write()
+			metadata := &jetstream.MsgMetadata{Sequence: jetstream.SequencePair{Stream: 44, Consumer: 9}, NumDelivered: 5}
+			eventline.NewDurableAck("clickhouse-notifications", "notifications.github.acme.widgets.push", metadata, eventline.AckGiveUp).Write()
 		},
 		event: "envoy.durable_ack",
 		keys: map[string]any{
@@ -116,11 +120,11 @@ var kinds = []struct {
 	},
 	{
 		name:  "an outbox role send",
-		write: func() { eventline.NewOutboxRoleSend("legion-infra-tester", "evt_1", "mention", "person-a").Write() },
+		write: func() { eventline.NewOutboxRoleSend("legion-infra-tester", "evt_1", "person-a").Write() },
 		event: "envoy.role_send",
 		keys: map[string]any{
 			"path": "outbox", "role": "legion-infra-tester", "caller_class": "dispatch", "caller": "dispatch",
-			"event_id": "evt_1", "role_route": "mention", "actor": "person-a",
+			"event_id": "evt_1", "role_route": "role:legion-infra-tester", "actor": "person-a",
 		},
 	},
 	{
@@ -152,6 +156,95 @@ func TestEachKindWritesItsPinnedKeys(t *testing.T) {
 			maps.Copy(want, kind.keys)
 			if !maps.Equal(entries[1], want) {
 				t.Errorf("the line = %v\nwant %v", entries[1], want)
+			}
+		})
+	}
+}
+
+// A durable_ack line takes its stream sequence and delivery count from the delivery's metadata in
+// either of its forms, nats.go's or jetstream's, and from metadata that did not parse, nil, 0 and
+// 0, with the durable as given.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestADurableAckTakesItsNumbersFromEitherFormOfMetadata(t *testing.T) {
+	const subject = "notifications.agent.INFRA.ses_a"
+	for _, row := range []struct {
+		name                string
+		write               func()
+		streamSeq, delivery float64
+	}{
+		{"nats.go's metadata", func() {
+			metadata := &nats.MsgMetadata{Sequence: nats.SequencePair{Stream: 71, Consumer: 3}, NumDelivered: 2}
+			eventline.NewDurableAck("delivery-events", subject, metadata, eventline.AckNak).Write()
+		}, 71, 2},
+		{"jetstream's metadata", func() {
+			metadata := &jetstream.MsgMetadata{Sequence: jetstream.SequencePair{Stream: 72, Consumer: 4}, NumDelivered: 3}
+			eventline.NewDurableAck("delivery-events", subject, metadata, eventline.AckNak).Write()
+		}, 72, 3},
+		{"nats.go's metadata that did not parse", func() {
+			eventline.NewDurableAck("delivery-events", subject, (*nats.MsgMetadata)(nil), eventline.AckNak).Write()
+		}, 0, 0},
+		{"jetstream's metadata that did not parse", func() {
+			eventline.NewDurableAck("delivery-events", subject, (*jetstream.MsgMetadata)(nil), eventline.AckNak).Write()
+		}, 0, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Daemon, "replica-d", time.Hour)
+			row.write()
+			entries := lines.Entries(t)
+			if len(entries) != 2 {
+				t.Fatalf("the Log wrote %v; want its mark, then the line", entries)
+			}
+			got := entries[1]
+			if got["durable"] != "delivery-events" || got["stream_seq"] != row.streamSeq || got["delivery_count"] != row.delivery ||
+				got["subject_family"] != "agent" || got["outcome"] != "nak" {
+				t.Errorf("the line = %v, want durable delivery-events, stream_seq %v, delivery_count %v, subject_family agent, outcome nak", got, row.streamSeq, row.delivery)
+			}
+		})
+	}
+}
+
+// A webhook line's event and hook come from headers no signature covers, so a signed body sent
+// again with other headers chooses them: each is written in a fixed form, an event of lower-case
+// letters, digits and _ of at most 64 bytes, and a hook empty, none or of at most 20 digits, and
+// any other value as other.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAWebhookLineWritesItsEventAndHookInAFixedForm(t *testing.T) {
+	longest := strings.Repeat("a", 64)
+	for _, row := range []struct {
+		name                string
+		write               func()
+		wantEvent, wantHook string
+	}{
+		{"GitHub's event and hook", func() {
+			eventline.NewWebhook(eventline.RouteGitHub, "pull_request_review", "", "12345678901234567890", eventline.WebhookStored, 1).Write()
+		}, "pull_request_review", "12345678901234567890"},
+		{"no event and no hook", func() {
+			eventline.NewWebhook(eventline.RouteGitHub, "", "", "", eventline.WebhookStored, 1).Write()
+		}, "", ""},
+		{"the hook none and an event of 64 bytes", func() {
+			eventline.NewWebhook(eventline.RouteGitHub, longest, "", "none", eventline.WebhookStored, 1).Write()
+		}, longest, "none"},
+		{"an event of 65 bytes and a hook of 21 digits", func() {
+			eventline.NewWebhook(eventline.RouteGitHub, longest+"a", "", "123456789012345678901", eventline.WebhookStored, 1).Write()
+		}, "other", "other"},
+		{"an event and a hook with other characters", func() {
+			eventline.NewWebhook(eventline.RouteGitHub, `Push "x"`, "", "12a", eventline.WebhookStored, 1).Write()
+		}, "other", "other"},
+		{"a check run's hook with other characters", func() {
+			eventline.NewCheckRunWebhook("completed", "hook=1", eventline.WebhookStored, 1, eventline.ObservationNew).Write()
+		}, "check_run", "other"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Listener, "replica-w", time.Hour)
+			row.write()
+			entries := lines.Entries(t)
+			if len(entries) != 2 {
+				t.Fatalf("the Log wrote %v; want its mark, then the line", entries)
+			}
+			if got := entries[1]; got["webhook_event"] != row.wantEvent || got["hook"] != row.wantHook {
+				t.Errorf("the line = %v, want webhook_event %q and hook %q", got, row.wantEvent, row.wantHook)
 			}
 		})
 	}

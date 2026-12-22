@@ -57,7 +57,7 @@ func (noCI) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decis
 	return cistore.DecisionNew, nil
 }
 
-func (noCI) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
+func (noCI) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
 	return nil, nil
 }
 

@@ -296,8 +296,10 @@ func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel
 				defer close(stopped)
 				defer stops.done()
 				defer cancel()
+				err := watcher.Stop()
+				eventline.APIError("scanFirstDelivery", "CONSUMER.DELETE", err)
 				// Only the caller's end suppresses a stop warning, not retirement's own cancel.
-				if err := watcher.Stop(); err != nil && ctx.Err() == nil {
+				if err != nil && ctx.Err() == nil {
 					log.Warn("could not stop the "+what+" watch of the bucket", slog.String("error", err.Error()))
 				}
 			}()

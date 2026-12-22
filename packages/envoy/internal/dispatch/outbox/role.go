@@ -28,7 +28,7 @@ import (
 // lines from more than one pass that settles it, and a reader counts each pair of event and route
 // once.
 func writeRoleSend(event model.Event, role string) {
-	eventline.NewOutboxRoleSend(role, strconv.FormatInt(event.ID, 10), "role:"+role, event.Actor.ID).Write()
+	eventline.NewOutboxRoleSend(role, strconv.FormatInt(event.ID, 10), event.Actor.ID).Write()
 }
 
 // roleForwardAckTimeout bounds the wait for the stream's acknowledgement of a role forward's

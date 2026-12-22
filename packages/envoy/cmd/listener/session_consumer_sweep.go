@@ -19,6 +19,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"sync"
 	"time"
 
@@ -137,11 +138,15 @@ type sessionConsumerSweep struct {
 	// pass reads it; nil otherwise. Nothing writes the map once the relays made it.
 	bound map[string]*jetstream.ConsumerInfo
 	// lapses is each session whose record lapsed with no delete (lapsed) and whose consumer no pass
-	// has tried since, the cause its delete writes the session's end line for (tryDelete). A pass
-	// that settles, and one that cannot sweep, drop them: the list a settled pass read held every
-	// consumer left to delete, and a listener that cannot sweep leaves the end line to the
-	// listeners that can, each of which heard the lapse too.
-	lapses map[string]struct{}
+	// has tried since, with the arm its lapse came at: the cause its delete writes the session's end
+	// line for (tryDelete). A pass that settles drops the lapses armed by its start, since the list
+	// it read then held every consumer left to delete, and keeps a lapse heard while it ran for the
+	// next pass. A pass over a copy not to be trusted keeps them all for the next trusted pass, which
+	// deletes those consumers. A listener that cannot sweep, one whose task does not hold its
+	// machine's binding or whose grant the server refuses, drops them all: it leaves the end line to
+	// the listeners that can, each of which heard the lapse too, and holds no lapse of the fleet's
+	// for as long as it cannot.
+	lapses map[string]uint64
 }
 
 // newSessionConsumerSweep is the sweep of a listener that runs its passes, every listener but an
@@ -186,10 +191,10 @@ func (s *sessionConsumerSweep) lapsed(sessionID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.lapses == nil {
-		s.lapses = map[string]struct{}{}
+		s.lapses = map[string]uint64{}
 	}
-	s.lapses[sessionID] = struct{}{}
 	s.armLocked()
+	s.lapses[sessionID] = s.arms
 }
 
 // takeLapse reports whether sessionID's record lapsed, and drops the cause, which its delete now
@@ -326,12 +331,15 @@ func (s *sessionConsumerSweep) bindingListed(listed map[string]*jetstream.Consum
 // or before a closed connection's replacement, would be skipped.
 func (s *sessionConsumerSweep) pass(ctx context.Context) {
 	trusted := s.trusted()
-	if !trusted || s.delivery.grantRefused() {
+	if refused := trusted && s.delivery.grantRefused(); !trusted || refused {
 		s.mu.Lock()
 		if !trusted || s.bound != nil {
 			s.armLocked()
 		}
-		s.bound, s.lapses = nil, nil
+		s.bound = nil
+		if refused || !s.holdsBinding() {
+			s.lapses = nil
+		}
 		s.mu.Unlock()
 		return
 	}
@@ -408,7 +416,7 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 		s.armLocked()
 	} else {
 		s.settleLocked(armedAt)
-		s.lapses = nil
+		maps.DeleteFunc(s.lapses, func(_ string, arm uint64) bool { return arm <= armedAt })
 	}
 	s.mu.Unlock()
 	if len(listed) == 0 {
@@ -492,14 +500,17 @@ func (s *sessionConsumerSweep) endReplay(ctx context.Context, sets map[string][]
 // until the read that restores it. A pass that is not trusted lists and deletes nothing, arms
 // its next trusted pass and says nothing: /healthz and the watcher's own lines report those states.
 func (s *sessionConsumerSweep) trusted() bool {
-	if s.delivery == nil || s.delivery.consumers == nil {
-		return false
-	}
-	if s.relays == nil || !s.relays.owned.Load() {
+	if !s.holdsBinding() {
 		return false
 	}
 	if !s.sessions.CacheReady() || s.sessions.NeedsRead() {
 		return false
 	}
 	return s.sessions.Servable() == nil
+}
+
+// holdsBinding reports whether this task can sweep at all: it has a session-consumer connection
+// and holds its machine's durable binding (sessionRelays.owned).
+func (s *sessionConsumerSweep) holdsBinding() bool {
+	return s.delivery != nil && s.delivery.consumers != nil && s.relays != nil && s.relays.owned.Load()
 }

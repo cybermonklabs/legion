@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -139,7 +140,7 @@ func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, e
 	var requests []contracts.CIReadRequest
 	for entry := range watcher.Updates() {
 		if entry == nil {
-			_ = watcher.Stop()
+			eventline.APIError("Writer.ReadRequests", "CONSUMER.DELETE", watcher.Stop())
 			go bus.DrainWatcher(watcher)
 			return requests, nil
 		}

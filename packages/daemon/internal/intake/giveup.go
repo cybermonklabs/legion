@@ -577,14 +577,13 @@ func logGiveUp(logger *slog.Logger, given record.IntakeFailure, delivered uint64
 // termMessage terminates message, which a committed record holds as given up, and reports
 // whether the client sent the termination. One that fails is logged: the message comes back, and
 // its delivery finds the record given up and terminates it with no second record. Every caller's
-// termination is a give-up, so a sent one writes the give_up line and no term line
-// (writeDurableAck).
+// termination is a give-up, so a sent one writes the give_up line and no term line.
 func termMessage(logger *slog.Logger, message jetstream.Msg, metadata *jetstream.MsgMetadata) bool {
 	if err := message.Term(); err != nil {
 		logMessage(logger, slog.LevelError, "intake: a given-up message was not terminated; it comes back and is terminated then", message, "error", err)
 		return false
 	}
-	writeDurableAck(message, metadata, eventline.AckGiveUp)
+	eventline.NewDurableAck(ackLineDurable(metadata), message.Subject(), metadata, eventline.AckGiveUp).Write()
 	return true
 }
 

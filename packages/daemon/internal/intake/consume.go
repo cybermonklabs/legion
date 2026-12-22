@@ -2035,7 +2035,7 @@ func ResolveAuthorCanWrite(ctx context.Context, review PullRequestReview, permis
 // earns (retryDelay: the doubled nak delay, or a longer RetryLater wait in outcome.err), logging
 // outcome.what, the delay and the delivery count at warn, and outcome.nakWhat at error if the nak
 // itself fails. A RetryLater that is Waiting is no failure: its line is at info and says the fact
-// waits. A nak the client sent writes its durable-ack line (writeDurableAck).
+// waits. A nak the client sent writes its durable-ack line.
 func nakResolve(spec ConsumerSpec, message jetstream.Msg, metadata *jetstream.MsgMetadata, eventID string, outcome messageOutcome) {
 	delivered := deliveredCount(metadata)
 	delay, waiting := retryDelay(delivered, spec, outcome.err)
@@ -2048,30 +2048,28 @@ func nakResolve(spec ConsumerSpec, message jetstream.Msg, metadata *jetstream.Ms
 		logMessage(spec.Logger, slog.LevelError, outcome.nakWhat, message, "event_id", eventID, "error", nakErr)
 		return
 	}
-	writeDurableAck(message, metadata, eventline.AckNak)
+	eventline.NewDurableAck(ackLineDurable(metadata), message.Subject(), metadata, eventline.AckNak).Write()
 }
 
 // ackMessage acknowledges message and reports whether the client sent the acknowledgement, logging
-// the failure when it did not and writing its durable-ack line when it did (writeDurableAck).
+// the failure when it did not and writing its durable-ack line when it did.
 func ackMessage(logger *slog.Logger, message jetstream.Msg, metadata *jetstream.MsgMetadata) bool {
 	if err := message.Ack(); err != nil {
 		logMessage(logger, slog.LevelError, "ack intake message", message, "error", err)
 		return false
 	}
-	writeDurableAck(message, metadata, eventline.AckAck)
+	eventline.NewDurableAck(ackLineDurable(metadata), message.Subject(), metadata, eventline.AckAck).Write()
 	return true
 }
 
-// writeDurableAck writes the envoy.durable_ack line of outcome, an answer the client sent for
-// message: its durable's logical name, its stream sequence and its delivery count, the name empty
-// and both numbers 0 for metadata that did not parse, since the answer was sent all the same.
-func writeDurableAck(message jetstream.Msg, metadata *jetstream.MsgMetadata, outcome eventline.AckOutcome) {
-	var durable string
-	var seq uint64
-	if metadata != nil {
-		durable, seq = logicalConsumer(metadata), metadata.Sequence.Stream
+// ackLineDurable is the durable a durable-ack line names: the logical name of the durable that
+// delivered the message (logicalConsumer), empty for metadata that did not parse, since its answer
+// was sent all the same.
+func ackLineDurable(metadata *jetstream.MsgMetadata) string {
+	if metadata == nil {
+		return ""
 	}
-	eventline.NewDurableAck(durable, seq, message.Subject(), outcome, deliveredCount(metadata)).Write()
+	return logicalConsumer(metadata)
 }
 
 func logMessage(logger *slog.Logger, level slog.Level, message string, delivery jetstream.Msg, attributes ...any) {

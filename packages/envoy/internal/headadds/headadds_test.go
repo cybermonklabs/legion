@@ -1,9 +1,15 @@
+//go:build headadds
+
 // Package headadds holds TestTheHeadAddsNoSeriesStateOrRequests, which compares what this pull
 // request's head adds to the listener, Dispatch, the intake receiver and the daemon with its base:
 // three runs of each program, each on a NATS server of its own, one at the base with the absence
 // census on, one at the base with it off and one at the head with the setting that turned it on.
 // Each run drives the same traffic, and the test holds the head to the first two runs: no metric
 // series, no consumer, bucket or stream and no JetStream API request the base did not have.
+//
+// Every file of the package builds only with the tag headadds, so a go test of the module's
+// packages runs none of it: it runs by hand, with -tags headadds and LEGION_BASE_SHA naming the
+// base.
 package headadds
 
 import (
@@ -71,11 +77,13 @@ func TestTheHeadAddsNoSeriesStateOrRequests(t *testing.T) {
 	root := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
 	base := baseCommit(t, root)
 	t.Logf("the base is %s", base)
+	builds := t.TempDir()
+	source := baseSource(t, root, base, builds)
 	for _, p := range programs() {
 		t.Run(p.name, func(t *testing.T) {
 			started := time.Now()
 			defer func() { t.Logf("%s: the subtest took %s", p.name, time.Since(started).Round(time.Second)) }()
-			baseBuilt := baseBinary(t, root, base, p)
+			baseBuilt := baseBinary(t, source, builds, p)
 			headBuilt := headBinary(t, root, p)
 			if p.setup != nil {
 				p.setup(t, root)

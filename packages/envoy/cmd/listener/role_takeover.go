@@ -1185,26 +1185,31 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 
 // roleFrameResult distinguishes a successful takeover from a refusal. A full rewind replaces
 // the consumer and its server-side NAK timer, so a probe must preserve that timer's deadline.
-// ended is set once the frame is copied and acknowledged, so the consumer holds it no more. role
-// is the role whose message a frame left to the relay is, empty for one of no role, which the
-// relay's delivery lines name as the frame's recipient.
+// ended is set once the frame is copied and acknowledged, so the consumer holds it no more.
 type roleFrameResult struct {
 	handled  bool
 	ended    bool
 	nakUntil time.Time
-	role     string
 }
 
-// takeOverFrame judges a frame of session sessionID's consumer before the relay sends it, and
+// takeOverFrame is takeOverRead of msg's own role read (readRoleFrame), for a caller that holds
+// none: a pause probe's.
+func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, reserve func() bool) roleFrameResult {
+	frame, _ := readRoleFrame(msg.Data)
+	return m.takeOverRead(ctx, sessionID, msg, frame, reserve)
+}
+
+// takeOverRead judges a frame of session sessionID's consumer before the relay sends it, and
 // reports whether it handled the frame, which the relay then does not send, whether it ended the
 // frame: copied it and acknowledged it, so the consumer holds it no more, and a refusal's NAK
-// deadline when it gave the frame back. It reads the frame's role
-// first (readRoleFrame), from its topic and its role mark alone, each by its exact key, keeping its
-// event id beside them and no other field, so that read makes no allocation for each key a frame
-// holds: a frame that is no role message is not taken, at the cost of that read, and nor is a
-// frame whose role that read cannot tell - one that is not a JSON object, or whose topic or role
-// mark is not a string and names no role - which the relay sends to the session as it sends every
-// frame that is no role message, as it did before it told role messages apart. For a role message
+// deadline when it gave the frame back. frame is msg's role read (readRoleFrame), which the relay
+// loop makes once for this judgment and its delivery lines: from its topic and its role mark
+// alone, each by its exact key, keeping its event id beside them and no other field, so that read
+// makes no allocation for each key a frame holds. A frame that is no role message is not taken, at
+// the cost of that read, and nor is a frame whose role that read cannot tell - one that is not a
+// JSON object, or whose topic or role mark is not a string and names no role, which the read
+// answers as the zero roleFrame - which the relay sends to the session as it sends every frame
+// that is no role message, as it did before it told role messages apart. For a role message
 // the relay reads the role's claim from the role bucket (readRoleClaimHolder, within the role
 // routes' bound on a claim read): a claim naming sessionID leaves the frame to the relay, which
 // sends it as it sends every frame, so a holder that continues while it still holds its role
@@ -1235,15 +1240,11 @@ type roleFrameResult struct {
 // An edge listener takes no frame and reads no claim for it: its grant publishes no kept role
 // lane. It does not write takeover records on a claim, release or reap either, so withholding a
 // frame from its former holder would lose it. The edge sends it under the message's event ID, and
-// reads its role for the relay's delivery lines alone.
-func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, reserve func() bool) roleFrameResult {
-	frame, err := readRoleFrame(msg.Data)
-	if err != nil || frame.role == "" {
-		return roleFrameResult{}
-	}
+// names its role in the relay's delivery lines alone.
+func (m *sessionRelays) takeOverRead(ctx context.Context, sessionID string, msg bus.SessionMessage, frame roleFrame, reserve func() bool) roleFrameResult {
 	role := frame.role
-	if m.cfg.edge != nil {
-		return roleFrameResult{role: role}
+	if role == "" || m.cfg.edge != nil {
+		return roleFrameResult{}
 	}
 	// The id the relay's lines name; one that is not a string reads as none.
 	eventID, _ := fieldText("event_id", frame.eventID)
@@ -1261,11 +1262,11 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 	}
 	holder, err := relayClaimHolder(ctx, m.cfg, role)
 	if err == nil && holder == sessionID {
-		return roleFrameResult{role: role}
+		return roleFrameResult{}
 	}
 	// A probe can receive the original frame's reply during the claim read.
 	if reserve != nil && !reserve() {
-		return roleFrameResult{role: role}
+		return roleFrameResult{}
 	}
 	if err != nil {
 		return giveBack("its role's claim could not be read", err)

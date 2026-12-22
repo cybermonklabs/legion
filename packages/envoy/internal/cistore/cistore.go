@@ -1723,19 +1723,20 @@ const mergeBotRunMarked = "merge bot run marked"
 
 // RecordHeld folds observation, a CI delivery of a commit that names no pull request
 // (contracts.GithubCIUnattributed), into every record the store already holds of that commit,
-// under any spelling of the repository and whatever App made the run, and answers the heads of
-// the records it changed, in the order it wrote them. GitHub lists only open pull requests on a
-// check run, so a run that ends, or is rerun, after its pull request merges names none, and this
-// is how it reaches the merged head's record.
+// under any spelling of the repository and whatever App made the run, and answers each record it
+// read, in the order it wrote them: the record's head, what the record's rules decided of the
+// observation, and whether the write changed the record (HeldRecord). GitHub lists only open pull
+// requests on a check run, so a run that ends, or is rerun, after its pull request merges names
+// none, and this is how it reaches the merged head's record.
 //
 // It makes no record. A record keyed by no pull request is one the summary loop could never
 // settle on a pull request's subject, and it would hold every push and merge-queue commit for the
-// bucket's whole age; a commit the store holds no record of is therefore no write and no head,
-// and a record the index still names that the bucket no longer holds is never written again
-// (pendingMutation.heldOnly). A merged head whose record has expired is answered from the rows
-// Dispatch kept at the merge or at the last settlement instead. A record that already holds the
-// observation, or whose own rules refuse it as older, is no head either: the write changed
-// nothing there.
+// bucket's whole age; a commit the store holds no record of is therefore no write and no record
+// answered, and a record the index still names that the bucket no longer holds is never written
+// again (pendingMutation.heldOnly) and is not answered. A merged head whose record has expired is
+// answered from the rows Dispatch kept at the merge or at the last settlement instead. A record
+// that already holds the observation, or whose own rules refuse it as older, is answered as a
+// repeat that the write did not change, so a redelivery is told from a commit with no record.
 //
 // Each write is the attributed path's own rule, with the record's own owner, repository and
 // number in the observation's place: a run through applyCheckRun, a check suite through
@@ -1753,13 +1754,13 @@ const mergeBotRunMarked = "merge bot run marked"
 //
 // A record past its bounds refuses the observation (bus.ErrTooLarge), as it refuses every
 // observation it has not seen: that is the record's own outcome, and the write goes on to the
-// commit's other records. The refusals are answered once the write is done, beside the heads it
-// wrote, as one error that is a bus.ErrTooLarge naming each refusing record: the webhook route
-// logs it on the line the webhook-refused alarm counts and goes on with the delivery. Any other
-// failed write is the error at once, with the heads changed before it: the webhook route logs
-// those and answers the delivery as it answers a failed attributed write, and nothing is
-// published.
-func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
+// commit's other records. The refusals are answered once the write is done, beside the records
+// it read, as one error that is a bus.ErrTooLarge naming each refusing record, which is not
+// answered as a record: the webhook route logs it on the line the webhook-refused alarm counts and
+// goes on with the delivery. Any other failed write is the error at once, with the records read
+// before it: the webhook route logs those it changed and answers the delivery as it answers a
+// failed attributed write, and nothing is published.
+func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]HeldRecord, error) {
 	wait, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	_ = s.watcher.WaitReady(wait)
 	cancel()
@@ -1767,14 +1768,23 @@ func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservat
 		return nil, err
 	}
 	heads := s.heldHeads(observation.Owner, observation.Repo, observation.SHA)
-	written := make([]contracts.CIHead, 0, len(heads))
+	records := make([]HeldRecord, 0, len(heads))
 	var refused error
 	for _, head := range heads {
 		held := observation
 		held.Owner, held.Repo, held.Number = head.Owner, head.Repo, head.Number
-		mutate := func(st *State) bool { applied, _ := s.applyCheckRun(st, held); return applied }
+		var decision Decision
+		mutate := func(st *State) bool {
+			applied, decided := s.applyCheckRun(st, held)
+			decision = decided
+			return applied
+		}
 		if held.CheckName == "" {
-			mutate = func(st *State) bool { applied, _ := s.applySuite(st, held); return applied }
+			mutate = func(st *State) bool {
+				applied, decided := s.applySuite(st, held)
+				decision = decided
+				return applied
+			}
 		}
 		changed, err := s.updateHeld(ctx, held.Owner, held.Repo, held.Number, held.SHA, s.marked(byHeld, mutate))
 		if errors.Is(err, bus.ErrTooLarge) {
@@ -1786,13 +1796,23 @@ func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservat
 			continue
 		}
 		if err != nil {
-			return written, err
+			return records, err
 		}
-		if changed {
-			written = append(written, head)
+		// A new or transition decision with no change is an earlier read's, of a record the
+		// write's last read found gone (batch.apply), so only a repeat is answered unchanged.
+		if changed || decision == DecisionRepeat {
+			records = append(records, HeldRecord{CIHead: head, Decision: decision, Changed: changed})
 		}
 	}
-	return written, refused
+	return records, refused
+}
+
+// HeldRecord is what RecordHeld made of one record of the commit: the record's head, what the
+// record's rules decided of the observation (Decision), and whether the write changed the record.
+type HeldRecord struct {
+	contracts.CIHead
+	Decision Decision
+	Changed  bool
 }
 
 // heldHeads is the head of every record the copy holds of one commit, by the commit index: each

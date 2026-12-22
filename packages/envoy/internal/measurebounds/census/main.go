@@ -90,16 +90,18 @@
 //     body (as -callers reads them), of a method of nats.go in the JS set, of a request helper, a
 //     wrapper's method called by its name or a method of an interface of the module that makes an
 //     API request, or of a request handed a JetStream API subject. The JS set grows as the REQ set
-//     does, from the two methods every JetStream API request of nats.go is sent through
-//     (jsapiSeeds), less the pulls and a subscription's Unsubscribe (jsapiLeftOut); a publish
-//     waits on no API request, and is in neither. A function or a method of the module reaches a
-//     request when its body calls and waits on a member of the REQ set or a function of the
-//     module that reaches one, or takes as a value such a method of nats.go, request helper,
-//     wrapper's method or method of an interface of the module; a call the exceptions name
-//     reaches none, and neither does a value of another function, which is handed over to be
-//     called later. A method of an interface of the module reaches one when a type of the module
-//     or of nats.go implements the interface with a method that reaches one, the interface named
-//     by a declaration or not (a struct field's). A request is a member of the REQ set, or a
+//     does, from the two methods every JetStream API request of nats.go is sent through and the
+//     Stop of each of its two key-value watchers, which deletes the consumer nats.go made for the
+//     watch through a subscription's Unsubscribe (jsapiSeeds), less the pulls and that Unsubscribe
+//     (jsapiLeftOut); a publish waits on no API request, and is in neither. A function or a
+//     method of the module reaches a request when its body calls and waits on a member of the REQ
+//     set or a function of the module that reaches one, or takes as a value such a method of
+//     nats.go, request helper, wrapper's method or method of an interface of the module; a call
+//     the exceptions name reaches none, and neither does a value of another function, which is
+//     handed over to be called later. A method of an interface of the module reaches one when a
+//     type of the module or of nats.go implements the interface with a method that reaches one,
+//     the interface named by a declaration or not (a struct field's). A request is a member of the
+//     REQ set, or a
 //     function or a method of an interface of the module that reaches one; it is handed a
 //     JetStream API subject when an argument, or the Subject of a nats.Msg that its literal or
 //     nats.NewMsg builds, starts with $JS.API. as far as its function's source shows it: through
@@ -119,7 +121,10 @@
 //     package-level initializer, a function literal being its enclosing function's. A line helper
 //     call is a call of APIError or APIErrorCode of github.com/sjawhar/envoy/eventline, whose
 //     first argument names its caller; a site's function writes its line when it makes a line
-//     helper call whose caller is a constant spelled as <function>. A site whose function writes
+//     helper call whose caller is a constant spelled as <function>. The census reads no family
+//     from a line helper call, so one such call passes every site of its function, whatever
+//     family each site's request is of: a function with sites of two families passes on the line
+//     of one, and a reader holds each of its sites to its own line. A site whose function writes
 //     none prints `EXCEPTED <file>:<line> <function> <callee> <reason>` when
 //     jsapi-exceptions.txt, which the census embeds, or the file -exceptions names, holds the line
 //     `<import path> <function> <callee> <reason>` for its package, function and callee, and

@@ -1,12 +1,14 @@
 load("//bazel/go:defs.bzl", "go_test")
 
+# gazelle:build_tags headadds
+
 # TestTheHeadAddsNoSeriesStateOrRequests compares this pull request's head with its base, which no
 # later pull request is held to, so no route of CI selects it and it runs only by hand (ci-excluded
-# and manual, .github/ci-notes/ci-job-targets.md). It reads the checkout's history (git merge-base,
-# git archive) and builds each program with the host go in the checkout (testcheckout), with the
-# runner's module cache, as //packages/daemon/cmd/legion:legion_test does, so it runs outside the
-# sandbox and reaches the network. Its Dispatch and daemon runs take the Postgres server
-# DISPATCH_TEST_DATABASE_URL names, and LEGION_BASE_SHA, where set, names the base.
+# and manual, .github/ci-notes/ci-job-targets.md). It reads the checkout's history (git archive)
+# and builds each program with the host go in the checkout (testcheckout), with the runner's module
+# cache, as //packages/daemon/cmd/legion:legion_test does, so it runs outside the sandbox and
+# reaches the network. Its Dispatch and daemon runs take the Postgres server
+# DISPATCH_TEST_DATABASE_URL names, and LEGION_BASE_SHA, which it requires, names the base.
 go_test(
     name = "headadds_test",
     timeout = "eternal",  # keep
@@ -24,6 +26,9 @@ go_test(
         "LEGION_BASE_SHA",
         "LEGION_GH_PATH",
     ],  # keep
+    # Every test file of the package is //go:build headadds, so the target is the headadds build of
+    # them (go_test's tagged): without the tag it holds no test.
+    tagged = "headadds",  # keep
     tags = [
         "ci-excluded",
         "manual",

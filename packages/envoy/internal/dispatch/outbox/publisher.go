@@ -750,13 +750,14 @@ type refusedDestination struct {
 // failed send backs the event off with its attempt counted, and a lost one releases it, as they
 // would without the mention.
 //
-// Unless the pass releases the event, it writes the role-send line of each role route it settles
-// by itself, whatever the event comes to (writeRoleSend): a route reached - forwarded, kept, or
-// skipped as the echo of its holder's own event or as a role name no claim can name - one NATS
-// refused for good, one backed off, and one the batch dropped because a mention leaves its copy to
-// that mention (batchEvent.leftToAMention). A pass that releases the event writes none, since the
-// pass that settles it writes them, and neither does a route that waits on a mention or is held
-// back.
+// It writes the role-send line of each role route the pass settles by itself (writeRoleSend). A
+// route reached - forwarded, kept, or skipped as the echo of its holder's own event or as a role
+// name no claim can name - and one NATS refused for good are final, since the batch's record keeps
+// them and no later pass sends them again, so their lines are written whatever the event comes
+// to, a release included. Unless the pass releases the event, it also writes the line of a route
+// backed off and of one the batch dropped because a mention leaves its copy to that mention
+// (batchEvent.leftToAMention); a pass that releases the event writes neither, since the pass that
+// settles it writes them. A route that waits on a mention or is held back has no line.
 func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 	result := outcome{id: event.event.ID}
 	if event.failure != nil {
@@ -792,15 +793,18 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 			release = true
 		}
 	}
+	for _, send := range event.sends {
+		if send.dest.role != "" && (send.state == reached || send.state == refused) {
+			writeRoleSend(event.event, send.dest.role)
+		}
+	}
 	if release {
 		d.log().Info("dispatch outbox: event released", "event_id", event.event.ID, "error", errors.Join(failures...))
 		result.state = released
 		return result
 	}
-	// An event the pass does not release has no send it lost or left unsent, so each send not
-	// held back was reached, refused or failed.
 	for _, send := range event.sends {
-		if send.dest.role != "" && send.state != held {
+		if send.dest.role != "" && send.state == failed {
 			writeRoleSend(event.event, send.dest.role)
 		}
 	}

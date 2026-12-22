@@ -13,6 +13,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -1334,4 +1336,153 @@ func TestTheSweepDeletesTheConsumerOfASessionThatAListenerWithoutTheGrantReaped(
 	if after := lastResumeRecord(t, shared.harness.client, ended); after <= floor {
 		t.Fatalf("no resume record of %s was written by the delete of its consumer (newest at sequence %d, %d before it)", ended, after, floor)
 	}
+}
+
+// heldLive is the session registry with sessionID read live while held is set, whatever its record
+// says: a session a pass passes over as live, whose lapse the row then sends while the pass runs.
+type heldLive struct {
+	sweptSessions
+	sessionID string
+	held      *atomic.Bool
+}
+
+func (s heldLive) Lookup(sessionID string) (session.SessionEntry, session.State) {
+	entry, state := s.sweptSessions.Lookup(sessionID)
+	if sessionID == s.sessionID && s.held.Load() {
+		return entry, session.Live
+	}
+	return entry, state
+}
+
+// lapse ends sessionID's record as the bucket's maximum age does, with no delete: the registry's
+// clock moves past it and the session cache's prune reports the lapse to the sweep (lapsed), hooked
+// as main hooks it (startSessionConsumerSweep).
+func (rig *sweepRig) lapse(t *testing.T, sessionID string) {
+	t.Helper()
+	t.Cleanup(rig.harness.sessions.OnLapse(rig.sweep.lapsed))
+	rig.now.advance(sweepLapse)
+	rig.harness.sessions.PruneLapsed()
+	testwait.Eventually(t, "the sweep to hear the lapse of "+sessionID, func() bool {
+		rig.sweep.mu.Lock()
+		defer rig.sweep.mu.Unlock()
+		_, heard := rig.sweep.lapses[sessionID]
+		return heard
+	})
+}
+
+// lapsedLines is how many lapsed end lines of sessionID lines holds.
+func lapsedLines(t *testing.T, lines *eventlinetest.Lines, sessionID string) int {
+	t.Helper()
+	n := 0
+	for _, entry := range lines.Entries(t) {
+		if entry["event"] == "envoy.session_end" && entry["how"] == string(eventline.SessionEndLapsed) && entry["session"] == sessionID {
+			n++
+		}
+	}
+	return n
+}
+
+// requireLapsedLines fails the row unless lines holds want lapsed end lines of sessionID, once what
+// came first has happened.
+func requireLapsedLines(t *testing.T, lines *eventlinetest.Lines, sessionID, what string, want int) {
+	t.Helper()
+	if got := lapsedLines(t, lines, sessionID); got != want {
+		t.Fatalf("%s the Log holds %d lapsed end lines of %s, want %d", what, got, sessionID, want)
+	}
+}
+
+// A session whose record lapsed with no delete has its lapsed end line written once, by the delete
+// of its consumer that lands: the sweep pass's, or the retry's by name after the pass's delete
+// failed. A second delete of the same consumer writes none, even one that carries the lapse again.
+// A lapse the sweep hears while a pass runs, after the pass passed the session over as live, keeps
+// its cause for the next pass, whose delete writes the line; so does a lapse that a pass over a copy
+// not to be trusted passed over.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *testing.T) {
+	newRig := func(t *testing.T) (*sweepRig, *eventlinetest.Lines) {
+		t.Helper()
+		lines := eventlinetest.Install(t, eventline.Listener, "sweep-lapses", time.Hour)
+		url := testnats.URL(t)
+		return newSweepRigVia(t, url, url, sweepRecordTTL, heldSweepClock()), lines
+	}
+	t.Run("a lapse whose delete lands, and a second delete", func(t *testing.T) {
+		rig, lines := newRig(t)
+		ctx := testwait.Context(t)
+		const lapsing = "ses_sweep_lapse_lands"
+		rig.register(t, lapsing)
+		rig.lapse(t, lapsing)
+		rig.sweep.pass(ctx)
+		rig.requireNoConsumer(t, lapsing)
+		requireLapsedLines(t, lines, lapsing, "once the pass deleted the consumer", 1)
+		// The cache can report one lapse twice (session.SessionRegistry.OnLapse): a delete that
+		// carries it again finds the consumer gone, and the passes after it list nothing of it.
+		rig.sweep.lapsed(lapsing)
+		if got := rig.deps.consumers.tryDelete(ctx, rig.deps, lapsing, nil, rig.sweep.takeLapse(lapsing)); got != consumerDeleted {
+			t.Fatalf("the second delete of the consumer of %s came to %d, want it found gone", lapsing, got)
+		}
+		rig.sweep.pass(ctx)
+		requireLapsedLines(t, lines, lapsing, "after a second delete and a pass", 1)
+	})
+	t.Run("a failed delete retried by name", func(t *testing.T) {
+		rig, lines := newRig(t)
+		ctx := testwait.Context(t)
+		const lapsing = "ses_sweep_lapse_retried"
+		rig.register(t, lapsing)
+		rig.lapse(t, lapsing)
+		consumers := rig.deps.consumers.consumers
+		consumers.SetDeleteSendFault(func(string) error { return errors.New("the delete never reached the server") })
+		rig.sweep.pass(ctx)
+		consumers.SetDeleteSendFault(nil)
+		rig.requireConsumer(t, lapsing)
+		requireLapsedLines(t, lines, lapsing, "after the pass whose delete failed", 0)
+		rig.deps.consumers.retryFailedDeletes(ctx, rig.deps)
+		rig.requireNoConsumer(t, lapsing)
+		requireLapsedLines(t, lines, lapsing, "once the retry by name deleted the consumer", 1)
+		rig.deps.consumers.retryFailedDeletes(ctx, rig.deps)
+		rig.sweep.pass(ctx)
+		requireLapsedLines(t, lines, lapsing, "after another retry and a pass", 1)
+	})
+	t.Run("a lapse heard while a pass runs", func(t *testing.T) {
+		rig, lines := newRig(t)
+		ctx := testwait.Context(t)
+		const during, before = "ses_sweep_lapse_during", "ses_sweep_lapse_before"
+		rig.register(t, during)
+		rig.register(t, before)
+		rig.now.advance(sweepLapse)
+		held := &atomic.Bool{}
+		held.Store(true)
+		rig.sweep.sessions = heldLive{sweptSessions: rig.harness.sessions, sessionID: during, held: held}
+		rig.sweep.lapsed(before)
+		// The lapse of during reaches the sweep inside the pass, at its delete of before's consumer:
+		// whichever of the two the pass took first, it passed during over as live.
+		rig.deps.consumers.beforeConsumerDelete = func(sessionID string) {
+			if sessionID == before {
+				rig.sweep.lapsed(during)
+			}
+		}
+		rig.sweep.pass(ctx)
+		rig.requireNoConsumer(t, before)
+		rig.requireConsumer(t, during)
+		requireLapsedLines(t, lines, before, "once the pass deleted the consumer", 1)
+		requireLapsedLines(t, lines, during, "after the pass that heard the lapse", 0)
+		held.Store(false)
+		rig.sweep.pass(ctx)
+		rig.requireNoConsumer(t, during)
+		requireLapsedLines(t, lines, during, "once the next pass deleted the consumer", 1)
+	})
+	t.Run("a lapse a pass over a cold copy passed over", func(t *testing.T) {
+		rig, lines := newRig(t)
+		ctx := testwait.Context(t)
+		const lapsing = "ses_sweep_lapse_cold"
+		rig.register(t, lapsing)
+		rig.lapse(t, lapsing)
+		rig.sweep.sessions = coldSessions{rig.harness.sessions}
+		rig.sweep.pass(ctx)
+		rig.requireConsumer(t, lapsing)
+		rig.sweep.sessions = rig.harness.sessions
+		rig.sweep.pass(ctx)
+		rig.requireNoConsumer(t, lapsing)
+		requireLapsedLines(t, lines, lapsing, "once the trusted pass deleted the consumer", 1)
+	})
 }

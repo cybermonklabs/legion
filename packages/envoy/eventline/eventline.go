@@ -6,6 +6,11 @@
 // sequence, and the mark the Log writes each interval names the number issued before it, so a
 // line lost after the last line also leaves a gap.
 //
+// A write waits for no output: the Log queues the line, and one goroutine writes the queue to
+// standard error in the order of the lines' numbers, so a standard error that takes nothing holds
+// up no program that writes a line. A line that finds the queue full is lost, and its number is a
+// gap.
+//
 // The package imports no package of this module, since the daemon, a Go module of its own,
 // imports it.
 package eventline
@@ -40,10 +45,22 @@ type options struct {
 	awaitRolesHeld bool
 }
 
-// MarkEvery sets the interval between a Log's marks, 60 seconds where no option sets it.
+// MarkEvery sets the interval between a Log's marks, defaultMarkEvery where no option sets it.
 func MarkEvery(interval time.Duration) Option {
 	return func(o *options) { o.markEvery = interval }
 }
+
+// defaultMarkEvery is the interval between a Log's marks where no option sets one.
+const defaultMarkEvery = 60 * time.Second
+
+// queueLength is how many lines, and records handed to the Log (Hand), its queue holds for its
+// writer: at production's rates, tens of seconds of a standard error that takes nothing before a
+// line is lost.
+const queueLength = 4096
+
+// drainWait is how long a stop waits for the writer to write what was queued before it; what is
+// left after it is lost, so a stop never waits on a standard error that takes nothing.
+var drainWait = 5 * time.Second
 
 // AwaitRolesHeld says the program registers its count of roles held (RegisterRolesHeld), as the
 // listener does. The Log then writes its first mark, and starts its mark loop, at that
@@ -56,15 +73,25 @@ func AwaitRolesHeld() Option {
 // calls it for each mark, from its mark loop's goroutine.
 type RolesHeld func() int
 
-// Log is a process's one lifetime of lines: the stamp every line carries, the line sequence, and
-// the mark loop. Start makes the process's Log; every write goes through it.
+// Log is a process's one lifetime of lines: the stamp every line carries, the line sequence, the
+// queue and its writer, and the mark loop. Start makes the process's Log; every write goes
+// through it.
 type Log struct {
 	handler        slog.Handler
 	lifetimeID     string
 	lifetimeStart  time.Time
-	issued         atomic.Uint64
 	markEvery      time.Duration
 	awaitRolesHeld bool
+
+	// queueMu makes a line's number, its time and its place in the queue one step, so the writer
+	// writes the lines in the order of their numbers, with their times in the same order. Nothing
+	// holds it while it waits for the output.
+	queueMu sync.Mutex
+	issued  uint64
+	closed  bool
+	queue   chan queued
+	// written is closed once the writer has written all it will.
+	written chan struct{}
 
 	mu        sync.Mutex
 	marking   bool
@@ -72,6 +99,15 @@ type Log struct {
 	rolesHeld RolesHeld
 	quit      chan struct{}
 	loop      sync.WaitGroup
+}
+
+// queued is one entry of a Log's queue: a record to write through handler, a Flush's marker, which
+// the writer closes once it reaches it, or the stop's marker, after which it writes nothing.
+type queued struct {
+	handler slog.Handler
+	record  slog.Record
+	flushed chan struct{}
+	stop    bool
 }
 
 var (
@@ -95,19 +131,20 @@ func Start(program Program, replica string, opts ...Option) *Log {
 }
 
 // InstallForTest installs a Log as Start does, writing to w and with no check that it is the
-// process's first, and answers the function that stops its mark loop and installs again the Log
-// installed before it. It is eventlinetest's; a program calls Start.
-func InstallForTest(program Program, replica string, w io.Writer, opts ...Option) (restore func()) {
+// process's first, and answers it with the function that installs again the Log installed before
+// it and ends this one: its marks stop, it takes no more lines, and its writer writes what was
+// queued, within drainWait, and ends. It is eventlinetest's; a program calls Start.
+func InstallForTest(program Program, replica string, w io.Writer, opts ...Option) (log *Log, restore func()) {
 	l := newLog(program, replica, w, opts)
 	previous := installed.Swap(l)
-	return func() {
+	return l, func() {
 		installed.Store(previous)
 		l.stop()
 	}
 }
 
 func newLog(program Program, replica string, w io.Writer, opts []Option) *Log {
-	o := options{markEvery: 60 * time.Second}
+	o := options{markEvery: defaultMarkEvery}
 	for _, opt := range opts {
 		opt(&o)
 	}
@@ -120,6 +157,8 @@ func newLog(program Program, replica string, w io.Writer, opts []Option) *Log {
 		lifetimeStart:  time.Now().UTC().Truncate(time.Second),
 		markEvery:      o.markEvery,
 		awaitRolesHeld: o.awaitRolesHeld,
+		queue:          make(chan queued, queueLength),
+		written:        make(chan struct{}),
 		quit:           make(chan struct{}),
 	}
 	l.handler = NewHandler(w).WithAttrs([]slog.Attr{
@@ -128,10 +167,73 @@ func newLog(program Program, replica string, w io.Writer, opts []Option) *Log {
 		slog.String("lifetime_id", l.lifetimeID),
 		slog.String("lifetime_start", l.lifetimeStart.Format(time.RFC3339)),
 	})
+	go l.writeQueued()
 	if !o.awaitRolesHeld {
 		l.startMarking(nil)
 	}
 	return l
+}
+
+// Stop ends the process's Log's marks and waits, at most drainWait, for its writer to write every
+// line and record queued before the call. A program calls it right before it exits, so a clean
+// stop loses nothing it wrote. The Log goes on taking lines after it, each written in its turn,
+// since a program can write one between its stop and its exit. Before Start it does nothing.
+func Stop() {
+	l := installed.Load()
+	if l == nil {
+		return
+	}
+	l.endMarks()
+	deadline := time.NewTimer(drainWait)
+	defer deadline.Stop()
+	l.flush(deadline.C)
+}
+
+// Hand queues r for the process's Log's writer, which writes it through h in its turn among the
+// lines, so a record that must not wait for standard error either takes the lines' path: the
+// listener's census records. A record the queue has no room for is lost, which a record of a
+// sequence of its own shows as a gap there. Before Start, h writes r at once.
+func Hand(h slog.Handler, r slog.Record) {
+	l := installed.Load()
+	if l == nil {
+		_ = h.Handle(context.Background(), r)
+		return
+	}
+	l.queueMu.Lock()
+	defer l.queueMu.Unlock()
+	if !l.closed {
+		l.enqueueLocked(queued{handler: h, record: r})
+	}
+}
+
+// Flush returns once the writer has written every line and record queued before the call, and at
+// once where the Log has ended (InstallForTest's restore). It is for a test that reads what the
+// Log wrote.
+func (l *Log) Flush() {
+	l.queueMu.Lock()
+	closed := l.closed
+	l.queueMu.Unlock()
+	if !closed {
+		l.flush(nil)
+	}
+}
+
+// flush returns once the writer has written every entry queued before the call, once the writer
+// has ended, or at deadline where deadline is not nil.
+func (l *Log) flush(deadline <-chan time.Time) {
+	flushed := make(chan struct{})
+	select {
+	case l.queue <- queued{flushed: flushed}:
+	case <-l.written:
+		return
+	case <-deadline:
+		return
+	}
+	select {
+	case <-flushed:
+	case <-l.written:
+	case <-deadline:
+	}
 }
 
 // LifetimeID is the id of the Log's lifetime, 32 lower-case hexadecimal digits, the form
@@ -186,8 +288,8 @@ func (l *Log) startMarking(count RolesHeld) {
 	}()
 }
 
-// stop ends the mark loop and returns once it has written its last mark.
-func (l *Log) stop() {
+// endMarks ends the mark loop and returns once it has queued its last mark.
+func (l *Log) endMarks() {
 	l.mu.Lock()
 	if !l.stopped {
 		l.stopped = true
@@ -197,29 +299,88 @@ func (l *Log) stop() {
 	l.loop.Wait()
 }
 
-// mark writes a Mark. It issues its own number and names the one before it in the same step, so
-// no line takes a number between the two.
+// stop ends the Log: it ends the mark loop, closes the queue to every later line, and waits at
+// most drainWait for the writer to write what was queued before and end.
+func (l *Log) stop() {
+	l.endMarks()
+	l.queueMu.Lock()
+	closing := !l.closed
+	l.closed = true
+	l.queueMu.Unlock()
+	if !closing {
+		return
+	}
+	deadline := time.NewTimer(drainWait)
+	defer deadline.Stop()
+	select {
+	case l.queue <- queued{stop: true}:
+	case <-deadline.C:
+		return
+	}
+	select {
+	case <-l.written:
+	case <-deadline.C:
+	}
+}
+
+// writeQueued writes the queue in its order until the stop's marker.
+func (l *Log) writeQueued() {
+	defer close(l.written)
+	for entry := range l.queue {
+		switch {
+		case entry.stop:
+			return
+		case entry.flushed != nil:
+			close(entry.flushed)
+		default:
+			// A record the handler could not write is lost, as one the queue had no room for.
+			_ = entry.handler.Handle(context.Background(), entry.record)
+		}
+	}
+}
+
+// mark queues a Mark. It issues its own number and names the one before it in one step under
+// queueMu, so no line takes a number between the two.
 func (l *Log) mark() {
-	line := l.issued.Add(1)
-	m := Mark{lastLine: line - 1}
+	var m Mark
 	if l.rolesHeld != nil {
 		m.rolesHeld, m.holdsRoles = l.rolesHeld(), true
 	}
-	l.emit(eventMark, line, m.attrs()...)
+	l.queueMu.Lock()
+	defer l.queueMu.Unlock()
+	if l.closed {
+		return
+	}
+	l.issued++
+	m.lastLine = l.issued - 1
+	l.enqueueLocked(queued{handler: l.handler, record: lineRecord(eventMark, l.issued, m.attrs())})
 }
 
-// write writes one line of event with attrs, on the next number of the sequence.
+// write queues one line of event with attrs, on the next number of the sequence.
 func (l *Log) write(event string, attrs ...slog.Attr) {
-	l.emit(event, l.issued.Add(1), attrs...)
+	l.queueMu.Lock()
+	defer l.queueMu.Unlock()
+	if l.closed {
+		return
+	}
+	l.issued++
+	l.enqueueLocked(queued{handler: l.handler, record: lineRecord(event, l.issued, attrs)})
 }
 
-func (l *Log) emit(event string, line uint64, attrs ...slog.Attr) {
+func lineRecord(event string, line uint64, attrs []slog.Attr) slog.Record {
 	record := slog.NewRecord(time.Now(), slog.LevelInfo, event, 0)
 	record.AddAttrs(slog.String("event", event), slog.Uint64("line", line))
 	record.AddAttrs(attrs...)
-	// A line the handler could not write is lost, and the gap it leaves in the sequence is how a
-	// reader finds it.
-	_ = l.handler.Handle(context.Background(), record)
+	return record
+}
+
+// enqueueLocked puts entry in the queue, or drops it where the queue is full: a dropped line's
+// number is a gap, which is how a reader finds the loss.
+func (l *Log) enqueueLocked(entry queued) {
+	select {
+	case l.queue <- entry:
+	default:
+	}
 }
 
 // NewHandler is the handler every line is written through: one JSON object a line, at INFO, in

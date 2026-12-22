@@ -268,7 +268,7 @@ func headKeys(ctx context.Context, c clock.Clock, kv bus.KeyValue, number, sha, 
 	var matched []jetstream.KeyValueEntry
 	for entry := range watcher.Updates() {
 		if entry == nil {
-			_ = watcher.Stop()
+			eventline.APIError("headKeys", "CONSUMER.DELETE", watcher.Stop())
 			go bus.DrainWatcher(watcher)
 			return matched, nil
 		}
