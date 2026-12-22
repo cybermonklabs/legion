@@ -451,11 +451,9 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 170,
+        "seconds": 123,
         "specs": [
             "e2e/inbox-reading-pane.e2e.ts",
-            "e2e/insert-menu-items.e2e.ts",
-            "e2e/scroll-box-names.e2e.ts",
             "e2e/spec-form.e2e.ts",
         ],
     },
@@ -486,6 +484,13 @@ BROWSER_REAL_GROUPS = [
             "e2e/conversation.e2e.ts",
             "e2e/document-table-edit.e2e.ts",
             "e2e/rich-list-tab.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 105,
+        "specs": [
+            "e2e/insert-menu-items.e2e.ts",
+            "e2e/scroll-box-names.e2e.ts",
         ],
     },
 ]
