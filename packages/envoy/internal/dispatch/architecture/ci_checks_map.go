@@ -92,7 +92,8 @@ func (i *Importer) mapAuthority(ctx context.Context, token, owner, name, mapRepo
 	seq := state.began
 	i.defaultBranchesMu.Unlock()
 
-	named, err := i.github.DefaultBranch(ctx, token, owner, name)
+	repository, err := i.github.Repository(ctx, token, owner, name)
+	named := repository.DefaultBranch
 	if err != nil {
 		githubreads.NoteFailure(ctx, err)
 	}

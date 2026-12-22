@@ -3,22 +3,25 @@
 Each is rules_go's rule of the same name, and each also declares its package's `all_files`, once:
 a filegroup of every file of the package (`glob(["**"])`, which stops at a subpackage, so each file
 of the repository is in exactly one package's `all_files`). A test that reads a whole tree holds
-the tree's aggregate (`tree`, written by bazel/tree-aggregates.sh), which lists the `all_files` of
-every package under it.
+the tree's aggregate, `tree`, which holds the `all_files` of every package under its directory.
 
 Each also declares its package's `context_files`, once: every file of the package but its Go test
 files and its testdata (CONTEXT_EXCLUDED), which the root .dockerignore drops from the context of
 an image build that copies packages/daemon or packages/envoy. An image target holds the
-`context_tree` of such a directory (written by bazel/tree-aggregates.sh), which lists the
-`context_files` of every package under it, so a change to a test file or to testdata alone reaches
-no image target.
+`context_tree` of such a directory, which holds the `context_files` of every package under it, so a
+change to a test file or to testdata alone reaches no image target.
 
 Each also declares its package's `go_files`, once: every non-test Go file of the package, whatever
 its build constraint, by a glob, since a go_library's srcs leave out each file whose constraint
 Gazelle reads as false. A step that reads every non-test Go file of a module holds the `go_tree` of
-the module's directory (written by bazel/tree-aggregates.sh), which lists the `go_files` of every
-package under it outside a Go module of its own below it. A package whose rules are written by hand
-under such a directory calls all_files().
+the module's directory, which holds the `go_files` of every package under it outside a Go module
+of its own below it, and what those packages' Go targets read besides (`go_tree_srcs`).
+
+all_files() declares the three aggregates of every package, and every package calls it: through
+these rules, or by hand where no rule of this file declares its targets (a package without Go).
+Each aggregate holds its package's own files and the aggregate of each subpackage directly below
+it, so no file lists the packages of a directory: a package added below one is in its aggregates
+through its own all_files().
 
 Each also declares its package's `test_files`, once: every file of the package but its BUILD file
 and its top-level documents (TEST_EXCLUDED: BUILD, BUILD.bazel, *.md at the package's top; a
@@ -99,6 +102,7 @@ load(
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "service_data", "service_env", "service_test_tags", "with_job_urls")
+load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
 
@@ -202,7 +206,8 @@ TEST_EXCLUDED = ["BUILD", "BUILD.bazel", "*.md"]
 
 def all_files():
     """The package's `all_files`, `context_files`, `test_files` and `go_files`, each unless an
-    earlier rule of the package declared it."""
+    earlier rule of the package declared it, and its aggregates `tree`, `context_tree` and
+    `go_tree`, once."""
     if not native.existing_rule("all_files"):
         native.filegroup(
             name = "all_files",
@@ -229,6 +234,78 @@ def all_files():
             srcs = native.glob(["**/*.go"], exclude = ["**/*_test.go"], allow_empty = True),
             visibility = ["//visibility:public"],
         )
+    if not native.existing_rule("tree"):
+        _aggregates()
+
+def _aggregates():
+    """The package's aggregates. Each holds the package's own filegroup and the aggregate of the
+    same name of each subpackage directly below it (native.subpackages: a package under this one
+    with no package between them), which holds those of its own subpackages in turn."""
+    package = native.package_name()
+    prefix = "//" + package + "/" if package else "//"
+    below = native.subpackages(include = ["**"], allow_empty = True)
+    native.filegroup(
+        name = "tree",
+        srcs = [":all_files"] + [prefix + sub + ":tree" for sub in below],
+        visibility = ["//visibility:public"],
+    )
+    native.filegroup(
+        name = "context_tree",
+        srcs = [":context_files"] + [prefix + sub + ":context_tree" for sub in below],
+        visibility = ["//visibility:public"],
+    )
+
+    # A go.mod of this package below its own directory starts a Go module of its own, whose
+    # packages are none of this go_tree's; a subpackage that holds a go.mod gives nothing through
+    # its go_subtree.
+    modules = [path[:-len("go.mod")] for path in native.glob(["**/go.mod"], allow_empty = True) if path != "go.mod"]
+    native.filegroup(
+        name = "go_tree",
+        srcs = [":go_files", ":go_tree_srcs"] + [
+            prefix + sub + ":go_subtree"
+            for sub in below
+            if not [module for module in modules if sub.startswith(module)]
+        ],
+        visibility = ["//visibility:public"],
+    )
+
+    # What this package gives the go_tree of the package above it: its go_tree, or nothing where
+    # it is the root of a Go module of its own.
+    native.filegroup(
+        name = "go_subtree",
+        srcs = [] if native.glob(["go.mod"], allow_empty = True) else [":go_tree"],
+        visibility = ["//visibility:public"],
+    )
+    _go_tree_srcs(
+        name = "go_tree_srcs",
+        visibility = ["//visibility:public"],
+    )
+
+def _go_tree_srcs_impl(name, visibility):
+    rules = native.existing_rules().values()
+    binaries = sorted([rule["name"] for rule in rules if rule["kind"] == "go_binary" and not rule.get("testonly")])
+    libraries = sorted([rule["name"] for rule in rules if rule["kind"] == "go_library" and not rule.get("testonly")])
+    targets = binaries or libraries
+    if not targets:
+        # A package with no Go target reads nothing that go_tree's globs miss.
+        native.filegroup(name = name, visibility = visibility)
+        return
+    go_srcs(
+        name = name,
+        deps = [":" + target for target in targets],
+        visibility = visibility,
+    )
+
+# What go_tree's globs miss: a go_srcs (bazel/go/srcs.bzl) over the package's go_library targets, or
+# its go_binary targets where it has any (Gazelle makes a main package's go_library private, and its
+# binary embeds it), which holds the files they embed and the sources of every package of this
+# repository they import. Testonly targets are left out: go_tree_srcs is not testonly, so it cannot
+# depend on one. A finalizer, since it reads every rule of the package.
+_go_tree_srcs = macro(
+    implementation = _go_tree_srcs_impl,
+    finalizer = True,
+    doc = "The go_srcs over the package's go_binary targets, or its go_library targets without one.",
+)
 
 def go_library(**kwargs):
     all_files()
@@ -600,6 +677,19 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
 # The attributes a shared part may give: those of its run. Its binary is of's inner as built.
 _SHARED_PART_ATTRS = ["env", "env_inherit", "size", "timeout", "tags", "flaky", "visibility"]
 
+def shared_deadline_refusal(of, public, deadline):
+    """Why a shared part of the go_test of, whose public test is public (its native.existing_rule),
+    may not run with deadline, the part's own (None where it names none), or "" where it may.
+
+    A shared part is a test run of its own, bounded by a deadline: its own, else of's (deadline_of).
+    So a deadline of 0 is refused, and so is none where of's public test carries none, as a base
+    whose wrapper runs only tools or a check does."""
+    if deadline == 0:
+        return "shared is a test run of its own, which takes a deadline"
+    if deadline == None and deadline_of(public) == None:
+        return "shared runs under %s's deadline where it names none, and %s has none: give it a deadline" % (of, of)
+    return ""
+
 def _shared_part(name, of, public, build, args, data, deadline, check, tools, cacheable, services, attrs):
     """go_test_part's shared: a public test, as _go_test_or_wrapper writes of's (_public_tests),
     that runs of's inner Go test with this part's args, check and tools, so of and its shared parts
@@ -619,8 +709,9 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
     given = sorted([attr for attr in attrs if attr not in _SHARED_PART_ATTRS])
     if given:
         fail("%s: shared runs %s's binary as built, so it takes no %s: give it a part of its own" % (name, of, ", ".join(given)))
-    if deadline == 0:
-        fail("%s: shared is a test run of its own, which takes a deadline" % name)
+    refusal = shared_deadline_refusal(of, public, deadline)
+    if refusal:
+        fail("%s: %s" % (name, refusal))
     inherited = [attr for attr in ["env", "env_inherit"] if attr not in attrs]
     _inherit(attrs, public, build, cacheable)
     for attr in _BUILD_INHERITS:
@@ -779,7 +870,7 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None):
     Args:
       name: the target's name.
       data: the trees of the other modules the module imports.
-      tags: tags beside no-sandbox and requires-network (exclusive, where a unit runs it alone).
+      tags: tags beside no-sandbox and requires-network (exclusive-if-local, where a unit runs it alone).
       deadline: the hard outer deadline of the vet, in seconds (step_test).
     """
     directory = native.package_name()

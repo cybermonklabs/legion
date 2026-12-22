@@ -1,7 +1,6 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load(":test_groups.bzl", "NO_DATABASE")  # keep
 
 # gazelle:build_tags basebuild
 
@@ -93,6 +92,7 @@ go_library(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/specsource",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/text",
@@ -128,6 +128,15 @@ go_library(
         "@org_golang_x_text//unicode/norm",
     ],
 )
+
+# The tests that open no database, run no command and read no checkout, which
+# api_no_database_test runs: one empty file per test in no_database_tests/, named for the test, so
+# two changes that each add a test add two files and edit no common line. A test belongs there
+# only if it passes with no DISPATCH_TEST_DATABASE_URL, none of its subtests skips without one, and
+# neither its body nor a function it reaches runs a command (os/exec) or reads the checkout
+# (testcheckout). Rule 1 of .github/scripts/go_name_lists.py fails a name no test of the package
+# declares.
+NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
 
 # The test that runs this tree's dispatch command, packages/envoy-client/bin/dispatch.ts, under
 # the declared bun (runDispatchCLI): bun resolves its imports from the node_modules bun_checkout
@@ -567,11 +576,12 @@ go_test_part(
     ],
 )
 
-# The tests that open no database, run no command and read no checkout (NO_DATABASE,
-# test_groups.bzl, whose header names the one that reads /proc/net/tcp), on api_test's race binary
-# (shared), sandboxed with no service: their result is cached until an input changes. Both
-# database variables name a port nothing listens on, so a test that comes to need a database fails
-# instead of skipping. TestEveryTSGateNameIsDeclared reads each .ts or .tsx file
+# The tests that open no database, run no command and read no checkout (NO_DATABASE), on
+# api_test's race binary (shared), sandboxed with no service: their result is cached until an
+# input changes. TestDispatchQueuedPublishesStopWaitingAtExitDeadline also reads /proc/net/tcp, the
+# kernel's table of the test's own sockets, which no input declares. Both database variables name a
+# port nothing listens on, so a test that comes to need a database fails instead of skipping.
+# TestEveryTSGateNameIsDeclared reads each .ts or .tsx file
 # gatenames.TSGateNames names, from the runfiles' root (repositoryRoot): an entry's file goes into
 # api_test's data, which this part inherits (data set here would replace api_test's), and none is
 # named.
@@ -624,10 +634,10 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
-# The rows the race build cannot judge, alone (exclusive) on the plain binary (shared): the
-# issue-list bound, its planted defects and its lock arm, and every xid window row, by its prefix,
-# so a row added later lands here. They judge gaps (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the
-# Postgres server api_test's services start, in the sandbox.
+# The rows the race build cannot judge, alone (exclusive-if-local) on the plain binary (shared):
+# the issue-list bound, its planted defects and its lock arm, and every xid window row, by its
+# prefix, so a row added later lands here. They judge gaps (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on
+# the Postgres server api_test's services start, in the sandbox.
 # keep
 go_test_part(
     name = "api_alone_test",
@@ -642,7 +652,10 @@ go_test_part(
         DISPATCH_XID_REQUIRE_GAP_JUDGMENT = "1",
     ),
     shared = True,
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # The tests over the corpus of production's counts (seedPrioritiesReadCorpus,
@@ -734,7 +747,8 @@ go_test_part(
     deadline = 2400,
     shared = True,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
@@ -815,20 +829,6 @@ filegroup(
     name = "search_origin_baselines",
     srcs = glob(["testdata/search_task_origins/**"]),
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
-)
-
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
-# under this directory.
-# keep
-filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-        "//packages/envoy/internal/dispatch/api/apicode:all_files",
-        "//packages/envoy/internal/dispatch/api/apitest:all_files",
-    ],
-    visibility = ["//visibility:public"],
 )
 
 # Job test-arm64: the control patches of issue-create-clients.sh and issue-create-receiver.sh that

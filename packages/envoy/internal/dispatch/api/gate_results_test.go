@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -35,6 +36,14 @@ const (
 		"The server builds at the head.\n:::\n"
 )
 
+// gateCIJobCheck is k1, a check CI proves from the go-checks job, and gateCIOKCheck the same check
+// proved from ci-ok's run, as a Verification document written before contracts.CIOKEvidenceEnd
+// still holds it (gateRig.holdCIOKCheck).
+const (
+	gateCIJobCheck = ":::check{#k1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\"}\nThe server builds at the head.\n:::\n"
+	gateCIOKCheck  = ":::check{#k1 negative_control=\"A build whose server does not build.\" ci_check=\"ci-ok\"}\nThe server builds at the head.\n:::\n"
+)
+
 // gateRig is an issue of acme/widgets with the Verification document verification, whose pull
 // request #70 is open at headCommit, on a server whose GitHub answers check runs from github and
 // which reads the listener's CI record github.record, and the merge bot's GateReader on that
@@ -49,7 +58,9 @@ type gateRig struct {
 }
 
 // newGateRig is the gate's rig of an issue of acme/widgets whose Verification document is
-// verification; the App's installation covers acme/widgets and each of more.
+// verification; the App's installation covers acme/widgets and each of more. Its document service
+// admits a browser peer, the one writer that can still give a check a ci_check naming ci-ok
+// (holdCIOKCheck).
 func newGateRig(t *testing.T, verification string, more ...string) gateRig {
 	t.Helper()
 	github := newCIEachHeadGitHub()
@@ -57,7 +68,9 @@ func newGateRig(t *testing.T, verification string, more ...string) gateRig {
 	for _, repo := range more {
 		repos[repo] = true
 	}
-	handler, database, served := resultsGitHubOfHeads(t, repos, github)
+	options := resultsGitHubOfHeadsOptions(t, repos, github)
+	options.browserPeers = true
+	handler, database, _, served := newRegisteredTestServer(t, options)
 	issue := issueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
 	writeHead(t, database, "acme/widgets", 70, headCommit, "open", issue.Key)
@@ -72,6 +85,34 @@ func (r gateRig) pass(t *testing.T, check, commit string) string {
 		t.Fatalf("record a pass of %s at %s: status=%d body=%s", check, commit, response.Code, response.Body.String())
 	}
 	return decodeBody[recordedResult](t, response).Result.ID
+}
+
+// holdCIOKCheck gives k1 of the rig's Verification document, uploaded as gateCIJobCheck, the
+// ci_check ci-ok (gateCIOKCheck), as a document that held it before contracts.CIOKEvidenceEnd
+// still holds it. No route writes a new ci_check naming ci-ok (docs' ciCheckRuleCIOK), and
+// settlement keeps one only where the document's newest version from before then held it (docs'
+// ciOKBaseline). So the uploaded version is given that ci_check and dated a day before then, and
+// a browser peer writes it into the live document, which the gate reads.
+func (r gateRig) holdCIOKCheck(t *testing.T) {
+	t.Helper()
+	ctx := t.Context()
+	artifact, held, err := r.served.verificationDocument(ctx, r.served.deps.Store.Pool, r.issue, "")
+	if err != nil || !held {
+		t.Fatalf("read the Verification document of %s: held=%t, %v", r.issue, held, err)
+	}
+	tag, err := r.served.deps.Store.Pool.Exec(ctx, `
+		update artifact_versions set markdown = replace(markdown, 'ci_check="go-checks"', 'ci_check="ci-ok"'), created_at = $2
+		where artifact_id = $1 and markdown like '%ci_check="go-checks"%'`, artifact.ID, contracts.CIOKEvidenceEnd.Add(-24*time.Hour))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("give the uploaded version k1's ci-ok and date it before ci-ok's evidence ends: %d rows, %v; want 1", tag.RowsAffected(), err)
+	}
+	documents := r.served.deps.Docs.(*docs.Service)
+	writeBrowserDocument(t, documents, artifact.ID, gateCIOKCheck)
+	settleIssue(t, documents, r.issue)
+	checks, err := r.served.checkBlocksIn(ctx, artifact.ID, nil)
+	if err != nil || len(checks) != 1 || checks[0].CICheck != mergebot.CIOKCheck {
+		t.Fatalf("the settled Verification document of %s holds %+v (%v); want k1 naming %s", r.issue, checks, err, mergebot.CIOKCheck)
+	}
 }
 
 // head stores the pull request number of the rig's repository on branch at commit, attributed to
@@ -174,6 +215,17 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			arrange: func(t *testing.T, r gateRig) {
 				r.head(t, 70, gateBranch, headCommit, nil)
 				r.github.set("acme/widgets", headCommit, completedRun(81, "go-checks", "success"))
+				r.github.deliver(t, "acme/widgets", 70, headCommit)
+			}},
+		// The listener's CI record holds a passing ci-ok run at the head, which carries no start
+		// and so proves no check (cichecks): the interim admits the pull request but does not give
+		// k1 a pass. Main's row offered the same ci-ok through the merge window's snapshot, which
+		// this branch's gate no longer reads.
+		{name: "a check whose ci_check names ci-ok, with a passing ci-ok run in the head's record", verification: gateCIJobCheck, head: headCommit,
+			want: ready, failing: []string{"k1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.holdCIOKCheck(t)
+				r.github.set("acme/widgets", headCommit, completedRun(81, mergebot.CIOKCheck, "success"))
 				r.github.deliver(t, "acme/widgets", 70, headCommit)
 			}},
 		{name: "a check that names no branch, with no result at the head", verification: gateCheck, head: headCommit,

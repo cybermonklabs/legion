@@ -2941,7 +2941,7 @@ export const dispatchToolSpecs = [
   {
     name: "dispatch_result",
     dryRunHelp:
-      "Checks the arguments as the call would and prints them as JSON. A record's dry run then asks Dispatch for the pull-request body line the record would print, and prints it; Dispatch records nothing. A retraction's dry run sends nothing.",
+      "Checks the arguments as the call would and prints them as JSON. A record's dry run then asks Dispatch for the result line the record would print, and prints it; Dispatch records nothing. A retraction's dry run sends nothing.",
     example: {
       issue: "DSP-1",
       check: "k1",
@@ -2951,11 +2951,13 @@ export const dispatchToolSpecs = [
     },
     description:
       "Record one result of one check of an issue's Verification document, or retract a result " +
-      "recorded before. A record prints the pull-request body line it implies. Write that line " +
-      "into the pull-request body unchanged: it is the one grammar every writer uses, and it " +
-      "carries no link to Dispatch and no issue key: Dispatch keeps only words of letters, " +
-      "digits and plain punctuation, and of those leaves out every word that holds `://`, a " +
-      "host of Dispatch's own, or an issue key of one of its projects. Each run of " +
+      "recorded before. A record prints, under `Result line:`, the line Dispatch writes for it, " +
+      "then where the pull request body names the results: its one `Checks:` line names " +
+      "`dispatch results --issue <KEY>` and the head, and the role that owns the body writes it " +
+      "at its handoff, in place of a line per result. The result line carries no link to " +
+      "Dispatch and no issue key: Dispatch keeps only words of letters, digits and plain " +
+      "punctuation, and of those leaves out every word that holds `://`, a host of Dispatch's " +
+      "own, or an issue key of one of its projects. Each run of " +
       "consecutive dropped words leaves one `…` in its place. The record keeps the whole reading. " +
       "--dry-run prints the line the record would print, and records nothing. " +
       "Dispatch records the role that your session holds on the issue. The Legion daemon gives " +
@@ -3308,8 +3310,8 @@ export const dispatchToolSpecs = [
       "number prints as `- <id> (before_merge): <verdict> at " +
       "<commit> by ci (CI run <name>, <conclusion>), <where that commit stands>. <the check's " +
       "words>`, then the `A pass stands:` line a recorded check prints, then the line of each " +
-      "head, each followed by `    Pull request line:` and the line to write into that pull " +
-      "request's body unchanged, then the reading: the " +
+      "head, each followed by `    Pull request line:` and the line Dispatch wrote for that " +
+      "head, then the reading: the " +
       "conclusion, the run's output title and summary, and its URL. A run that proves nothing " +
       "prints `- <id> (before_merge): no result:`, the sentence that names why, and the check's " +
       "words, then the `A pass stands:` line, then the line of each head with its `Pull request " +
@@ -3318,8 +3320,8 @@ export const dispatchToolSpecs = [
       "concluded, one that concluded neutral, skipped or cancelled, one absent at the head, runs " +
       "that read ambiguous, an " +
       "issue with no pull request head, or GitHub not read, with what GitHub answered. An issue " +
-      "with no pull request head prints no `Pull request line:`, since it has no pull-request " +
-      "body to write it in. Each other result, a derived one at another head, prints after these " +
+      "with no pull request head prints no `Pull request line:`, since it has no pull request. " +
+      "Each other result, a derived one at another head, prints after these " +
       "lines as a recorded result prints, in the order Dispatch serves them. " +
       "A pull-request line writes `CI run <name>` only when it keeps every word of the name, " +
       "and `the CI run the check names` in its place where it drops one: a word the line drops, " +
