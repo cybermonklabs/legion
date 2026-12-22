@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const AnswerSubWorkflowReport AnswerID = "sub-workflow-report"
@@ -84,10 +83,14 @@ func (s *server) reportSubWorkflow(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_SUB_WORKFLOW_REPORT", "Name each repository's full commit and each task's attempt or nested report revision once.")
 		return
 	}
+	if s.subWorkflowMilestone == nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "The child workflow's report reader is unavailable.")
+		return
+	}
 	var milestone record.SubWorkflowMilestone
 	err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		milestone, err = workflow.SubWorkflowMilestone(ctx, tx, s.records, req.Issue)
+		milestone, err = s.subWorkflowMilestone(ctx, tx, req.Issue)
 		return err
 	})
 	if err != nil {

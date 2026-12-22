@@ -41,7 +41,11 @@ func (s *server) readSubOwnerParts(w http.ResponseWriter, r *http.Request, posit
 	}
 	clients := map[string]githubrest.Client{}
 	for _, input := range proof.Inputs {
-		joined, err := s.partJoined(r.Context(), clients, input.Repo, input.Head, head)
+		repo := input.Repo
+		if repo == "" {
+			repo = position.issue.Repo
+		}
+		joined, err := s.partJoined(r.Context(), clients, repo, input.Head, head)
 		if err != nil {
 			s.writePartReadFailure(w, r, position.issue.Key, err)
 			return nil, false

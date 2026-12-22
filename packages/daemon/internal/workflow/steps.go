@@ -573,14 +573,11 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phas
 	issue := s.issue
 	switch at {
 	case phase.Accepting:
-		owner, err := record.TaskOwnerClaim(issue.Project, issue, s.plan, s.walk.Task)
-		if err != nil {
-			return "", err
+		step, ok := standingStep(s)
+		if !ok || step.at != phase.Accepting {
+			return "", fmt.Errorf("read the acceptance step of task %s of %s: it is not at acceptance", s.walk.Task, issue.Key)
 		}
-		if _, agent, _ := owner.Cut(); claim.IsSubOwnerAgent(agent) {
-			return owner, nil
-		}
-		return record.ReadOwnerClaim(ctx, e.store, tx, issue)
+		return e.acceptanceOwner(ctx, tx, s, step)
 	case phase.Merging:
 		merged, err := phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, at)
 		if err != nil || merged != nil {
