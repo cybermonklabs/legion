@@ -174,15 +174,18 @@ func judgeContinuationGrowth(windows []counterWindow, chunkRowBytes int64) ([]co
 // continuationVerdict is the judge's verdict over a file of access lines and, for the cost run,
 // its measurements: each group, the two groups together under --by continuation, the lines in no
 // group by their form or reason, each list's growth, its own failures outside the groups
-// (requireIssueListTimes), and whether all of it passed.
+// (requireIssueListTimes), where the checkpoints its groups name were read from and whether a poll
+// of them stopped unsettled (checkpointPoll.run), and whether all of it passed.
 type continuationVerdict struct {
-	By       string               `json:"by"`
-	Groups   []continuationGroup  `json:"groups"`
-	Failures []string             `json:"failures,omitempty"`
-	Together *continuationGroup   `json:"together,omitempty"`
-	Outside  map[string]int       `json:"outside_the_groups,omitempty"`
-	Growth   []continuationGrowth `json:"growth,omitempty"`
-	Passed   bool                 `json:"passed"`
+	By                   string               `json:"by"`
+	Groups               []continuationGroup  `json:"groups"`
+	Failures             []string             `json:"failures,omitempty"`
+	Together             *continuationGroup   `json:"together,omitempty"`
+	Outside              map[string]int       `json:"outside_the_groups,omitempty"`
+	Growth               []continuationGrowth `json:"growth,omitempty"`
+	CheckpointsFrom      string               `json:"checkpoints_from,omitempty"`
+	CheckpointsUnsettled string               `json:"checkpoints_unsettled,omitempty"`
+	Passed               bool                 `json:"passed"`
 }
 
 // judgeContinuationLines groups lines and holds each group to the read limits. Under --by form
@@ -351,7 +354,10 @@ func writeContinuationVerdict(w io.Writer, v continuationVerdict) error {
 		}
 	}
 	if len(marked) > 0 {
-		b.WriteString("\nThe checkpoints that ran during a group, from the stack's PostgreSQL log:\n\n" + strings.Join(marked, ""))
+		b.WriteString("\nThe checkpoints that ran during a group, " + v.CheckpointsFrom + ":\n\n" + strings.Join(marked, ""))
+	}
+	if v.CheckpointsUnsettled != "" {
+		b.WriteString("\n" + v.CheckpointsUnsettled + "\n")
 	}
 	if len(v.Outside) > 0 {
 		b.WriteString("\nOutside the groups:")

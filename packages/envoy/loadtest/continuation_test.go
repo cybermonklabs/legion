@@ -1514,50 +1514,87 @@ func TestTheContinuationWindowDirtyGroupsRunForEachWindowThatKeepsHalfTheList(t 
 	}
 }
 
-// TestTheContinuationCheckpointPollNamesEachCheckpointItFound holds pollCheckpoints over scripted
-// readings of pg_control_checkpoint(): the checkpoint its first reading finds completed before the
-// poll and names no span; each later reading that finds a newer checkpoint names a span from that
-// checkpoint's start to the reading, and one that finds the same checkpoint again names none; a
-// reading that fails ends the poll with its error and the spans found before it, unless the run
-// stopped the poll, which ends it with no error.
+// TestTheContinuationCheckpointPollNamesEachCheckpointItFound holds checkpointPoll.run over
+// scripted readings of pg_control_checkpoint(), one every 2 s, with a checkpoint_timeout of 6 s:
+// the checkpoint its first reading finds completed before the poll and names no span; each later
+// reading that finds a newer checkpoint names a span from that checkpoint's start to the reading,
+// and one that finds the same checkpoint again names none. Once stopped, the poll settles after
+// 6 s with no new checkpoint; a checkpoint that started before the stop and completes after it is
+// kept, and the 6 s start again from its completion; one that started after the stop settles the
+// poll at once; checkpoints that keep completing leave it unsettled after three periods. A reading
+// that fails ends the poll with its error and the spans found before it, unless the run ended the
+// poll, which ends it with no error.
 func TestTheContinuationCheckpointPollNamesEachCheckpointItFound(t *testing.T) {
 	base := time.Date(2026, 12, 22, 13, 0, 0, 0, time.UTC)
 	at := func(s int) time.Time { return base.Add(time.Duration(s) * time.Second) }
-	poll := func(ctx context.Context, readings []time.Time, failure error, stop func()) ([]checkpointSpan, error) {
+	span := func(start, end int) checkpointSpan {
+		return checkpointSpan{Start: at(start), End: at(end), Reason: "pg_control_checkpoint()"}
+	}
+	poll := func(ctx context.Context, readings []time.Time, failure error, stopAfter int, cancel func()) (checkpointsPolled, error) {
 		reads := 0
-		read := func(ctx context.Context) (time.Time, error) {
-			reads++
-			if reads > len(readings) {
-				return time.Time{}, failure
-			}
-			return readings[reads-1], nil
+		stop := make(chan struct{})
+		p := checkpointPoll{
+			read: func(context.Context) (time.Time, error) {
+				reads++
+				if reads > len(readings) {
+					return time.Time{}, failure
+				}
+				return readings[reads-1], nil
+			},
+			sleep: func(context.Context) bool {
+				if reads == stopAfter {
+					close(stop)
+				}
+				if cancel != nil && reads == len(readings) {
+					cancel()
+				}
+				return true
+			},
+			now:    func() time.Time { return at(100 + 2*reads) },
+			settle: 6 * time.Second,
 		}
-		sleep := func(context.Context) bool {
-			if reads == len(readings) && stop != nil {
-				stop()
-			}
-			return reads < len(readings) || (failure != nil && reads == len(readings))
-		}
-		return pollCheckpoints(ctx, read, sleep, func() time.Time { return at(100 + reads) })
+		return p.run(ctx, stop)
+	}
+	repeat := func(head []time.Time, last time.Time, n int) []time.Time {
+		return append(head, slices.Repeat([]time.Time{last}, n)...)
 	}
 
-	spans, err := poll(context.Background(), []time.Time{at(0), at(0), at(30), at(30), at(60)}, nil, nil)
-	if want := []checkpointSpan{{Start: at(30), End: at(103), Reason: "pg_control_checkpoint()"}, {Start: at(60), End: at(105), Reason: "pg_control_checkpoint()"}}; err != nil || !slices.Equal(spans, want) {
-		t.Errorf("the poll answered %v and %v, want %v", spans, err, want)
+	polled, err := poll(context.Background(), repeat([]time.Time{at(0), at(0), at(30), at(30)}, at(60), 10), nil, 5, nil)
+	if want := []checkpointSpan{span(30, 106), span(60, 110)}; err != nil || !polled.Settled || !slices.Equal(polled.Spans, want) || polled.Settle != "6s" {
+		t.Errorf("a poll with no checkpoint after its stop answered %+v and %v, want the spans %v, settled after 6s", polled, err, want)
 	}
 
-	spans, err = poll(context.Background(), []time.Time{at(0), at(30)}, errors.New("connection reset"), nil)
-	if err == nil || !strings.Contains(err.Error(), "connection reset") || len(spans) != 1 || !spans[0].Start.Equal(at(30)) {
-		t.Errorf("a poll whose third reading failed answered %v and %v, want the span of 13:00:30 and the reading's error", spans, err)
+	polled, err = poll(context.Background(), repeat([]time.Time{at(0), at(0), at(0), at(0)}, at(104), 10), nil, 3, nil)
+	if want := []checkpointSpan{span(104, 110)}; err != nil || !polled.Settled || !slices.Equal(polled.Spans, want) {
+		t.Errorf("a poll stopped while a checkpoint ran answered %+v and %v, want that checkpoint's span %v once it completed, settled", polled, err, want)
+	}
+
+	polled, err = poll(context.Background(), repeat([]time.Time{at(0), at(0), at(0), at(0), at(109), at(109)}, at(200), 10), nil, 3, nil)
+	if want := []checkpointSpan{span(109, 110)}; err != nil || !polled.Settled || !slices.Equal(polled.Spans, want) {
+		t.Errorf("a poll whose stop a later checkpoint followed answered %+v and %v, want %v, settled at once", polled, err, want)
+	}
+
+	busy := []time.Time{at(0)}
+	for n := range 20 {
+		busy = append(busy, at(10+n))
+	}
+	polled, err = poll(context.Background(), busy, nil, 1, nil)
+	if err != nil || polled.Settled || len(polled.Spans) != 10 {
+		t.Errorf("a poll whose checkpoints kept completing answered %d spans, settled %v and %v, want it unsettled 18 s after its stop, with one span for each reading from the second to the eleventh", len(polled.Spans), polled.Settled, err)
+	}
+
+	polled, err = poll(context.Background(), []time.Time{at(0), at(30)}, errors.New("connection reset"), 0, nil)
+	if err == nil || !strings.Contains(err.Error(), "connection reset") || !slices.Equal(polled.Spans, []checkpointSpan{span(30, 104)}) {
+		t.Errorf("a poll whose third reading failed answered %+v and %v, want the span of 13:00:30 and the reading's error", polled, err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	spans, err = poll(ctx, []time.Time{at(0), at(30)}, context.Canceled, cancel)
-	if err != nil || len(spans) != 1 {
-		t.Errorf("a poll the run stopped answered %v and %v, want the span of 13:00:30 and no error", spans, err)
+	polled, err = poll(ctx, []time.Time{at(0), at(30)}, context.Canceled, 0, cancel)
+	if err != nil || len(polled.Spans) != 1 {
+		t.Errorf("a poll the run ended answered %+v and %v, want the span of 13:00:30 and no error", polled, err)
 	}
 
-	if _, err := poll(context.Background(), nil, errors.New("permission denied for function pg_control_checkpoint"), nil); err == nil || !strings.Contains(err.Error(), "permission denied") {
+	if _, err := poll(context.Background(), nil, errors.New("permission denied for function pg_control_checkpoint"), 0, nil); err == nil || !strings.Contains(err.Error(), "permission denied") {
 		t.Errorf("a poll whose first reading failed answered %v, want the reading's error", err)
 	}
 }
@@ -1609,7 +1646,7 @@ func TestTheContinuationJudgeNamesTheCheckpointsEachGroupRanBeside(t *testing.T)
 		line("second-project", "21:55:00.000", 50),
 	}
 	v := continuationVerdict{Groups: []continuationGroup{{Name: "first-issues"}, {Name: "second-issues"}, {Name: "last-issues"}, {Name: "first-project"}, {Name: "second-project"}}}
-	v.markCheckpoints(lines, spans)
+	v.markCheckpoints(lines, spans, "from the stack's PostgreSQL log")
 	first, open := "21:44:20.000 to 21:44:50.500 (time)", "21:50:00.000 to no completion logged (wal)"
 	want := map[string][]string{"second-issues": {first}, "first-project": {first}, "second-project": {open}}
 	for _, g := range v.Groups {
@@ -1830,7 +1867,9 @@ func TestTheContinuationFirstPageGroupsRequireEachFirstPageToMakeAContinuation(t
 // so the first VACUUM the run sends (the first window's) comes after every timed phase and dirty
 // group. summary.json and report.md name the node the run's pod ran on, summary.json holds a
 // reading of issue_list_times at the preflight and one after the measurements, and the run's
-// verdict fails the rank group, three of whose first pages made no continuation.
+// verdict fails the rank group, three of whose first pages made no continuation. With the
+// checkpoints read by a poll of pg_control, the verdict names that source and summary.json keeps
+// the poll, settled once no checkpoint completed for its checkpoint_timeout after the groups.
 //
 // Base verdict: fails at the base commit, which has no continuation cost run.
 func TestTheContinuationCostRunsEveryTimedPhaseAndDirtyGroupBeforeAnyMeasurementWindow(t *testing.T) {
@@ -1851,6 +1890,12 @@ func TestTheContinuationCostRunsEveryTimedPhaseAndDirtyGroupBeforeAnyMeasurement
 	cost := issuesCost(t, db, fake)
 	const node = "gke-builds-pool-1-a1b2"
 	cost.project, cost.summary.Node = "P01", node
+	cost.checkpoints = &checkpointPoll{
+		read:   func(context.Context) (time.Time, error) { return started, nil },
+		sleep:  func(ctx context.Context) bool { return sleepUntil(ctx, time.Now().Add(time.Millisecond)) },
+		now:    time.Now,
+		settle: 20 * time.Millisecond,
+	}
 	cost.log = filepath.Join(t.TempDir(), "dispatch.log")
 	if err := os.WriteFile(cost.log, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -1904,6 +1949,9 @@ func TestTheContinuationCostRunsEveryTimedPhaseAndDirtyGroupBeforeAnyMeasurement
 	}
 	if dirty := continuationGroupOf(t, *summary.Judge, "first-issues-dirty10"); strings.Contains(strings.Join(dirty.Failures, "; "), "made a continuation") {
 		t.Errorf("the run's verdict fails the dirty group, whose 200 first pages each made a continuation, with %v", dirty.Failures)
+	}
+	if polled := summary.CheckpointPoll; polled == nil || !polled.Settled || summary.Judge.CheckpointsFrom != "from pg_control_checkpoint(), read every 2s" {
+		t.Errorf("summary.json holds the checkpoint poll %+v and the judge's source %q, want a settled poll read from pg_control_checkpoint() every 2s", polled, summary.Judge.CheckpointsFrom)
 	}
 	if got := summary.IssueListTimes; len(got) != 2 || got[0].At != "at the preflight" || got[1].At != "after the measurements" || got[1].Rows != 600 {
 		t.Errorf("summary.json holds the readings of issue_list_times %+v, want one at the preflight and one after the measurements, each of the 600 issues", got)

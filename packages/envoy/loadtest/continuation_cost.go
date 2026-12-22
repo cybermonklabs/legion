@@ -157,24 +157,24 @@ func timeContinuationList(ctx context.Context, c *continuationClient, list conti
 // through costDatabase), the gate that holds each timed phase until the database is quiet, the
 // clock it waits on between two reads (sleep, time.Sleep), where it writes, where the judge reads
 // the checkpoints from: the stack's PostgreSQL log directory (pgLogDir) or, for a database whose
-// log is not on this machine, a poll of checkpointTime (pollCheckpoints) from the run's start to
-// its judge, neither where both are unset; and what it has read so far; summary holds its inputs,
-// the measured caller among them.
+// log is not on this machine, a poll of pg_control (checkpoints) from the run's start to its judge,
+// neither where both are unset; and what it has read so far; summary holds its inputs, the
+// measured caller among them.
 type continuationCost struct {
-	client         *continuationClient
-	limited        *continuationClient
-	db             costDatabase
-	gate           *quietGate
-	sleep          func(time.Duration)
-	out            string
-	log            string
-	pgLogDir       string
-	checkpointTime func(context.Context) (time.Time, error)
-	project        string
-	summary        continuationCostSummary
-	sizes          []continuationSizes
-	wal            []walReading
-	reads          []counterReading
+	client      *continuationClient
+	limited     *continuationClient
+	db          costDatabase
+	gate        *quietGate
+	sleep       func(time.Duration)
+	out         string
+	log         string
+	pgLogDir    string
+	checkpoints *checkpointPoll
+	project     string
+	summary     continuationCostSummary
+	sizes       []continuationSizes
+	wal         []walReading
+	reads       []counterReading
 }
 
 // continuationLastPlace is the place of the last page of a list of total at continuationLimit, and
@@ -660,10 +660,11 @@ func (r *continuationCost) waitAutovacuum(ctx context.Context, before autovacuum
 // VACUUM of any table comes before a timed phase or a dirty group; and the judge, which names each
 // group that a checkpoint fell in (markCheckpoints).
 func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
-	var stopPoll func() ([]checkpointSpan, error)
-	if r.checkpointTime != nil {
-		stopPoll = r.startCheckpointPoll(ctx)
-		defer func() { _, _ = stopPoll() }()
+	var stopPoll func() (checkpointsPolled, error)
+	if r.checkpoints != nil {
+		pollCtx, endPoll := context.WithCancel(ctx)
+		defer endPoll()
+		stopPoll = r.startCheckpointPoll(pollCtx)
 	}
 	if err := r.preflight(ctx, expectTotal); err != nil {
 		return err
@@ -753,17 +754,24 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 	verdict.requireContinuations(r.summary.continuationsMade())
 	verdict.addFilteredGroups(lines, r.summary.FilteredGroups)
 	verdict.requireIssueListTimes(r.summary.IssueListTimes)
-	var spans []checkpointSpan
 	switch {
 	case r.pgLogDir != "":
-		spans, err = readCheckpoints(r.pgLogDir)
+		spans, err := readCheckpoints(r.pgLogDir)
+		if err != nil {
+			return err
+		}
+		verdict.markCheckpoints(lines, spans, "from the stack's PostgreSQL log")
 	case stopPoll != nil:
-		spans, err = stopPoll()
+		polled, err := stopPoll()
+		if err != nil {
+			return err
+		}
+		r.summary.CheckpointPoll = &polled
+		verdict.markCheckpoints(lines, polled.Spans, fmt.Sprintf("from pg_control_checkpoint(), read every %s", checkpointPollEvery))
+		if !polled.Settled {
+			verdict.CheckpointsUnsettled = fmt.Sprintf("The checkpoints did not settle within %d checkpoint_timeout periods (%s) after the last group: a checkpoint still running then is named on no group.", checkpointSettleBound, polled.Settle)
+		}
 	}
-	if err != nil {
-		return err
-	}
-	verdict.markCheckpoints(lines, spans)
 	r.summary.Judge = &verdict
 	if err := r.writeSummary("judged"); err != nil {
 		return err
@@ -828,7 +836,7 @@ func runContinuationCost(args []string) error {
 	limitedFile := fs.String("limited-token-file", "", "file holding the bearer of a caller who may read only the project's list, whose priority= and priority=none filtered groups the run times")
 	limitedCaller := fs.String("limited-caller", "", "with -limited-token-file, that caller's login")
 	pgLogDir := fs.String("pg-log-dir", "", "the stack's PostgreSQL log directory, whose checkpoint lines the judge reads to name each group a checkpoint fell in")
-	checkpointPoll := fs.Bool("checkpoint-poll", false, "for a database whose PostgreSQL log is not on this machine: read pg_control_checkpoint() every 2 s on a connection of its own, and name each group a checkpoint fell in from those readings")
+	pollCheckpoints := fs.Bool("checkpoint-poll", false, "for a database whose PostgreSQL log is not on this machine: read pg_control_checkpoint() every 2 s on a connection of its own, and name each group a checkpoint fell in from those readings")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -838,7 +846,7 @@ func runContinuationCost(args []string) error {
 	if *caller == "" || *project == "" || *logPath == "" || *out == "" {
 		return errors.New("continuation-cost takes -url, -pg-file, -token-file, -caller, -project, -log and -out")
 	}
-	if *pgLogDir != "" && *checkpointPoll {
+	if *pgLogDir != "" && *pollCheckpoints {
 		return errors.New("-pg-log-dir and -checkpoint-poll each name where the checkpoints are read: give one")
 	}
 	if *quietWait < quietFirstReads*quietEvery {
@@ -883,16 +891,25 @@ func runContinuationCost(args []string) error {
 		summary: continuationCostSummary{Started: time.Now().UTC(), BaseURL: baseURL, Caller: *caller, Node: *node, ExpectTotal: *expectTotal,
 			QuietWaitBoundSeconds: int64(*quietWait / time.Second)},
 	}
-	if *checkpointPoll {
+	if *pollCheckpoints {
 		polled, err := pgx.Connect(ctx, pg)
 		if err != nil {
 			return errors.New("connect to the Postgres -pg-file names for -checkpoint-poll: the URL or the server refused it")
 		}
 		defer func() { _ = polled.Close(context.Background()) }()
-		cost.checkpointTime = func(ctx context.Context) (time.Time, error) {
-			var started time.Time
-			err := polled.QueryRow(ctx, continuationCheckpointTimeStatement).Scan(&started)
-			return started, err
+		var timeout int64
+		if err := polled.QueryRow(ctx, continuationCheckpointTimeoutStatement).Scan(&timeout); err != nil {
+			return fmt.Errorf("read checkpoint_timeout for -checkpoint-poll: %w", err)
+		}
+		cost.checkpoints = &checkpointPoll{
+			read: func(ctx context.Context) (time.Time, error) {
+				var started time.Time
+				err := polled.QueryRow(ctx, continuationCheckpointTimeStatement).Scan(&started)
+				return started, err
+			},
+			sleep:  func(ctx context.Context) bool { return sleepUntil(ctx, time.Now().Add(checkpointPollEvery)) },
+			now:    time.Now,
+			settle: time.Duration(timeout) * time.Second,
 		}
 	}
 	if limitedToken != "" {

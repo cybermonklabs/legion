@@ -12,8 +12,8 @@ import (
 // continuationCostSummary is summary.json: the run's inputs, the node its pod ran on, the
 // preflight's counts, the bound of the waits for a quiet database and each wait, the pages of
 // issues at the start of each first-page phase and dirty group, the autovacuum of issues the run
-// waited for, each list's figures, the sizes, issue_list_times beside issues, and the judge's
-// verdict once it ran. It is written again as each phase ends, after each wait and after each
+// waited for, each list's figures, the sizes, issue_list_times beside issues, the checkpoints a
+// poll of pg_control found (checkpointsPolled), and the judge's verdict once it ran. It is written again as each phase ends, after each wait and after each
 // reading of issues' pages.
 type continuationCostSummary struct {
 	Phase                 string                      `json:"phase"`
@@ -35,6 +35,7 @@ type continuationCostSummary struct {
 	FilteredGroups        []continuationFilteredGroup `json:"filtered_groups,omitempty"`
 	SizePeak              *continuationSizes          `json:"tables_size_at_peak,omitempty"`
 	IssueListTimes        []issueListTimesReading     `json:"issue_list_times,omitempty"`
+	CheckpointPoll        *checkpointsPolled          `json:"checkpoint_poll,omitempty"`
 	Judge                 *continuationVerdict        `json:"judge,omitempty"`
 }
 

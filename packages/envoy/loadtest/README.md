@@ -5239,10 +5239,15 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    verdict's table); the checkpoints judge nothing, so a group's p95 and p99 count every page.
    With `-checkpoint-poll`, for a database whose log is not on this machine, the run instead reads
    `checkpoint_time` of `pg_control_checkpoint()` every 2 s on a connection of its own, from its
-   start to the judge (`pollCheckpoints`): pg_control takes a checkpoint's start time only once it
-   completes, so each new value is a checkpoint that started then and completed by that reading,
-   and a checkpoint still running at the judge is named on no group. A reading that fails ends the
-   run with no verdict. `-pg-log-dir` and `-checkpoint-poll` are not given together.
+   start to the judge (`checkpointPoll`): pg_control takes a checkpoint's start time only once it
+   completes, so each new value is a checkpoint that started then and completed by that reading.
+   At the judge, after the run's last request, the poll goes on until a checkpoint that started
+   after that point has completed, or until none completed for one `checkpoint_timeout`, so a checkpoint still
+   running when the groups ended completes and is named on the groups it overlapped; past three
+   `checkpoint_timeout` periods it stops, and the verdict says that a checkpoint running then is
+   named on no group (`judge.checkpoints_unsettled`). `summary.json`'s `checkpoint_poll` keeps the
+   spans, the period and whether they settled. A reading that fails ends the run with no verdict.
+   `-pg-log-dir` and `-checkpoint-poll` are not given together.
 
 It writes `summary.json` and `report.md` as each phase ends, after each wait for a quiet database,
 after each reading of the pages of `issues` and after the wait for its autovacuum, prints the
