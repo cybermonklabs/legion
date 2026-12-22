@@ -1328,7 +1328,7 @@ func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
 		bus.WithReplicas(cfg.NATSReplicas),
 		bus.WithStreamMaxBytes(cfg.StreamMaxBytes),
 		bus.WithInterestRetention(cfg.InterestRetention),
-		bus.WithKeptBuckets(bus.ListenerBuckets()...),
+		bus.WithKeptBuckets(append(bus.ListenerBuckets(), bus.WithdrawalBucket)...),
 		bus.WithCopiedBucketNoGrantBackoff(listenerCopiedBucketNoGrantBackoff),
 		bus.WithSilentCutDetection(),
 		bus.WithConsumerNames(cfg.ConsumerNames),
@@ -1928,6 +1928,13 @@ func main() {
 	if err := awaitBuckets(); err != nil {
 		log.Fatalf("await the copied KV buckets: %v", err)
 	}
+	var withdrawals bus.KeyValue
+	if edge == nil {
+		withdrawals, err = openMessageWithdrawals(starting, client, cfg.NATSReplicas)
+		if err != nil {
+			log.Fatalf("open the message withdrawal bucket: %v", err)
+		}
+	}
 	// CI-summary aggregation state. Its WatchAll cache warms asynchronously like the registries
 	// below; the summary loop tolerates an empty cache until it fills. It opens ahead of them, as the
 	// one store the webhooks need, and after the durable check, so a refused start opens no bucket.
@@ -2296,6 +2303,7 @@ func main() {
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
 		edge:                  edge,
+		withdrawals:           withdrawals,
 		forwardRole:           startRoleForward(client, clock.Real()),
 		registry:              registry,
 		sessions:              sessions,

@@ -143,6 +143,7 @@ const (
 	deadLetterExpired      deadLetterReason = "expired"
 	deadLetterDeliveryMode deadLetterReason = "delivery_mode"
 	deadLetterKeyConflict  deadLetterReason = "key_conflict"
+	deadLetterWithdrawn    deadLetterReason = "withdrawn"
 )
 
 // unconfirmedClaimSuffix is what a walk adds to the reason it writes into its claim of a copy it
@@ -1797,6 +1798,24 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		}
 		claim := keptCopyClaimOf(head.cursor, stored.Sequence)
 		judged := judgeKeptRoleCopy(cfg, role, holder, entry, stored, claim, now, seen)
+		// A terminal claim survives a lost report acknowledgement even if the original
+		// withdrawal key has expired by the time another walk takes the claim over.
+		if judged.item.OriginKey != "" && !isWithdrawnFrame(judged.item.DedupeKey, stored.MsgID, role) {
+			withdrawn := claim.kind == keptCopyWithdrawalClaimed && withdrawalProjectFor(role, judged.item) != ""
+			if !withdrawn {
+				withdrawn, err = cfg.messageWithdrawn(ctx, role, judged.item)
+				if err != nil {
+					result.end = roleKeepDrainFailed
+					return result, err
+				}
+			}
+			if withdrawn {
+				judged = keptCopyVerdict{
+					step: keptCopyDeadLetter, item: judged.item, at: now(),
+					drop: keptRoleDrop{reason: deadLetterWithdrawn, forwarded: claim.forwardUnconfirmed()},
+				}
+			}
+		}
 		if judged.publishes {
 			report := judged.report
 			judged.report = func() { owe(report) }
@@ -2060,6 +2079,8 @@ const (
 	keptCopyExpiryClaimed
 	// keptCopyKeyConflictClaimed: a walk started the terminal report for a key conflict.
 	keptCopyKeyConflictClaimed
+	// keptCopyWithdrawalClaimed: a walk started the report for an authenticated withdrawal.
+	keptCopyWithdrawalClaimed
 )
 
 // forwardUnconfirmed reports whether a walk claimed the copy to forward it and no walk confirmed
@@ -2099,6 +2120,8 @@ func keptCopyClaimOf(cursor bus.KeptRoleCursor, seq uint64) keptCopyClaim {
 		return keptCopyClaim{kind: keptCopyExpiryClaimed, unconfirmed: unconfirmed}
 	case deadLetterKeyConflict:
 		return keptCopyClaim{kind: keptCopyKeyConflictClaimed, unconfirmed: unconfirmed}
+	case deadLetterWithdrawn:
+		return keptCopyClaim{kind: keptCopyWithdrawalClaimed, unconfirmed: unconfirmed}
 	}
 	return keptCopyClaim{kind: keptCopyExpiryClaimed}
 }
@@ -2534,6 +2557,19 @@ const (
 // natsgrant.Session). Every other sender's letter stays on its agent subject and carries no key,
 // so a sender that only named a daemon's session has no letter read as the daemon's.
 func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop keptRoleDrop) (contracts.Envelope, string) {
+	if drop.reason == deadLetterWithdrawn {
+		key := deadLetterKeyPrefix + string(deadLetterWithdrawn) + "." + withdrawalKey(role, item.OriginKey)
+		text := "The project's daemon withdrew this message before Envoy sent it to the next holder of role " + role + "."
+		if drop.forwarded {
+			text += " An earlier forward attempt may have reached a holder."
+		}
+		return contracts.Envelope{
+			EventID: keyedEventID(key), Source: "envoy", SourceEventID: item.EventID,
+			SourceDedupeKey: item.OriginKey, Topic: bus.LegionReportSubject(withdrawalProjectFor(role, item)),
+			DedupeKey: key, IssuedAt: dropped.UnixMilli(),
+			PayloadSummary: "Envoy withdrew a message to role " + role + ".", Payload: text, TraceID: id.New(),
+		}, key
+	}
 	key := deadLetterKeyPrefix + role + "." + strconv.FormatUint(stored.Sequence, 10)
 	senderKey := keptCopyKey(item, stored.MsgID, role)
 	text := strings.Join([]string{
@@ -2782,7 +2818,11 @@ func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, ke
 			slog.Uint64("sequence", stored.Sequence),
 		},
 	}
-	if refusal := deadLetterRefusal(item.SourceSession, letter); refusal != nil {
+	var refusal error
+	if judged.drop.reason != deadLetterWithdrawn {
+		refusal = deadLetterRefusal(item.SourceSession, letter)
+	}
+	if refusal != nil {
 		if err := lane.end(ctx, stored.Sequence); err != nil {
 			var unsettled *unsettledConfirm
 			if errors.As(err, &unsettled) {
@@ -2852,6 +2892,9 @@ func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, kept 
 		return false, false, err
 	}
 	published := end.publish(ctx)
+	if published != nil && end.judged.drop.reason == deadLetterWithdrawn {
+		return false, false, fmt.Errorf("%s: %w", end.what, published)
+	}
 	if published != nil && !forwardRefused(published) {
 		failure := fmt.Errorf("%s: %w", end.what, published)
 		if !bus.RequestUnsent(published) {

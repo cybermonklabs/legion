@@ -20,14 +20,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// toldNotice is one notice row a failure wrote: its outbox kind, the notice's own kind, the
-// failure it carries and its reason. inReason, on a wanted row, says the row carries no failure
-// record and names the death in its reason instead.
+// toldNotice is a failure notice read from the outbox with its structured evidence.
 type toldNotice struct {
 	outbox, kind string
 	failure      *record.NoticeFailure
 	reason       string
-	inReason     bool
 }
 
 // When a role's deaths for memory fail its claim, whoever is told of the failure reads what killed
@@ -55,7 +52,7 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 			{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
 		}},
 		{name: "the tree's own architect", role: claim.RoleArchitect, want: []toldNotice{
-			{outbox: string(record.OutboxKindNotice), kind: "worker-died", inReason: true},
+			{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -117,12 +114,8 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 					t.Errorf("notice %d is a %s %s, want a %s %s", i, got.outbox, got.kind, want.outbox, want.kind)
 					continue
 				}
-				if want.inReason {
-					if got.failure != nil || !strings.Contains(got.reason, death) {
-						t.Errorf("the %s %s carries the failure %+v and the reason %q, want no failure record and %q in the reason",
-							got.outbox, got.kind, got.failure, got.reason, death)
-					}
-					continue
+				if strings.Contains(got.reason, death) {
+					t.Errorf("the %s %s repeats the structured death evidence in its reason %q", got.outbox, got.kind, got.reason)
 				}
 				if got.failure == nil || got.failure.Death != death {
 					t.Errorf("the %s %s carries the failure %+v, want failure.death %q", got.outbox, got.kind, got.failure, death)

@@ -129,6 +129,11 @@ var listenerBasePublish = []string{
 	"$JS.API.STREAM.UPDATE.KV_envoy_last_seen",
 	"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*",
 	"$KV.envoy_last_seen.seen.*",
+	"$JS.API.STREAM.INFO.KV_envoy_withdrawn",
+	"$JS.API.STREAM.CREATE.KV_envoy_withdrawn",
+	"$JS.API.STREAM.UPDATE.KV_envoy_withdrawn",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_withdrawn",
+	"$KV.envoy_withdrawn.*",
 	"$JS.API.STREAM.PURGE.KV_envoy_interests",
 	"$JS.API.STREAM.PURGE.KV_envoy_known_sessions",
 }

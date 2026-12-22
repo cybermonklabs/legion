@@ -94,6 +94,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A role's holder is a session, and its claim names the holding process: a relaunch takes the role back once the old process stops renewing it.
   A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.
+  On takeover and when draining a role's retained copies, the listener withholds a message only if its original key and authenticated daemon session match a withdrawal for that project's controller role.
+  `POST /v1/messages/withdraw` takes up to 100 original keys for that role from its own broker-proved daemon.
+  Copies keep the original identity when their delivery keys change. A withdrawn message produces one dead letter per original key on the daemon's protected report subject; a failed report does not advance the cursor past the message.
 
 - A session's state comes from its last registration alone.
   An `unresponsive` session keeps its claims, and messages wait for it.
@@ -144,6 +147,11 @@ The three share one module, which pins their dependency versions, and one image;
 ## Build and deploy
 
 - Roll out Dispatch to every receiver before the Legion daemon starts sending person asks. An old receiver can withdraw them on a closed issue.
+
+- Deploy the NATS grants for `envoy_withdrawn`, then update every full listener that can hand over controller messages, before enabling daemon withdrawal.
+  A listener that owns the notification stream creates the JetStream key-value bucket; upgrade it before a listener that uses the legacy host grant.
+  Keys expire after 72 hours, and repeats do not extend that time.
+  A shared bearer does not prove daemon identity. A frame without both origin fields remains eligible for delivery; withdrawal does not change the stream's 72-hour retention limit.
 
 - `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
 

@@ -190,6 +190,7 @@ func (r *outbox) Run(ctx context.Context) {
 	poke := make(chan struct{}, 1)
 	for {
 		r.sweep(ctx)
+		r.withdrawRetiredControllerNotices(ctx)
 		tick := clock.AfterFunc(r.sweepInterval(), func() { nudge(poke) })
 		select {
 		case <-ctx.Done():

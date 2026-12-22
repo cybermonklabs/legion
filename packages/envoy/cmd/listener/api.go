@@ -1123,6 +1123,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		item := contracts.AgentSendEnvelope(targetSession, body.IdempotencyKey, listenerMessage(body, bodyExpectsReply))
+		stampMessageOrigin(r, &item)
 		item.Role = request.Role
 		record.item = &item
 		if err := item.Validate(); err != nil {
@@ -1899,6 +1900,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			dedupeKey = bus.PublishDedupePrefix + request.IdempotencyKey
 		}
 		item := contracts.MessageEnvelope(listenerMessage(request.MessageBody, bodyExpectsReply), request.Topic, dedupeKey)
+		stampMessageOrigin(r, &item)
 		if request.DispatchPost != nil {
 			item.SourceEventID = bus.DispatchPostEventID(*request.DispatchPost)
 		}
@@ -5053,6 +5055,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))
 	v1.HandleFunc(publishRoute, publishHandler(d, logger))
+	v1.HandleFunc(withdrawRoute, withdrawMessagesHandler(d, logger))
 	v1.HandleFunc("/v1", func(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not found")
 	})

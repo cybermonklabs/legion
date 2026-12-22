@@ -6,22 +6,63 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-func convertRetiredNotice(_ context.Context, _ pgx.Tx, _ string, notice record.ControllerNotice, _ *int64) (handled bool, err error) {
-	switch notice.Kind {
-	case record.TickNotice, record.TriageNotice, record.TodoNotice, record.SlotFreeNotice,
-		record.ProjectPausedNotice, record.ProjectResumedNotice, "worker-died":
-		return true, nil
-	default:
-		return false, nil
+var retiredControllerNoticeKinds = []string{
+	string(record.TickNotice), string(record.TriageNotice), string(record.TodoNotice), string(record.SlotFreeNotice),
+	string(record.ProjectPausedNotice), string(record.ProjectResumedNotice), "worker-died",
+}
+
+func convertRetiredNotice(_ context.Context, _ pgx.Tx, _ string, notice record.ControllerNotice, _ *int64) (bool, error) {
+	return slices.Contains(retiredControllerNoticeKinds, string(notice.Kind)), nil
+}
+
+const controllerWithdrawalBatch = 100
+
+type controllerNoticeWithdrawer interface {
+	CanWithdraw() bool
+	Withdraw(context.Context, string, []string) error
+}
+
+// withdrawRetiredControllerNotices retries a failed batch at the next sweep. The
+// listener can reject a former deployment's credential or fail independently of
+// the daemon. Neither case prevents startup or delivery of ordinary messages.
+func (r *outbox) withdrawRetiredControllerNotices(ctx context.Context) {
+	sender, ok := r.notices.(controllerNoticeWithdrawer)
+	if !ok || !sender.CanWithdraw() || r.dispatchProject == "" || r.project == "" {
+		return
+	}
+	role := string(claim.ControllerToken(r.project))
+	for {
+		keys, err := store.PendingControllerWithdrawals(ctx, r.pool, r.dispatchProject, retiredControllerNoticeKinds, r.now().UTC(), controllerWithdrawalBatch)
+		if err == nil && len(keys) == 0 {
+			return
+		}
+		if err == nil {
+			err = sender.Withdraw(ctx, role, keys)
+		}
+		if err == nil {
+			err = store.MarkControllerWithdrawn(ctx, r.pool, keys)
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				r.log.Warn("outbox: could not withdraw retired controller notices; will retry",
+					"role", role, "error", err)
+			}
+			return
+		}
+		if len(keys) < controllerWithdrawalBatch {
+			return
+		}
 	}
 }
 
