@@ -115,7 +115,6 @@ test("general Row keeps the host's tree attributes, ref, fold and linked words",
   const fold = within(mark).getByRole("button", { name: "Expand the requirement" });
   expect(within(mark).getByRole("img", { name: "Testing" })).toBeDefined();
   expect(fold.getAttribute("aria-expanded")).toBe("false");
-  expect(fold.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
   fireEvent.click(fold);
   expect(toggle).toHaveBeenCalledTimes(1);
   rerender(
@@ -129,6 +128,7 @@ test("general Row keeps the host's tree attributes, ref, fold and linked words",
   );
   expect(within(mark).getByRole("button", { name: "Fold the requirement" })).toBe(fold);
   expect(fold.getAttribute("aria-expanded")).toBe("true");
+  expect(fold.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
   const after = [...context.querySelectorAll("[data-row-context]")];
   expect(after.map((line) => line.getAttribute("data-row-context"))).toEqual([
     "ancestor",

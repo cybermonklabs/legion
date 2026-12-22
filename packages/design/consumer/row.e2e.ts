@@ -179,7 +179,17 @@ test("the general Row follows the captured outline layout without overflow", asy
       .toBeLessThanOrEqual(1);
     await info.attach(`general-layout-${width}`, {
       body: JSON.stringify({
-        frame, words, wordStart, mark, foldBox, actions, attribution, tag, who, time, state,
+        frame,
+        words,
+        wordStart,
+        mark,
+        foldBox,
+        actions,
+        attribution,
+        tag,
+        who,
+        time,
+        state,
       }),
       contentType: "application/json",
     });

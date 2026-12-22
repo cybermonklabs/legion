@@ -7,7 +7,6 @@ import { Status } from "../forms/Status";
 import { Time } from "../forms/Time";
 import type { KindValue, PersonValue, PriorityValue, StatusValue, TimeValue } from "../forms/types";
 import { Checkbox, type CheckboxProps } from "../ui/Checkbox";
-import { IconButton } from "../ui/IconButton";
 import {
   type ActionValue,
   PlaceActions,
@@ -160,11 +159,12 @@ function rowMessage(status: GeneralRowProps["status"]): StatusMessageValue | und
   return detail === undefined ? { word, tone } : { word, tone, detail };
 }
 
-function Mark({ mark }: { readonly mark: RowMark }) {
+function Mark({ mark, foldExpanded }: { readonly mark: RowMark; readonly foldExpanded?: boolean }) {
   if ("bullet" in mark) {
     return (
       <svg aria-hidden="true" className="size-4 shrink-0 text-text-muted" viewBox="0 0 16 16">
-        <circle cx="8" cy="8" fill="currentColor" r="2" />
+        {foldExpanded === false && <circle className="fill-border" cx="8" cy="8" r="7.5" />}
+        <circle cx="8" cy="8" fill="currentColor" r={foldExpanded === undefined ? 2 : 3.5} />
       </svg>
     );
   }
@@ -175,6 +175,8 @@ function Mark({ mark }: { readonly mark: RowMark }) {
     </span>
   );
 }
+
+const BULLET_MARK = { bullet: true } as const;
 
 const GENERAL_LINE = "flex min-h-9 items-center md:min-h-7 md:any-pointer-coarse:min-h-9";
 
@@ -404,30 +406,31 @@ export function Row(props: RowProps) {
     >
       {hasHeading && (
         <div
-          className="grid min-w-0 grid-cols-[auto_1rem_minmax(0,1fr)_fit-content(40%)] items-start gap-x-2 max-[761px]:grid-cols-[auto_1rem_minmax(0,1fr)]"
+          className="grid min-w-0 grid-cols-[18px_minmax(0,1fr)_fit-content(40%)] items-start gap-x-2 max-[768px]:gap-x-1.5 max-[761px]:grid-cols-[16px_minmax(0,1fr)]"
           data-row-heading=""
           style={{ paddingInlineStart: `${rowIndentPx(depth)}px` }}
         >
           <div
-            className={`${GENERAL_LINE} col-start-1 row-start-1 min-w-9 md:min-w-7 md:any-pointer-coarse:min-w-9 ${fold?.expanded === false ? "[&>button>svg]:-rotate-90" : ""}`}
-            data-row-part="fold"
-          >
-            {fold !== undefined && (
-              <IconButton
-                aria-expanded={fold.expanded}
-                icon="chevron-down"
-                label={fold.label}
-                onClick={fold.onToggle}
-              />
-            )}
-          </div>
-          <div
-            className={`${GENERAL_LINE} col-start-2 row-start-1 justify-center`}
+            className={`${GENERAL_LINE} col-start-1 row-start-1 justify-center`}
             data-row-part="mark"
           >
-            {mark !== undefined && <Mark mark={mark} />}
+            {fold === undefined ? (
+              mark !== undefined && <Mark mark={mark} />
+            ) : (
+              // On a phone the target is wider than the mark column, but ends before the words.
+              <button
+                aria-expanded={fold.expanded}
+                aria-label={fold.label}
+                className="flex h-6 w-[18px] shrink-0 cursor-pointer items-center justify-center rounded-sm max-[761px]:w-6"
+                data-design-focus=""
+                onClick={fold.onToggle}
+                type="button"
+              >
+                <Mark foldExpanded={fold.expanded} mark={mark ?? BULLET_MARK} />
+              </button>
+            )}
           </div>
-          <div className="col-start-3 row-start-1 min-w-0">
+          <div className="col-start-2 row-start-1 min-w-0">
             <div className={`${GENERAL_LINE} min-w-0 text-sm leading-prose`} data-row-part="words">
               <span className="min-w-0 wrap-anywhere">
                 {href === undefined ? title : <Link href={href}>{title}</Link>}
@@ -457,7 +460,7 @@ export function Row(props: RowProps) {
           </div>
           {/* The issue outline's margin is right of the words, or under them on a phone. The
               action line belongs to the words column, independently of the margin's status. */}
-          <div className="col-start-4 row-start-1 min-w-0 wrap-anywhere max-[761px]:col-start-3 max-[761px]:row-start-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:items-baseline max-[761px]:gap-x-1.5">
+          <div className="col-start-3 row-start-1 min-w-0 wrap-anywhere max-[761px]:col-start-2 max-[761px]:row-start-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:items-baseline max-[761px]:gap-x-1.5">
             <div
               className="flex min-h-4 min-w-0 flex-wrap items-baseline gap-x-1.5 min-[761px]:justify-end"
               data-row-part="attribution"
