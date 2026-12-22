@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // fixedRepositories is a project's repositories as the daemon would hold them: each repository an
@@ -459,7 +460,7 @@ func TestARetainedEventIsAppliedWithTheRecordsRepositoryAndNeverRecordsAnUnreadO
 	}
 
 	unrecorded := intake.DispatchIssue{Key: "LEGION-210", Seq: 1, Type: "issue.updated", Status: "todo", Title: "new child", Parent: "LEGION-208", Rank: "W", ResolvedRepoMissing: true}
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "retained-new-child", unrecorded, engine, admissionStub{}); err == nil ||
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "retained-new-child", unrecorded, engine, admissionStub{}); err == nil ||
 		!strings.Contains(err.Error(), "predates Dispatch's resolved_repo") {
 		t.Fatalf("applying a retained event of an unrecorded child = %v, want it refused for retry", err)
 	}
