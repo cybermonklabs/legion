@@ -486,32 +486,50 @@ func WithRequest(task, request string) string {
 	return task + fmt.Sprintf(requestSentence, request)
 }
 
-// withRequestReplaced is task naming request in place of was, where task names was with the
-// sentence WithRequest writes, and task as it is otherwise, such as a task an earlier release
-// stored, which names no request.
-func withRequestReplaced(task, was, request string) string {
-	old := fmt.Sprintf(requestSentence, was)
-	if was == "" || !strings.Contains(task, old) {
-		return task
+// requestAt is where the sentence that names task's request (WithRequest) stands in task, the
+// bytes [start, end) and the request it names, and true: the sentence the daemon wrote, never one
+// that text an owner or a person wrote quotes. Where task holds an owners part (ownersPart), it is
+// the last such sentence on the daemon's line after the owner's fenced text, which no owner's
+// text reaches; otherwise it is the last in task, which WithRequest writes after every part a task
+// composes, a reason among them, and only the reviewer's round sentences follow. A task that
+// names none, as one an earlier release stored, answers false.
+func requestAt(task string) (start, end int, request string, ok bool) {
+	from := 0
+	if _, _, after, held := ownersPart(task); held {
+		from = len(task) - len(after)
 	}
-	return strings.Replace(task, old, fmt.Sprintf(requestSentence, request), 1)
+	opening, closing, _ := strings.Cut(requestSentence, "%s")
+	at := strings.LastIndex(task[from:], opening)
+	if at < 0 {
+		return 0, 0, "", false
+	}
+	at += from + len(opening)
+	stop := strings.Index(task[at:], closing)
+	if stop < 0 {
+		return 0, 0, "", false
+	}
+	return at - len(opening), at + stop + len(closing), task[at : at+stop], true
 }
 
-// namedStepRequest is the step's request task names with the sentence WithRequest writes
-// (`step/<id>`, stepRequest), and true; "" and false for a task that names none, or names a
+// withRequestReplaced is task naming request in place of was, where the daemon's request sentence
+// in task names was (requestAt), and task as it is otherwise.
+func withRequestReplaced(task, was, request string) string {
+	start, end, named, ok := requestAt(task)
+	if !ok || was == "" || named != was {
+		return task
+	}
+	return task[:start] + fmt.Sprintf(requestSentence, request) + task[end:]
+}
+
+// namedStepRequest is the step's request the daemon's request sentence in task names (requestAt,
+// `step/<id>`, stepRequest), and true; "" and false for a task that names none, or names a
 // delivery's (DeliveryRequest).
 func namedStepRequest(task string) (string, bool) {
-	opening, closing, _ := strings.Cut(requestSentence, "%s")
-	at := strings.Index(task, opening+"step/")
-	if at < 0 {
+	_, _, named, ok := requestAt(task)
+	if !ok || !strings.HasPrefix(named, "step/") {
 		return "", false
 	}
-	rest := task[at+len(opening):]
-	end := strings.Index(rest, closing)
-	if end < 0 {
-		return "", false
-	}
-	return rest[:end], true
+	return named, true
 }
 
 // NamesStepRequest says whether task names a step's request (namedStepRequest), the request a
