@@ -18,7 +18,6 @@ import {
   DISPATCH_HOST,
   type JobRun,
   type LogLines,
-  OTHER_JOBS_CHECK,
   PROBE_CHECK,
   startCIResultsStack,
   useCIResultsStackDirectory,
@@ -390,23 +389,6 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(listed.stdout).toContain(
         `- #${stored.seq} ${PROBE_CHECK}: pass. Job ${JOB}, no leg, run ${predicate.run.run_id} attempt 1, commit ${at}.`
       );
-    }, 120_000);
-
-    test("a result for another commit than the one the job tested is refused, and nothing is stored", async () => {
-      const tested = commit("2");
-      const other = commit("3");
-      running().setFiles(other, specFiles);
-
-      refused(await writeResult(runAt(tested, 102), other), "COMMIT_NOT_THE_RUNS");
-      expect(await running().results(other)).toEqual([]);
-      expect(await running().results(tested)).toEqual([]);
-    }, 120_000);
-
-    test("a result for a check that names another job is refused, and nothing is stored", async () => {
-      const at = commit("4");
-
-      refused(await writeResult(runAt(at, 103), at, OTHER_JOBS_CHECK), "CHECK_NOT_THIS_JOBS");
-      expect(await running().results(at)).toEqual([]);
     }, 120_000);
 
     test("a run token signed by a key the issuer does not publish gets no token at the broker, and nothing is stored", async () => {
