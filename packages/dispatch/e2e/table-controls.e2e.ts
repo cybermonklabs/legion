@@ -1483,7 +1483,9 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   });
   await tablePhase("Epic column reorder", async () => {
     const grip = header.getByRole("button", { name: /^Epic\b/u });
-    await grip.evaluate((element) => element.scrollIntoView({ block: "nearest", inline: "center" }));
+    await grip.evaluate((element) =>
+      element.scrollIntoView({ block: "nearest", inline: "center" })
+    );
     await grip.hover();
     const start = await grip.boundingBox();
     if (start === null) throw new Error("the Epic sort button has no drag origin");
@@ -1492,7 +1494,9 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
     try {
       await page.mouse.move(start.x + start.width / 2 + 12, start.y + start.height / 2);
       // Centering Labels would put its hit points under the pinned Title header.
-      await labels.evaluate((element) => element.scrollIntoView({ block: "nearest", inline: "end" }));
+      await labels.evaluate((element) =>
+        element.scrollIntoView({ block: "nearest", inline: "end" })
+      );
       const candidates = await labels.evaluate((element) => {
         const box = element.getBoundingClientRect();
         const y = Math.round(box.y + box.height / 2);
@@ -7150,10 +7154,13 @@ test("with the agent list refused, the project List's header filters draw each c
       await withHeaderOptions(header, count, async (names) => {
         let offered: string[] = [];
         await expect
-          .poll(async () => {
-            offered = await names();
-            return missing(offered, wanted);
-          }, { timeout: 5_000 })
+          .poll(
+            async () => {
+              offered = await names();
+              return missing(offered, wanted);
+            },
+            { timeout: 5_000 }
+          )
           .toEqual([])
           .catch(() => undefined);
         wrong.push(
