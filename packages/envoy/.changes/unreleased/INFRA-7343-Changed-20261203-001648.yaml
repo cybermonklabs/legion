@@ -19,7 +19,7 @@ body: |-
   A server started with `DISPATCH_NATS_DISABLED=1` holds the publisher hold and runs the relay
   alone, so it delivers mentions, messages and broadcasts with no NATS.
 
-  Migration `20261222084553_delivery_intents` adds the `delivery_intents` table, its indexes, its
+  Migration `20261222140310_delivery_intents` adds the `delivery_intents` table, its indexes, its
   insert trigger on `dispatch_delivery_intents`, and `comment_mentions.added_at`. A pending attempt
   that a build before this one left behind is adopted by the outbox's intent pass, which gives it
   the intent the relay sends it under; the delivery sweep sends nothing and settles only the

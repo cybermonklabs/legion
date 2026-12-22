@@ -110,7 +110,7 @@ const (
 )
 
 // IntentPostKinds, IntentReasons and IntentStates are every value the post_kind, reason and state
-// checks of delivery_intents allow (migration 20261222084553_delivery_intents), which store's
+// checks of delivery_intents allow (migration 20261222140310_delivery_intents), which store's
 // TestEveryEnumerationCheckMatchesItsGoSet holds to these sets.
 var (
 	IntentPostKinds = []string{IntentPostComment, IntentPostMessage, IntentPostBroadcast}
