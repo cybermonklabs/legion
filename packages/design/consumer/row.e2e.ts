@@ -103,7 +103,8 @@ test("the general Row follows the captured outline layout without overflow", asy
     const words = await box(part(row, "words"));
     const mark = await box(part(row, "mark"));
     const actions = await box(part(row, "actions"));
-    const tag = await box(row.getByText("Requirement", { exact: true }));
+    const attribution = await box(part(row, "attribution"));
+    const tag = await box(row.getByText("Decision", { exact: true }));
     const who = await box(row.getByRole("link", { name: "Robin Diaz", exact: true }));
     const time = await box(row.locator("time"));
     const state = await box(status);
@@ -119,8 +120,10 @@ test("the general Row follows the captured outline layout without overflow", asy
       words.y + words.height - 1
     );
     if (width === 390) {
-      expect.soft(tag.x, at("phone metadata starts below words")).toBeCloseTo(words.x, 0);
-      expect.soft(tag.y, at("phone metadata follows words")).toBeGreaterThan(words.y);
+      expect.soft(attribution.x, at("phone metadata starts below words")).toBeCloseTo(words.x, 0);
+      expect.soft(tag.y, at("phone metadata follows actions")).toBeGreaterThanOrEqual(
+        actions.y + actions.height - 1
+      );
       expect.soft(state.x, at("phone state follows time")).toBeGreaterThan(time.x);
       expect
         .soft(Math.abs(middle(state) - middle(time)), at("phone state shares the metadata line"))
@@ -148,7 +151,7 @@ test("the general Row follows the captured outline layout without overflow", asy
       )
       .toBeLessThanOrEqual(1);
     await info.attach(`general-layout-${width}`, {
-      body: JSON.stringify({ frame, words, mark, actions, tag, who, time, state }),
+      body: JSON.stringify({ frame, words, mark, actions, attribution, tag, who, time, state }),
       contentType: "application/json",
     });
   }

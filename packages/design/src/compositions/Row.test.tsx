@@ -89,7 +89,6 @@ test("general Row keeps the host's tree attributes, ref, fold and linked words",
   expect(row.getAttribute("aria-expanded")).toBe("false");
   expect(row.getAttribute("aria-current")).toBe("true");
   expect(row.hasAttribute("data-selected")).toBe(true);
-  expect(part(container, "words").parentElement?.style.paddingInlineStart).toBe("168px");
   expect(screen.getByRole("link", { name: "One shared row" }).getAttribute("href")).toBe(
     "#requirement"
   );
@@ -114,6 +113,7 @@ test("general Row keeps the host's tree attributes, ref, fold and linked words",
 test("general Row keeps the 28 px indent and caps the depth at six", () => {
   expect(ROW_MAX_DEPTH).toBe(6);
   const { container, rerender } = render(<Row title="Words" />);
+  const heading = container.querySelector<HTMLElement>("[data-row-heading]");
   for (const [depth, px] of [
     [0, 0],
     [1, 28],
@@ -131,7 +131,7 @@ test("general Row keeps the 28 px indent and caps the depth at six", () => {
   ] as const) {
     expect(rowIndentPx(depth)).toBe(px);
     rerender(<Row depth={depth} title="Words" />);
-    expect(part(container, "words").parentElement?.style.paddingInlineStart).toBe(`${px}px`);
+    expect(heading?.style.paddingInlineStart).toBe(`${px}px`);
   }
 });
 

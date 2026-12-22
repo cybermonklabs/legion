@@ -100,11 +100,15 @@ function GeneralExample() {
           onToggle: () => setExpanded((value) => !value),
         }}
         href="#row"
-        kind={{ kind: "requirement", word: "Requirement" }}
+        kind={{ kind: "decision", word: "Decision" }}
         mark={{ bullet: true }}
         selected
         status={state}
-        time={AGE}
+        time={{
+          relative: "19 Dec",
+          full: "19 December 2026, 10:00 UTC",
+          dateTime: "2026-12-19T10:00:00Z",
+        }}
         title="Retain the review layout"
       >
         {expanded && <p>The host keeps the row open until it receives a fold press.</p>}
