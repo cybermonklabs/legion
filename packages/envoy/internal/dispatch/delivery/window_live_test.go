@@ -35,9 +35,9 @@ import (
 // repository's rules require a code owner's review, the pass also reads its CODEOWNERS file, the
 // members of each team it names and each subject's changed files through gh, and the test logs
 // each pull request's review rules and sets of owners as the window's snapshot then holds them.
+//
+//nolint:paralleltest // its 4-minute verdict reads a complete pass's wall-clock time against real GitHub (testwait.Now), which the package's other tests running beside it would slow.
 func TestWindowReconcileLive(t *testing.T) {
-	// Not parallel: its 4-minute verdict reads a complete pass's wall-clock time against real
-	// GitHub (testwait.Now), which the package's other tests running beside it would slow.
 	if os.Getenv("DISPATCH_WINDOW_LIVE") != "1" {
 		t.Skip("set DISPATCH_WINDOW_LIVE=1 to measure complete reads against GitHub")
 	}

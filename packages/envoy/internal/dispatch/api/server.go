@@ -58,6 +58,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/poolguard"
@@ -328,10 +329,9 @@ type Deps struct {
 	// a fixed date still has each drain bounded bodyDrainLimit past the wall clock's now.
 	BodyDrainClock clock.Clock
 	// PollClock is what the server's polls and the retries of its background reads wait on: the
-	// event feed head's waits and the bound they run to (eventFeedHead), the delivery hub's waits
-	// before it reads its change cursor or takes its feed again (intake, seedEvents), and a boot's
-	// wait for the parent status fix's record, with the moments its log line is throttled by
-	// (RunParentStatusFixAtBoot). The event stream relay's waits run on the relay's own clock
+	// event feed head's waits and the bound they run to (eventFeedHead), and the delivery hub's
+	// waits before it reads its change cursor or takes its feed again (intake, seedEvents). The
+	// event stream relay's waits run on the relay's own clock
 	// (eventStreamRelay.clock). Nil is clock.Real(), as a deployment leaves it; only a test sets
 	// another, a clocktest fake it moves to each wait armed on it. It is not Clock, so a test that
 	// holds the server's clock still, as many of this package's do, still has these waits end on
@@ -438,9 +438,10 @@ type Deps struct {
 	// clock.Real(), for a server Register builds and for one built directly alike
 	// (server.clock); a test passes a clocktest.Fake and moves it.
 	Clock clock.Clock
-	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE: while it is on, a write that would leave
-	// a parent's status out of line with its children's (R24) is refused 409
-	// PARENT_STATUS_CONFLICT. The zero value is off.
+	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE_PROJECTS: the projects R24 holds in, where a
+	// write that would leave a closed issue with an open issue below it is refused 409
+	// PARENT_STATUS_CONFLICT, and a reopen moves the closed issues above it to in_progress
+	// (parent_status_rule.go). The zero value holds in no project.
 	ParentStatusRule ParentStatusRule
 	// Logger is where the server writes the lines it writes through log: each request's access-log
 	// line and the one debug line of a request its client closed (accesslog.HandlerOn), the mention
@@ -625,7 +626,7 @@ type DepsInput struct {
 	// Clock is the clock the API's timers and the listener client's window run on, and the deploy
 	// routes' and every agent-state cutoff's now; see Deps.Clock. Nil is clock.Real().
 	Clock clock.Clock
-	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE; see Deps.ParentStatusRule.
+	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE_PROJECTS; see Deps.ParentStatusRule.
 	ParentStatusRule ParentStatusRule
 	// Logger is where the server writes its lines; see Deps.Logger. Nil is the default logger as
 	// it is at each line.
@@ -895,13 +896,18 @@ type RouteMux interface {
 // several records leave each member's route to answer the token. Every other read and GET
 // /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. Every route that states neither
 // ResultsScope (routeDecl.ResultsScope), which no /api/v2 row states, nor CallerIntrospection
-// answers a results token 403 RESULTS_ONLY_TOKEN.
-// These refusals come before anything else the route does (refuseLimitedToken).
+// answers a results token 403 RESULTS_ONLY_TOKEN, and every route that the approve list does not
+// name (apiRoute.ApproveOnly) and that states no CallerIntrospection an approve-only token 403
+// APPROVE_ONLY_TOKEN. These refusals come before anything else the route does
+// (refuseLimitedToken). GET /ws/doc/{room} answers each of those broker-issued tokens as GET
+// /ws/live does, and reads no personal token, a read-only one included
+// (refuseDocumentSocketCredential).
 //
 // The server holds the delivery hub (LEGION-690), which starts its goroutines on the first
 // subscription and runs them until lifetime ends, and mounts GET /ws/live beside the document
-// websocket. The live socket takes a bearer as well as a cookie, so it runs under
-// decideBrokerToken; the document websocket takes a cookie alone and does not. It also holds the
+// websocket. The live socket takes every credential the API takes, a bearer among them. The
+// document websocket takes a sign-in or a broker-issued token, and reads no bearer. Both run
+// under decideBrokerToken (liveSocketHandler, documentSocketHandler). It also holds the
 // event stream relay (INFRA-66), which every events subscription reads and which starts its own
 // listening connection on the first of them, also on lifetime. lifetime is the process's own
 // context, cancelled when the server is shutting down (server.lifetime says what else it ends).
@@ -1211,6 +1217,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		},
 		serverRouteState: serverRouteState{routeRegistries: registries},
 	}
+	s.brokerTokenHeartbeat = s.brokerTokenStillLive
 	s.issueMapWalkLimit = issueMapWalkBound
 	s.questionMapSeal = newQuestionMapETagSeal(deps.QuestionMapETagKeys)
 	s.questionBlocksCache = refs.DefaultQuestionBlocksCache()
@@ -1233,6 +1240,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 	s.mentions = s.startMentionSender()
 	s.registerHeldGauges(deps.Metrics)
 	s.unguardedReplacements = registerUnguardedReplacements(deps.Metrics)
+	s.documentRepairs = registerDocumentRepairs(deps.Metrics)
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
@@ -1279,13 +1287,12 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		mux.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
 	}
 	if websocket, ok := deps.Docs.(documentSocket); ok {
-		// The document service admits a socket by its sign-in cookie alone, so its heartbeat
-		// re-checks that cookie and nothing the request carries beside it, with the person's read
-		// of the document's project (signInStillReadsRoom), and the check of the document's project
-		// at the upgrade reads that same sign-in (seenDocumentSocket).
-		pattern := documentSocketPath.Pattern()
-		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillReadsRoom,
-			trackTransactions(s.refuseUnstorableParameters(pattern, s.seenDocumentSocket(websocket)))), s.clock(), s.deps.Logger))
+		// The chain that admits a document socket, a sign-in or a broker-issued token, is
+		// documentSocketHandler's (document_socket.go). Its heartbeat re-checks the credential that
+		// admitted the socket and nothing the request carries beside it, with that credential's read
+		// of the document's project (documentSocketStillResolves), and the check of the document's
+		// project at the upgrade reads that same credential (seenDocumentSocket).
+		documentSocketPath.Handle(mux, s.documentSocketHandler(websocket))
 	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
 	return s
@@ -1617,14 +1624,17 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // confirms, a revoked token) it cancels the connection's context, on which the document server and
 // the live socket close the socket. stillResolves is the mount's own admission asked again, never
 // a wider one: the live socket's is callerStillResolves, which resolves whichever credential
-// admitted it, and the document socket's is signInStillReadsRoom, the browser credential alone
-// (a sign-in cookie, or an Identity-Aware Proxy assertion), since that is all the document service
-// admits it by, with that person's read of the document's project. A check that resolved anything
-// the request carries would let a credential that admitted nothing keep the socket open once the
-// one that did had ended. The check runs beside the handler, which holds pooled connections of its
-// own while it admits the socket, so it marks a context of its own for the pool
-// (poolguard.ErrNestedAcquire), and it resolves on a context detached from the access-log line,
-// which names the caller the socket was admitted as (accesslog.Detached).
+// admitted it, and the document socket's is documentSocketStillResolves, which asks only of the
+// credential that admitted it - a broker-issued token, or the browser credential (a sign-in
+// cookie, or an Identity-Aware Proxy assertion) - with that credential's read of the document's
+// project, and never of a bearer sent beside the cookie. A check that resolved anything the
+// request carries would let a credential that admitted nothing keep the socket open once the one
+// that did had ended. The check runs beside the handler, which holds pooled connections of its
+// own while it admits and serves the socket, so it takes a mark of its own for the pool
+// (poolguard.ForConcurrentWorker), never the request's, which the handler may hold: on the
+// document socket it runs inside trackTransactions (poolguard.ErrNestedAcquire). It resolves on a
+// context detached from the access-log line, which names the caller the socket was admitted as
+// (accesslog.Detached).
 // StreamHeartbeat defaults to fifteen seconds (defaultStreamHeartbeat).
 //
 // From the cancel on, whatever its cause - the refusal's, which has none, or the expiry's below - a
@@ -1655,7 +1665,7 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
-		check := r.WithContext(poolguard.WithTransactionTracking(accesslog.Detached(ctx)))
+		check := r.WithContext(poolguard.ForConcurrentWorker(accesslog.Detached(ctx)))
 		go func() {
 			// The heartbeat runs on the server's clock, so a test that drives a fake decides
 			// when the caller is resolved again rather than shortening the interval.
@@ -1668,9 +1678,9 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 				case <-heartbeat.C():
 					heartbeat.Reset(s.deps.StreamHeartbeat)
 					// The check resolves the admission's credential from a detached copy of
-					// the request, which for a broker-issued token on the live socket asks the
-					// broker's answer alone rather than the proof the upgrade already spent
-					// (callerStillResolves).
+					// the request, which for a broker-issued token asks the broker's answer
+					// alone rather than the proof the upgrade already spent
+					// (brokerTokenHeartbeat).
 					err := stillResolves(check)
 					s.heartbeatChecks.Add(1)
 					if err != nil {
@@ -1708,28 +1718,36 @@ func (credentialExpired) CloseCode() (int, string) {
 	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
 }
 
+// signInLogin is the person the request's sign-in resolves to (Identity.Login): the sign-in
+// cookie, or under DISPATCH_IDENTITY=iap the request's IAP assertion. It reads no Authorization
+// header. With no identity configured it is 500 IDENTITY_ERROR. It is the one read of a sign-in
+// that the API's caller (optionalActor), the document socket's credential rule
+// (refuseDocumentSocketCredential) and that socket's heartbeat (signInStillReadsRoom) make.
+func (s *server) signInLogin(r *http.Request) (string, error) {
+	if s.deps.Identity == nil {
+		return "", errorf(apicode.IdentityError, "identity service unavailable")
+	}
+	return s.deps.Identity.Login(r)
+}
+
 // signInStillReadsRoom answers whether the browser credential a document socket was admitted with
 // still resolves, the sign-in cookie or, under DISPATCH_IDENTITY=iap, the upgrade's IAP assertion,
 // and whether the person it names still reads the project of the room's document (roomReadBy), the
-// rule the socket was opened by (seenDocumentSocket). whileCallerResolves asks this on that socket's
-// every heartbeat. The document service admits a socket by that credential and nothing else
-// (docs.Service.requestActor, Identity.Login), and this asks the API's Identity the same question;
-// cmd/dispatch hands the API and the document service one Identity, so the two read one credential
-// the same way. It reads no Authorization header. A bearer or a broker-issued token sent beside the
-// cookie admitted nothing, so it keeps nothing open either: resolved here, it would hold the socket
-// open for the token's whole life after the cookie ended, a read-only token's included, which may
-// read a document through the API's reads and never through this socket. A person taken off a
-// private project's access list, or whose project is made private, is refused as a sign-in that no
-// longer resolves is, so the socket closes as it does then, with no close frame.
+// rule the socket was opened by (seenDocumentSocket). The document socket's heartbeat asks this of
+// a socket no broker-issued token opened (documentSocketStillResolves). The api package admits such
+// a socket by that credential and nothing else (refuseDocumentSocketCredential, signInLogin), and
+// this asks the same Identity the same question. It reads no Authorization header. A bearer sent
+// beside the cookie admitted nothing, so it keeps nothing open either: resolved here, it would hold
+// the socket open for the bearer's whole life after the cookie ended, a read-only token's included,
+// which may read a document through the API's reads and never through this socket. A person taken
+// off a private project's access list, or whose project is made private, is refused as a sign-in
+// that no longer resolves is, so the socket closes as it does then, with no close frame.
 func (s *server) signInStillReadsRoom(r *http.Request) error {
-	if s.deps.Identity == nil {
-		return errorf(apicode.IdentityError, "identity service unavailable")
-	}
-	login, err := s.deps.Identity.Login(r)
+	login, err := s.signInLogin(r)
 	if err != nil {
 		return err
 	}
-	if !s.roomReadBy(r, login) {
+	if !s.roomReadBy(r, model.BrowserActor(login)) {
 		return errorf(apicode.ArtifactNotFound, "%s no longer reads the project of document %s", login, r.PathValue("room"))
 	}
 	return nil
@@ -1894,10 +1912,7 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 		return actor, false, nil
 	}
 	// What is left is credentialSignIn: no Authorization header, or a blank one.
-	if s.deps.Identity == nil {
-		return model.Actor{}, false, errorf(apicode.IdentityError, "identity service unavailable")
-	}
-	login, err := s.deps.Identity.Login(r)
+	login, err := s.signInLogin(r)
 	if err != nil {
 		return model.Actor{}, false, err
 	}
@@ -2288,8 +2303,11 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // a results token may call it (apiRoute.ResultsScope: a route file's routeDecl.ResultsScope,
 // which no /api/v2 row states) and whether an approve-only token may (apiRoute.ApproveOnly, which
 // applyApprovePolicy stamps); and GET /ws/live with the socket's own route (liveSocketRoute), which
-// refuses every cut, classes nothing as a read and states neither. It reads
-// every credential that can be limited:
+// refuses every cut, classes nothing as a read and states neither, nor CallerIntrospection, so the
+// exception never applies to a socket. GET /ws/doc/{room} runs it with its own route
+// (documentSocketRoute), which refuses every cut too, but only on a request that presents a
+// broker-issued token (refuseDocumentSocketCredential), so there it resolves no personal token. It
+// reads every credential that can be limited:
 //
 //   - A broker-issued token is already decided by decideBrokerToken, which runs outside it and
 //     carries its decision on the context (resolvedCallerKey); verifying it again would present
@@ -2311,15 +2329,17 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // answered 403 RESULTS_ONLY_TOKEN on every route that does not state ResultsScope
 // (apiRoute.ResultsScope), and one whose credential is approve-only, likewise a broker-issued
 // token's alone, 403 APPROVE_ONLY_TOKEN on every route the approve list does not name
-// (apiRoute.ApproveOnly), GET /ws/live among them for both, and next does not run. Then a caller
-// whose credential is read-only (readOnlyCredential, which a results read reads the caller by too)
-// and carries a cut (model.Credential.Cut) is answered 403 AS_OF_TOKEN_NOT_SERVED, naming the cut
-// and the row, on GET /ws/live and on every read of kind asOfNoHistory, and next does not run:
-// such a row holds no answer at a past time, and it must not answer the token with the present.
-// The reads of several records (asOfMemberReads) admit that token, so each single read they run
-// answers it through its own limited-token and as_of gates.
+// (apiRoute.ApproveOnly), GET /ws/live and GET /ws/doc/{room} among them for both, and next does
+// not run. Then a caller whose credential is read-only (readOnlyCredential, which a results read
+// reads the caller by too) and carries a cut (model.Credential.Cut) is answered 403
+// AS_OF_TOKEN_NOT_SERVED, naming the cut and the row, on GET /ws/live, on GET /ws/doc/{room} and
+// on every read of kind asOfNoHistory, and next does not run: such a row holds no answer at a past
+// time, and it must not answer the token with the present. A socket is refused for its cut first,
+// since a socket delivers the present as it changes. The reads of several records
+// (asOfMemberReads) admit that token, so each single read they run answers it through its own
+// limited-token and as_of gates.
 // Every other read-only credential is refused with 403 READ_ONLY_TOKEN on every row that is
-// not a read (readWritesNothing), every live conversation read, and GET /ws/live.
+// not a read (readWritesNothing), every live conversation read, and both sockets.
 // In each case next does not run. Other requests run next: whoami and GET /api/v2/me name the
 // token's cut, a row of kind answers answers as of it (asOfGate), and the reads of several records
 // leave each member's route to answer it. The broker's verifier marks a credential as at most one
@@ -2334,7 +2354,7 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	read := route.Read.Writes == readWritesNothing
 	name := route.Method + " " + route.Pattern
-	// A cut holds no answer on a route that refuses it, the socket's, nor on a read that holds no
+	// A cut holds no answer on a route that refuses it, either socket's, nor on a read that holds no
 	// history (asOfNoHistory). whoami and GET /api/v2/me (asOfCaller) name the cut, and a row of
 	// kind answers answers at it. The reads of several records (asOfMemberReads) leave each single
 	// read to answer that token.
@@ -2447,6 +2467,13 @@ const readOnlyRefusal = "this request's credential is a read-only token, which m
 // answer, so it refuses every credential that carries a cut.
 func liveSocketRoute() apiRoute {
 	return apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: liveSocketPattern, RefusesCut: true}}
+}
+
+// documentSocketRoute is the route refuseDocumentSocketCredential passes the limited-token gate
+// for GET /ws/doc/{room}: it holds no past answer either, so it refuses every credential that
+// carries a cut, as the live socket's route does.
+func documentSocketRoute() apiRoute {
+	return apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: documentSocketPattern, RefusesCut: true}}
 }
 
 // cutText is a cut (model.Credential.Cut) as Dispatch writes it, in the answers of GET
@@ -3316,18 +3343,15 @@ func (s *server) namedVersionDiff(ctx context.Context, tx pgx.Tx, ledger *docs.L
 
 // transactionVersionMarkdown is the markdown of version number of artifactID as tx sees it once its
 // queue has run: the ledger's, when it is the version this transaction queued
-// (docs.Ledger.PendingVersionMarkdown), else the stored row's, the empty text for a stored file
-// version, which holds no markdown. False when neither holds it.
+// (docs.Ledger.PendingVersionMarkdown), else the stored row's text (versions.Text), the empty text
+// for a stored file version, which holds no markdown. False when neither holds it.
 func transactionVersionMarkdown(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifactID string, number int) (string, bool, error) {
 	if markdown, pending := ledger.PendingVersionMarkdown(artifactID, number); pending {
 		return markdown, true, nil
 	}
-	var markdown *string
-	err := tx.QueryRow(ctx, `
-		select markdown from artifact_versions where artifact_id = $1 and number = $2
-	`, artifactID, number).Scan(&markdown)
+	stored, err := versions.Text(ctx, tx, artifactID, number)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
-	return deref(markdown), err == nil, err
+	return stored.Text, err == nil, err
 }

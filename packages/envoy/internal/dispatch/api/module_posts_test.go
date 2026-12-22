@@ -145,6 +145,31 @@ var _ = AddTourRefusals(map[string][]tourRefusal{
 	},
 })
 
+var _ = AddStoredTextReads(map[string]storedTextRead{
+	// A read of one post answers the block its post replies to, and the drive names a thread's
+	// root, which replies to none; the reply beside it is the post that names a block. The two
+	// reads of a message by its id alone are not here: each answers the thread's root whatever
+	// message its path names (readableThreadAs), so no target of them answers a reply.
+	"GET /api/v2/comments/{id}": {also: []string{
+		"/api/v2/comments/$blockReply?include=blocks", "/api/v2/comments/$footerComment?include=blocks",
+		"/api/v2/comments/$pieceComment?include=blocks", "/api/v2/comments/$pieceReply",
+	}, why: "the drive names a thread root, which answers no reply_block, and a comment that carries no footer"},
+	// The blocks and the kept bodies of the comment whose body ends with an agent's footer
+	// (agentFooter), which a body draws as nothing and a document keeps: the drive names a
+	// comment holding none, whose every block and kept body reads the same in either mode. The
+	// blocks of the comment whose second block starts with a U+FEFF, too, which a piece reads as
+	// text (pieceFields).
+	"GET /api/v2/comments/{id}/corrections": {also: []string{"/api/v2/comments/$footerComment/corrections"},
+		why: "the drive names a corrected comment whose kept body holds no HTML, which reads alike in both modes"},
+})
+
+var _ = AddNoTextAtPath(map[string]map[string]string{
+	"GET /api/v2/agents/{session_id}/messages": {"items.[].reply_block.text": noBlockAboveARoot},
+	"GET /api/v2/issues/{key}/messages":        {"items.[].reply_block.text": noBlockAboveARoot},
+	"GET /api/v2/messages/{id}":                {"reply_block.text": noBlockAboveAThreadRead},
+	"GET /api/v2/broadcasts/{id}":              {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
+})
+
 var _ = AddTourSteps("documents-posts", documentsPostsTourSteps)
 
 // documentsPostsTourSteps are the route tour's steps of a document's comments: the read, and a

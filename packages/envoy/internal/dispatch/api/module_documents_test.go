@@ -303,6 +303,15 @@ var _ = AddTourRefusals(map[string][]tourRefusal{
 	},
 })
 
+var _ = AddNoTextAtPath(map[string]map[string]string{
+	"GET /api/v2/agents/{session_id}/artifacts": {
+		"items.[].approval.reason":  noDocumentInAConversation,
+		"items.[].markdown":         noDocumentInAConversation,
+		"items.[].asks.[].answer":   noDocumentInAConversation,
+		"items.[].asks.[].selected": noDocumentInAConversation,
+	},
+})
+
 var _ = AddTourSteps("documents", documentsTourSteps)
 
 // documentsTourSteps are the route tour's steps of the document routes: each route, the
