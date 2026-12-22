@@ -298,8 +298,9 @@ func (r *composedHandoverRig) handoverLive(taker string) map[string]any {
 	}
 	r.expectSavedWork(key, before, key)
 
+	firstRevision := uint64(0)
 	status, body = r.d.request(http.MethodPost, "/legion/v1/children/acknowledge-takeover", api.AcknowledgeTakeoverRequest{
-		GrantID: r.grant(key), Issue: key, Tree: taker, Operation: op, Revision: 0,
+		GrantID: r.grant(key), Issue: key, Tree: taker, Operation: op, Revision: &firstRevision,
 	}, false)
 	var ack api.AcknowledgeTakeoverResponse
 	if status != http.StatusOK || json.Unmarshal(body, &ack) != nil || ack.Operation != op || ack.State != record.TakeInAcknowledged {
@@ -336,14 +337,14 @@ func (r *composedHandoverRig) handoverLive(taker string) map[string]any {
 		t.Fatalf("replay replaced handover receipt %d with %d", receipt.ID, replay.ID)
 	}
 	status, body = r.register(r.grant(key), key, artifact, 2)
-	if status != http.StatusForbidden || !strings.Contains(string(body), "ISSUE_OUTSIDE_TREE") {
+	if !fencedOldManager(status, body) {
 		t.Fatalf("handover management fence: the old manager's late register_plan was not refused: %d %s", status, body)
 	}
 	oldPlanStatus := status
 	status, body = r.d.request(http.MethodPost, "/legion/v1/signoff", api.SignOffRequest{
 		GrantID: r.grant(key), Issue: key, Task: "reviewable",
 	}, false)
-	if status != http.StatusForbidden || !strings.Contains(string(body), "ISSUE_NOT_OWNED") {
+	if !fencedOldManager(status, body) {
 		t.Fatalf("the old manager's late sign_off was not refused: %d %s", status, body)
 	}
 	oldSignOffStatus := status
@@ -423,6 +424,21 @@ func (r *composedHandoverRig) handoverLive(taker string) map[string]any {
 		"continuing_step": attempt.ID, "attempt": attempt.Starts, "commit": commit, "plan": artifact, "added_step": added.ID,
 		"new_architect_session": fresh,
 		"outbox_replayed":       row, "ownership_revision": 1, "old_plan_status": oldPlanStatus, "old_sign_off_status": oldSignOffStatus}
+}
+
+// fencedOldManager is whether a late command of the old manager was refused by the takeover's
+// fence: the managing tree's ownership rules refuse it until the settle's suspend of its claim
+// lands, and the revoked grant refuses it after, so which code answers depends on the outbox.
+func fencedOldManager(status int, body []byte) bool {
+	if status != http.StatusForbidden {
+		return false
+	}
+	for _, code := range []string{"ISSUE_OUTSIDE_TREE", "ISSUE_NOT_OWNED", "GRANT_REVOKED"} {
+		if strings.Contains(string(body), `"code":"`+code+`"`) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *composedHandoverRig) freshArchitect(key, tree, old string) string {
