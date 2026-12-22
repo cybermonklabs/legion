@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The implementer's role prompt has it write the pull request body when it opens the pull request
+  and again at its handoff, not after each result, and a push between those two writes changes no
+  section of the body. In place of each check's `Pull request line`, the body holds one `Checks:`
+  line that names `dispatch results --issue <KEY>` and the pull request's full head commit.
+time: 2026-12-18T17:24:33Z
+custom:
+  Issue: INFRA-8778
