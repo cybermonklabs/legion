@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 var controllerToken = claim.ControllerToken(testProject)
@@ -992,7 +993,7 @@ func TestTheOrphanSweepReadsTheControllersClaimAgainUnderThePodsLaunchTurn(t *te
 	}
 	store.admit(controllerToken)
 	held()
-	if err := <-swept; err != nil {
+	if err := testwait.Receive(t, "the orphan sweep", swept); err != nil {
 		t.Fatal(err)
 	}
 	if s := g.sandbox(name); s == nil || s.UID != launched.UID {
@@ -1037,7 +1038,7 @@ func TestReleasingTheControllerWaitsForItsPodsLaunchTurn(t *testing.T) {
 		t.Fatal("the controller's Sandbox was deleted while its pod's launch turn was held")
 	}
 	held()
-	if err := <-released; err != nil {
+	if err := testwait.Receive(t, "Release once the turn was given back", released); err != nil {
 		t.Fatalf("Release once the turn was given back: %v", err)
 	}
 	if s := g.sandbox(name); s != nil {
