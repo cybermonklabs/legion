@@ -26,6 +26,7 @@ go_test(
     name = "intake-receiver_test",
     srcs = [
         "cli_test.go",
+        "cloudrun_test.go",
         "contract_test.go",
         "drain_test.go",
         "settings_test.go",
