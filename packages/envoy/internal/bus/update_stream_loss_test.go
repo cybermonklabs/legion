@@ -2,12 +2,14 @@ package bus
 
 import (
 	"context"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -27,12 +29,6 @@ func (r *readsWhileDown) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.St
 	return r.JetStreamContext.StreamInfo(stream, opts...)
 }
 
-// updateLossOutage is how long the row below keeps the connection down once the update's answer
-// is lost: an update read back at once reads within a few milliseconds of the loss, so the outage
-// is long past that read on any box, and far inside awaitReconnect's RequestTimeout, so the read
-// after the reconnect still comes inside its wait.
-const updateLossOutage = 40 * bucketAppliedInterval
-
 // An update whose answer the drop of its connection lost
 // (ErrRequestLostWithConnection) is read back once the connection is back (updateStream,
 // awaitReconnect), and the step succeeds on the stream that holds the update. The update reaches
@@ -40,13 +36,14 @@ const updateLossOutage = 40 * bucketAppliedInterval
 // drops the connection and refuses every reconnect until the row restores it, so the client's
 // JetStream context answers the update the loss while the connection is down. A read of the
 // stream made then is refused at once (ErrReconnecting), which is an answer, so a step that read
-// back at once ended on an update that had landed. The outage's span is the row's subject, not a
-// wait for a fact: the row holds the connection down for updateLossOutage, long past a read made at
-// the loss, and counts the reads made while it was down.
+// back at once ended on an update that had landed. The row keeps the connection down until the
+// step's wait for the reconnect has armed its RequestTimeout cap on the step's wait clock, a fake
+// nothing moves: the step is then parked in that wait, and only the connection's return ends it.
+// It counts the reads made while the connection was down.
 //
 // The control is updateStream without the wait for the reconnect: its read is made while the
 // connection is down, the step answers the update's loss and the read's ErrReconnecting, and the
-// row fails at its read of the step's answer.
+// row fails at its wait for the cap, the step having answered first.
 func TestAnUpdateStreamWhoseAckTheDropLostWaitsForReconnectBeforeReadingBack(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
@@ -74,8 +71,10 @@ func TestAnUpdateStreamWhoseAckTheDropLostWaitsForReconnectBeforeReadingBack(t *
 		return update, true
 	}
 	reads := &readsWhileDown{JetStreamContext: js, conn: conn}
+	waits := clocktest.New(time.Now())
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
+	ctx = withReadLimit(withWaitClock(ctx, waits))
 
 	held := hold.Hold(jsAPI("STREAM.UPDATE", name))
 	answered := make(chan error, 1)
@@ -84,12 +83,16 @@ func TestAnUpdateStreamWhoseAckTheDropLostWaitsForReconnectBeforeReadingBack(t *
 		answered <- err
 	}()
 	testwait.Receive(t, "the hold to withhold the update's answer", held.Withheld())
+	reconnectCap := waits.Now().Add(RequestTimeout)
 	hold.Cut()
 	testwait.Until(t, "nats.go to read the connection down through the cut", func() (bool, bool) {
 		connected := conn.IsConnected()
 		return connected, !connected
 	})
-	time.Sleep(updateLossOutage)
+	testwait.UntilBeforeAnswer(t, "the step's wait for the reconnect to arm its cap on the step's clock", "the update step", answered, func() ([]time.Time, bool) {
+		armed := waits.Armed()
+		return armed, slices.ContainsFunc(armed, reconnectCap.Equal)
+	})
 	hold.Restore()
 
 	if err := testwait.Receive(t, "the step's answer once the connection was back", answered); err != nil {

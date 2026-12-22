@@ -449,8 +449,9 @@ func TestAStreamEnsureTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 // An open of an existing bucket (OpenKeyValue, a rebuild's among them) whose lookup the server
 // refuses under the connection's grant ends with that refusal, naming the subject refused, as a
 // start's lookup does (TestADeniedBucketLookupIsNotSentAgain): the server answers the refused
-// STREAM.INFO with nothing, and the open reads the refusal from the connection's record. The test
-// pins that an open names the refused subject, the subject the caller's grant is missing.
+// STREAM.INFO with nothing, and the open reads the refusal from the connection's record. The
+// lookup waits until the test's give-up, so only the refusal ends it before then. The test pins
+// that an open names the refused subject, the subject the caller's grant is missing.
 func TestADeniedBucketOpenNamesTheRefusedSubject(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_denied_open"
@@ -464,7 +465,7 @@ func TestADeniedBucketOpenNamesTheRefusedSubject(t *testing.T) {
 		t.Fatalf("connect the client whose connection opens the bucket: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(nats.MaxWait(time.Second))
+	js, err := client.Conn.JetStream(nats.MaxWait(testwait.UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}

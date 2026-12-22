@@ -53,7 +53,8 @@ func TestEnsureKeyValueCreatesAThreeCopyBucketWhoseFirstElectionIsSlow(t *testin
 	if err != nil {
 		t.Fatalf("ensure a three-copy bucket: %v", err)
 	}
-	if _, err := kv.Put("key", []byte("value")); err != nil {
+	// The put waits on its own context, the test's give-up, not on the 2 s the start's sends take.
+	if _, err := kv.PutWithin(testwait.Context(t), "key", []byte("value")); err != nil {
 		t.Fatalf("put into the bucket the start created: %v", err)
 	}
 	if copies := testnats.Copies(testnats.AwaitSettledStream(t, cluster.JetStream(t), "KV_"+bucket).Cluster); copies != 3 {

@@ -16,6 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Every nats-server before v2.12.5 can refuse the later of two updates of one stream as
@@ -96,14 +97,18 @@ const otherWriterMaxBytes = 7 << 20
 
 // An update the server never answers is sent again, each send waiting the caller's JetStream wait,
 // until ctx ends, and the step then ends naming the update and ctx's cause: only the caller's
-// context, which every caller bounds by a hang guard, ends it, and no send's own wait does.
+// context, which every caller bounds by a hang guard, ends it, and no send's own wait does. The row
+// ends ctx, with context.DeadlineExceeded as its cause, as the update is sent the second time, so
+// the end comes once the update was sent again and not on a clock.
 func TestAnUpdateTheServerNeverAnswersIsSentAgainUntilTheWaitEnds(t *testing.T) {
 	t.Parallel()
-	js := &scriptedUpdateJetStream{config: nats.StreamConfig{Name: Stream, Replicas: 1}, neverAnswers: true}
-	// A window, not a wait: the server never answers the update, and the step must end when these
-	// 300 ms end, with context.DeadlineExceeded.
-	ctx, cancel := context.WithTimeout(countedReads(t.Context()), 300*time.Millisecond)
-	defer cancel()
+	ctx, end := context.WithCancelCause(countedReads(testwait.Context(t)))
+	defer end(nil)
+	js := &scriptedUpdateJetStream{config: nats.StreamConfig{Name: Stream, Replicas: 1}, neverAnswers: true, sentThen: func(sends int) {
+		if sends == 2 {
+			end(context.DeadlineExceeded)
+		}
+	}}
 
 	_, err := updateStream(ctx, slog.Default(), js, &nats.StreamInfo{Config: js.config}, raisedToThree, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= 3 })
 
@@ -200,8 +205,9 @@ func (js *newerWriteDuringLostUpdateJetStream) UpdateStream(cfg *nats.StreamConf
 // landed, the other program's update lands with the first answer that is not nil, and it is this
 // update itself: the stream then holds what the caller asked for without the caller's own send
 // having been applied. With otherWrite, another writer sets the stream's byte limit with the first
-// answer that is not nil. With neverAnswers, every update is unanswered. Its state is under mu,
-// since an update a wait abandons (Bounded) runs on beside the test.
+// answer that is not nil. With neverAnswers, every update is unanswered. With sentThen, each update
+// calls it with the count of updates sent, that one included. Its state is under mu, since an update
+// a wait abandons (Bounded) runs on beside the test.
 type scriptedUpdateJetStream struct {
 	nats.JetStreamContext
 	mu           sync.Mutex
@@ -210,6 +216,7 @@ type scriptedUpdateJetStream struct {
 	landed       bool
 	otherWrite   bool
 	neverAnswers bool
+	sentThen     func(sends int)
 	sent         []nats.StreamConfig
 	reads        int
 }
@@ -218,6 +225,9 @@ func (js *scriptedUpdateJetStream) UpdateStream(cfg *nats.StreamConfig, _ ...nat
 	js.mu.Lock()
 	defer js.mu.Unlock()
 	js.sent = append(js.sent, *cfg)
+	if js.sentThen != nil {
+		js.sentThen(len(js.sent))
+	}
 	if js.neverAnswers {
 		return nil, nats.ErrTimeout
 	}

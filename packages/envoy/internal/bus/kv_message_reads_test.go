@@ -255,18 +255,27 @@ func liveBucket(t *testing.T, bucket, key string) KeyValue {
 // over a live value the write is refused, and the read of the marker from the stream's leader
 // (newestMarkerWithin) is sent with a context that ends no later than the caller's deadline, so a
 // read the server holds ends with the caller and the Create answers nats.ErrKeyExists. A read sent
-// with no context would run on its own 10 s.
-//
-//nolint:paralleltest // the marker read must start before the caller's 1 s deadline less noStreamMargin.
+// with no context would run on its own 10 s. The caller's deadline is the test's give-up, and the
+// row ends the caller, with context.DeadlineExceeded as its cause, once the marker read is sent,
+// so the held read ends on that fact and not on a clock.
 func TestABoundCreatesMarkerReadTakesTheCallersContext(t *testing.T) {
+	t.Parallel()
 	const key = "ses_live"
 	kv := liveBucket(t, "kv_marker_read_ctx", key)
 	gets := markerGetsOn(t, &kv, false)
-	// The caller's 1 s deadline is the end of the held marker read this row is about: the read is
-	// held until its context ends, noStreamMargin before this deadline, and the Create answers then.
-	caller, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	_, err := kv.CreateWithin(caller, key, []byte("again"))
+	caller, end := context.WithCancelCause(testwait.Context(t))
+	defer end(nil)
+	answered := make(chan error, 1)
+	go func() {
+		_, err := kv.CreateWithin(caller, key, []byte("again"))
+		answered <- err
+	}()
+	testwait.UntilBeforeAnswer(t, "the bound Create's marker read to be sent", "the bound Create", answered, func() (int, bool) {
+		n, _ := gets.read()
+		return n, n > 0
+	})
+	end(context.DeadlineExceeded)
+	err := testwait.Receive(t, "the bound Create's answer once its caller ended", answered)
 	n, given := gets.read()
 	if n != 1 {
 		t.Fatalf("the bound Create over a live value made %d marker reads, want one, so this row holds nothing", n)

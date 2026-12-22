@@ -404,7 +404,8 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 // The first publish keeps its caller's wait, not the resend limit. The proxy holds only replies:
 // this put is the sole request in flight, and an independent connection observes it already stored.
 // The real RequestTimeout + one second hold tests the production ten-second constant, not a
-// shortened noStreamWait.
+// shortened noStreamWait. The caller lasts until the test's give-up, so it cannot end before the
+// hold does.
 func TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStored(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_within_delayed_ack"
@@ -424,8 +425,7 @@ func TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStor
 	if err != nil {
 		t.Fatalf("open the observer's bucket: %v", err)
 	}
-	caller, cancel := context.WithTimeout(rowWait(t), RequestTimeout+20*time.Second)
-	defer cancel()
+	caller := rowWait(t)
 	proxy.FreezeServerReplies()
 	defer proxy.Restore()
 	done := make(chan error, 1)

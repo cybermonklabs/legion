@@ -178,7 +178,6 @@ func TestAPutNoStreamTookOnAThreeMemberClusterIsSentAgainOnceItsStreamIsRecreate
 	counted := &countedLegacy{KeyValue: legacy, conn: writerConn}
 	routing := &routingStreams{JetStream: memberStreams[0]}
 	kv := NewKeyValue(counted, watch, routing)
-	kv.noStreamWait = noStreamRowWait
 
 	// Confirm the handle is genuinely usable before any deletion or recreation.
 	beforeRev, beforeErr := kv.Put("before", []byte("initial"))
@@ -302,6 +301,9 @@ func TestAPutNoStreamTookOnAThreeMemberClusterIsSentAgainOnceItsStreamIsRecreate
 		return revision, err
 	}
 
+	// The span is set here, at the write the row is about, so it ends at the give-up however long
+	// the cluster's setup above took.
+	kv.noStreamWait = testwait.UntilGiveUp(t)
 	putRev, putErr := kv.Put("key", []byte("value"))
 	unblockAll()
 

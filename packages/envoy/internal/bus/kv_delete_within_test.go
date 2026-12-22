@@ -52,7 +52,7 @@ func TestAFencedDeleteWhoseCallerGaveUpChangesNothingLater(t *testing.T) {
 	}
 	watch := &inFlightDeletes{KeyValue: counted.WatchHandle()}
 	kv := NewKeyValue(legacy, watch, counted.Streams())
-	kv.noStreamWait = noStreamRowWait
+	kv.noStreamWait = testwait.UntilGiveUp(t)
 	serve := keyUnserved(t, js, config)
 	caller, giveUp := context.WithCancel(context.Background())
 	defer giveUp()

@@ -29,10 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// noStreamRowWait is the noStreamWait the rows below give a bucket handle: a hang guard for a row
-// whose writes the server never takes, not a wait any passing row spends.
-const noStreamRowWait = 30 * time.Second
-
 // scriptedWrite answers each send of a write as script says, in order, and nil once it is spent:
 // each step is the error that send answers. gone answers whether the stream was found gone, and
 // counts how often it was asked. No server is behind it.
@@ -201,7 +197,9 @@ func (l *countedLegacy) Update(key string, value []byte, last uint64) (uint64, e
 }
 
 // countedBucket is a bucket on the test's own server, its handle built over a counting legacy
-// handle (countedLegacy) with noStreamRowWait, and the account's JetStream context.
+// handle (countedLegacy), and the account's JetStream context. The handle sends a write no stream
+// took again until the test's give-up (testwait.UntilGiveUp), so only a row's own read of the
+// write's answer or its caller's end ends the sends before the row's waits give up.
 func countedBucket(t *testing.T, bucket string) (KeyValue, *countedLegacy, nats.JetStreamContext, *nats.KeyValueConfig) {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
@@ -227,7 +225,7 @@ func countedBucket(t *testing.T, bucket string) (KeyValue, *countedLegacy, nats.
 	}
 	counted := &countedLegacy{KeyValue: legacy, conn: conn}
 	kv := NewKeyValue(counted, watch, streams)
-	kv.noStreamWait = noStreamRowWait
+	kv.noStreamWait = testwait.UntilGiveUp(t)
 	return kv, counted, js, config
 }
 
@@ -395,9 +393,18 @@ func TestABoundedOnWriteWhoseCallerEndsAfterNoStreamIsNotSentAgainAndLandsNothin
 	afterGiveUp := legacy.conn.Stats().OutMsgs
 	openRead()
 	openAnswer()
-	testwait.Receive(t, "the abandoned BoundedOn closure to exit", exited)
-	if sent := legacy.conn.Stats().OutMsgs - afterGiveUp; sent != 0 {
-		t.Errorf("the abandoned BoundedOn write sent again after its caller gave up: %d additional messages", sent)
+	// The closure's exit is the end of its sends, and a send after the give-up fails the row as it
+	// goes out: a write that kept sending would exit only once its retry span ended.
+	if sent := testwait.Until(t, "the abandoned BoundedOn closure to exit, sending nothing after its caller gave up", func() (uint64, bool) {
+		sent := legacy.conn.Stats().OutMsgs - afterGiveUp
+		select {
+		case <-exited:
+			return sent, true
+		default:
+			return sent, sent != 0
+		}
+	}); sent != 0 {
+		t.Fatalf("the abandoned BoundedOn write sent again after its caller gave up: %d additional messages", sent)
 	}
 	if err := serve(); err != nil {
 		t.Fatalf("move the bucket's stream back onto its keys: %v", err)
@@ -852,7 +859,7 @@ func TestABucketWriteToADeletedStreamWithStreamNamesRefusedIsSentOnceAndLogsOnce
 		return counted.KeyValue.Put(key, value)
 	}
 	kv := NewKeyValue(counted, opened.WatchHandle(), opened.Streams())
-	kv.noStreamWait = noStreamRowWait
+	kv.noStreamWait = testwait.UntilGiveUp(t)
 
 	if err := adminJS.DeleteStream("KV_" + InterestBucket); err != nil {
 		t.Fatalf("delete bucket stream: %v", err)

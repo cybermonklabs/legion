@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // serverJetStream is a connection to uri and a JetStream context on it, opened with the MaxWait the
@@ -111,9 +112,11 @@ func TestCreateMissingCopiedBucketLeavesABucketItFindsAsItIs(t *testing.T) {
 // ErrBucketExists named for the create, at once, with no handle: it neither waits a member out
 // for that bucket nor opens it, and reads the stream no further (addBucketStream). The member here
 // answers the lookup as one that has not applied the other client's create does, and sends the
-// create to the server, which answers it as the cluster does (behindMember). The control is
-// CreateCopiedBucket with the same member, which waits the member out and opens the bucket. A
-// member whose misses were not all taken would hold nothing: the open never met the member behind.
+// create to the server, which answers it as the cluster does (behindMember). The open's context
+// and its hang guard last until the test's give-up, the guard taken as ensureKeyValue takes it,
+// so only the server's answer ends it before then. The control is CreateCopiedBucket with the
+// same member, which waits the member out and opens the bucket. A member whose misses were not all
+// taken would hold nothing: the open never met the member behind.
 func TestCreateMissingCopiedBucketRefusesABucketItsCreateFindsInUse(t *testing.T) {
 	t.Parallel()
 	stream := "KV_" + SessionBucket
@@ -130,14 +133,12 @@ func TestCreateMissingCopiedBucketRefusesABucketItsCreateFindsInUse(t *testing.T
 	// The lookup.
 	member := &behindMember{JetStreamContext: js}
 	member.misses.Store(1)
-	start := time.Now()
-	kv, err := CreateMissingCopiedBucket(t.Context(), conn, member, SessionBucket, 1)
-	waited := time.Since(start)
+	kv, err := openCopiedBucket(testwait.Context(t), testwait.UntilGiveUp(t), conn, member, SessionBucket, 1, createOnly)
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the create-only open ended at the test's give-up with %v, want the server's answer \"already in use\" before it", err)
+	}
 	if !errors.Is(err, ErrBucketExists) || !errors.Is(err, nats.ErrStreamNameAlreadyInUse) || !strings.Contains(err.Error(), stream+" create") || kv.Opened() {
 		t.Fatalf("a create-only open whose create is answered \"already in use\" = %v (handle opened: %t), want ErrBucketExists named for the create and no handle", err, kv.Opened())
-	}
-	if waited >= refusalWait {
-		t.Fatalf("the refusal took %s, want it answered within %s rather than waited out", waited.Round(time.Millisecond), refusalWait)
 	}
 	if creates := member.created(); len(creates) != 1 || !errors.Is(creates[0], nats.ErrStreamNameAlreadyInUse) {
 		t.Fatalf("the create-only open's creates were answered %v, want one answered %v", creates, nats.ErrStreamNameAlreadyInUse)
@@ -304,11 +305,7 @@ func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCre
 			_, err := CreateMissingCopiedBucket(ctx, conn, js, SessionBucket, 1)
 			answer <- err
 		}()
-		for deadline := time.Now().Add(30 * time.Second); relay.Sent() == 0; time.Sleep(10 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatalf("the open sent no account info in 30 s")
-			}
-		}
+		testnats.AwaitSent(t, relay, 1, "the open whose account info the relay holds", answer)
 		return answer
 	}
 
@@ -339,14 +336,17 @@ func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCre
 		t.Fatalf("the open had not answered 5 s after its context ended, with its account info held")
 	}
 	close(release)
-	if _, err := infos.NextMsg(30 * time.Second); err != nil {
-		t.Fatalf("the held account info did not reach the server in 30 s after its release: %v", err)
+	if _, err := infos.NextMsgWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("the held account info did not reach the server after its release: %v", err)
 	}
-	for deadline := time.Now().Add(30 * time.Second); slices.ContainsFunc(ours, goroutinetest.Live); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the create the open left running (goroutines %v) still ran 30 s after its held account info was released", ours)
+	testwait.Until(t, "the create the open left running to end once its held account info was answered", func() (string, bool) {
+		for _, id := range ours {
+			if trace, live := goroutinetest.Trace(id); live {
+				return trace, false
+			}
 		}
-	}
+		return "every goroutine of the create has returned", true
+	})
 	if got := writes.Take(t); len(got) != 0 {
 		t.Fatalf("the open whose context ended sent %v after its held account info was answered, want no create", got)
 	}

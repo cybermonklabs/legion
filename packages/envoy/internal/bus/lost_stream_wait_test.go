@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -32,24 +33,20 @@ func (r *lossCountingReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats
 	return info, err
 }
 
-// outage is how long the row below keeps the connection down: forty pauses of a wait on a stream
-// (bucketAppliedInterval), so a wait that read again after each pause would read about forty times
-// in it, and still ten times on a box that ran each pause four times late.
-const outage = 40 * bucketAppliedInterval
-
 // A start's wait on a stream whose connection drops waits for the client to be connected again
 // before it reads again (awaitStreamReconnect), as sentAgain does before it sends again, and goes
 // on once the bus is back. A read made while the connection is down fails at once, unsent
 // (ErrReconnecting), so a wait that only paused between reads would read every
-// bucketAppliedInterval for the whole outage. The row cuts the connection under a
-// wait still short of its fact, keeps it down for outage, and counts the reads that answered the
-// loss: one, the read the cut cut off or the first made after it, and two if the reconnect took
-// longer than awaitStreamReconnect's RequestTimeout, where a wait with no reconnect wait reads about forty
-// times. It requires at least one such read, so a cut that reached no read fails the row rather
-// than passing it on nothing.
+// bucketAppliedInterval while the connection was down. The row cuts the connection under a wait
+// still short of its fact, and keeps it down until the wait has armed its reconnect wait's
+// RequestTimeout cap on its wait clock, a fake nothing moves: the wait is then parked in that wait,
+// and only the connection's return ends it. A read the wait makes again before that fails the row
+// as it is counted. Once the connection is back, one read in all has answered the loss: the read
+// the cut cut off, or the first made after it.
 //
-// The control is this row with awaitStream's awaitStreamReconnect call taken out: the wait reads again
-// every bucketAppliedInterval while the connection is down, and the row fails on the count.
+// The control is this row with awaitStream's awaitStreamReconnect call taken out: the wait reads
+// again every bucketAppliedInterval while the connection is down, and the row fails at its wait
+// for the cap, on the second read that answered the loss.
 func TestAStreamWaitWhoseConnectionDropsReadsAgainOnlyOnceTheConnectionIsBack(t *testing.T) {
 	t.Parallel()
 	client, hold := heldClient(t)
@@ -57,8 +54,10 @@ func TestAStreamWaitWhoseConnectionDropsReadsAgainOnlyOnceTheConnectionIsBack(t 
 	var back atomic.Bool
 	firstAnswer := make(chan struct{})
 	var once sync.Once
+	waits := clocktest.New(time.Now())
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
+	ctx = withReadLimit(withWaitClock(ctx, waits))
 	waited := make(chan error, 1)
 	go func() {
 		waited <- awaitStream(ctx, client.logger, reads, afterOpen, Stream, "the connection was not back", "the row's wait on the stream is short, waiting", func(*nats.StreamInfo) string {
@@ -80,29 +79,26 @@ func TestAStreamWaitWhoseConnectionDropsReadsAgainOnlyOnceTheConnectionIsBack(t 
 		return struct{}{}, false
 	})
 
+	reconnectCap := waits.Now().Add(RequestTimeout)
 	hold.Cut()
 	testwait.Until(t, "the client to read its connection down through the cut hold (the last read is whether it still read connected)", func() (bool, bool) {
 		connected := client.Connected()
 		return connected, !connected
 	})
-	// The outage's span is the row's subject, not a wait for a fact: the row counts the reads the
-	// wait makes while the connection is down for that span (forty of its pauses), so it holds the
-	// connection down for it on the real clock.
-	time.Sleep(outage)
+	if lost := testwait.Until(t, "the wait's wait for the reconnect to arm its cap on the wait's clock (the last read is the count of reads that answered the loss)", func() (int32, bool) {
+		lost := reads.lost.Load()
+		return lost, lost > 1 || slices.ContainsFunc(waits.Armed(), reconnectCap.Equal)
+	}); lost > 1 {
+		t.Fatalf("%d reads of the stream answered the connection's loss before the wait waited for the reconnect: it read again while the connection was down", lost)
+	}
 	back.Store(true)
 	hold.Restore()
 
 	if err := testwait.Receive(t, "the end of the wait once the connection was back", waited); err != nil {
 		t.Fatalf("the wait answered %v once the connection was back, want nil", err)
 	}
-	lost := reads.lost.Load()
-	t.Logf("%d reads of the stream answered the connection's loss in an outage of %s", lost, outage)
-	switch {
-	case lost == 0:
-		t.Fatal("no read answered the connection's loss: the cut reached no read, so the row shows nothing")
-	case lost > 2:
-		t.Fatalf("%d reads answered the connection's loss in an outage of %s, want 1, or 2 after a reconnect slower than %s: the wait read again every %s while the connection was down",
-			lost, outage, RequestTimeout, bucketAppliedInterval)
+	if lost := reads.lost.Load(); lost != 1 {
+		t.Fatalf("%d reads of the stream answered the connection's loss, want 1: the read the cut cut off or the first made after it, and none again until the connection was back", lost)
 	}
 }
 
