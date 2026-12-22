@@ -41,7 +41,7 @@ func TestPriorityPageScopesMembershipBeforePaging(t *testing.T) {
 	if owner.Code != http.StatusOK || other.Code != http.StatusOK {
 		t.Fatalf("owner=%d %s; nonmember=%d %s", owner.Code, owner.Body.String(), other.Code, other.Body.String())
 	}
-	alice, bob := decodeBody[model.IssueSummaryPage](t, owner), decodeBody[model.IssueSummaryPage](t, other)
+	alice, bob := decodeBody[displaymodel.IssueSummaryPage](t, owner), decodeBody[displaymodel.IssueSummaryPage](t, other)
 	if alice.Total != 2 || bob.Total != 1 || len(bob.Issues) != 1 || bob.Issues[0].Key != public.Key || bob.NextAfter != "" {
 		t.Fatalf("priority page: owner=%d; nonmember=%s", alice.Total, other.Body.String())
 	}
