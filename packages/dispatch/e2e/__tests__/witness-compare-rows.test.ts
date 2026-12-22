@@ -69,10 +69,14 @@ interface Holds {
   readonly errors?: readonly string[];
   readonly text?: readonly string[];
   readonly markdown?: string;
+  readonly merged?: readonly string[];
+  readonly rolledBack?: readonly string[];
 }
 
 /** A record of a case whose fixture holds `words`, judged with the lists `holds` gives, its errors,
- *  the stored text of a paragraph for each of its `text`, and process a's live Markdown. */
+ *  the stored text of a paragraph for each of its `text`, process a's live Markdown, the merged
+ *  tree of a paragraph for each of its `merged`, and a rollback that left the stored text of a
+ *  paragraph for each of its `rolledBack`. */
 function record(holds: Holds): WitnessRecord {
   const witnessCase = witnessCases[0];
   if (witnessCase === undefined) throw new Error("no witness case");
@@ -93,6 +97,21 @@ function record(holds: Holds): WitnessRecord {
   }
   if (holds.markdown !== undefined) {
     result.markdown = { a: { live: { markdown: holds.markdown, status: 200 }, newest: null } };
+  }
+  if (holds.merged !== undefined) result.merged = { tree: paragraphs(...holds.merged), updates: 1 };
+  if (holds.rolledBack !== undefined) {
+    result.rollback = {
+      after: "",
+      before: "",
+      blocks: { refused: "no blocks were read" },
+      closes: [],
+      findings: [],
+      judgement,
+      log: { lines: [], offset: 0 },
+      markdown: { live: null, newest: null },
+      paths: [],
+      stored: stored(paragraphs(...holds.rolledBack)),
+    };
   }
   return result;
 }
@@ -377,6 +396,22 @@ test("compare-rows: a surface whose first word of the case stays in place and wh
       ],
     })
   );
+});
+
+test("compare-rows: words in another order on the merged tree or on the stored state a rollback left are a regression", async () => {
+  const inOrder = ["Intro CHARLIE DELTA"];
+  const swapped = ["Intro DELTA CHARLIE"];
+  for (const [surface, base, head] of [
+    ["merged", record({ merged: inOrder }), record({ merged: swapped })],
+    ["rollback:stored", record({ rolledBack: inOrder }), record({ rolledBack: swapped })],
+  ] as const) {
+    expect(await judgeRowPair(pair(base, head))).toEqual(
+      regression({
+        line: `${regressed("expected")}, unlike the record of the merge base: it orders ${surface} as Intro DELTA CHARLIE, not Intro CHARLIE DELTA`,
+        order: [{ base: words, head: ["Intro", "DELTA", "CHARLIE"], surface }],
+      })
+    );
+  }
 });
 
 test("compare-rows: order reads the words each text holds once, so a duplicate the merge base made before another word, or a word lost on one side, changes no order", async () => {

@@ -19,11 +19,11 @@
  *  word a text holds twice is a duplicate, which `duplicated` names, and a word one text lacks is a
  *  loss, which `lost` names, so neither changes an order. The words of the case are the fixture's,
  *  those a step deletes among them, and those the judgement expects, which add those a step types.
- *  The surfaces are the merged tree and each one `recordedSurfaces` (rows.ts) reads, its Markdown
- *  parsed by the headless engine, with a rollback's read as `witnessRow` reads them; a text block
- *  is read as the judge reads it (`textBlockOf`). Where the head's record holds no judgement, its
- *  row is a regression only where it failed. A merge-base row whose record holds no judgement, or
- *  that has no one record, and a head row that passed with no judgement, are unjudged.
+ *  The surfaces are the merged tree and each one `surfacesWithRollback` (rows.ts) reads, its
+ *  Markdown parsed by the headless engine, a rollback's among them; a text block is read as the
+ *  judge reads it (`textBlockOf`). Where the head's record holds no judgement, its row is a
+ *  regression only where it failed. A merge-base row whose record holds no judgement, or that has
+ *  no one record, and a head row that passed with no judgement, are unjudged.
  *
  *  A record's errors come from eight places: in record.ts, a drag whose held tree names no
  *  table-shape change, a field the record holds no value of, and the `<n> credential value(s)`
@@ -68,7 +68,7 @@ import type {
   RowVerdict,
   TextName,
 } from "./row-verdict";
-import { recordedSurfaces } from "./rows";
+import { surfacesWithRollback } from "./rows";
 
 /** How long the reads of a pair's Markdown may take, each Markdown read once. */
 const PAIR_BUDGET_MS = 60_000;
@@ -160,21 +160,7 @@ async function surfaceWords(
 ): Promise<Map<string, string[]>> {
   const surfaces: SurfaceRead[] = [];
   if (record.merged.tree !== null) surfaces.push({ name: "merged", tree: record.merged.tree });
-  surfaces.push(...(await recordedSurfaces(record, deadline)));
-  const rollback = record.rollback;
-  if (rollback !== undefined) {
-    const reads = await recordedSurfaces(
-      {
-        ...record,
-        live: { pages: {} },
-        markdown: { b: rollback.markdown },
-        reloaded: { pages: {}, readers: {} },
-        stored: { ...record.stored, final: rollback.stored },
-      },
-      deadline
-    );
-    surfaces.push(...reads.map((read) => ({ ...read, name: `rollback:${read.name}` })));
-  }
+  surfaces.push(...(await surfacesWithRollback(record, deadline)));
   return new Map(
     surfaces.flatMap(({ name, tree }) => (tree === undefined ? [] : [[name, treeWords(tree)]]))
   );

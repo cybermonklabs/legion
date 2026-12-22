@@ -74,6 +74,29 @@ export async function recordedSurfaces(
   return Promise.all(reads);
 }
 
+/** Each surface `recordedSurfaces` reads, and, where the record holds a rollback, each one the
+ *  rollback leaves, named `rollback:<name>`: the stored state it rolled back to and b's Markdown.
+ *  Each distinct Markdown is parsed within `deadline`. */
+export async function surfacesWithRollback(
+  record: WitnessRecord,
+  deadline: number
+): Promise<SurfaceRead[]> {
+  const surfaces = await recordedSurfaces(record, deadline);
+  const rollback = record.rollback;
+  if (rollback === undefined) return surfaces;
+  const reads = await recordedSurfaces(
+    {
+      ...record,
+      live: { pages: {} },
+      markdown: { b: rollback.markdown },
+      reloaded: { pages: {}, readers: {} },
+      stored: { ...record.stored, final: rollback.stored },
+    },
+    deadline
+  );
+  return [...surfaces, ...reads.map((read) => ({ ...read, name: `rollback:${read.name}` }))];
+}
+
 /** Each way a surface of `surfaces` misplaces what `placement` names (`placementOf`), as
  *  `<surface>: <kind>: <detail>`, and each surface with no tree to read. */
 export function misplacedOn(
@@ -142,21 +165,7 @@ export async function witnessRow(
   const placement = expectation.placement;
   if (placement === undefined) return record;
   const budget = fixtures.testInfo.timeout > 0 ? fixtures.testInfo.timeout : 600_000;
-  const surfaces = await recordedSurfaces(record, rowStartedAt + budget);
-  if (record.rollback !== undefined) {
-    const rollback = record.rollback;
-    const reads = await recordedSurfaces(
-      {
-        ...record,
-        live: { pages: {} },
-        markdown: { b: rollback.markdown },
-        reloaded: { pages: {}, readers: {} },
-        stored: { ...record.stored, final: rollback.stored },
-      },
-      rowStartedAt + budget
-    );
-    surfaces.push(...reads.map((read) => ({ ...read, name: `rollback:${read.name}` })));
-  }
+  const surfaces = await surfacesWithRollback(record, rowStartedAt + budget);
   expect(
     misplacedOn(surfaces, placement),
     `where ${witnessCase.id} ${order} leaves its text`
