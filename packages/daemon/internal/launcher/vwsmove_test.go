@@ -273,6 +273,9 @@ func TestMoveWindowNotRequestedWhenForkPointMatchesBase(t *testing.T) {
 		if !slices.Contains(args, "--ignore-working-copy") {
 			t.Fatalf("poll did not disable snapshotting: %q", args)
 		}
+		if !slices.Contains(args, "--color=never") {
+			return "\x1b[33m" + fork + "\x1b[0m\n", nil
+		}
 		return fork + "\n", nil
 	}}
 	mover.poll(t.Context())
@@ -283,6 +286,38 @@ func TestMoveWindowNotRequestedWhenForkPointMatchesBase(t *testing.T) {
 	mover.poll(t.Context())
 	if out.Len() == 0 {
 		t.Fatal("changed fork point did not request a window")
+	}
+}
+
+func TestMoveSkippedInsideWindowDelaysRetry(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	dir := t.TempDir()
+	owner := &manager{writer: shimwire.NewWriter(&out), movesSupported: true}
+	fake := &moveVWSFake{status: &vwsv1.StatusResult{State: vwsv1.StatusResult_READY,
+		Mounts: []*vwsv1.MountStatus{{WorkspacePath: dir, UpperEntries: 10000, CommitId: bytes.Repeat([]byte{0xaa}, 20)}}}}
+	fork := strings.Repeat("b", 40)
+	mover := &workspaceMover{client: fake, dir: dir, managers: []*manager{owner}, logf: func(string, ...any) {}, jj: func(_ context.Context, args ...string) (string, error) {
+		switch args[0] {
+		case "log":
+			return fork + "\n", nil
+		case "workspace":
+			return fmt.Sprintf(`{"base_commit":%q,"fork_point":%q}`, fork, fork), nil
+		default:
+			return "", nil
+		}
+	}}
+	mover.poll(t.Context())
+	if out.Len() == 0 {
+		t.Fatal("fixture did not request its initial move window")
+	}
+	out.Reset()
+	if result, err := mover.execute(t.Context()); err != nil || result.Commit != fork || len(fake.requests) != 0 {
+		t.Fatalf("expected an unchanged-base completion, got %+v, %v", result, err)
+	}
+	mover.poll(t.Context())
+	if out.Len() != 0 {
+		t.Fatalf("no-op completion immediately requested another window: %s", out.String())
 	}
 }
 

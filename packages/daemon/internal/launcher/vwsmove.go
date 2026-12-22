@@ -145,7 +145,7 @@ func (m *workspaceMover) poll(ctx context.Context) {
 func (m *workspaceMover) forkPoint(ctx context.Context) (string, error) {
 	// Use the vws-status graph expression without snapshotting or reading the
 	// carry record while roles are still running.
-	return m.jj(ctx, "log", "--ignore-working-copy", "--no-graph", "-r",
+	return m.jj(ctx, "log", "--ignore-working-copy", "--color=never", "--no-graph", "-r",
 		"fork_point(@ | trunk())", "-T", `commit_id ++ "\n"`)
 }
 
@@ -220,6 +220,9 @@ func (m *workspaceMover) move(ctx context.Context) (shimwire.WorkspaceMoved, err
 		return shimwire.WorkspaceMoved{}, fmt.Errorf("jj vws-status gave no fork point commit: %q", status.Fork)
 	}
 	if status.Fork == status.Base {
+		// The graph or jj's recorded base can change before the granted window.
+		// The generations have already stopped once, so delay the next request.
+		m.retryAfter = time.Now().Add(workspaceMoveRetryDelay)
 		return shimwire.WorkspaceMoved{Commit: status.Base}, nil
 	}
 	// jj can omit submodule entries from both the current tree and the mounted base.

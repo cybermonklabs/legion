@@ -168,8 +168,8 @@ Every jj command runs behind the same secret and admin-socket covers as a role.
 
 A successful move writes `launcher: workspace moved to <commit> in <s>s (<n> carried)` and reports the commit, duration and carried count in `workspace_moved`.
 The daemon resumes the roles after that report, including when the base was already the fork point or vwsd refused the move with `BUSY`.
-After a retryable refusal, the launcher waits at least five minutes before requesting another move window, so roles can work between attempts.
-A request already granted during that delay completes without stopping any roles.
+After a retryable refusal or a move that found no base change inside the window, the launcher waits at least five minutes before requesting another window.
+The launcher skips the move when a stale grant arrives during that delay, but the daemon can still relaunch the roles when it processes the completion.
 A `BUSY` refusal leaves the mount unchanged.
 For a held mount, the launcher logs the workspace and `holder identity unavailable (other process namespace)` with the sidecar diagnostic.
 The kernel reports `EBUSY` without a PID or session, and the holder can be outside the sidecar's process namespace.
