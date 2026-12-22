@@ -80,7 +80,7 @@ func (e *Engine) subWorkflowCloseFacts(ctx context.Context, tx pgx.Tx, issue rec
 		if err != nil {
 			return err
 		}
-		if child != nil && child.Phase == phase.Done {
+		if child != nil && child.Phase == phase.Done && record.TaskWorkReady(stored, task.Task, bindings) {
 			defects, err := e.store.OpenDefects(ctx, tx, b.Child)
 			if err != nil {
 				return err

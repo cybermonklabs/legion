@@ -93,19 +93,41 @@ func TestContainingMergeIsRecordedBeforeTheBoundChildReports(t *testing.T) {
 	}
 }
 
-// A separately running bound child keeps the parent's close open even when the Dispatch check
-// read lists no open hierarchical child. The unbound control closes on the same passed evidence.
+// The parent waits on its binding even when Dispatch lists no open hierarchical child. A done
+// child with a report of a superseded plan must still hold the close; the current report releases it.
 func TestParentCloseWaitNamesSeparatelyRunningBoundChild(t *testing.T) {
 	t.Parallel()
-	for _, bound := range []bool{false, true} {
-		name := "unbound control"
-		if bound {
-			name = "bound"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		bound           bool
+		reportedVersion int
+		wantWait        bool
+	}{
+		{name: "unbound control"},
+		{name: "bound child still running", bound: true, wantWait: true},
+		{name: "done child with a current report", bound: true, reportedVersion: 2},
+		{name: "done child with a stale report", bound: true, reportedVersion: 1, wantWait: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, "")
-			seedContainingPlan(t, rig, bound)
+			seedContainingPlan(t, rig, tc.bound)
+			if tc.reportedVersion != 0 {
+				seedStepsPlan(t, rig.pool, waitChild, waitGeneration, "tester")
+				rig.standIn(waitChild, phase.Done, "done")
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+					ctx, records := t.Context(), record.NewStore()
+					if err := records.MarkSubWorkflowStarted(ctx, tx, waitChild); err != nil {
+						return err
+					}
+					changed, err := records.PutSubWorkflowReport(ctx, tx, waitChild, waitGeneration, tc.reportedVersion,
+						map[string]string{waitRepo: headTwo}, nil, nil)
+					if err == nil && !changed {
+						t.Fatal("fixture did not record the child's report")
+					}
+					return err
+				})
+			}
 			rig.mergeRoot()
 			rig.read(waitRoot, answerOf(waitRoot, nil, passing("verified", waitRootMerge)))
 			root := rig.issue(waitRoot)
@@ -114,8 +136,8 @@ func TestParentCloseWaitNamesSeparatelyRunningBoundChild(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if named := slices.Contains(view.wait.Beneath, waitChild); named != bound || view.wait.Done() == bound {
-					t.Fatalf("parent close wait = %+v, want a hold on %s only in bound case (%t)", view.wait, waitChild, bound)
+				if named := slices.Contains(view.wait.Beneath, waitChild); named != tc.wantWait || view.wait.Done() == tc.wantWait {
+					t.Fatalf("parent close wait = %+v, want hold on %s: %t", view.wait, waitChild, tc.wantWait)
 				}
 				return nil
 			})
