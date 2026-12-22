@@ -129,7 +129,7 @@ func TestARegistrationWhoseOwnRecordARestoreDroppedTakesEffectAtItsWitnessRecord
 	records := []listenerwire.CatchupResolutionRecord{{Seq: 30, Revision: 10, Head: &a}, {Seq: 40, Revision: 25, Head: &b}}
 	ev := evidence(b)
 	ev.HeadRevision, ev.Again.HeadRevision = 25, 25
-	ev.FirstSeq, ev.FirstSeqAgain, ev.Records = 30, 30, records
+	ev.FirstSeq, ev.Records = 30, records
 	if got := contextstate.ResolveRegistration(b.Registration, b.Registration.Identity, ev); got.Row != 4 || got.Pair == nil || got.Pair.Seq != 40 {
 		t.Fatalf("B resolved to %+v (%s), want the fourth row's pair at 40", got.CatchupResolutionResult, got.Cause)
 	}
@@ -178,5 +178,71 @@ func TestALossMarkACollectionRecordAndARecordWithNoHeadTakeNoEffect(t *testing.T
 				t.Fatalf("in force after the %s = %d, %v; want the registration at 30", kind, got.Seq, ok)
 			}
 		})
+	}
+}
+
+// A change's own record is the commit that first wrote it, whose change identity names no other
+// revision, whether or not it carries lost: a retirement over a head that carries lost keeps it. A
+// loss mark, a confirmation, a witness record and a collection record that repeat that change are
+// none of them its own record, since each names the commit's revision.
+func TestAChangesOwnRecordIsItsCommitWhetherOrNotItCarriesLost(t *testing.T) {
+	retirement := headValue()
+	retirement.Status, retirement.StatusBefore = listenerwire.CatchupStatusRetired, listenerwire.CatchupStatusRegistered
+	retirement.Change = listenerwire.CatchupHeadChange{ID: strings.Repeat("r", 32), Identity: listenerwire.CatchupHeadIdentity{Origin: "context-records-1"}, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
+	retirement.Lost = listenerwire.CatchupLostKept
+	unlost := retirement
+	unlost.Lost = ""
+	repeat := retirement
+	contextstate.NameRevisions(&repeat, 30)
+	loss := repeat
+	loss.Lost = listenerwire.CatchupLostStale
+	pair := native.ContextRetirementPair{Seq: 12, Stream: stream(t, "new")}
+	confirmation := repeat
+	confirmation.Registration.ContextRetirementPair = &pair
+	witness := repeat
+	witness.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: repeat.Registration.Identity, ContextRetirementPair: pair}
+	collection := repeat
+	collection.Collect = &listenerwire.CatchupHeadCollect{Keys: 1}
+	for _, row := range []struct {
+		name     string
+		head     listenerwire.CatchupContextHead
+		physical uint64
+		own      bool
+	}{
+		{"the retirement's commit, which keeps lost", retirement, 30, true},
+		{"the retirement's commit with no lost member", unlost, 30, true},
+		{"a loss mark that repeats it", loss, 31, false},
+		{"a confirmation that repeats it", confirmation, 32, false},
+		{"a witness record that repeats it", witness, 33, false},
+		{"a collection record that repeats it", collection, 34, false},
+	} {
+		if got := contextstate.OwnRecord(&row.head, row.physical); got != row.own {
+			t.Errorf("%s at %d reads as its change's own record: %v, want %v", row.name, row.physical, got, row.own)
+		}
+	}
+}
+
+// A session's own retirement over a registered head that carries lost is a commit that keeps lost,
+// so it becomes the record in force over the loss mark before it, and a later loss mark that
+// repeats it, naming its revision, does not displace it.
+func TestARetirementThatKeepsLostBecomesTheRecordInForce(t *testing.T) {
+	registration := headValue()
+	registration.Registration.Identity.Revision, registration.Change.Identity.Revision = nil, nil
+	lost := registration
+	contextstate.NameRevisions(&lost, 10)
+	lost.Lost = listenerwire.CatchupLostKept
+	retirement := lost
+	retirement.Status, retirement.StatusBefore = listenerwire.CatchupStatusRetired, listenerwire.CatchupStatusRegistered
+	retirement.Change = listenerwire.CatchupHeadChange{ID: strings.Repeat("r", 32), Identity: listenerwire.CatchupHeadIdentity{Origin: "context-records-1"}, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
+	again := retirement
+	contextstate.NameRevisions(&again, 30)
+	again.Lost = listenerwire.CatchupLostStale
+	records := []listenerwire.CatchupResolutionRecord{{Seq: 10, Revision: 10, Head: &registration}, {Seq: 20, Revision: 20, Head: &lost}, {Seq: 30, Revision: 30, Head: &retirement}, {Seq: 40, Revision: 40, Head: &again}}
+	for _, row := range []struct {
+		at, want uint64
+	}{{20, 10}, {30, 30}, {40, 30}} {
+		if got, ok := contextstate.InForceAt(records, row.at); !ok || got.Seq != row.want {
+			t.Errorf("in force at %d = %d, %v; want the record at %d", row.at, got.Seq, ok, row.want)
+		}
 	}
 }

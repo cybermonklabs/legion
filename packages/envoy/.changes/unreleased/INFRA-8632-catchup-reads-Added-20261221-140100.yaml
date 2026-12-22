@@ -8,8 +8,9 @@ body: |-
   its source, at or below that restore's `restored_through`; a copy under any other identity is
   never before the cut, and stays in the view only as direct mail or by its stamp. A read whose view
   needs that chain and cannot read or decode it is answered `unavailable`. The view takes each other
-  context's floor through the session's context enumeration and that context's `n.<pkey>` key, so a
-  sibling mailbox whose context the session does not hold has floor 0.
+  context's floor from the `n.<pkey>` key of the context that the copy's mailbox subject names,
+  whether or not the session holds a head key of that context; a position key that the read does
+  not find is floor 0, which gives duplicates that the handling record answers `already-applied`.
 
   Catch-up takes a project's visibility from the newest pass record's line for that project,
   Dispatch's read of it, whatever that pass's Cipher read of the project gave. A line that names no

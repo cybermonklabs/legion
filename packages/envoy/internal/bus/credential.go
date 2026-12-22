@@ -97,6 +97,30 @@ func keepAlongside(keeper natscred.Keeper) nats.Option {
 	}
 }
 
+// WithCredential has every connection the client makes present credential, the option of a
+// natscred credential, in place of the one its environment names, with keeper beside each
+// connection from its first connect until it closes (keepAlongside). A client made with
+// WithoutReconnect runs no keeper: a keeper moves its connection to a later token by a reconnect
+// in place (nats.Conn.ForceReconnect), which nats.go makes even on a connection made with no
+// reconnect, so such a client's owner ends its connection before the token lapses and dials
+// another.
+func WithCredential(credential nats.Option, keeper natscred.Keeper) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.credential, o.keeper = credential, keeper })
+}
+
+// presentedCredential is the credential every connection of the client presents: WithCredential's,
+// with its keeper unless the client is made WithoutReconnect, or else the one its environment
+// names (credential).
+func (o connectOpts) presentedCredential() (nats.Option, error) {
+	switch {
+	case o.credential == nil:
+		return credential(o.environment)
+	case o.keeper == nil || o.withoutReconnect:
+		return o.credential, nil
+	}
+	return allOf(o.credential, keepAlongside(o.keeper)), nil
+}
+
 // nkeyCredential is the nkey user credential names when no service token is set: the trimmed
 // contents of the file NATS_NKEY_SEED_FILE names, else NATS_NKEY_SEED. A set variable is
 // authoritative, and the file pointer wins over the seed: an empty pointer, or a missing,

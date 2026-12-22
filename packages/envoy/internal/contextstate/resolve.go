@@ -4,6 +4,8 @@
 package contextstate
 
 import (
+	"time"
+
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -24,12 +26,6 @@ func (r Resolution) WritesWitness() bool {
 	return r.Outcome == listenerwire.CatchupResolutionPair && (r.Row == 3 || r.Row == 4)
 }
 
-// Fallback reports the expiry fallback, which the reader uses only through the registration's
-// conditional confirmation, with no witness.
-func (r Resolution) Fallback() bool {
-	return r.Outcome == listenerwire.CatchupResolutionPair && r.Row == 6
-}
-
 // ResolveRegistration resolves reg from ev and ev's own records (RecordsOf), as a reader that read
 // the head subject whole holds them.
 func ResolveRegistration(reg listenerwire.CatchupHeadRegistration, identity listenerwire.CatchupHeadIdentity, ev Evidence) Resolution {
@@ -38,7 +34,7 @@ func ResolveRegistration(reg listenerwire.CatchupHeadRegistration, identity list
 
 // ResolveRegistrationFrom gives the registration reg, whose accepted identity is identity, one pair,
 // unknown or unavailable from ev and the head subject's records, by row 0 and then the first of
-// rows 1 to 7 that matches. It reads only the records the rows it reaches need: rows 1 and 2 none,
+// rows 1 to 6 that matches. It reads only the records the rows it reaches need: rows 1 and 2 none,
 // row 3 up to the registration's own record or the first current record above its revision, and
 // row 4 from B + 1 up to the first record that carries the registration. A read that fails, or a
 // record read that does not decode, is an incomplete read; ev.Records and ev.RecordsRead play no
@@ -75,7 +71,7 @@ func ResolveRegistrationFrom(reg listenerwire.CatchupHeadRegistration, identity 
 	}
 	// A restore or a write between the reads can mix two histories, so no row decides from them.
 	if ev.Again.HeadRevision != ev.HeadRevision || ev.Again.Notifications != ev.History.Identity || ev.Again.Generation != ev.Generation {
-		return outcome(listenerwire.CatchupResolutionUnavailable, 7, "the evidence changed across its reads")
+		return outcome(listenerwire.CatchupResolutionUnavailable, 6, "the evidence changed across its reads")
 	}
 	if witness.included {
 		return pair(1, reg.Witness.Seq, reg.Witness.Stream)
@@ -89,11 +85,8 @@ func ResolveRegistrationFrom(reg listenerwire.CatchupHeadRegistration, identity 
 	own := func(r Record) bool {
 		return r.Head != nil && firstRecordOf(r.Head.Registration.Identity, r.Revision, identity, ev.HeadRevision)
 	}
-	carried, ownRevision := false, Revision(identity, ev.HeadRevision)
-	end, ended, err := scan(records, max(1, ev.FirstSeq), func(r Record) bool {
-		carried = carried || carries(r)
-		return own(r) || past(r, ownRevision)
-	})
+	ownRevision := Revision(identity, ev.HeadRevision)
+	end, ended, err := scan(records, max(1, ev.FirstSeq), func(r Record) bool { return own(r) || past(r, ownRevision) })
 	if err != nil {
 		return unavailable("an incomplete evidence read: " + err.Error())
 	}
@@ -106,8 +99,11 @@ func ResolveRegistrationFrom(reg listenerwire.CatchupHeadRegistration, identity 
 	}
 	if reg.Witness != nil && excluded.excluded {
 		b := excluded.mapped
-		if ev.FirstSeq > b+1 || ev.FirstSeqAgain > b+1 {
+		if ev.FirstSeq > b+1 {
 			return outcome(listenerwire.CatchupResolutionUnknown, 5, "a record above the excluded pair left the stream")
+		}
+		if !firstRecordHeld(ev) {
+			return outcome(listenerwire.CatchupResolutionUnavailable, 6, "no record at the stream's first sequence stored less than 72 hours less S before the clock")
 		}
 		above, found, err := scan(records, b+1, carries)
 		if err != nil {
@@ -123,11 +119,32 @@ func ResolveRegistrationFrom(reg listenerwire.CatchupHeadRegistration, identity 
 	if reg.Witness != nil && !witness.reached && !birth.reached {
 		return outcome(listenerwire.CatchupResolutionUnknown, 5, "a witness and a birth pair of another lineage")
 	}
-	// Only the fallback rests on the head's own value: rows 1 to 5 read retained or recorded pairs.
-	if reg.Witness == nil && reg.ContextRetirementPair == nil && !carried && ev.Head != nil && ev.Head.Lost == "" && ev.Landed {
-		return storedPair(chain, 6, ev.FirstSeqAgain)
+	if ReadsSourceFirst(reg, ev.Head) && ev.SourceFirstRevision > ownRevision {
+		return outcome(listenerwire.CatchupResolutionUnknown, 5, "the source's first current record is above the registration's own revision")
 	}
-	return outcome(listenerwire.CatchupResolutionUnavailable, 7, "a record that may still land decides")
+	return outcome(listenerwire.CatchupResolutionUnavailable, 6, "a record that may still land decides")
+}
+
+// retainedAge is ENVOY_NOTIFICATIONS's MaxAge, after which a server removes a record by its own
+// clock.
+const retainedAge = 72 * time.Hour
+
+// firstRecordHeld reports whether the record that a message get of the stream's first sequence
+// found was stored less than retainedAge less S before the service's clock read after the scan.
+// Only age removes a head subject's records, oldest first, so every record above it is then held
+// on every server whose clock is within S of the service's for the whole scan.
+func firstRecordHeld(ev Evidence) bool {
+	if ev.FirstRecordTime == nil || ev.SkewMs >= uint64(retainedAge.Milliseconds()) {
+		return false
+	}
+	return ev.Clock.Sub(*ev.FirstRecordTime) < retainedAge-time.Duration(ev.SkewMs)*time.Millisecond
+}
+
+// ReadsSourceFirst reports whether resolving reg under head can reach the fifth row's fourth way,
+// the one row that reads the source's first current record (Evidence.SourceFirstRevision): a
+// descriptor with neither a witness nor a birth pair, under a head that carries no lost.
+func ReadsSourceFirst(reg listenerwire.CatchupHeadRegistration, head *listenerwire.CatchupContextHead) bool {
+	return reg.Witness == nil && reg.ContextRetirementPair == nil && head != nil && head.Lost == ""
 }
 
 // ChangePair is the pair of the head's newest change's own record, under the identity that first

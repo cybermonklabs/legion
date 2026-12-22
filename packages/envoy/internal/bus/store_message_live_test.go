@@ -2,8 +2,8 @@
 
 // The stored write of one message under a publication id to a stream the caller names
 // (store_message.go), against the in-process nats-server v2.15.1 packages/envoy/go.mod links. The
-// catch-up service stores its queued requests and its dead-letter notices this way, and
-// Verification checks of that service rely on it, so the file sits behind the natslive tag, and the
+// catch-up service stores its queued requests this way, and Verification checks of that service
+// rely on it, so the file sits behind the natslive tag, and the
 // envoy-go CI job runs the tests that tag adds to this package, their names read off the source by
 // .github/scripts/go-tagged-tests.sh (.github/workflows/ci-job-envoy-go.yaml, "Test the
 // container-backed NATS matrix (natslive)").

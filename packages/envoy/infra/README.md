@@ -331,6 +331,18 @@ The StatefulSet carries `config.kubernetes.io/depends-on` naming the chart's Con
 `<n>-config`, so Pulumi applies it only once the ConfigMap holding the new `nats.conf` and
 `auth.conf` is applied, and every restarted pod starts on them.
 
+The hub renders the settings that catch-up's margin M rests on, its bound on the time from a
+sending connection's expiry to the server's last read of its socket, rather than take the chart's
+defaults, which they equal: the nats container's liveness probe on `/healthz?js-enabled-only=true`
+every 30 seconds with a timeout of 5 and a failure threshold of 3, the pods'
+`terminationGracePeriodSeconds` of 60, nats-server's `write_deadline` of `10s`, and `debug` and
+`trace` off. A server that stays stalled is stopped within 95 seconds and killed within 60 more,
+a stall term of 155 seconds; a closing connection's flush takes at most two batches of the write
+deadline; and at debug or trace a server logs in a connection's expiry callback before it closes
+the connection. The component refuses a render whose stall term (period × failure threshold +
+timeout + grace) is above 155 seconds, whose write deadline is not 10 seconds, or that turns debug
+or trace on, as a `core.InputError` naming the chart setting.
+
 With `websocket`, the existing Secret `websocket.tlsSecretName` in the hub namespace holds
 `tls.crt` and `tls.key` for `websocket.hostname`, trusted by outside clients.
 NATS terminates TLS on port 8080 at `/`; the deployment supplies a private DNS record and a
@@ -387,7 +399,7 @@ is replaced can fail to start because the old pod has not mounted the certificat
 | `listener` | unset | The session listener the hub runs as a workload of its own, declared beside the tailnet entry rather than inside it (see [The session listener](#the-session-listener)): the fields `tailnet.listener` takes, below. It always requires a credential of its callers: `oidcIssuer`, `oidcAudience` and `oidcAccounts` are required and `allowedHosts` is refused, and its `image` must be `legion-envoy-v30.32.0` or later, the first listener that reads `ENVOY_OIDC_ACCOUNTS`: an older one admits every subject the issuer signs for the audience. With `tailnet` the hosts forward the Service's port 9020 to it, and the hub renders what the same listener renders as `tailnet.listener` but for the listener container's token check; without `tailnet` it is reached inside the cluster alone, so `machineId` and at least one `clientNamespaces` entry are required. Refused beside `tailnet.listener`, since the hub runs one listener. Beside `authCallout` it connects by its seed and skips the callout, or, with `natsAudience`, by its projected token through the auth service, as `tailnet.listener` does. |
 | `tailnet` | unset | The tailnet entry: `serviceName`, the Tailscale Service's name without `svc:`, under `gcp:NatsHub`'s `hostname` rule (2 to 26 lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen); `tailnetDnsName`, the tailnet's DNS name, such as `example-tailnet.ts.net`; `tags`, at least one `tag:<name>`, which every host joins with; `replicas`, the number of hosts, 2 by default and at least 2, so a drained host leaves another serving; `tailscaleImage`, pinned by digest; and `listener`, the session listener the hosts forward the Service's port 9020 to, unless the hub's own `listener` declares it. |
 | `tailnet.listener` | required with `tailnet`, unless `listener` is set | The session listener the hub runs as a workload of its own, which the tailnet hosts forward the Service's port 9020 to (see [The session listener](#the-session-listener)): `image`, pinned by digest, and `legion-envoy-v30.32.0` or later wherever the listener requires a credential (with `clientNamespaces`), the first listener that reads `ENVOY_OIDC_ACCOUNTS`; `machineId`, `tailnet.serviceName` by default, which with a seed also names the listener's NATS user, so it must then be a valid NATS user name too: 1 to 48 lower-case letters, digits and hyphens, with no hyphen first or last, and so no dot or space, while with `natsAudience` it names no user, so a dotted one is taken and one holding a space, `*`, `>`, `/`, `=` or a control character, or the id `-`, which no `BROKER_NATS_SERVICES` entry can name, is refused; the listener's NATS credential, one of two: a seed, as `nkey`, the public key of the listener user's seed, and `seedSecretName` and `seedSecretKey`, an existing Kubernetes Secret in `namespace` and its key, which hold that seed and which the component mounts by reference and never reads, each required without `natsAudience`; or `natsAudience`, the audience of the projected token of the listener's own ServiceAccount, `<n>-listener`, that it presents to the auth service instead, which needs `authCallout`, is refused beside `nkey`, `seedSecretName` or `seedSecretKey`, and must equal the broker's `BROKER_NATS_K8S_AUDIENCE`, on a broker whose `BROKER_K8S_OIDC_ISSUER` is the issuer of the hub's cluster ([The session listener](#the-session-listener)); `clientNamespaces`, the namespaces whose pods reach the listener at its cluster Service, `<n>-listener.<namespace>.svc.cluster.local:9020`, beside the tailnet hosts, none by default, each a DNS label, none repeated; `oidcIssuer`, `oidcAudience` and `oidcAccounts`, the credential the listener requires of every caller, a projected ServiceAccount token `oidcIssuer` (an https URL with no user, query or fragment, an empty one included, such as the cluster's own `https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>`) signed for `oidcAudience`, of a subject `oidcAccounts` lists as `system:serviceaccount:<namespace>:<name>`, none repeated, all three required with `clientNamespaces` or as the hub's own `listener` and refused otherwise; `allowedHosts`, any further address a client dials a listener with no credential by, beyond `<tailnet.serviceName>.<tailnetDnsName>`, which it always serves, refused where the listener requires a credential, since it then serves any `Host`; and `cpu` and `memory`, the listener container's size, each its request and its limit, `500m` and `1Gi` by default. Two more inputs are optional: `senderMessagesPerMinute`, from 1 to 60000, and `senderMessageBurst`, at least 1 and only with a rate, the listener's limit on the messages each agent session sends ([The listener's sender limit](#the-listeners-sender-limit)). Two more prepare a replacement under the writer hold: `consumerNames`, `fixed` or `fresh`, and `replaceUnderHold`, `false` by default ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)). |
-| `catchup` | unset | Envoy's catch-up service, which the hub runs as a workload of its own (see [The catch-up service](#the-catch-up-service)): `image`, a release's Envoy image carrying `envoy-catchup`, pinned by digest; `replicas`, at least 2; `answerIdentity` and `storeIdentity`, each the `seedSecretName` and `seedSecretKey` of an existing Secret in `namespace`, mounted by reference; `contextCap`, from 2 to the shared `native.SessionContextsMaxIDs` mailbox-header limit; `notificationsSoftLimit` and `writerBytes`, positive byte counts, and `readingAge`, a Go duration above 0, all required with no default; and the optional `clockSkew`, `readBound`, `maxQueueAge`, `responseThreshold` and `landingWait`, Go durations, `pageBytes`, `senderMessagesPerMinute` and `senderMessageBurst`. The effective burst, the rate when no burst is given, must be at most 2000. |
+| `catchup` | unset | Envoy's catch-up service, which the hub runs as a workload of its own (see [The catch-up service](#the-catch-up-service)): `image`, a release's Envoy image carrying `envoy-catchup`, pinned by digest; `replicas`, at least 2; `answerIdentity` and `storeIdentity`, each the `seedSecretName` and `seedSecretKey` of an existing Secret in `namespace`, mounted by reference; `contextCap`, from 2 to the shared `native.SessionContextsMaxIDs` mailbox-header limit; `notificationsSoftLimit` and `writerBytes`, positive byte counts, and `readingAge`, a Go duration above 0, all required with no default; and the optional `readBound`, `maxQueueAge`, `responseThreshold` and `landingWait`, Go durations, `pageBytes`, `senderMessagesPerMinute` and `senderMessageBurst`. The effective burst, the rate when no burst is given, must be at most 2000. |
 | `tailnetAuthKey` | with `tailnet`, exactly one of `tailnetAuthKey` and `tailnetIdentity` | A secret: the Tailscale auth key the tailnet hosts join with, which [Before the first deployment](#before-the-first-deployment) says how to make. Refused without `tailnet`. May come from another resource or stack. |
 | `tailnetIdentity` | with `tailnet`, exactly one of `tailnetAuthKey` and `tailnetIdentity` | The federated identity the tailnet hosts join with: `clientId`, the bare Tailscale federated identity's client ID, `audience`, the audience that identity trusts, and `googleServiceAccount`, the Google IAM service account's email. Each field is a required plain string and none is secret. Refused without `tailnet`. |
 
@@ -481,8 +493,8 @@ input:
   `clientNamespaces`, any of `oidcIssuer`, `oidcAudience` and `oidcAccounts`;
 - of `catchup`, each naming its path, as `catchup.replicas`: an image not pinned by digest, fewer
   than 2 `replicas`, an identity's `seedSecretName` that is not a DNS subdomain or `seedSecretKey`
-  that is no Secret's key, a `contextCap` below 2 or above `native.SessionContextsMaxIDs`, a `clockSkew` that is not a Go duration of at
-  least `0s` and below `1h` or a `readBound`, `maxQueueAge` or `responseThreshold` that is not one of at least
+  that is no Secret's key, a `contextCap` below 2 or above `native.SessionContextsMaxIDs`, a
+  `readBound`, `maxQueueAge` or `responseThreshold` that is not a Go duration of at least
   `1s`, a `pageBytes`, `notificationsSoftLimit` or `writerBytes` below 1, a `readingAge` that is not a Go duration above 0, a `landingWait` below `1ms` or not a Go duration, and a sender limit refused as the listener's is;
 - no `users` without a session listener, and a user refused as
   [The hub's users](docs/nats-hub.md#the-hubs-users) lists, a user whose machine id gives the
@@ -798,11 +810,11 @@ render. Each identity's seed comes from its own Secret by reference, `seedSecret
 `answer-seed` and `store-seed`, with mode `0440` under the pod's `fsGroup` 999, the listener
 seed's mode. No input holds a seed, and a seed written into either field is refused, naming it.
 
-The container's environment is the program's settings table: `ENVOY_CATCHUP_NATS_URLS`, the two
-credential files, `ENVOY_CATCHUP_HEALTH_PORT` 8080, `ENVOY_CATCHUP_CONTEXT_CAP` from `contextCap`,
-then `ENVOY_CATCHUP_CLOCK_SKEW`, `ENVOY_CATCHUP_READ_BOUND`, `ENVOY_CATCHUP_MAX_QUEUE_AGE`,
-`ENVOY_CATCHUP_RESPONSE_THRESHOLD` and `ENVOY_CATCHUP_PAGE_BYTES` exactly when `clockSkew`,
-`readBound`, `maxQueueAge`, `responseThreshold` and `pageBytes` are given,
+The container's environment is the program's settings table: `ENVOY_CATCHUP_NATS_URLS`,
+`ENVOY_CATCHUP_NATS_TOKEN_FILE` at `/var/run/secrets/envoy/nats-token`, `ENVOY_CATCHUP_HEALTH_PORT` 8080, `ENVOY_CATCHUP_CONTEXT_CAP` from `contextCap`,
+then `ENVOY_CATCHUP_READ_BOUND`, `ENVOY_CATCHUP_MAX_QUEUE_AGE`, `ENVOY_CATCHUP_RESPONSE_THRESHOLD`
+and `ENVOY_CATCHUP_PAGE_BYTES` exactly when `readBound`, `maxQueueAge`, `responseThreshold` and
+`pageBytes` are given,
 `ENVOY_CATCHUP_DRAIN_LIMIT` 30s, and `ENVOY_SENDER_MESSAGES_PER_MINUTE` and
 `ENVOY_SENDER_MESSAGE_BURST` exactly when the sender limit is given.
 The required `notificationsSoftLimit`, `readingAge` and `writerBytes` inputs render
@@ -810,7 +822,7 @@ The required `notificationsSoftLimit`, `readingAge` and `writerBytes` inputs ren
 They have no default: the deployment supplies the same ENVOY_NOTIFICATIONS soft limit and reading age as fan-out uses, and catch-up's per-replica unreflected-byte allowance.
 `landingWait` renders `ENVOY_CATCHUP_LANDING_WAIT` only when supplied; otherwise the program uses its 10-second default.
 `responseThreshold` is the session export's response threshold, so it is the value the store account's export is rendered with.
-The program refuses to start, naming the setting, unless `maxQueueAge` + 2 × `clockSkew` + `readBound` + 1 minute is below `responseThreshold`, each at its default where it is unset, so a refused combination leaves the new pods unready and the old ones serving.
+The program refuses to start, naming the setting, unless `maxQueueAge` + 2 × S + `readBound` + 1 minute is below `responseThreshold`, each at its default where it is unset, where S is the program's 5-minute clock-skew bound, a constant and no input, so a refused combination leaves the new pods unready and the old ones serving.
 
 The probes ask the program's own health port: liveness `GET /healthz` every 10 seconds, with a
 5-second timeout and 6 failures allowed, which answers 503 only once the service refused to
@@ -1134,6 +1146,7 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | Private services access range and connection | Cloud SQL receives a private IP on the component's VPC. | Not built |
 | Autopilot cluster | Enables the Secret Manager add-on, Secret Sync with rotation (GKE 1.33 or later; a new Secret Manager version reaches a synced Kubernetes Secret whose SecretProviderClass reads `versions/latest` without an apply), and Workload Identity. With `rbacSecurityGroup`, it names that security group for Google Groups for RBAC. | Built |
 | Cloud SQL instance, database, user and generated password | PostgreSQL 18 by default (`databaseVersion`), private IP only, automated backups and point-in-time recovery. The instance carries the database flag `cloudsql.enable_pg_textsearch` set to `on`, which preloads the `pg_textsearch` extension Dispatch's migrations create ([A cluster and a database instance the component does not make](#a-cluster-and-a-database-instance-the-component-does-not-make)). | Not built |
+| Random bytes `<hostname>-push-vapid-key` | The private key that authenticates Web Push sends, stored as `DISPATCH_PUSH_VAPID_KEY` in the Secret `<hostname>-dispatch`. | Not built |
 | Kubernetes namespace (not with `existingNamespace`), ServiceAccounts `<hostname>` and `<hostname>-listener`, Secrets, ConfigMap and SecretProviderClass | The app's account, `<hostname>`, which Workload Identity lets mount the NATS seed, or whose projected token for `natsAudience` the NATS auth service admits, and whose projected token the app presents to the listener, and the listener's own, `<hostname>-listener`, which Workload Identity lets mount the seed, or whose projected token for `natsAudience` the NATS auth service admits, and which holds nothing else, so no listener pod carries the app's account; the generated application secrets (`<hostname>-dispatch`), the listener's generated bearer in a Secret of its own (`<hostname>-listener`, one key `ENVOY_API_TOKEN`), the Serve configuration (ConfigMap `<hostname>-serve`, rendered from the component's own names and registered after the Tailscale Service), and the NATS seed mount, SecretProviderClass `<hostname>-nats-seed`, which is not registered with `natsAudience` (and, with `azureEmbedKeySecret`, a second SecretProviderClass, `<hostname>-azure-embed-key`, for the Azure embedder's key, and with `legionStateTokens` a third, `<hostname>-legion-state-tokens`, for the Legion state intake's read-only bearers). | Not built |
 | Tailscale Service `svc:<hostname>` | The name every reader reaches Dispatch at, which the component declares itself through the `tailscale` provider it is given: one port, `tcp:443`, no tags, and a comment naming `<hostname>.<tailnetDnsName>`, the tailnet name it serves. It requests no tags because the OAuth client that creates it may not be allowed to set any, and Tailscale refuses a Service whose requested tags that client may not set; the hosts' own `tags` are what auto-approve them as the Service's hosts, and a tailnet policy grants the Service by its name. It is a tailnet resource and no child of the cluster, so it is parented on the component alone, its `protect` follows `deletionProtection` rather than being fixed (a child's explicit `Protect` overrides what it would inherit, so a fixed one could be changed only by a resource transform on the component, `transforms` or `register_resource_transform` in Python, or a state edit), and it is registered after the Cloud SQL instance. The provider's create is an upsert, so one that already exists under that name is adopted, its comment and ports overwritten; the request carries no tags, and Tailscale's API reference does not say whether the live Service keeps its own ([Moving a stack that declares the Service itself](#moving-a-stack-that-declares-the-service-itself)). | Not built |
 | ServiceAccount `<hostname>-tailnet`, Role and RoleBinding `<hostname>-tailnet-tls` | The front door's pods run as an account of their own, which the Role lets `get` and `patch` the one Secret `<hostname>-tailnet-tls` and nothing else (no `create`, since the component creates it, and no `update`, since the pods send merge patches), so neither the app nor the listener, nor the account `serviceAccountSubject` names, can write the certificate. With `tailnetIdentity` the ServiceAccount carries `iam.gke.io/gcp-service-account: <googleServiceAccount>`. The pod does not automount the account's token: only `cert-publish`, which calls the API server, mounts it, so the tailnet-facing `tailscale` and `advertiser` containers hold no credential for the Secret. The RoleBinding names the Role by an output that waits on the Role's ID, so a preview that creates the Role leaves the name unknown and pulumi-kubernetes sends no server-side dry run of the binding, which an account without the `bind` verb would see refused as "not found" while the Role does not exist. | Not built |
@@ -1191,8 +1204,9 @@ no `<hostname>-tailnet-auth-key` or `<hostname>-tailnet-tls` Secret, neither the
 RoleBinding `<hostname>-tailnet-tls`, and no `<hostname>-serve` ConfigMap. Two Deployments
 remain, the app and the listener, each with its Service, its NetworkPolicy and the budget its own
 input turns on, and the app's policy admits the `allowedNamespaces` alone. The Secret
-`<hostname>-dispatch` holds `DATABASE_URL`, `DISPATCH_SIGNING_KEY` and, unless `sharedAgentToken`
-is `false`, `DISPATCH_AGENT_TOKEN`, and nothing else, since the mode takes no sign-in input.
+`<hostname>-dispatch` holds `DATABASE_URL`, `DISPATCH_SIGNING_KEY` and `DISPATCH_PUSH_VAPID_KEY`.
+It also holds `DISPATCH_AGENT_TOKEN` unless `sharedAgentToken` is `false`.
+It holds no sign-in client secret because the mode takes no sign-in input.
 A Dispatch at `publicOrigin` with the tailnet group unset builds what the sandbox builds but for its entrance's two inputs: with `networkEndpointGroupName` the app's Service carries
 the `cloud.google.com/neg` annotation, and with `loadBalancerSourceRanges` the app's policy carries
 a rule that admits those ranges to port 8766 ([Inputs](#inputs-1)). Its Secret adds
@@ -1588,10 +1602,8 @@ to `dispatch`, and `deletionProtection` to `true`; it sets both Pulumi's own gua
 instance's `deletionProtectionEnabled`, which refuses a delete from the API or the console too,
 and the `dispatch` database's `deletionPolicy` `PREVENT` (otherwise `DELETE`), which keeps an
 instance replacement from deleting the database first.
-It guards only what the component makes: its own cluster, its own Cloud SQL instance and
-`dispatch` database, and the Tailscale Service. A cluster that `existingCluster` names, an
-instance that `existingDatabaseInstance` names, with the database on it, and a network that
-`existingNetwork` names keep only the protection that their own program gives them.
+It guards only what the component makes: its own cluster, its own Cloud SQL instance and `dispatch` database, the Tailscale Service, and the Web Push key.
+A cluster that `existingCluster` names, an instance that `existingDatabaseInstance` names, its database, and a network that `existingNetwork` names keep only the protection that their own program gives them.
 `existingNamespace`, `false` by default, makes the component use
 the namespace as it exists in the cluster rather than create it, for a deployment where another
 program owns the namespace. On a stack that has already applied, turning it on removes the
@@ -2137,14 +2149,23 @@ the first generation in the list signs every new session cookie and seals every 
 token, and every generation in it verifies a cookie and opens a seal. A generation names one
 generated key: generation 0 is the `RandomPassword` `<hostname>-signing-key`, the key a running
 deployment already has, and generation `n` above 0 is `<hostname>-signing-key-<n>`. One
-generation renders that key alone, so a deployment running one key keeps the exact Secret data it
-has; several render the generations' keys in the list's order, with exactly one space between
-them. Only the generations the list names are registered, so one it drops is destroyed and that
+generation renders that key alone; several render the generations' keys in the list's order, with exactly one space between them.
+Only the generations the list names are registered, so one it drops is destroyed and that
 key cannot come back. Before it registers a resource the component refuses a negative generation,
 which names no resource, and a repeated one, which would render the same key twice and which the
 server refuses at its boot; each refusal is a `core.InputError` naming `signingKeyGenerations`
 and the position and generation it refuses. Rotating the key is three applies of this input,
 under [The pods](#the-pods).
+
+The component takes no input for the Web Push key.
+It generates 32 random bytes once per Dispatch deployment and stores them as unpadded base64url in `DISPATCH_PUSH_VAPID_KEY` in the Secret `<hostname>-dispatch`.
+Signing-key rotation does not replace the Web Push key.
+The Web Push key has a fixed length and no inputs that cause Pulumi to replace it.
+`deletionProtection` protects the key against deletion or replacement by default.
+Turning off that protection for a deliberate teardown allows Pulumi to delete the key.
+A new key invalidates every existing push subscription.
+If Dispatch rejects `DISPATCH_PUSH_VAPID_KEY` on the first rollout, before anyone turns on notifications, run `pulumi state unprotect <urn>` for the key resource and then `pulumi up --replace <urn>` to generate a new key.
+An `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
 
 `sharedAgentToken`, `true` by default, gives Dispatch the shared agent token: the `RandomPassword`
 `<hostname>-agent-token`, which the Secret `<hostname>-dispatch` holds as `DISPATCH_AGENT_TOKEN`,
@@ -2920,6 +2941,9 @@ output, so a consumer that hands it to its agents passes them the new value too.
 `sharedAgentToken: false` there is no such value: no Secret and no container carries
 `DISPATCH_AGENT_TOKEN`, and `agentToken` is the empty string.
 `<hostname>-tailnet-tls` carries no checksum: a renewed certificate rolls no pod.
+
+Only the `envoy-dispatch` container reads `DISPATCH_PUSH_VAPID_KEY` from `<hostname>-dispatch`.
+The `checksum/<hostname>-dispatch` pod annotation makes the app roll when the key is first added.
 
 `DISPATCH_SIGNING_KEY` rotates by a roll too, but the variable holds a key set rather than one
 key, and which keys it holds is `signingKeyGenerations` ([Inputs](#inputs-1)): the list's
@@ -6840,14 +6864,17 @@ its relay receipts spell the id as the durable spells it, each dot as `%2E`, so 
 token. An id with none of the characters that spelling escapes (a dot, `/` or `\` among those it
 takes) keeps its prefix byte for byte. In place of `notifications.>` it publishes this list and
 no other notification topic: `notifications.agent.>` (a send); `notifications.role.<KEY>.>` for
-each project (a role message in the form that names the project); `notifications.envoy.deliver.*`
+each project (a role message in the form that names the project); `notifications.legion.<KEY>.reports`
+for each project (the receipt its relay sends a Legion daemon of that project once its session
+answered a frame done); `notifications.envoy.deliver.*`
 (a relay frame); `notifications.envoy.relayreply.>` (every edge machine's relay receipts, since the
 listener serving a session's relay socket answers on the family of the machine holding the
 session's consumer); `notifications.envoy.resume.>` (where a deleted session consumer stopped); and
 `notifications.envoy.exceptions.notifications.agent.>` and
 `notifications.envoy.exceptions.notifications.role.<KEY>.>` for each project (a failed delivery's
 report, and an unheld role's refusal). So a direct publish of the edge's reaches no Dispatch,
-GitHub, Slack, team or Legion event, no other project's role lane and no role lane in the form
+GitHub, Slack or team event, no Legion subject but its own projects' report subjects, no other
+project's role lane and no role lane in the form
 that names no project, nothing on the kept role lane `notifications.envoy.kept.>` and no other
 exception lane. A message on a role lane of its own project that names a role of another project
 is the shared listeners' role lane to refuse, which it does with the edge mode of #4810
@@ -6991,8 +7018,9 @@ and project `PRIV`.
 
 Under the `natslive` tag, against the clustered hub's image (`testnats.HubImage`, nats-server
 2.15.4), `natsgrant/natsgrant_live_test.go` publishes on each subject of the list and on the kept
-lane, another project's role, a role that names no project, the Legion wake topic, a Slack topic
-and a GitHub exception lane, and the server refuses exactly the second group.
+lane, another project's role, a role that names no project, the Legion wake topic, another
+project's Legion report subject, a Slack topic and a GitHub exception lane, and the server refuses
+exactly the second group.
 `TestAnEdgeMachineAnswersAnotherMachinesFrameAndReadsOnlyItsOwnReceipts` there has one edge
 machine answer another machine's frame on that machine's receipt subject, and be refused a
 subscription to that machine's receipts. `TestTheEdgeGrantsConsumerCallsReachPastItsPublishList`
@@ -7067,7 +7095,10 @@ messages and their replies under the same prefix; and publication of catch-up's 
 session's follow for its own identity alone, `envoy.catchup.v1.unfollow.dispatch.<identity>`,
 where `<identity>` is the machine id in the listener's spelling, a dot written `%2E`, as
 `listenerwire.CatchupDispatchUnfollowSubject` builds it; a machine id that builder refuses gets
-no such entry. A `gcp:NatsHub` user with `dispatchMachineId`
+no such entry. Last it publishes the direct get of catch-up's `served` key,
+`$JS.API.DIRECT.GET.KV_envoy_context_records.$KV.envoy_context_records.served`, as
+`listenerwire.CatchupServedDirectGetSubject` builds it: its one entry that reaches
+`envoy_context_records`. A `gcp:NatsHub` user with `dispatchMachineId`
 holds it. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, and the CI
@@ -7102,9 +7133,9 @@ client on the server gets, other listeners' durable push deliveries included. Th
 publish to a session's frames.
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology`, `consumer-age`, `capture-read` and `proof-frontier` entries of
-`BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those entries configures a static
-user. List `operator` and
+`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read` and
+`proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
+entries configures a static user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
 `jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
 `stepdown/-/*=<account>` for each account the operator's step-down command runs under. List
@@ -7114,8 +7145,18 @@ once for each account of the provisioning Job that runs `envoy-infra topology ap
 holds no other entry for the user `service`, so the Job runs under an account of its own. List
 `consumer-age/-/*=<account>` for the account of the job that measures the age of the oldest message
 ClickHouse's durables have not acknowledged (`natsgrant.ConsumerAge`: those durables' infos and the
-two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`). A verification
-workload uses `capture-read/-/*=system:serviceaccount:<namespace>:<name>`, with the CONNECT user
+two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`). List at most
+one `consumer-drill/-/*=<account>` entry for the drill job, with no machine ID or project scope.
+Its grant uses the inbox prefix `_INBOX_envoy._consumer_drill` and allows the job to create,
+update, inspect and delete `clickhouse-drill` on `ENVOY_NOTIFICATIONS`, inspect that stream and
+retrieve its stored messages. It does not allow a direct notification publish, pull, acknowledgement
+or requests to manage another durable. NATS checks request subjects, not bodies: a stored-message
+request can read message bodies from any project on that stream, and a create request can make
+the drill consumer push copies to a subject of its choosing. Any subscriber to that subject can
+receive those copies, and a stream that captures the subject can store them while a client
+subscribes. Use a separate account only for the drill and remove its entry afterwards.
+
+A verification workload uses `capture-read/-/*=system:serviceaccount:<namespace>:<name>`, with the CONNECT user
 `capture-read`, its projected token as the password, and `_INBOX_envoy._capture_read` as the inbox
 prefix. It can read `ENVOY_NOTIFICATIONS` stream info, stored messages, and the
 `clickhouse-notifications` consumer's info. It cannot create or pull a consumer. Its workload
@@ -7160,15 +7201,18 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   writing a key of a bucket they write and direct-getting it with that reply; Measure can copy a
   listener lease message, with its headers, onto any captured subject; Daemon can have a
   notification it may pull stored, under the notification's own subject, in any stream that
-  captures the pull's reply subject, and OSSVFind can the same with a notification its durable
-  admits; Edge, which writes buckets but holds no direct get of them, can publish a notification
+  captures the pull's reply subject. OSSVFind can do the same with a notification its durable
+  admits, and ClickHouse with a notification or CI event either of its durables admits.
+  Edge, which writes buckets but holds no direct get of them, can publish a notification
   and have it stored elsewhere through its pull of any consumer, as Daemon can; OSSVFindConsumers,
-  while its durable is absent, can create it as a push consumer whose deliver subject it chooses,
-  and Edge can create such consumers on a bucket's stream or the notification stream, so that while
-  some client subscribes that subject any stream capturing it stores each message the consumer's
-  filters admit (`EdgePermissions`, above, says what such a delivery reaches); every
-  other principal can store only a server JSON document,
-  and the held operator writes keys by design. Session grants hold no `$JS.API.` publish. So no
+  while its durable is absent, can create it as a push consumer whose deliver subject it chooses.
+  ConsumerDrill can do the same on the notification stream at any time by deleting and recreating
+  its own durable. Edge can create such consumers on a bucket's stream or the notification stream.
+  While some client subscribes to the chosen subject, any stream capturing it stores each message
+  the consumer's filters admit (`EdgePermissions`, above, says what such a delivery reaches).
+  Topology can set a republish or source on the streams it creates or updates. The released
+  operator grant itself can store only a server JSON document, and the held operator writes
+  keys by design. Session grants hold no `$JS.API.` publish. So no
   record the hold trusts for completion is in NATS (the broker's cutover record in Postgres
   decides), and every reader of a bucket value decodes strictly and fails closed on a value that is
   not an exact record of its key's kind;

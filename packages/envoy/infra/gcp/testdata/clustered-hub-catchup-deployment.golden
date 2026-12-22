@@ -42,12 +42,8 @@
                 "value": "nats://envoy-nats.envoy.svc.cluster.local:4222"
               },
               {
-                "name": "ENVOY_CATCHUP_ANSWER_CREDENTIALS_FILE",
-                "value": "/var/run/secrets/envoy/answer-seed"
-              },
-              {
-                "name": "ENVOY_CATCHUP_STORE_CREDENTIALS_FILE",
-                "value": "/var/run/secrets/envoy/store-seed"
+                "name": "ENVOY_CATCHUP_NATS_TOKEN_FILE",
+                "value": "/var/run/secrets/envoy/nats-token"
               },
               {
                 "name": "ENVOY_CATCHUP_HEALTH_PORT",
@@ -56,10 +52,6 @@
               {
                 "name": "ENVOY_CATCHUP_CONTEXT_CAP",
                 "value": "8"
-              },
-              {
-                "name": "ENVOY_CATCHUP_CLOCK_SKEW",
-                "value": "1m"
               },
               {
                 "name": "ENVOY_CATCHUP_READ_BOUND",

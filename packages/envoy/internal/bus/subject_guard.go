@@ -24,8 +24,27 @@ import (
 )
 
 // ErrSubjectExists is a guarded create over a subject whose last message is a value: it wrote
-// nothing (CreateIfAbsent).
+// nothing, or its write was refused and the subject read again holds a value (CreateIfAbsent). The
+// error CreateIfAbsent answers is a *SubjectExistsError.
 var ErrSubjectExists = errors.New("the subject holds a value")
+
+// SubjectExistsError is ErrSubjectExists for one subject of one stream, whose value is at Seq: a
+// writer tells another writer's value from its own earlier attempt's by that value.
+type SubjectExistsError struct {
+	Stream, Subject string
+	Seq             uint64
+}
+
+func (e *SubjectExistsError) Error() string {
+	return fmt.Sprintf("bus: stream %s, subject %s holds a value at sequence %d: %v", e.Stream, e.Subject, e.Seq, ErrSubjectExists)
+}
+
+func (e *SubjectExistsError) Is(target error) bool { return target == ErrSubjectExists }
+
+// ErrCreateUnknown wraps a guarded create's refused write whose subject, read again, holds no value:
+// the write that refused it may still be in flight (10164), so nothing is known of the subject, and
+// the caller reads it again before it decides, taking it neither as done nor as another writer's.
+var ErrCreateUnknown = errors.New("the guarded create's write was refused and its subject holds no value")
 
 // ErrUnreadableSubject is a subject the stream's leader lists in its index but whose last message
 // it cannot read (ReadSubject). The error ReadSubject answers is an *UnreadableSubjectError.
@@ -242,9 +261,20 @@ func lastOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string
 // sequence to be the one it is handed, only where stream's leader holds no value on the subject
 // (ReadSubject): at 0 where the subject is not listed, and at the marker's sequence where its last
 // message is a KV delete or purge marker, as nats.go's KV Create writes over a marker. Over a value
-// it writes nothing and answers ErrSubjectExists, and over a record the leader cannot read it
+// it writes nothing and answers a *SubjectExistsError, and over a record the leader cannot read it
 // writes nothing and answers ReadSubject's *UnreadableSubjectError; every other error of
-// ReadSubject is answered before any write. write's own answer is answered as it is.
+// ReadSubject is answered before any write.
+//
+// A write the stream refuses as wrong last sequence (ErrWrongLastSequence) is no proof that another
+// writer won: the leader answers 10164 while another write on the subject is in flight, and a
+// leader whose read of the subject failed answers 10071 as for a stored value
+// (nats-io/nats-server#9072). A 10071 that names sequence 0 can only be such a failed read, since a
+// stored message names a sequence above 0, and is an *UnreadableSubjectError at once. After any
+// other refusal the subject is read once more (ReadSubject): a value then is a *SubjectExistsError,
+// another writer's or this writer's own earlier attempt's, which the writer tells apart by the
+// value; an unreadable record is ReadSubject's *UnreadableSubjectError, and any other failure of
+// that read is its own error; no value is the write's refusal wrapped with ErrCreateUnknown. Every
+// other answer of write is answered as it is.
 func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subject, writer string, write func(ctx context.Context, expectedLastSubjectSeq uint64) (A, error)) (A, error) {
 	var none A
 	read, err := ReadSubject(ctx, api, stream, subject, writer)
@@ -252,7 +282,32 @@ func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subjec
 		return none, err
 	}
 	if read.Listed && !read.Marker {
-		return none, fmt.Errorf("bus: stream %s, subject %s holds a value at sequence %d: %w", stream, subject, read.Seq, ErrSubjectExists)
+		return none, &SubjectExistsError{Stream: stream, Subject: subject, Seq: read.Seq}
 	}
-	return write(ctx, read.Seq)
+	written, err := write(ctx, read.Seq)
+	if !errors.Is(err, ErrWrongLastSequence) {
+		return written, err
+	}
+	if refusedAtZero(err) {
+		return none, &UnreadableSubjectError{Stream: stream, Subject: subject}
+	}
+	again, readErr := ReadSubject(ctx, api, stream, subject, writer)
+	if readErr != nil {
+		return none, readErr
+	}
+	if again.Listed && !again.Marker {
+		return none, &SubjectExistsError{Stream: stream, Subject: subject, Seq: again.Seq}
+	}
+	return none, fmt.Errorf("%w: %w", ErrCreateUnknown, err)
+}
+
+// refusedAtZero reports whether err holds the stream's 10071 refusal naming last sequence 0, in its
+// description "wrong last sequence: 0".
+func refusedAtZero(err error) bool {
+	var refusal *jetstream.APIError
+	if !errors.As(err, &refusal) || refusal.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequence {
+		return false
+	}
+	seq, ok := strings.CutPrefix(refusal.Description, "wrong last sequence: ")
+	return ok && seq == "0"
 }

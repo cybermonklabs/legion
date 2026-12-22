@@ -4,9 +4,13 @@ import {
   CATCHUP_AUTHORITY_REPOSITORIES_MAX,
   CATCHUP_BUDGET_ENTRIES_MAX,
   CATCHUP_BUDGET_RECORD_MAX_BYTES,
+  CATCHUP_CLOSING_RECORD_MAX_BYTES,
   CATCHUP_CONTEXT_CREATION_MAX_BYTES,
   CATCHUP_CONTEXT_HEAD_MAX_BYTES,
   CATCHUP_CONTEXT_SYNC_MAX_BYTES,
+  CATCHUP_DISPATCH_FOLLOWS_ANSWER_MAX_BYTES,
+  CATCHUP_DISPATCH_FOLLOWS_FORMS_MAX,
+  CATCHUP_DISPATCH_FOLLOWS_TOPICS_MAX,
   CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES,
   CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES,
   CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES,
@@ -16,6 +20,7 @@ import {
   CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
   CATCHUP_RECOVERY_ID_MAX_BYTES,
   CATCHUP_SENDER_BURST_MAX,
+  CATCHUP_SERVED_MARKER_MAX_BYTES,
   type CatchupVerb,
 } from "./envoy-catchup";
 import { PREDECESSOR_MAIL_FIELD, PROGRESS_REPORT_FIELD } from "./envoy-native-catchup";
@@ -33,7 +38,7 @@ import {
  * `packages/envoy/listenerwire/catchup_generated.go`, which `listenerwire/catchup.go` decodes and
  * encodes by. A body or record is one JSON object whose fields are written in table order.
  *
- * Seven kinds of shape keep the compatibility rules of the native decoders and recovery reader:
+ * Eight kinds of shape keep the compatibility rules of the native decoders and recovery reader:
  * - `body`, a request, an answer and the objects in them: a decoder ignores a field it does not
  *   know, as `decodeRoleReceiptAnswer` and `decodeCatchupGap` do, so a field a later service adds
  *   is optional and a client already deployed still reads the answer;
@@ -43,10 +48,18 @@ import {
  *   record that gains a field takes a new protocol version;
  * - `context_value`, a value of a context's records (a head, a creation record, a sync record and
  *   an owner's retirement request): the record rule, with the version `v`
- *   (CATCHUP_CONTEXT_VALUE_VERSION) first in place of `protocol`;
+ *   (CATCHUP_CONTEXT_VALUE_VERSION) first in place of `protocol`. A field added before the first
+ *   context value is stored in production stays in version 2, whose readers merge before or with
+ *   its writers, so no deployed reader meets it; after that first value, a value that gains a
+ *   field takes a new version;
  * - `budget_record`, a sender's budget record, whose own fields are bounded at
  *   CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES, which leaves no room for `protocol`: the record rule,
  *   with the version `v` (CATCHUP_BUDGET_RECORD_VERSION) first in place of `protocol`;
+ * - `confirmation_record`, catch-up's confirmation record: the record rule, with its form
+ *   (CATCHUP_CONFIRMATION_RECORD_FORM) first in place of `protocol`. A decoder reads the form
+ *   before any other check, its byte bound included, and refuses any other form as an unknown form
+ *   (`CatchupUnknownFormError`) apart from every other refusal, so that a replica tells a record of
+ *   a later form, which may be longer, from one of its own form that does not decode;
  * - `record_part`, an object inside a record, a context value or a budget record: no protocol of
  *   its own, and the refusal of a field it does not know, which it keeps where a body carries it
  *   too (a head's activation member, CatchupHeadTransfer, in a registration's answer).
@@ -66,6 +79,10 @@ export type CatchupFieldType =
   | { readonly of: "digest" }
   /** A session id of the native path (`isNativeSessionId`). */
   | { readonly of: "session" }
+  /** A session id Dispatch's removal may name (`isCatchupDispatchSessionId`): non-empty text of at
+   *  most ENVOY_NATIVE_SESSION_ID_MAX_BYTES UTF-8 bytes with no control character, which may fail
+   *  the native session-id rule. */
+  | { readonly of: "dispatch_session" }
   /** A context id (`isContextId`). */
   | { readonly of: "context" }
   /** A stream identity (`isStreamId`); allowEmpty also reads an omitted or null previous
@@ -150,6 +167,9 @@ export interface CatchupField {
   readonly type: CatchupFieldType;
   readonly optional?: true;
   readonly nullable?: true;
+  /** For an optional count whose least value is above 0: Go holds it as a plain number, which
+   *  reads 0 where the field is absent and which an encoder leaves out at 0, so 0 is no value. */
+  readonly zeroWhenAbsent?: true;
   readonly piece?: CatchupFlatPiece;
   readonly doc: string;
 }
@@ -160,6 +180,7 @@ export interface CatchupShape {
     | "record"
     | "context_value"
     | "budget_record"
+    | "confirmation_record"
     | "record_part"
     | "recovery_record"
     | "native";
@@ -895,14 +916,14 @@ export const CATCHUP_SHAPES = {
   CatchupDispatchUnfollowRequest: {
     kind: "body",
     maxBytes: CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES,
-    doc: "The request of Dispatch's removal of a session's follow, envoy.catchup.v1.unfollow.dispatch.<identity> (CatchupDispatchUnfollowSubject), one message and never parts: the session, one to CatchupDispatchUnfollowTopicsMax topics, Dispatch's change id and who asked. It names no context: the service finds the session's contexts from their heads. A session asker's id is sid, and its encoding is at most CatchupDispatchUnfollowRequestMaxBytes.",
+    doc: "The request of Dispatch's removal of a session's follow, envoy.catchup.v1.unfollow.dispatch.<identity> (CatchupDispatchUnfollowSubject), one message and never parts: the session, one to CatchupDispatchUnfollowTopicsMax topics, Dispatch's change id and who asked. It names no context: the service finds the session's contexts from their heads. A session asker's id is sid, a sid that fails the native session-id rule decodes, which the endpoint refuses not_native, and its encoding is at most CatchupDispatchUnfollowRequestMaxBytes.",
     fields: [
       requestId,
       {
         name: "sid",
         go: "SessionID",
-        type: { of: "session" },
-        doc: "The session whose follow is removed, a session id of the native path.",
+        type: { of: "dispatch_session" },
+        doc: "The session whose follow is removed: a session id that ValidCatchupDispatchSessionID takes, of the native path or not.",
       },
       {
         name: "topics",
@@ -971,6 +992,102 @@ export const CATCHUP_SHAPES = {
     maxBytes: CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES,
     refusalMaxBytes: CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES,
     doc: "The answer to Dispatch's removal: the request id of the attempt it answers, then its result or one refusal. Its encoding is at most CatchupDispatchUnfollowResultAnswerMaxBytes, the success answer's maximum, and at most CatchupDispatchUnfollowRefusalAnswerMaxBytes with a refusal, the longest refusal of the endpoint being unavailable with its retry interval.",
+  },
+  CatchupDispatchFollowsRequest: {
+    kind: "body",
+    doc: "The request of Dispatch's read of a topic's native followers, envoy.catchup.v1.follows.dispatch.<identity>: the topic's forms as contracts.TopicForms gives them, one to CatchupDispatchFollowsFormsMax, and, after the first page, the cursor of the page before.",
+    fields: [
+      requestId,
+      {
+        name: "forms",
+        go: "Forms",
+        type: {
+          of: "list",
+          item: { of: "topic" },
+          minItems: 1,
+          maxItems: CATCHUP_DISPATCH_FOLLOWS_FORMS_MAX,
+          unique: true,
+        },
+        doc: "The forms of the topic whose followers the read lists, each once, one to CatchupDispatchFollowsFormsMax.",
+      },
+      {
+        name: "cursor",
+        go: "Cursor",
+        type: { of: "session" },
+        optional: true,
+        doc: "The cursor of the page before, the last sid it listed; absent for the first page.",
+      },
+    ],
+  },
+  CatchupDispatchFollowsPage: {
+    kind: "body",
+    doc: "One page of Dispatch's followers read: each following session once, in sid order, as many as fit its answer's maximum and at least one where it names a cursor, and, until the last page, the cursor that names its last sid.",
+    fields: [
+      {
+        name: "followers",
+        go: "Followers",
+        type: {
+          of: "list",
+          item: { of: "object", shape: "CatchupDispatchFollower" },
+          minItems: 0,
+          unique: true,
+          sorted: true,
+          by: "sid",
+        },
+        doc: "The following sessions of the page, each once, in ascending order of sid.",
+      },
+      {
+        name: "cursor",
+        go: "Cursor",
+        type: { of: "session" },
+        optional: true,
+        doc: "The last sid of the page, which the next page's request names; absent on the last page.",
+      },
+    ],
+  },
+  CatchupDispatchFollower: {
+    kind: "body",
+    doc: "One session that follows the topic: its sid, whether it is removable, the topics through which it follows and the count of the rest.",
+    fields: [
+      {
+        name: "sid",
+        go: "SessionID",
+        type: { of: "session" },
+        doc: "The following session, a session id of the native path.",
+      },
+      {
+        name: "removable",
+        go: "Removable",
+        type: { of: "bool" },
+        doc: "Whether one of its contexts follows <form>.> of one of the topic's forms; false where it follows only through broader topics, which a removal of the topic leaves in place.",
+      },
+      {
+        name: "topics",
+        go: "Topics",
+        type: {
+          of: "list",
+          item: { of: "topic" },
+          minItems: 1,
+          maxItems: CATCHUP_DISPATCH_FOLLOWS_TOPICS_MAX,
+          unique: true,
+        },
+        doc: "The topics through which it follows, the topic's own forms first and then the broader ones in byte order, one to CatchupDispatchFollowsTopicsMax.",
+      },
+      {
+        name: "more",
+        go: "More",
+        type: seq(),
+        doc: "How many more topics it follows the topic through than topics lists, above 0 only when topics holds CatchupDispatchFollowsTopicsMax.",
+      },
+    ],
+  },
+  CatchupDispatchFollowsAnswer: {
+    ...answer("Dispatch followers read", {
+      of: "object",
+      shape: "CatchupDispatchFollowsPage",
+    }),
+    maxBytes: CATCHUP_DISPATCH_FOLLOWS_ANSWER_MAX_BYTES,
+    doc: "The answer to Dispatch's followers read: the request id of the attempt it answers, then one page of followers or one refusal. Its encoding is at most CatchupDispatchFollowsAnswerMaxBytes.",
   },
   CatchupQueuedRequest: {
     kind: "record",
@@ -1105,7 +1222,7 @@ export const CATCHUP_SHAPES = {
   CatchupContextHead: {
     kind: "context_value",
     maxBytes: CATCHUP_CONTEXT_HEAD_MAX_BYTES,
-    doc: "The head of a context, the value of its key h.<sid>.<ctx> in envoy_context_records, which only conditional writes change and which the bucket's source stores byte for byte on notifications.envoy.context.<sid>.<ctx> of ENVOY_NOTIFICATIONS, with the Nats-Stream-Source header that names its revision and the bucket's identity: the registration status after and just before its record, the registration in force, the digest of each topic the context follows, the newest change and the number of authority parts, with the members of an owner's retirement, a collection record and a loss mark. A confirmation, a collection record and a loss mark repeat the head in force and take no new effect. Its encoding is at most CatchupContextHeadMaxBytes.",
+    doc: "The head of a context, the value of its key h.<sid>.<ctx> in envoy_context_records, which only conditional writes change and which the bucket's source stores byte for byte on notifications.envoy.context.<sid>.<ctx> of ENVOY_NOTIFICATIONS, with the Nats-Stream-Source header that names its revision and the bucket's identity: the registration status after and just before its record, the registration in force, the digest of each topic the context follows, the newest change and the number of authority parts, with the members of an owner's retirement, a collection record and a loss mark, and the head key revision that its write expected. A confirmation, a collection record and a loss mark repeat the head in force and take no new effect. Its encoding is at most CatchupContextHeadMaxBytes.",
     fields: [
       {
         name: "status",
@@ -1169,6 +1286,14 @@ export const CATCHUP_SHAPES = {
         type: { of: "enum", list: "context_loss_mark" },
         optional: true,
         doc: "For a loss mark: kept or stale. Every later write keeps it, and only a registration's commit writes a head without it.",
+      },
+      {
+        name: "expected_revision",
+        go: "ExpectedRevision",
+        type: seq(1),
+        optional: true,
+        zeroWhenAbsent: true,
+        doc: "The head key revision that the write's expectation named, which a scan compares with the revision of the head before it: a registration's commit names the creation record's revision or that of the head it replaces, and every other head write the revision it read and writes conditional on. A head with none reads as 0, which names no revision.",
       },
     ],
   },
@@ -1445,6 +1570,99 @@ export const CATCHUP_SHAPES = {
         go: "Revision",
         type: seq(1),
         doc: "The revision of the context's head key the owner read.",
+      },
+    ],
+  },
+  CatchupServedMarker: {
+    kind: "record_part",
+    maxBytes: CATCHUP_SERVED_MARKER_MAX_BYTES,
+    doc: "Catch-up's marker, the value of the key served of envoy_context_records (CatchupServedKey), which each replica stores, expecting the key empty, once its start check passes and before it answers any request, and Dispatch reads (CatchupServedDirectGetSubject). It is a JSON object of its one field, with no protocol, and a decoder refuses any other field. Its encoding is at most CatchupServedMarkerMaxBytes.",
+    fields: [
+      {
+        name: "served_at",
+        go: "ServedAt",
+        type: { of: "time" },
+        doc: "The store's time, in canonical RFC 3339 UTC.",
+      },
+    ],
+  },
+  CatchupVisibilityConfirmation: {
+    kind: "confirmation_record",
+    maxBytes: CATCHUP_CLOSING_RECORD_MAX_BYTES,
+    doc: "Catch-up's confirmation record, on notifications.envoy.catchup.visibility of ENVOY_NOTIFICATIONS (CatchupVisibilitySubject), which a replica stores on its pinned connection only after it read the pass record it confirms under the identity it names and then waited the L and the margin M it names on its own monotonic clock: no frame or stored-read answer that catch-up decided under an older pass record of that identity is handed to NATS after the record exists. Dispatch's switch reads only confirmed. Its encoding is at most CatchupClosingRecordMaxBytes.",
+    fields: [
+      {
+        name: "stream_id",
+        go: "StreamID",
+        type: { of: "stream_id" },
+        doc: "The identity of ENVOY_NOTIFICATIONS under which the writer read the pass record it confirms.",
+      },
+      {
+        name: "confirmed",
+        go: "Confirmed",
+        type: seq(1),
+        doc: "The sequence of the pass record it confirms.",
+      },
+      {
+        name: "confirmed_at",
+        go: "ConfirmedAt",
+        type: { of: "time" },
+        doc: "That pass record's stored time, by the stream leader's clock, for people to read: nothing decides on it.",
+      },
+      {
+        name: "sending_life_ms",
+        go: "SendingLifeMs",
+        type: { of: "count", min: 1, max: JSON_SEQUENCE_MAX },
+        doc: "The L its writer used, in milliseconds.",
+      },
+      {
+        name: "margin_ms",
+        go: "MarginMs",
+        type: { of: "count", min: 0, max: JSON_SEQUENCE_MAX },
+        doc: "The margin M its writer used, in milliseconds.",
+      },
+      {
+        name: "wait_began",
+        go: "WaitBegan",
+        type: { of: "time" },
+        doc: "When the writer's wait of L and M began, by the writer's clock.",
+      },
+      {
+        name: "wait_ended",
+        go: "WaitEnded",
+        type: { of: "time" },
+        doc: "When that wait ended, by the writer's clock.",
+      },
+    ],
+  },
+  CatchupWitness: {
+    kind: "record_part",
+    maxBytes: CATCHUP_CLOSING_RECORD_MAX_BYTES,
+    doc: "Catch-up's witness of a new sending connection, on notifications.envoy.catchup.witness of ENVOY_NOTIFICATIONS (CatchupWitnessSubject), which a replica stores on its pinned connection, expecting the pass subject's last sequence it read, before that connection sends. It is a JSON object of its fields, with no protocol, and a decoder refuses any other field. Its encoding is at most CatchupClosingRecordMaxBytes.",
+    fields: [
+      {
+        name: "stream_id",
+        go: "StreamID",
+        type: { of: "stream_id" },
+        doc: "The identity of ENVOY_NOTIFICATIONS the replica read before the witness.",
+      },
+      {
+        name: "pass_seq",
+        go: "PassSeq",
+        type: seq(),
+        doc: "The pass subject's last sequence the witness expects, 0 where that subject holds no record.",
+      },
+      {
+        name: "connection",
+        go: "Connection",
+        type: { of: "random_id" },
+        doc: "The new sending connection's id, 128 random bits.",
+      },
+      {
+        name: "attempt",
+        go: "Attempt",
+        type: seq(1),
+        doc: "The attempt's number for that connection, from 1.",
       },
     ],
   },
@@ -1939,7 +2157,7 @@ export const CATCHUP_SHAPES = {
   },
   CatchupResolutionEvidence: {
     kind: "record_part",
-    doc: "The evidence ResolveRegistration takes: the head key, the selected history, the retained records of the head subject, the stream's first sequence before and after the scan, and the reads again.",
+    doc: "The evidence ResolveRegistration takes: the head key, the selected history, the retained records of the head subject, the stream's first sequence and the stored time of the record there, the source's first current record, the service's clock and S, and the reads again.",
     fields: [
       {
         name: "head",
@@ -2001,10 +2219,29 @@ export const CATCHUP_SHAPES = {
         doc: "ENVOY_NOTIFICATIONS's first sequence, read at its leader before the scan.",
       },
       {
-        name: "first_seq_again",
-        go: "FirstSeqAgain",
+        name: "first_record_time",
+        go: "FirstRecordTime",
+        type: { of: "time" },
+        nullable: true,
+        doc: "The server-stored time of the record that a message get of first_seq at ENVOY_NOTIFICATIONS's leader found, null for none, which Go holds as nil.",
+      },
+      {
+        name: "clock",
+        go: "Clock",
+        type: { of: "time" },
+        doc: "The service's clock, read after the head subject's scan ends.",
+      },
+      {
+        name: "skew_ms",
+        go: "SkewMs",
         type: seq(),
-        doc: "ENVOY_NOTIFICATIONS's first sequence, read at its leader after the scan.",
+        doc: "S, the bound on the skew between the service's clock and each NATS server's, in milliseconds.",
+      },
+      {
+        name: "source_first_revision",
+        go: "SourceFirstRevision",
+        type: seq(),
+        doc: "The source revision of the first record of a current epoch of the bucket's source in ENVOY_NOTIFICATIONS at or after first_seq, on a head subject or the sync subject; 0 for none.",
       },
       {
         name: "again",
@@ -2027,8 +2264,8 @@ export const CATCHUP_SHAPES = {
       {
         name: "row",
         go: "Row",
-        type: { of: "count", min: 0, max: 7 },
-        doc: "The resolver's row that decided: 0 for an input that gives unavailable before the rows, else 1 to 7.",
+        type: { of: "count", min: 0, max: 6 },
+        doc: "The resolver's row that decided: 0 for an input that gives unavailable before the rows, else 1 to 6.",
       },
       {
         name: "pair",
@@ -2127,5 +2364,10 @@ export const CATCHUP_WIRE_TYPES = [
   "CatchupDispatchUnfollowRequest",
   "CatchupDispatchUnfollowAnswer",
   "CatchupDispatchUnfollowResult",
+  "CatchupServedMarker",
+  "CatchupDispatchFollowsRequest",
+  "CatchupDispatchFollowsAnswer",
+  "CatchupVisibilityConfirmation",
+  "CatchupWitness",
 ] as const satisfies readonly CatchupShapeName[];
 export type CatchupWireTypeName = (typeof CATCHUP_WIRE_TYPES)[number];

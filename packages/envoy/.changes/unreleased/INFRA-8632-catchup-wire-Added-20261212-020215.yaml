@@ -37,8 +37,7 @@ body: |-
   `g.<generation>`. `testdata/catchup/CatchupResolutionVector.json` holds the registration
   resolver's shared vectors, which `internal/contextstate`'s tests read through the filegroup
   `reads_contextstate`. `CatchupRequestMaxBytes` is 2,062,289 bytes, and
-  `CatchupTailRegistrationMaxBytes` 417. The catch-up program's start and the infrastructure
-  component's catch-up input each refuse an `ENVOY_CATCHUP_CLOCK_SKEW` of one hour or more.
+  `CatchupTailRegistrationMaxBytes` 417.
 time: 2026-12-12T02:02:15Z
 custom:
     Issue: INFRA-8632

@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -24,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // letterSender is the session every refused copy of these tests comes from: the copy's body is an
@@ -616,7 +620,7 @@ func TestTheSenderHoldsOneNoticeAfterDroppedAcknowledgementsAndARestart(t *testi
 	noticeSeq := r.streamInfo(bus.Stream).State.LastSeq + 2
 	unconfirmed := func(what string) {
 		t.Helper()
-		dropped := a.proxy.WithholdPublishAck(bus.Stream, noticeSeq)
+		dropped := a.pinned.WithholdPublishAck(bus.Stream, noticeSeq)
 		t.Cleanup(dropped.Release)
 		answer := c.deadLetter(refusal(seq))
 		select {
@@ -773,4 +777,229 @@ func letterSeqs(letters []storedLetter) []string {
 		out = append(out, native.FormatSequence(letter.seq)+" under the nonce "+letter.record.NoticeNonce)
 	}
 	return out
+}
+
+// A dead letter's record and its notice are sent on the replica's pinned connection, the one that
+// never reconnects, and on neither its answering nor its storage connection.
+func TestDeadLettersAndNoticesGoOnThePinnedConnection(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	seq, _ := r.letterCopy(c.ctx, "", "a refused message")
+	c.deadLettered(refusal(seq))
+	pinned, reconnecting := a.pinnedSubjects(t), a.subjects(t)
+	for _, subject := range []string{c.deadLetterSubject(), letterNotice} {
+		if !slices.Contains(pinned, subject) {
+			t.Errorf("the replica published %v on its pinned connection, want %s among them", pinned, subject)
+		}
+		if slices.Contains(reconnecting, subject) {
+			t.Errorf("the replica published on %s on its answering or storage connection, want it on the pinned one alone", subject)
+		}
+	}
+}
+
+// noticeHold holds the first notice that comes due, at the NoticePublishing hook, until the test
+// lets it go on: the dead letter is durable there, and the notice not yet sent. Every later notice
+// passes at once.
+type noticeHold struct {
+	once     sync.Once
+	arrived  chan struct{}
+	proceeds chan struct{}
+}
+
+func newNoticeHold() *noticeHold {
+	return &noticeHold{arrived: make(chan struct{}), proceeds: make(chan struct{})}
+}
+
+func (h *noticeHold) hook(ctx context.Context, _ string) {
+	first := false
+	h.once.Do(func() { first = true })
+	if !first {
+		return
+	}
+	close(h.arrived)
+	select {
+	case <-h.proceeds:
+	case <-ctx.Done():
+	}
+}
+
+// A notice is conditional on its subject's last sequence: a message stored on the sender's subject
+// once the dead letter is durable, before the notice is sent, is the sequence the stored notice
+// names in Nats-Expected-Last-Subject-Sequence, and the sender's subject ends with one notice,
+// under the stored record's nonce.
+func TestANoticeLandsConditionalOnItsSubjectsLastSequence(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	held := newNoticeHold()
+	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{NoticePublishing: held.hook}})
+	c := r.contextOf(1, rigSession, 0)
+	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
+	answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, refusal(seq)))
+	testwait.Receive(t, "the dead letter's notice to come due", held.arrived)
+	before := r.writer.Notification(letterNotice, []byte(`{"stored":"before the notice"}`))
+	close(held.proceeds)
+	got := testwait.Receive(t, "the dead letter's answer", answers)
+	if got.err != nil {
+		t.Fatalf("the dead letter's answer: %v", got.err)
+	}
+	recordSeq := stored(t, "the dead letter", got.answer.Result, got.answer.Refusal)
+	letters := lettersOf(c.deadLetters(), digest)
+	if len(letters) != 1 || letters[0].seq != recordSeq {
+		t.Fatalf("the dead letters of the copy are at %v, want one at the answered %d", letterSeqs(letters), recordSeq)
+	}
+	landed := c.oneNotice("the notice after a message on its subject", letterNotice, letters[0])
+	msg, err := catchup.NextBySubject(testnats.Context(t), r.js, bus.Stream, letterNotice, landed.seq)
+	if err != nil || msg.Sequence != landed.seq {
+		t.Fatalf("read the notice at %d: %v", landed.seq, err)
+	}
+	if expected := msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader); expected != strconv.FormatUint(before, 10) {
+		t.Errorf("the notice at %d was stored with %s %q, want %d, the sequence of the message stored on %s before it", landed.seq, jetstream.ExpectedLastSubjSeqHeader, expected, before, letterNotice)
+	}
+}
+
+// notificationsLimit is ENVOY_NOTIFICATIONS' byte limit in a test that holds it full: small, so a
+// fill is quick, with room for what the rig stores there before the fill.
+const notificationsLimit = 32 << 10
+
+// limitedNotifications gives ENVOY_NOTIFICATIONS the byte limit notificationsLimit, past which it
+// refuses a new message rather than drop a stored one, as the listener's stream does.
+func limitedNotifications(store *topology.Store) {
+	if store.Stream != nil && store.Stream.Name == bus.Stream {
+		store.Stream.MaxBytes = notificationsLimit
+		store.Stream.Discard = natsgo.DiscardNew
+	}
+}
+
+// fillNotifications fills ENVOY_NOTIFICATIONS until it refuses every message no smaller than a
+// one-byte fill message, each dead letter and notice among them (testnats.FillStream).
+func (r *rig) fillNotifications() {
+	r.t.Helper()
+	legacy, err := r.operator.JetStream(testnats.MaxWait(r.t))
+	if err != nil {
+		r.t.Fatalf("open the operator's JetStream: %v", err)
+	}
+	testnats.FillStream(r.t, legacy, bus.Stream, bustest.FillSubject)
+}
+
+// freeNotifications lifts ENVOY_NOTIFICATIONS' byte limit, so the stream stores what it refused.
+func (r *rig) freeNotifications() {
+	r.t.Helper()
+	config := r.streamInfo(bus.Stream).Config
+	config.MaxBytes = -1
+	if _, err := r.js.UpdateStream(testnats.Context(r.t), config); err != nil {
+		r.t.Fatalf("lift the byte limit of %s: %v", bus.Stream, err)
+	}
+}
+
+// unavailableWithRetry fails t unless answer is unavailable with the retry interval of 1000 ms.
+func unavailableWithRetry(t *testing.T, what string, answer listenerwire.CatchupDeadLetterAnswer) {
+	t.Helper()
+	if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable || answer.Refusal.RetryAfterMs == nil || *answer.Refusal.RetryAfterMs != 1000 {
+		raw, _ := json.Marshal(answer)
+		t.Fatalf("%s was answered %s, want unavailable with a 1000 ms retry", what, raw)
+	}
+}
+
+// While ENVOY_NOTIFICATIONS is full a dead letter's record is refused and nothing is lost: the
+// refusal is answered unavailable with its retry interval at once, before deadLetterOperationWait,
+// and the dead-letter subject holds nothing; the refusal sent again once room frees stores the
+// record once and its notice once, under the record's nonce.
+func TestAFullStoreAnswersTheDeadLetterUnavailableAndItsRetryStoresItOnce(t *testing.T) {
+	r := newRig(t, rigConfig{store: limitedNotifications})
+	r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
+	r.fillNotifications()
+	sent := time.Now()
+	answer := c.deadLetter(refusal(seq))
+	waited := time.Since(sent)
+	unavailableWithRetry(t, "the dead letter at the full store", answer)
+	if waited >= catchup.DeadLetterOperationWait {
+		t.Errorf("the dead letter at the full store was answered after %v, want before deadLetterOperationWait's %v", waited, catchup.DeadLetterOperationWait)
+	}
+	if letters := c.deadLetters(); len(letters) != 0 {
+		t.Fatalf("the refused dead letter left %v on the dead-letter subject, want nothing", letterSeqs(letters))
+	}
+	r.freeNotifications()
+	recordSeq := c.deadLettered(refusal(seq))
+	letters := c.deadLetters()
+	if len(letters) != 1 || letters[0].seq != recordSeq || letters[0].record.PublicationDigest != digest {
+		t.Fatalf("after room freed the dead-letter subject holds %v, want one record of %s at the answered %d", letterSeqs(letters), digest, recordSeq)
+	}
+	c.oneNotice("the notice stored once room freed", letterNotice, letters[0])
+}
+
+// A notice whose record is stored waits while ENVOY_NOTIFICATIONS is full and is sent again under
+// the record's nonce until it lands: the stream is filled once the dead letter is durable, before
+// the notice's first send, and freed once the replica has sent the notice into it twice, within
+// the request's wait. The notice that lands carries the nonce the stored record holds, and the
+// request answers the record.
+func TestANoticeHeldByAFullStoreLandsUnderItsRecordsNonce(t *testing.T) {
+	r := newRig(t, rigConfig{store: limitedNotifications})
+	held := newNoticeHold()
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{NoticePublishing: held.hook}})
+	c := r.contextOf(1, rigSession, 0)
+	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
+	answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, refusal(seq)))
+	testwait.Receive(t, "the dead letter's notice to come due", held.arrived)
+	r.fillNotifications()
+	before := a.count(t, letterNotice)
+	close(held.proceeds)
+	testwait.UntilBeforeAnswer(t, "the replica to send the notice into the full store twice", "the dead letter", answers, func() (int, bool) {
+		sent := a.count(t, letterNotice) - before
+		return sent, sent >= 2
+	})
+	r.freeNotifications()
+	got := testwait.Receive(t, "the dead letter's answer", answers)
+	if got.err != nil {
+		t.Fatalf("the dead letter's answer: %v", got.err)
+	}
+	recordSeq := stored(t, "the dead letter whose notice the full store held", got.answer.Result, got.answer.Refusal)
+	letters := c.deadLetters()
+	if len(letters) != 1 || letters[0].seq != recordSeq || letters[0].record.PublicationDigest != digest {
+		t.Fatalf("the dead-letter subject holds %v, want one record of %s at the answered %d", letterSeqs(letters), digest, recordSeq)
+	}
+	c.oneNotice("the notice the full store held", letterNotice, letters[0])
+}
+
+// A notice whose record is stored outlives its request: the stream is filled once the dead letter
+// is durable, before the notice's first send, and stays full past deadLetterOperationWait, so the
+// request answers unavailable with its retry interval. No refusal is sent again; the replica still
+// sends the notice into the full store after that answer, and once room frees the sender's subject
+// comes to hold one notice, under the stored record's nonce, beside the one record.
+func TestANoticeHeldPastTheRequestsWaitLandsOnceWithNoRetry(t *testing.T) {
+	r := newRig(t, rigConfig{store: limitedNotifications})
+	held := newNoticeHold()
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{NoticePublishing: held.hook}})
+	c := r.contextOf(1, rigSession, 0)
+	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
+	sent := time.Now()
+	answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, refusal(seq)))
+	testwait.Receive(t, "the dead letter's notice to come due", held.arrived)
+	r.fillNotifications()
+	close(held.proceeds)
+	got := testwait.Receive(t, "the dead letter's answer", answers)
+	waited := time.Since(sent)
+	if got.err != nil {
+		t.Fatalf("the dead letter's answer: %v", got.err)
+	}
+	unavailableWithRetry(t, "the dead letter whose notice the full store held", got.answer)
+	if waited < catchup.DeadLetterOperationWait {
+		t.Errorf("the dead letter was answered after %v, want once deadLetterOperationWait's %v had passed", waited, catchup.DeadLetterOperationWait)
+	}
+	answered := a.count(t, letterNotice)
+	testwait.Span(t, time.Second, "a sender that outlives its request sends the notice into the full store again at retryPause's pace, several times within this span; nothing marks a sender that stopped")
+	if after := a.count(t, letterNotice); after == answered {
+		t.Fatalf("the replica sent the notice %d times by its answer and none in the second after it, want it sent again until it lands", answered)
+	}
+	r.freeNotifications()
+	testwait.Until(t, "the sender's subject to hold the notice", func() (int, bool) {
+		n := len(r.notices(letterNotice, c.letterKey(digest)))
+		return n, n > 0
+	})
+	letters := c.deadLetters()
+	if len(letters) != 1 || letters[0].record.PublicationDigest != digest {
+		t.Fatalf("the dead-letter subject holds %v, want the one record of %s", letterSeqs(letters), digest)
+	}
+	c.oneNotice("the notice that outlived its request", letterNotice, letters[0])
 }

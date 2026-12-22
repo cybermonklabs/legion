@@ -313,7 +313,7 @@ func TestTheRefusedAndDeadLetteredSeriesMatchTheScriptedEvents(t *testing.T) {
 	expect("after a refusal of a sequence that holds no data copy", 3, 2)
 	dropped, _ := r.letterCopy(c.ctx, "", "a refused message whose record's acknowledgement is dropped")
 	next := r.streamInfo(bus.Stream).State.LastSeq + 1
-	withheld := a.proxy.WithholdPublishAck(bus.Stream, next)
+	withheld := a.pinned.WithholdPublishAck(bus.Stream, next)
 	t.Cleanup(withheld.Release)
 	c.deadLettered(refusal(dropped))
 	select {

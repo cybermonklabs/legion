@@ -111,9 +111,10 @@ type FrameCopy struct {
 // context_unknown gap, which also names the context it reports by its ctx (Context, from
 // Envoy-Gap-Context) and its loss identity (Loss, from Envoy-Gap-Loss), whose record key
 // (GapLossRecordKey) the report is kept under. A session catch-up frame's retention gap before its
-// copy (Frame.GapBefore) names its kind and FirstSeq, the copy's own sequence. A role gap names its
-// form and its gap digest: a scalar gap its covered sequence (a lost gap's is its own marker's
-// sequence), a range gap the descriptor's interval (From, Through].
+// copy (Frame.GapBefore) names its kind and FirstSeq, the copy's own sequence, and so does a
+// withheld item, a session catch-up frame's own gap of kind withheld, its own sequence. A role gap
+// names its form and its gap digest: a scalar gap its covered sequence (a lost gap's is its own
+// marker's sequence), a range gap the descriptor's interval (From, Through].
 type FrameGap struct {
 	Kind       string  `json:"kind"`
 	Form       string  `json:"form,omitempty"`
@@ -165,6 +166,10 @@ var (
 	// marker carries for the registration record it stands for.
 	registrationForbiddenHeaders = []string{HeaderOriginSubject, HeaderOriginProject, HeaderSessionContexts}
 )
+
+// withheldForbidden are itemHeaders but Envoy-Gap-Kind: a withheld item carries none of the stored
+// copy's own headers.
+var withheldForbidden = slices.DeleteFunc(slices.Clone(itemHeaders), func(name string) bool { return name == HeaderGapKind })
 
 // frameReader reads one header block, ending at the first refusal.
 type frameReader struct {
@@ -296,6 +301,24 @@ func (r *frameReader) gapBefore(f *Frame) error {
 	}
 	f.GapBefore = &FrameGap{Kind: GapKindRetention, FirstSeq: &firstSeq}
 	return nil
+}
+
+// withheld reads a withheld item: a session catch-up frame that stands, as a gap of kind withheld
+// at its own sequence, in the place of a copy of the context's own mailbox that the reader may not
+// see. It carries Envoy-Gap-First-Seq, f's own Nats-Sequence, and none of the copy's own headers,
+// so it names no digest, origin, source or contexts that a reader could take for a handled message.
+func (r *frameReader) withheld(f *Frame) (FrameItem, error) {
+	if err := r.forbid(withheldForbidden...); err != nil {
+		return FrameItem{}, err
+	}
+	firstSeq, err := r.requiredSequence(HeaderGapFirstSeq)
+	if err != nil {
+		return FrameItem{}, err
+	}
+	if firstSeq != f.Sequence {
+		return FrameItem{}, refusal(RefusalInvalidHeader, HeaderGapFirstSeq)
+	}
+	return FrameItem{Type: ItemTypeGap, Gap: &FrameGap{Kind: GapKindWithheld, FirstSeq: &firstSeq}}, nil
 }
 
 // item reads the item the stored copy's Envoy- headers describe, in f's mailbox.
@@ -596,9 +619,13 @@ func (r *frameReader) frame() (Frame, error) {
 		return f, err
 	}
 	// The first copy a session catch-up read returns above the context's accounted_seq may carry
-	// the read's retention gap, which the frame gives before its copy; no other frame or item
-	// carries Envoy-Gap-First-Seq.
+	// the read's retention gap, which the frame gives before its copy, and a session catch-up frame
+	// may stand as a withheld item; no other frame or item carries Envoy-Gap-First-Seq.
 	if _, isMarker := r.headers[HeaderMarker]; f.Kind == FrameKindCatchup && f.Mailbox == MailboxKindSession && !isMarker {
+		if r.headers[HeaderGapKind] == GapKindWithheld {
+			f.Item, err = r.withheld(&f)
+			return f, err
+		}
 		if err := r.gapBefore(&f); err != nil {
 			return f, err
 		}
@@ -630,8 +657,11 @@ func (r *frameReader) frame() (Frame, error) {
 // AcceptFrameMailbox's to decide. A session catch-up frame of a data copy may carry the read's
 // retention gap, Envoy-Gap-Kind: retention with Envoy-Gap-First-Seq equal to its own
 // Nats-Sequence, which it gives as GapBefore, before its Item; either header alone is refused. A
-// header of neither family is refused; an Envoy- header the contract does not name is passed over,
-// so a writer can add one without breaking a deployed reader.
+// session catch-up frame may instead be a withheld item, Envoy-Gap-Kind: withheld with
+// Envoy-Gap-First-Seq equal to its own Nats-Sequence and none of a copy's own headers, which it
+// gives as its Item, a gap of kind withheld; withheld on any other frame or as a stored marker's
+// kind is refused. A header of neither family is refused; an Envoy- header the contract does not
+// name is passed over, so a writer can add one without breaking a deployed reader.
 func DecodeFrame(headers map[string][]string) (Frame, error) {
 	r, err := newFrameReader(headers)
 	if err != nil {
@@ -665,6 +695,11 @@ type ServiceFrame struct {
 	// RetentionGap says a catch-up frame carries the read's retention gap: it is a session copy's,
 	// the first the read returns above the context's accounted_seq, of a read that reports one.
 	RetentionGap bool
+	// Withheld says the frame is a withheld item: a session catch-up frame that stands, as a gap of
+	// kind withheld at Stored's sequence, in the place of Stored, a data copy of the context's own
+	// mailbox that the reader may not see. It carries none of the copy's headers, and its caller
+	// sends no body.
+	Withheld bool
 	// Holder, HolderGeneration and HolderEpoch are a role frame's lease holder and epoch pair.
 	Holder           string
 	HolderGeneration uint64
@@ -683,7 +718,12 @@ type ServiceFrame struct {
 // nor an Envoy- header the contract does not name, so the block keeps ServiceFrameHeaderMaxBytes of
 // the cap the copy was written under. A stored copy the frame's decoder would refuse is refused
 // here with the same *FrameError, and so is a retention gap on any frame but a session data copy's
-// catch-up frame.
+// catch-up frame. A withheld item (Withheld) is built from the copy's own frame, which must decode,
+// and is then the frame's own headers up to Envoy-Frame-Request, Envoy-Gap-Kind: withheld and
+// Envoy-Gap-First-Seq, the copy's own sequence, and no header of the copy. A stored marker is
+// refused, naming Envoy-Marker, and the item on a role frame, whose chain is its copy's
+// Envoy-Role-Predecessor, on a role mailbox's catch-up frame or beside the read's retention gap is
+// refused as the decoder refuses it.
 func BuildServiceFrame(in ServiceFrame) (Headers, error) {
 	stored, err := newFrameReader(in.Stored.Headers)
 	if err != nil {
@@ -712,35 +752,43 @@ func BuildServiceFrame(in ServiceFrame) (Headers, error) {
 	if err != nil {
 		return nil, err
 	}
+	sequence := FormatSequence(in.Stored.Sequence)
 	headers := make(Headers, 0, 10+len(itemHeaders))
 	headers = append(headers,
 		HeaderField{HeaderNatsStream, MailboxStream},
 		HeaderField{HeaderNatsSubject, in.Stored.Subject},
-		HeaderField{HeaderNatsSequence, FormatSequence(in.Stored.Sequence)},
+		HeaderField{HeaderNatsSequence, sequence},
 		HeaderField{HeaderNatsTimeStamp, stamp},
 		HeaderField{HeaderNatsLastSequence, FormatSequence(lastSequence)},
 		HeaderField{HeaderMailboxStreamID, in.ReadStreamID},
 		HeaderField{HeaderFrame, in.Kind},
 		HeaderField{HeaderFrameRequest, request},
 	)
+	own := len(headers)
 	for _, name := range itemHeaders {
 		if value, ok := stored.headers[name]; ok {
 			headers = append(headers, HeaderField{name, value})
 		}
 	}
+	var retention []HeaderField
 	if in.RetentionGap {
-		headers = append(headers,
-			HeaderField{HeaderGapKind, GapKindRetention},
-			HeaderField{HeaderGapFirstSeq, FormatSequence(in.Stored.Sequence)},
-		)
+		retention = []HeaderField{{HeaderGapKind, GapKindRetention}, {HeaderGapFirstSeq, sequence}}
 	}
+	headers = append(headers, retention...)
 	// The frame's own reader takes the block as it is, refusing a name the stored copy and the
 	// retention gap both write.
-	built, err := newFrameReader(headers.Map())
+	frame, err := DecodeFrame(headers.Map())
 	if err != nil {
 		return nil, err
 	}
-	if _, err := built.frame(); err != nil {
+	if !in.Withheld {
+		return headers, nil
+	}
+	if frame.Item.Type != ItemTypeCopy {
+		return nil, refusal(RefusalForbiddenHeader, HeaderMarker)
+	}
+	headers = append(append(headers[:own], HeaderField{HeaderGapKind, GapKindWithheld}, HeaderField{HeaderGapFirstSeq, sequence}), retention...)
+	if _, err := DecodeFrame(headers.Map()); err != nil {
 		return nil, err
 	}
 	return headers, nil

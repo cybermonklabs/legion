@@ -200,6 +200,8 @@ func init() {
 		{family: native.DeadLetterPrefix + ">", read: noProject},
 		{family: native.AgentInputCutSubject, read: noProject},
 		{family: native.RetirePrefix + ">", read: noProject},
+		{family: native.CatchupVisibilitySubject, read: noProject},
+		{family: native.CatchupWitnessSubject, read: noProject},
 		{family: "$KV." + native.TransfersBucket + ".>", read: noProject},
 	}
 }

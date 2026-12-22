@@ -46,6 +46,7 @@ go_test(
     deps = [
         ":contextstate",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",

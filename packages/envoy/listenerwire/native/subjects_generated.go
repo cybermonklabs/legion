@@ -8,30 +8,32 @@ import "regexp"
 // The prefixes and literal subjects of the native families, the catch-up and reply prefixes, the
 // sync token and subject of the context records, and the KV buckets. Generated from
 // ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_AUTHORITY_INDEX_SUBJECT,
-// AGENT_INPUT_CUT_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN, ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET
-// in packages/contracts.
+// ENVOY_CATCHUP_VISIBILITY_SUBJECT, ENVOY_CATCHUP_WITNESS_SUBJECT, AGENT_INPUT_CUT_SUBJECT,
+// ENVOY_CONTEXT_SYNC_TOKEN, ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
-	SessionMailboxPrefix  = "notifications.envoy.mailbox.session."
-	RoleMailboxPrefix     = "notifications.envoy.mailbox.role."
-	MailboxFencePrefix    = "notifications.envoy.mailbox.fence."
-	SessionLivePrefix     = "envoy.live.session."
-	AuthorityRecordPrefix = "notifications.envoy.authority.repository."
-	AuthorityPassSubject  = "notifications.envoy.authority.pass"
-	AuthorityIndexSubject = "notifications.envoy.authority.index"
-	ContextPrefix         = "notifications.envoy.context."
-	ContextSyncToken      = "sync"
-	ContextSyncSubject    = "notifications.envoy.context.sync"
-	RetirePrefix          = "notifications.envoy.retire."
-	CopyFencePrefix       = "notifications.envoy.fanout.owner."
-	DeadLetterPrefix      = "notifications.envoy.deadletter."
-	CatchupPrefix         = "envoy.catchup.v1."
-	SessionInboxPrefix    = "_INBOX_envoy.session."
-	DaemonInboxPrefix     = "_INBOX_envoy.daemon."
-	AgentInputCutSubject  = "notifications.envoy.agentinput.cut"
-	PresenceBucket        = "envoy_presence"
-	PositionsBucket       = "envoy_session_positions"
-	TransfersBucket       = "envoy_transfers"
-	ContextRecordsBucket  = "envoy_context_records"
+	SessionMailboxPrefix     = "notifications.envoy.mailbox.session."
+	RoleMailboxPrefix        = "notifications.envoy.mailbox.role."
+	MailboxFencePrefix       = "notifications.envoy.mailbox.fence."
+	SessionLivePrefix        = "envoy.live.session."
+	AuthorityRecordPrefix    = "notifications.envoy.authority.repository."
+	AuthorityPassSubject     = "notifications.envoy.authority.pass"
+	AuthorityIndexSubject    = "notifications.envoy.authority.index"
+	CatchupVisibilitySubject = "notifications.envoy.catchup.visibility"
+	CatchupWitnessSubject    = "notifications.envoy.catchup.witness"
+	ContextPrefix            = "notifications.envoy.context."
+	ContextSyncToken         = "sync"
+	ContextSyncSubject       = "notifications.envoy.context.sync"
+	RetirePrefix             = "notifications.envoy.retire."
+	CopyFencePrefix          = "notifications.envoy.fanout.owner."
+	DeadLetterPrefix         = "notifications.envoy.deadletter."
+	CatchupPrefix            = "envoy.catchup.v1."
+	SessionInboxPrefix       = "_INBOX_envoy.session."
+	DaemonInboxPrefix        = "_INBOX_envoy.daemon."
+	AgentInputCutSubject     = "notifications.envoy.agentinput.cut"
+	PresenceBucket           = "envoy_presence"
+	PositionsBucket          = "envoy_session_positions"
+	TransfersBucket          = "envoy_transfers"
+	ContextRecordsBucket     = "envoy_context_records"
 )
 
 // kvStreamPrefix and the bucket's name name the stream behind a KV bucket, and a JetStream direct

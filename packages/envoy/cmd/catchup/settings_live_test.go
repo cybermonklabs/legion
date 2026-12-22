@@ -6,17 +6,22 @@ import (
 	"context"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
-	"github.com/nats-io/nkeys"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -36,11 +41,9 @@ const pastEveryWindow = "2562047h47m16s"
 // for a required row its absence.
 var malformed = map[string][]string{
 	catchup.NATSURLsSetting:               {unset, "", " , ", "nats://127.0.0.1:99999", "http://127.0.0.1:4222", "nats://user@127.0.0.1:4222/@path"},
-	catchup.AnswerCredentialsFileSetting:  {unset, "", "/nonexistent/answer.seed", "<not a seed>"},
-	catchup.StoreCredentialsFileSetting:   {unset, "", "/nonexistent/store.seed", "<an account seed>"},
+	catchup.NATSTokenFileSetting:          {unset, "", "/nonexistent/catchup-token", "<an empty file>"},
 	catchup.HealthPortSetting:             {"", "0", "65536", "99999", "-1", "http"},
 	catchup.ContextCapSetting:             {unset, "", "0", "1", "-2", "two", "+3", " 4", strconv.Itoa(native.SessionContextsMaxIDs + 1)},
-	catchup.ClockSkewSetting:              {"", "5", "fast", "-1s", "1h"},
 	catchup.ReadBoundSetting:              {"", "5", "slow", "999ms", pastEveryWindow},
 	catchup.MaxQueueAgeSetting:            {"", "300", "long", "999ms", pastEveryWindow},
 	catchup.ResponseThresholdSetting:      {"", "1800", "never", "999ms", "21m"},
@@ -76,18 +79,8 @@ func TestEverySettingRefusesAMalformedValueByName(t *testing.T) {
 				switch {
 				case value == unset:
 					delete(environ, row.Name)
-				case value == "<not a seed>":
-					environ[row.Name] = writeFile(t, "not-a-seed", "SUAnotaseed")
-				case value == "<an account seed>":
-					account, err := nkeys.CreateAccount()
-					if err != nil {
-						t.Fatalf("make an account nkey: %v", err)
-					}
-					seed, err := account.Seed()
-					if err != nil {
-						t.Fatalf("read the account nkey's seed: %v", err)
-					}
-					environ[row.Name] = writeFile(t, "account-seed", string(seed))
+				case value == "<an empty file>":
+					environ[row.Name] = writeFile(t, "empty-token", "")
 				case row.Name == bus.SenderMessageBurstEnvVar:
 					environ[bus.SenderMessagesPerMinuteEnvVar] = "60"
 					environ[row.Name] = value
@@ -97,6 +90,9 @@ func TestEverySettingRefusesAMalformedValueByName(t *testing.T) {
 				code, logged := start(t, environ)
 				if code != 2 || !strings.Contains(logged, row.Name) {
 					t.Errorf("the start with %s %s exited %d, logging %q; want 2 and a line naming %s", row.Name, label, code, logged, row.Name)
+				}
+				if path := environ[row.Name]; row.Name == catchup.NATSTokenFileSetting && path != "" && strings.Contains(logged, path) {
+					t.Errorf("the refusal of %s %s printed the file's path %s: %q", row.Name, label, path, logged)
 				}
 			})
 		}
@@ -115,28 +111,28 @@ func TestEverySettingRefusesAMalformedValueByName(t *testing.T) {
 	})
 }
 
-// The start refuses a response threshold R at Q + 2S + D + 1 minute, naming the four settings, and
-// takes one a second above it, and an R as long as a Go duration holds, since R has no bound above.
-// The defaults pass: 5m + 2 × 5m + 5m + 1m is 21m, below R's 30m.
+// The start refuses a response threshold R at Q + 2S + D + 1 minute, S being the contracts'
+// ClockSkewBound of 5 minutes, naming the three settings, and takes one a second above it, and an
+// R as long as a Go duration holds, since R has no bound above. The defaults pass: 5m + 2 × 5m +
+// 5m + 1m is 21m, below R's 30m.
 func TestTheQueueBoundsRefuseAResponseThresholdAtTheirSum(t *testing.T) {
 	environ := validSettings(t)
 	environ[catchup.MaxQueueAgeSetting] = "2m"
-	environ[catchup.ClockSkewSetting] = "3m"
 	environ[catchup.ReadBoundSetting] = "4m"
-	environ[catchup.ResponseThresholdSetting] = "13m"
+	environ[catchup.ResponseThresholdSetting] = "17m"
 	code, logged := start(t, environ)
 	if code != 2 {
 		t.Errorf("the start with R at Q + 2S + D + 1m exited %d, logging %q; want 2", code, logged)
 	}
-	for _, name := range []string{catchup.MaxQueueAgeSetting, catchup.ClockSkewSetting, catchup.ReadBoundSetting, catchup.ResponseThresholdSetting} {
+	for _, name := range []string{catchup.MaxQueueAgeSetting, catchup.ReadBoundSetting, catchup.ResponseThresholdSetting} {
 		if !strings.Contains(logged, name) {
 			t.Errorf("the refusal of R at Q + 2S + D + 1m logged %q, which does not name %s", logged, name)
 		}
 	}
 
-	environ[catchup.ResponseThresholdSetting] = "13m1s"
-	if values, err := catchup.ReadSettings(environList(environ)); err != nil || values.ResponseThreshold != 13*time.Minute+time.Second {
-		t.Errorf("the settings with R a second above Q + 2S + D + 1m read as %+v (%v), want R 13m1s", values, err)
+	environ[catchup.ResponseThresholdSetting] = "17m1s"
+	if values, err := catchup.ReadSettings(environList(environ)); err != nil || values.ResponseThreshold != 17*time.Minute+time.Second {
+		t.Errorf("the settings with R a second above Q + 2S + D + 1m read as %+v (%v), want R 17m1s", values, err)
 	}
 
 	environ[catchup.ResponseThresholdSetting] = pastEveryWindow
@@ -148,26 +144,54 @@ func TestTheQueueBoundsRefuseAResponseThresholdAtTheirSum(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the settings with every default: %v", err)
 	}
-	if values.MaxQueueAge != 5*time.Minute || values.ClockSkew != 5*time.Minute || values.ReadBound != 5*time.Minute || values.ResponseThreshold != 30*time.Minute {
-		t.Errorf("the defaults read as Q %s, S %s, D %s, R %s; want 5m, 5m, 5m and 30m", values.MaxQueueAge, values.ClockSkew, values.ReadBound, values.ResponseThreshold)
+	if values.MaxQueueAge != 5*time.Minute || values.ReadBound != 5*time.Minute || values.ResponseThreshold != 30*time.Minute {
+		t.Errorf("the defaults read as Q %s, D %s, R %s; want 5m, 5m and 30m", values.MaxQueueAge, values.ReadBound, values.ResponseThreshold)
 	}
 }
 
-// The start refuses an S of one hour by S's own rule, naming S and not R: beside an R of three
-// hours and Q and D at their 5-minute defaults, Q + 2S + D + 1 minute is 2h11m, below R, so no
-// other rule refuses it. An S a second below the hour is taken.
-func TestTheTableRefusesAClockSkewOfOneHourByName(t *testing.T) {
-	environ := validSettings(t)
-	environ[catchup.ClockSkewSetting] = "1h"
-	environ[catchup.ResponseThresholdSetting] = "3h"
-	code, logged := start(t, environ)
-	if code != 2 || !strings.Contains(logged, catchup.ClockSkewSetting) || strings.Contains(logged, catchup.ResponseThresholdSetting) {
-		t.Errorf("the start with S 1h and R 3h exited %d, logging %q; want 2 and a line naming %s and not %s", code, logged, catchup.ClockSkewSetting, catchup.ResponseThresholdSetting)
+// The program reads no setting of S, the bound on a replica's clock against the NATS servers': S is
+// the contracts' ClockSkewBound, 5 minutes, whatever ENVOY_CATCHUP_CLOCK_SKEW holds. Beside an
+// ENVOY_CATCHUP_CLOCK_SKEW of 1m and Q and D of 5 minutes, an R of 21 minutes is Q + 2S + D +
+// 1 minute, so the built program exits 2 naming R's setting before it listens; one a second above
+// it starts and is healthy once its stores exist.
+func TestAClockSkewSettingMovesNoBound(t *testing.T) {
+	binary := cmdtest.Build(t, name)
+	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	environ := func(threshold string) []string {
+		return catchuptest.Environ(t, cluster, "ENVOY_CATCHUP_CLOCK_SKEW=1m", catchup.MaxQueueAgeSetting+"=5m",
+			catchup.ReadBoundSetting+"=5m", catchup.ResponseThresholdSetting+"="+threshold)
 	}
 
-	environ[catchup.ClockSkewSetting] = "59m59s"
-	if values, err := catchup.ReadSettings(environList(environ)); err != nil || values.ClockSkew != time.Hour-time.Second {
-		t.Errorf("the settings with S 59m59s and R 3h read as %+v (%v), want S 59m59s", values, err)
+	cmd := exec.Command(binary)
+	cmd.Env = append(environ("21m"), catchup.HealthPortSetting+"="+strconv.Itoa(freePort(t)))
+	refused := cmdtest.Start(t, name, cmd)
+	const listening = `"msg":"catch-up started"`
+	if testwait.Until(t, name+" under R 21m to exit or to listen on its health port", func() (bool, bool) {
+		select {
+		case <-refused.Exited:
+			return strings.Contains(refused.Output.String(), listening), true
+		default:
+			started := strings.Contains(refused.Output.String(), listening)
+			return started, started
+		}
+	}) {
+		t.Fatalf("%s under ENVOY_CATCHUP_CLOCK_SKEW 1m, Q and D 5m and R 21m took its settings, logging:\n%s\nwant exit 2 naming %s, since Q + 2 × 5m + D + 1m is 21m", name, refused.Output.String(), catchup.ResponseThresholdSetting)
+	}
+	if code, logged := refused.Cmd.ProcessState.ExitCode(), refused.Output.String(); code != 2 || !errorNames(t, logged, catchup.ResponseThresholdSetting) {
+		t.Errorf("%s under ENVOY_CATCHUP_CLOCK_SKEW 1m, Q and D 5m and R 21m exited %d, logging:\n%s\nwant 2 and an error line naming %s", name, code, logged, catchup.ResponseThresholdSetting)
+	}
+
+	catchuptest.CreateStores(t, cluster)
+	p := startProgram(t, binary, environ("21m1s"))
+	healthy, running := p.waitHealth(t, name+" under R 21m1s to report it is healthy, or that it refused to start", func(health listenerwire.Health) bool {
+		return health.Status == listenerwire.HealthHealthy || health.Status == listenerwire.HealthUnhealthy
+	})
+	if !running || healthy.Status != listenerwire.HealthHealthy {
+		t.Fatalf("%s under R 21m1s ended or reports %+v, logging:\n%s\nwant it healthy", name, healthy, p.Output.String())
+	}
+	p.signal(t, syscall.SIGTERM)
+	if _, status := p.exited(t, "its SIGTERM"); !status.Exited() || status.ExitStatus() != 0 {
+		t.Errorf("%s ended %v after its SIGTERM, logging:\n%s\nwant exit 0", name, status, p.Output.String())
 	}
 }
 
@@ -193,25 +217,13 @@ func TestTheContextCapFitsTheSharedMailboxHeaderBound(t *testing.T) {
 // fails at its health listener at once, rather than serving or dialling anything.
 func validSettings(t *testing.T) map[string]string {
 	t.Helper()
-	seedFile := func(name string) string {
-		user, err := nkeys.CreateUser()
-		if err != nil {
-			t.Fatalf("make a user nkey: %v", err)
-		}
-		seed, err := user.Seed()
-		if err != nil {
-			t.Fatalf("read the user nkey's seed: %v", err)
-		}
-		return writeFile(t, name, string(seed))
-	}
 	_, port, err := net.SplitHostPort(testport.Refused(t))
 	if err != nil {
 		t.Fatalf("read the held health port: %v", err)
 	}
 	return map[string]string{
 		catchup.NATSURLsSetting:               "nats://" + testport.Refused(t),
-		catchup.AnswerCredentialsFileSetting:  seedFile("answer.seed"),
-		catchup.StoreCredentialsFileSetting:   seedFile("store.seed"),
+		catchup.NATSTokenFileSetting:          writeFile(t, "token", "a.projected.token"),
 		catchup.HealthPortSetting:             port,
 		catchup.ContextCapSetting:             "2",
 		catchup.NotificationsSoftLimitSetting: "1125899906842624",

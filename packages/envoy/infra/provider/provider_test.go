@@ -272,7 +272,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubCatchup", hub.InputProperties["catchup"].Ref)
 	catchup := s.Types["envoy-infra:gcp:ClusteredHubCatchup"]
 	require.ElementsMatch(t, []string{
-		"image", "replicas", "answerIdentity", "storeIdentity", "contextCap", "clockSkew", "readBound", "maxQueueAge",
+		"image", "replicas", "answerIdentity", "storeIdentity", "contextCap", "readBound", "maxQueueAge",
 		"responseThreshold", "pageBytes", "senderMessagesPerMinute", "senderMessageBurst",
 		"notificationsSoftLimit", "readingAge", "writerBytes", "landingWait",
 	}, slices.Collect(maps.Keys(catchup.Properties)))

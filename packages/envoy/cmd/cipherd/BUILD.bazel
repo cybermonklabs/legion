@@ -107,7 +107,6 @@ go_binary(
 go_binary(
     name = "cipherd_test_uppercase_off",
     embed = [":cipherd_lib"],
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault": "off"},
 )
 

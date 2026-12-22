@@ -1,0 +1,110 @@
+{
+  "description": "Dispatch's read of a topic's native followers, envoy.catchup.v1.follows.dispatch.<identity>: the topic's forms, one or two, each once, and after the first page the cursor of the page before, the last sid it listed.",
+  "type": "CatchupDispatchFollowsRequest",
+  "valid": [
+    {
+      "name": "the first page of a topic of one form",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"forms\":[\"notifications.dispatch.issue.VLX.VLX-4423\"]}"
+    },
+    {
+      "name": "the first page of a topic of two forms",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"forms\":[\"notifications.dispatch.issue.INFRA.INFRA-8632\",\"notifications.dispatch.issue.INFRA-8632\"]}"
+    },
+    {
+      "name": "a page after a cursor",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"forms\":[\"notifications.dispatch.issue.VLX.VLX-4423\"],\"cursor\":\"ses_a\"}"
+    },
+    {
+      "name": "a field it does not know",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"forms\":[\"notifications.dispatch.issue.VLX.VLX-4423\"],\"topic\":\"notifications.dispatch.issue.VLX.VLX-4423\"}",
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"forms\":[\"notifications.dispatch.issue.VLX.VLX-4423\"]}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "no request id",
+      "value": "{\"forms\":[\"notifications.dispatch.issue.VLX.VLX-4423\"]}"
+    },
+    {
+      "name": "no forms",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "zero forms",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"forms\":[]}"
+    },
+    {
+      "name": "three forms",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"forms\":[\"notifications.dispatch.issue.INFRA.INFRA-8632\",\"notifications.dispatch.issue.INFRA-8632\",\"notifications.dispatch.issue.INFRA.INFRA-8633\"]}"
+    },
+    {
+      "name": "a form twice",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"forms\":[\"notifications.dispatch.issue.VLX.VLX-4423\",\"notifications.dispatch.issue.VLX.VLX-4423\"]}"
+    },
+    {
+      "name": "a form outside notifications.",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"forms\":[\"envoy.catchup.v1.x\"]}"
+    },
+    {
+      "name": "a form with white space",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"forms\":[\"notifications.dispatch.issue VLX\"]}"
+    },
+    {
+      "name": "a cursor that is not a native session id",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"forms\":[\"notifications.dispatch.issue.VLX.VLX-4423\"],\"cursor\":\"ses*a\"}"
+    },
+    {
+      "name": "an empty cursor",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"forms\":[\"notifications.dispatch.issue.VLX.VLX-4423\"],\"cursor\":\"\"}"
+    },
+    {
+      "name": "a null cursor",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"forms\":[\"notifications.dispatch.issue.VLX.VLX-4423\"],\"cursor\":null}"
+    }
+  ],
+  "builders": [
+    {
+      "fn": "CatchupDispatchFollowsSubject",
+      "args": ["dispatch"],
+      "want": "envoy.catchup.v1.follows.dispatch.dispatch"
+    },
+    {
+      "fn": "CatchupDispatchFollowsSubject",
+      "args": ["host%2Eexample%2Einternal"],
+      "want": "envoy.catchup.v1.follows.dispatch.host%2Eexample%2Einternal"
+    },
+    {
+      "fn": "CatchupDispatchFollowsSubject",
+      "args": ["a*b"],
+      "want": null
+    },
+    {
+      "fn": "CatchupDispatchFollowsSubject",
+      "args": ["*"],
+      "want": null
+    },
+    {
+      "fn": "CatchupDispatchFollowsSubject",
+      "args": ["a>b"],
+      "want": null
+    },
+    {
+      "fn": "CatchupDispatchFollowsSubject",
+      "args": ["host.example"],
+      "want": null
+    },
+    {
+      "fn": "CatchupDispatchFollowsSubject",
+      "args": [""],
+      "want": null
+    }
+  ]
+}

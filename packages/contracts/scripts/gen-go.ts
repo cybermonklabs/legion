@@ -11,6 +11,7 @@ import {
 } from "../src/agent-stream";
 import {
   BROKER_REQUEST_REASON_MAX,
+  CATCHUP_SENDING_LIFE_MS,
   CHECK_CI_CASES_ENDED,
   CHECK_CI_CASES_NOT_ENDED,
   CHECK_STATES_UNSETTLED,
@@ -474,6 +475,13 @@ const ClockSkewBound = ${CLOCK_SKEW_BOUND_MS} * time.Millisecond
 // stored message's write time when it names that message as a later copy's predecessor. Generated
 // from PUBLISH_ACK_WINDOW_MS in packages/contracts, whose doc comment states the rule.
 const PublishAckWindow = ${PUBLISH_ACK_WINDOW_MS} * time.Millisecond
+
+// CatchupSendingLife is L, the longest life of a catch-up sending connection: Cipher's callout makes
+// a catchup-answer user expire at the earlier of its token's expiry and its server's iat plus L, and
+// catch-up's confirmation record waits L and its margin after the read it names. Generated from
+// CATCHUP_SENDING_LIFE_MS in packages/contracts, whose doc comment states the rule, so Cipher and
+// catch-up read one L.
+const CatchupSendingLife = ${CATCHUP_SENDING_LIFE_MS} * time.Millisecond
 
 // IssueClaimUnresponsiveGrace is how long an issue claim is held for a holder the Envoy registry
 // calls unresponsive: a session that missed its heartbeats keeps the issue it is working until it

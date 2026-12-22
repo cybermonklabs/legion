@@ -34,12 +34,12 @@ const unlandedLandingWait = 500 * time.Millisecond
 // recoveryReplicaConfig starts a replica on the service's default landing_wait, so a test whose
 // answer needs a head value to land does not depend on how soon a loaded machine copies the record.
 func recoveryReplicaConfig() replicaConfig {
-	return replicaConfig{env: []string{catchup.ClockSkewSetting + "=0s"}}
+	return replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}}
 }
 
 // unlandedReplicaConfig starts a replica whose landing waits end after unlandedLandingWait.
 func unlandedReplicaConfig() replicaConfig {
-	return replicaConfig{env: []string{catchup.LandingWaitSetting + "=" + unlandedLandingWait.String(), catchup.ClockSkewSetting + "=0s"}}
+	return replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=" + unlandedLandingWait.String()}}
 }
 
 func pauseHeadSource(t *testing.T, r *rig, epoch uint64) {
@@ -111,8 +111,8 @@ func TestAnOrdinaryWriteStaysUnreflectedUntilAReadingAfterItsRecordLanded(t *tes
 			case <-ctx.Done():
 			}
 		}
-	}}
-	a := r.start("a", 0, replicaConfig{hooks: hooks, env: []string{catchup.LandingWaitSetting + "=180ms", catchup.ClockSkewSetting + "=0s"}})
+	}, ClockSkew: new(time.Duration)}
+	a := r.start("a", 0, replicaConfig{hooks: hooks, env: []string{catchup.LandingWaitSetting + "=180ms"}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	if unreflected := admissionRead(t, a.service); unreflected != 0 {
@@ -170,15 +170,16 @@ func admissionRead(t *testing.T, s *catchup.Service) uint64 {
 // that room, writes its creation record.
 func TestWritesWhoseLandingWaitEndedLeaveTheCountByTheReplicasReadings(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	env := []string{catchup.LandingWaitSetting + "=180ms", catchup.ClockSkewSetting + "=0s"}
-	a := r.start("a", 0, replicaConfig{env: env})
+	env := []string{catchup.LandingWaitSetting + "=180ms"}
+	noSkew := catchup.Hooks{ClockSkew: new(time.Duration)}
+	a := r.start("a", 0, replicaConfig{hooks: noSkew, env: env})
 	pauseHeadSource(t, r, 1)
 	stagedHeld(t, r, r.contextOf(1, rigSession, 0))
 	charge := admissionRead(t, a.service)
 	resumeHeadSource(t, r, 1)
 	a.proxy.Cut()
 
-	b := r.start("b", 0, replicaConfig{env: append(env, catchup.WriterBytesSetting+"="+strconv.FormatUint(3*charge, 10))})
+	b := r.start("b", 0, replicaConfig{hooks: noSkew, env: append(env, catchup.WriterBytesSetting+"="+strconv.FormatUint(3*charge, 10))})
 	pauseHeadSource(t, r, 1)
 	held := make([]*contextClient, 3)
 	creations := make([]uint64, 3)
@@ -279,7 +280,7 @@ func followHeldBack(t *testing.T, proxy *testnats.Proxy, c *contextClient) *test
 // leaves no byte counted.
 func TestAnUnansweredWriteTheBucketStoredLeavesTheCountOnceTheSourceStoresIt(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{env: []string{catchup.LandingWaitSetting + "=180ms", catchup.ClockSkewSetting + "=0s"}})
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=180ms"}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	before := r.writer.Head(c.sid, c.ctx).Revision
@@ -310,7 +311,7 @@ var noMessage = fmt.Errorf("%w: answered by the test as a leader that lost its q
 // source, and the first reading after the source stores it leaves no byte counted.
 func TestAReadBackThatFindsNothingKeepsTheWriteCounted(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{env: []string{catchup.LandingWaitSetting + "=180ms", catchup.ClockSkewSetting + "=0s"}})
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=180ms"}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	before := r.writer.Head(c.sid, c.ctx).Revision
@@ -357,7 +358,7 @@ func TestAReadBackThatFindsNothingKeepsTheWriteCounted(t *testing.T) {
 // later record leaves no byte counted.
 func TestAReadBackOfADifferentRecordKeepsTheWriteCounted(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{env: []string{catchup.LandingWaitSetting + "=180ms", catchup.ClockSkewSetting + "=0s"}})
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=180ms"}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	h := r.writer.Head(c.sid, c.ctx)
@@ -385,7 +386,7 @@ func TestAReadBackOfADifferentRecordKeepsTheWriteCounted(t *testing.T) {
 func TestARefusalOfAConditionalWriteKeepsItCounted(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	held := &heldWrite{}
-	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{RecordWriting: held.hook}, env: []string{catchup.LandingWaitSetting + "=180ms", catchup.ClockSkewSetting + "=0s"}})
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{RecordWriting: held.hook, ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=180ms"}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	if unreflected := admissionRead(t, a.service); unreflected != 0 {
@@ -465,7 +466,7 @@ func (g *lostSyncs) reading(_ context.Context, subject string, revision uint64) 
 func TestTwoLostSyncPutsLeaveTheCountAtTheReadingThatCoversALaterLandedPut(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	syncs := &lostSyncs{reached: make(chan lostAt, 1)}
-	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{LandingReading: syncs.reading}, env: []string{catchup.LandingWaitSetting + "=8s", catchup.ClockSkewSetting + "=0s"}})
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{LandingReading: syncs.reading, ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=8s"}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	if unreflected := admissionRead(t, a.service); unreflected != 0 {
@@ -526,7 +527,7 @@ func TestAWriteWhoseConnectionEndedBeforeItsSendLeavesTheCountAtOnce(t *testing.
 	r := newRig(t, rigConfig{})
 	hold := newBucketHold()
 	t.Cleanup(hold.end)
-	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: hold.writing}, env: []string{catchup.LandingWaitSetting + "=180ms", catchup.ClockSkewSetting + "=0s"}})
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: hold.writing, ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=180ms"}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	if unreflected := admissionRead(t, a.service); unreflected != 0 {
@@ -685,7 +686,7 @@ func TestEachLandingWaitCountsUnderThePathThatWaits(t *testing.T) {
 		t.Run(row.path, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			clock := &collectionClock{}
-			a := r.start("a", 0, replicaConfig{now: clock.now, env: []string{catchup.LandingWaitSetting + "=" + landingWait.String(), catchup.ClockSkewSetting + "=0s"}})
+			a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=" + landingWait.String()}})
 			c := r.contextOf(1, rigSession, 0)
 			c.registered(alphaTopic)
 			if row.prepare != nil {
@@ -790,108 +791,76 @@ func expireUnconfirmed(t *testing.T, r *rig, cut uint64) uint64 {
 	return first
 }
 
-// An expired unconfirmed registration uses the proved first sequence (case 12, first run): a
-// registration commits, its replica is lost before its confirmation, and its record expires. The
-// library's retry, on another replica, classifies the registration by the expiry fallback: its step
-// 2 proves the landing by a sync, confirms the registration at the stream's first sequence and
-// identity then, writes no witness, and answers that pair with seq equal to registration_seq. A
-// retry of the confirmed registration answers the same and writes nothing.
+// An expired unconfirmed registration resolves unknown (case 12, first run): a registration
+// commits, its replica is lost before its confirmation, and its record expires. The library's
+// retry, on another replica, meets a bucket's source that holds no record and answers unavailable,
+// its landing wait storing h.sync. The next retry finds that sync above the registration's own
+// revision, so the registration resolves unknown by the fifth row's fourth way: the retry gets the
+// unknown challenge. Neither writes a confirmation or a witness, or anything but the landing wait's
+// sync.
 func TestAnExpiredUnconfirmedRegistrationUsesTheProvedFirstSequence(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	c := r.contextOf(1, rigSession, 0)
-	request, _, cut := committedBeforeReplicaLoss(t, r, c)
-	first := expireUnconfirmed(t, r, cut)
-	a := r.start("retry", 2, recoveryReplicaConfig())
+	request, revision, cut := committedBeforeReplicaLoss(t, r, c)
+	expireUnconfirmed(t, r, cut)
+	r.start("retry", 2, recoveryReplicaConfig())
 	before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
-	result := admitted(t, "the expired registration's retry", c.registerWith(retryOf(request)))
-	if result.Commit.RegistrationSeq != first || result.Commit.Seq != first || result.Commit.RegistrationStream != r.writer.RegistrationStream() {
-		t.Fatalf("expired confirmation = %+v, want first retained sequence %d and the captured stream identity", result.Commit, first)
+	const what = "the expired registration's retry"
+	empty := c.registerWith(retryOf(request))
+	if empty.Refusal == nil || empty.Refusal.Refused != native.ContextRefusalUnavailable {
+		raw, _ := json.Marshal(empty)
+		t.Fatalf("%s over a source that holds no record was answered %s, want unavailable", what, raw)
 	}
-	h := r.writer.Head(c.sid, c.ctx)
-	if h.Value.Registration.ContextRetirementPair == nil || h.Value.Registration.Seq != first || h.Value.Registration.Stream != result.Commit.RegistrationStream {
-		t.Fatalf("confirmation did not persist its descriptor pair: %+v", h)
+	if syncPut(t, r) <= before {
+		t.Fatalf("%s over a source that holds no record stored no h.sync", what)
 	}
-	if h.Value.Registration.Witness != nil {
-		t.Errorf("the expiry fallback's confirmation wrote the witness %+v, want none", h.Value.Registration.Witness)
+	challenge := challengeOf(t, r, c, what+" after the sync", retryOf(request))
+	if challenge.Challenge.Reason != native.ContextChallengeUnknown {
+		t.Fatalf("%s after the sync was challenged %+v, want unknown", what, challenge.Challenge)
 	}
-	sync, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, native.ContextSyncKeySubject)
-	if err != nil || sync.Sequence <= before {
-		t.Fatalf("quiet registration's expiration was not proved by a new sync: %+v, %v", sync, err)
-	}
-	landed, _, err := catchup.AwaitHeadLandingForTest(testnats.Context(t), a.service, c.sid, c.ctx)
-	if err != nil || landed == 0 {
-		t.Fatalf("the confirmation itself did not land: %d, %v", landed, err)
-	}
-	before = r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
-	again := admitted(t, "the confirmed retry", c.registerWith(retryOf(request)))
-	if !sameCommit(result.Commit, again.Commit) || r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq != before {
-		t.Fatalf("confirmed retry changed its descriptor or wrote again: first %+v, retry %+v", result.Commit, again.Commit)
+	committedNothing(t, r, c, what, revision, before)
+	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Registration.ContextRetirementPair != nil || h.Value.Registration.Witness != nil {
+		t.Fatalf("%s left the head %+v, want the registration unconfirmed and with no witness", what, h)
 	}
 }
 
-// The confirmation that commits decides for every reader of an expired unconfirmed registration
-// (case 12, second and third runs), over step 2's expiry fallback confirmation, which writes no
-// witness. In the second run catch-up's fallback confirmation is held at its pinned proxy while the
-// partition owner's test-written confirmation, with the record's own position, lands first: the
-// held confirmation is refused, the retry reads the head again and answers the owner's pair. In the
-// third run one retry's fallback confirmation, of the stream's first sequence, is held, and then so
-// is that of a tail check of the context on either replica, while a test identity deletes that first
-// message, so a second retry reads the next first sequence and its confirmation commits: the held
-// ones are refused, and both retries and the tail check answer the committed pair.
+// The partition owner's confirmation decides an expired unconfirmed registration, and no catch-up
+// replica confirms one (case 12, second and third runs). In the second run the owner's test-written
+// confirmation, with the record's own position, lands before any catch-up replica returns: the
+// retry answers that pair and writes nothing but the landing wait's sync. In the third run, as the
+// first, a retry on one replica and a tail check of the context run at once, the retry's read of
+// ENVOY_NOTIFICATIONS's state held while a test identity deletes the stream's first message, so the
+// first sequence moves between their reads of it. Each answers the unknown challenge, once sent again
+// where it met a source that held no record and answered unavailable, and neither writes a
+// confirmation.
 func TestAnOwnerConfirmationWinsAConcurrentCatchupConfirmation(t *testing.T) {
 	t.Run("the partition owner's confirmation", func(t *testing.T) {
 		r := newRig(t, rigConfig{})
 		c := r.contextOf(1, rigSession, 0)
 		request, revision, cut := committedBeforeReplicaLoss(t, r, c)
-		first := expireUnconfirmed(t, r, cut)
-		a := r.start("a", 0, recoveryReplicaConfig())
-		held := a.pinned.Withhold(catchuptest.HeadKey(t, c.sid, c.ctx), fmt.Sprintf(`"seq":%d,"stream":`, first))
-		defer held.Release()
-		answer := askContextAsync[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, encode(t, retryOf(request)))
-		testwait.Receive(t, "catch-up's fallback confirmation to reach its conditional write", held.Held())
+		expireUnconfirmed(t, r, cut)
 		value := *r.writer.Head(c.sid, c.ctx).Value
 		r.writer.Confirm(c.sid, c.ctx, value, revision, cut)
 		owner := r.writer.Head(c.sid, c.ctx)
-		held.Release()
-		got := testwait.Receive(t, "the losing confirmer to read the owner's descriptor", answer)
-		if got.err != nil || got.answer.Result == nil {
-			t.Fatalf("the losing confirmation did not read the head again: %+v, %v", got.answer, got.err)
-		}
-		answersPair(t, "the retry whose confirmation lost", *got.answer.Result, request.Change, native.ContextRetirementPair{Seq: cut, Stream: r.writer.RegistrationStream()})
-		if h := r.writer.Head(c.sid, c.ctx); h.Revision != owner.Revision || h.Value.Registration.Witness != nil {
-			t.Errorf("the owner's confirmation did not stand: the head is %+v, want the owner's at %d with no witness", h, owner.Revision)
-		}
+		r.start("a", 0, recoveryReplicaConfig())
+		before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+		const what = "the retry after the owner's confirmation"
+		answersPair(t, what, admitted(t, what, c.registerWith(retryOf(request))), request.Change, native.ContextRetirementPair{Seq: cut, Stream: r.writer.RegistrationStream()})
+		committedNothing(t, r, c, what, owner.Revision, before)
 	})
 	t.Run("two catch-up replicas", func(t *testing.T) {
 		r := newRig(t, rigConfig{})
 		c := r.contextOf(1, rigSession, 0)
-		request, _, cut := committedBeforeReplicaLoss(t, r, c)
+		request, revision, cut := committedBeforeReplicaLoss(t, r, c)
 		first := expireUnconfirmed(t, r, cut)
-		key := catchuptest.HeadKey(t, c.sid, c.ctx)
-		firstConfirmation := fmt.Sprintf(`"seq":%d,"stream":`, first)
-		// Each write of the head key passes the hook just before its publish, which the replica's
-		// Withhold then holds where it confirms the first sequence.
-		writing := make(chan struct{}, 8)
-		config := recoveryReplicaConfig()
-		config.hooks.BucketWriting = func(_ context.Context, subject string) {
-			if subject == key {
-				select {
-				case writing <- struct{}{}:
-				default:
-				}
-			}
-		}
-		a := r.start("a", 0, config)
-		held := a.pinned.Withhold(key, firstConfirmation)
+		a := r.start("a", 0, recoveryReplicaConfig())
+		before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+		held := a.pinned.Withhold("$JS.API.STREAM.INFO."+bus.Stream, "")
 		defer held.Release()
-		answer := askContextAsync[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, encode(t, retryOf(request)))
-		testwait.Receive(t, "the first retry's fallback confirmation to reach its conditional write", held.Held())
-		testwait.Receive(t, "the first retry's fallback confirmation to have passed its write's hook", writing)
-		b := r.start("b", 1, config)
-		heldB := b.pinned.Withhold(key, firstConfirmation)
-		defer heldB.Release()
+		retry := askContextAsync[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, encode(t, retryOf(request)))
+		testwait.Receive(t, "the retry's read of the stream's first sequence", held.Held())
+		r.start("b", 1, recoveryReplicaConfig())
 		tail := askAsync[listenerwire.CatchupTailAnswer](c, listenerwire.CatchupVerbTail, encode(t, listenerwire.CatchupTailRequest{RequestID: newRequestID()}))
-		testwait.Receive(t, "the tail check's fallback confirmation of the first sequence to reach its write", writing)
 		stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
 		if err != nil {
 			t.Fatal(err)
@@ -899,25 +868,30 @@ func TestAnOwnerConfirmationWinsAConcurrentCatchupConfirmation(t *testing.T) {
 		if err := stream.DeleteMsg(testnats.Context(t), first); err != nil {
 			t.Fatal(err)
 		}
-		next := r.streamInfo(bus.Stream).State.FirstSeq
-		pair := native.ContextRetirementPair{Seq: next, Stream: r.writer.RegistrationStream()}
-		answersPair(t, "the second retry", admitted(t, "the second retry", c.registerWith(retryOf(request))), request.Change, pair)
-		committed := r.writer.Head(c.sid, c.ctx)
 		held.Release()
-		heldB.Release()
-		got := testwait.Receive(t, "the first retry's answer", answer)
-		if got.err != nil || got.answer.Result == nil {
-			t.Fatalf("the first retry, whose confirmation lost, answered %+v, %v", got.answer, got.err)
+		got := testwait.Receive(t, "the retry's answer", retry)
+		if got.err != nil {
+			t.Fatalf("the retry: %v", got.err)
 		}
-		answersPair(t, "the first retry", *got.answer.Result, request.Change, pair)
+		registered := got.answer
+		if registered.Refusal != nil && registered.Refusal.Refused == native.ContextRefusalUnavailable {
+			registered = c.registerWith(retryOf(request))
+		}
+		if challenge := challenged(t, "the retry", registered); challenge.Challenge.Reason != native.ContextChallengeUnknown {
+			t.Errorf("the retry was challenged %+v, want unknown", challenge.Challenge)
+		}
 		checked := testwait.Receive(t, "the tail check's answer", tail)
-		if result := checked.answer.Result; checked.err != nil || result == nil || result.Registration.Change != request.Change ||
-			result.Registration.Seq != pair.Seq || result.Registration.Stream != pair.Stream {
-			raw, _ := json.Marshal(checked.answer)
-			t.Errorf("the tail check whose confirmation of the first sequence %d lost answered %s (%v), want the committed pair %+v of %s", first, raw, checked.err, pair, request.Change)
+		if checked.err != nil {
+			t.Fatalf("the tail check: %v", checked.err)
 		}
-		if h := r.writer.Head(c.sid, c.ctx); h.Revision != committed.Revision || h.Value.Registration.ContextRetirementPair == nil || h.Value.Registration.Seq != next || h.Value.Registration.Witness != nil {
-			t.Errorf("the head is %+v, want the confirmation at %d of the first sequence %d with no witness", h, committed.Revision, next)
+		answer := checked.answer
+		if answer.Refusal != nil && answer.Refusal.Code == listenerwire.CatchupRefusalUnavailable {
+			answer = c.tailCheck()
+		}
+		tailChallenge(t, "the tail check", native.ContextChallengeUnknown, answer)
+		committedNothing(t, r, c, "the retry and the tail check", revision, before)
+		if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Registration.ContextRetirementPair != nil || h.Value.Registration.Witness != nil {
+			t.Errorf("the retry and the tail check left the head %+v, want the registration unconfirmed and with no witness", h)
 		}
 	})
 }

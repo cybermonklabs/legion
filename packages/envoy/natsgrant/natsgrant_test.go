@@ -146,14 +146,24 @@ func withRoomSubjects(dispatch set) set {
 	}
 }
 
-// withCatchupUnfollow is dispatch, a Dispatch set, with the publish row of Dispatch's removal
-// endpoint for machineID, which Dispatch gained after the merge base, as the last entry of its
-// publish list: listenerwire's endpoint builder for the machine id in the listener's spelling.
-func withCatchupUnfollow(t *testing.T, dispatch set, machineID string) set {
+// withCatchupEndpoints is dispatch, a Dispatch set, with the publish rows of Dispatch's removal
+// endpoint and of its followers read for machineID, which Dispatch gained after the merge base, as
+// the last entries of its publish list, in that order: listenerwire's endpoint builders for the
+// machine id in the listener's spelling.
+func withCatchupEndpoints(t *testing.T, dispatch set, machineID string) set {
 	t.Helper()
-	subject, err := listenerwire.CatchupDispatchUnfollowSubject(bus.ListenerSpelling(machineID))
+	unfollow, err := listenerwire.CatchupDispatchUnfollowSubject(bus.ListenerSpelling(machineID))
 	require.NoError(t, err)
-	return set{Publish: append(slices.Clone(dispatch.Publish), subject), Subscribe: dispatch.Subscribe}
+	follows, err := listenerwire.CatchupDispatchFollowsSubject(bus.ListenerSpelling(machineID))
+	require.NoError(t, err)
+	return set{Publish: append(slices.Clone(dispatch.Publish), unfollow, follows), Subscribe: dispatch.Subscribe}
+}
+
+// withCatchupServed is dispatch, a Dispatch set, with the direct get of catch-up's served key,
+// which Dispatch gained after the merge base, as the last entry of its publish list: listenerwire's
+// builder of that subject.
+func withCatchupServed(dispatch set) set {
+	return set{Publish: append(slices.Clone(dispatch.Publish), listenerwire.CatchupServedDirectGetSubject()), Subscribe: dispatch.Subscribe}
 }
 
 // The fixture pins the order rendered into each hub's authorization, since a change to that text
@@ -169,7 +179,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.Listener[id], id)))), natsgrant.Listener(id)},
 			"ListenerHost": {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.ListenerHost[id], id)))), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withCatchupUnfollow(t, withRoomSubjects(withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))), id), natsgrant.Dispatch(id)},
+			"Dispatch":     {withCatchupServed(withCatchupEndpoints(t, withRoomSubjects(withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))), id)), natsgrant.Dispatch(id)},
 			"Host":         {withoutStreamConfiguration(t, withStateBuckets(t, base.Host[id], id)), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
@@ -964,6 +974,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"intake receiver", natsgrant.IntakeReceiver(), bus.IntakeReceiverInbox, nil},
 		// The consumer-age job's prefix is under the root from its start.
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
+		{"consumer-drill", natsgrant.ConsumerDrill(), natsgrant.ConsumerDrillInbox, nil},
 		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
 		// ClickHouse's reader, Redpanda Connect, takes no inbox prefix (ClickHouse's comment), so it
 		// subscribes nats.go's default root, as the listener does.
@@ -1051,8 +1062,9 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 
 // Edge is Listener with the edge's changes and nothing else. In publish: in place of every
 // notification topic, the finite list of the edge's own subjects - the agent subjects, each
-// project's role subjects, the relay subjects, every edge machine's relay receipts, the resume
-// lane, and the exception lanes of the agent subjects and of each project's role subjects - and no
+// project's role subjects and its Legion report subject, the relay subjects, every edge machine's
+// relay receipts, the resume lane, and the exception lanes of the agent subjects and of each
+// project's role subjects - and no
 // create or update of the stream or of any bucket's stream, no direct get of any bucket, none of
 // the calls of the listener state bucket (ListenerState) or of the last-seen bucket (LastSeen),
 // and no purge of the merge-state bucket, all of which Listener holds and the edge's grant never
@@ -1080,6 +1092,9 @@ func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 			own := []string{"notifications.agent.>"}
 			for _, project := range projects {
 				own = append(own, "notifications.role."+project+".>")
+			}
+			for _, project := range projects {
+				own = append(own, "notifications.legion."+project+".reports")
 			}
 			own = append(own, "notifications.envoy.deliver.*", "notifications.envoy.relayreply.>", "notifications.envoy.resume.>", "notifications.envoy.exceptions.notifications.agent.>")
 			for _, project := range projects {
@@ -1219,6 +1234,24 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 	}
 }
 
+// A Legion daemon's notice core reads Envoy's receipts and dead letters of its notices on its
+// project's report subject (bus.LegionReportSubject). A shared listener's grant publishes every
+// project's; an edge's publishes the report subject of each project it serves, where its relay
+// sends the receipt of a frame its session answered done, beside that project's role subjects,
+// and no other project's; no session's grant publishes any. The listener's grant admits each,
+// which shows the matcher can find one.
+func TestTheReportSubjectIsAListenersAndAnEdgesForTheProjectsItServes(t *testing.T) {
+	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("m")
+	session, err := natsgrant.Session("ses_a")
+	require.NoError(t, err)
+	require.True(t, admits(edge.Publish, bus.LegionReportSubject("PRIV")), "Edge does not publish its served project's report subject")
+	require.False(t, admits(edge.Publish, bus.LegionReportSubject("INFRA")), "Edge publishes a report subject of a project it does not serve")
+	for _, subject := range []string{bus.LegionReportSubject("PRIV"), bus.LegionReportSubject("INFRA")} {
+		require.False(t, admits(session.Publish, subject), "Session publishes %s", subject)
+		require.True(t, admits(listener.Publish, subject), "Listener does not publish %s, so the matcher finds nothing", subject)
+	}
+}
+
 // Every session's last-seen record is in a bucket of its own, and every set built on
 // listenerGrant holds the same rights on it: its stream's info, and a direct get and a write of
 // `seen.*`, every session's whichever machine registered it (LastSeen), and every set but Host
@@ -1320,8 +1353,13 @@ func TestServiceMachineIDIsAnIDAnEntryCanName(t *testing.T) {
 // authorization subject among them, in either list and with or without a queue group, whatever
 // whitespace stands before the queue group: nats-server splits an entry with strings.Fields
 // (server/client.go, splitSubjectQueue), so a tab or a no-break space separates it as a space
-// does. And it finds none in any grant this package returns.
+// does. It passes one entry alone, the publish of $SYS.REQ.USER.INFO, exactly as written: that
+// subject with a queue group, after a tab, under a wildcard or as a subscribe is named, and so is
+// every other system entry of a grant that holds the exception. And it finds none in any grant
+// this package returns, none of which holds the exception either: the exception passes whichever
+// grant holds it, and no grant here is the catchup-answer user's.
 func TestNamesSystemSubject(t *testing.T) {
+	const userInfo = "$SYS.REQ.USER.INFO"
 	for _, entry := range []string{
 		"$SYS.REQ.USER.AUTH",
 		"$SYS.>",
@@ -1332,22 +1370,46 @@ func TestNamesSystemSubject(t *testing.T) {
 		">\tenvoy-auth",
 		"$SYS.REQ.USER.AUTH\tenvoy-auth",
 		">\u00a0envoy-auth",
+		"$SYS.REQ.USER.>",
+		"$SYS.REQ.USER.*",
+		"*.REQ.USER.INFO",
+		"$SYS.REQ.USER.INFO envoy-auth",
+		"$SYS.REQ.USER.INFO\tenvoy-auth",
+		"\t$SYS.REQ.USER.INFO",
+		"$SYS.REQ.SERVER.PING",
 	} {
 		for _, p := range []natsgrant.Permissions{
 			{Publish: []string{"_INBOX.>", entry}},
 			{Subscribe: []string{"notifications.envoy.deliver.ses_a", entry}},
+			{Publish: []string{"_INBOX.>", userInfo, entry}},
+			{Publish: []string{userInfo}, Subscribe: []string{"_INBOX_envoy.catchup.a.>", entry}},
 		} {
 			got, found := natsgrant.NamesSystemSubject(p)
 			require.True(t, found, "%q in %v", entry, p)
 			require.Equal(t, entry, got)
 		}
 	}
+	for _, p := range []natsgrant.Permissions{
+		{Subscribe: []string{"_INBOX_envoy.catchup.a.>", userInfo}},
+		{Publish: []string{userInfo}, Subscribe: []string{"_INBOX_envoy.catchup.a.>", userInfo}},
+	} {
+		got, found := natsgrant.NamesSystemSubject(p)
+		require.True(t, found, "a subscribe on %s in %v", userInfo, p)
+		require.Equal(t, userInfo, got)
+	}
+	answer := natsgrant.Permissions{
+		Publish:   []string{"envoy.live.session.>", userInfo},
+		Subscribe: []string{"_INBOX_envoy.catchup.a.>"},
+	}
+	entry, found := natsgrant.NamesSystemSubject(answer)
+	require.False(t, found, "the publish of %s alone names %q", userInfo, entry)
 	grants := grantTable(t)
 	grants["KVWrite"] = natsgrant.Permissions{Publish: natsgrant.KVWrite(bus.InterestBucket)}
 	for name, grant := range grants {
 		require.NotEmpty(t, slices.Concat(grant.Publish, grant.Subscribe), name)
 		entry, found := natsgrant.NamesSystemSubject(grant)
 		require.False(t, found, "%s names %q", name, entry)
+		require.NotContains(t, grant.Publish, userInfo, name)
 	}
 }
 
@@ -1375,6 +1437,7 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"Topology()":          natsgrant.Topology(),
 		"ClickHouse()":        natsgrant.ClickHouse(),
 		"ConsumerAge()":       natsgrant.ConsumerAge(),
+		"ConsumerDrill()":     natsgrant.ConsumerDrill(),
 		"CaptureRead()":       natsgrant.CaptureRead(),
 		"HoldProbe()":         natsgrant.HoldProbe(),
 		"Operator(released)":  natsgrant.Operator(natsgrant.OperatorPhaseReleased),

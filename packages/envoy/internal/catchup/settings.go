@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/senderbudget"
 	"github.com/sjawhar/envoy/internal/serviceboot"
@@ -24,18 +25,14 @@ import (
 const (
 	// NATSURLsSetting is the store account's NATS servers, which both connections dial.
 	NATSURLsSetting = "ENVOY_CATCHUP_NATS_URLS"
-	// AnswerCredentialsFileSetting names the file holding the answering identity's user nkey seed:
-	// the connection the endpoints take requests on, which publishes their answers alone.
-	AnswerCredentialsFileSetting = "ENVOY_CATCHUP_ANSWER_CREDENTIALS_FILE"
-	// StoreCredentialsFileSetting names the file holding the storage identity's user nkey seed: the
-	// connection that reads and writes the stores and publishes the frames, which takes no request.
-	StoreCredentialsFileSetting = "ENVOY_CATCHUP_STORE_CREDENTIALS_FILE"
+	// NATSTokenFileSetting names the file holding the projected ServiceAccount token every
+	// connection presents, read afresh at each CONNECT: as natscred.CatchupStoreUser for the
+	// storage and pinned connections, and as natscred.CatchupAnswerUser for the answering one.
+	NATSTokenFileSetting = "ENVOY_CATCHUP_NATS_TOKEN_FILE"
 	// HealthPortSetting is the port /healthz, /readyz and /metrics are served on.
 	HealthPortSetting = "ENVOY_CATCHUP_HEALTH_PORT"
 	// ContextCapSetting is how many contexts one session may hold at once.
 	ContextCapSetting = "ENVOY_CATCHUP_CONTEXT_CAP"
-	// ClockSkewSetting is S, the bound on each replica's clock against the NATS servers'.
-	ClockSkewSetting = "ENVOY_CATCHUP_CLOCK_SKEW"
 	// ReadBoundSetting is D, the longest the reads of one request run.
 	ReadBoundSetting = "ENVOY_CATCHUP_READ_BOUND"
 	// MaxQueueAgeSetting is Q, the oldest a queued request may be when a replica takes it and still
@@ -67,11 +64,7 @@ const (
 const (
 	defaultHealthPort = 8080
 	// minContextCap is the parent design's "at least two simultaneous contexts".
-	minContextCap    = 2
-	defaultClockSkew = 5 * time.Minute
-	minClockSkew     = 0
-	// maxClockSkew bounds S: the host's answer over a missing head relies on S below one hour.
-	maxClockSkew       = time.Hour
+	minContextCap      = 2
 	defaultReadBound   = 5 * time.Minute
 	minReadBound       = time.Second
 	defaultMaxQueueAge = 5 * time.Minute
@@ -102,14 +95,12 @@ func Settings() []serviceboot.Setting {
 	bytesRule := "positive whole number of bytes"
 	return []serviceboot.Setting{
 		{Name: NATSURLsSetting, Type: "URL list", Default: "none", RuleText: "nonempty comma-separated NATS server URLs", Required: "always", Description: "the NATS servers of the store account, which both connections dial"},
-		{Name: AnswerCredentialsFileSetting, Type: "file", Default: "none", RuleText: "readable file holding a user nkey seed", Required: "always", Description: "the answering identity, which takes the endpoints' requests and publishes only their answers"},
-		{Name: StoreCredentialsFileSetting, Type: "file", Default: "none", RuleText: "readable file holding a user nkey seed", Required: "always", Description: "the storage identity, which reads and writes the stores and publishes the frames"},
+		{Name: NATSTokenFileSetting, Type: "file", Default: "none", RuleText: "readable file holding the projected ServiceAccount token", Required: "always", Description: "the token every connection presents, as the storage or the answering identity's CONNECT user"},
 		{Name: HealthPortSetting, Type: "port", Default: strconv.Itoa(defaultHealthPort), RuleText: "decimal port 1 to 65535", Description: "the port of /healthz, /readyz and /metrics"},
 		{Name: ContextCapSetting, Type: "integer", Default: "none", RuleText: fmt.Sprintf("whole number from %d to %d", minContextCap, native.SessionContextsMaxIDs), Required: "always", Description: "the most contexts one session holds at once"},
-		{Name: ClockSkewSetting, Type: "duration", Default: defaultClockSkew.String(), RuleText: fmt.Sprintf("%s and below %s", duration(minClockSkew), maxClockSkew), Description: "S, the bound on each replica's clock against the NATS servers'"},
 		{Name: ReadBoundSetting, Type: "duration", Default: defaultReadBound.String(), RuleText: duration(minReadBound), Description: "D, the longest the reads of one request run before it answers and the library asks again"},
 		{Name: MaxQueueAgeSetting, Type: "duration", Default: defaultMaxQueueAge.String(), RuleText: duration(minMaxQueueAge), Description: "Q, the oldest a queued request may be when a replica takes it and still runs it"},
-		{Name: ResponseThresholdSetting, Type: "duration", Default: defaultResponseThreshold.String(), RuleText: fmt.Sprintf("%s, and above %s + 2 × %s + %s + %s", duration(minResponseThreshold), MaxQueueAgeSetting, ClockSkewSetting, ReadBoundSetting, answerMinute), Description: "R, the response threshold of the session export the store account renders"},
+		{Name: ResponseThresholdSetting, Type: "duration", Default: defaultResponseThreshold.String(), RuleText: fmt.Sprintf("%s, and above %s + 2 × %s + %s + %s", duration(minResponseThreshold), MaxQueueAgeSetting, contracts.ClockSkewBound, ReadBoundSetting, answerMinute), Description: "R, the response threshold of the session export the store account renders"},
 		{Name: PageBytesSetting, Type: "bytes", Default: "the stored-read page budget of one source at ENVOY_NOTIFICATIONS's source limit, read at start", RuleText: "positive whole number of bytes, at least that budget", Description: "the byte bound of one stored-read page"},
 		{Name: DrainLimitSetting, Type: "duration", Default: defaultDrainLimit.String(), RuleText: duration(minDrainLimit), Description: "how long a stop may take to answer the requests in flight"},
 		{Name: bus.SenderMessagesPerMinuteEnvVar, Type: "integer", Default: "unset, no limit", RuleText: fmt.Sprintf("whole number from 0 to %d; 0 or blank is no limit; above %d only beside a burst", bus.MaxSenderMessagesPerMinute, senderbudget.MaxBurst), Description: "the messages each sending session sends a minute"},
@@ -126,17 +117,14 @@ func Settings() []serviceboot.Setting {
 type Values struct {
 	// NATSURLs are the store account's servers, each as nats.go dials it.
 	NATSURLs []string
-	// AnswerCredentialsFile and StoreCredentialsFile name the files holding the two identities'
-	// user nkey seeds.
-	AnswerCredentialsFile string
-	StoreCredentialsFile  string
+	// NATSTokenFile names the file holding the projected token every connection presents.
+	NATSTokenFile string
 	// HealthPort is the port of /healthz, /readyz and /metrics.
 	HealthPort uint16
 	// ContextCap must fit the native mailbox's shared context-header bound.
 	ContextCap int
-	// ClockSkew is S, ReadBound D, MaxQueueAge Q and ResponseThreshold R, with
-	// Q + 2S + D + 1 minute below R.
-	ClockSkew         time.Duration
+	// ReadBound is D, MaxQueueAge Q and ResponseThreshold R, with Q + 2S + D + 1 minute below R,
+	// where S is contracts.ClockSkewBound.
 	ReadBound         time.Duration
 	MaxQueueAge       time.Duration
 	ResponseThreshold time.Duration
@@ -179,7 +167,6 @@ func ReadSettings(environ []string) (Values, error) {
 	}
 	v := Values{
 		HealthPort:        defaultHealthPort,
-		ClockSkew:         defaultClockSkew,
 		ReadBound:         defaultReadBound,
 		MaxQueueAge:       defaultMaxQueueAge,
 		ResponseThreshold: defaultResponseThreshold,
@@ -190,19 +177,14 @@ func ReadSettings(environ []string) (Values, error) {
 	if v.NATSURLs, err = readNATSURLs(set); err != nil {
 		return Values{}, err
 	}
-	for _, file := range []struct {
-		name string
-		into *string
-	}{{AnswerCredentialsFileSetting, &v.AnswerCredentialsFile}, {StoreCredentialsFileSetting, &v.StoreCredentialsFile}} {
-		path, ok := set[file.name]
-		if !ok {
-			return Values{}, fmt.Errorf("%s is required: name the file holding the identity's user nkey seed", file.name)
-		}
-		if err := checkSeedFile(file.name, path); err != nil {
-			return Values{}, err
-		}
-		*file.into = path
+	path, ok := set[NATSTokenFileSetting]
+	if !ok {
+		return Values{}, fmt.Errorf("%s is required: name the file holding the projected ServiceAccount token", NATSTokenFileSetting)
 	}
+	if err := checkTokenFile(path); err != nil {
+		return Values{}, err
+	}
+	v.NATSTokenFile = path
 	if raw, ok := set[HealthPortSetting]; ok {
 		if v.HealthPort, err = serviceboot.ParsePort(HealthPortSetting, raw); err != nil {
 			return Values{}, err
@@ -220,7 +202,6 @@ func ReadSettings(environ []string) (Values, error) {
 		minimum time.Duration
 		into    *time.Duration
 	}{
-		{ClockSkewSetting, minClockSkew, &v.ClockSkew},
 		{ReadBoundSetting, minReadBound, &v.ReadBound},
 		{MaxQueueAgeSetting, minMaxQueueAge, &v.MaxQueueAge},
 		{ResponseThresholdSetting, minResponseThreshold, &v.ResponseThreshold},
@@ -281,10 +262,8 @@ func (v Values) check() error {
 	switch {
 	case len(v.NATSURLs) == 0:
 		return fmt.Errorf("%s names no server", NATSURLsSetting)
-	case v.AnswerCredentialsFile == "":
-		return fmt.Errorf("%s is required", AnswerCredentialsFileSetting)
-	case v.StoreCredentialsFile == "":
-		return fmt.Errorf("%s is required", StoreCredentialsFileSetting)
+	case v.NATSTokenFile == "":
+		return fmt.Errorf("%s is required", NATSTokenFileSetting)
 	case v.HealthPort == 0:
 		return fmt.Errorf("invalid %s 0: want a port from 1 to 65535", HealthPortSetting)
 	case v.ContextCap < minContextCap:
@@ -311,7 +290,6 @@ func (v Values) check() error {
 		name           string
 		value, minimum time.Duration
 	}{
-		{ClockSkewSetting, v.ClockSkew, minClockSkew},
 		{ReadBoundSetting, v.ReadBound, minReadBound},
 		{MaxQueueAgeSetting, v.MaxQueueAge, minMaxQueueAge},
 		{ResponseThresholdSetting, v.ResponseThreshold, minResponseThreshold},
@@ -323,21 +301,18 @@ func (v Values) check() error {
 			return fmt.Errorf("invalid %s %s: want at least %s", d.name, d.value, d.minimum)
 		}
 	}
-	if v.ClockSkew >= maxClockSkew {
-		return fmt.Errorf("invalid %s %s: want below %s", ClockSkewSetting, v.ClockSkew, maxClockSkew)
-	}
 	// The age, from the endpoint's receipt, of the answer to a request a replica runs within these
 	// bounds: its wait in the queue, judged on two clocks each within S of the servers', its reads,
 	// and the minute in which the answer is published or given up. At R or more the session's
 	// import has dropped the reply mapping before such an answer is published.
-	age, ok := sumDurations(v.MaxQueueAge, v.ClockSkew, v.ClockSkew, v.ReadBound, answerMinute)
+	age, ok := sumDurations(v.MaxQueueAge, contracts.ClockSkewBound, contracts.ClockSkewBound, v.ReadBound, answerMinute)
 	if !ok {
-		return fmt.Errorf("%s (%s) + 2 × %s (%s) + %s (%s) + %s passes the longest Go duration, %s: no response threshold is above it",
-			MaxQueueAgeSetting, v.MaxQueueAge, ClockSkewSetting, v.ClockSkew, ReadBoundSetting, v.ReadBound, answerMinute, time.Duration(math.MaxInt64))
+		return fmt.Errorf("%s (%s) + 2 × the clock-skew bound (%s) + %s (%s) + %s passes the longest Go duration, %s: no response threshold is above it",
+			MaxQueueAgeSetting, v.MaxQueueAge, contracts.ClockSkewBound, ReadBoundSetting, v.ReadBound, answerMinute, time.Duration(math.MaxInt64))
 	}
 	if age >= v.ResponseThreshold {
-		return fmt.Errorf("%s (%s) + 2 × %s (%s) + %s (%s) + %s is %s, which is not below %s (%s): an answer within those bounds could come after the session export's response threshold",
-			MaxQueueAgeSetting, v.MaxQueueAge, ClockSkewSetting, v.ClockSkew, ReadBoundSetting, v.ReadBound, answerMinute, age, ResponseThresholdSetting, v.ResponseThreshold)
+		return fmt.Errorf("%s (%s) + 2 × the clock-skew bound (%s) + %s (%s) + %s is %s, which is not below %s (%s): an answer within those bounds could come after the session export's response threshold",
+			MaxQueueAgeSetting, v.MaxQueueAge, contracts.ClockSkewBound, ReadBoundSetting, v.ReadBound, answerMinute, age, ResponseThresholdSetting, v.ResponseThreshold)
 	}
 	if _, ok := operationBound(v.LandingWait); !ok {
 		return fmt.Errorf("invalid %s %s: a context operation's wait, %s beside two landing waits, passes the longest Go duration, %s",
@@ -403,25 +378,21 @@ func readNATSURLs(set map[string]string) ([]string, error) {
 	return urls, nil
 }
 
-// checkSeedFile refuses path, the value of setting name, unless it names a readable file holding
-// a user nkey seed, the credential the connection presents. A file that cannot be read is named by
-// the setting and the system's reason alone (redact.File), never by its path, which can be where a
-// person pasted the seed itself.
-func checkSeedFile(name, path string) error {
+// checkTokenFile refuses path, the value of NATSTokenFileSetting, unless it names a readable file
+// holding a token. A refusal names the setting and never the path, which can be where a person
+// pasted the token itself, and a file that cannot be read is named by the system's reason alone
+// (redact.File).
+func checkTokenFile(path string) error {
 	if path == "" {
-		return fmt.Errorf("%s is set but empty: name the file holding the identity's user nkey seed", name)
+		return fmt.Errorf("%s is set but empty: name the file holding the projected ServiceAccount token", NATSTokenFileSetting)
 	}
 	contents, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("%s names a file that cannot be read: %w", name, redact.File(err))
+		return fmt.Errorf("%s names a file that cannot be read: %w", NATSTokenFileSetting, redact.File(err))
 	}
 	defer clear(contents)
-	seed := bytes.TrimSpace(contents)
-	switch err := bus.CheckUserSeed(seed); {
-	case errors.Is(err, bus.ErrNoSeed):
-		return fmt.Errorf("%s names a file that holds no nkey seed", name)
-	case err != nil:
-		return fmt.Errorf("%s names a file whose nkey seed is not a user's", name)
+	if len(bytes.TrimSpace(contents)) == 0 {
+		return fmt.Errorf("%s names an empty file", NATSTokenFileSetting)
 	}
 	return nil
 }

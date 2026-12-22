@@ -57,6 +57,11 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A probe whose stored filter is no longer the one the relay last restarted on takes the full rewind instead, and so does one whose reads answer that the consumer, the stream or the stored message is gone or replaced; a read that fails without such an answer sends nothing and waits for the next pause time.
   Silence sends no consumer reset, ACK or NAK, and replies to a retained probe never invoke the old acker directly from the receipt callback.
   Before a full rewind at the acknowledgement floor, the relay honors any recorded NAK delay, retires the probe token, and acknowledges a recorded `done` only when the consumer incarnation, stream identity and exact stored message still match.
+  If that reply owes a take receipt, the relay publishes the receipt before acknowledging the matching frame.
+  The probe's read and receipt share one call deadline under the session lock.
+  A retryable receipt failure asks the consumer to redeliver after a delay.
+  The relay releases the session lock and waits from the end of that request before it rewinds.
+  A takeover and the session's reply compete for the probe's reply token after the role-claim read, so only one settles the delivery.
   Each rewind out of a probe logs one INFO line, `session relay ends its pause probe and restarts at the ack floor`, whose `cause` names why: `reply`, `definite_mismatch`, `filter_changed`, `wake_filter_changed`, `edge_withheld`, `role_taken_over` or `send_failed`.
   The consumer is deleted when the session deregisters (`DELETE /v1/sessions/<id>`), when the session reaper deletes its record (`session.SessionReaper.DeleteConsumer`), when a shared listener's sweep finds the session gone (`sessionConsumerSweep.pass`), or by name at the next sweep interval on each shared listener that has held the session consumers' grant and whose session cache saw another listener delete its record (`sessionDelivery.keepObserved`).
   A sweep pass runs only on the task holding its machine's durable binding, at `ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL` (5m by default), and tries at most 256 deletes.
@@ -1098,8 +1103,88 @@ which waits for the role's next live holder. The walk and the handover, the swee
 who holds the role from its claim record in the role bucket, never from the listener's copy of the
 claims: a walk reads the record before each copy and goes on only while it names the holder the walk
 forwards to, and a read that did not answer ends the walk as a failed one. Each forwarded copy
-carries `kept_at`, the Unix-millisecond time the listener kept it, so the holder can judge the
-message's age.
+carries `kept_at`, the Unix-millisecond time its message was first kept, so the holder can judge
+the message's age, and the forward's headers carry the same time (`Envoy-Keep-Since`,
+`bus.Keep.Since`): a takeover's copy of the frame keeps it, and a copy's keep window counts from
+it, not from the copy's own store time (`keptCopyStart`), so a message moved from holder to holder
+ends, with its dead letter, one window after its publish.
+
+A receipt tells a sender that a session of the role took its message: that the holder's session
+answered the frame done to the relay that sent it, which is the message delivered into that
+session. Neither the stream's acknowledgement of a forward nor the session consumer's ack floor is
+one: the first says the frame is on the holder's subject, and the relay acknowledges frames the
+session never receives - a frame it copies to the role's next holder because the role's claim names
+another session (`takeOverFrame`), one NATS refused as too large to relay (`passTooLarge`), and one
+an edge's relay socket withholds from its session, which it answers done with the header
+`Envoy-Relay-Withheld: true` (`relayHeaderWithheld`). None of them sends a receipt. The answer
+stays the word `done`, which a relay of an earlier release acknowledges as before; a relay socket
+of an earlier release sets no header, so during a roll a frame such a socket withholds still sends
+its receipt, until the roll ends. Only a sender that asked for receipts gets one: a Legion daemon's
+role publish under its own session, on the daemon's own broker token (`daemonSendsAsItself`), whose
+notice core reads them; the publish route marks its keep and its frames with `Envoy-Keep-Receipts`,
+and every later forward of the message, from a kept lane or of a takeover's copy, carries the
+mark. Each forward of such a message that Envoy tells its sender the end of
+(`bus.KeptCopySession`) - the publish route's own and the walk's - carries the receipt it owes in
+its headers (`owedReceipt`: `Envoy-Receipt-Id`, `-Key` and `-Role`): the id
+`envoy.receipt.<role>.<the forward's Nats-Msg-Id>`, which names the message and the holder, the
+key the sender gave the message, and the role. The relay that sends the frame to the holder's
+session sends the receipt when the session answers it done, before it acknowledges the frame
+(`settleOwedReceipt`), however long after the store that is: a stored envelope from source `envoy`
+on the daemon's report subject, `notifications.legion.<project>.reports`
+(`bus.LegionReportSubject`), under that id as its dedupe key and message id, so the stream holds
+one receipt for each message and holder however many relays send it, with `source_event_id`
+naming the message and `source_dedupe_key` the sender's key. Its text says when Envoy kept the
+message, for a frame from a kept lane, or when the stream stored it for that session, for a frame
+the publish route forwarded at once, and when the session took it. The dead letter of a copy whose
+sender asked for receipts goes to that report subject too, with the sender's key in
+`source_dedupe_key`; every other sender's dead letter stays on its agent subject and carries no
+key. A Legion daemon's notice core reads the report subject alone and maps each report to its
+notice by that key: a receipt ends the notice, and a dead letter ends its wait at that recipient,
+so the core decides its next step without reading the report's text. Who may write
+there is the trust boundary of the notice core's reports: a shared listener's grant publishes every
+project's report subject; an edge listener's grant publishes the report subject of each project it
+serves alone (`natsgrant.Edge`), beside that project's role subjects, so its relay's receipt of a
+frame its session answered done is stored, and an edge machine can write a report for its own
+projects' daemon notices only, as it can already message their roles; no session's grant publishes
+any (`natsgrant.Session`), and the publish route refuses it to every caller as it refuses the wake
+subjects (`bus.IsLegionReportSubject`). A host user its sessions share can write one too, the
+trust every wake subject already carries.
+A holder whose session never answers the frame sends no receipt; the takeover copies the frame to
+the role's kept lane, where the next holder's forward owes a receipt of its own, or the copy ends
+with its dead letter. A receipt the stream would refuse for good is not published, as a dead
+letter is not (`deadLetterRefusal`: a sender that is not one subject token names another session's
+subject, or none), and one the stream refused for good is not sent again; either is logged at
+ERROR and the frame acknowledged. A receipt that failed for a reason that can pass has the frame
+sent to the session again after its delay, so the session answers it done again, as at-least-once
+delivery allows (R4), and the receipt is sent again under the same id; at the frame's twentieth
+delivery (`relayReceiptDeliveries`) it is logged at WARN and the frame acknowledged.
+`envoy_role_receipts_total{result}` counts them: `stored`, `refused` and `not_stored`. A receipt
+itself wakes nobody: on the agent subject of a session with no record, or one whose consumer did
+not take it, it is acknowledged with no wake and no hand-off (`envoyReceipt`). A frame that no
+relay sends sends no receipt, and its sender's notice core moves it on at its own bound: a frame
+to a session whose record names no consumer delivery.
+
+A shared listener's relay sends a role frame only while the role's claim names its session: it
+reads the claim before it sends the frame (`takeOverFrame`), copies a frame whose claim names
+another session, or none, to the role's kept lane and acknowledges it, and gives back to the server
+a frame whose claim read or copy failed, neither sent nor acknowledged. An edge's relay reads no
+claim and sends every frame to its session: its grant publishes no kept lane, and nothing else
+reads the frames on its session's own subject, since a claim made through an edge listener, a
+release and a reap of a holder that went silent write no takeover record, so no takeover pass
+copied them. A frame it did not send would be lost. So a former holder on an edge can receive a
+role message after its role moved, under the message's one event id, which its host shows once:
+delivery there is at least once, never lost.
+
+A role send never answers 504 for a forward the stream may hold. A forward the stream stored past
+its fence (`roles.ForwardStoredTooLate`) is withdrawn (`withdrawLateForward`), and the send
+forwards the frame past the withdrawal to the role's holder as it resolves it then, in a window of
+its own, and answers that forward (`answeredLateForward`, `pastWithdrawn`), so the message reaches
+the role's holder; a shared relay of the former holder sends the withdrawn frame nothing, and an
+edge relay may send it to the former holder too (above). A send whose window
+ends after a forward went out and was not acknowledged answers 503 with code `maybe_stored`
+(`roleSend.unacknowledged`, `forwardMayHaveStored`); 504 `delivery_failed` is left for a send no
+forward of which could have stored the message: each refused by the stream, answered no-responders,
+or ended before its publish.
 
 On shutdown, the listener cancels every handover of a kept role lane. It waits for them within
 the existing HTTP shutdown budget before draining the role lane or the main client. A wait whose
@@ -1297,8 +1382,9 @@ conflict, the walk stores the expiry notice below, whatever the copy's age, with
 `Envoy-Keep-Key` value as its dedupe key and `keep_for`, the keep time it was kept for, which is
 how a reader of the notice tells its kind (`bus.KeptCopyExpiry.CopyKind`); the expired count
 names it `kept_by="dispatch_keep_for"`. A Legion daemon's copy with a keep time names the daemon's
-session as its sender, so it is a copy owed a dead letter, which goes to that session's agent
-subject, and never a notice on Dispatch's expiry lane. A publish that names a Dispatch post and
+session as its sender, so it is a copy owed a dead letter, which goes to the daemon's report
+subject, `notifications.legion.<project>.reports` (`daemonReports`), and never a notice on
+Dispatch's expiry lane. A publish that names a Dispatch post and
 asks for a keep time stays a copy of that post, kept for that time on that time's lane.
 
 Each frame the listener stores for a holder of a send with a keep time carries both headers: the

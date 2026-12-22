@@ -347,9 +347,9 @@ git_log=$(role_exec git --git-dir="$clone/.git" log -1 --format='%H %s' refs/rem
   fail "git log of origin/master in the clone, as role $role: $git_log"
 note "git log -1 origin/master → $git_log"
 # shellcheck disable=SC2016 # a jj template, not the shell's
-jj_log=$(role_exec sh -c "cd $clone && jj log --ignore-working-copy --no-graph --color=never -r 'master@origin' -T 'commit_id ++ \" \" ++ description.first_line() ++ \"\\n\"'" 2>&1) ||
-  fail "jj log of master@origin in the clone, as role $role: $jj_log"
-note "jj log -r master@origin → $jj_log"
+jj_log=$(role_exec jj -R "$clone" log --ignore-working-copy --no-graph --color=never -r 'remote_bookmarks(exact:"master", exact:"origin")' -T 'commit_id ++ " " ++ description.first_line() ++ "\n"' 2>&1) ||
+  fail "jj log of origin's master in the clone, as role $role: $jj_log"
+note "jj reads origin's master → $jj_log"
 [ "${git_log%% *}" = "${jj_log%% *}" ] || fail "git and jj read origin's master as ${git_log%% *} and ${jj_log%% *}"
 pass
 
@@ -373,10 +373,10 @@ other_branch=$(role_exec git -C "$clone" ls-remote --heads origin |
 named_fetch=$(role_exec jj -R "$clone" git fetch --branch "$other_branch" 2>&1) ||
   fail "jj git fetch --branch $other_branch as role $role: $named_fetch"
 # shellcheck disable=SC2016 # a jj template, not the shell's
-other_row=$(role_exec jj -R "$clone" --ignore-working-copy log --no-graph --color=never -r "$other_branch@origin" -T 'commit_id ++ "\n"' 2>&1) ||
-  fail "jj has no $other_branch@origin after its named fetch: $other_row"
+other_row=$(role_exec jj -R "$clone" --ignore-working-copy log --no-graph --color=never -r "exactly(remote_bookmarks(exact:\"${other_branch//\"/\\\"}\", exact:\"origin\"), 1)" -T 'commit_id ++ "\n"' 2>&1) ||
+  fail "jj has no $other_branch at origin after its named fetch: $other_row"
 note "jj git fetch --branch $other_branch: $(tr '\n' ' ' <<<"$named_fetch")"
-note "jj log -r $other_branch@origin: $(tr '\n' ' ' <<<"$other_row")"
+note "jj reads origin's $other_branch: $(tr '\n' ' ' <<<"$other_row")"
 pass
 
 begin cache-second-pod

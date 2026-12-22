@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -121,10 +122,11 @@ func pauseBeforeRetry(ctx context.Context) bool {
 // caller that answers for the forward needs: the publish route answers its sender with what the
 // forward did, and the kept lane's drain moves its cursor past the copy (walkKeptRole), where the
 // role lane hands the wait over and reports it later. The outcome is the stream's acknowledgement
-// that it stored the forward, nothing more: the holder answers no receipt and reads the stored
-// copy from its session consumer (startRoleForward). The forward carries ctx's values, the kept
-// lane's mark of a call made under the role's guard among them (bus.WithLockHeld), and none of its
-// cancellation or deadline: window bounds it.
+// that it stored the forward, nothing more: the holder reads the stored copy from its session
+// consumer (startRoleForward), and a receipt the forward owes its sender goes once the holder's
+// session answers the frame done to its relay (sessionRelays.settleOwedReceipt). The forward
+// carries ctx's values, the kept lane's mark of a call made under the role's guard among them
+// (bus.WithLockHeld), and none of its cancellation or deadline: window bounds it.
 func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, subject string, item contracts.Envelope, msgID string, window time.Duration, keep bus.Keep) (bus.StoredAck, error) {
 	wait, err := cfg.forwardRole(ctx, subject, item, msgID, window, keep)
 	if err != nil {
@@ -240,6 +242,11 @@ type roleSend struct {
 	// the message for the holder it went to (sendToRole), so a copy a later duplicate verdict names
 	// may be that forward's (heldCopy).
 	unanswered bool
+	// unacknowledged is the error of the send's last forward that went out and was not
+	// acknowledged (forwardMayHaveStored), judged by the holder it went to (shownForwardError), and
+	// nil while no forward of the send could have stored the message: the stream may store such a
+	// forward after the send's window ends, so that end answers maybe_stored (windowEnded).
+	unacknowledged error
 }
 
 // shownHolder is the holder this send's answers may name: result for a holder the scope shows and the
@@ -755,11 +762,12 @@ func (s *roleSend) deliveryFailed(message string) {
 }
 
 // timedOut answers the 504 of a send whose window ended with no forward the stream stored for its
-// holder, recorded delivery_failed (deliveryFailed). A 504 costs its sender one whether or not a
-// forward went out, so also when the window ended before the first forward, or on resolutions that
-// failed or found the holder not live: the limit holds a 504 to be the answer after which the
-// listener cannot say whether it stored the message, and does not tell a 504 that forwarded
-// nothing from the rest.
+// holder and none that may have stored it (windowEnded), recorded delivery_failed
+// (deliveryFailed): every forward nothing took (forwardMayHaveStored), or none at all. A 504 costs
+// its sender one whether or not a forward went out, so also when the window ended before the first
+// forward, or on resolutions that failed or found the holder not live: the limit holds a 504 to be
+// the answer after which the listener cannot say whether it stored the message, and does not tell a
+// 504 that forwarded nothing from the rest.
 func (s *roleSend) timedOut() {
 	s.record.charge.stored()
 	s.deliveryFailed(fmt.Sprintf("role %s: event %s was not stored for its holder %s within %s (%s)",
@@ -769,14 +777,15 @@ func (s *roleSend) timedOut() {
 // maybeStored answers a send whose forward the stream may yet hold for its holder, with err: the
 // 503 with Retry-After and listenerwire.CodeMaybeStored the send and publish routes give a request
 // that may have been stored (writeBusUnavailable), never a 504 that would tell its sender nothing
-// was stored. Three ends give it, and none marks the charge here, since the forward that may have
+// was stored. Four ends give it, and none marks the charge here, since the forward that may have
 // stored the message marked it (sendToRole):
 //   - The window ended after the send's last forward ended while an earlier forward under the
 //     same Nats-Msg-Id was still in process (earlierAttemptInProcess, windowEnded), answered under
-//     earlierAttemptInProcessPrefix and recorded earlier_attempt_in_process, where a send whose
-//     window ends otherwise is the 504 (timedOut). err is the error as sendToRole kept it, already
-//     judged by the holder its forward went to (shownForwardError), so a holder the send resolved
-//     since judges nothing.
+//     earlierAttemptInProcessPrefix and recorded earlier_attempt_in_process. err is the error as
+//     sendToRole kept it, already judged by the holder its forward went to (shownForwardError), so
+//     a holder the send resolved since judges nothing.
+//   - The window ended after a forward went out and the stream did not acknowledge it
+//     (roleSend.unacknowledged, windowEnded): the stream may store it after the answer.
 //   - A forward stored past its fence by the listener's clock that could not be read back
 //     (answeredLateForward).
 //   - A late forward the listener cannot confirm (errLateFrameUnsettled), recorded as
@@ -788,14 +797,38 @@ func (s *roleSend) maybeStored(err error) {
 }
 
 // windowEnded answers a send whose window ended with no forward the stream stored for its holder:
-// maybeStored when its last forward ended in process (inProcess, that forward's error), and the
-// 504 (timedOut) otherwise.
+// maybeStored when its last forward ended in process (inProcess, that forward's error) or when a
+// forward of it went out unacknowledged (unacknowledged), and the 504 (timedOut) otherwise.
 func (s *roleSend) windowEnded(inProcess error) {
-	if inProcess != nil {
+	switch {
+	case inProcess != nil:
 		s.maybeStored(inProcess)
-		return
+	case s.unacknowledged != nil:
+		s.maybeStored(fmt.Errorf("%w: role %s: event %s may be stored for its holder %s: a forward went out within %s and the stream did not acknowledge it: %w",
+			bus.ErrUnacknowledged, s.role, s.item.EventID, cmp.Or(s.shown.Holder, "(none)"), publishDeliveryWindow, s.unacknowledged))
+	default:
+		s.timedOut()
 	}
-	s.timedOut()
+}
+
+// forwardMayHaveStored reports whether err, a role forward's failure that is no refusal
+// (forwardRefused), leaves the stream possibly holding the forward, as the bus's own rule for a
+// send with no answer reads it (sendUnanswered): every failure but the server's no-responders
+// answer (nothing took it), the stream's own error answer, which stored nothing, a window that
+// ended before the publish was made (bus.ErrWindowEndedBeforePublish), a publish refused while NATS
+// reconnects (bus.ErrReconnecting), which the client holds no buffer for, and a request the bus
+// refused unsent (bus.RequestUnsent), its connection lost before anything of it left. An
+// acknowledgement that did not come before the deadline, or a request lost with its connection
+// after its send, may have been stored. An earlier forward still in process is its caller's case
+// before this one (earlierAttemptInProcess).
+func forwardMayHaveStored(err error) bool {
+	var answered *nats.APIError
+	switch {
+	case errors.Is(err, nats.ErrNoResponders), errors.Is(err, bus.ErrWindowEndedBeforePublish), errors.Is(err, bus.ErrReconnecting),
+		bus.RequestUnsent(err), errors.As(err, &answered):
+		return false
+	}
+	return true
 }
 
 // settledBeforeForward judges the message to a holder the send has not checked yet, whose session
@@ -956,6 +989,10 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 	// forward under its Nats-Msg-Id was still in process, and nil otherwise (windowEnded).
 	var inProcess error
 	past := pastWithdrawn{keep: retention}
+	// pastLate is set once a forward of this send was stored past its fence and withdrawn, and
+	// the send went on past it in a window of its own (answeredLateForward): a second such store
+	// is the 503 maybe_stored.
+	pastLate := false
 	for pass := 0; ; pass++ {
 		if pass > 0 || !sessionIsLive(first.HolderState) || roles.ResolutionTooOld(resolvedAt, d.delivery.now()) {
 			resolvedAt = d.delivery.now()
@@ -995,11 +1032,47 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 			// epoch of the claim this pass's resolution read.
 			attempt, msgID := past.forward(forwarded, send.holder, subject)
 			stampClaimEpoch(&attempt, send.holderEpoch)
-			ack, err := d.delivery.forwardAndWait(ctx, subject, attempt, msgID, window, past.keep)
+			// A send whose sender asked for receipts owes it one once the holder's session answers
+			// the frame done to its relay (owedReceipt, settleOwedReceipt): the 200 this
+			// route answers says the frame is on the holder's subject, not that the session read
+			// it. A withdrawn frame's forward again carries the receipt its stored frame owed
+			// (past.keep), under the same id.
+			keep := past.keep
+			if past.msgID == "" && send.keep {
+				keep.Receipt = owedReceipt(role, msgID, sendersKey(item.DedupeKey), send.item, retention)
+			}
+			ack, err := d.delivery.forwardAndWait(ctx, subject, attempt, msgID, window, keep)
 			if err == nil {
 				send.record.charge.stored()
-				if send.answeredLateForward(ctx, resolvedAt, attempt, ack) {
+				answered, withdrawn := send.answeredLateForward(ctx, resolvedAt, attempt, msgID, ack)
+				if answered {
 					return
+				}
+				if withdrawn != nil {
+					if pastLate {
+						// A second late store: the forward past the first withdrawal was itself
+						// stored past its fence and withdrawn, so the send says what it knows.
+						send.maybeStored(fmt.Errorf("%w: role %s: event %s was stored late for its holder %s twice, and both were withdrawn",
+							errLateFrameUnsettled, role, item.EventID, cmp.Or(send.shown.Holder, "(none)")))
+						return
+					}
+					// The send's window ended under the late store. The forward past the
+					// withdrawal to the role's holder, resolved again now, gets one window of its
+					// own (publishDeliveryWindow, on the routes' clock), so the message reaches
+					// the role's one holder and the send answers that forward, not the 504.
+					pastLate = true
+					past = *withdrawn
+					fresh, cancelFresh := d.clk().WithTimeout(context.WithoutCancel(send.ctx), publishDeliveryWindow)
+					defer cancelFresh()
+					var cancelShown context.CancelFunc
+					ctx, cancelShown = clock.WithShownDeadline(fresh)
+					defer cancelShown()
+					// The send's own reads - the holder its 200 names (shownHolder), the
+					// hand-off of a send no holder took (noHolder, keptLaneRefusal) and the
+					// missed confirmation (missConfirmed) - run in the fresh window too: the
+					// first one has ended by now.
+					send.ctx = ctx
+					continue
 				}
 				held := attempt
 				if ack.Duplicate {
@@ -1048,6 +1121,10 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 			inProcess = nil
 			if earlierAttemptInProcess(err) {
 				inProcess = send.shownForwardError("edge listener's role send ended while an earlier forward was in process; its answer names no holder", err)
+			} else if forwardMayHaveStored(err) {
+				// The stream may store this forward after the send answers, so a window that
+				// ends now is the 503 maybe_stored (windowEnded), not the 504.
+				send.unacknowledged = send.shownForwardError("edge listener's role forward went unacknowledged; its answer names no holder", err)
 			}
 		}
 		// Any resolution not answered above (a holder past the live window, which keeps its

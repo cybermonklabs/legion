@@ -52,12 +52,20 @@ const (
 // catchupRequestsDuplicates is CatchupRequestsStream's duplicate window. It covers a request from
 // its store to its acknowledgement, the bound R1 sets on the age of its answer: the longest queue
 // wait Q, 5 minutes by default, measured on the endpoint's clock and judged on a replica's, each
-// within the clock skew S of the NATS servers, so 2S, 10 minutes; the longest run of its reads D, 5
-// minutes by default; and the minute after its reads in which the replica publishes its answer or
-// gives it up. 5 + 10 + 5 + 1 = 21 minutes, rounded up to the next five minutes, is 25 minutes. A
-// store of the same request id inside it is answered as a duplicate, so a retried store of an
-// attempt the service has already run stores nothing.
+// within the clock-skew bound S of the NATS servers, contracts.ClockSkewBound's 5 minutes, so 2S,
+// 10 minutes; the longest run of its reads D, 5 minutes by default; and the minute after its reads
+// in which the replica publishes its answer or gives it up. 5 + 10 + 5 + 1 = 21 minutes, rounded up
+// to the next five minutes, is 25 minutes. A store of the same request id inside it is answered as
+// a duplicate, so a retried store of an attempt the service has already run stores nothing.
 const catchupRequestsDuplicates = 25 * time.Minute
+
+// catchupRequestsMaxAge is the longest CatchupRequestsStream keeps a request. A request that no
+// replica takes, such as one a consumer's next-record lookup passes over while the stream's leader
+// reads it whole, holds its context's one-message subject, which refuses every later attempt of
+// that context until the request leaves; the age frees it. It stays above
+// catchupRequestsDuplicates, so a retried store inside the duplicate window still finds the first
+// one and is answered as a duplicate rather than stored again.
+const catchupRequestsMaxAge = time.Hour
 
 // CatchupRequestsAckWait is the durable's acknowledgement wait, and the longest the catch-up
 // service starts under: a running replica sends an in-progress acknowledgement at least every
@@ -102,6 +110,7 @@ func CatchupRequestsFixedSettings(replicas int) Store {
 			MaxMsgsPerSubject:    1,
 			DiscardNewPerSubject: true,
 			Duplicates:           catchupRequestsDuplicates,
+			MaxAge:               catchupRequestsMaxAge,
 		},
 		Consumers: []Consumer{{
 			Config: nats.ConsumerConfig{

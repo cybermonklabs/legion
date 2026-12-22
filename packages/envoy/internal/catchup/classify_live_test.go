@@ -3,7 +3,9 @@
 package catchup_test
 
 import (
+	"context"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -21,11 +23,11 @@ func TestResolveReadsItsEvidenceFromTheClusterForAFirstPair(t *testing.T) {
 }
 
 func TestResolveReadsItsEvidenceFromTheClusterForALaterPair(t *testing.T) {
-	resolveReadsItsEvidence(t, laterPairResolutionCases)
+	resolveReadsItsEvidence(t, slices.Concat(laterPairResolutionCases, laterPairEvidenceCases))
 }
 
 func TestResolveReadsItsEvidenceFromTheClusterForAnUnavailableCase(t *testing.T) {
-	resolveReadsItsEvidence(t, unavailableResolutionCases)
+	resolveReadsItsEvidence(t, slices.Concat(unavailableResolutionCases, unavailableEvidenceCases))
 }
 
 func TestResolveReadsItsEvidenceFromTheClusterForAnUnknownCase(t *testing.T) {
@@ -34,15 +36,29 @@ func TestResolveReadsItsEvidenceFromTheClusterForAnUnknownCase(t *testing.T) {
 
 // resolveReadsItsEvidence fails t unless the resolver, reading its evidence from the cluster on a
 // replica's own connections, gives each resolution case of cases the outcome, row and pair its
-// fixture names.
+// fixture names, under the evidence hook and the read seam the fixture sets.
 func resolveReadsItsEvidence(t *testing.T, cases []resolutionCase) {
 	for _, row := range cases {
 		t.Run(row.name, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			state := row.build(t, r)
-			a := r.start("resolver", 2, recoveryReplicaConfig())
+			if row.name == "28 empty source" {
+				emptySourceDecidesTheNextRead(t, r, state)
+				return
+			}
+			config := recoveryReplicaConfig()
+			config.hooks.EvidenceFirstRecord = state.firstRecord
+			a := r.start("resolver", 2, config)
+			if state.missed != nil {
+				missed, _ := missPinnedReads(t, a, state.missed)
+				defer func() {
+					if missed.Load() == 0 {
+						t.Errorf("no read of %s answered no message", row.name)
+					}
+				}()
+			}
 			if row.name == "24h partial head-subject read" {
-				held := a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj"`)
+				held := a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":"`+state.c.contextSubject()+`"`)
 				defer held.Release()
 				done := make(chan asked[contextstate.Resolution], 1)
 				go func() {
@@ -58,7 +74,7 @@ func resolveReadsItsEvidence(t *testing.T, cases []resolutionCase) {
 				return
 			}
 			if row.name == "24h restore across the reads" {
-				scan := a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj"`)
+				scan := a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":"`+state.c.contextSubject()+`"`)
 				defer scan.Release()
 				done := make(chan asked[contextstate.Resolution], 1)
 				go func() {
@@ -86,6 +102,42 @@ func resolveReadsItsEvidence(t *testing.T, cases []resolutionCase) {
 				t.Fatalf("cluster resolution = %+v (%s); want %+v", got.CatchupResolutionResult, got.Cause, state.want.CatchupResolutionResult)
 			}
 		})
+	}
+}
+
+// emptySourceDecidesTheNextRead fails t unless, over a registration with neither a witness nor a
+// birth pair whose records have all expired, so that the bucket's source holds no record, a
+// classification finds no first current record of the source and answers unavailable by the
+// resolver's sixth row while its landing wait stores h.sync, and the next resolution finds that
+// sync as the source's first current record and answers unknown by the fifth row's fourth way.
+func emptySourceDecidesTheNextRead(t *testing.T, r *rig, state resolutionState) {
+	t.Helper()
+	found := make(chan uint64, 8)
+	config := recoveryReplicaConfig()
+	config.hooks.EvidenceSourceFirst = func(_ context.Context, revision uint64) (uint64, error) {
+		found <- revision
+		return revision, nil
+	}
+	a := r.start("resolver", 2, config)
+	c := state.c
+	before := syncPut(t, r)
+	class, err := catchup.ClassifyForTest(testnats.Context(t), a.service, c.sid, c.ctx)
+	if err != nil || class.Kind != catchup.ClassUnavailable || !reflect.DeepEqual(class.Resolution.CatchupResolutionResult, state.want.CatchupResolutionResult) {
+		t.Fatalf("the classification over the empty source = %+v (%s), %v; want unavailable by the resolution %+v", class, class.Resolution.Cause, err, state.want.CatchupResolutionResult)
+	}
+	if first := testwait.Receive(t, "the classification's read of the source", found); first != 0 {
+		t.Fatalf("the classification found the source's first current record at %d, want none", first)
+	}
+	synced := syncPut(t, r)
+	if synced <= before {
+		t.Fatalf("the classification's landing wait stored no h.sync: its revision is %d, as before", synced)
+	}
+	got, err := catchup.ResolveForTest(testnats.Context(t), a.service, c.sid, c.ctx)
+	if err != nil || !reflect.DeepEqual(got.CatchupResolutionResult, resolutionWant(5, listenerwire.CatchupResolutionUnknown, 0, "").CatchupResolutionResult) {
+		t.Fatalf("the read after the sync = %+v (%s), %v; want unknown by the fifth row", got.CatchupResolutionResult, got.Cause, err)
+	}
+	if first := testwait.Receive(t, "the next read of the source", found); first != synced {
+		t.Fatalf("the next read found the source's first current record at %d, want the sync at %d", first, synced)
 	}
 }
 
@@ -130,7 +182,10 @@ func TestClassifyReadsEachRowFromTheClustersOwnState(t *testing.T) {
 		name string
 		kind catchup.ClassKind
 		row  int
-	}{{"failed history", catchup.ClassUnavailable, 1}, {"lost", catchup.ClassUnknown, 2}, {"creation", catchup.ClassUnknown, 3}, {"unreached registration", catchup.ClassUnknown, 4}, {"fallback retirement", catchup.ClassUnknown, 5}, {"expired retirement", catchup.ClassUnknown, 6}, {"retirement", catchup.ClassRetired, 7}, {"registration", catchup.ClassRegistered, 8}} {
+	}{{"failed history", catchup.ClassUnavailable, 1}, {"lost", catchup.ClassUnknown, 2}, {"creation", catchup.ClassUnknown, 3}, {"unreached registration", catchup.ClassUnknown, 4}, {"fourth-way retirement", catchup.ClassUnknown, 4}, {"expired retirement", catchup.ClassUnknown, 6}, {"retirement", catchup.ClassRetired, 7}, {"registration", catchup.ClassRegistered, 8}} {
+		// The fourth-way retirement repeats a registration with neither a witness nor a birth pair,
+		// whose records have expired before a later sync.
+		fourthWay := row.name == "fourth-way retirement"
 		t.Run(row.name, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			c := r.contextOf(1, rigSession, 0)
@@ -139,7 +194,7 @@ func TestClassifyReadsEachRowFromTheClustersOwnState(t *testing.T) {
 			v.Registration.Identity.Revision, v.Change.Identity.Revision = new(revision), new(revision)
 			v.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: seq, Stream: r.writer.RegistrationStream()}
 			v.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: v.Registration.Identity, ContextRetirementPair: native.ContextRetirementPair{Seq: seq, Stream: v.Registration.Stream}}
-			if row.row >= 5 && row.row <= 7 {
+			if row.row >= 6 && row.row <= 7 || fourthWay {
 				v.Status = listenerwire.CatchupStatusRetired
 				v.Change.Kind = listenerwire.CatchupChangeRetirement
 				v.Change.ID = newChangeID()
@@ -148,11 +203,11 @@ func TestClassifyReadsEachRowFromTheClustersOwnState(t *testing.T) {
 			if row.row == 2 {
 				v.Lost = "kept"
 			}
-			if row.row == 4 {
+			if row.row == 4 && !fourthWay {
 				v.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: seq, Stream: resolutionStream(t, "archive")}
 				v.Registration.Witness = nil
 			}
-			if row.row == 5 {
+			if fourthWay {
 				v.Registration.ContextRetirementPair, v.Registration.Witness = nil, nil
 			}
 			if row.row == 3 {
@@ -161,8 +216,11 @@ func TestClassifyReadsEachRowFromTheClustersOwnState(t *testing.T) {
 				revision = r.writer.WriteHead(c.sid, c.ctx, v, revision)
 			}
 			last := r.writer.Landed(c.sid, c.ctx, revision)
-			if row.row == 4 || row.row == 5 || row.row == 6 {
+			if row.row == 4 || row.row == 6 {
 				(resolutionState{c: c, expireThrough: last}).expireRecords(t, r)
+			}
+			if fourthWay {
+				landSync(t, r)
 			}
 			if row.row == 1 {
 				config := r.streamInfo(bus.Stream).Config

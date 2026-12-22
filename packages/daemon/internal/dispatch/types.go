@@ -256,6 +256,10 @@ type StepWrite struct {
 	Result     *string    `json:"result,omitempty"`
 	ReturnedTo *int       `json:"returned_to,omitempty"`
 	Report     *string    `json:"report,omitempty"`
+	// StepPullRequest is the pull request the run worked on, `repo` and `pull_request`, left out
+	// together where the write names none. A Dispatch before the two members refuses no write over
+	// them: it takes no key it does not know and drops it.
+	*StepPullRequest
 }
 
 // identity is w's identity fields alone, every field the write may not know left out: the body a
@@ -292,6 +296,13 @@ type PlanRating struct {
 type StepExperiment struct {
 	Experiment string `json:"experiment"`
 	Variant    string `json:"variant"`
+}
+
+// StepPullRequest is the pull request a step's run worked on, as the record's step route takes it:
+// the repository, owner/name, and its number from 1, both written or neither.
+type StepPullRequest struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"pull_request"`
 }
 
 // StepCommits is what the record's commits route takes beside the run's identity

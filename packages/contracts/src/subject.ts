@@ -4,6 +4,29 @@ import { sha256Hex } from "./sha256";
 export const AGENT_TOPIC_PREFIX = "notifications.agent." as const;
 export const ROLE_TOPIC_PREFIX = "notifications.role." as const;
 
+/** Literal namespaces that may omit `notifications.` in a subscription or unsubscription. */
+export const SHORT_TOPIC_NAMESPACES = [
+  "github",
+  "dispatch",
+  "agent",
+  "role",
+  "team",
+  "slack",
+  "legion",
+  "ghostwispr",
+  "whatsapp",
+  "envoy",
+] as const;
+
+const SHORT_TOPIC_NAMESPACE_SET = new Set<string>(SHORT_TOPIC_NAMESPACES);
+
+/** Use the listener's spelling before local follow filtering and warning matching. */
+export function normalizeSubscriptionTopic(topic: string): string {
+  const dot = topic.indexOf(".");
+  const first = dot === -1 ? topic : topic.slice(0, dot);
+  return SHORT_TOPIC_NAMESPACE_SET.has(first) ? `notifications.${topic}` : topic;
+}
+
 /**
  * The project token of a message name that belongs to no project: an agent message or a role
  * lane outside every project, such as a lead role's. A project key matches `PROJECT_KEY_PATTERN`

@@ -10,8 +10,6 @@ package catchuptest
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,10 +44,11 @@ const UnboundedSoftLimit = 1 << 50
 //     identity under the metadata key envoy_stream_id.
 //   - ENVOY_NOTIFICATIONS, a test fixture of the listener's stream: the subjects the stream carries
 //     today (bus.StreamCarriedSubjects) and the native families the parent design stores in it
-//     (context, authority and dead-letter records, the copy fences, the agent-input cut and the
-//     partition owners' retirement requests), with its identity under the same key, and no
-//     max_msg_size, so its source limit is the server's max_payload; and its durable
-//     catchup-retirements, as topology declares it and storage provisions it.
+//     (context, authority and dead-letter records, the copy fences, the agent-input cut, the
+//     partition owners' retirement requests, and catch-up's confirmation record and witness), with
+//     its identity under the same key, and no max_msg_size, so its source limit is the server's
+//     max_payload; and its durable catchup-retirements, as topology declares it and storage
+//     provisions it.
 //   - envoy_context_records, a test fixture of storage's bucket: one version for each key, no age
 //     limit and per-message TTLs for its deletion markers, as nats.go makes a bucket's stream, and
 //     its identity under the same key; its head keys and h.sync reach ENVOY_NOTIFICATIONS through
@@ -67,6 +66,8 @@ func Stores() []topology.Store {
 		native.CopyFencePrefix+">",
 		native.DeadLetterPrefix+">",
 		native.AgentInputCutSubject,
+		native.CatchupVisibilitySubject,
+		native.CatchupWitnessSubject,
 		topology.CatchupRetirementsSubjects,
 	)
 	return []topology.Store{
@@ -223,28 +224,20 @@ func EndpointSubjects() []string {
 	)
 }
 
-// Environ is the catch-up program's environment for cluster: the URL of each of its members, a
-// file holding each of the answering and the storage users' seeds, the context cap ContextCap, and
-// an admission of ENVOY_NOTIFICATIONS that refuses no write (UnboundedSoftLimit), then each
-// name=value of extra, whose entry for a name wins over one before it (catchup.ReadSettings).
+// Environ is the catch-up program's environment for cluster: the URL of each of its members, the
+// file holding the cluster's token, which its callout admits as either catch-up kind
+// (testnats.CatchupCluster.TokenFile), the context cap ContextCap, and an admission of
+// ENVOY_NOTIFICATIONS that refuses no write (UnboundedSoftLimit), then each name=value of extra,
+// whose entry for a name wins over one before it (catchup.ReadSettings).
 func Environ(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) []string {
 	t.Helper()
 	urls := make([]string, len(cluster.Servers))
 	for i, server := range cluster.Servers {
 		urls[i] = server.URL()
 	}
-	dir := t.TempDir()
-	seedFile := func(name, seed string) string {
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(seed+"\n"), 0o600); err != nil {
-			t.Fatalf("write the %s seed file: %v", name, err)
-		}
-		return path
-	}
 	environ := []string{
 		catchup.NATSURLsSetting + "=" + strings.Join(urls, ","),
-		catchup.AnswerCredentialsFileSetting + "=" + seedFile("answer", cluster.Answerer.Seed),
-		catchup.StoreCredentialsFileSetting + "=" + seedFile("store", cluster.Storage.Seed),
+		catchup.NATSTokenFileSetting + "=" + cluster.TokenFile(),
 		catchup.ContextCapSetting + "=" + strconv.Itoa(ContextCap),
 		catchup.NotificationsSoftLimitSetting + "=" + strconv.FormatUint(UnboundedSoftLimit, 10),
 		catchup.ReadingAgeSetting + "=" + time.Hour.String(),

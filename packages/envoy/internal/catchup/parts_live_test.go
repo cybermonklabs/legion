@@ -117,7 +117,8 @@ func TestAPartRequestWritesTheCreationRecordAndItsManifestTakesTheChallenge(t *t
 	steps := make(chan string, 8)
 	var copying sync.Mutex
 	copies, sends := map[string]int{}, map[string]int{}
-	a := r.start("a", 0, replicaConfig{env: []string{catchup.ClockSkewSetting + "=0s"}, hooks: catchup.Hooks{
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{
+		ClockSkew: new(time.Duration),
 		BucketWriting: func(_ context.Context, subject string) {
 			copying.Lock()
 			defer copying.Unlock()
@@ -254,8 +255,8 @@ func forgetContextKey(t *testing.T, r *rig, subject string) {
 
 func TestMultipartRegistrationReplaysBeforeReadingCollectedParts(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	r.start("a", 0, replicaConfig{env: []string{catchup.ClockSkewSetting + "=0s"}})
-	r.start("b", 1, replicaConfig{env: []string{catchup.ClockSkewSetting + "=0s"}})
+	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}})
+	r.start("b", 1, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}})
 	c, parts := wideContext(t, r)
 	challengedChange := newChangeID()
 	stageRegistration(c, challengedChange, parts)
@@ -305,7 +306,7 @@ func TestMultipartRegistrationReplaysBeforeReadingCollectedParts(t *testing.T) {
 
 func TestTheLargestRegistrationInPartsCommitsAllTopicsAndAuthorityParts(t *testing.T) {
 	r := newRig(t, rigConfig{storeRoom: 24 << 20})
-	r.start("a", 0, replicaConfig{env: []string{catchup.ClockSkewSetting + "=0s"}})
+	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}})
 	c, parts := wideContext(t, r)
 	topics := make([]string, 256)
 	for i := range topics {

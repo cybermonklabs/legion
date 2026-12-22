@@ -1,4 +1,5 @@
-// Package envoybus provides Envoy's public bus operations for document rooms.
+// Package envoybus provides Envoy's public bus operations: document rooms, and Dispatch's read of
+// catch-up's `served` key.
 //
 // Rooms seals every message under the caller's keys. The first key seals, and
 // any key can open, so callers can rotate keys without stopping room traffic.
@@ -43,4 +44,11 @@
 //
 // A subscription's drop function must return at once. It runs on the goroutine
 // that forwards messages from the receive channel to the handler queue.
+//
+// CatchupServedReader.Read answers CatchupServedPresent only for catch-up's own marker on its
+// served key: a put that holds the expectation catch-up's conditional store sent, exactly one value
+// of each header the direct get adds, naming the bucket's stream and the key, no source and no
+// status, and a body in the marker's form. A missing key and a delete or purge marker answer
+// CatchupServedAbsent, and every other answer is an error, so a record the server wrote itself, or
+// a put sent with no expectation, is never served.
 package envoybus

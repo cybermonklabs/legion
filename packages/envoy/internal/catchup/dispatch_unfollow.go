@@ -28,11 +28,13 @@ type dispatchContext struct {
 
 // serveDispatchUnfollow is Dispatch's removal of a session's follow,
 // envoy.catchup.v1.unfollow.dispatch.<identity>, whose reply the endpoint check holds to Dispatch's
-// reply family of that identity, and whose body the codec has already decoded whole: a sid of the
-// native path, one to 16 topics, a session asker that is the sid. It reads every head key of the
-// session at the bucket's stream leader (sessionHeads) and, for each context, the change id derived
-// from Dispatch's change and the context (listenerwire.CatchupDispatchUnfollowChangeID), in the
-// head's newest change and among the head subject's records, before any commit: a found change
+// reply family of that identity, and whose body the codec has already decoded whole: a sid within
+// listenerwire.ValidCatchupDispatchSessionID's bounds, one to 16 topics, a session asker that is the
+// sid. A sid that fails the native session-id rule is refused not_native before any read: a '*' or
+// '>' in it would widen the read of its heads to other sessions' heads. It reads every head key of
+// the session at the bucket's stream leader (sessionHeads) and, for each context, the change id
+// derived from Dispatch's change and the context (listenerwire.CatchupDispatchUnfollowChangeID), in
+// the head's newest change and among the head subject's records, before any commit: a found change
 // that is not an unfollow of named forms only, each left unfollowed, refuses the request
 // bad_request. Each context that holds its derived change counts once that change has landed; each
 // other context whose head follows a form of a named topic (contracts.TopicForms) commits the
@@ -49,6 +51,10 @@ func (s *Service) serveDispatchUnfollow(ctx context.Context, req *bus.ServiceReq
 	unavailable := func(cause string, err error) (listenerwire.CatchupDispatchUnfollowAnswer, bool) {
 		s.logger.Warn("catch-up answers Dispatch's removal unavailable: "+cause, "identity", identity, "session", request.SessionID, "change", request.Change, "error", err)
 		return refuse(unavailableRefusal())
+	}
+	if !native.ValidNativeSessionID(request.SessionID) {
+		s.logger.Warn("catch-up refuses Dispatch's removal of a session that is not native", "identity", identity, "session", request.SessionID, "change", request.Change)
+		return refuse(&listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalNotNative})
 	}
 	named, err := namedForms(request.Topics)
 	if err != nil {

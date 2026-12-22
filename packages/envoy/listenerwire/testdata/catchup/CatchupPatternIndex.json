@@ -1,0 +1,111 @@
+{
+  "description": "The value of a topic text's pattern index key w.<ckey>.<topic> in envoy_context_records: the sid, 0x0A, the ctx, 0x0A and the topic's text. bytes is the value in standard base64. A refused row's key names its value's own ckey and topic digest wherever the row tests another rule, so that only that rule refuses it.",
+  "type": "CatchupPatternIndex",
+  "valid": [
+    {
+      "name": "a context following a topic with *",
+      "key": "w.80d6b9fcdc0936326b088444876a399dc53d569aed1571832936a9ca9bf4261e.b1ba1567e7c764a8422d2489970d2631dd1bdb29914c5ac57627f1374dab0ded",
+      "bytes": "c2VzX2EKMTY2MWRiMzc4NTJiM2JiMDgzN2U1YjNhYmVjNWY0ODNiYzg3YWExOWVhNmJmZDI1OWYzYTY2ZDEyYTQzMmI3Mwpub3RpZmljYXRpb25zLmdpdGh1Yi5hY21lLioucHIuPg==",
+      "sid": "ses_a",
+      "ctx": "1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73",
+      "topic": "notifications.github.acme.*.pr.>"
+    },
+    {
+      "name": "a topic of characters past ASCII",
+      "key": "w.80d6b9fcdc0936326b088444876a399dc53d569aed1571832936a9ca9bf4261e.ff7052776fa295052564e526c38f5dca2ecd11361fec5bb8f36ec9ec8cd59277",
+      "bytes": "c2VzX2EKMTY2MWRiMzc4NTJiM2JiMDgzN2U1YjNhYmVjNWY0ODNiYzg3YWExOWVhNmJmZDI1OWYzYTY2ZDEyYTQzMmI3Mwpub3RpZmljYXRpb25zLmFnZW50LklORlJBLnPDqXNfw6Twn5iALio=",
+      "sid": "ses_a",
+      "ctx": "1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73",
+      "topic": "notifications.agent.INFRA.sés_ä😀.*"
+    }
+  ],
+  "refused": [
+    {
+      "name": "a follower index key",
+      "key": "f.b1ba1567e7c764a8422d2489970d2631dd1bdb29914c5ac57627f1374dab0ded.80d6b9fcdc0936326b088444876a399dc53d569aed1571832936a9ca9bf4261e",
+      "bytes": "c2VzX2EKMTY2MWRiMzc4NTJiM2JiMDgzN2U1YjNhYmVjNWY0ODNiYzg3YWExOWVhNmJmZDI1OWYzYTY2ZDEyYTQzMmI3Mwpub3RpZmljYXRpb25zLmdpdGh1Yi5hY21lLioucHIuPg=="
+    },
+    {
+      "name": "two fields",
+      "key": "w.80d6b9fcdc0936326b088444876a399dc53d569aed1571832936a9ca9bf4261e.b1ba1567e7c764a8422d2489970d2631dd1bdb29914c5ac57627f1374dab0ded",
+      "bytes": "c2VzX2EKMTY2MWRiMzc4NTJiM2JiMDgzN2U1YjNhYmVjNWY0ODNiYzg3YWExOWVhNmJmZDI1OWYzYTY2ZDEyYTQzMmI3Mw=="
+    },
+    {
+      "name": "four fields",
+      "key": "w.80d6b9fcdc0936326b088444876a399dc53d569aed1571832936a9ca9bf4261e.b1ba1567e7c764a8422d2489970d2631dd1bdb29914c5ac57627f1374dab0ded",
+      "bytes": "c2VzX2EKMTY2MWRiMzc4NTJiM2JiMDgzN2U1YjNhYmVjNWY0ODNiYzg3YWExOWVhNmJmZDI1OWYzYTY2ZDEyYTQzMmI3Mwpub3RpZmljYXRpb25zLmdpdGh1Yi5hY21lLioucHIuPgp4"
+    },
+    {
+      "name": "a sid that fails the native session-id rule",
+      "key": "w.117b188c40be9fc959421cd8782ae8670720beb79545092c4aaf1cee5a4a915e.b1ba1567e7c764a8422d2489970d2631dd1bdb29914c5ac57627f1374dab0ded",
+      "bytes": "c2VzKmEKMTY2MWRiMzc4NTJiM2JiMDgzN2U1YjNhYmVjNWY0ODNiYzg3YWExOWVhNmJmZDI1OWYzYTY2ZDEyYTQzMmI3Mwpub3RpZmljYXRpb25zLmdpdGh1Yi5hY21lLioucHIuPg=="
+    },
+    {
+      "name": "a ctx that is no context id",
+      "key": "w.603c2e3b345c30cd719db96ac46c60e283cca8e985eda8cc23e21de2fb74e276.b1ba1567e7c764a8422d2489970d2631dd1bdb29914c5ac57627f1374dab0ded",
+      "bytes": "c2VzX2EKMTY2MURCMzc4NTJCM0JCMDgzN0U1QjNBQkVDNUY0ODNCQzg3QUExOUVBNkJGRDI1OUYzQTY2RDEyQTQzMkI3Mwpub3RpZmljYXRpb25zLmdpdGh1Yi5hY21lLioucHIuPg=="
+    },
+    {
+      "name": "a text that is not a topic",
+      "key": "w.80d6b9fcdc0936326b088444876a399dc53d569aed1571832936a9ca9bf4261e.3772a3f99bea8f0f92bd6bd2b4c9c453086625f4b76ed04bc60ece52146bf2c1",
+      "bytes": "c2VzX2EKMTY2MWRiMzc4NTJiM2JiMDgzN2U1YjNhYmVjNWY0ODNiYzg3YWExOWVhNmJmZDI1OWYzYTY2ZDEyYTQzMmI3MwplbnZveS5jYXRjaHVwLnYxLng="
+    },
+    {
+      "name": "a text that is not UTF-8",
+      "key": "w.80d6b9fcdc0936326b088444876a399dc53d569aed1571832936a9ca9bf4261e.b1ba1567e7c764a8422d2489970d2631dd1bdb29914c5ac57627f1374dab0ded",
+      "bytes": "c2VzX2EKMTY2MWRiMzc4NTJiM2JiMDgzN2U1YjNhYmVjNWY0ODNiYzg3YWExOWVhNmJmZDI1OWYzYTY2ZDEyYTQzMmI3Mwpub3RpZmljYXRpb25zLmEu/w=="
+    },
+    {
+      "name": "a topic whose digest is not the key's",
+      "key": "w.80d6b9fcdc0936326b088444876a399dc53d569aed1571832936a9ca9bf4261e.3c9e19452f8191dd7554389f8b889f2f8a282db2cc65bf57ff1be7c71ba63279",
+      "bytes": "c2VzX2EKMTY2MWRiMzc4NTJiM2JiMDgzN2U1YjNhYmVjNWY0ODNiYzg3YWExOWVhNmJmZDI1OWYzYTY2ZDEyYTQzMmI3Mwpub3RpZmljYXRpb25zLmdpdGh1Yi5hY21lLioucHIuPg=="
+    },
+    {
+      "name": "another context's value",
+      "key": "w.80d6b9fcdc0936326b088444876a399dc53d569aed1571832936a9ca9bf4261e.b1ba1567e7c764a8422d2489970d2631dd1bdb29914c5ac57627f1374dab0ded",
+      "bytes": "c2VzX2EKOWM1NmNjNTFiMzc0YzNiYTE4OTIxMGQ1YjZkNGJmNTc3OTBkMzUxYzk2YzQ3YzAyMTkwZWNmMWU0MzA2MzVhYgpub3RpZmljYXRpb25zLmdpdGh1Yi5hY21lLioucHIuPg=="
+    }
+  ],
+  "builders": [
+    {
+      "fn": "CatchupPatternIndexKey",
+      "args": [
+        "80d6b9fcdc0936326b088444876a399dc53d569aed1571832936a9ca9bf4261e",
+        "b1ba1567e7c764a8422d2489970d2631dd1bdb29914c5ac57627f1374dab0ded"
+      ],
+      "want": "w.80d6b9fcdc0936326b088444876a399dc53d569aed1571832936a9ca9bf4261e.b1ba1567e7c764a8422d2489970d2631dd1bdb29914c5ac57627f1374dab0ded"
+    },
+    {
+      "fn": "CatchupPatternIndexKey",
+      "args": [
+        "80D6B9FCDC0936326B088444876A399DC53D569AED1571832936A9CA9BF4261E",
+        "b1ba1567e7c764a8422d2489970d2631dd1bdb29914c5ac57627f1374dab0ded"
+      ],
+      "want": null
+    },
+    {
+      "fn": "CatchupPatternIndexKey",
+      "args": ["80d6b9fcdc0936326b088444876a399dc53d569aed1571832936a9ca9bf4261e", "notifications.a"],
+      "want": null
+    },
+    {
+      "fn": "ParseCatchupIndexKey",
+      "args": [
+        "w.80d6b9fcdc0936326b088444876a399dc53d569aed1571832936a9ca9bf4261e.b1ba1567e7c764a8422d2489970d2631dd1bdb29914c5ac57627f1374dab0ded"
+      ],
+      "want": "ckey=80d6b9fcdc0936326b088444876a399dc53d569aed1571832936a9ca9bf4261e topic=b1ba1567e7c764a8422d2489970d2631dd1bdb29914c5ac57627f1374dab0ded pattern=true"
+    },
+    {
+      "fn": "ParseCatchupIndexKey",
+      "args": ["w.80d6b9fcdc0936326b088444876a399dc53d569aed1571832936a9ca9bf4261e"],
+      "want": null
+    },
+    {
+      "fn": "ParseCatchupIndexKey",
+      "args": [
+        "x.80d6b9fcdc0936326b088444876a399dc53d569aed1571832936a9ca9bf4261e.b1ba1567e7c764a8422d2489970d2631dd1bdb29914c5ac57627f1374dab0ded"
+      ],
+      "want": null
+    }
+  ]
+}

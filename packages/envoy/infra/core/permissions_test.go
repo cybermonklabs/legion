@@ -452,10 +452,11 @@ func TestHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T
 }
 
 // Dispatch's user is built on the same base grant, so it holds its own durables' per-durable
-// entries and no session consumer's call, and last publishes catch-up's removal endpoint for its own
-// identity. Its publish deny is the base grant's with Dispatch's lane taken off, envoy-dispatch
-// publishing every event there and nothing on GitHub's lane, then the listener's resume lane, which
-// only a listener holding the session consumers' calls writes.
+// entries and no session consumer's call, then publishes catch-up's removal endpoint for its own
+// identity and last the direct get of catch-up's served key. Its publish deny is the base grant's
+// with Dispatch's lane taken off, envoy-dispatch publishing every event there and nothing on
+// GitHub's lane, then the listener's resume lane, which only a listener holding the session
+// consumers' calls writes.
 func TestDispatchPermissions(t *testing.T) {
 	t.Parallel()
 	dispatchPublish := append(append([]string{}, listenerBasePublish...),
@@ -484,6 +485,8 @@ func TestDispatchPermissions(t *testing.T) {
 		"agentstream.*.control",
 		"dispatch.rooms.>",
 		"envoy.catchup.v1.unfollow.dispatch.example-host-a",
+		"envoy.catchup.v1.follows.dispatch.example-host-a",
+		"$JS.API.DIRECT.GET.KV_envoy_context_records.$KV.envoy_context_records.served",
 	)
 	// Dispatch's subscribe holds no deny: its allow list reaches no subject of the CI lane, and the
 	// pin mover moves the broker only to a release whose Dispatch grant contains every serving

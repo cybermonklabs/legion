@@ -1321,57 +1321,75 @@ func TestARegistrationWhoseHeadAnotherRegistrationConfirmedAnswersItsOwnPair(t *
 	}
 }
 
-func TestCollectionHeadDeleteCannotStrandANewOrRewrittenKey(t *testing.T) {
-	for _, rewrite := range []bool{false, true} {
-		t.Run(strconv.FormatBool(rewrite), func(t *testing.T) {
-			r := newRig(t, rigConfig{})
-			clock := &collectionClock{}
-			a := r.start("a", 0, replicaConfig{now: clock.now})
-			c := r.contextOf(1, rigSession, 0)
-			const oldTopic = "notifications.test.collect.delete.old"
-			c.registered(oldTopic)
-			c.retired()
-			clock.advance(73 * time.Hour)
-			collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
-			attempt := collectionAttempt(t, collector, c.ctx)
-			if err := attempt.Collect(testnats.Context(t)); err != nil {
-				t.Fatal(err)
-			}
-			headSubject, _ := native.ContextHeadKeySubject(c.sid, c.ctx)
-			held := a.pinned.Withhold(headSubject, "KV-Operation: DEL\r\n")
-			defer held.Release()
-			done := make(chan error, 1)
-			go func() { done <- attempt.DeleteHeads(testnats.Context(t)) }()
-			select {
-			case <-held.Held():
-			case <-testnats.Context(t).Done():
-				t.Fatal("collector never reached the final head deletion")
-			}
-			topic := "notifications.test.collect.delete.new"
-			if rewrite {
-				topic = oldTopic
-			}
-			key := collectionTopic(t, c.ctx, topic)
-			prior, present := collectionKey(t, r, key)
+// The collector deletes a head key conditional on its collection record's revision alone, after it
+// reads every key of the context at the leader. A write of another context's key between those
+// reads and the delete refuses nothing: the delete is sent once and lands. A key of the context
+// that holds a value at the read, a new one or one written again over its delete marker, keeps the
+// head, and the next pass collects the key and then the head. A head written again between the
+// reads and the delete refuses it, and the head keeps that write.
+func TestCollectionHeadDeleteRestsOnTheCollectionRecordsRevisionAlone(t *testing.T) {
+	const oldTopic = "notifications.test.collect.delete.old"
+	recorded := func(t *testing.T) (*rig, *replica, *contextClient, *catchup.CollectorForTest, *catchup.CollectionPassForTest) {
+		t.Helper()
+		r := newRig(t, rigConfig{})
+		clock := &collectionClock{}
+		a := r.start("a", 0, replicaConfig{now: clock.now})
+		c := r.contextOf(1, rigSession, 0)
+		c.registered(oldTopic)
+		c.retired()
+		clock.advance(73 * time.Hour)
+		collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
+		attempt := collectionAttempt(t, collector, c.ctx)
+		if err := attempt.Collect(testnats.Context(t)); err != nil {
+			t.Fatal(err)
+		}
+		return r, a, c, collector, attempt
+	}
+	// deleteHeadsHeld runs the attempt's fifth step with its head delete held at the replica's
+	// pinned proxy until between has run, and answers how many times it sent the delete.
+	deleteHeadsHeld := func(t *testing.T, a *replica, c *contextClient, attempt *catchup.CollectionPassForTest, between func()) int {
+		t.Helper()
+		headSubject, _ := native.ContextHeadKeySubject(c.sid, c.ctx)
+		sent := a.count(t, headSubject)
+		held := a.pinned.Withhold(headSubject, "KV-Operation: DEL\r\n")
+		defer held.Release()
+		done := make(chan error, 1)
+		go func() { done <- attempt.DeleteHeads(testnats.Context(t)) }()
+		testwait.Receive(t, "the collector's head delete", held.Held())
+		between()
+		held.Release()
+		if err := testwait.Receive(t, "the end of the fifth step", done); err != nil {
+			t.Fatal(err)
+		}
+		return a.count(t, headSubject) - sent
+	}
+	t.Run("an unrelated write", func(t *testing.T) {
+		r, a, c, _, attempt := recorded(t)
+		other := collectionTopic(t, contextIDOf(t, rigSession, 1), "notifications.test.collect.delete.unrelated")
+		sends := deleteHeadsHeld(t, a, c, attempt, func() { r.writer.WriteKey(other, []byte("unrelated"), 0) })
+		head, _ := native.ContextHeadKey(c.sid, c.ctx)
+		collectionDeleted(t, r, head, "72h")
+		if sends != 1 {
+			t.Fatalf("the collector sent its head delete %d times, want once: a write of another context's key refuses nothing", sends)
+		}
+	})
+	for _, row := range []struct{ name, topic string }{{"a new key", "notifications.test.collect.delete.new"}, {"a key written again", oldTopic}} {
+		t.Run(row.name, func(t *testing.T) {
+			r, _, c, collector, attempt := recorded(t)
+			key := collectionTopic(t, c.ctx, row.topic)
 			revision := uint64(0)
-			if present {
+			if prior, present := collectionKey(t, r, key); present {
 				revision = prior.Sequence
 			}
-			written := r.writer.WriteKey(key, []byte(topic), revision)
-			held.Release()
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Fatal(err)
-				}
-			case <-testnats.Context(t).Done():
-				t.Fatal("final head deletion did not finish")
+			written := r.writer.WriteKey(key, []byte(row.topic), revision)
+			if err := attempt.DeleteHeads(testnats.Context(t)); err != nil {
+				t.Fatal(err)
 			}
 			if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Collect == nil {
-				t.Fatalf("head deletion stranded key %s at revision %d: %+v", key, written, h)
+				t.Fatalf("the head was deleted while its key %s held a value at %d: %+v", key, written, h)
 			}
 			if msg := collectionPresent(t, r, key); msg.Sequence != written {
-				t.Fatalf("intervening key revision = %d, want %d", msg.Sequence, written)
+				t.Fatalf("the key %s is at %d, want the value written at %d", key, msg.Sequence, written)
 			}
 			collectionPass(t, collector)
 			collectionDeleted(t, r, key, "72h")
@@ -1379,6 +1397,17 @@ func TestCollectionHeadDeleteCannotStrandANewOrRewrittenKey(t *testing.T) {
 			collectionDeleted(t, r, head, "72h")
 		})
 	}
+	t.Run("a head written again", func(t *testing.T) {
+		r, a, c, _, attempt := recorded(t)
+		var rewritten uint64
+		deleteHeadsHeld(t, a, c, attempt, func() {
+			h := r.writer.Head(c.sid, c.ctx)
+			rewritten = r.writer.WriteHead(c.sid, c.ctx, *h.Value, h.Revision)
+		})
+		if h := r.writer.Head(c.sid, c.ctx); h.Marker || h.Revision != rewritten {
+			t.Fatalf("the head key is %+v after the collector's delete, want the write at %d that came between its reads and its delete", h, rewritten)
+		}
+	})
 }
 
 func TestCollectionRejectsAnInvalidContextWithoutWriting(t *testing.T) {
@@ -1509,6 +1538,7 @@ func TestCollectionRestoresAKeyDeletedAfterStepTwoReadIt(t *testing.T) {
 		t.Fatalf("follow after its step-2 text was deleted = %q, %v", raw, err)
 	}
 	collectionPresent(t, r, key)
+	headKeysPresent(t, r, c.sid, c.ctx)
 }
 
 func TestCollectionSettlesItsRecordAndHeadDeleteAtTheSoftLimit(t *testing.T) {
@@ -2064,7 +2094,32 @@ func TestCollectionDeletesLoseToAnUnfollowThatTouchesTheirText(t *testing.T) {
 			if after := collectionPresent(t, r, key); after.Sequence <= before.Sequence {
 				t.Fatalf("the unfollow did not store its old text again: before %d, after %d", before.Sequence, after.Sequence)
 			}
+			headKeysPresent(t, r, c.sid, c.ctx)
 		})
+	}
+}
+
+// headKeysPresent fails t unless every text and authority part that the head of context cid of
+// session sid names holds a value.
+func headKeysPresent(t *testing.T, r *rig, sid, cid string) {
+	t.Helper()
+	h := r.writer.Head(sid, cid)
+	if h.Value == nil {
+		t.Fatalf("the head of %s.%s is %+v, want a commit", sid, cid, h)
+	}
+	for _, digest := range h.Value.Follows {
+		text, err := native.ContextTopicKey(sid, cid, digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		collectionPresent(t, r, text)
+	}
+	for n := range h.Value.Parts {
+		part, err := native.ContextAuthorityKey(sid, cid, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		collectionPresent(t, r, part)
 	}
 }
 
@@ -2080,21 +2135,22 @@ func headerBlockBytes(header map[string][]string) int {
 	return size
 }
 
-// The fenced writes add one fixed-size condition each, Nats-Expected-Last-Sequence beside
-// Nats-Expected-Last-Subject-Sequence, to a key's create and refresh and to the head key's TTL
-// deletion marker, each naming the sequence just before the one it is stored at. Read back from
-// the stores, each stored header block, also with both of its sequences at 20 digits, stays within
-// R7's 256 bytes for an unsourced record, and so does the block of each other value catch-up
-// stores, every number in it at 20 digits: a registration's confirmation, a follow's and a
-// retirement's head, an authority part, a creation record, a staged part and a fallback sync. A
-// registration's own append carries the refresh's two conditions, and its confirmation replaces it
-// in the bucket before the registration answers. The marker's sourced record
-// in ENVOY_NOTIFICATIONS carries no condition, since a source strips every Nats-Expected- header,
-// and its header block and stored size, also at the native session-id bound and a 20-digit
-// revision, stay within the sourced header's 4,608 bytes and the 91,250 bytes a head write is
-// charged at most. The charge the collector admits the marker at is at least its stored size, and
-// exceeds it by no more than the digits of the largest revision past the marker's own and the 9
-// bytes the source header's cross-account form adds to this rig's direct one.
+// The fenced stores of a topic text and an authority part each carry the head key's subject and its
+// revision as their expectation, no expectation of the bucket stream's last sequence and no
+// Envoy-Context-Head: read back from the stores, each header block, its revision at 20 digits, stays
+// within R7's 256 bytes and the expectation's line of at most 2,048 bytes, also at the session-id
+// bound of 1,905 bytes. A staged part names its head key's subject in Envoy-Context-Head, and its
+// block stays within the same bound at the session-id bound. The head key's TTL deletion marker
+// expects its own key at the collection record's revision alone, and its block stays within the 256
+// bytes of an unsourced record, as does the block of each other value catch-up stores, every number
+// in it at 20 digits: a registration's confirmation, a follow's and a retirement's head, a creation
+// record, a staged part at this rig's session id and a fallback sync. The marker's sourced record in
+// ENVOY_NOTIFICATIONS carries no condition, since a source strips every Nats-Expected- header, and
+// its header block and stored size, also at the native session-id bound and a 20-digit revision,
+// stay within the sourced header's 4,608 bytes and the 91,250 bytes a head write is charged at most.
+// The charge the collector admits the marker at is at least its stored size, and exceeds it by no
+// more than the digits of the largest revision past the marker's own and the 9 bytes the source
+// header's cross-account form adds to this rig's direct one.
 func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	const (
 		unsourcedHeaderMax = 256
@@ -2102,16 +2158,33 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 		headChargeMax      = 91250
 		largestSequence    = "18446744073709551615"
 	)
-	r := newRig(t, rigConfig{})
+	longest := strings.Repeat("s", native.NativeSessionIDMaxBytes)
+	r := newRig(t, rigConfig{sessions: []string{longest}})
 	clock := &collectionClock{}
 	a := r.start("a", 0, replicaConfig{now: clock.now})
 	c := r.contextOf(1, rigSession, 0)
 	const topic = "notifications.test.collect.measured"
 	c.registered(topic)
 	headKey, _ := native.ContextHeadKey(c.sid, c.ctx)
+	headSubject, _ := native.ContextHeadKeySubject(c.sid, c.ctx)
 	registered := collectionPresent(t, r, headKey)
 	authority, _ := native.ContextAuthorityKey(c.sid, c.ctx, 0)
 	authorityPart := collectionPresent(t, r, authority)
+	long := r.contextClient(1, longest, "person", catchuptest.CopyProject)
+	long.registered(topic)
+	longHead, _ := native.ContextHeadKeySubject(long.sid, long.ctx)
+	digest, _ := native.TopicDigest(topic)
+	longTextKey, _ := native.ContextTopicKey(long.sid, long.ctx, digest)
+	longAuthorityKey, _ := native.ContextAuthorityKey(long.sid, long.ctx, 0)
+	longText, longAuthority := collectionPresent(t, r, longTextKey), collectionPresent(t, r, longAuthorityKey)
+	longParts, err := listenerwire.EncodeCatchupAuthorityParts(long.sid, long.scope, false, long.projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	longStaging := newChangeID()
+	collectionPart(long, listenerwire.CatchupVerbRegister, native.ContextPartRequest{Change: longStaging, Items: []native.ContextPartItem{{Kind: native.ContextPartStagedAuthorityPart, Bytes: longParts[0]}}})
+	longStagedKey, _ := native.ContextStagedKey(long.sid, long.ctx, longStaging, 0)
+	longStaged := collectionPresent(t, r, longStagedKey)
 	other := r.contextOf(1, rigSession, 1)
 	parts, err := listenerwire.EncodeCatchupAuthorityParts(other.sid, other.scope, false, other.projects)
 	if err != nil {
@@ -2120,6 +2193,7 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	staging := newChangeID()
 	collectionPart(other, listenerwire.CatchupVerbRegister, native.ContextPartRequest{Change: staging, Items: []native.ContextPartItem{{Kind: native.ContextPartStagedAuthorityPart, Bytes: parts[0]}}})
 	otherHead, _ := native.ContextHeadKey(other.sid, other.ctx)
+	otherHeadSubject, _ := native.ContextHeadKeySubject(other.sid, other.ctx)
 	creation := collectionPresent(t, r, otherHead)
 	stagedKey, _ := native.ContextStagedKey(other.sid, other.ctx, staging, 0)
 	staged := collectionPresent(t, r, stagedKey)
@@ -2142,31 +2216,64 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 		t.Errorf("the topic text holds %d bytes, past %d", len(created.Data), listenerwire.CatchupTopicMaxBytes)
 	}
 	for _, row := range []struct {
-		name      string
-		msg       bus.SubjectMessage
-		predicate func(uint64) bool
+		name string
+		msg  bus.SubjectMessage
+		head string
 	}{
-		{"the text's create", created, func(r uint64) bool { return r == 0 }},
-		{"the text's refresh", refreshed, func(r uint64) bool { return r >= created.Sequence && r < refreshed.Sequence }},
-		{"the head key's TTL deletion marker", marker, func(r uint64) bool { return r != 0 && r < marker.Sequence }},
+		{"the text's create", created, headSubject},
+		{"the text's refresh", refreshed, headSubject},
+		{"the authority part", authorityPart, headSubject},
+		{"the text at the session-id bound", longText, longHead},
+		{"the authority part at the session-id bound", longAuthority, longHead},
 	} {
-		g, gErr := strconv.ParseUint(headerValueOf(row.msg.Header, "Nats-Expected-Last-Sequence"), 10, 64)
-		own, ownErr := strconv.ParseUint(headerValueOf(row.msg.Header, "Nats-Expected-Last-Subject-Sequence"), 10, 64)
-		if gErr != nil || ownErr != nil || g != row.msg.Sequence-1 || !row.predicate(own) {
-			t.Errorf("%s at %d carries %v; want the stream's last sequence %d before it and its key's own revision", row.name, row.msg.Sequence, row.msg.Header, row.msg.Sequence-1)
+		if at := requireFencedOn(t, row.name, row.msg, row.head, 1); at >= row.msg.Sequence {
+			t.Errorf("%s at %d expects the head at %d, not one before it", row.name, row.msg.Sequence, at)
+		}
+		if named := headerValueOf(row.msg.Header, contextHeadHeader); named != "" {
+			t.Errorf("%s carries %s %q, want no head-naming header on a store fenced on the head", row.name, contextHeadHeader, named)
 		}
 		largest := map[string][]string{}
 		for name, values := range row.msg.Header {
 			largest[name] = values
 		}
-		largest["Nats-Expected-Last-Sequence"] = []string{largestSequence}
-		largest["Nats-Expected-Last-Subject-Sequence"] = []string{largestSequence}
+		largest[jetstream.ExpectedLastSubjSeqHeader] = []string{largestSequence}
 		block, atLargest := headerBlockBytes(row.msg.Header), headerBlockBytes(largest)
-		t.Logf("%s: header block %d bytes (%d with 20-digit sequences), stored size %d bytes (%d), headers %v",
-			row.name, block, atLargest, softlimit.StoredSize(row.msg.Subject, row.msg.Header, row.msg.Data), softlimit.StoredSize(row.msg.Subject, largest, row.msg.Data), row.msg.Header)
-		if atLargest > unsourcedHeaderMax {
-			t.Errorf("%s takes a header block of %d bytes at 20-digit sequences, past %d", row.name, atLargest, unsourcedHeaderMax)
+		t.Logf("%s: header block %d bytes (%d with a 20-digit revision), headers %v", row.name, block, atLargest, row.msg.Header)
+		if atLargest > fencedHeaderMax {
+			t.Errorf("%s takes a header block of %d bytes at a 20-digit revision, past %d", row.name, atLargest, fencedHeaderMax)
 		}
+	}
+	for _, row := range []struct {
+		name string
+		msg  bus.SubjectMessage
+		head string
+	}{
+		{"the staged part", staged, otherHeadSubject},
+		{"the staged part at the session-id bound", longStaged, longHead},
+	} {
+		if named := headerValueOf(row.msg.Header, contextHeadHeader); named != row.head {
+			t.Errorf("%s at %d carries %v, want %s naming %s", row.name, row.msg.Sequence, row.msg.Header, contextHeadHeader, row.head)
+		}
+		largest := map[string][]string{}
+		for name, values := range row.msg.Header {
+			largest[name] = values
+		}
+		largest[jetstream.ExpectedLastSubjSeqHeader] = []string{largestSequence}
+		if block := headerBlockBytes(largest); block > fencedHeaderMax {
+			t.Errorf("%s takes a header block of %d bytes at a 20-digit revision, past %d", row.name, block, fencedHeaderMax)
+		}
+	}
+	own, ownErr := strconv.ParseUint(headerValueOf(marker.Header, jetstream.ExpectedLastSubjSeqHeader), 10, 64)
+	if ownErr != nil || own == 0 || own >= marker.Sequence || headerValueOf(marker.Header, jetstream.ExpectedLastSeqHeader) != "" || headerValueOf(marker.Header, jetstream.ExpectedLastSubjSeqSubjHeader) != "" {
+		t.Errorf("the head key's TTL deletion marker at %d carries %v; want its own key's revision before it alone", marker.Sequence, marker.Header)
+	}
+	largestMarker := map[string][]string{}
+	for name, values := range marker.Header {
+		largestMarker[name] = values
+	}
+	largestMarker[jetstream.ExpectedLastSubjSeqHeader] = []string{largestSequence}
+	if block := headerBlockBytes(largestMarker); block > unsourcedHeaderMax {
+		t.Errorf("the head key's TTL deletion marker takes a header block of %d bytes at a 20-digit revision, past %d", block, unsourcedHeaderMax)
 	}
 	for _, row := range []struct {
 		name string
@@ -2175,7 +2282,6 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 		{"the registration's confirmation", registered},
 		{"the follow's head", followed},
 		{"the retirement's head", retired},
-		{"the authority part", authorityPart},
 		{"the creation record", creation},
 		{"the staged part", staged},
 		{"the fallback sync", synced},
@@ -2382,7 +2488,9 @@ func fillToTheSoftLimit(t *testing.T, r *rig) {
 func TestAPassWaitsAtMostTwiceAndGoesOnAfterAWaitTimesOut(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now, env: unlandedReplicaConfig().env})
+	config := unlandedReplicaConfig()
+	config.now = clock.now
+	a := r.start("a", 0, config)
 	proved := r.contextOf(1, rigSession, 0)
 	proved.registered(alphaTopic)
 	orphan := orphanText(t, r, proved.ctx, "notifications.test.collect.waits.orphan")
@@ -2496,7 +2604,9 @@ func TestTheNextPassDeletesAHeadLeftWithItsCollectionRecordPastTheScanCutoff(t *
 func TestProvedContextsLoseTheirKeysOnTimeThroughASourceOutageAndTheirHeadsAfterIt(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now, env: unlandedReplicaConfig().env})
+	config := unlandedReplicaConfig()
+	config.now = clock.now
+	a := r.start("a", 0, config)
 	proved := r.contextOf(1, rigSession, 0)
 	proved.registered(alphaTopic)
 	orphan := orphanText(t, r, proved.ctx, "notifications.test.collect.outage.orphan")
@@ -2573,7 +2683,9 @@ func TestAContextWrittenEveryFewMinutesStillLosesItsDueText(t *testing.T) {
 func TestAPassAfterANotificationsRestoreProvesLandingThroughTheSourcesConsumer(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now, env: recoveryReplicaConfig().env})
+	config := recoveryReplicaConfig()
+	config.now = clock.now
+	a := r.start("a", 0, config)
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	landedHead(t, r, c)
@@ -2768,7 +2880,9 @@ func TestAKeyStoredYoungAtAReusedRevisionIsNotDeleted(t *testing.T) {
 		t.Run(fmt.Sprintf("restored-%t", restored), func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			clock := &collectionClock{}
-			a := r.start("a", 0, replicaConfig{now: clock.now, env: recoveryReplicaConfig().env})
+			config := recoveryReplicaConfig()
+			config.now = clock.now
+			a := r.start("a", 0, config)
 			c := r.contextOf(1, rigSession, 0)
 			c.registered(alphaTopic)
 			landedHead(t, r, c)
@@ -2998,8 +3112,9 @@ func fallbackRound(t *testing.T, replicas []*replica, collectors []*catchup.Coll
 func TestTwoReplicasStoreAtMostOneFallbackSyncInEachHour(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
-	env := collectionSoftLimitEnv(catchup.LandingWaitSetting+"=250ms", catchup.ClockSkewSetting+"=0s")
-	replicas := []*replica{r.start("a", 0, replicaConfig{now: clock.now, env: env}), r.start("b", 2, replicaConfig{now: clock.now, env: env})}
+	env := collectionSoftLimitEnv(catchup.LandingWaitSetting + "=250ms")
+	hooks := catchup.Hooks{ClockSkew: new(time.Duration)}
+	replicas := []*replica{r.start("a", 0, replicaConfig{now: clock.now, hooks: hooks, env: env}), r.start("b", 2, replicaConfig{now: clock.now, hooks: hooks, env: env})}
 	collectors := []*catchup.CollectorForTest{passCollector(replicas[0]), passCollector(replicas[1])}
 	pauseHeadSource(t, r, 1)
 	defer resumeHeadSource(t, r, 1)
@@ -3098,7 +3213,9 @@ func TestAPassCreatesTheCurrentGenerationsKeyOnceAndNeverWritesOrCollectsIt(t *t
 func TestACollectionRecordOnALostHeadDoesNotLandUntilTheNewEpochsRecord(t *testing.T) {
 	r, c := restoredHeadHistory(t, true)
 	clock := &collectionClock{}
-	a := r.start("a", 2, replicaConfig{now: clock.now, env: unlandedReplicaConfig().env})
+	config := unlandedReplicaConfig()
+	config.now = clock.now
+	a := r.start("a", 2, config)
 	first := orphanText(t, r, c.ctx, "notifications.test.collect.lost.first")
 	clock.advance(73 * time.Hour)
 	collector := passCollector(a)
@@ -3210,7 +3327,9 @@ func startScaledCollection(t *testing.T, r *rig, name string, member int) *scale
 	s := &scaledCollection{t: t, clock: &passClock{}}
 	ages := catchup.CollectionAgesForTest{Refresh: 48 * scaledHour, Delete: 72 * scaledHour, MarkerTTL: (72 * scaledHour).String()}
 	for i, called := range []string{name, name + "-second"} {
-		a := r.start(called, (member+i)%len(r.cluster.Servers), replicaConfig{now: s.clock.now, env: recoveryReplicaConfig().env})
+		config := recoveryReplicaConfig()
+		config.now = s.clock.now
+		a := r.start(called, (member+i)%len(r.cluster.Servers), config)
 		s.replicas = append(s.replicas, a)
 		s.collectors = append(s.collectors, catchup.NewCollectorForTest(a.service, ages))
 	}
@@ -3401,7 +3520,7 @@ func stopReplica(t *testing.T, a *replica) {
 // more than 72 hours old, until 72 hours after the retirement.
 func TestARetirementAfterANotificationsRestoreIsNotCollectedEarly(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{env: recoveryReplicaConfig().env})
+	a := r.start("a", 0, recoveryReplicaConfig())
 	c := r.contextOf(1, rigSession, 0)
 	archive := registeredAfterAnArchive(t, r, c)
 	text := collectionTopic(t, c.ctx, alphaTopic)
@@ -3433,7 +3552,7 @@ func TestARetirementAfterANotificationsRestoreIsNotCollectedEarly(t *testing.T) 
 // earlier, and goes in the first pass after that.
 func TestARetiredHeadStaysUntil72HoursAfterANotificationsRestoreInItsLife(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{env: recoveryReplicaConfig().env})
+	a := r.start("a", 0, recoveryReplicaConfig())
 	c := r.contextOf(1, rigSession, 0)
 	archive := registeredAfterAnArchive(t, r, c)
 	c.retired()
@@ -3466,7 +3585,7 @@ func TestAPartStoredUnderARetiredHeadKeepsTheHeadUntilItIsOlderThan72Hours(t *te
 // old, and goes within 74 hours of the part's write.
 func TestARestoreAndALatePartUnderARetiredHeadKeepTheHeadUntilThePartIsOlderThan72Hours(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{env: recoveryReplicaConfig().env})
+	a := r.start("a", 0, recoveryReplicaConfig())
 	c := r.contextOf(1, rigSession, 0)
 	archive := registeredAfterAnArchive(t, r, c)
 	c.retired()

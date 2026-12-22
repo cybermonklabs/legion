@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -116,7 +117,7 @@ func newBudgetRig(t *testing.T, perMinute, burst int) *budgetRig {
 // budget is a budget of the rig's own of limit, on the operator's connection and the rig's clock.
 func (r *budgetRig) budget(limit senderbudget.Limit) *senderbudget.Budget {
 	r.t.Helper()
-	budget, err := senderbudget.New(r.client, limit, r.clock.now)
+	budget, err := senderbudget.New(r.client, bus.JetStreamAPI{Requests: r.client.APIRequester()}, limit, r.clock.now)
 	if err != nil {
 		r.t.Fatalf("make the budget of %+v: %v", limit, err)
 	}
@@ -866,6 +867,67 @@ func TestADuplicateReusesItsInstanceOnlyWithinOneRefillTime(t *testing.T) {
 	}
 }
 
+// A duplicate reuses its reservation only once a write of the sender's record, conditional on the
+// sequence it read, is stored with the reservation still in it, since the entry it read can be one
+// a refund has since removed: at one message a minute and a burst of 1, X is reserved, and between
+// the duplicate's read of the record and its decision a test writer settles X as refused, which
+// removes X's entry. The duplicate's write on what it read is refused, and it reads again and
+// charges X anew: it answers a new instance, the record holds X's entry open under that instance
+// alone, and a third publication's reservation is refused. With no writer in between, half a
+// refill time after Y is reserved, Y's duplicate answers Y's instance after one write of the
+// record, conditional on the sequence it read, which leaves the balance and Y's entry, with the
+// time it was made, as they were.
+func TestADuplicateReusesItsReservationOnlyAfterARewriteCommits(t *testing.T) {
+	r := newBudgetRig(t, 0, 0)
+	limit := senderbudget.Limit{PerMinute: 1, Burst: 1}
+	budget, writer := r.budget(limit), r.budget(limit)
+	x := id.New()
+	removed := counted(t, budget, senderA, x)
+	refunds := 0
+	senderbudget.SetAfterRead(budget, func(context.Context, string, uint64) {
+		if refunds > 0 {
+			return
+		}
+		refunds++
+		if !settled(t, writer, senderA, x, removed, listenerwire.CatchupSettleRefused) {
+			t.Fatalf("the test writer's settle of X as refused answered no refund")
+		}
+	})
+	again := counted(t, budget, senderA, x)
+	if refunds != 1 {
+		t.Fatalf("the test writer refunded X %d times before its duplicate answered, want once", refunds)
+	}
+	if again == removed {
+		t.Errorf("the duplicate whose entry a refund removed answered the refunded instance %s, want a new one", removed)
+	}
+	want := []held{{key: keyOf(t, senderA, x), instance: again, open: true}}
+	if balance, entries := r.balance(senderA); balance != 0 || !slices.Equal(entries, want) {
+		t.Errorf("after the duplicate the record holds the balance %d and the entries %+v, want 0 and %+v", balance, entries, want)
+	}
+	if reservation := reserved(t, budget, senderA, id.New()); !reservation.Limited {
+		t.Errorf("a third publication's reservation answered %+v, want it limited", reservation)
+	}
+
+	senderbudget.SetAfterRead(budget, nil)
+	y := id.New()
+	instance := counted(t, budget, senderB, y)
+	read, before, _ := r.written(senderB)
+	r.clock.advance(30 * time.Second)
+	if again := counted(t, budget, senderB, y); again != instance {
+		t.Errorf("the duplicate with no writer in between answered the instance %s, want its reservation's %s", again, instance)
+	}
+	msg, after, _ := r.written(senderB)
+	if msg.Sequence != read.Sequence+1 {
+		t.Errorf("the duplicate left the record at %d, want one write after the %d it read", msg.Sequence, read.Sequence)
+	}
+	if condition := msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader); condition != strconv.FormatUint(read.Sequence, 10) {
+		t.Errorf("the duplicate's write was conditional on the last sequence %q, want %d, the one it read", condition, read.Sequence)
+	}
+	if after.Balance != before.Balance || !reflect.DeepEqual(after.Entries, before.Entries) {
+		t.Errorf("the duplicate's write holds %s, want the balance and the entries of %s", msg.Data, read.Data)
+	}
+}
+
 // A settle whose instance the record does not hold open refunds nothing and writes nothing: at one
 // message a minute and a burst of 2, the settle as refused of an open reservation's publication
 // under another instance, and of a publication never reserved, each answer no refund and leave
@@ -947,7 +1009,7 @@ func TestARecordEntryHoldsTheKeyDigestAndNoPublicationID(t *testing.T) {
 // a burst of 2,000 at the rate's largest, 60,000 a minute.
 func TestNewRefusesAnEffectiveBurstAbove2000(t *testing.T) {
 	for _, limit := range []senderbudget.Limit{{PerMinute: 60, Burst: 2001}, {PerMinute: 2001, Burst: 2001}} {
-		_, err := senderbudget.New(nil, limit, nil)
+		_, err := senderbudget.New(nil, bus.JetStreamAPI{}, limit, nil)
 		if err == nil {
 			t.Errorf("New(%+v) made a budget, want a refusal", limit)
 			continue
@@ -959,7 +1021,7 @@ func TestNewRefusesAnEffectiveBurstAbove2000(t *testing.T) {
 		}
 	}
 	for _, limit := range []senderbudget.Limit{{PerMinute: 60000, Burst: 2000}, {PerMinute: 2000, Burst: 2000}} {
-		if _, err := senderbudget.New(nil, limit, nil); err != nil {
+		if _, err := senderbudget.New(nil, bus.JetStreamAPI{}, limit, nil); err != nil {
 			t.Errorf("New(%+v): %v, want a budget", limit, err)
 		}
 	}

@@ -4,7 +4,7 @@ body: |-
   `envoy.catchup.v1.unfollow.dispatch.<identity>`: `CatchupDispatchUnfollowRequest` (the session,
   one to 16 topics, Dispatch's change id and who asked, a person or the session itself),
   `CatchupDispatchUnfollowAnswer` and its `CatchupDispatchUnfollowResult`, whose decoders refuse a
-  request past 133,030 bytes, an answer past 163 or, when it carries a refusal, past 120, a person
+  request past 136,840 bytes, an answer past 163 or, when it carries a refusal, past 120, a person
   asker's id past 256 bytes, a session asker whose id is not the request's session, and a `seq` with
   no context or of 0. The endpoint's
   builder `CatchupDispatchUnfollowSubject`, its pattern `CatchupDispatchUnfollowPattern`, Dispatch's

@@ -641,6 +641,17 @@ export const CLOCK_SKEW_BOUND_MS = 5 * 60 * 1000;
 export const PUBLISH_ACK_WINDOW_MS = 10 * 1000;
 
 /**
+ * L, the longest life of a catch-up sending connection: ten minutes. Cipher's callout makes a
+ * `catchup-answer` user expire at the earlier of its token's expiry and the `iat` its server
+ * stamped plus L, and catch-up's confirmation record waits L and its margin after the read it
+ * names, so every connection admitted before that read has closed. Cipher and catch-up read this
+ * one declaration: a writer waits the L of its own release while an older release may still
+ * write, so a change of L in either direction could let a record precede a user's expiry.
+ * `scripts/gen-go.ts` emits it as `contracts.CatchupSendingLife`.
+ */
+export const CATCHUP_SENDING_LIFE_MS = 10 * 60 * 1000;
+
+/**
  * The cause a delivery attempt records when the listener never answered its send. The listener
  * publishes before it answers, so a send whose answer missed the window may already have reached
  * the recipient — which is what makes re-sending in another mode a genuine second delivery, and

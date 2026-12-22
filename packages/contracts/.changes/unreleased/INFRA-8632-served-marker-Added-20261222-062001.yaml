@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `CatchupServedMarker` declares catch-up's marker on the key `served` of `envoy_context_records`:
+  one field, `served_at`, a canonical RFC 3339 UTC time, with no protocol. A decoder refuses any
+  other field and an encoding past `CATCHUP_SERVED_MARKER_MAX_BYTES`, 46 bytes.
+time: 2026-12-22T06:20:01Z
+custom:
+    Issue: INFRA-8632

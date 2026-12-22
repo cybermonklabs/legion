@@ -1,8 +1,13 @@
+import { hasControlCharacter } from "./dispatch-href";
 import { utf8Bytes } from "./dispatch-text-rules";
+import { ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES } from "./envoy-native-context-records";
 import { textDigest } from "./envoy-native-digest";
 import { isStreamId, JSON_SEQUENCE_MAX, STREAM_ID_MAX_BYTES } from "./envoy-native-frames";
 import {
   ENVOY_CATCHUP_PREFIX,
+  ENVOY_CONTEXT_RECORDS_BUCKET,
+  ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
+  ENVOY_SESSION_LIVE_PREFIX,
   isContextId,
   isNativeSessionId,
   isSubjectToken,
@@ -16,7 +21,7 @@ import {
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 /**
- * The words, closed lists, bounds, subjects and export list of Envoy's catch-up service: the one
+ * The words, closed lists, bounds, subjects and export lists of Envoy's catch-up service: the one
  * source every party of the catch-up wire reads. `src/envoy-catchup-shapes.ts` declares each body
  * and record as a field table, `src/envoy-catchup-codec.ts` decodes and encodes them, and
  * `scripts/gen-go-envoy-catchup.ts` writes all of it into Go as
@@ -25,11 +30,14 @@ import { SUBJECT_MAX_BYTES } from "./subject";
  *
  * A session reaches the service on `envoy.catchup.v1.<verb>.session.<sid>.<ctx>`
  * (`sessionServiceSubject`), through the one service export the session account imports
- * (`CATCHUP_SESSION_EXPORTS`). A Legion daemon reads on `envoy.catchup.v1.read.daemon.<token>`
- * (`daemonReadSubject`), the operator replays on `envoy.catchup.v1.replay.operator.<identity>`
- * (`catchupReplaySubject`) and Dispatch removes a session's follow on
- * `envoy.catchup.v1.unfollow.dispatch.<identity>` (`catchupDispatchUnfollowSubject`); the export
- * covers none of them.
+ * (`CATCHUP_SESSION_EXPORTS`), and takes its frames on the live subjects through the one stream
+ * export it imports (`CATCHUP_SESSION_STREAM_EXPORTS`). A Legion daemon reads on
+ * `envoy.catchup.v1.read.daemon.<token>` (`daemonReadSubject`), the operator replays on
+ * `envoy.catchup.v1.replay.operator.<identity>` (`catchupReplaySubject`), and Dispatch removes a
+ * session's follow on `envoy.catchup.v1.unfollow.dispatch.<identity>`
+ * (`catchupDispatchUnfollowSubject`) and reads a topic's native followers on
+ * `envoy.catchup.v1.follows.dispatch.<identity>` (`catchupDispatchFollowsSubject`); the service
+ * export covers none of them.
  */
 
 /** The verbs of `envoy.catchup.v1.<verb>.session.<sid>.<ctx>`, each a session operation. */
@@ -70,6 +78,8 @@ export type CatchupVerb = (typeof CATCHUP_VERBS)[number];
  *   copy of a predecessor in its chain that an inherited read of the context sent it.
  * - `bad_request`: a body that does not decode as the endpoint's request type, an unlisted read
  *   kind among them, and an inherited read that goes on from a session not in the chain.
+ * - `not_native`: Dispatch's removal of a session whose `sid` fails the native session-id rule
+ *   (`isNativeSessionId`), refused before any read; no other endpoint answers it.
  *
  * No request names another context than its subject's, so a cross-context registration or
  * retirement cannot be written and has no code.
@@ -84,6 +94,7 @@ export const CATCHUP_REFUSAL_CODES = [
   "other_project",
   "copy_not_found",
   "bad_request",
+  "not_native",
 ] as const;
 export type CatchupRefusalCode = (typeof CATCHUP_REFUSAL_CODES)[number];
 
@@ -239,6 +250,44 @@ export type CatchupResolutionOutcome = (typeof CATCHUP_RESOLUTION_OUTCOMES)[numb
  *  empty body once for each logical generation of the bucket. */
 export const CATCHUP_GENERATION_KEY_TOKEN = "g" as const;
 
+/** The key of catch-up's marker (CatchupServedMarker) in `envoy_context_records`, which each replica
+ *  stores, expecting it empty, before it serves. */
+export const CATCHUP_SERVED_KEY = "served" as const;
+
+/** The longest encoding of catch-up's marker on the key `served` of `envoy_context_records`
+ *  (CatchupServedMarker): its one field, served_at, at a canonical RFC 3339 UTC time with nine
+ *  fraction digits. */
+export const CATCHUP_SERVED_MARKER_MAX_BYTES =
+  '{"served_at":""}'.length + "2999-12-31T23:59:59.999999999Z".length;
+
+/**
+ * The index keys of a topic text in `envoy_context_records`, each 131 bytes and 157 as a subject:
+ * its follower index key, `f.<topic>.<ckey>` (`catchupFollowerIndexKey`), and, for a topic that
+ * holds a `*`, its pattern index key, `w.<ckey>.<topic>` (`catchupPatternIndexKey`), `<topic>` the
+ * topic's digest (`envoyTopicDigest`) and `<ckey>` its context's (`envoyContextCkey`). These are
+ * their first tokens; every other key of the bucket starts with `h`, `g` or a ckey of 64 characters.
+ */
+export const CATCHUP_FOLLOWER_INDEX_KEY_TOKEN = "f" as const;
+export const CATCHUP_PATTERN_INDEX_KEY_TOKEN = "w" as const;
+
+/**
+ * An index key's value: a follower value is the `sid`, this separator and the `ctx`, and a pattern
+ * value the `sid`, the separator, the `ctx`, the separator and the topic's text. No session id,
+ * context id or topic holds the byte 0x0A. Each value encodes in at most its maximum: a follower
+ * value in ENVOY_NATIVE_SESSION_ID_MAX_BYTES, 1,905, one byte and a context id's 64, 1,970 bytes,
+ * and a pattern value in 1,970, one byte and CATCHUP_LIMITS.topic_bytes, 4,032, 6,003 bytes.
+ * `TestTheLargestIndexValuesEncodeAtTheirStatedBytes` in
+ * packages/envoy/listenerwire/catchup_live_test.go builds the largest of each.
+ */
+export const CATCHUP_INDEX_VALUE_SEPARATOR = "\n" as const;
+export const CATCHUP_FOLLOWER_INDEX_MAX_BYTES = 1970;
+export const CATCHUP_PATTERN_INDEX_MAX_BYTES = 6003;
+
+/** The most bytes catch-up's confirmation record (CatchupVisibilityConfirmation) and its witness
+ *  (CatchupWitness) each encode in, past which each decoder refuses: ENVOY_NOTIFICATIONS' bytes
+ *  are stated for each at this size, and the longest legal value of each is shorter. */
+export const CATCHUP_CLOSING_RECORD_MAX_BYTES = 512;
+
 /** The stream metadata key of one restore: this prefix and the new stream identity.
  * A snapshot keeps earlier keys, so the restored stream holds its chain beside its current id. */
 export const CATCHUP_RECOVERY_METADATA_PREFIX = "envoy_recovery.";
@@ -272,6 +321,10 @@ export const CATCHUP_RECORD_PROTOCOL = 1;
  *  sync record and an owner's retirement request. A decoder refuses any other. */
 export const CATCHUP_CONTEXT_VALUE_VERSION = 2;
 
+/** The form catch-up's confirmation record carries first. A decoder reads it before any other
+ *  check and refuses any other as an unknown form (`CatchupUnknownFormError`). */
+export const CATCHUP_CONFIRMATION_RECORD_FORM = 2;
+
 /** The largest predecessor progress, the value of `p.<pred>`: its protocol, a native stream
  *  identity and two sequences at the native JSON integer maximum. */
 export const CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES =
@@ -281,18 +334,21 @@ export const CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES =
   2 * String(JSON_SEQUENCE_MAX).length;
 
 /**
- * The encoded maxima of the values of a context's records, each an upper bound summing every field
- * at its individual maximum (64-character digests, 32-character ids, STREAM_ID_MAX_BYTES stream
- * identities, 20-digit numbers and RFC 3339 nanosecond times). A decoder refuses a longer encoding;
- * the codecs write numbers up to JSON_SEQUENCE_MAX (16 digits), so the largest legal value encodes
- * below each bound except the sync record, whose fields are fixed.
+ * The encoded maxima of the values of a context's records, each an upper bound summing fields at
+ * their individual maximum (64-character digests, 32-character ids, STREAM_ID_MAX_BYTES stream
+ * identities, 20-digit numbers and RFC 3339 nanosecond times), as each item below counts them. A
+ * decoder refuses a longer encoding; the codecs write numbers up to JSON_SEQUENCE_MAX (16 digits),
+ * so the largest legal value encodes below each bound except the sync record, whose fields are
+ * fixed.
  *
- * - A head (83,154): 256 accepted digests, 256 followed digests, 512 touched topics, `status` and
- *   `status_before` of `registered`, `lost` of `stale`, both identities with a revision, `witness`,
- *   `watermark.mailbox_stream_id`, `retirement`, `collect`, and `change.kind` of `registration`
- *   counted independently. Because `retirement` is only valid with `change.kind` of `retirement`
- *   (-2 bytes) and the 11 numeric fields are at most 16 digits (-44 bytes), the largest legal head
- *   encodes to 83,108 bytes.
+ * - A head (83,154), the bound ENVOY_NOTIFICATIONS' source limit is sized on
+ *   (NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES): 256 accepted digests, 256 followed digests, 512
+ *   touched topics, `status` and `status_before` of `registered`, `lost` of `stale`, both
+ *   identities with a revision, `witness`, `watermark.mailbox_stream_id`, `retirement`, `collect`,
+ *   and `change.kind` of `registration` counted independently, `expected_revision` aside. The
+ *   largest legal head pairs `retirement` with `change.kind` of `retirement` (-2 bytes), holds its
+ *   11 other numeric fields at 16 digits (-44 bytes) and `expected_revision` at JSON_SEQUENCE_MAX
+ *   (+37 bytes), and encodes to 83,145 bytes.
  * - A creation record (61): 21 bytes for `{"v":2,"create":true}`, and up to 61 with `collect`.
  * - A sync record (50): `{"v":2,"nonce":…}` with a 32-character nonce.
  * - An owner's retirement request (23,735): bounded for a 3,931-byte session id at 6 bytes per
@@ -384,14 +440,17 @@ export const CATCHUP_BUDGET_KEY_DIGEST_TAG = "envoy-budget-key-v1" as const;
 /** The domain tag of `catchupDispatchUnfollowChangeId`. */
 export const CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG = "envoy.catchup.dispatch-unfollow.v1" as const;
 
-/** The caller kind of Dispatch's removal of a session's follow,
- *  `envoy.catchup.v1.unfollow.dispatch.<identity>` (`catchupDispatchUnfollowSubject`), which serves
- *  `unfollow` alone. */
+/** The caller kind of Dispatch's requests, which serves `unfollow` and `follows` alone: its removal
+ *  of a session's follow, `envoy.catchup.v1.unfollow.dispatch.<identity>`
+ *  (`catchupDispatchUnfollowSubject`), and its read of a topic's native followers,
+ *  `envoy.catchup.v1.follows.dispatch.<identity>` (`catchupDispatchFollowsSubject`), whose verb
+ *  is CATCHUP_DISPATCH_FOLLOWS_VERB and no session verb. */
 export const CATCHUP_DISPATCH_KIND = "dispatch" as const;
+export const CATCHUP_DISPATCH_FOLLOWS_VERB = "follows" as const;
 
 /** The start of Dispatch's reply family under the reply root: Dispatch's inbox prefix is this and
- *  its identity (`catchupDispatchReplyPrefix`), and the service acts on a removal only when its reply
- *  subject starts with that prefix and a `.`. */
+ *  its identity (`catchupDispatchReplyPrefix`), and the service acts on a request of Dispatch's only
+ *  when its reply subject starts with that prefix and a `.`. */
 export const CATCHUP_DISPATCH_INBOX_PREFIX = "_INBOX_envoy.dispatch." as const;
 
 /** The reply family of the session account's import, through which a session reaches the service:
@@ -426,22 +485,35 @@ export const CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES = 256;
  * The encoded maxima of Dispatch's removal, each the encoding with every field at its longest, past
  * which a decoder refuses: ids of 32 characters and numbers of 20 digits. The request is its
  * punctuation and names, 85 bytes with a `session` asker; its request id and change id, 64; the
- * session id at ENVOY_NATIVE_SESSION_ID_MAX_BYTES, 1,905, which JSON writes as it is;
+ * session id at ENVOY_NATIVE_SESSION_ID_MAX_BYTES, 1,905 bytes, each counted as two JSON bytes,
+ * 3,810, since a `sid` that fails the native session-id rule may hold characters JSON escapes;
  * CATCHUP_DISPATCH_UNFOLLOW_TOPICS_MAX topics of CATCHUP_LIMITS.topic_bytes, every byte counted as
  * two JSON bytes, with their quotes and commas, 129,071; and a `session` asker's id, which is the
- * session id, 1,905: 133,030 bytes. A `person` asker's id of CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES,
- * each byte counted as two, gives 131,636, so a `session` asker's request is the longest. The success
- * answer is its punctuation and names, 59 bytes, its request id and change id, 64, and `contexts`
- * and `seq`, 40: 163 bytes. The longest refusal the endpoint answers, `unavailable` with its
- * `retry_after_ms`, is 68 bytes of punctuation, names and code, its request id, 32, and the
+ * session id, 3,810: 136,840 bytes. A `person` asker's id of CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES,
+ * each byte counted as two, gives 133,541, so a `session` asker's request is the longest. The
+ * success answer is its punctuation and names, 59 bytes, its request id and change id, 64, and
+ * `contexts` and `seq`, 40: 163 bytes. The longest refusal the endpoint answers, `unavailable` with
+ * its `retry_after_ms`, is 68 bytes of punctuation, names and code, its request id, 32, and the
  * interval, 20: 120 bytes. The answer's decoder refuses an answer past 163 bytes, and one that
  * carries a refusal past 120.
  * `TestTheLargestDispatchUnfollowRequestAndAnswersEncodeWithinTheirStatedBytes` in
  * packages/envoy/listenerwire/catchup_live_test.go builds the largest legal value of each.
  */
-export const CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES = 133030;
+export const CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES = 136840;
 export const CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES = 163;
 export const CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES = 120;
+
+/**
+ * The bounds of Dispatch's read of a topic's native followers: the most forms its request names, the
+ * forms of one topic (`topicForms`), and the most topics one follower lists before the count of the
+ * rest. Its answer, one page, encodes in at most ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES, the bound of
+ * a part request body, so each page fits one message below NATS's 1 MiB max_payload; the answer's
+ * decoder refuses a longer one. `TestTheLargestDispatchFollowsPageEncodesAtItsStatedBytes` in
+ * packages/envoy/listenerwire/catchup_live_test.go builds the largest page.
+ */
+export const CATCHUP_DISPATCH_FOLLOWS_FORMS_MAX = 2;
+export const CATCHUP_DISPATCH_FOLLOWS_TOPICS_MAX = 8;
+export const CATCHUP_DISPATCH_FOLLOWS_ANSWER_MAX_BYTES = ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES;
 
 /** The response threshold of the session export: the program's setting R, never a fixed number. */
 export const CATCHUP_RESPONSE_THRESHOLD_SETTING = "ENVOY_CATCHUP_RESPONSE_THRESHOLD" as const;
@@ -469,6 +541,13 @@ export const CATCHUP_SESSION_EXPORTS: readonly CatchupExport[] = [
     response_threshold_setting: CATCHUP_RESPONSE_THRESHOLD_SETTING,
   },
 ];
+
+/**
+ * The stream exports the session account imports from the store account, each as a same-name
+ * stream import: the live subjects, which carry catch-up's frames. The test rig and the export
+ * rendering read this one list.
+ */
+export const CATCHUP_SESSION_STREAM_EXPORTS: readonly string[] = [`${ENVOY_SESSION_LIVE_PREFIX}>`];
 
 /** The header each replay frame carries beside the frame headers: its value is the operator
  *  identity the replay subject names. */
@@ -526,6 +605,13 @@ export function catchupReplaySubject(identity: string): string {
   return subject;
 }
 
+/** The subject-form direct get of the served key's last message,
+ *  `$JS.API.DIRECT.GET.KV_envoy_context_records.$KV.envoy_context_records.served`: Dispatch's one
+ *  read of the bucket, the twin of CatchupServedDirectGetSubject in listenerwire/catchup.go. */
+export function catchupServedDirectGetSubject(): string {
+  return `$JS.API.DIRECT.GET.KV_${ENVOY_CONTEXT_RECORDS_BUCKET}.$KV.${ENVOY_CONTEXT_RECORDS_BUCKET}.${CATCHUP_SERVED_KEY}`;
+}
+
 /** Dispatch's removal of a session's follow, `envoy.catchup.v1.unfollow.dispatch.<identity>`, for
  *  Dispatch's identity: its machine id in the listener's spelling, one subject token, so an identity
  *  that holds `*` never widens the subject. */
@@ -535,6 +621,17 @@ export function catchupDispatchUnfollowSubject(identity: string): string {
   const subject = `${ENVOY_CATCHUP_PREFIX}${verb}.${CATCHUP_DISPATCH_KIND}.${identity}`;
   if (utf8Bytes(subject) > SUBJECT_MAX_BYTES)
     refuse("a removal subject past the longest", identity);
+  return subject;
+}
+
+/** Dispatch's read of a topic's native followers, `envoy.catchup.v1.follows.dispatch.<identity>`,
+ *  for Dispatch's identity: its machine id in the listener's spelling, one subject token, so an
+ *  identity that holds `*` never widens the subject. */
+export function catchupDispatchFollowsSubject(identity: string): string {
+  if (!isSubjectToken(identity)) refuse("not a Dispatch identity of one subject token", identity);
+  const subject = `${ENVOY_CATCHUP_PREFIX}${CATCHUP_DISPATCH_FOLLOWS_VERB}.${CATCHUP_DISPATCH_KIND}.${identity}`;
+  if (utf8Bytes(subject) > SUBJECT_MAX_BYTES)
+    refuse("a followers read subject past the longest", identity);
   return subject;
 }
 
@@ -575,6 +672,42 @@ export function parseCatchupGenerationKey(key: string): string | undefined {
   return isGenerationKeyIdentity(generation) ? generation : undefined;
 }
 
+/** The follower index key of a topic text, `f.<topic>.<ckey>`, `topicDigest` the topic's digest
+ *  and `ckey` its context's: a reader lists every context that follows the topic by the digest
+ *  alone, `f.<topic>.*`. It refuses either that is not 64 lowercase hexadecimal characters. */
+export function catchupFollowerIndexKey(topicDigest: string, ckey: string): string {
+  if (!isDigestHex(topicDigest) || !isDigestHex(ckey)) {
+    refuse("not a topic digest and a ckey", [topicDigest, ckey]);
+  }
+  return `${CATCHUP_FOLLOWER_INDEX_KEY_TOKEN}.${topicDigest}.${ckey}`;
+}
+
+/** The pattern index key of a topic text, `w.<ckey>.<topic>`, which a reader lists whole, `w.>`,
+ *  and a context's reads by its ckey, `w.<ckey>.>`. It refuses a ckey or a topic digest that is not
+ *  64 lowercase hexadecimal characters. */
+export function catchupPatternIndexKey(ckey: string, topicDigest: string): string {
+  if (!isDigestHex(ckey) || !isDigestHex(topicDigest)) {
+    refuse("not a ckey and a topic digest", [ckey, topicDigest]);
+  }
+  return `${CATCHUP_PATTERN_INDEX_KEY_TOKEN}.${ckey}.${topicDigest}`;
+}
+
+/** The ckey and the topic digest an index key of a topic text names, with `pattern` true for a
+ *  pattern index key, or undefined for every other key of the bucket. */
+export function parseCatchupIndexKey(
+  key: string
+): { readonly ckey: string; readonly topicDigest: string; readonly pattern: boolean } | undefined {
+  const [token, first = "", second = "", ...rest] = key.split(".");
+  if (rest.length > 0 || !isDigestHex(first) || !isDigestHex(second)) return undefined;
+  if (token === CATCHUP_FOLLOWER_INDEX_KEY_TOKEN) {
+    return { ckey: second, topicDigest: first, pattern: false };
+  }
+  if (token === CATCHUP_PATTERN_INDEX_KEY_TOKEN) {
+    return { ckey: first, topicDigest: second, pattern: true };
+  }
+  return undefined;
+}
+
 /** The dedupe key of a dead letter's notice to its sender, `envoy.dead-letter.<sid>.<ctx>.<the
  *  publication digest>`: one notice for each refused publication of each context, however many
  *  times its intake runs. */
@@ -612,5 +745,21 @@ export function catchupDispatchUnfollowChangeId(change: string, ctx: string): st
   return textDigest(CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG, [change, ctx]).slice(
     0,
     RANDOM_ID_HEX_LENGTH
+  );
+}
+
+/**
+ * Whether `sid` is a session id Dispatch's removal may name: non-empty text of at most
+ * ENVOY_NATIVE_SESSION_ID_MAX_BYTES UTF-8 bytes that has a UTF-8 encoding and holds no control
+ * character. It takes one that fails the native session-id rule, which the endpoint refuses
+ * `not_native`. The twin of `ValidCatchupDispatchSessionID` in packages/envoy/listenerwire, which
+ * Dispatch's removal of a subscriber also applies.
+ */
+export function isCatchupDispatchSessionId(sid: string): boolean {
+  return (
+    sid !== "" &&
+    isWellFormedText(sid) &&
+    utf8Bytes(sid) <= ENVOY_NATIVE_SESSION_ID_MAX_BYTES &&
+    !hasControlCharacter(sid)
   );
 }

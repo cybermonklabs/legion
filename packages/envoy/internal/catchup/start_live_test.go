@@ -16,7 +16,6 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
@@ -322,27 +321,14 @@ func TestStartRefusesASenderBudgetStoreWithoutMessageTTLs(t *testing.T) {
 // written by hand with a burst of 2,001 are refused when the service is made of them. A burst of
 // 2,000 beside the rate's largest, 60,000 a minute, and a rate of 2,000 with no burst are taken.
 func TestTheStartRefusesAnEffectiveBurstAbove2000(t *testing.T) {
-	dir := t.TempDir()
-	seedFile := func(name string) string {
-		user, err := nkeys.CreateUser()
-		if err != nil {
-			t.Fatalf("make a user nkey: %v", err)
-		}
-		seed, err := user.Seed()
-		if err != nil {
-			t.Fatalf("read the user nkey's seed: %v", err)
-		}
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, seed, 0o600); err != nil {
-			t.Fatalf("write %s: %v", path, err)
-		}
-		return path
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("a.projected.token"), 0o600); err != nil {
+		t.Fatalf("write %s: %v", tokenFile, err)
 	}
 	environ := func(sender ...string) []string {
 		return append([]string{
 			catchup.NATSURLsSetting + "=nats://127.0.0.1:4222",
-			catchup.AnswerCredentialsFileSetting + "=" + seedFile("answer.seed"),
-			catchup.StoreCredentialsFileSetting + "=" + seedFile("store.seed"),
+			catchup.NATSTokenFileSetting + "=" + tokenFile,
 			catchup.ContextCapSetting + "=2",
 			catchup.NotificationsSoftLimitSetting + "=1048576",
 			catchup.ReadingAgeSetting + "=2s",
@@ -411,8 +397,8 @@ func TestStartRefusesAPageBoundBelowOneSourceAtTheDeployedLimit(t *testing.T) {
 func TestANewReplicaServesItsContextRecordsSeriesBeforeItStarts(t *testing.T) {
 	service, err := catchup.New(catchup.Config{
 		Settings: catchup.Values{
-			NATSURLs: []string{"nats://127.0.0.1:4222"}, AnswerCredentialsFile: "answer.seed", StoreCredentialsFile: "store.seed",
-			HealthPort: 8080, ContextCap: 2, ClockSkew: time.Minute, ReadBound: time.Minute, MaxQueueAge: time.Minute,
+			NATSURLs: []string{"nats://127.0.0.1:4222"}, NATSTokenFile: "token",
+			HealthPort: 8080, ContextCap: 2, ReadBound: time.Minute, MaxQueueAge: time.Minute,
 			ResponseThreshold: time.Hour, DrainLimit: time.Second, LandingWait: time.Second,
 			NotificationsSoftLimit: 1 << 30, NotificationsReadingAge: time.Second, NotificationsWriterBytes: 1 << 20,
 		},

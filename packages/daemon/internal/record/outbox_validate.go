@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
@@ -635,6 +636,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	// the daemon, refused where it is queued rather than found by a warning after the completion
 	// that carried it committed. The experiment and the variant of the record's issue are held
 	// whole for the same reason: they are one value, which a row naming one of them alone breaks.
+	// So are the repository and the number of the pull request the run worked on, whose number
+	// Dispatch takes from 1 alone, and whose repository it takes in the owner/name form GitHub
+	// allows alone: a pair it refuses is a 400 STEP_INPUT that ends the row, and the run's end would
+	// be lost with it.
+	// Dispatch strips a trailing .git without regard to case before checking the name.
+	// It therefore rejects names such as acme/.GIT even though ghrepo.Parse accepts them.
 	case StepRecord:
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a step record names no uuid as its id; it names %q", value.ID)
@@ -657,6 +664,15 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.StepExperiment != nil && (value.StepExperiment.Experiment == "" || value.StepExperiment.Variant == "") {
 			return fmt.Errorf("a step record carries the experiment of its issue with its variant or neither; it carries the experiment %q with the variant %q",
 				value.StepExperiment.Experiment, value.StepExperiment.Variant)
+		}
+		if pull := value.StepPullRequest; pull != nil {
+			if pull.Repo == "" || pull.Number < 1 {
+				return fmt.Errorf("a step record names its pull request's repository with its number or neither, the number 1 or more; it names the repository %q with the number %d",
+					pull.Repo, pull.Number)
+			}
+			if _, err := ghrepo.Parse("a step record's pull request repository", pull.Repo); err != nil {
+				return err
+			}
 		}
 		// Dispatch refuses a whole write whose set model or answers break its rules (400
 		// STEP_INPUT), which ends the row, and the step's end would never land. The workflow

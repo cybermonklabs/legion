@@ -69,17 +69,18 @@ func receivedTail(t *testing.T, what string, answer <-chan asked[listenerwire.Ca
 	return got.answer
 }
 
-// inRow sends a reader's request to replica a in the resolution case row through start, which sends
-// it and returns what waits for its answer, and makes two of the (24h) inputs on a's pinned
-// connection while it runs: the partial head-subject read cuts the connection while the scan is
-// withheld, and the restore across the reads, recorded under label, lands between the scan and the
-// second status read of ENVOY_NOTIFICATIONS. After the cut it waits for the replica's next pinned
-// connection, so the next reader's request reaches its own scan.
-func inRow[A any](t *testing.T, r *rig, a *replica, row, label string, start func() func() A) A {
+// inRow sends a reader's request of c to replica a in the resolution case row through start, which
+// sends it and returns what waits for its answer, and makes two of the (24h) inputs on a's pinned
+// connection while it runs: the partial head-subject read cuts the connection while the scan of c's
+// head subject is withheld, and the restore across the reads, recorded under label, lands between
+// that scan and the second status read of ENVOY_NOTIFICATIONS. After the cut it waits for the
+// replica's next pinned connection, so the next reader's request reaches its own scan.
+func inRow[A any](t *testing.T, r *rig, a *replica, c *contextClient, row, label string, start func() func() A) A {
 	t.Helper()
+	scanOf := `"next_by_subj":"` + c.contextSubject() + `"`
 	switch row {
 	case "24h partial head-subject read":
-		held := a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj"`)
+		held := a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, scanOf)
 		defer held.Release()
 		answer := start()
 		testwait.Receive(t, "the head-subject scan to be withheld", held.Held())
@@ -90,7 +91,7 @@ func inRow[A any](t *testing.T, r *rig, a *replica, row, label string, start fun
 		awaitServing(t, r, a)
 		return got
 	case "24h restore across the reads":
-		scan := a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj"`)
+		scan := a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, scanOf)
 		defer scan.Release()
 		answer := start()
 		testwait.Receive(t, "the scan before the second status read", scan.Held())
@@ -110,7 +111,7 @@ func readerTail(t *testing.T, r *rig, a *replica, row string, c *contextClient) 
 	t.Helper()
 	requestID := newRequestID()
 	body := encode(t, listenerwire.CatchupTailRequest{RequestID: requestID})
-	return inRow(t, r, a, row, "tail", func() func() listenerwire.CatchupTailAnswer {
+	return inRow(t, r, a, c, row, "tail", func() func() listenerwire.CatchupTailAnswer {
 		answer := askAsync[listenerwire.CatchupTailAnswer](c, listenerwire.CatchupVerbTail, body)
 		return func() listenerwire.CatchupTailAnswer {
 			got := receivedTail(t, "the tail check of "+row, answer)
@@ -436,7 +437,7 @@ func everyReaderAnswers(t *testing.T, cases []resolutionCase) {
 			n := r.client(1, c.ctx)
 			for _, read := range readersOf(t, r, n) {
 				what := "the " + read.name + " of " + row.name
-				refusal := inRow(t, r, a, row.name, read.label, read.start)
+				refusal := inRow(t, r, a, c, row.name, read.label, read.start)
 				switch state.want.Outcome {
 				case listenerwire.CatchupResolutionPair:
 					probe.served(t, what, read, refusal)
@@ -478,7 +479,7 @@ func everyReaderAnswers(t *testing.T, cases []resolutionCase) {
 					{"the registration's retry on " + row.name, "retry", retryOf(state.registration)},
 					{"the registration again on " + row.name, "again", c.registerRequest(state.registration.Topics...)},
 				} {
-					got := inRow(t, r, a, row.name, sent.label, func() func() registrationReply {
+					got := inRow(t, r, a, c, row.name, sent.label, func() func() registrationReply {
 						answer := askContextAsync[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, encode(t, sent.request))
 						return func() registrationReply {
 							got := testwait.Receive(t, sent.what, answer)
@@ -650,10 +651,12 @@ func TestATailCheckOverAnUnconfirmedUnknownHeadWritesNoConfirmation(t *testing.T
 // its record expires; a test identity then writes a retirement directly over its head key, which no
 // path of the service makes, carrying the registration as a retirement carries it, its accepted
 // identity's revision written as the revision it names, and the retirement's record expires too.
-// Its registration then resolves only by the expiry fallback, so the tail check answers the unknown
-// challenge with no write but the landing wait's sync and no confirmation. The registration sent
-// again without acknowledges commits nothing, and only the registration sent with acknowledges
-// equal to the tail check's binding in every field but at commits.
+// Its registration holds neither a witness nor a birth pair, so it resolves by the fifth row's fourth
+// way once the bucket's source holds a current record: the first tail check meets a source that
+// holds none and answers unavailable, its landing wait storing h.sync, and the next answers the
+// unknown challenge, with no write but the landing wait's sync and no confirmation. The
+// registration sent again without acknowledges commits nothing, and only the registration sent with
+// acknowledges equal to the tail check's binding in every field but at commits.
 func TestATailCheckOverARetirementOfAnExpiredUnconfirmedRegistrationAnswersUnknown(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	c := r.contextOf(1, rigSession, 0)
@@ -664,11 +667,14 @@ func TestATailCheckOverARetirementOfAnExpiredUnconfirmedRegistrationAnswersUnkno
 	v.Registration.Identity.Revision = new(revision)
 	v.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Identity: listenerwire.CatchupHeadIdentity{Origin: r.writer.ContextRecordsIdentity()}, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
 	retired := r.writer.WriteHead(c.sid, c.ctx, v, revision)
-	// A retained retirement record carries the registration's identity, so the resolver would answer row 7, not the expiry fallback.
 	(resolutionState{c: c, expireThrough: r.writer.Landed(c.sid, c.ctx, retired)}).expireRecords(t, r)
 	r.start("a", 2, recoveryReplicaConfig())
 	before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 	const what = "the tail check of the retirement over the expired unconfirmed registration"
+	tailUnavailable(t, what+" over a source that holds no record", c.tailCheck())
+	if syncPut(t, r) <= before {
+		t.Fatalf("%s over a source that holds no record stored no h.sync", what)
+	}
 	from := time.Now()
 	answer := c.tailCheck()
 	challenge := tailChallenge(t, what, native.ContextChallengeUnknown, answer)
@@ -690,7 +696,7 @@ func TestATailCheckOverARetirementOfAnExpiredUnconfirmedRegistrationAnswersUnkno
 // any path and no put of h.sync. Once the source resumes and the value lands, both reads are served.
 func TestAMergedOrStoredReadOfAnUnlandedHeadAnswersUnavailable(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{env: []string{catchup.LandingWaitSetting + "=250ms", catchup.ClockSkewSetting + "=0s"}})
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=250ms"}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	pauseHeadSource(t, r, 1)

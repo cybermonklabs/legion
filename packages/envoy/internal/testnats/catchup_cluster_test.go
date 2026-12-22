@@ -5,6 +5,7 @@ package testnats
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,8 +13,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -57,7 +60,7 @@ func TestACatchupClusterCarriesASessionsRequestThroughItsImportToTheAnsweringUse
 
 	type request struct{ subject, reply string }
 	received := make(chan request, 4)
-	answerer := cluster.Connect(t, 0, cluster.Answerer)
+	answerer := cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser)
 	respond := func(msg *natsgo.Msg) {
 		received <- request{subject: msg.Subject, reply: msg.Reply}
 		if err := msg.Respond(append([]byte("answer to "), msg.Data...)); err != nil {
@@ -158,7 +161,7 @@ func TestACatchupClusterHoldsEachSessionToItsOwnSubjects(t *testing.T) {
 	}
 
 	cluster.AwaitAccountInterest(t, CatchupStoreAccount, live)
-	storage := cluster.Connect(t, 0, cluster.Storage)
+	storage := cluster.ConnectCatchup(t, 0, natscred.CatchupStoreUser)
 	if err := storage.Publish(live, []byte("frame")); err != nil {
 		t.Fatalf("publish on the session's live subject as the storage user: %v", err)
 	}
@@ -234,11 +237,9 @@ func TestACatchupClusterHoldsEachSessionToItsOwnSubjects(t *testing.T) {
 	requireCatchupSubscriptionRefused(t, session, othersLive)
 }
 
-// The answering user publishes answers only: the server refuses its publish on a session's live
-// subject, which only the storage user's frames take. No store-account user but the operator may
-// subscribe to the reply subjects of imported requests or to everything: the server refuses each
-// such subscription of the answering, storage, writer, daemon and Dispatch users, and takes the
-// operator's.
+// No store-account user but the operator may subscribe to the reply subjects of imported requests
+// or to everything: the server refuses each such subscription of the answering, storage, writer,
+// daemon and Dispatch users, and takes the operator's.
 // The storage user's grant holds the queue's path: with ENVOY_CATCHUP_REQUESTS and its durable
 // made from their declaration, it stores a request on its context's queue subject, pulls it
 // through the durable and acknowledges it, with no refusal.
@@ -251,24 +252,24 @@ func TestACatchupClusterHoldsEachStoreUserToItsGrant(t *testing.T) {
 		SessionIDs:         []string{sid},
 		DispatchIdentities: []string{identity},
 	})
-	live, err := native.SessionLiveSubject(sid, ctx)
-	if err != nil {
-		t.Fatalf("the session's live subject: %v", err)
+	static := func(user CatchupUser) func(*testing.T) *natsgo.Conn {
+		return func(t *testing.T) *natsgo.Conn { return cluster.Connect(t, 0, user) }
 	}
-	requireCatchupPublishRefused(t, cluster.Connect(t, 0, cluster.Answerer), live)
-
+	kind := func(user string) func(*testing.T) *natsgo.Conn {
+		return func(t *testing.T) *natsgo.Conn { return cluster.ConnectCatchup(t, 0, user) }
+	}
 	for _, user := range []struct {
-		name string
-		user CatchupUser
+		name    string
+		connect func(*testing.T) *natsgo.Conn
 	}{
-		{"answering", cluster.Answerer},
-		{"storage", cluster.Storage},
-		{"writer", cluster.Writer},
-		{"daemon", cluster.Daemon(t, token)},
-		{"dispatch", cluster.Dispatch(t, identity)},
+		{"answering", kind(natscred.CatchupAnswerUser)},
+		{"storage", kind(natscred.CatchupStoreUser)},
+		{"writer", static(cluster.Writer)},
+		{"daemon", static(cluster.Daemon(t, token))},
+		{"dispatch", static(cluster.Dispatch(t, identity))},
 	} {
 		t.Run(user.name, func(t *testing.T) {
-			conn := cluster.Connect(t, 0, user.user)
+			conn := user.connect(t)
 			for _, subject := range []string{catchupImportReplies, ">"} {
 				requireCatchupSubscriptionRefused(t, conn, subject)
 			}
@@ -302,7 +303,7 @@ func TestACatchupClusterHoldsEachStoreUserToItsGrant(t *testing.T) {
 	if _, err := admin.AddConsumer(stream.Name, &durable, natsgo.Context(Context(t))); err != nil {
 		t.Fatalf("make the durable %s from its declaration: %v", durable.Durable, err)
 	}
-	storage := cluster.Connect(t, 1, cluster.Storage)
+	storage := cluster.ConnectCatchup(t, 1, natscred.CatchupStoreUser)
 	js, err := storage.JetStream()
 	if err != nil {
 		t.Fatalf("open the storage user's JetStream: %v", err)
@@ -327,13 +328,13 @@ func TestACatchupClusterHoldsEachStoreUserToItsGrant(t *testing.T) {
 	}
 }
 
-// The Dispatch user of a dotted machine id publishes its own removal endpoint, and its request
-// reaches the answering user with a reply under its own reply prefix, where the answer comes back
-// to it. The server refuses its publish on another identity's endpoint and its subscription to
-// another identity's reply prefix and to every direct caller's (_INBOX_envoy.>). The operator keeps
-// its publish on every subject but a session's requests: the server takes its publish on
-// Dispatch's endpoint, the replay, a daemon's read, JetStream's API and a direct subject, and
-// refuses each of its publishes under the session export.
+// The Dispatch user of a dotted machine id publishes its own removal endpoint and its own
+// followers read, and each request reaches the answering user with a reply under its own reply
+// prefix, where the answer comes back to it. The server refuses its publish on another identity's
+// endpoints and its subscription to another identity's reply prefix and to every direct caller's
+// (_INBOX_envoy.>). The operator keeps its publish on every subject but a session's requests: the
+// server takes its publish on Dispatch's endpoint, the replay, a daemon's read, JetStream's API and
+// a direct subject, and refuses each of its publishes under the session export.
 func TestACatchupClusterHoldsTheDispatchUserAndTheOperatorToTheirGrants(t *testing.T) {
 	// Two dotted machine ids as bus.ListenerSpelling spells them, which testnats cannot import.
 	const own, other = "dispatch%2Eexample%2Einternal", "dispatch-b%2Eexample%2Einternal"
@@ -345,14 +346,6 @@ func TestACatchupClusterHoldsTheDispatchUserAndTheOperatorToTheirGrants(t *testi
 		SessionIDs:         []string{sid},
 		DispatchIdentities: []string{own, other},
 	})
-	endpoint, err := listenerwire.CatchupDispatchUnfollowSubject(own)
-	if err != nil {
-		t.Fatalf("Dispatch's endpoint: %v", err)
-	}
-	othersEndpoint, err := listenerwire.CatchupDispatchUnfollowSubject(other)
-	if err != nil {
-		t.Fatalf("the other identity's endpoint: %v", err)
-	}
 	prefix, err := listenerwire.CatchupDispatchReplyPrefix(own)
 	if err != nil {
 		t.Fatalf("Dispatch's reply prefix: %v", err)
@@ -367,35 +360,55 @@ func TestACatchupClusterHoldsTheDispatchUserAndTheOperatorToTheirGrants(t *testi
 	}
 
 	received := make(chan *natsgo.Msg, 2)
-	answerer := cluster.Connect(t, 0, cluster.Answerer)
-	if _, err := answerer.Subscribe(listenerwire.CatchupDispatchUnfollowPattern, func(msg *natsgo.Msg) {
-		// The operator's publish below names no reply; only Dispatch's request is answered.
-		if msg.Reply == "" {
-			return
-		}
-		received <- msg
-		if err := msg.Respond([]byte("answer")); err != nil {
-			t.Errorf("answer %s: %v", msg.Subject, err)
-		}
-	}); err != nil {
-		t.Fatalf("subscribe the answering user to %s: %v", listenerwire.CatchupDispatchUnfollowPattern, err)
-	}
-	if err := answerer.FlushWithContext(Context(t)); err != nil {
-		t.Fatalf("flush the answering user's subscription: %v", err)
-	}
-	cluster.AwaitAccountInterest(t, CatchupStoreAccount, endpoint)
+	answerer := cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser)
 	conn := cluster.Connect(t, 1, dispatch)
-	answer, err := conn.RequestWithContext(Context(t), endpoint, []byte("removal"))
-	if err != nil {
-		t.Fatalf("Dispatch's request on %s: %v", endpoint, err)
+	var endpoint string
+	for _, kind := range []struct {
+		pattern string
+		build   func(string) (string, error)
+	}{
+		{listenerwire.CatchupDispatchUnfollowPattern, listenerwire.CatchupDispatchUnfollowSubject},
+		{listenerwire.CatchupDispatchFollowsPattern, listenerwire.CatchupDispatchFollowsSubject},
+	} {
+		ownEndpoint, err := kind.build(own)
+		if err != nil {
+			t.Fatalf("Dispatch's endpoint under %s: %v", kind.pattern, err)
+		}
+		othersEndpoint, err := kind.build(other)
+		if err != nil {
+			t.Fatalf("the other identity's endpoint under %s: %v", kind.pattern, err)
+		}
+		if _, err := answerer.Subscribe(kind.pattern, func(msg *natsgo.Msg) {
+			// The operator's publish below names no reply; only Dispatch's request is answered.
+			if msg.Reply == "" {
+				return
+			}
+			received <- msg
+			if err := msg.Respond([]byte("answer")); err != nil {
+				t.Errorf("answer %s: %v", msg.Subject, err)
+			}
+		}); err != nil {
+			t.Fatalf("subscribe the answering user to %s: %v", kind.pattern, err)
+		}
+		if err := answerer.FlushWithContext(Context(t)); err != nil {
+			t.Fatalf("flush the answering user's subscription: %v", err)
+		}
+		cluster.AwaitAccountInterest(t, CatchupStoreAccount, ownEndpoint)
+		answer, err := conn.RequestWithContext(Context(t), ownEndpoint, []byte("request"))
+		if err != nil {
+			t.Fatalf("Dispatch's request on %s: %v", ownEndpoint, err)
+		}
+		if string(answer.Data) != "answer" {
+			t.Fatalf("Dispatch's request on %s was answered %q, want the answering user's answer", ownEndpoint, answer.Data)
+		}
+		if got := receive(t, boundOf(t), "Dispatch's request at the answering user", received); got.Subject != ownEndpoint || !strings.HasPrefix(got.Reply, prefix+".") {
+			t.Fatalf("the answering user received Dispatch's request on %s with reply %s, want it on %s with a reply under %s", got.Subject, got.Reply, ownEndpoint, prefix)
+		}
+		requireCatchupPublishRefused(t, conn, othersEndpoint)
+		if endpoint == "" {
+			endpoint = ownEndpoint
+		}
 	}
-	if string(answer.Data) != "answer" {
-		t.Fatalf("Dispatch's request was answered %q, want the answering user's answer", answer.Data)
-	}
-	if got := receive(t, boundOf(t), "Dispatch's request at the answering user", received); got.Subject != endpoint || !strings.HasPrefix(got.Reply, prefix+".") {
-		t.Fatalf("the answering user received Dispatch's request on %s with reply %s, want it on %s with a reply under %s", got.Subject, got.Reply, endpoint, prefix)
-	}
-	requireCatchupPublishRefused(t, conn, othersEndpoint)
 	for _, subject := range []string{othersPrefix + ".>", envoyInboxes} {
 		requireCatchupSubscriptionRefused(t, conn, subject)
 	}
@@ -509,5 +522,193 @@ func requireCatchupRefusal(t *testing.T, conn *natsgo.Conn, kind, subject string
 	}
 	if err := conn.LastError(); !errors.Is(err, natsgo.ErrPermissionViolation) || !strings.Contains(err.Error(), kind+` "`+subject+`"`) {
 		t.Fatalf("after the %s %s the connection's last error is %v, want the server's permissions violation for it", kind, subject, err)
+	}
+}
+
+// The catch-up cluster's callout admits each of catch-up's two kinds that presents the cluster's
+// token, on every member, into the store account with that kind's grant: a storage user's publish
+// on a context's queue subject, and an answering user's publish of an answer under _INBOX_envoy.,
+// each reach the store account's operator, and the server refuses the answering user's publish on
+// a queue subject. A dial as a kind with another password, and a dial as user service with the
+// token, are refused. The callout read only those dials: no static user's connection, the
+// operator's among them, reached it.
+func TestTheCatchupCalloutAdmitsEachKindWithTheTokenAndItsGrant(t *testing.T) {
+	sid, ctx := catchupSession(t, "ses_catchup_callout")
+	cluster := StartCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold})
+	token, _ := cluster.token()
+	queue := topology.CatchupRequestsSubjectPrefix + sid + "." + ctx
+	const answer = "_INBOX_envoy.callout.answer"
+	for member := range cluster.Servers {
+		t.Run(cluster.Name(member), func(t *testing.T) {
+			operator := cluster.Connect(t, member, cluster.Operator)
+			received, err := operator.SubscribeSync(queue)
+			if err != nil {
+				t.Fatalf("subscribe the operator to %s: %v", queue, err)
+			}
+			answers, err := operator.SubscribeSync(answer)
+			if err != nil {
+				t.Fatalf("subscribe the operator to %s: %v", answer, err)
+			}
+			if err := operator.FlushWithContext(Context(t)); err != nil {
+				t.Fatalf("flush the operator's subscriptions: %v", err)
+			}
+
+			storage := cluster.ConnectCatchup(t, member, natscred.CatchupStoreUser)
+			requireCatchupPublishTaken(t, storage, queue)
+			if _, err := received.NextMsgWithContext(Context(t)); err != nil {
+				t.Fatalf("the store account's operator received no publish of the storage user on %s: %v", queue, err)
+			}
+
+			answering := cluster.ConnectCatchup(t, member, natscred.CatchupAnswerUser)
+			requireCatchupPublishTaken(t, answering, answer)
+			if _, err := answers.NextMsgWithContext(Context(t)); err != nil {
+				t.Fatalf("the store account's operator received no answer of the answering user on %s: %v", answer, err)
+			}
+			requireCatchupPublishRefused(t, answering, queue)
+
+			for user, password := range map[string]string{natscred.CatchupStoreUser: "not-the-cluster-token", natscred.ServiceUser: token} {
+				conn, err := AwaitConnectSeed(t, cluster.Servers[member].URL(), "", natsgo.UserInfo(user, password))
+				if err == nil {
+					conn.Close()
+				}
+				if !errors.Is(err, natsgo.ErrAuthorization) {
+					t.Errorf("the dial as %s with another password than the kind's token answered %v, want the server's authorization violation", user, err)
+				}
+			}
+		})
+	}
+	want := map[string]int{natscred.CatchupStoreUser + " admitted": 1, natscred.CatchupAnswerUser + " admitted": 1, natscred.CatchupStoreUser + " refused": 1, natscred.ServiceUser + " refused": 1}
+	read := map[string]int{}
+	for _, request := range cluster.Callout().Requests() {
+		verdict := " refused"
+		if request.Admitted {
+			verdict = " admitted"
+		}
+		read[request.User+verdict]++
+	}
+	for dial, n := range want {
+		if read[dial] != n*len(cluster.Servers) {
+			t.Errorf("the callout read %d requests of %s, want %d: one on each member", read[dial], dial, n*len(cluster.Servers))
+		}
+		delete(read, dial)
+	}
+	if len(read) != 0 {
+		t.Errorf("the callout read requests %v beside catch-up's dials, want none: a static user reached it", read)
+	}
+}
+
+// Every static user of a catch-up cluster is in its callout's auth_users, so its connect never
+// waits on the callout: with the callout answering nothing, the operator, the writer, a daemon, a
+// Dispatch user, a session, the session account's unbound user and a client with no credential,
+// which no_auth_user names, each connect at once, where a user the callout is asked about is
+// refused at the authorization timeout.
+func TestEveryStaticUserOfTheCatchupClusterBypassesTheCallout(t *testing.T) {
+	sid, ctx := catchupSession(t, "ses_catchup_static")
+	const token, identity = "infra", "dispatch%2Eexample%2Einternal"
+	cluster := StartCatchupCluster(t, CatchupClusterConfig{
+		ResponseThreshold:  catchupTestThreshold,
+		DaemonTokens:       []string{token},
+		SessionIDs:         []string{sid},
+		DispatchIdentities: []string{identity},
+	})
+	cluster.Callout().SetAnswerMode(AnswerSilent)
+	users := map[string][]natsgo.Option{
+		"the operator":                       cluster.Operator.Options(t),
+		"the writer":                         cluster.Writer.Options(t),
+		"the daemon":                         cluster.Daemon(t, token).Options(t),
+		"the Dispatch user":                  cluster.Dispatch(t, identity).Options(t),
+		"the session":                        cluster.Session(t, sid, ctx).Options(t),
+		"the session account's unbound user": cluster.UnboundSession.Options(t),
+		"a client with no credential":        nil,
+	}
+	type dial struct {
+		user string
+		err  error
+	}
+	dials := make(chan dial, len(users))
+	for user, options := range users {
+		go func() {
+			conn, err := ConnectSeed(t, cluster.Servers[0].URL(), "", options...)
+			if err == nil {
+				conn.Close()
+			}
+			dials <- dial{user, err}
+		}()
+	}
+	for range users {
+		if got := testwait.Receive(t, "a static user's connect", dials); got.err != nil {
+			t.Errorf("%s's connect with the callout silent answered %v, want a connection: the member asked the callout about a static user", got.user, got.err)
+		}
+	}
+}
+
+// The callout caps an answering user at its request's iat plus AnswerLife: with AnswerLife 3
+// seconds the answering connection ends with the server's authentication expiry 3 seconds after
+// its request's iat, give or take the second a JWT's times are written in, while a storage
+// connection, which expires with the token, still stands.
+func TestTheCatchupCalloutCapsTheAnswerUserAtItsIat(t *testing.T) {
+	const answerLife = 3 * time.Second
+	cluster := StartCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold, Callout: &CatchupCallout{AnswerLife: answerLife}})
+	storage := cluster.ConnectCatchup(t, 0, natscred.CatchupStoreUser)
+	closed := make(chan time.Time, 1)
+	// nats.go reports the server's expiry through the error handler, before the closed handler
+	// runs; the connection's last error is then the socket's end.
+	reported := make(chan error, 8)
+	answering := cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser, natsgo.NoReconnect(),
+		natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+			select {
+			case reported <- err:
+			default:
+			}
+		}),
+		natsgo.ClosedHandler(func(*natsgo.Conn) { closed <- time.Now() }))
+	var iat time.Time
+	for _, request := range cluster.Callout().Requests() {
+		if request.User == natscred.CatchupAnswerUser {
+			iat = request.IssuedAt
+		}
+	}
+	// The expiry is written in whole seconds, so the end comes at most a second after iat plus
+	// AnswerLife; a reading a second after that, with the connection still up, decides.
+	due := iat.Add(answerLife + 2*time.Second)
+	ended := testwait.Until(t, "the answering connection to end, or a reading past "+due.Format(time.RFC3339Nano), func() (time.Time, bool) {
+		readAt := time.Now()
+		select {
+		case at := <-closed:
+			return at, true
+		default:
+			return time.Time{}, readAt.After(due)
+		}
+	})
+	if ended.IsZero() {
+		t.Fatalf("the answering connection admitted at iat %s still stands past %s, want it ended %s after iat", iat.Format(time.RFC3339Nano), due.Format(time.RFC3339Nano), answerLife)
+	}
+	var errs []error
+	for len(reported) > 0 {
+		errs = append(errs, <-reported)
+	}
+	if !slices.ContainsFunc(errs, func(err error) bool { return errors.Is(err, natsgo.ErrAuthExpired) }) {
+		t.Errorf("the answering connection ended reporting %v (last error %v), want the server's authentication expiry", errs, answering.LastError())
+	}
+	if lived := ended.Sub(iat); lived < answerLife || lived > answerLife+2*time.Second {
+		t.Errorf("the answering connection ended %s after its request's iat, want %s give or take the second of a JWT's times", lived, answerLife)
+	}
+	if !storage.IsConnected() {
+		t.Errorf("the storage connection ended once the answering one did, want it standing until its token expires")
+	}
+}
+
+// requireCatchupPublishTaken publishes on subject as conn and fails the test if the server refused
+// it (requireCatchupRefusal): after the flush the connection holds no error.
+func requireCatchupPublishTaken(t *testing.T, conn *natsgo.Conn, subject string) {
+	t.Helper()
+	if err := conn.Publish(subject, []byte("{}")); err != nil {
+		t.Fatalf("send the publish on %s: %v", subject, err)
+	}
+	if err := conn.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush after the publish on %s: %v", subject, err)
+	}
+	if err := conn.LastError(); err != nil {
+		t.Fatalf("after the publish on %s the connection's last error is %v, want none", subject, err)
 	}
 }

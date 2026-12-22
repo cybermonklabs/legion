@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestAnEvidenceMissCannotEndWhileTheFilteredIndexListsItsSubject(t *testing.T) {
@@ -68,7 +68,7 @@ func anchorStatusRefused(t *testing.T, what string, stale func(bus.StreamStatus)
 	var armed atomic.Bool
 	var answered atomic.Int64
 	armed.Store(true)
-	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{EvidenceStatus: func(_ context.Context, _ string, status bus.StreamStatus) (bus.StreamStatus, error) {
+	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{EvidenceStatus: func(_ context.Context, _ string, status bus.StreamStatus) (bus.StreamStatus, error) {
 		if armed.Load() {
 			answered.Add(1)
 			return stale(status), nil
@@ -82,15 +82,10 @@ func anchorStatusRefused(t *testing.T, what string, stale func(bus.StreamStatus)
 	}
 	committedNothing(t, r, c, "the stale filtered index", revision, before)
 	armed.Store(false)
-	answer := c.tailCheck()
-	if answer.Result == nil {
-		t.Fatalf("the current filtered index did not confirm the expiry fallback: %+v", answer)
-	}
-	h := r.writer.Head(c.sid, c.ctx)
-	if h.Value == nil || h.Value.Registration.ContextRetirementPair == nil || h.Value.Registration.Witness != nil {
-		t.Fatalf("the expiry fallback left %+v, want a confirmed registration with no witness", h)
-	}
-	if _, _, err := catchup.AwaitHeadLandingForTest(testnats.Context(t), a.service, c.sid, c.ctx); err != nil {
-		t.Fatal(err)
+	const current = "the tail check under the current filtered index"
+	tailChallenge(t, current, native.ContextChallengeUnknown, c.tailCheck())
+	committedNothing(t, r, c, current, revision, before)
+	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Registration.ContextRetirementPair != nil || h.Value.Registration.Witness != nil {
+		t.Fatalf("%s left %+v, want the registration unconfirmed and with no witness", current, h)
 	}
 }

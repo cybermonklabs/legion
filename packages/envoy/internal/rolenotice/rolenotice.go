@@ -27,7 +27,7 @@ import (
 // The caps of the fields a letter copies, each on the bytes json.Marshal writes for the field's
 // value (escapedLen), so a cap allows any character. A field within its cap renders whole, and one
 // past it is cut (render). With the first line's cut (contracts.OneLineSummary) and the Dispatch
-// post line's bound (named), they keep a letter's encoded body within bodyBound for a sender of at
+// post line's bound (Named), they keep a letter's encoded body within bodyBound for a sender of at
 // most senderBound escaped bytes. The sender is never cut: it is the whole of the letter's topic,
 // which the readers of a letter take its session from.
 const (
@@ -41,7 +41,7 @@ const (
 	// tell whether a session read the message.
 	readStateCap = 32
 	// dispatchCopiedRunes and dispatchCopiedBytes bound what the Dispatch post line copies from
-	// the event, the post id at each place it appears and the reference's owner (named).
+	// the event, the post id at each place it appears and the reference's owner (Named).
 	dispatchCopiedRunes = 160
 	dispatchCopiedBytes = 960
 	bodyBound           = 4096
@@ -323,7 +323,7 @@ type Notice struct {
 	Role string
 	// Copy is the message Envoy dropped, as Envoy kept it: the letter goes to its sender's agent
 	// subject (SourceSession), names its event id, and names the message by its first line or, for
-	// a message from Dispatch, by its reference (named).
+	// a message from Dispatch, by its reference (Named).
 	Copy contracts.Envelope
 	// Key is the key the sender gave the message, which the letter quotes so the sender can send it
 	// again under a new one. Only the caller can read it from how the message was kept: the
@@ -362,7 +362,7 @@ func ServiceDeadLetter(n Notice, noticeID string) contracts.Envelope {
 // envoy on the sender's whole agent subject, with no source_session of its own, so the sender's
 // host shows it as a message from Envoy, and source_event_id names the message it is about.
 // issued_at is when Envoy dropped the message, and read_state the drop's where it names one. Its
-// text names the role, the message's event id, the message (named), when Envoy kept it and
+// text names the role, the message's event id, the message (Named), when Envoy kept it and
 // dropped it, in UTC, and why Envoy dropped it (Drop.Explanation). It ends with the message's key
 // and tells the sender to send the message again as a new message under a new key: a send under
 // the same key is the same request, which Envoy can answer as it answered the first one without
@@ -373,7 +373,7 @@ func (n Notice) letter(eventID, dedupeKey string) contracts.Envelope {
 	text := strings.Join([]string{
 		"Envoy dropped a message that you published to role " + role + ".",
 		"The event ID of the message is " + source + ".",
-		named(n.Copy),
+		Named(n.Copy),
 		"Envoy kept the message at " + n.KeptAt.UTC().Format(time.RFC3339) +
 			". Envoy dropped the message at " + n.DroppedAt.UTC().Format(time.RFC3339) + ".",
 		drop.Explanation(),
@@ -415,7 +415,8 @@ const dispatchPostUnquoted = "Envoy names a comment or a message from Dispatch b
 // Dispatch message, which the letter names by its event id alone.
 const dispatchUnquoted = "Envoy does not quote a message from Dispatch, and names this one by its event ID alone."
 
-// named is the line of item's dead letter that says which message item is. A message from any
+// Named is the line that says which message item is, in a dead letter (Notice) and in the
+// listener's receipt of a role message, so both name one message alike. A message from any
 // source but dispatch is named by its first line: its summary cut by contracts.OneLineSummary, the
 // rule the publish route cuts every summary it stores by, so a copy the route kept is quoted as it
 // was stored, and a raw role publish's at the same 160 runes, which also keeps the line within 960
@@ -429,7 +430,7 @@ const dispatchUnquoted = "Envoy does not quote a message from Dispatch, and name
 // alone, and the line says only that (dispatchUnquoted). So is a post whose id, counted at each of
 // its two places, and the reference's owner come to more than dispatchCopiedRunes runes or
 // dispatchCopiedBytes escaped bytes, since a cut reference would point nowhere.
-func named(item contracts.Envelope) string {
+func Named(item contracts.Envelope) string {
 	if item.Source != "dispatch" {
 		return "The first line of the message is: " + contracts.OneLineSummary(item.PayloadSummary)
 	}

@@ -30,12 +30,12 @@ func missStoreReads(t *testing.T, a *replica, miss func(bus.StreamRead) bool) *a
 	return missed
 }
 
-// subjectMisses chooses the reads of subject in stream that answer "no message": each read from a
-// sequence above after, and, with newest, the read of the subject's newest message (sequence 0),
-// which scanEnded makes once a read from a sequence answered none. With newest, it fails t at the
-// test's end unless that newest read was made and missed, so a case cannot pass without driving the
-// bounded re-read.
-func subjectMisses(t *testing.T, stream, subject string, after uint64, newest bool) func(bus.StreamRead) bool {
+// subjectMisses chooses the reads of subject in the context records' stream that answer "no
+// message": each read from a sequence above after, and, with newest, the read of the subject's
+// newest message (sequence 0), which scanEnded makes once a read from a sequence answered none.
+// With newest, it fails t at the test's end unless that newest read was made and missed, so a case
+// cannot pass without driving the bounded re-read.
+func subjectMisses(t *testing.T, subject string, after uint64, newest bool) func(bus.StreamRead) bool {
 	t.Helper()
 	newestMissed := &atomic.Int64{}
 	if newest {
@@ -46,7 +46,7 @@ func subjectMisses(t *testing.T, stream, subject string, after uint64, newest bo
 		})
 	}
 	return func(read bus.StreamRead) bool {
-		if read.Stream != stream || read.Subject != subject {
+		if read.Stream != catchuptest.ContextRecordsStream || read.Subject != subject {
 			return false
 		}
 		if read.Seq == 0 {
@@ -59,16 +59,16 @@ func subjectMisses(t *testing.T, stream, subject string, after uint64, newest bo
 	}
 }
 
-// eachMiss runs miss once with reads past the bound missed alone, and once with the bounded re-read,
+// eachMiss runs run once with reads past the bound missed alone, and once with the bounded re-read,
 // the subject's newest message, missed too.
-func eachMiss(t *testing.T, miss func(t *testing.T, newest bool)) {
+func eachMiss(t *testing.T, run func(t *testing.T, newest bool)) {
 	t.Helper()
 	for _, newest := range []bool{false, true} {
 		name := "past the bound"
 		if newest {
 			name = "newest read too"
 		}
-		t.Run(name, func(t *testing.T) { miss(t, newest) })
+		t.Run(name, func(t *testing.T) { run(t, newest) })
 	}
 }
 
@@ -110,7 +110,7 @@ func TestACollectionScanWhoseReadAnswersNoMessageBelowTheBucketsLastWritesNothin
 		c, h := collectableRetirement(t, r)
 		clock.advance(73 * time.Hour)
 		bucket := "$KV." + native.ContextRecordsBucket + ".>"
-		missed := missStoreReads(t, a, subjectMisses(t, catchuptest.ContextRecordsStream, bucket, h.Revision, newest))
+		missed := missStoreReads(t, a, subjectMisses(t, bucket, h.Revision, newest))
 		err := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}).Pass(testnats.Context(t))
 		if missed.Load() == 0 {
 			t.Fatalf("the pass, which answered %v, read nothing of the bucket past the retirement at %d", err, h.Revision)
@@ -141,7 +141,7 @@ func TestACollectionScanWhoseHeadsReadAnswersNoMessageWritesNothing(t *testing.T
 		// younger than the refresh age and the first context's are older than the deletion age.
 		clock.offset.Store(int64(young.Sub(time.Now())))
 		heads := "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + ".*.*"
-		missed := missStoreReads(t, a, subjectMisses(t, catchuptest.ContextRecordsStream, heads, 0, newest))
+		missed := missStoreReads(t, a, subjectMisses(t, heads, 0, newest))
 		err := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{Refresh: refreshAge, Delete: deleteAge}).Pass(testnats.Context(t))
 		if missed.Load() == 0 {
 			t.Fatalf("the pass, which answered %v, read none of the bucket's heads", err)
@@ -171,7 +171,7 @@ func TestACollectionReadOfAContextsKeysThatAnswersNoMessageWritesNothing(t *test
 			t.Fatal(err)
 		}
 		keys := "$KV." + native.ContextRecordsBucket + "." + ckey + ".>"
-		missed := missStoreReads(t, a, subjectMisses(t, catchuptest.ContextRecordsStream, keys, 0, newest))
+		missed := missStoreReads(t, a, subjectMisses(t, keys, 0, newest))
 		err = catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}).Pass(testnats.Context(t))
 		if missed.Load() == 0 {
 			t.Fatalf("the pass, which answered %v, read none of the context's keys", err)

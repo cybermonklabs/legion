@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/contextstate"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -38,6 +40,21 @@ type resolutionState struct {
 	unlanded bool
 	// pairIdentity is the ENVOY_NOTIFICATIONS identity whose registration_stream want's pair names.
 	pairIdentity string
+	// firstRecord answers each evidence read's message get of the stream's first sequence
+	// (Hooks.EvidenceFirstRecord); nil leaves the cluster's answer.
+	firstRecord func(ctx context.Context, seq uint64, at *time.Time) (*time.Time, error)
+	// missed is each read of the replica's pinned connection that the fixture answers "no message"
+	// (missPinnedReads); nil answers none.
+	missed func(bus.StreamRead) bool
+}
+
+// storedAgo answers each evidence read's message get of the stream's first sequence with a record
+// stored age before the test's clock, whatever the get found.
+func storedAgo(age time.Duration) func(context.Context, uint64, *time.Time) (*time.Time, error) {
+	return func(context.Context, uint64, *time.Time) (*time.Time, error) {
+		at := time.Now().Add(-age)
+		return &at, nil
+	}
 }
 
 // acceptingRegistration is unconfirmedRegistration's registration of c accepting topics: it stores
@@ -274,7 +291,7 @@ func testWrittenResolution(t *testing.T, r *rig, mode string, topics ...string) 
 		state.want = resolutionWant(1, listenerwire.CatchupResolutionPair, 30, old)
 	case "24c second run":
 		restore(33, original)
-	case "24d", "24d second run", "24h unknown expired above 33":
+	case "24d", "24d second run", "24h unknown expired above 33", "28 first record older than the bound", "28 first record younger than the bound", "28 scan ends on no message", "28 first sequence above B + 1":
 		if mode != "24d second run" {
 			confirm(true)
 		}
@@ -290,9 +307,35 @@ func testWrittenResolution(t *testing.T, r *rig, mode string, topics ...string) 
 			row = 3
 		}
 		state.want = resolutionWant(row, listenerwire.CatchupResolutionPair, 40, r.writer.RegistrationStream())
-		if mode == "24h unknown expired above 33" {
+		switch mode {
+		case "24h unknown expired above 33":
 			state.expireRecords(t, r)
 			landSync(t, r)
+			state.want = resolutionWant(5, listenerwire.CatchupResolutionUnknown, 0, "")
+		case "28 first record older than the bound":
+			// Older than 72 hours less S for any S, so the fourth row decides nothing though new40
+			// carries the registration above B.
+			state.firstRecord = storedAgo(72 * time.Hour)
+			state.want = resolutionWant(6, listenerwire.CatchupResolutionUnavailable, 0, "")
+		case "28 first record younger than the bound":
+			state.firstRecord = storedAgo(72*time.Hour - contracts.ClockSkewBound - 10*time.Minute)
+		case "28 scan ends on no message":
+			subject := c.contextSubject()
+			state.missed = func(read bus.StreamRead) bool {
+				return read.Stream == bus.Stream && read.Subject == subject && read.Seq == 34
+			}
+			state.want = resolutionWant(0, listenerwire.CatchupResolutionUnavailable, 0, "")
+		case "28 first sequence above B + 1":
+			stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSequence(34)); err != nil {
+				t.Fatal(err)
+			}
+			if first := r.streamInfo(bus.Stream).State.FirstSeq; first <= 34 {
+				t.Fatalf("the stream's first sequence is %d after the purge, want above B + 1", first)
+			}
 			state.want = resolutionWant(5, listenerwire.CatchupResolutionUnknown, 0, "")
 		}
 	case "24d witness after expiry", "24e1", "24e2 rt36", "24e2 rt33":
@@ -344,7 +387,7 @@ func testWrittenResolution(t *testing.T, r *rig, mode string, topics ...string) 
 			break
 		}
 		state.want = resolutionWant(4, listenerwire.CatchupResolutionPair, state.expireThrough, r.writer.RegistrationStream())
-	case "12 fallback":
+	case "12 fourth way":
 		state.expireRecords(t, r)
 		key := native.ContextSyncKey
 		synced := r.writer.WriteKey(key, encode(t, listenerwire.CatchupContextSync{Nonce: newChangeID()}), 0)
@@ -355,12 +398,21 @@ func testWrittenResolution(t *testing.T, r *rig, mode string, topics ...string) 
 		if synced <= revision {
 			t.Fatal("the sync does not follow the registration")
 		}
-		state.want = resolutionWant(6, listenerwire.CatchupResolutionPair, r.streamInfo(bus.Stream).State.FirstSeq, old)
-	case "24h unknown excluded fallback", "24h unknown unreached fallback", "24h unknown archive of an earlier identity":
-		confirm(mode == "24h unknown archive of an earlier identity")
+		state.want = resolutionWant(5, listenerwire.CatchupResolutionUnknown, 0, "")
+	case "28 fourth way", "28 empty source":
+		state.expireRecords(t, r)
+		state.want = resolutionWant(6, listenerwire.CatchupResolutionUnavailable, 0, "")
+		if mode == "28 fourth way" {
+			// A sibling's records, on another head subject, are the source's first current
+			// records, each above the registration's own revision.
+			unconfirmedRegistration(t, r, r.contextOf(1, rigSession, 1))
+			state.want = resolutionWant(5, listenerwire.CatchupResolutionUnknown, 0, "")
+		}
+	case "24h unknown excluded confirmation", "24h unknown unreached confirmation", "24h unknown archive of an earlier identity":
+		confirm(true)
 		state.expireRecords(t, r)
 		from := original
-		if mode != "24h unknown excluded fallback" {
+		if mode != "24h unknown excluded confirmation" {
 			from = "test-written-archive"
 		}
 		restore(33, from)
@@ -425,7 +477,7 @@ func testWrittenResolution(t *testing.T, r *rig, mode string, topics ...string) 
 		dropAfter33()
 		restore(33, original)
 		landSync(t, r)
-		state.want = resolutionWant(7, listenerwire.CatchupResolutionUnavailable, 0, "")
+		state.want = resolutionWant(6, listenerwire.CatchupResolutionUnavailable, 0, "")
 	case "24h before the re-landed record, unconfirmed":
 		dropAfter33()
 		restore(33, original)
@@ -437,7 +489,7 @@ func testWrittenResolution(t *testing.T, r *rig, mode string, topics ...string) 
 	case "24h partial head-subject read":
 		state.want = resolutionWant(0, listenerwire.CatchupResolutionUnavailable, 0, "")
 	case "24h restore across the reads":
-		state.want = resolutionWant(7, listenerwire.CatchupResolutionUnavailable, 0, "")
+		state.want = resolutionWant(6, listenerwire.CatchupResolutionUnavailable, 0, "")
 	default:
 		t.Fatalf("unlisted resolution fixture %q", mode)
 	}
@@ -455,12 +507,15 @@ func testWrittenResolution(t *testing.T, r *rig, mode string, topics ...string) 
 
 // The fixtures of testWrittenResolution, each on a context whose registration accepts alphaTopic, in
 // four groups that each test reading them runs as a test of its own, so the shards of
-// catchup_natslive_test share the slowest of them out.
+// catchup_natslive_test share the slowest of them out; and the fixtures of (28) that answer the
+// evidence read through a hook or a seam of the replica, which only the resolver's own test reads.
 var (
 	firstPairResolutionCases   = resolutionCasesOf("24a", "24b", "24c first run", "24c second run", "24d")
-	laterPairResolutionCases   = resolutionCasesOf("24d second run", "24d witness after expiry", "24e1", "24e2 rt36", "24e2 rt33", "12 fallback")
+	laterPairResolutionCases   = resolutionCasesOf("24d second run", "24d witness after expiry", "24e1", "24e2 rt36", "24e2 rt33")
 	unavailableResolutionCases = resolutionCasesOf("24h missing identity", "24h witness of another identity", "24h witness and birth pair differ", "24h corrupt record", "24h failed history read", "24h partial head-subject read", "24h before the re-landed record", "24h before the re-landed record, unconfirmed", "24h restore across the reads", "25i lost head with a failed history read")
-	unknownResolutionCases     = resolutionCasesOf("24h unknown excluded fallback", "24h unknown unreached fallback", "24h unknown expired above 33", "24h unknown archive of an earlier identity")
+	unknownResolutionCases     = resolutionCasesOf("24h unknown excluded confirmation", "24h unknown unreached confirmation", "24h unknown expired above 33", "24h unknown archive of an earlier identity", "12 fourth way", "28 first sequence above B + 1", "28 fourth way")
+	laterPairEvidenceCases     = resolutionCasesOf("28 first record younger than the bound")
+	unavailableEvidenceCases   = resolutionCasesOf("28 first record older than the bound", "28 scan ends on no message", "28 empty source")
 )
 
 func resolutionCasesOf(names ...string) []resolutionCase {
