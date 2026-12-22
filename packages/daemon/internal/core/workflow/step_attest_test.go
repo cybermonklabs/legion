@@ -39,6 +39,40 @@ func TestStepAttest(t *testing.T) {
 	}
 }
 
+func TestTheAttestationHeadReadersUseTheCurrentPlan(t *testing.T) {
+	t.Parallel()
+	a := Task{ID: "a", PassedHead: "head-a", Line: []LineStep{{Implements: true}}}
+	k := Task{ID: "k", Needs: []string{"a"}, Line: []LineStep{{Attests: true}}}
+	m := Task{ID: "m", Needs: []string{"a"}, JoinedHead: "head-m",
+		JoinedInputs: []Input{{Key: "attestation:a:k:1", Head: "head-k"}}}
+	for _, tc := range []struct {
+		name   string
+		c      Task
+		needed []Input
+		hasAll bool
+	}{
+		{"kept the step", Task{ID: "c", Needs: []string{"a"}, Line: []LineStep{{Attests: true}}},
+			[]Input{{Key: "attestation:a:c:1", Head: "head-c"}, {Key: "attestation:a:k:1", Head: "head-k"}}, false},
+		{"dropped the step", Task{ID: "c", Needs: []string{"a"}, Line: []LineStep{{Role: "acceptance"}}},
+			[]Input{{Key: "attestation:a:k:1", Head: "head-k"}}, true},
+		{"kept the step but no longer reads a", Task{ID: "c", Line: []LineStep{{Attests: true}}},
+			[]Input{{Key: "attestation:a:k:1", Head: "head-k"}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := State{Attests: true, Tasks: []Task{a, tc.c, k, m}, Evidence: []Attestation{
+				{Task: "a", Attester: "c", Position: 1, SourceHead: "head-a", ReadHead: "head-c", Verdict: VerdictPass},
+				{Task: "a", Attester: "k", Position: 1, SourceHead: "head-a", ReadHead: "head-k", Verdict: VerdictPass},
+			}}
+			if got := neededAttestationHeads(s, m); !slices.Equal(got, tc.needed) {
+				t.Errorf("heads the ancestry read compares = %v, want %v", got, tc.needed)
+			}
+			if got := containsAttestationHeads(s, m); got != tc.hasAll {
+				t.Errorf("the gate says the read has every required head = %t, want %t", got, tc.hasAll)
+			}
+		})
+	}
+}
+
 // A failure's names are refused with these codes and words, which the worker reads.
 func TestTheAttestationRefusalsWords(t *testing.T) {
 	t.Parallel()
