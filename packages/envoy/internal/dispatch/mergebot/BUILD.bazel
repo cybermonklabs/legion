@@ -74,6 +74,7 @@ go_test(
         "audit_record_test.go",
         "base_observation_test.go",
         "bot_outcomes_test.go",
+        "bot_view_claims_test.go",
         "bot_view_design_gate_test.go",
         "bot_view_groups_test.go",
         "bot_view_takes_test.go",

@@ -1998,14 +1998,21 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 // pull request back to the next pass's direct read (readRetained), which tries the repair again. A
 // read that answers a head other than this read's leaves the row and the facts apart, which the
 // window reads as a state it has not read whole, never as a verdict.
+//
+// In a repository whose merge bot reads claims (Attributor.WithMergeBotClaims, the same list the
+// read that stores a claim reads), a row whose claim is not current at this read's update time is
+// read again, and a failed repair owes the window a retry of the claim (windowClaimRetryOwed) only
+// where the stored open row still disagrees with this read when the failure is written: a claim an
+// event published while the read was in flight owes nothing.
 func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p windowGitHubPull, open, wrote bool, cost *windowPassCost) error {
 	var differs, linkOwed bool
+	needsClaim := open && r.attributor.readsMergeBotClaims(repo.full)
 	err := r.pool.QueryRow(ctx, `
-		select h.head_sha <> $3 or h.head_ref <> $4 or h.base_ref <> $5,
+		select `+windowHeadDisagrees+`,
 			exists (select from pull_request_link_reads l where l.repo = lower($1) and l.number = $2)
 		from pull_request_heads h
 		where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open'
-		limit 1`, repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef).Scan(&differs, &linkOwed)
+		limit 1`, repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef, needsClaim, p.UpdatedAt).Scan(&differs, &linkOwed)
 	// An open row is stored: past the switch below, this read disagrees with it, so the read of
 	// the pull request that follows repairs it rather than writing the pull request's first row.
 	stored := err == nil
@@ -2033,6 +2040,12 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 			cause := fmt.Sprintf("the read of its head row failed: %v", failure)
 			writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 			defer cancel()
+			if needsClaim {
+				if _, claimErr := r.pool.Exec(writeCtx, windowClaimRetryOwed, repo.full, p.Number, p.Head, p.HeadRef,
+					p.BaseRef, needsClaim, p.UpdatedAt, windowLinkRetryAfter, mergewindow.MergeWindowChannel); claimErr != nil {
+					return errors.Join(failure, claimErr)
+				}
+			}
 			markErr := r.pool.QueryRow(writeCtx, `
 				with apart as (
 					select f.repo, f.number from pull_request_window_facts f
@@ -2092,6 +2105,28 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 	}
 	return err
 }
+
+// windowHeadDisagrees is whether the open head row h disagrees with a list read of it ($3 head,
+// $4 head branch, $5 base): where $6, a repository whose merge bot reads claims, also where its
+// claim is not current at the read's update time $7.
+const windowHeadDisagrees = `h.head_sha <> $3 or h.head_ref <> $4 or h.base_ref <> $5
+			or ($6 and merge_bot_claimed_issue(h, $7::timestamptz) is null)`
+
+// windowClaimRetryOwed owes the window a retry ($8 ahead) of pull request $2 of $1 after a failed
+// repair of its head row (headRow), only where its open row still disagrees with the list read
+// (windowHeadDisagrees) as the statement reads it, and notifies $9. It keeps the due time of a read
+// already owed, as incompleteWindowAttribution does.
+const windowClaimRetryOwed = `
+	with owed as (
+		insert into pull_request_link_reads (repo, number, generation, due_at)
+		select lower($1), $2, nextval('pull_request_link_read_generations'), clock_timestamp() + $8::interval
+		where exists (
+			select from pull_request_heads h
+			where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open' and (` + windowHeadDisagrees + `))
+		on conflict (repo, number) do update set generation = excluded.generation
+		returning repo
+	)
+	select pg_notify($9, '') from owed`
 
 // answerState takes the state of #number's facts, and its reason, from unread, where a read of
 // it wrote its facts and a repair of its open head row succeeded since: no failed repair keeps the
