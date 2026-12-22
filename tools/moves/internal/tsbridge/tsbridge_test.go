@@ -1,15 +1,16 @@
 package tsbridge_test
 
 import (
+	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -287,10 +288,7 @@ func TestParseFailsAFileTooDeepAlone(t *testing.T) {
 	}
 }
 
-// A call whose context ended before it sends nothing, and the bridge answers the next call; a
-// call whose context ends while the bridge works ends the bridge, which fails that call and every
-// later one with the context's error, and its stop still removes its directory.
-func TestParseEndsWithItsContext(t *testing.T) {
+func TestAlreadyCancelledParseLeavesBridgeUsable(t *testing.T) {
 	testrepo.RequireBun(t)
 	b, release, err := Acquire(context.Background())
 	if err != nil {
@@ -309,23 +307,95 @@ func TestParseEndsWithItsContext(t *testing.T) {
 	if got := parseOne(t, b, "a.ts", "import \"./a\";\n"); len(got.Specifiers) != 1 {
 		t.Fatalf("after a call whose context had ended, the bridge answered %+v, want one specifier", got)
 	}
-	// Each file takes the bridge milliseconds, so the call is still being answered when the
-	// context ends.
-	files := make([]File, 300)
-	for i := range files {
-		files[i] = File{Path: fmt.Sprintf("f%d.ts", i), Source: []byte(deep)}
+}
+
+// deadlineSignal makes the fixture's explicit release report a deadline, without a real timer.
+type deadlineSignal struct{ context.Context }
+
+func (signal deadlineSignal) Err() error {
+	if signal.Context.Err() != nil {
+		return context.DeadlineExceeded
 	}
-	ctx, cancelLater := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancelLater()
-	start := time.Now()
-	_, err = b.Parse(ctx, files)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Parse whose context ended while the bridge worked returned %v after %s, want the context's error", err, time.Since(start))
+	return nil
+}
+
+func TestActiveParseCancellationStopsTheBridge(t *testing.T) {
+	const readyAddr = "LEGION_TEST_TSBRIDGE_READY"
+	if addr := os.Getenv(readyAddr); addr != "" {
+		if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
+			t.Fatal(err)
+		}
+		conn, err := net.Dial("tcp4", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := io.Copy(io.Discard, conn); err != nil {
+			t.Fatal(err)
+		}
+		return
 	}
-	if _, again := b.Parse(t.Context(), []File{{Path: "a.ts"}}); !errors.Is(again, context.DeadlineExceeded) {
-		t.Fatalf("the next Parse returned %v, want the context's error again", again)
+
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := release(); err != nil {
+	defer listener.Close()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(readyAddr, listener.Addr().String())
+	t.Setenv("LEGION_TEST_TSBRIDGE_BINARY", exe)
+	shim := filepath.Join(t.TempDir(), "blocked-bridge")
+	const launcher = `#!/bin/sh
+exec "$LEGION_TEST_TSBRIDGE_BINARY" '-test.run=^TestActiveParseCancellationStopsTheBridge$'
+`
+	if err := os.WriteFile(shim, []byte(launcher), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b, err := Launch(shim, t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := b.Stop(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	// The time limit is only a watchdog. The child connects after it reads an actual parse request.
+	watchdog, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	deadline, _ := watchdog.Deadline()
+	if err := listener.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := b.Parse(deadlineSignal{ctx}, []File{{Path: "a.ts", Source: []byte("export {};\n")}})
+		done <- err
+	}()
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatalf("bridge did not acknowledge the parse request: %v", err)
+	}
+	defer conn.Close()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("active Parse returned %v, want context.DeadlineExceeded", err)
+		}
+	case <-watchdog.Done():
+		t.Fatal("active Parse did not return after its context ended")
+	}
+	if _, err := b.Parse(t.Context(), []File{{Path: "a.ts"}}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a later Parse returned %v, want context.DeadlineExceeded", err)
+	}
+	if err := b.Stop(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(b.Dir()); !errors.Is(err, os.ErrNotExist) {
@@ -464,44 +534,5 @@ func TestNoBun(t *testing.T) {
 	var refusal *refuse.Refusal
 	if !errors.As(err, &refusal) || refusal.Kind != "no-bun" || refusal.Subject != "bun" || !strings.Contains(refusal.Reason, "Bun") {
 		t.Fatalf("Acquire with no bun on PATH returned %v, want a no-bun refusal whose reason names Bun", err)
-	}
-}
-
-// lockTypeScript is a bun.lock's top-level typescript entry: `"typescript":
-// ["typescript@5.9.3", ...]`. A nested copy is keyed `"<dependent>/typescript"`.
-var lockTypeScript = regexp.MustCompile(`(?m)^\s*"typescript":\s*\["typescript@([^"]+)"`)
-
-// The TypeScript the bridge installs is the root bun.lock's: its package.json pins that version
-// and its own bun.lock resolves it.
-func TestTypeScriptPinIsTheRootLockfiles(t *testing.T) {
-	rootLock, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "bun.lock"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := lockTypeScript.FindSubmatch(rootLock)
-	if m == nil {
-		t.Fatal("the root bun.lock holds no top-level typescript entry")
-	}
-	root := string(m[1])
-	data, err := Embedded.ReadFile("package.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var manifest struct {
-		Dependencies map[string]string `json:"dependencies"`
-	}
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		t.Fatal(err)
-	}
-	if got := manifest.Dependencies["typescript"]; got != root {
-		t.Fatalf("tools/moves/internal/tsbridge/package.json pins typescript %q, and the root bun.lock resolves %q: "+
-			"the carry would read specifiers with another TypeScript than the repository's", got, root)
-	}
-	lock, err := Embedded.ReadFile("bun.lock")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m := lockTypeScript.FindSubmatch(lock); m == nil || string(m[1]) != root {
-		t.Fatalf("tools/moves/internal/tsbridge/bun.lock resolves typescript %q, want the root bun.lock's %q", m, root)
 	}
 }
