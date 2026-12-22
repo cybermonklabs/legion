@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -200,5 +202,61 @@ func TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T)
 				return rig.asPerson(t, http.MethodGet, path, nil).Code
 			})
 		})
+	}
+}
+
+// TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld: snapshotViewerOf reads what the request's
+// caller sees again, on the snapshot it is given, and answers that person's own read, which no
+// project the caller lost since the gate's read is in. A project-scoped credential's write keeps
+// the project its token lists on the context (holdListedProject, R-35), so the holds behind it
+// (viewerFrom) read that project as the gate's read held it; a request with no hold holds none. A
+// viewer held for no credential is answered as it stands, with no read; a context that carries no
+// read, and a carried read that failed, fail closed.
+func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedSnapshotReader(t, rig.database)
+	takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
+	reader := model.BrowserActor(snapshotReader)
+	read := func(hold bool) (model.Viewer, model.Viewer) {
+		t.Helper()
+		ctx := withRequestViewer(context.Background(), reader)
+		gate, err := rig.served.requestViewer(ctx)
+		if err != nil {
+			t.Fatalf("the gate's read of %s: %v", snapshotReader, err)
+		}
+		if hold {
+			holdListedProject(ctx, gate, privateTestProject)
+		}
+		ctx, own, err := snapshotViewerOf(ctx, rig.database.Pool)
+		if err != nil {
+			t.Fatalf("the snapshot's read of %s: %v", snapshotReader, err)
+		}
+		held, carried := viewerFrom(ctx)
+		if !carried {
+			t.Fatalf("the context the snapshot's read answers carries no read")
+		}
+		return own, held
+	}
+	own, held := read(true)
+	if slices.Contains(own.Sees, privateTestProject) || !slices.Contains(own.Sees, brokerTestProject) {
+		t.Errorf("the snapshot's read answers %v, want %s's own read: %s and not %s", own.Sees, snapshotReader, brokerTestProject, privateTestProject)
+	}
+	if !slices.Contains(held.Sees, privateTestProject) {
+		t.Errorf("the holds behind a token's write read %v after the snapshot's read, want the listed %s kept (R-35)", held.Sees, privateTestProject)
+	}
+	if _, unheld := read(false); slices.Contains(unheld.Sees, privateTestProject) {
+		t.Errorf("control: a request that holds no project reads %v after the snapshot's read, want no %s", unheld.Sees, privateTestProject)
+	}
+	stands := model.Viewer{Sees: []string{brokerTestProject}, AnyPrivate: true}
+	if _, viewer, err := snapshotViewerOf(withHeldViewer(context.Background(), stands), nil); err != nil || !slices.Equal(viewer.Sees, stands.Sees) {
+		t.Errorf("a held viewer answers %v, %v, want %v as it stands, read on nothing", viewer.Sees, err, stands.Sees)
+	}
+	if _, _, err := snapshotViewerOf(context.Background(), rig.database.Pool); !errors.Is(err, errNoRequestViewer) {
+		t.Errorf("a context that carries no read answers %v, want %v", err, errNoRequestViewer)
+	}
+	mismatched := withRequestViewer(withRequestViewer(context.Background(), reader), model.BrowserActor(brokerTestPerson))
+	if _, _, err := snapshotViewerOf(mismatched, rig.database.Pool); !errors.Is(err, errViewerCallerMismatch) {
+		t.Errorf("a carried read that failed answers %v, want %v", err, errViewerCallerMismatch)
 	}
 }

@@ -485,7 +485,7 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	started := fakeClockEpoch.Add(-time.Second)
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
-		answer, _ := srv.runRelatedCheck(request, relatedInput{project: "MSLOW", text: "Nightly snapshots finish late", viewer: fixedRelatedViewer(everyProjectViewer)}, started)
+		answer, _ := srv.runRelatedCheck(withHeldViewer(request, everyProjectViewer), relatedInput{project: "MSLOW", text: "Nightly snapshots finish late", viewer: fixedRelatedViewer(everyProjectViewer)}, started)
 		answered <- answer
 	}()
 	embedding := testwait.Receive(t, "the meaning stage to call the embedder", embedder.called)
@@ -536,9 +536,13 @@ func moveToRelatedAllowance(t *testing.T, clk *clocktest.Fake, allowance time.Du
 	return end
 }
 
+// checkOnTheSide runs one check on ctx beside the test and answers the channel its answer comes
+// on. The check runs past every route, so ctx is given the viewer each of its stages' transactions
+// reads (snapshotViewerOf), held for no credential: everyProjectViewer, the viewer every input sent
+// here names (fixedRelatedViewer).
 func checkOnTheSide(srv *server, ctx context.Context, input relatedInput) <-chan *displaymodel.Suggestions {
 	answered := make(chan *displaymodel.Suggestions, 1)
-	go func() { answered <- srv.relatedCheck(ctx, input) }()
+	go func() { answered <- srv.relatedCheck(withHeldViewer(ctx, everyProjectViewer), input) }()
 	return answered
 }
 

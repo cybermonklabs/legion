@@ -1517,6 +1517,18 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 // plan settings after its own (searchParameters.readScan), made in this same Exec. A search at a
 // cut runs one statement and keeps the default isolation, read only as the store opens every
 // transaction at a cut.
+//
+// Each caller reads what its caller sees on the transaction this opens, before any row
+// (snapshotViewerOf), and binds that read wherever its statements bind a viewer: runKeywordSearch,
+// runMeaningSearch, relatedMeaningSearch and relatedOtherProjects. Of the present, the read is the
+// transaction's own snapshot, so the rows are held to the grants of the snapshot they are read in:
+// a project the caller lost after the sight gate's read, which judged the request before its body
+// was read, answers no row of it, whenever the row was written. At a cut the read is a statement
+// of this transaction too, bound to the cut as every statement here is (asof.Bind), and still reads
+// present grants: VisibleProjectsSQL names public.projects by its schema, which no shadow replaces,
+// and the other access tables it reads have no shadow (asof's shadows). A search at a cut so holds
+// its historical rows to its caller's access now, as it always has, read on the search's own
+// transaction.
 func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
 	settings := searchScanSettings(scan, bound)
 	if _, atCut := asof.CutFrom(ctx); atCut {
@@ -3325,6 +3337,11 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// The statement binds the grants of this transaction (beginSearchScan says why), not the read
+	// its caller made before it opened.
+	if ctx, parameters.viewer, err = snapshotViewerOf(ctx, tx); err != nil {
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	}
 	statement := parameters.keywordStatement()
 	arguments := searchQueryArguments(ctx, parameters)
 	broadened := false
@@ -3414,6 +3431,11 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// Every statement here binds the grants of this transaction (beginSearchScan says why), not the
+	// read its caller made before it opened.
+	if ctx, parameters.viewer, err = snapshotViewerOf(ctx, tx); err != nil {
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	}
 	var statement, shape string
 	if parameters.versions != nil {
 		// The flag is read only where it can change the statement, a search naming one project,

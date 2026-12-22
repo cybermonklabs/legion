@@ -476,7 +476,7 @@ type testServerOptions struct {
 	// per-server cache counters. Nil keeps the one register gives every server,
 	// refs.DefaultQuestionBlocksCache().
 	questionBlocksCache *refs.QuestionBlocksCache
-	// questionMapHooks installs synchronization hooks inside readSourceQuestionMap for snapshot tests.
+	// questionMapHooks installs synchronization hooks inside sourceQuestionMapIn for snapshot tests.
 	questionMapHooks *questionMapReadHooks
 	// graphExcerptLogs is where the reference graph's read logs its excerpts' task-form comments
 	// (server.graphExcerptLogs); nil is testServerLogger's. A test that counts a read's events
