@@ -987,7 +987,6 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
     });
   }
 
-  await page.clock.install();
   for (const { late, projects: own, version } of cases) {
     await test.step(`an answer whose remaining authority ran out on its way through /api/v${version}`, async () => {
       await expectBoth(page.context(), late, version, "lines", "the late source's warm decision");
@@ -1006,9 +1005,9 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
         const response = await answerThrough(route, version);
         const validity = response.headers()["x-dispatch-snippet-validity-ms"] ?? "";
         interval = /^\d+$/.test(validity) ? Number(validity) : null;
-        // The response already carries its lifetime. Advance the recipient's clock past it
-        // before delivering the response so the browser receives an expired answer.
-        await page.clock.runFor((interval ?? 0) + 1_500);
+        // Hold the answer 1.5 s past the interval it carries, beyond any transit or timer skew, so
+        // the page receives an answer whose remaining authority already ran out on its way.
+        await sleep((interval ?? 0) + 1_500);
         await route.fulfill({ response });
       });
       const asked = snippetRequests(page, late.repo);
