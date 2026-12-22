@@ -175,6 +175,7 @@ func TestSetStatusOnTheGrantsOwnProjectWritesDispatchAndTheRecord(t *testing.T) 
 
 // A controller's park is accepted without closing a verification wait.
 func TestTheControllersParkOfAMergedChildKeepsItsVerificationWait(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"backlog", "icebox"} {
 		for _, grant := range controllerGrantMints {
 			t.Run(status+" by "+grant.name, func(t *testing.T) {
