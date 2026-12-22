@@ -34,18 +34,9 @@ func copyRemovals(t *testing.T, pool *pgxpool.Pool) []record.TaskCopyRemove {
 	return removals
 }
 
-// A task that a later version removes has its working copy removed: one row, queued in the
-// version's transaction, names the branch it held. Task k runs its tester's step on
-// its own branch, and z, the task that merges, waits on it; a, an implementer's task, stopped
-// on the issue's own branch, b, a reviewer's, stopped on its own branch, and w waits, never
-// started, with no branch. Version 2 removes a, b and w: one row removes b's working copy, and
-// none names a's or w's. a held the issue's own branch, whose working copy is the issue's own and
-// goes only with the issue's removal; w never started, so it has none.
-//
-// The fault it catches is the working copy of a removed task left on the daemon's host for ever
-// (its control: writeVersion without queueTaskCopyRemovals, so the count of rows fails), and the
-// removal of the issue's own working copy (its control: the row queued for a task on the issue's
-// branch too, which the row's own check refuses, record.TaskCopyRemove, so the version fails).
+// Task z needs the others so the stored plan has one task that merges. Task a's copy
+// serves the issue itself and must survive removal of a. Task b was stopped before its
+// first step, so the plan can re-add it and reuse its branch after its old copy is removed.
 func TestARemovedTaskQueuesTheRemovalOfItsWorkingCopy(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -53,12 +44,10 @@ func TestARemovedTaskQueuesTheRemovalOfItsWorkingCopy(t *testing.T) {
 	root := stepRoot(t, pool, phase.Testing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskStopped, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"reviewer:b"}, agents: []claim.Agent{"rev-b"}, state: record.TaskStopped, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"reviewer:b"}, agents: []claim.Agent{"rev-b"}, state: record.TaskStopped},
 		planTask{id: "k", steps: []string{"tester:k"}, agents: []claim.Agent{"test-k"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "w", steps: []string{"implementer:w"}, agents: []claim.Agent{"impl-w"}, state: record.TaskWaiting},
-		planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"k"}, state: record.TaskWaiting})
-	// Each task holds its branch, and the generation records each name it gave (plan_branches), as
-	// the starts of a, b and k left them (record.Store.AssignTaskBranch).
+		planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "b", "k", "w"}, state: record.TaskWaiting})
 	for _, task := range []struct{ id, branch string }{{"a", "legion/LEGION-208"}, {"b", "legion/LEGION-208.b"}, {"k", "legion/LEGION-208.k"}} {
 		seedTaskBranch(t, pool, root.Key, task.id, task.branch)
 		if _, err := pool.Exec(t.Context(), `insert into plan_branches (issue, generation, branch) values ($1, $2, $3)`,
@@ -77,12 +66,18 @@ func TestARemovedTaskQueuesTheRemovalOfItsWorkingCopy(t *testing.T) {
 	if tasks := tasksOf(t, pool, engine, root.Key); len(tasks) != 2 {
 		t.Fatalf("the tasks of %s after version 2 = %+v, want k and z", root.Key, tasks)
 	}
+
+	mustTake(t, "version 3", apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
+		keyed(t, "b", "", []string{"reviewer:b"}), kBlock, keyed(t, "z", "", []string{"reviewer:z"}, "b", "k"))))
+	if again := tasksOf(t, pool, engine, root.Key)["b"]; again.State != record.TaskRunning || again.Branch != "legion/LEGION-208.b" {
+		t.Fatalf("task b added back = %+v, want it running on legion/LEGION-208.b", again)
+	}
+	if removals := copyRemovals(t, pool); !reflect.DeepEqual(removals, want) {
+		t.Fatalf("the rows that remove a task's working copy after version 3 added b back = %+v, want version 2's one %+v alone", removals, want)
+	}
 }
 
-// A plan of one task queues no removal of a working copy when a later version replaces that task:
-// the one task of a plan holds the issue's own branch, whose working copy is the issue's own. Task
-// x, an implementer's, runs on the issue's branch and its owner stops it; version 2 gives task y in
-// its place.
+// This fixture gives the named task x the issue branch to check a legacy assignment.
 func TestAPlanOfOneTaskQueuesNoRemovalOfAWorkingCopy(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

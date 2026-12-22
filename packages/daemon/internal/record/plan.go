@@ -598,18 +598,56 @@ func (p *StoredPlan) Blocks() []plan.Task {
 	return blocks
 }
 
-// MergingTask is the task of p whose work is the issue's that merges: the one task no task needs
-// (plan.Sinks), whatever the plan's count of tasks, and none (false) where the plan holds no task,
-// or more than one task no task needs, which plan.Supported refuses.
-func (p *StoredPlan) MergingTask() (string, bool) {
-	tasks := make([]plan.Task, len(p.Tasks))
-	for i, row := range p.Tasks {
-		tasks[i] = plan.Task{ID: row.Task, Needs: row.Needs}
+func (p *StoredPlan) Sinks() []string {
+	if p == nil {
+		return nil
 	}
-	if sinks := plan.Sinks(tasks); len(sinks) == 1 {
+	return sinksOf(p.Tasks)
+}
+
+func sinksOf(tasks []PlanTask) []string {
+	shape := make([]plan.Task, len(tasks))
+	for i, row := range tasks {
+		shape[i] = plan.Task{ID: row.Task, Needs: row.Needs}
+	}
+	return plan.Sinks(shape)
+}
+
+// MergingTask identifies the task whose pull request can move the issue on.
+func (p *StoredPlan) MergingTask() (string, bool) {
+	if p == nil {
+		return "", false
+	}
+	return MergingTaskOf(p.Tasks)
+}
+
+// MergingTaskOf is the task of a plan of tasks whose work is the issue's that merges: the one task
+// no task needs (plan.Sinks), whatever the plan's count of tasks. Of a plan of more than one such
+// task, which intake refuses (plan.Supported) and only rows written past the plan's writers hold,
+// it is the one of them that stands at its merge, running, held or done there, where every other
+// one is done or left: its merge is under way or taken and nothing else of the plan will merge, so
+// the issue's merge is that task's, and a merged pull request of it moves the issue on. It is none
+// (false) where the plan holds no task, where none of several such tasks stands at its merge, where
+// two do, or where another still has work, and such a plan holds its issue until its change has
+// merged (SinksHold).
+func MergingTaskOf(tasks []PlanTask) (string, bool) {
+	sinks := sinksOf(tasks)
+	if len(sinks) == 1 {
 		return sinks[0], true
 	}
-	return "", false
+	merging := ""
+	for _, task := range tasks {
+		if !slices.Contains(sinks, task.Task) {
+			continue
+		}
+		switch {
+		case task.Place.Kind == PlaceMerge && merging == "":
+			merging = task.Task
+		case task.Place.Kind == PlaceMerge, task.State != TaskDone && task.State != TaskLeft:
+			return "", false
+		}
+	}
+	return merging, merging != ""
 }
 
 // BaseOf returns the base of a task's pull request: the default branch for a task with no needs,

@@ -44,6 +44,8 @@ import (
 //     task_branch row brings, starts default.
 //
 // In each, a must have started by the end: its step waits for nothing and a start of it is queued.
+// Task z, needing the four and never started, is the plan's one task that no task needs, as intake
+// requires (record.HoldPlanSinks).
 func TestAHeldStartWhoseAgentAReadyTaskHeldIsStartedWhenTheAgentIsFree(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -66,7 +68,9 @@ func TestAHeldStartWhoseAgentAReadyTaskHeldIsStartedWhenTheAgentIsFree(t *testin
 				planTask{id: "default", steps: []string{"implementer:x"}, agents: []claim.Agent{"x"}, needs: tc.needs, state: record.TaskWaiting},
 				planTask{id: "a", steps: []string{"implementer:x"}, agents: []claim.Agent{"x"}, state: record.TaskWaiting},
 				planTask{id: "h", steps: []string{"implementer:x"}, agents: []claim.Agent{"x"}, state: record.TaskWaiting},
-				planTask{id: "n", steps: []string{"tester"}, agents: []claim.Agent{"test-n"}, state: record.TaskWaiting})
+				planTask{id: "n", steps: []string{"tester"}, agents: []claim.Agent{"test-n"}, state: record.TaskWaiting},
+				planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"impl-z"}, needs: []string{"u", "a", "h", "n"},
+					state: record.TaskWaiting})
 			key := f.issue.Key
 			logged := &bytes.Buffer{}
 			f.engine.log = slog.New(slog.NewTextHandler(logged, nil))

@@ -361,7 +361,7 @@ func TestNextChangeKeepsTheRefAndRetiresItsEarlierOpenPullRequest(t *testing.T) 
 	var closeApplied atomic.Bool
 	rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
 		if r.Method != http.MethodPatch || r.URL.Path != "/repos/acme/widgets/pulls/1" {
-			return closing.comment(w, r)
+			return closing.handle(w, r)
 		}
 		reply := httptest.NewRecorder()
 		if !rig.github.Handler(reply, r) || reply.Code != http.StatusOK {
@@ -409,6 +409,9 @@ func TestNextChangeKeepsTheRefAndRetiresItsEarlierOpenPullRequest(t *testing.T) 
 	}
 	if got := rig.pullRequestStates()[1]; got != "closed" {
 		t.Errorf("earlier pull request #1 = %q, want closed", got)
+	}
+	if bodies := closing.bodies(1); len(bodies) != 1 || !strings.Contains(bodies[0], "\n\n<!-- legion-key: ") {
+		t.Errorf("comments on the earlier pull request = %q, want one keyed comment", bodies)
 	}
 	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		clear, _, err := rig.records.PullRequestOpening(ctx, tx, "acme/widgets", "", 1, next.Key, branch)

@@ -2,7 +2,9 @@ package workflow
 
 import (
 	"context"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -54,16 +56,16 @@ func TestTaskStartsQueueTheirOwnBranchRows(t *testing.T) {
 	}{
 		{
 			name:     "both named tasks need their branches",
-			needs:    map[string][]string{"a": nil, "b": nil},
+			needs:    map[string][]string{"a": nil, "b": nil, "z": {"a", "b"}},
 			starts:   []string{"a", "b"},
-			branches: map[string]string{"a": "legion/LEGION-208.a", "b": "legion/LEGION-208.b"},
+			branches: map[string]string{"a": "legion/LEGION-208.a", "b": "legion/LEGION-208.b", "z": ""},
 			rows:     []string{"a", "b"},
 		},
 		{
 			name:     "default does not need its own branch row even after another task starts",
-			needs:    map[string][]string{"a": nil, "default": nil},
+			needs:    map[string][]string{"a": nil, "default": nil, "z": {"a", "default"}},
 			starts:   []string{"a", "default"},
-			branches: map[string]string{"a": "legion/LEGION-208.a", "default": "legion/LEGION-208"},
+			branches: map[string]string{"a": "legion/LEGION-208.a", "default": "legion/LEGION-208", "z": ""},
 			rows:     []string{"a"},
 		},
 		{
@@ -83,7 +85,7 @@ func TestTaskStartsQueueTheirOwnBranchRows(t *testing.T) {
 			tasks := map[string]record.PlanTask{}
 			var rows []record.PlanTask
 			var steps []record.PlanStep
-			for id := range tc.needs {
+			for _, id := range slices.Sorted(maps.Keys(tc.needs)) {
 				tasks[id] = record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: id, PlanVersion: 1,
 					BlockText: "Build part " + id + ".", Needs: tc.needs[id], State: record.TaskWaiting}
 				rows = append(rows, tasks[id])
