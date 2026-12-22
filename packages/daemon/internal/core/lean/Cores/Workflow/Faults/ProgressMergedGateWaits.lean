@@ -207,7 +207,7 @@ def settleRoundsGate (gate : Stepping → Nat → Bool × Stepping) : Nat → St
 
 /-- `settleAttestations` (`Step.lean`) over the gate `gate`. -/
 def settleAttestationsGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping :=
-  settleRoundsGate gate (st.s.tasks.length + 1) st
+  verifyUnmerged (settleRoundsGate gate (st.s.tasks.length + 1) st)
 
 /-- `applyOnMain` (`Step.lean`) over the gate `gate`. -/
 def applyOnMainGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) («at» : Core.Time) (ti : Nat)

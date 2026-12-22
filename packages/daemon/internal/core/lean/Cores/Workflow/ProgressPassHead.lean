@@ -1185,7 +1185,8 @@ theorem Ph.settleSignOffs {st : Stepping} (h : Ph st) : Ph (settleSignOffs st) :
 /-- The settle of the attestations: its round (the sign-off pass, then the attestation pass), again until a round is
 quiet. -/
 theorem Ph.settleAttestations {st : Stepping} (h : Ph st) : Ph (settleAttestations st) :=
-  SettleRepeat.settle_inv_of Ph (fun _ hx => Ph.settlePass hx) (fun _ hx => Ph.settleSignOffs hx) st h
+  SettleRepeat.settle_inv_of Ph (fun _ hx => Ph.settlePass hx) (fun _ hx => Ph.settleSignOffs hx)
+    (fun _ hx => by unfold verifyUnmerged; split <;> exact hx) st h
 
 /-- The run end writes the open runs, the owed starts and the effects alone (`RunsEnded`). -/
 theorem Ph.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Ph st) : Ph (endOverRuns st p) := by

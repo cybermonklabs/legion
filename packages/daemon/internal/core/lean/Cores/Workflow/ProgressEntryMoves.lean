@@ -240,7 +240,7 @@ theorem doneState_cases (s : State) (t : Task) :
   split
   · rename_i h
     simp only [Bool.and_eq_true] at h
-    exact Or.inl ⟨rfl, h.1⟩
+    exact Or.inl ⟨rfl, h.1.1⟩
   · exact Or.inr rfl
 
 /-- A passed task that waits for nothing, at its line's end, on a plan that attests, carries all `Carried` asks. -/

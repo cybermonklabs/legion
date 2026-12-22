@@ -146,11 +146,12 @@ theorem KeepsMain.settleSignOffs {a x : Stepping} (h : KeepsMain a x) : KeepsMai
       exact KeepsMain.acceptedMove (KeepsMain.moveOn hb (by rw [hcur]; exact hok) (by rw [hcur, hph]; decide)))
     x h.nodup h
 
-/-- The settle of the attestations: its round (the sign-off pass, then the attestation pass), again until a round is
-quiet. -/
+/-- The settle repeats its sign-off and attestation passes until quiet. Deferred issue verification
+leaves the tasks unchanged. -/
 theorem KeepsMain.settleAttestations {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settleAttestations x) :=
   SettleRepeat.settle_inv_of (KeepsMain a) (fun _ hx => KeepsMain.settlePass hx)
-    (fun _ hx => KeepsMain.settleSignOffs hx) x h
+    (fun _ hx => KeepsMain.settleSignOffs hx)
+    (fun y hy => KeepsMain.same hy (verifyUnmerged_tasks y)) x h
 
 namespace DoneKept
 

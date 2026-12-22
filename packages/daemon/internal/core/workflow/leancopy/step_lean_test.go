@@ -5033,6 +5033,25 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			name: "no_work_sign_off_enters_verifying_once",
+			start: workflow.State{
+				Issue: "LEG-7", Owner: genOwner, Generation: 3, Attests: true, MovedAt: 100,
+				Tasks: []workflow.Task{{ID: "a", At: 1, State: workflow.TaskRunning,
+					Line: []workflow.LineStep{{Phase: workflow.Accepting, Role: workflow.Architect, Claim: genOwner, Owner: true}}}},
+				Runs: []workflow.Run{{Task: "a", Place: 1, Role: workflow.Architect, Claim: genOwner}},
+			},
+			events: []workflow.Event{workflow.NewSignOff(300, "a"), workflow.NewSettle(400)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if s := states[0]; s.Tasks[0].State != workflow.TaskDone || s.OwnState != "verifying" {
+					t.Fatalf("sign-off left task %s and issue %q; want done and verifying", s.Tasks[0].State, s.OwnState)
+				}
+				if !slices.Contains(kinds(effects[0]), workflow.EffectVerifyUnmerged) ||
+					slices.Contains(kinds(effects[1]), workflow.EffectVerifyUnmerged) {
+					t.Fatalf("expected verify_unmerged at sign-off only, got %v then %v", kinds(effects[0]), kinds(effects[1]))
+				}
+			},
+		},
+		{
 			// core/workflow's TestAWorkerReportCannotCompleteItsAcceptance (rule 10a): a worker's report to its task's own
 			// acceptance, of a non-owner role a stored line can present, is refused, spent, with no row change, no move and
 			// no start.

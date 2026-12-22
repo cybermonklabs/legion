@@ -196,13 +196,32 @@ theorem carriedUnmerged_passed {u : Task} (h : carriedUnmerged u = true) : steps
   simp only [Bool.and_eq_true] at h
   exact h.2
 
-/-- Go's `joinIds` omits carried needs that ended unmerged. -/
-def joinIds (tasks : List Task) (t : Task) : List String :=
-  (t.needs ++ implementationInputs tasks t).filter fun id => !carriedUnmerged (taskOf tasks id).1
+/-- Go's `noWork` (`attest.go:378-381`): a task with no needs, implementation, or pull request, on a
+nonempty line with no review step. -/
+def noWork (t : Task) : Bool :=
+  t.needs.isEmpty && !t.line.isEmpty && !implements t && t.pullState == "" && t.pullHead == "" &&
+    !t.line.any (fun step => step.phase == Reviewing)
 
-def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
+/-- Go's `joinsAsNothing` (`attest.go:387-389`): a carried unmerged need, or a need with no work
+that passed without naming a head. -/
+def joinsAsNothing (u : Task) : Bool :=
+  carriedUnmerged u || (noWork u && stepsPassed u && u.passedHead == "")
+
+theorem joinsAsNothing_passed {u : Task} (h : joinsAsNothing u = true) : stepsPassed u = true := by
+  simp only [joinsAsNothing, Bool.or_eq_true] at h
+  rcases h with h | h
+  · exact carriedUnmerged_passed h
+  · simp only [Bool.and_eq_true] at h
+    exact h.1.2
+
+/-- Go's `joinIds` (`attest.go:393-401`): each need and implementation input, except those that join as nothing. -/
+def joinIds (tasks : List Task) (t : Task) : List String :=
+  (t.needs ++ implementationInputs tasks t).filter fun id => !joinsAsNothing (taskOf tasks id).1
+
+/-- Read the passed heads of the selected ids and any joined work beyond the pass of a direct need. -/
+def joinInputsAt (tasks : List Task) (t : Task) (ids : List String) : List Input × Bool := Id.run do
   let mut inputs : List Input := []
-  for id in joinIds tasks t do
+  for id in ids do
     let (need, ok) := taskOf tasks id
     if !ok || need.passedHead == "" || !stepsPassed need &&
         (!inputPassed need || !taskAttestsInput { (default : State) with attests := true, tasks } t id) then
@@ -211,6 +230,27 @@ def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
     if t.needs.contains id && need.joinedHead != "" && need.joinedHead != need.passedHead then
       inputs := putInput inputs { key := "work:" ++ id, head := need.joinedHead }
   return (inputs, true)
+
+/-- Go's `joinInputs` (`attest.go:406-419`), using exactly the inputs selected by `joinIds`. -/
+def joinInputs (tasks : List Task) (t : Task) : List Input × Bool :=
+  joinInputsAt tasks t (joinIds tasks t)
+
+private def acceptanceOnly : Task :=
+  { (default : Task) with
+    id := "a", «at» := 1, state := TaskRunning
+    line := [{ (default : LineStep) with phase := Accepting, role := Architect, owner := true }] }
+
+private def implementingOnly : Task :=
+  { (default : Task) with
+    id := "a", «at» := 1, state := TaskDone, passedHead := "a1"
+    line := [{ (default : LineStep) with phase := Implementing, role := Implementer, implements := true }] }
+
+-- A join waits for an unfinished need, skips it when done with no work, and reads a need's work when present.
+example : let b := { implementingOnly with id := "b", needs := ["a"] }
+    joinInputs [acceptanceOnly, b] b = ([], false) ∧
+    joinInputs [{ acceptanceOnly with state := TaskDone }, b] b = ([], true) ∧
+    joinInputs [implementingOnly, b] b = ([{ key := "a", head := "a1" }], true) := by
+  decide +kernel
 
 /-- Go's `completionInputs`: the inputs a completion of `t`'s step at `place` reads. A task that implements reads its
 joined inputs but the keys of what was read of them: an attestation head (`attestation:`), the head its own read covered
@@ -1055,7 +1095,14 @@ def finishAttested (st : Stepping) : Stepping :=
   finishRounds (st.s.tasks.length + 1) st
 
 def doneState (s : State) (t : Task) : TaskState :=
-  if s.attests && !merges t then TaskPassed else TaskDone
+  if s.attests && !merges t && !noWork t then TaskPassed else TaskDone
+
+theorem doneState_noWork (s : State) (t : Task) (h : noWork t = true) : doneState s t = TaskDone := by
+  simp [doneState, h]
+
+example : let s := { (default : State) with attests := true }
+    doneState s acceptanceOnly = TaskDone ∧ doneState s implementingOnly = TaskPassed := by
+  decide +kernel
 
 /-- The merge gate and whether its ancestry read is due (`workflow/attest.go`,
 `MergeGateJudgement`). Direct inputs can allow a read before transitive inputs are ready. -/

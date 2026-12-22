@@ -934,11 +934,111 @@ theorem settle_bound_rounds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup
   rw [hlen] at hb
   exact hb
 
+private theorem waitingOn_of_done (tasks : List Task) (id : String)
+    (hd : ∀ t ∈ tasks, t.state = TaskDone) : tasksWaitingOn tasks id = [] := by
+  unfold tasksWaitingOn
+  generalize growNeeding tasks (tasks.length + 1) [id] = needing
+  induction tasks with
+  | nil => rfl
+  | cons t ts ih =>
+    have ht := hd t List.mem_cons_self
+    simpa [List.forIn_cons, isDone, ht] using ih (fun u hu => hd u (List.mem_cons_of_mem t hu))
+
+private theorem foldl_still {α β : Type} (xs : List α) (b : β) (f : β → α → β)
+    (h : ∀ x ∈ xs, f b x = b) : xs.foldl f b = b := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.foldl_cons, h x List.mem_cons_self]
+    exact ih (fun y hy => h y (List.mem_cons_of_mem x hy))
+
+private theorem finish_of_done (st : Stepping) (hd : ∀ t ∈ st.s.tasks, t.state = TaskDone) :
+    finishAttested st = st := by
+  have ht : roundTells st = st := by
+    unfold roundTells
+    apply foldl_still
+    intro t _
+    split
+    · rfl
+    · apply foldl_still
+      intro a _
+      split
+      · unfold tellInputHead
+        rw [waitingOn_of_done _ _ hd]
+        rfl
+      · rfl
+  have hr : roundReads st.s st = st := by
+    unfold roundReads
+    exact foldl_still _ _ _ fun t h => by simp [hd t h, TaskDone, TaskPassed]
+  have ho : roundOf st.s st.s.tasks = st.s.tasks := by
+    unfold roundOf
+    have same : ∀ ts : List Task, (∀ t ∈ ts, t.state = TaskDone) →
+        ts.map (finished { st.s with tasks := st.s.tasks }) = ts := by
+      intro ts h
+      induction ts with
+      | nil => rfl
+      | cons t ts ih =>
+        have ht := h t List.mem_cons_self
+        rw [List.map_cons, ih (fun u hu => h u (List.mem_cons_of_mem t hu))]
+        simp [finished, ht, TaskDone, TaskPassed]
+    exact same _ hd
+  have hp : finishPass st = st := by rw [finishPass_eq]; simp [roundWritten, ht, hr, ho]
+  simp [finishAttested, finishRounds, hp]
+
+private theorem pass_of_done (st : Stepping) (hd : ∀ t ∈ st.s.tasks, t.state = TaskDone) :
+    settlePass st = st := by
+  rw [settlePass_eq]
+  split
+  · rfl
+  · rw [finish_of_done st hd]
+    have loop : ∀ (ts : List Task), (∀ t ∈ ts, t.state = TaskDone) →
+        (forIn (m := Id) ts st (settleBody st.s)) = st := by
+      intro ts ht
+      induction ts with
+      | nil => rfl
+      | cons t ts ih =>
+        have h := ht t List.mem_cons_self
+        have hy : settleBody st.s t st = ForInStep.yield st := by
+          unfold settleBody
+          simp [h, TaskDone, TaskPassed, TaskRunning]
+        rw [List.forIn_cons, hy]
+        exact ih (fun u hu => ht u (List.mem_cons_of_mem t hu))
+    exact loop _ hd
+
+private theorem round_of_done (st : Stepping) (hd : ∀ t ∈ st.s.tasks, t.state = TaskDone) :
+    attestRound st = st := by
+  rw [attestRound_eq, SignOffRest.settleSignOffs_none, pass_of_done st hd]
+  intro k hk
+  have hmem : st.s.tasks.getD k default ∈ st.s.tasks := by
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk, Option.getD_some]
+    exact List.getElem_mem hk
+  unfold signedOff
+  cases stepAt (st.s.tasks.getD k default) (st.s.tasks.getD k default).«at»
+  simp [hd _ hmem, TaskDone, TaskRunning]
+
+private theorem round_verifyUnmerged {st : Stepping} (h : attestRound st = st) :
+    attestRound (verifyUnmerged st) = verifyUnmerged st := by
+  unfold verifyUnmerged
+  split
+  · rename_i hg
+    have ha : st.s.tasks.all (fun t =>
+        let needed := st.s.tasks.any (fun u => u.needs.contains t.id)
+        t.id != "" && t.state == TaskDone && !merges t && (needed || noWork t)) = true := by
+      simp only [canVerifyUnmerged, Bool.and_eq_true] at hg
+      exact hg.2
+    apply round_of_done
+    intro t ht
+    have hb := List.all_eq_true.mp ha t ht
+    simp only [Bool.and_eq_true, beq_iff_eq] at hb
+    exact hb.1.1.2
+  · exact h
+
 /-- **The settle is a fixpoint of its round**: one more round of the settle of the attestations, with nothing between,
 changes nothing. -/
 theorem settle_round_fixpoint (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     attestRound (settleAttestations st) = settleAttestations st := by
   unfold settleAttestations
+  apply round_verifyUnmerged
   rcases settleRounds_stop (st.s.tasks.length + 1) st with ⟨-, h⟩ | ⟨k, hk, hq, -, h⟩
   · rw [h]; exact settle_bound_rounds st hN
   · have hfix := round_quiet _ (rounds_ids k st hN).1 hq
@@ -957,8 +1057,9 @@ theorem settle_signOffs_fixpoint (st : Stepping) (hN : (st.s.tasks.map (·.id)).
 
 /-- One more whole settle of the attestations, with nothing between, changes nothing. -/
 theorem settle_again (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
-    settleAttestations (settleAttestations st) = settleAttestations st :=
-  settle_of_round_eq (settle_round_fixpoint st hN)
+    settleAttestations (settleAttestations st) = settleAttestations st := by
+  rw [settle_of_round_eq (settle_round_fixpoint st hN)]
+  exact verifyUnmerged_again _
 
 /-- A pass that changes nothing is quiet. -/
 theorem quiet_of_eq {x : Stepping} (h : settlePass x = x) : PassQuiet x := by
@@ -973,14 +1074,14 @@ theorem round_quiet_of_eq {x : Stepping} (h : attestRound x = x) : RoundQuiet x 
   exact ⟨rfl, rfl, rfl⟩
 
 /-- **The settle, whole**: the round repeated from `st` to its first fixpoint, which at most one round more than the
-tasks reaches. With `settle_moves`, which states each pass, and the sign-off pass's rule, this states what the settle
-does. -/
+tasks reaches, then deferred verification. -/
 theorem settle_repeats (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
-    ∃ k, k ≤ st.s.tasks.length + 1 ∧ settleAttestations st = rounds k st ∧
+    ∃ k, k ≤ st.s.tasks.length + 1 ∧ settleAttestations st = verifyUnmerged (rounds k st) ∧
       (∀ i, i < k → rounds (i + 1) st ≠ rounds i st) ∧ attestRound (rounds k st) = rounds k st := by
   unfold settleAttestations
   rcases settleRounds_stop (st.s.tasks.length + 1) st with ⟨hnq, h⟩ | ⟨k, hk, hq, hfirst, h⟩
-  · refine ⟨st.s.tasks.length + 1, Nat.le_refl _, h, fun i hi he => hnq i hi ?_, settle_bound_rounds st hN⟩
+  · refine ⟨st.s.tasks.length + 1, Nat.le_refl _, congrArg verifyUnmerged h, fun i hi he => hnq i hi ?_,
+      settle_bound_rounds st hN⟩
     rw [rounds_succ'] at he
     exact round_quiet_of_eq he
   · have hfix := round_quiet _ (rounds_ids k st hN).1 hq
@@ -1007,6 +1108,8 @@ theorem waits_settle (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
       exact ih i hr hw
   obtain ⟨k, -, he, -, hfix⟩ := settle_repeats st hN
   rw [he]
+  simp only [Waits, verifyUnmerged_tasks]
+  change Waits (settleSignOffs st) (rounds k st)
   cases k with
   | zero =>
     have h1 : settleSignOffs st = st := (fixed_both st hN hfix).1

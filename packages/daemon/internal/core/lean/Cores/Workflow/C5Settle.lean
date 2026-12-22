@@ -543,11 +543,17 @@ theorem AddsOwes.settleSignOffs {a x : Stepping} (h : AddsOwes a x) : AddsOwes a
   SignOffRest.settleSignOffs_concrete (AddsOwes a)
     (fun _ _ _ hK _ => AddsOwes.acceptedMove hK (AddsOwes.moveOn (endingOf_not_stopped _ _ _ _ _) hK)) x h
 
-/-- The attestation settle of a `Settle`, its round repeated (the sign-off pass, then the attestation pass), emits no
-run-end effect and owes a task only by an owe. -/
+/-- The attestation settle, including the deferred verification after its rounds, emits no run-end effect and owes
+a task only by an owe. -/
 theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleAttestations x) :=
   SettleRepeat.settle_inv_of (AddsOwes a) (fun _ hx => AddsOwes.settlePass hx)
-    (fun _ hx => AddsOwes.settleSignOffs hx) x h
+    (fun _ hx => AddsOwes.settleSignOffs hx)
+    (fun y hy => by
+      unfold Workflow.verifyUnmerged
+      split
+      · exact AddsOwes.emit (by not_run_end) (AddsOwes.mk hy rfl rfl)
+      · exact hy)
+    x h
 
 /-- The release pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
 theorem AddsOwes.releaseHeldRetro {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (releaseHeldRetro x) := by
@@ -718,6 +724,23 @@ theorem settle_run_end_coverage :
     (step C5Witness.overRun (NewSettle 300)).2.any (fun f => f.kind == EffectEndStep &&
       f.step.result == ResultStopped && f.step.entry == 1) ∧
     (step C5Witness.overRun (NewSettle 300)).1.owed = [] := by
+  decide +kernel
+
+-- An old run can end in the same settle that starts issue verification. Its effects follow the
+-- verification effect, and the run's owed task is still withdrawn.
+example :
+    let s : State := { default with
+      generation := 3, lastEffect := 9, owed := [C5Witness.owedAt 1 Planner "p"],
+      openRuns := [{ generation := 2, task := "a", place := 1, role := Planner, claim := "p", entry := 1,
+        retroOpen := false }],
+      tasks := [{ (default : Task) with id := "a", «at» := 3, state := TaskDone,
+        line := [{ (default : LineStep) with phase := Planning, role := Planner, claim := "p" },
+                 { (default : LineStep) with phase := Accepting, role := Architect, owner := true }] }] }
+    let out := step s (NewSettle 300)
+    let alreadyVerifying := step { s with ownState := Verifying } (NewSettle 300)
+    out.1.ownState = Verifying ∧ out.1.lastEffect = 12 ∧ out.1.owed = [] ∧
+      out.2.map (fun f => (f.kind, f.id)) = [(EffectVerifyUnmerged, 10), (EffectMoot, 11), (EffectEndStep, 12)] ∧
+      alreadyVerifying.2.map (fun f => (f.kind, f.id)) = [(EffectMoot, 10), (EffectEndStep, 11)] := by
   decide +kernel
 
 /-! ## The axioms check -/

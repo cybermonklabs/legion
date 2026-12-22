@@ -3081,7 +3081,8 @@ moves is a sign-off's entry of the event (`Ok.settleSignOffs`), then the attesta
 whose moves is an entry at the place after a task that waited for its attestation where the event can move it on
 (`SettleOK`), and each of whose rejoins is one the event's settle can make (`C5Frames.JoinedByEvent`). The first
 round's pass reads the contract its input meets (`hset`); after each pass and each sign-off pass the tasks' ids and
-`WaitsEntered` (`hids`, `WaitsEntered.settlePass`) give that contract again. -/
+`WaitsEntered` (`hids`, `WaitsEntered.settlePass`) give that contract again. Deferred verification keeps those fields
+and appends only a quiet effect. -/
 theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
     (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨ e.kind = EventSignOff)
     (hids : C5Frames.DistinctTasks s → st.s.tasks.map (·.id) = s.tasks.map (·.id) ∧ WaitsEntered s e st) :
@@ -3112,6 +3113,13 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
     (fun x hy => by
       obtain ⟨hS, hSi⟩ := Ok.settleSignOffs hy.1 hev hy.2.2
       exact ⟨hS, hsetOf _ hS hSi, hSi⟩)
+    (fun x hy => by
+      unfold Workflow.verifyUnmerged
+      split
+      · have hstate : Keeps x { x with s.ownState := Verifying } :=
+          ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, WaitersFrom.refl _ _, ⟨rfl, rfl⟩⟩
+        exact ⟨ok_emit (hy.1.keeps hstate) (quiet_of rfl), hy.2.1, hy.2.2⟩
+      · exact hy)
     st ⟨h, hset, hids⟩
   exact ⟨hR.1, hR.2.2⟩
 

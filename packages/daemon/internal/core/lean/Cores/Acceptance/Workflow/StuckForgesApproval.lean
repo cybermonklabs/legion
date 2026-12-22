@@ -54,8 +54,8 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   unfold ValidReportAdvancesAt at hc
   rw [hb] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, c19, -⟩ := hc
-  obtain ⟨-, -, -, -, -, L, rows, linked, hs, hrows, -⟩ :=
-    (c19 case_facts.1 case_facts.2.1).1 case_facts.2.2.1 (by decide +kernel) (by decide +kernel)
+  have hpre := (c19 case_facts.1 case_facts.2.1).1 case_facts.2.2.1 (by decide +kernel) (by decide +kernel)
+  obtain ⟨-, -, -, -, -, L, rows, linked, hs, hrows, -⟩ := hpre.direct (by decide +kernel)
   have hr : forge (step s0 e0).1.rows = rows := congrArg State.rows hs
   obtain ⟨hmem, hnot, hunmarked⟩ := forged_facts
   rcases hrows.1 forged (hr ▸ hmem) with h1 | ⟨d, hd, hm⟩

@@ -27,20 +27,18 @@ set_option linter.unusedSimpArgs false
 
 theorem view_eq {u v : Task} (h : view u = view v) :
     u.id = v.id ∧ u.needs = v.needs ∧ u.line = v.line ∧ u.passedHead = v.passedHead ∧
-      u.joinedHead = v.joinedHead ∧ stepsPassed u = stepsPassed v ∧ u.endedUnmerged = v.endedUnmerged := by
-  have hv : u.id = v.id ∧ u.needs = v.needs ∧ u.line = v.line ∧ u.passedHead = v.passedHead ∧
       u.joinedHead = v.joinedHead ∧ stepsPassed u = stepsPassed v ∧ u.endedUnmerged = v.endedUnmerged ∧
-      u.attestationTargets = v.attestationTargets := by simpa [view] using h
-  obtain ⟨hid, hn, hl, hp, hj, hs, he, -⟩ := hv
-  exact ⟨hid, hn, hl, hp, hj, hs, he⟩
+      noWork u = noWork v := by
+  simp only [view, Prod.mk.injEq] at h
+  exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2.1,
+    h.2.2.2.2.2.2.2.2⟩
 
 theorem view_targets {u v : Task} (h : view u = view v) : u.attestationTargets = v.attestationTargets :=
-  congrArg (fun v : JoinView => v.2.2.2.2.2.2.2) h
+  congrArg (fun x => x.2.2.2.2.2.2.2.1) h
 
-theorem carriedUnmerged_view {u v : Task} (h : view u = view v) : carriedUnmerged u = carriedUnmerged v := by
-  obtain ⟨-, -, -, -, -, hs, he⟩ := view_eq h
-  unfold carriedUnmerged
-  rw [hs, he]
+theorem joinsAsNothing_view {u v : Task} (h : view u = view v) : joinsAsNothing u = joinsAsNothing v := by
+  obtain ⟨-, -, -, hp, -, hs, he, hw⟩ := view_eq h
+  simp only [joinsAsNothing, carriedUnmerged, hp, hs, he, hw]
 
 theorem ids_of_view {a b : List Task} (h : a.map view = b.map view) : a.map (·.id) = b.map (·.id) := by
   have := congrArg (List.map Prod.fst) h
@@ -127,7 +125,7 @@ theorem joinIds_view {a b : List Task} (h : a.map view = b.map view) (t : Task) 
   unfold joinIds
   rw [implementationInputs_view h t]
   refine List.filter_congr fun id _ => ?_
-  rw [carriedUnmerged_view (taskOf_view h id).2]
+  rw [joinsAsNothing_view (taskOf_view h id).2]
 
 theorem attestationNamed_view {a b : List Task} (h : a.map view = b.map view) (e : Attestation) :
     attestationNamed a e = attestationNamed b e := by
@@ -154,7 +152,7 @@ theorem attestationDeclared_view {a b : State} (h : a.tasks.map view = b.tasks.m
 
 theorem joinInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
     joinInputs a t = joinInputs b t := by
-  unfold joinInputs
+  unfold joinInputs joinInputsAt
   rw [joinIds_view h t]
   dsimp only
   congr 1
@@ -756,8 +754,8 @@ theorem passAttested_waiting (x : Stepping) (j : Nat) (hj : j < x.s.tasks.length
 /-- doc.go lines 551-561, a move on from the stepping `B` of the task at index `i`, its wait left, carrying `c`, telling
 `ended`, its run `w` ended as `workedEnd` says (passed unless `w` names a result), on the plan of the settle's input
 state `s`. The task first leaves its place (`Leaves`: each start still owed to it there mooted, no longer wanted;
-LEGION's decision of 2026-12-19 04:37:14Z, #10082 design row 3). Past the last place the task is done, or passed where
-`s` attests and its line holds no merge (doc.go 558-559, `doneState`); it leaves the running agents (`leftAgents`,
+LEGION's decision of 2026-12-19 04:37:14Z, #10082 design row 3). Past the last place the task is passed if `s` attests,
+the task does not merge, and it has work; otherwise it is done (`doneState`). It leaves the running agents (`leftAgents`,
 doc.go:114-118); `ended` is told and the run's end emitted, numbered one after another from the last effect id the
 leaving leaves (doc.go:16-18); nothing else changes (`EntryOutput`). Else it stands at the next place, which is entered
 (`Entry`) from the stepping the leaving leaves. -/
@@ -1673,8 +1671,9 @@ theorem settlePass_verifying (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodu
       | exact ⟨(move_step hxI hS hxl hxN hr hw _ _ _ (moveEnding_task _ _ _ _ _)).acceptedMove hxI.len _ _,
           by rw [acceptedMove_s]; exact (hmove _ _ _).trans hxj⟩
 
-/-- No pass of the settle, no sign-off pass, nor the settle, writes a verifying task: each pass keeps it
-(`settlePass_verifying`), and the sign-off pass moves only a task that runs at its acceptance (`settled_signOffs`). -/
+/-- The settle does not write a verifying task: each attestation pass keeps it (`settlePass_verifying`), each
+sign-off pass moves only a task running at its acceptance (`settled_signOffs`), and deferred verification leaves
+the task list unchanged. -/
 theorem settleAttestations_verifying (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {j : Nat}
     (hv : (st.s.tasks.getD j default).state = TaskVerifying) :
     (settleAttestations st).s.tasks.getD j default = st.s.tasks.getD j default :=
@@ -1695,6 +1694,7 @@ theorem settleAttestations_verifying (st : Stepping) (hN : (st.s.tasks.map (·.i
       · have hr : (x.s.tasks.getD j default).state = TaskRunning := hA.1
         rw [hxv] at hr
         exact absurd hr (by decide))
+    (fun _ hx => by simpa only [verifyUnmerged_tasks] using hx)
     st ⟨hN, rfl⟩).2
 
 theorem moveOn_held (x : Stepping) (n : Nat) (c : Handoff) (e : Notice) (w : StepRecord)
@@ -3397,8 +3397,9 @@ under `RejoinsIdle`, `RejoinsWaiting` or `RejoinsUnjoined` where no task verifie
 one does; another waiting task whose work stands moves on unless its merge gate is shut at its move, in which case it
 keeps waiting.
 
-`SettleChain` fixes the pass's output (`SettleDetermined.settle_moves_determines`). The full settle repeats this
-pass until a pass changes nothing (`SettleFixpoint.settle_repeats`).
+`SettleChain` fixes the pass's output (`SettleDetermined.settle_moves_determines`). The full settle repeats rounds
+of the sign-off pass and this pass until a round changes nothing, then applies deferred verification
+(`SettleFixpoint.settle_repeats`).
 
 `hN` is the input's distinct-task-ids contract, as `settle_moves_frame` takes it.
 -/

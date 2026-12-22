@@ -5,9 +5,8 @@ import Cores.Workflow.SignOffRest
 # What the passes of a `Settle` keep, and the join of the carried joins
 
 No pass of a `Settle` writes the event's time, `OpenRuns`, `Generation`, `Lingers`, `MergeCannotLand`,
-`OutOfWorkflow` or `TreeWaits` (`Kept`). `Kept.settleAttestations` (through each pass, `Kept.settlePass`) and
-`Kept.releaseHeldRetro` prove it of the
-attestation settle and of the release, so the run end reads the input's `OpenRuns` and the release writes the event's
+`OutOfWorkflow` or `TreeWaits` (`Kept`). `Kept.settleAttestations` covers both passes and deferred verification,
+and `Kept.releaseHeldRetro` covers the release, so the run end reads the input's `OpenRuns` and the release writes the event's
 time; the proofs follow `Al` of Proofs.lean, one lemma per function, chosen by the head of the term (`kept_step`).
 
 `JoinedAgain` states doc.go's fourth pass (lines 693-695) and `joinedAgain_joinCarried` proves the copy's
@@ -454,8 +453,13 @@ theorem Kept.settlePass {st : Stepping} (h : Kept a st) : Kept a (settlePass st)
 theorem Kept.settleSignOffs {st : Stepping} (h : Kept a st) : Kept a (settleSignOffs st) :=
   SignOffRest.settleSignOffs_of (Kept a) (fun _ _ _ _ _ _ _ _ hK => Kept.acceptedMove (Kept.moveOn hK)) st h
 
+theorem Kept.verifyUnmerged {st : Stepping} (h : Kept a st) : Kept a (verifyUnmerged st) := by
+  unfold Workflow.verifyUnmerged
+  split <;> exact h
+
 theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settleAttestations st) :=
-  SettleRepeat.settle_inv_of (Kept a) (fun _ hx => Kept.settlePass hx) (fun _ hx => Kept.settleSignOffs hx) st h
+  SettleRepeat.settle_inv_of (Kept a) (fun _ hx => Kept.settlePass hx) (fun _ hx => Kept.settleSignOffs hx)
+    (fun _ hx => Kept.verifyUnmerged hx) st h
 
 theorem Kept.releaseHeldRetro {st : Stepping} (h : Kept a st) : Kept a (releaseHeldRetro st) := by
   kept_unfold [Workflow.releaseHeldRetro]

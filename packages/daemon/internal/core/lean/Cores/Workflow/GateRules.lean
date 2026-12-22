@@ -23,11 +23,12 @@ namespace SettleAttest
 
 /-! ## What the join readers read of a task -/
 
-abbrev JoinView := String × List String × List LineStep × String × String × Bool × Bool × Option (List String)
+abbrev JoinView :=
+  String × List String × List LineStep × String × String × Bool × Bool × Option (List String) × Bool
 
-/-- The fields the join and attestation readers use, including named targets and the carried mark. -/
+/-- The fields the join and attestation readers compare. -/
 def view (u : Task) : JoinView :=
-  (u.id, u.needs, u.line, u.passedHead, u.joinedHead, stepsPassed u, u.endedUnmerged, u.attestationTargets)
+  (u.id, u.needs, u.line, u.passedHead, u.joinedHead, stepsPassed u, u.endedUnmerged, u.attestationTargets, noWork u)
 
 /-- With the attester's plan unchanged, clearing marks can add inputs but cannot remove one. -/
 theorem attestedInputs_grow {a b : State} {x y : Task} (p : Int64)

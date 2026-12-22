@@ -556,6 +556,14 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+	t.Run("VerifyUnmerged", func(t *testing.T) {
+		t.Parallel()
+		effects := []workflow.Effect{{ID: 1, Kind: workflow.EffectVerifyUnmerged}}
+		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindEffect, effects,
+			leancopy.PutEffect, leancopy.GetEffect, leancopy.MarkEffect); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("Load", func(t *testing.T) {
 		t.Parallel()
 		for i, s := range codecValues((*codecGen).state) {

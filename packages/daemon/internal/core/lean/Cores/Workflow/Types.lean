@@ -761,6 +761,8 @@ def EffectRoleMessage : EffectKind := "role_message"
 def EffectJudgeClose : EffectKind := "judge_close"
 def EffectReadMergeState : EffectKind := "read_merge_state"
 def EffectTakeMerge : EffectKind := "take_merge"
+/-- Go's `EffectVerifyUnmerged` (`types.go:601`): enter the issue's wait for its checks without a merge. No payload. -/
+def EffectVerifyUnmerged : EffectKind := "verify_unmerged"
 def EffectTellCloseHolds : EffectKind := "tell_close_holds"
 def EffectAwaitAgent : EffectKind := "await_agent"
 /-- A move back out of the retro or the merge carries the open defects of the task's generation (D7), which the start

@@ -69,7 +69,8 @@ inductive ReachAt (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | ite {a b : Stepping} {p : Prop} [Decidable p] : ReachAt s t r a → ReachAt s t r b →
       ReachAt s t r (if p then a else b)
 
-/-- The output of a taken report: some stepping `ReachAt` reaches, after the attestations settle. -/
+/-- A taken report reaches `st` before settling. The output includes the settle's rounds and any deferred
+issue verification; that issue-state write is not a move of the report's task. -/
 def FinishesAt (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
   ∃ st, ReachAt s t r st ∧ out = ((settleAttestations st).s, (settleAttestations st).effects)
 

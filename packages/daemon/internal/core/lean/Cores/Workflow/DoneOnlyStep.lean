@@ -13,11 +13,11 @@ of INFRA-3570's plan, CHECK's assumption DK-6.
 
 The proof: before a step makes any task done it may write evidence (`keepAttestations` in rule 17, a reviewer's
 approval or rejection in `settleRound`), and it makes no task done that does not merge (`NoNew`); from there every
-function keeps `KeepsDone` (`DoneOnlyWalk.lean`), whose only maker of done tasks is the settle's finish, through its
-gate (`KeepsDone.finishPass`), and whose only writer of a passed head (`passAttested`) is a move of a task that no gate
-of the walk made done: the reference's own task in rule 17 and the reviewer's round (`Reached`), the task an own pull
-request's event names, which stands at its implementation step, and the settle's move of a task that runs. A report
-reaches its move through `C5Reach.ReachAt` (`C5Reach.lean`).
+function keeps `KeepsDone` (`DoneOnlyWalk.lean`). The settle's finish uses its gate (`KeepsDone.finishPass`); a
+move past the line can also finish a task with no work, which no attester reads. The walk permits a write of a
+passed head where `DoneBefore` holds: a move of the reference's own task in rule 17 or the reviewer's round
+(`Reached`), an own pull request's event at its task's implementation step, or the settle's move of a task that
+runs. A report reaches its move through `C5Reach.ReachAt` (`C5Reach.lean`).
 -/
 
 namespace Workflow
@@ -499,9 +499,9 @@ theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
 
 /-- Over every event, from every state with distinct task ids on a plan that attests: a task the step leaves done,
 that does not merge and that the input does not hold done, holds a pass from every attester that reads it, in the
-output's evidence, at its passed head in the output and read at a head of the attester's (`AttestedByAll`, the passes
-the gate of the settle reads). So a revoked input (or any task) is done again only as the settle of the attestations
-makes it done, once each attester of it attested it again at the head it passed at. -/
+output's evidence, at its passed head in the output and read at a head of the attester's (`AttestedByAll`).
+A task with no work can also finish by passing its last step. No attester reads it, so this statement requires
+no evidence for it. -/
 def DoneOnlyThroughAttestation (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), (s.tasks.map (·.id)).Nodup → s.attests = true →
     ∀ T ∈ (stepFn s e).1.tasks, T.state = TaskDone → merges T = false →

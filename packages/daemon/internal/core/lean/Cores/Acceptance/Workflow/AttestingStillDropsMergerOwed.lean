@@ -221,6 +221,7 @@ theorem settle_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wai
           (SettleFrame.atAcceptance_of_signedOff hs)
       rw [SignOffRest.settleSignOffs_none x hn]
       exact hx)
+    (fun _ hx => by unfold verifyUnmerged; split <;> exact hx)
     st ⟨rfl, h, ha⟩).1
 
 /-- Task `x` signed off at its owner's acceptance, the step before its merge, its own pull request merged to main. -/

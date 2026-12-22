@@ -73,7 +73,8 @@ theorem refutes : ¬ SettlePassesAt plant := by
   rw [show R = releaseVerifying { s := startState, effects := [], «at» := 300 } from hR0,
     releaseVerifying_of_none _ (by decide +kernel)] at hA
   have hK := hA.kept
-  have hA0 : A = { s := startState, effects := [], «at» := 300 } := hA.idle (Or.inr ⟨rfl, by decide +kernel⟩)
+  have hA0 := hA.idle (Or.inr ⟨rfl, by decide +kernel⟩)
+  rw [verifyUnmerged_of_guard_false _ (by decide +kernel)] at hA0
   subst hA0
   have hfin : ∀ k, k < startState.tasks.length → ¬ HeldAtRetro (startState.tasks.getD k default) := by
     decide +kernel

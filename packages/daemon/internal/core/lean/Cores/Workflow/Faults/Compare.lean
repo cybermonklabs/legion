@@ -424,7 +424,7 @@ def settleRoundsMovedBack : Nat → Stepping → Stepping
     else settleRoundsMovedBack fuel next
 
 def settleAttestationsMovedBack (st : Stepping) : Stepping :=
-  settleRoundsMovedBack (st.s.tasks.length + 1) st
+  verifyUnmerged (settleRoundsMovedBack (st.s.tasks.length + 1) st)
 
 def endHoldMovedBack (st : Stepping) (ti : Nat) (reason : String) (worked : StepRecord) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default

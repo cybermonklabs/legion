@@ -18,7 +18,7 @@ each move writes of the rows and of the task it moves:
   sign-off pass that no hold held no task stands signed off (`NoSigned`, in `Proofs.lean`).
 - `settlePass_holds` (E6): the pass of the attestation settle writes neither Lingers nor what a hold on the acceptance
   reads (`signOffHeld`: Beneath, Resting, OpenChildren), through `Progress.Close.Fields`.
-- `settle_off`: on a plan that does not attest the settle is the sign-off pass alone.
+- `settle_off`: on a plan that does not attest the settle runs the sign-off pass, then deferred verification.
 - The report that would complete an acceptance's row, its task's or another's, is refused by the acceptance report
   guard (ACCEPTANCE_IS_SIGN_OFF); its counter-cases without the guard are `Faults/AcceptanceReport.lean`'s plants.
 -/
@@ -311,12 +311,10 @@ info: 'Workflow.SignOffVisit.settleSignOffs_noSigned' depends on axioms: [propex
 end SignOffVisit
 
 open SettleFrame in
-/-- On a plan that does not attest the settle is the owner's sign-off pass alone: the pass changes nothing, and after
-the first sign-off pass no task stands signed off unless the linger or a hold held that pass
-(`SignOffVisit.settleSignOffs_noSigned`), so the second round changes nothing. Go's `settleAttestations`
-(`core/workflow/attest.go`) runs `settleSignOffs` first in each round. -/
+/-- On a plan that does not attest, only the owner's sign-off pass and deferred verification can change the state.
+The attestation pass is idle and another sign-off pass changes nothing. -/
 theorem settle_off {st : Stepping} (h : st.s.attests = false) (hN : (st.s.tasks.map (·.id)).Nodup) :
-    settleAttestations st = settleSignOffs st := by
+    settleAttestations st = verifyUnmerged (settleSignOffs st) := by
   have hA : (settleSignOffs st).s.attests = false :=
     SignOffRest.settleSignOffs_of (fun y => y.s.attests = false)
       (fun y _ _ _ _ _ _ _ hy => by

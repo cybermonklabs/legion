@@ -44,8 +44,8 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   unfold ValidReportAdvancesAt at hc
   rw [hb] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, c19, -⟩ := hc
-  obtain ⟨-, -, -, -, -, L, rows, linked, hs, -⟩ :=
-    (c19 case_facts.1 case_facts.2.1).1 case_facts.2.2.1 (by decide +kernel) (by decide +kernel)
+  have hpre := (c19 case_facts.1 case_facts.2.1).1 case_facts.2.2.1 (by decide +kernel) (by decide +kernel)
+  obtain ⟨-, -, -, -, -, L, rows, linked, hs, -⟩ := hpre.direct (by decide +kernel)
   have hw : [] = busyHeld.agentWaiters := congrArg State.agentWaiters hs
   exact case_facts.2.2.2.2.1 hw.symm
 

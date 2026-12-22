@@ -7,8 +7,8 @@ A return that keeps the returned task's mark as carried unmerged (`returnKeeping
 mark) leaves the task carried after its rework: once it passes again at a new head, the join of a task that needs it
 skips it (`carriedUnmerged`), and no tester attests it, so its new work is neither joined nor attested.
 
-- `ReturnRule ret`: a task a return sends back to its own work, then passed again at a head, is read by the join of
-  every task that needs it, and by every attesting step that the unfiltered attested inputs name it at.
+- `ReturnRule ret`: after a return the join reads the task's next pass unless the task has no work and passed
+  without naming a head. Every attesting step whose unfiltered inputs name the task still reads it.
 - `return_rule`: the copy's `returnInput` meets it (`VersionRules.returned_pass_read`).
 - `plant_omits`: the rework's case (`VersionRules.rework_case`): under the plant `a` stays marked, and once it passes at
   `new-head` `x`'s join reads nothing of it and takes the base, and `t` attests nothing. `refutes`: `return_rule`'s
@@ -39,23 +39,25 @@ def returnKeeping (st : Stepping) (id : String) (place : Int64) (why : FailedInp
       break
   return st
 
-/-- A task a return function `ret` sends back to its own work, at a step that is no acceptance, retro or merge, then
-passed again at `h`: the join of every task that needs it reads it, and every attesting step the unfiltered attested
-inputs name it at reads it. -/
+/-- A task returned to its own work and passed again at `h` is read by the join of each task that
+needs it, except when it passes with no work and an empty head. The attestation rule is unchanged. -/
 def ReturnRule (ret : Stepping → String → Int64 → FailedInput → Handoff → Stepping) : Prop :=
   ∀ (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) (h : String),
     (taskIndex st.s.tasks id).2 = true →
     (stepAt (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) place).1.phase ≠ Accepting →
     (stepAt (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) place).1.phase ≠ Retro →
     (stepAt (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) place).1.phase ≠ Merging →
-    (∀ x : Task, id ∈ x.needs → id ∈ joinIds (passedAgain ret st id place why carried h).tasks x) ∧
+    (∀ x : Task, id ∈ x.needs →
+      ¬ (noWork (taskOf (passedAgain ret st id place why carried h).tasks id).1 = true ∧ h = "") →
+      id ∈ joinIds (passedAgain ret st id place why carried h).tasks x) ∧
     ∀ (X : Task) (p : Int64), id ∈ attestedInputsUnfiltered (passedAgain ret st id place why carried h) X p →
       id ∈ attestedInputs (passedAgain ret st id place why carried h) X p
 
 /-- The copy's `returnInput` meets the rule. -/
 theorem return_rule : ReturnRule returnInput := fun st id place why carried h hf ha hr hm =>
   have hb := returned_pass_read st id place why carried h hf ha hr hm
-  ⟨fun x hx => (hb.2.2.2.2.1 x).mpr (List.mem_append_left _ hx), fun X p hX => (hb.2.2.2.2.2 X p).mpr hX⟩
+  ⟨fun x hx hw => (hb.2.2.2.2.1 x).mpr ⟨List.mem_append_left _ hx, hw⟩,
+    fun X p hX => (hb.2.2.2.2.2 X p).mpr hX⟩
 
 /-- **The plant omits the rework**: under the plant `a` stays marked after its return; once it passes at `new-head`,
 `x`'s join reads nothing of it and takes the base, and `t`, whose unfiltered attested inputs name `a`, attests
@@ -75,8 +77,9 @@ theorem plant_omits :
 /-- `return_rule`'s statement refuses the plant, at the rework's case. -/
 theorem refutes : ¬ ReturnRule returnKeeping := by
   intro h
+  have hhead : ("new-head" : String) ≠ "" := by decide
   have := (h (reworkCase aCarriedDone) "a" 1 default default "new-head" (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel)).1 xJoining (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)).1 xJoining (by decide +kernel) (fun hw => hhead hw.2)
   rw [plant_omits.2.1] at this
   exact List.not_mem_nil this
 

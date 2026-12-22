@@ -130,8 +130,9 @@ theorem refutes_report : ¬ ValidReportAdvances todayStep := by
   intro h
   obtain ⟨hv, -, -, -, ha, hS, hrows, -⟩ := facts
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h16, -⟩ := h.at noPullCase 200 implementer
-  have hP := (h16 hv hS).1 ha (by decide +kernel) (by decide +kernel)
-  rw [today_at] at hP
+  have hpre := (h16 hv hS).1 ha (by decide +kernel) (by decide +kernel)
+  rw [today_at] at hpre
+  have hP := hpre.direct (by decide +kernel)
   exact hrows hP.2.2.2.1
 
 /-- Task `a` at its implementing step, its own pull request closed without merging. -/

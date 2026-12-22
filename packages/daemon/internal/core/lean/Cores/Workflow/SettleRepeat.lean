@@ -12,14 +12,13 @@ of the attestation settle, `settlePass`) until a round changes nothing, bounded 
 - `settleRounds_stop`: the loop ran every round its fuel allows, or it stopped at the first round that emitted no
   effect, made no task done and left the count of tasks waiting for a verifying (`RoundQuiet`), and returned that
   round's output.
-- `settleRounds_inv`, `settle_inv`: a property each round keeps, the settle keeps; `settle_inv_of`: a property the
-  pass and the sign-off pass each keep, the settle keeps.
-- `settleRounds_rel`, `settle_rel`, `settle_rel_of`: a reflexive and transitive relation that each round's (or each
-  pass's) input stands in to its output, wherever a property holds that each round keeps, holds from a settle's input
-  where that property holds to its output.
-- `settle_from`, `settle_from_of`: a relation from a fixed stepping that holds of the settle's input and that each
-  round (or each pass) keeps holds of the settle's output.
-- `settle_of_round_eq`: where the round from `st` changes nothing, the settle is `st`.
+- `settleRounds_inv`: the rounds keep what one round keeps. `settle_inv` and `settle_inv_of` also check
+  deferred verification, so their conclusions describe the full settle.
+- `settleRounds_rel`, `settle_rel`, `settle_rel_of`: a reflexive, transitive relation preserved by each
+  round holds from the input to the end of the rounds, before deferred verification.
+- `settle_from`, `settle_from_of`: a relation from a fixed stepping that holds at the input and is
+  preserved by each round and by deferred verification holds at the settle's output.
+- `settle_of_round_eq`: where the round from `st` changes nothing, the settle applies only `verifyUnmerged`.
 -/
 
 namespace Workflow
@@ -113,15 +112,17 @@ theorem settleRounds_inv (I : Stepping → Prop) (hI : ∀ x, I x → I (attestR
     · exact hI st h
     · exact settleRounds_inv I hI f (attestRound st) (hI st h)
 
-/-- A property each round keeps, the settle keeps. -/
-theorem settle_inv (I : Stepping → Prop) (hI : ∀ x, I x → I (attestRound x)) (st : Stepping) (h : I st) :
+/-- A property the rounds and the deferred verification keep, the settle keeps. -/
+theorem settle_inv (I : Stepping → Prop) (hI : ∀ x, I x → I (attestRound x))
+    (hV : ∀ x, I x → I (verifyUnmerged x)) (st : Stepping) (h : I st) :
     I (settleAttestations st) :=
-  settleRounds_inv I hI _ st h
+  hV _ (settleRounds_inv I hI _ st h)
 
-/-- A property the pass and the sign-off pass each keep, the settle keeps. -/
+/-- A property the pass, sign-off pass, and deferred verification each keep, the settle keeps. -/
 theorem settle_inv_of (I : Stepping → Prop) (hP : ∀ x, I x → I (settlePass x))
-    (hS : ∀ x, I x → I (settleSignOffs x)) (st : Stepping) (h : I st) : I (settleAttestations st) :=
-  settle_inv I (fun x hx => hP _ (hS x hx)) st h
+    (hS : ∀ x, I x → I (settleSignOffs x)) (hV : ∀ x, I x → I (verifyUnmerged x))
+    (st : Stepping) (h : I st) : I (settleAttestations st) :=
+  settle_inv I (fun x hx => hP _ (hS x hx)) hV st h
 
 /-- A reflexive and transitive relation that each round's input stands in to its output, wherever `I` holds, which
 each round keeps, holds from a loop's input where `I` holds to its output. -/
@@ -136,37 +137,40 @@ theorem settleRounds_rel (I : Stepping → Prop) (hI : ∀ x, I x → I (attestR
     · exact hstep st h
     · exact htrans _ _ _ (hstep st h) (settleRounds_rel I hI R hrefl htrans hstep f (attestRound st) (hI st h))
 
-/-- The same of the settle. -/
+/-- The same through the settle's rounds, before deferred verification. -/
 theorem settle_rel (I : Stepping → Prop) (hI : ∀ x, I x → I (attestRound x)) (R : Stepping → Stepping → Prop)
     (hrefl : ∀ x, R x x) (htrans : ∀ a b c, R a b → R b c → R a c) (hstep : ∀ x, I x → R x (attestRound x))
-    (st : Stepping) (h : I st) : R st (settleAttestations st) :=
+    (st : Stepping) (h : I st) : R st (settleRounds (st.s.tasks.length + 1) st) :=
   settleRounds_rel I hI R hrefl htrans hstep _ st h
 
 /-- The same, from what the pass and the sign-off pass each keep and each stand in. -/
 theorem settle_rel_of (I : Stepping → Prop) (hP : ∀ x, I x → I (settlePass x)) (hS : ∀ x, I x → I (settleSignOffs x))
     (R : Stepping → Stepping → Prop) (hrefl : ∀ x, R x x) (htrans : ∀ a b c, R a b → R b c → R a c)
     (hstepP : ∀ x, I x → R x (settlePass x)) (hstepS : ∀ x, I x → R x (settleSignOffs x))
-    (st : Stepping) (h : I st) : R st (settleAttestations st) :=
+    (st : Stepping) (h : I st) : R st (settleRounds (st.s.tasks.length + 1) st) :=
   settle_rel I (fun x hx => hP _ (hS x hx)) R hrefl htrans
     (fun x hx => htrans _ _ _ (hstepS x hx) (hstepP _ (hS x hx))) st h
 
 /-- A relation between a stepping and one later in the loop: each round of an invariant keeps it with its first
 argument fixed. -/
 theorem settle_from (I : Stepping → Prop) (hI : ∀ x, I x → I (attestRound x)) (R : Stepping → Stepping → Prop)
-    (hstep : ∀ a x, I x → R a x → R a (attestRound x)) (a st : Stepping) (h : I st) (hR : R a st) :
-    R a (settleAttestations st) :=
-  settle_inv (fun x => I x ∧ R a x) (fun x hx => ⟨hI x hx.1, hstep a x hx.1 hx.2⟩) st ⟨h, hR⟩ |>.2
+    (hstep : ∀ a x, I x → R a x → R a (attestRound x)) (hV : ∀ a x, I x → R a x → R a (verifyUnmerged x))
+    (a st : Stepping) (h : I st) (hR : R a st) : R a (settleAttestations st) := by
+  have hx := settleRounds_inv (fun x => I x ∧ R a x)
+    (fun x hx => ⟨hI x hx.1, hstep a x hx.1 hx.2⟩) (st.s.tasks.length + 1) st ⟨h, hR⟩
+  exact hV a _ hx.1 hx.2
 
 /-- The same, from what the pass and the sign-off pass each keep. -/
 theorem settle_from_of (I : Stepping → Prop) (hP : ∀ x, I x → I (settlePass x)) (hS : ∀ x, I x → I (settleSignOffs x))
     (R : Stepping → Stepping → Prop) (hstepP : ∀ a x, I x → R a x → R a (settlePass x))
-    (hstepS : ∀ a x, I x → R a x → R a (settleSignOffs x)) (a st : Stepping) (h : I st) (hR : R a st) :
+    (hstepS : ∀ a x, I x → R a x → R a (settleSignOffs x))
+    (hV : ∀ a x, I x → R a x → R a (verifyUnmerged x)) (a st : Stepping) (h : I st) (hR : R a st) :
     R a (settleAttestations st) :=
   settle_from I (fun x hx => hP _ (hS x hx)) R
-    (fun a x hx hr => hstepP a _ (hS x hx) (hstepS a x hx hr)) a st h hR
+    (fun a x hx hr => hstepP a _ (hS x hx) (hstepS a x hx hr)) hV a st h hR
 
-/-- Where the round from `st` changes nothing, the settle is `st`. -/
-theorem settle_of_round_eq {st : Stepping} (h : attestRound st = st) : settleAttestations st = st := by
+/-- Where the round from `st` changes nothing, only deferred verification can change it. -/
+theorem settle_of_round_eq {st : Stepping} (h : attestRound st = st) : settleAttestations st = verifyUnmerged st := by
   unfold settleAttestations settleRounds
   dsimp only
   rw [h]

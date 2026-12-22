@@ -13,10 +13,9 @@ work (`returnInput`, `rejoinAttester`), which leaves it not done. Every function
 evidence (`keepAttestations`, `approveAttestation`, `rejectedAttestation`) keeps it (`KeepsDone.f` for each function
 `f`, through its body by
 `kd_step`, the walk `keeps_step` takes in `C5Starts.lean`); the writers of evidence run before any task is made done
-in a step (`NoNew`). Only `passAttested` writes a task's passed head (`SettleFrame.passRecorded`), and it keeps the
-task's state: the walk takes it of a task the gate of the walk did not make done (`DoneOnly.DoneBefore`), which every
-move of the copy meets (a move of the reference's own task, or the settle's move of a task that runs). The statement
-over every step is `DoneOnlyStep.lean`.
+in a step (`NoNew`). A move's pass record (`SettleFrame.passRecorded`) can write a task's passed head.
+`DoneOnly.DoneBefore` says when this is safe for a done task, without relying on evidence at its old head.
+The statement over every step is `DoneOnlyStep.lean`.
 -/
 
 namespace Workflow
@@ -35,10 +34,11 @@ def TaskOK (a : State) (i : Nat) (T : Task) : Prop :=
     (T.state = TaskDone → (a.tasks.getD i default).state = TaskDone ∨ merges T = true ∨ a.attests = false ∨
       AttestedMarked a T.id T.passedHead T.endedUnmerged)
 
-/-- `T`, at index `i` of a stepping from `a`, is done only where `a`'s task there is done, `T` merges or `a`'s plan
-does not attest: done by no gate of the walk. -/
+/-- `T` can change its passed head: if done, it was already done in the reference, merges, is on a plan
+that does not attest, or has no attester that reads it. -/
 def DoneBefore (a : State) (i : Nat) (T : Task) : Prop :=
-  T.state = TaskDone → (a.tasks.getD i default).state = TaskDone ∨ merges T = true ∨ a.attests = false
+  T.state = TaskDone →
+    (a.tasks.getD i default).state = TaskDone ∨ merges T = true ∨ a.attests = false ∨ NoAttesterReads a T.id
 
 theorem DoneBefore.self (a : State) (i : Nat) : DoneBefore a i (a.tasks.getD i default) := fun h => Or.inl h
 
@@ -113,15 +113,15 @@ theorem TaskOK.notDone {a : State} {i : Nat} {T T' : Task} (hT : TaskOK a i T) (
     (hst : T'.state ≠ TaskDone) : TaskOK a i T' :=
   ⟨hsh.trans hT.1, fun hd => absurd hd hst⟩
 
-/-- A task that keeps the shape and state of a task done by no gate of the walk, whatever its heads: what
-`passAttested`'s record of a pass writes (`SettleFrame.passRecorded`). -/
+/-- A task that keeps its shape and state can change its passed head when `DoneBefore` holds. -/
 theorem TaskOK.recorded {a : State} {i : Nat} {T T' : Task} (hT : TaskOK a i T) (hd : DoneBefore a i T)
     (hsh : shape T' = shape T) (hst : T'.state = T.state) : TaskOK a i T' := by
   refine ⟨hsh.trans hT.1, fun h => ?_⟩
-  rcases hd (hst.symm.trans h) with h1 | h1 | h1
+  rcases hd (hst.symm.trans h) with h1 | h1 | h1 | h1
   · exact Or.inl h1
   · exact Or.inr (Or.inl ((merges_shape hsh).trans h1))
   · exact Or.inr (Or.inr (Or.inl h1))
+  · exact Or.inr (Or.inr (Or.inr (NoAttesterReads.attestedMarked (by rw [(shape_eq hsh).1]; exact h1))))
 
 end DoneOnly
 
@@ -156,20 +156,42 @@ theorem KeepsDone.index {a b : Stepping} (h : KeepsDone a b) (id : String) :
 theorem KeepsDone.nodup {a b : Stepping} (h : KeepsDone a b) : (b.s.tasks.map (·.id)).Nodup := by
   rw [h.ids]; exact h.1
 
-/-- The state a move past a task's line leaves (`doneState`): passed where the plan attests and the task does not merge,
-so done only where `TaskOK`'s second or third case holds. -/
+theorem getD_default_of_le {l : List Task} {i : Nat} (h : l.length ≤ i) : l.getD i default = default := by
+  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none h]
+  rfl
+
+theorem DoneOnly.TaskOK.noAttesterReads {a : State} {i : Nat} {T : Task} (hT : TaskOK a i T)
+    (hN : (a.tasks.map (·.id)).Nodup) (hw : noWork T = true) : NoAttesterReads a T.id := by
+  have hline : T.line ≠ [] := by
+    intro he
+    simp [noWork, he] at hw
+  have himp : implements T = false := by
+    cases he : implements T
+    · rfl
+    · simp [noWork, he] at hw
+  have hi : i < a.tasks.length := by
+    by_cases hi : i < a.tasks.length
+    · exact hi
+    · have hl := (shape_eq hT.1).2.2
+      rw [getD_default_of_le (by omega)] at hl
+      exact (hline hl).elim
+  rw [(shape_eq hT.1).1]
+  exact noAttesterReads_of_not_implements hN (Rows.getD_mem hi) ((implements_shape hT.1).symm.trans himp)
+
+private theorem doneState_cases {s : State} {t : Task} (h : doneState s t = TaskDone) :
+    merges t = true ∨ s.attests = false ∨ noWork t = true := by
+  cases hm : merges t <;> cases ha : s.attests <;> cases hw : noWork t <;>
+    simp_all [Workflow.doneState, TaskPassed, TaskDone]
+
+/-- A move past the line can make a task done without the gate if it merges, the plan does not attest,
+or it has no work. A task with no work satisfies the attestation conclusion because no attester reads it. -/
 theorem DoneOnly.TaskOK.doneState {a y : Stepping} {i : Nat} {T : Task} (hT : TaskOK a.s i T) (hy : KeepsDone a y) :
     TaskOK a.s i { T with state := doneState y.s T } := by
   refine ⟨hT.1, fun hd => ?_⟩
-  unfold Workflow.doneState at hd
-  dsimp only at hd
-  split at hd
-  · exact absurd hd (by decide)
-  · rename_i hc
-    simp only [Bool.and_eq_true, Bool.not_eq_true', not_and, Bool.not_eq_false] at hc
-    cases hat : y.s.attests
-    · exact Or.inr (Or.inr (Or.inl (hy.2.1.symm.trans hat)))
-    · exact Or.inr (Or.inl (by simpa [merges] using hc hat))
+  rcases doneState_cases hd with hm | ha | hw
+  · exact Or.inr (Or.inl hm)
+  · exact Or.inr (Or.inr (Or.inl (hy.2.1.symm.trans ha)))
+  · exact Or.inr (Or.inr (Or.inr (hT.noAttesterReads hy.1 hw).attestedMarked))
 
 /-- A record update that keeps the tasks, the evidence and the plan. -/
 theorem KeepsDone.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} (h : KeepsDone a x)
@@ -828,10 +850,6 @@ theorem KeepsDone.mergeAttested {a x : Stepping} {ti : Nat} (h : KeepsDone a x) 
   ok_unfold [Workflow.mergeAttested]
   repeat' kd_step
 
-theorem getD_default_of_le {l : List Task} {i : Nat} (h : l.length ≤ i) : l.getD i default = default := by
-  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none h]
-  rfl
-
 theorem passRecorded_shape (st : Stepping) (ti : Nat) :
     shape (SettleFrame.passRecorded st ti).1 = shape (st.s.tasks.getD ti default) := by
   unfold SettleFrame.passRecorded
@@ -860,8 +878,8 @@ theorem KeepsDone.passGate {a x : Stepping} {j : Nat} {ls : Bool} {t : Task} {ch
     · exact KeepsDone.put h rfl rfl rfl (TaskOK.congr ht rfl rfl rfl rfl)
     · exact h
 
-/-- `passAttested` of a task the gate of the walk did not make done: its record of the pass keeps the task's shape and
-state and may write its heads (`TaskOK.recorded`). -/
+/-- `passAttested` can record a fresh head when `DoneBefore` holds, without changing the task's shape
+or state (`TaskOK.recorded`). -/
 theorem KeepsDone.passAttested {a x : Stepping} {ti : Nat} (h : KeepsDone a x)
     (hd : DoneBefore a.s ti (x.s.tasks.getD ti default)) : KeepsDoneP a (passAttested x ti) := by
   show KeepsDone a (Workflow.passAttested x ti).2
@@ -1019,10 +1037,9 @@ theorem DoneOnly.entry_state {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c
     · rw [hout (h2 hh hc)]; exact hw _ (Or.inr (show TaskAwaitingChildren ≠ TaskDone by decide))
   · rw [hout (h1 hh)]; exact hw _ (Or.inr (show TaskHeldForChildren ≠ TaskDone by decide))
 
-/-- A move of a task the gate of the walk did not make done leaves it done only where the reference holds it done, it
-merges, or the plan does not attest (`DoneBefore`): the merge's gate a move reads (`passAttested`) runs only for a
-task that merges, a move past the line makes it done only where it merges or the plan does not attest (`doneState`),
-and an entry makes no task done (`entry_state`). -/
+/-- A move of a task with `DoneBefore` preserves it. The merge gate runs only for a task that merges; past
+the line, `doneState` can make a nonmerging task done only on a plan that does not attest or if it has no
+work, so no attester reads it. An entry does not make a task done (`entry_state`). -/
 theorem DoneOnly.moveOn_doneBefore {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (h : KeepsDone a x) (hti : ti < x.s.tasks.length) (hd : DoneBefore a.s ti (x.s.tasks.getD ti default)) :
     DoneBefore a.s ti ((moveOn x ti c n w).s.tasks.getD ti default) := by
@@ -1065,12 +1082,14 @@ theorem DoneOnly.moveOn_doneBefore {a x : Stepping} {ti : Nat} {c : Handoff} {n 
     dsimp only at hdone
     rw [getD_set_self hlt] at hdone
     dsimp only at hdone
-    unfold Workflow.doneState at hdone
-    split at hdone
-    · exact absurd hdone (by decide)
-    · rename_i hc
-      simp only [hmB, Bool.not_false, Bool.and_true, Bool.not_eq_true] at hc
-      exact Or.inr (Or.inr (hp.2.1.symm.trans hc))
+    rcases doneState_cases hdone with hm | ha | hw
+    · rw [hmB] at hm
+      cases hm
+    · exact Or.inr (Or.inr (Or.inl (hp.2.1.symm.trans ha)))
+    · have hshB := (hk.task ti).1.trans (hp.task ti).1.symm
+      refine Or.inr (Or.inr (Or.inr ?_))
+      rw [(shape_eq hshB).1]
+      exact (hp.task ti).noAttesterReads hp.1 hw
   · rw [hemit] at hdone
     have hE := (enters (B := Leaves B (B.s.tasks.getD ti default).id (B.s.tasks.getD ti default).«at») (i := ti)
       (T' := { B.s.tasks.getD ti default with «at» := (B.s.tasks.getD ti default).«at» + 1 }) rfl
@@ -1078,15 +1097,15 @@ theorem DoneOnly.moveOn_doneBefore {a x : Stepping} {ti : Nat} {c : Handoff} {n 
     simp only [Leaves_tasks] at hE
     rcases DoneOnly.entry_state hE hlt with hs | hs
     · have hx : (x.s.tasks.getD ti default).state = TaskDone := hst ▸ (hs.symm.trans hdone)
-      rcases hd hx with h1 | h1 | h1
+      rcases hd hx with h1 | h1 | h1 | h1
       · exact Or.inl h1
       · exact Or.inr (Or.inl ((merges_shape hsh).trans h1))
-      · exact Or.inr (Or.inr h1)
+      · exact Or.inr (Or.inr (Or.inl h1))
+      · exact Or.inr (Or.inr (Or.inr (by rw [(shape_eq hsh).1]; exact h1)))
     · exact absurd hdone hs
 
-/-- The end of a hold as work on main (`applyOnMain`) of a task the gate of the walk did not make done: a move on
-(`KeepsDone.moveOn`), then the moved task's passed head written, of a task that the move left done only where the
-reference holds it done, it merges, or the plan does not attest (`moveOn_doneBefore`, `TaskOK.recorded`). -/
+/-- `applyOnMain` moves the task, then writes its passed head. `moveOn_doneBefore` shows the write
+cannot invalidate any attestation required by `TaskOK`. -/
 theorem KeepsDone.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice}
     {w : StepRecord} {head : String} (h : KeepsDone a x) (hti : ti < x.s.tasks.length)
     (hd : DoneBefore a.s ti (x.s.tasks.getD ti default)) :
@@ -1194,12 +1213,17 @@ theorem KeepsDone.settlePass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a 
         (SettleFrame.Frame.acceptedMove (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1 (Nat.le_refl _) p t)⟩
   exact hP.1
 
-/-- The settle of the attestations, its round (the sign-off pass, then the attestation pass) repeated until a round
-changes nothing, makes a task done only through the gate, as each pass does. -/
+/-- The sign-off and attestation passes preserve `KeepsDone`. The deferred issue verification changes
+only the issue's own state and emits an effect; it does not write tasks, evidence, or the plan's attests flag. -/
 theorem KeepsDone.settleAttestations {a x : Stepping} (h : KeepsDone a x) :
     KeepsDone a (settleAttestations x) :=
   SettleRepeat.settle_inv_of (KeepsDone a) (fun _ hx => KeepsDone.settlePass hx)
-    (fun _ hx => KeepsDone.settleSignOffs hx) x h
+    (fun _ hx => KeepsDone.settleSignOffs hx)
+    (fun y hy => by
+      unfold verifyUnmerged
+      split
+      · exact KeepsDone.emit (KeepsDone.mk hy rfl rfl rfl)
+      · exact hy) x h
 
 theorem KeepsDone.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row}
     (h : KeepsDone a x) : KeepsDone a (tellLateReview x ti entry c row) := by

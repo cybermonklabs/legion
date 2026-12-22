@@ -551,10 +551,14 @@ theorem Lw.settlePass {st : Stepping} (h : Lw W st) : Lw W (settlePass st) := by
 theorem Lw.settleSignOffs {st : Stepping} (h : Lw W st) : Lw W (settleSignOffs st) :=
   SignOffRest.settleSignOffs_of (Lw W) (fun _ _ _ _ _ _ _ _ hK => Lw.acceptedMove (Lw.moveOn hK)) st h
 
-/-- The settle of the attestations, its round (the sign-off pass, then the attestation pass) repeated until a round
-changes nothing, writes no point, as each pass. -/
+/-- The settle of the attestations writes no lost-worker point in its rounds or in deferred verification. -/
 theorem Lw.settleAttestations {st : Stepping} (h : Lw W st) : Lw W (settleAttestations st) :=
-  SettleRepeat.settle_inv_of (Lw W) (fun _ hx => Lw.settlePass hx) (fun _ hx => Lw.settleSignOffs hx) st h
+  SettleRepeat.settle_inv_of (Lw W) (fun _ hx => Lw.settlePass hx) (fun _ hx => Lw.settleSignOffs hx)
+    (fun x hx => by
+      unfold Workflow.verifyUnmerged
+      split
+      · exact lw_emit (st := { x with s.ownState := Verifying }) hx
+      · exact hx) st h
 
 /-- The run end writes the open runs, the owed starts and the effects alone (`RunsEnded`). -/
 theorem Lw.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Lw W st) : Lw W (endOverRuns st p) := by

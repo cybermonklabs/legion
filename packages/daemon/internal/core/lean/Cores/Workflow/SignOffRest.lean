@@ -8,7 +8,8 @@ import Cores.Workflow.SettleRepeat
 
 Go's `settleSignOffs` (`core/workflow/settle.go`) is the owner's sign-off pass: one loop over the tasks that moves each
 task signed off at its acceptance. Each round of Go's `settleAttestations` (`core/workflow/attest.go`) is this pass,
-then the pass of the attestation settle (`attestRound`, `Step.lean`), until a round changes nothing.
+then the pass of the attestation settle (`attestRound`, `Step.lean`), until a round changes nothing. The settle then
+runs deferred verification (`verifyUnmerged`).
 
 Every proof that a property survives the sign-off pass, the attestation pass or the settle reads it here, once:
 
@@ -18,8 +19,8 @@ Every proof that a property survives the sign-off pass, the attestation pass or 
   the frame of the settle, `SettleFrame.settled_settle`, reads).
 - `settlePass_of`: a property `finishAttested`, a rejoin, a move of a task that runs and waits for its attestation at a
   step, and the mark of the accepted place keep survives one pass of the attestation settle.
-- `settleAttestations_of`: a property those moves and the sign-off pass's own moves keep survives the settle, every
-  round of it.
+- `settleAttestations_of`: a property those moves, the sign-off pass's own moves, and deferred verification keep
+  survives the settle.
 - `moveOn_waits_at`: a move leaves its task waiting for its attestation only at the place it stood at.
 -/
 
@@ -177,8 +178,8 @@ theorem attestRound_ids (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) :
   have hS : (settleSignOffs x).s.tasks.map (·.id) = x.s.tasks.map (·.id) := settleSignOffs_ids x hN
   rw [SettleRepeat.attestRound_eq, (settled_pass _ (by rw [hS]; exact hN)).2.2.1, hS]
 
-/-- **The settle of the attestations keeps every property of a stepping that its moves keep**: each round is the
-sign-off pass (`settleSignOffs_signed`), then the pass (`settlePass_of`), and keeps the task ids. -/
+/-- **The settle of the attestations keeps every property preserved by its moves and deferred verification.**
+Each round is the sign-off pass (`settleSignOffs_signed`), then the pass (`settlePass_of`), and keeps the task ids. -/
 theorem settleAttestations_of (K : Stepping → Prop)
     (hFin : ∀ st, K st → K (finishAttested st))
     (hRej : ∀ st ti c, K st → ti < st.s.tasks.length → K (rejoinAttester st ti c))
@@ -194,6 +195,7 @@ theorem settleAttestations_of (K : Stepping → Prop)
         (moveOn b ti (acceptedReport b.s t) default
           (endingOf b.s t Accepting (rowAt b.s.rows t.id t.«at» (stepAt t t.«at»).1.role)
             (entryRun b.s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2)))
+    (hV : ∀ x, K x → K (verifyUnmerged x))
     (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (h : K st) : K (settleAttestations st) :=
   (SettleRepeat.settle_inv (fun x => (x.s.tasks.map (·.id)).Nodup ∧ K x)
     (fun x hx => by
@@ -202,6 +204,7 @@ theorem settleAttestations_of (K : Stepping → Prop)
       refine ⟨by rw [attestRound_ids x hx.1]; exact hx.1, ?_⟩
       rw [SettleRepeat.attestRound_eq]
       exact settlePass_of K hFin hRej hMove hAcc _ hSN (settleSignOffs_signed K hSign x hx.1 hx.2))
+    (fun x hx => ⟨by simpa only [verifyUnmerged_tasks] using hx.1, hV x hx.2⟩)
     st ⟨hN, h⟩).2
 
 /-- A move on leaves its task running and waiting for its attestation only at the place it stood at: only where the

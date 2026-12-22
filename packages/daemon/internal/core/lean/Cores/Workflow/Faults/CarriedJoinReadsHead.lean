@@ -3,11 +3,10 @@ import Cores.Workflow.VersionRules
 /-!
 # CarriedJoinReadsHead: a need carried from an ended change joins at its passed head
 
-The unfiltered join (`joinInputsUnfiltered`; `record.StoredPlan.JoinInputs` without its carried-need case,
-`record/attestations.go`) reads every need at its passed head. At rule (1)'s next change, a need carried from the ended
-change is no work of the change: the plan carried with its run state, the change's gate opened on a run that attests,
-`x` waits at its first step for a join that is never ready, `a`'s passed head being empty. A need carried from an ended
-change joins only as what of it merged.
+The unfiltered join (`joinInputsUnfiltered`) tries to read every need at its passed head. In the probe, `a`
+implements, so the no-work exception cannot skip it. At rule (1)'s next change, `a` is carried unmerged and
+`x` waits at its first step for a join. The unfiltered join is never ready when `a`'s passed head is empty;
+the copy skips `a` because it was carried unmerged.
 
 - `CarriedJoinRule joinFn`: a join whose every need and implementation input is a carried need that did not merge takes
   the base: ready, with no input.
@@ -54,7 +53,8 @@ theorem refutes : ¬ CarriedJoinRule joinInputsUnfiltered := by
 theorem control :
     joinInputsUnfiltered inChange (inChange.getD 1 default) = ([{ key := "a", head := "h1" }], true) ∧
       joinInputs inChange (inChange.getD 1 default) = joinInputsUnfiltered inChange (inChange.getD 1 default) := by
-  refine ⟨?_, ?_⟩ <;> decide +kernel
+  obtain ⟨hcopy, hagree⟩ := in_change_control
+  exact ⟨hagree.symm.trans hcopy, hagree⟩
 
 /--
 info: 'Workflow.Faults.CarriedJoinReadsHead.carried_join_rule' depends on axioms: [propext, Classical.choice, Quot.sound]

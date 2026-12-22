@@ -592,7 +592,8 @@ theorem Rf.settleSignOffs {st : Stepping} (h : Rf X G st) : Rf X G (settleSignOf
 /-- The settle of the attestations, its round (the sign-off pass, then the attestation pass) repeated until a round
 changes nothing, opens no run, as each pass. -/
 theorem Rf.settleAttestations {st : Stepping} (h : Rf X G st) : Rf X G (settleAttestations st) :=
-  SettleRepeat.settle_inv_of (Rf X G) (fun _ hx => Rf.settlePass hx) (fun _ hx => Rf.settleSignOffs hx) st h
+  SettleRepeat.settle_inv_of (Rf X G) (fun _ hx => Rf.settlePass hx) (fun _ hx => Rf.settleSignOffs hx)
+    (fun _ hx => by unfold verifyUnmerged; split <;> exact hx) st h
 
 /-- The run end keeps only runs of its input: the runs it finds over leave `OpenRuns` (`RunsEnded`). -/
 theorem Rf.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Rf X G st) : Rf X G (endOverRuns st p) := by

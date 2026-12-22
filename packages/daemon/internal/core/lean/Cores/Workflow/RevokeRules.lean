@@ -32,10 +32,9 @@ The theorems, each over every state the statement reads:
   the attester's owed start.
 - `onMain_refused`: a report rule 14c refuses with FAILED_INPUTS_ON_MAIN leaves the whole state as it was but for the
   effect allocator, its one effect the refusal.
-- `doneState_passed`, `returnedInput_running`: a revoked input runs, and a move past its line leaves a task that does
-  not merge passed on an attesting plan, so the settle's `finishAttested` is what makes it done (`settle_moves_frame`).
-  Over every event, `done_only_through_attestation` (`DoneOnlyStep.lean`) states it whole: a task that does not merge,
-  done in a step's output and not in its input, holds a pass from every attester that reads it.
+- `doneState_passed`, `returnedInput_running`: a revoked input runs. On an attesting plan, a non-merging task that
+  moves past its line is done if it has no work, and passed otherwise.
+  `done_only_through_attestation` (`DoneOnlyStep.lean`) covers the attestation path to done.
 - `entry_keeps`, `entry_others`: an entry writes only the entered task, keeping its pass count and line, and its wait
   unless its agent is busy. The faults `RevokeLoop` and `RevokeOnMain` read them. `entry_owedAt_other` and
   `entry_started` read the owed starts an entry writes: only the entered task's, owed or held at its place.
@@ -83,8 +82,8 @@ theorem onMain_refused {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r
   rwa [AttestRules.attestationOf_code, hc] at h
 
 theorem doneState_passed (s : State) (t : Task) (ha : s.attests = true) (hm : merges t = false) :
-    doneState s t = TaskPassed := by
-  simp [doneState, ha, hm]
+    doneState s t = if noWork t then TaskDone else TaskPassed := by
+  cases h : noWork t <;> simp [doneState, ha, hm, h]
 
 theorem returnedInput_running (s : State) (id : String) : (returnedInput s id).state = TaskRunning := rfl
 
@@ -340,6 +339,7 @@ theorem settle_keeps_passLine (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nod
       (fun y p t k hy => hy.acceptedMove p t k) x hx hr)
     (fun a x hx hr => SignOffRest.settleSignOffs_signed (PassLine a)
       (fun b ti _ hb hlt hNb _ _ => (hb.moveOn _ _ _ hlt hNb).acceptedMove _ _ _) x hx hr)
+    (fun _ _ _ hr => by simpa only [PassLine, verifyUnmerged_tasks] using hr)
     st st hN (fun _ _ => ⟨rfl, rfl⟩)
 
 /-- The settle of the attestations keeps the pass count of a task that implements and does not wait for attestation

@@ -921,12 +921,17 @@ theorem KeepsPast.settleSignOffs {a x : Stepping} (h : KeepsPast a x) : KeepsPas
   SignOffRest.settleSignOffs_of (KeepsPast a)
     (fun _ _ _ _ _ _ _ _ hK => KeepsPast.acceptedMove (KeepsPast.moveOn hK)) x h
 
-/-- The settle of the attestations: its round (the sign-off pass, then the attestation pass), again until a round is
-quiet. -/
+/-- The sign-off and attestation passes preserve `KeepsPast`, and deferred issue verification leaves
+the tasks and the plan's attests flag unchanged. -/
 theorem KeepsPast.settleAttestations {a x : Stepping} (h : KeepsPast a x) :
     KeepsPast a (settleAttestations x) :=
   SettleRepeat.settle_inv_of (KeepsPast a) (fun _ hx => KeepsPast.settlePass hx)
-    (fun _ hx => KeepsPast.settleSignOffs hx) x h
+    (fun _ hx => KeepsPast.settleSignOffs hx)
+    (fun y hy => by
+      unfold verifyUnmerged
+      split
+      · exact KeepsPast.emit (KeepsPast.mk hy rfl rfl)
+      · exact hy) x h
 
 theorem KeepsPast.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row}
     (h : KeepsPast a x) : KeepsPast a (tellLateReview x ti entry c row) := by

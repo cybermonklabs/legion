@@ -972,15 +972,68 @@ def settleRounds : Nat → Stepping → Stepping
         verifyingWaits next.s.tasks == verifyingWaits st.s.tasks then next
     else settleRounds fuel next
 
+/-- The guard in Go's `verifyUnmerged` (`attest.go:1148-1157`). A task with work is allowed only if
+some task needs it, and every task must be named, done, and have no merge step. -/
+def canVerifyUnmerged (s : State) : Bool :=
+  s.ownState == "" && !s.lingers && !s.tasks.isEmpty &&
+    s.tasks.all (fun t =>
+      let needed := s.tasks.any (fun u => u.needs.contains t.id)
+      t.id != "" && t.state == TaskDone && !merges t && (needed || noWork t))
+
+/-- Go's `verifyUnmerged` (`attest.go:1148-1160`): enter the issue's verifying wait without a merge. -/
+def verifyUnmerged (st : Stepping) : Stepping :=
+  if canVerifyUnmerged st.s then
+    (emit { st with s.ownState := Verifying } { (default : Effect) with kind := EffectVerifyUnmerged }).2
+  else st
+
+theorem verifyUnmerged_of_guard_false (st : Stepping) (h : canVerifyUnmerged st.s = false) :
+    verifyUnmerged st = st := by
+  simp [verifyUnmerged, h]
+
+@[simp] theorem verifyUnmerged_tasks (st : Stepping) : (verifyUnmerged st).s.tasks = st.s.tasks := by
+  unfold verifyUnmerged
+  split <;> rfl
+
+theorem verifyUnmerged_again (st : Stepping) : verifyUnmerged (verifyUnmerged st) = verifyUnmerged st := by
+  apply verifyUnmerged_of_guard_false
+  unfold verifyUnmerged
+  split
+  · simp [canVerifyUnmerged, Verifying, emit]
+  · rename_i h
+    simpa using h
+
 /-- Go's `settleAttestations`: the round (`attestRound`: the owner's sign-off pass, then the attestation pass) repeated,
 reaching a fixpoint in at most one round more than the task count (`SettleFixpoint.settle_bound_rounds`) and returning early
 when a round changes nothing. A task a round's own moves made finishable, rejoinable or releasable is settled in the
 same settle, a sign-off's move, which records the accepted step's head and can leave a task that needs it with a join
 no longer current, is followed by the pass that joins that task again (CHECK's S4OnMain witness of 2026-12-20 11:55Z,
 `Witnesses/SignOffSettleUnfixed.lean`), and the settle's result is a fixpoint of the round
-(`SettleFixpoint.settle_fixpoint`), also where the bound is reached right after a round that changed something. -/
+(`SettleFixpoint.settle_fixpoint`), also where the bound is reached right after a round that changed something.
+Go defers `verifyUnmerged` (`attest.go:1126-1128`), so it runs once after the rounds, including an early return. -/
 def settleAttestations (st : Stepping) : Stepping :=
-  settleRounds (st.s.tasks.length + 1) st
+  verifyUnmerged (settleRounds (st.s.tasks.length + 1) st)
+
+private def doneWithoutWork : Stepping :=
+  { s := { (default : State) with
+      tasks := [{ (default : Task) with
+        id := "a", «at» := 1, state := TaskDone
+        line := [{ (default : LineStep) with phase := Accepting, role := Architect, owner := true }] }] },
+    effects := [], «at» := 0 }
+
+-- A quiet round is not a no-op settle: the issue enters verifying after the rounds.
+example : (attestRound doneWithoutWork).s = doneWithoutWork.s ∧ (attestRound doneWithoutWork).effects = [] ∧
+    (settleAttestations doneWithoutWork).s.ownState = Verifying ∧
+    (settleAttestations doneWithoutWork).effects.map (·.kind) = [EffectVerifyUnmerged] := by
+  decide +kernel
+
+-- Controls: a lingering tree or an issue already verifying does not enter the wait.
+example : let lingering := { doneWithoutWork with s.lingers := true }
+    (settleAttestations lingering).s = lingering.s ∧ (settleAttestations lingering).effects = [] := by
+  decide +kernel
+
+example : let verifying := { doneWithoutWork with s.ownState := Verifying }
+    (settleAttestations verifying).s = verifying.s ∧ (settleAttestations verifying).effects = [] := by
+  decide +kernel
 
 /-- LEGION's rulings of 2026-12-18 16:29Z and 17:48Z (INFRA-3570): a held completion's pull request that can change no
 more and does not hold its commit (closed without merging, or merged, into any branch, at another head) ends the hold

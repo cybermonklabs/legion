@@ -829,6 +829,11 @@ theorem AccIn.settleAttestations {x : Stepping} (h : AccIn s x) (hN : (x.s.tasks
       ⟨AccIn.settlePass hy.1 hy.2.1 hy.2.2, by rw [hk.ids]; exact hy.2.1, hk.shapes.trans hy.2.2⟩)
     (fun _ hy => have hL := AccIn.settleSignOffs hy.1 hy.2.1 hy.2.2
       ⟨hL.1, by rw [hL.2.ids]; exact hy.2.1, hL.2.shapes.trans hy.2.2⟩)
+    (fun y hy => by
+      unfold verifyUnmerged
+      split
+      · exact ⟨acc_quiet (x := { y with s.ownState := Verifying }) hy.1 (by decide), hy.2⟩
+      · exact hy)
     x ⟨h, hN, hsh⟩).1
 
 /-- The report path's stepping before its settle (`C5Reach.Pre`) keeps `AccIn`: each of its writes does. -/

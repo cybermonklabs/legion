@@ -10,7 +10,7 @@ right after the left-phase adjudication and before the lingering tree's refusal.
 role was refused.
 
 - `reportWith guard`: the copy's `report` (Step.lean) word for word, but for its rule-10a site, which reads
-  `guard s t place row reported`: the state, the reporting task, its own place (`rolePlace`), the row the report
+  `guard s t place row reported`: the state, the reporting task, its selected place (`reportPlace`), the row the report
   resolved, and the phase it reads. The copy's guard (`realGuard`, `writesAcceptance s t row`) reads the state, the
   task and the resolved row, plant B's reads the task and its place, and plant C's the reported phase, so the guard
   carries all five. `stepWith guard` answers a report with `reportWith guard` and every other event with the copy's
@@ -49,7 +49,7 @@ namespace Workflow.Faults.AcceptanceReport
 /-! ## The copy's report over a rule-10a guard, and the plants -/
 
 /-- The copy's `report` (Step.lean) with its rule-10a guard read as `guard s t place row reported`: the state, the
-reporting task, its own place (`rolePlace`), the row the report resolved, and the phase it reads. -/
+reporting task, its selected place (`reportPlace`), the row the report resolved, and the phase it reads. -/
 def reportWith (guard : State → Task → Int64 → Row → Phase → Bool) (s : State) («at» : Core.Time) (r : Report) :
     State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }

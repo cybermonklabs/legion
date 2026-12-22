@@ -265,7 +265,7 @@ theorem verifies_kept {x y : Stepping} (hl : y.s.tasks.map (·.id) = x.s.tasks.m
 /-- **A wait for a verifying the attestation settle leaves** was there before it, or a task verifies once it is done
 (LEGION's rule): each pass leaves such a wait only so (`settlePass_holds`), and keeps every verifying task
 (`SettleAttest.settlePass_verifying`); each sign-off pass writes no such wait and moves only a running task, so it
-keeps every verifying task (`moveOn_wait_any`); so the settle, its round repeated, does too. -/
+keeps every verifying task (`moveOn_wait_any`); deferred verification leaves the task list unchanged. -/
 theorem settleAttestations_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {j : Nat}
     (hw : ((settleAttestations st).s.tasks.getD j default).wait = WaitVerifying) :
     (st.s.tasks.getD j default).wait = WaitVerifying ∨ aTaskVerifies (settleAttestations st).s.tasks = true :=
@@ -299,6 +299,7 @@ theorem settleAttestations_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).
             rw [hrun] at hnv
             exact absurd hnv (by decide))
       x hxN hR)
+    (fun _ _ _ hR => by simpa only [verifyUnmerged_tasks] using hR)
     st st hN (fun _ h => Or.inl h) j hw
 
 /-- info: 'Workflow.SettleHolds.moveOn_wait' depends on axioms: [propext, Classical.choice, Quot.sound] -/

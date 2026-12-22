@@ -374,7 +374,8 @@ theorem settleAttestations_keeps_of
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (st : Stepping) (h : AgentInv st.s) : AgentInv (settleAttestations st).s :=
   SettleRepeat.settle_inv_of (fun x => AgentInv x.s) (fun x hx => settlePass_keeps_of hmove x hx)
-    (fun x hx => settleSignOffs_keeps_of hmove x hx) st h
+    (fun x hx => settleSignOffs_keeps_of hmove x hx)
+    (fun _ hx => by unfold verifyUnmerged; split <;> exact hx) st h
 
 /-! ## The return pass -/
 

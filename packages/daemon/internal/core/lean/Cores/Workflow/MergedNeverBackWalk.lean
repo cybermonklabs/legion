@@ -1875,7 +1875,8 @@ theorem MergedNeverBack.SettleInv.signOffs {a x : Stepping} (hL : ∀ u ∈ a.s.
 steps: the walk reaches its output from the reference with each task on main that the settle rejoined rejoined
 (`RejoinRef`), each other task as it was. The settle repeats its round, the owner's sign-off pass, then the pass, until
 a round is quiet (`settleRounds`); a task on main a pass rejoins runs and waits for its join after it, which no later
-clause reads, so it is rejoined once, and the sign-off pass moves only a task that waits for nothing (`SettleInv`). -/
+clause reads, so it is rejoined once. The sign-off pass moves only a task that waits for nothing (`SettleInv`),
+and deferred issue verification leaves the tasks unchanged. -/
 theorem KeepsMerged.settleAttestations {a x : Stepping} (h : KeepsMerged a x)
     (hL : ∀ u ∈ a.s.tasks, u.line.length < 2 ^ 62) :
     ∃ r, MergedNeverBack.RejoinRef a.s.tasks r ∧
@@ -1884,7 +1885,8 @@ theorem KeepsMerged.settleAttestations {a x : Stepping} (h : KeepsMerged a x)
     ⟨a.s.tasks, MergedNeverBack.RejoinRef.refl _, h.ref rfl, fun i hi => absurd rfl hi⟩
   obtain ⟨r, hR, hk, -⟩ :=
     SettleRepeat.settle_inv_of (MergedNeverBack.SettleInv a) (fun _ hx => MergedNeverBack.SettleInv.pass hL hx)
-      (fun _ hx => MergedNeverBack.SettleInv.signOffs hL hx) x h0
+      (fun _ hx => MergedNeverBack.SettleInv.signOffs hL hx)
+      (fun y hy => by simpa only [MergedNeverBack.SettleInv, KeepsMerged, verifyUnmerged_tasks] using hy) x h0
   exact ⟨r, hR, hk⟩
 
 end Workflow

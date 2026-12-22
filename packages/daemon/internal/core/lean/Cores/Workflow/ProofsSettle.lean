@@ -1751,12 +1751,14 @@ private theorem MovedR.step {a b : Stepping} {m l : List Effect} {j n : Nat}
     · obtain ⟨k, -, -, -, -, -, -, h⟩ := h
       exact absurd (congrArg Task.wait h) hnw
 
-/-- `x` keeps `st0`'s keys, `movedAt` and ids, only adds effects, and moved each task as `MovedR` says, `x` being the
-settle's rounds from `st0`. -/
+/-- `x` keeps `st0`'s keys, `movedAt` and ids, and adds effects. Each task moved as `MovedR` says
+through the settle's rounds; the output applies the deferred verification to that prefix. -/
 def SettledR (st0 x : Stepping) : Prop :=
   x.s.applied = st0.s.applied ∧ x.s.movedAt = st0.s.movedAt ∧ x.s.tasks.map (·.id) = st0.s.tasks.map (·.id) ∧
     ∃ m, x.effects = st0.effects ++ m ∧
-      ∃ n, SettleRepeat.rounds n st0 = x ∧ ∀ j, MovedR st0 x m j n
+      ∃ n, verifyUnmerged (SettleRepeat.rounds n st0) = x ∧
+        ∃ prior, (SettleRepeat.rounds n st0).effects = st0.effects ++ prior ∧
+          ∀ j, MovedR st0 (SettleRepeat.rounds n st0) prior j n
 
 private theorem settled_rounds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     ∀ n, let x := SettleRepeat.rounds n st
@@ -1791,16 +1793,29 @@ theorem settled_settle (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     (fun _ => ⟨0, rfl⟩)
     (fun a b c ⟨n, hb⟩ ⟨k, hc⟩ => ⟨n + k, by rw [rounds_add, hb, hc]⟩)
     (fun _ _ => ⟨1, rfl⟩) st True.intro
+  unfold settleAttestations
   rw [← hn]
   obtain ⟨ha, hmv, hid, m, hm, hM⟩ := settled_rounds st hN n
-  exact ⟨ha, hmv, hid, m, hm, n, rfl, hM⟩
+  let x := SettleRepeat.rounds n st
+  have frame : (verifyUnmerged x).s.applied = x.s.applied ∧
+      (verifyUnmerged x).s.movedAt = x.s.movedAt ∧
+      ∃ tail, (verifyUnmerged x).effects = x.effects ++ tail := by
+    unfold verifyUnmerged
+    split
+    · exact ⟨rfl, rfl, [_], rfl⟩
+    · exact ⟨rfl, rfl, [], by simp⟩
+  obtain ⟨hA, hAt, tail, htail⟩ := frame
+  refine ⟨hA.trans ha, hAt.trans hmv, ?_, m ++ tail, ?_, n, rfl, m, hm, hM⟩
+  · rw [verifyUnmerged_tasks]
+    exact hid
+  · rw [htail, show x.effects = st.effects ++ m from hm, List.append_assoc]
 
-/-- Where the tree lingers, or the plan does not attest and no task stands signed off, the settle changes nothing:
-the pass changes nothing, and the sign-off pass changes nothing (`settleSignOffs_idle`, `settleSignOffs_none`). -/
+/-- Where the tree lingers, or the plan does not attest and no task stands signed off, the rounds change nothing:
+only deferred verification remains. -/
 theorem settle_idle (st : Stepping)
     (h : st.s.lingers = true ∨ st.s.attests = false ∧
       ∀ k, k < st.s.tasks.length → signedOff st.s (st.s.tasks.getD k default) = false) :
-    settleAttestations st = st := by
+    settleAttestations st = verifyUnmerged st := by
   have hP : settlePass st = st := by
     refine pass_idle st ?_
     rcases h with h | h
@@ -1894,7 +1909,7 @@ The hypothesis is not implied by the Lean State type: `settle_moves_false_dup` s
 theorem settle_moves_frame (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     let out := settleAttestations st
     ((st.s.lingers = true ∨ st.s.attests = false ∧
-      ∀ k, k < st.s.tasks.length → signedOff st.s (st.s.tasks.getD k default) = false) → out = st) ∧
+      ∀ k, k < st.s.tasks.length → signedOff st.s (st.s.tasks.getD k default) = false) → out = verifyUnmerged st) ∧
     out.s.applied = st.s.applied ∧ out.s.movedAt = st.s.movedAt ∧ out.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
     ∃ m, out.effects = st.effects ++ m ∧
       ∀ j, out.s.tasks.getD j default = st.s.tasks.getD j default ∨
@@ -1906,8 +1921,31 @@ theorem settle_moves_frame (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
                       (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
            RepeatedHold st out.s.tasks j := by
   intro out
-  obtain ⟨ha, hm, hid, m, he, n, hx, hM⟩ := settled_settle st hN
-  exact ⟨settle_idle st, ha, hm, hid, m, he, fun j => (hM j).stated hx⟩
+  obtain ⟨ha, hm, hid, m, he, n, hx, prior, hp, hM⟩ := settled_settle st hN
+  have hTasks : out.s.tasks = (SettleRepeat.rounds n st).s.tasks := by
+    rw [← hx, verifyUnmerged_tasks]
+  have hMem (f : Effect) (hf : f ∈ prior) : f ∈ m := by
+    have hh : ∃ tail, out.effects = (SettleRepeat.rounds n st).effects ++ tail := by
+      rw [← hx]
+      unfold verifyUnmerged
+      split
+      · exact ⟨[_], rfl⟩
+      · exact ⟨[], by simp⟩
+    obtain ⟨tail, htail⟩ := hh
+    have hcat : m = prior ++ tail := by
+      rw [hp, List.append_assoc, he] at htail
+      exact List.append_cancel_left htail
+    rw [hcat]
+    exact List.mem_append_left _ hf
+  refine ⟨settle_idle st, ha, hm, hid, m, he, ?_⟩
+  intro j
+  rw [hTasks]
+  rcases (hM j).stated rfl with h | h | ⟨hpre, hw | ⟨f, hf, hk⟩⟩ | h
+  · exact Or.inl h
+  · exact Or.inr (Or.inl h)
+  · exact Or.inr (Or.inr (Or.inl ⟨hpre, Or.inl hw⟩))
+  · exact Or.inr (Or.inr (Or.inl ⟨hpre, Or.inr ⟨f, hMem f hf, hk⟩⟩))
+  · exact Or.inr (Or.inr (Or.inr h))
 
 open SettleFrame in
 /-- `settle_moves_frame` of one pass of the settle (`settlePass`), which `settle_moves` reads. -/
@@ -1937,7 +1975,7 @@ theorem settle_moves_false_dup :
     ¬ ∀ st : Stepping,
       let out := settleAttestations st
       ((st.s.lingers = true ∨ st.s.attests = false ∧
-        ∀ k, k < st.s.tasks.length → signedOff st.s (st.s.tasks.getD k default) = false) → out = st) ∧
+        ∀ k, k < st.s.tasks.length → signedOff st.s (st.s.tasks.getD k default) = false) → out = verifyUnmerged st) ∧
       out.s.applied = st.s.applied ∧ out.s.movedAt = st.s.movedAt ∧ out.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
       ∃ m, out.effects = st.effects ++ m ∧
         ∀ j, out.s.tasks.getD j default = st.s.tasks.getD j default ∨

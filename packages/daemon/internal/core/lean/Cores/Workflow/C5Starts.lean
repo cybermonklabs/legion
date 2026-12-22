@@ -823,12 +823,18 @@ theorem KeepsStarts.settleSignOffs {a x : Stepping} (h : KeepsStarts a x) : Keep
   SignOffRest.settleSignOffs_of (KeepsStarts a)
     (fun _ _ _ _ _ _ _ _ hK => KeepsStarts.acceptedMove (KeepsStarts.moveOn hK)) x h
 
-/-- The settle of the attestations, its round (the sign-off pass, then the attestation pass) repeated until a round
-changes nothing, keeps the held starts as each pass does. -/
+/-- The settle of the attestations keeps the held starts: each round keeps them, and deferred verification keeps the
+waiters and only appends an effect. -/
 theorem KeepsStarts.settleAttestations {a x : Stepping} (h : KeepsStarts a x) :
     KeepsStarts a (settleAttestations x) :=
   SettleRepeat.settle_inv_of (KeepsStarts a) (fun _ hx => KeepsStarts.settlePass hx)
-    (fun _ hx => KeepsStarts.settleSignOffs hx) x h
+    (fun _ hx => KeepsStarts.settleSignOffs hx)
+    (fun y hy => by
+      unfold Workflow.verifyUnmerged
+      split
+      · exact KeepsStarts.emit (KeepsStarts.mk hy rfl rfl rfl)
+      · exact hy)
+    x h
 
 theorem KeepsStarts.releaseHeldRetro {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (releaseHeldRetro x) := by
   ok_unfold [Workflow.releaseHeldRetro]

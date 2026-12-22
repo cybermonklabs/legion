@@ -226,10 +226,10 @@ theorem implementationInputs_rej {a b : List Task} (h : RejoinLe a b) (t : Task)
   congr 1
   exact forIn_congr_ids h.ids _ _ fun u v r huv => by simp only [huv]
 
-/-- Where the join of `t` is ready, each task it joins passed. -/
-theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
-    ∀ id ∈ t.needs ++ implementationInputs tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
-  unfold joinInputs at hr
+/-- Where the join of `t` is ready, each task it reads passed. -/
+theorem joinIds_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
+    ∀ id ∈ joinIds tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
+  unfold joinInputs joinInputsAt at hr
   simp only [Id.run_bind] at hr
   revert hr
   generalize t.needs ++ implementationInputs tasks t = L
@@ -254,13 +254,36 @@ theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks
         simpa using hc.1.2
       · split <;> exact ⟨_, rfl⟩
 
-/-- Where the join of `t` is ready on `b`, it is the same join on `a`. -/
-theorem joinInputs_rej {a b : List Task} (h : RejoinLe a b) (t : Task) (hr : (joinInputs b t).2 = true) :
+/-- Where the join is ready, each candidate input passed, including needs skipped by `joinsAsNothing`. -/
+theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
+    ∀ id ∈ t.needs ++ implementationInputs tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
+  intro id hid
+  by_cases hc : joinsAsNothing (Workflow.taskOf tasks id).1 = true
+  · exact joinsAsNothing_passed hc
+  · exact joinIds_passed tasks t hr id (List.mem_filter.mpr ⟨hid, by simpa using hc⟩)
+
+/-- Where `b` holds at each id `t`'s join could read `a`'s task, or `a`'s held waiting for a verifying, found alike,
+the join of `t` reads alike on both: a hold keeps the carried case (`carriedUnmerged`) and each field the join reads. -/
+theorem joinInputs_same {a b : List Task} (t : Task) (hi : implementationInputs b t = implementationInputs a t)
+    (hsame : ∀ id ∈ t.needs ++ implementationInputs a t,
+      (Workflow.taskOf b id).2 = (Workflow.taskOf a id).2 ∧
+        ((Workflow.taskOf b id).1 = (Workflow.taskOf a id).1 ∨
+          (Workflow.taskOf b id).1 = Waited (Workflow.taskOf a id).1)) :
     joinInputs b t = joinInputs a t := by
-  have hp := joinInputs_passed b t hr
-  rw [implementationInputs_rej h t] at hp
-  unfold joinInputs
-  rw [implementationInputs_rej h t]
+  have hids : joinIds b t = joinIds a t := by
+    unfold joinIds
+    rw [hi]
+    refine List.filter_congr fun id hid => ?_
+    obtain ⟨hok, hv⟩ := hsame id hid
+    generalize Workflow.taskOf b id = p at hok hv
+    generalize Workflow.taskOf a id = q at hok hv
+    obtain ⟨u, ok⟩ := p
+    obtain ⟨v, ok'⟩ := q
+    dsimp only at hok hv ⊢
+    subst hok
+    rcases hv with rfl | rfl <;> rfl
+  unfold joinInputs joinInputsAt
+  rw [hids]
   dsimp only
   congr 2
   apply forIn_congr_mem

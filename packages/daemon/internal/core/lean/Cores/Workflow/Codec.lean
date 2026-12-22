@@ -885,6 +885,7 @@ instance : Wire ReadForward where
     pure (⟨task, from_, to⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+/-- Effect kinds use the string encoding, including the payload-free `verify_unmerged`. -/
 instance : Wire Effect where
   put x rest := Wire.put x.id <| Wire.put x.kind <| Wire.put x.owe <| Wire.put x.notice <|
     Wire.put x.refuse <| Wire.put x.open <| Wire.put x.close <| Wire.put x.moot <|

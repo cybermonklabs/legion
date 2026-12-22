@@ -103,9 +103,10 @@ theorem gate_later {A B C D : Stepping} (hA : AttestationsRepeated gateBase A) (
       D.s.agentWaiters = A.s.agentWaiters ∧ D.s.rows = A.s.rows ∧ D.s.owner = A.s.owner ∧
       D.s.attests = A.s.attests ∧ D.s.told = A.s.told ∧ D.s.tasks = A.s.tasks.map SettleKeeps.joinedTask ∧
       D.s.lastEffect = A.s.lastEffect ∧ D.effects = A.effects := by
-  have hAb : A = gateBase := hA.still fun y hy => by
+  have hAb := hA.still fun y hy => by
     rw [round_eq (by decide +kernel) hy, SettleRepeat.attestRound_eq,
       SettleFixpoint.signIdle_id (x := gateBase) (by decide +kernel), base_still]
+  rw [verifyUnmerged_of_guard_false gateBase (by decide +kernel)] at hAb
   have hL : AttestationsSettled gateBase A := by
     have h := pass_settled gateBase (by decide +kernel)
     rw [base_still] at h

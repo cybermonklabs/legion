@@ -6,6 +6,12 @@ The step takes the issue's `State` and one `Event` (a report, the delivery of an
 Go runs in production; the test binary of `internal/core/workflow/leancopy`, which imports the core and little else, links the copy and compares the two after each event (`TestStepAgreesWithLean`).
 Its owner issue is INFRA-6532; its entry is [`entries/step-workflow.json`](../../entries/step-workflow.json).
 
+An acceptance-only task with no work finishes at its last step. A dependent task's join waits for that
+task to pass, then reads nothing if no head was recorded. After the attestation rounds, an issue
+whose tasks are all done and whose plan qualifies for verification without a merge enters verifying
+and emits `verify_unmerged` once. [`Attest.lean`](Attest.lean) defines `noWork`, `joinsAsNothing`
+and `doneState`; [`Step.lean`](Step.lean) defines the issue-level `verifyUnmerged` guard and transition.
+
 ## Modules
 
 One Lean module per Go file, each a copy of that file's functions under their lowerCamel names, branch for branch.
