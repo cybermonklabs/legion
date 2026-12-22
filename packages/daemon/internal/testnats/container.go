@@ -11,10 +11,13 @@
 // it, and those of starts still running then.
 //
 // A target whose tests start a container holds the helper in its data and names its runfiles path
-// in LEGION_TEST_NATS_IMAGE_HELPER; it runs outside the sandbox, which keeps the Docker socket out.
-// Where the helper's environment names a release's own nats-server binary
-// (LEGION_TEST_NATS_SERVER_<release>), the helper runs that binary as a process instead and needs
-// no Docker: testnats_process_test in the sandbox, and the build Job of scripts/e2e/daemon-go-job.sh.
+// in LEGION_TEST_NATS_IMAGE_HELPER. It is a requires-docker test (bazel/sh/defs.bzl): it loads the
+// image of each release it starts (//bazel/images) and names the loaded tag in
+// LEGION_TEST_NATS_IMAGE_<release, dots as underscores>, which the helper starts instead of the
+// digest, so it runs in the sandbox. Where the helper's environment names a release's own
+// nats-server binary (LEGION_TEST_NATS_SERVER_<release>), the helper runs that binary as a process
+// instead and needs no Docker: testnats_process_test, and the build Job of
+// scripts/e2e/daemon-go-job.sh.
 
 package testnats
 
