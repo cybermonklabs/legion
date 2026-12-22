@@ -112,11 +112,12 @@ func resultsGitHubOfHeads(t *testing.T, repos map[string]bool, github *ciEachHea
 	return handler, database, served
 }
 
-// resultsGitHubOfHeadsOptions is the server resultsGitHubOfHeads builds, as options a test can add to.
-func resultsGitHubOfHeadsOptions(t *testing.T, repos map[string]bool, github *ciEachHeadGitHub) testServerOptions {
+// resultsGitHubOfHeadsOptions is the server resultsGitHubOfHeads builds, whose GitHub also answers
+// routes, as options a test can add to.
+func resultsGitHubOfHeadsOptions(t *testing.T, repos map[string]bool, github *ciEachHeadGitHub, routes ...gitHubRoute) testServerOptions {
 	t.Helper()
 	github.record = newCIRecordRig(t)
-	options := resultsGitHubOptions(t, repos, nil, "main", func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	options := resultsGitHubOptions(t, repos, nil, "main", func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve, routes...)
 	options.ciRecords = github.record.reader
 	return options
 }

@@ -161,6 +161,7 @@ type comparisonReader struct {
 	defaults       map[string]defaultBranchAnswer
 	bases          map[comparisonKey]comparison
 	issueHeads     map[string][]delivery.AttributedHead
+	gateHeads      *gateOpenHeads
 	partBranches   map[string]model.CheckBranchSet
 	headGeneration uint64
 	linkedBases    map[[3]string]comparison

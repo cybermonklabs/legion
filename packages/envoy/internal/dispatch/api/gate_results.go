@@ -86,7 +86,8 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	}
 	counted, reads := ciRecordReadsCounted(ctx)
 	gate := &ciGate{judged: ciHeadKeyOf(repo, head)}
-	body, _, ciHeads, err := g.s.readIssueChecks(counted, issueKey, head, gate, nil)
+	claims := &gateOpenHeads{repo: repo, number: number}
+	body, _, ciHeads, err := g.s.readIssueChecks(counted, issueKey, head, gate, nil, claims)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
@@ -95,7 +96,7 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 		g.s.log().Info("dispatch: merge gate: read the listener's CI record at a head", "issue", issueKey, "repo", repo,
 			"number", number, "head", head, "ci_heads", ciHeads, "watches", watches, "gets", gets)
 	}
-	results, err := g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks, gate.ciOKAbsent)
+	results, err := g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks, gate.ciOKAbsent, claims)
 	if err != nil {
 		return mergebot.IssueResults{CIHeads: ciHeads}, err
 	}
@@ -107,11 +108,11 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 // CIHeads; ciOKAbsent is that read's ciGate.ciOKAbsent. ResultsAt answers each error of it with
 // CIHeads alone, whatever the error return here answered beside it, so no return here has to carry
 // the heads or keep a fact out of a failed read.
-func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock, ciOKAbsent map[string]bool) (mergebot.IssueResults, error) {
+func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock, ciOKAbsent map[string]bool, claims *gateOpenHeads) (mergebot.IssueResults, error) {
 	var live []displaymodel.CheckBlock
 	at := gateHead{commit: head, repo: repo, number: number, ciOKAbsent: ciOKAbsent}
 	if slices.ContainsFunc(atHead, namesBranches) {
-		read, reader, _, err := g.s.readIssueChecks(ctx, issueKey, "", &ciGate{judged: ciHeadKeyOf(repo, head)}, nil)
+		read, reader, _, err := g.s.readIssueChecks(ctx, issueKey, "", &ciGate{judged: ciHeadKeyOf(repo, head)}, nil, claims)
 		if err == nil {
 			err = g.faults["ordinary read"]
 		}

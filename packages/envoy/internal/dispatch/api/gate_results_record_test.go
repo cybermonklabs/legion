@@ -113,11 +113,12 @@ func (r gateRig) logged() (gateRig, *logtest.Buffer) {
 	return r, logs
 }
 
-// gateCheckAt is the check block of the rig's issue as the gate's read at head answers it, its ci
-// and its pass_stands there.
+// gateCheckAt is the check block of the rig's issue as the gate's read of #70 at head answers it,
+// its ci and its pass_stands there.
 func (r gateRig) gateCheckAt(t *testing.T, head, blockID string) displaymodel.CheckBlock {
 	t.Helper()
-	body, _, _, err := r.gate.s.readIssueChecks(t.Context(), r.issue, head, &ciGate{judged: ciHeadKeyOf(r.repo, head)}, nil)
+	claims := &gateOpenHeads{repo: r.repo, number: 70}
+	body, _, _, err := r.gate.s.readIssueChecks(t.Context(), r.issue, head, &ciGate{judged: ciHeadKeyOf(r.repo, head)}, nil, claims)
 	if err != nil {
 		t.Fatalf("the gate's read of %s at %s: %v", r.issue, head, err)
 	}

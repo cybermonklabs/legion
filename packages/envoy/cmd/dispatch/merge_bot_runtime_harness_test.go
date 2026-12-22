@@ -755,7 +755,7 @@ func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
 			break
 		}
 	}
-	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": "", "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": fmt.Sprintf("feature-%d", p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
+	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": h.pullBody(p.Number), "updated_at": h.day, "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": fmt.Sprintf("feature-%d", p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
 }
 
 // publishApproval publishes alice's approval of p at its head as GitHub delivers a submitted
@@ -789,13 +789,22 @@ func (h *mergeBotRuntime) awaitStagingClaims(n int) {
 	}
 }
 
-// pullTitle is the title of pull request number, which attributes it to its issue: ACME-<number>,
-// or the issue the scenario names for it (runtimeScenario.Issues).
+// pullTitle is the title of pull request number, which mentions its issue: ACME-<number>, or the
+// issue the scenario names for it (runtimeScenario.Issues). The body claims it (pullBody).
 func (h *mergeBotRuntime) pullTitle(number int) string {
 	if issue, held := h.scenario.Issues[number]; held {
 		return fmt.Sprintf("ACME-%d: Runtime member %d", issue, number)
 	}
 	return fmt.Sprintf("ACME-%d: Runtime member", number)
+}
+
+// pullBody is the body of pull request number, whose Dispatch line claims the issue pullTitle
+// mentions.
+func (h *mergeBotRuntime) pullBody(number int) string {
+	if issue, held := h.scenario.Issues[number]; held {
+		number = issue
+	}
+	return fmt.Sprintf("Dispatch: ACME-%d", number)
 }
 
 // listingsAt is how many times the GitHub stand-in was asked to list the check runs of one of
