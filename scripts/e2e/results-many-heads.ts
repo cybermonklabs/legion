@@ -2444,7 +2444,9 @@ async function seedRead(stack: Stack, calibrate = true): Promise<void> {
   await nats.close();
   // As before a cell's first read, the boot's own GitHub calls end before the counts are emptied.
   await Bun.sleep(1_000);
-  await fixture(stack, "PUT", "/__fixture/delays", productionLatency);
+  // The legacy warm read prepares the old store; it is not a latency test.
+  // The separate prior cell still uses production latency as its failing control.
+  await fixture(stack, "PUT", "/__fixture/delays", calibrate ? productionLatency : {});
   await fixture(stack, "PUT", "/__fixture/requests", {});
   const logFrom = existsSync(stack.server_log) ? statSync(stack.server_log).size : 0;
   await dispatchCall(stack.dispatch_url, "GET", issuePath(manifest.issue, "/results"), {
