@@ -51,6 +51,8 @@ go_test(
         "//packages/envoy/internal/fold:go_files",  # keep
         "//packages/envoy/internal/mergestate:all_files",  # keep
         "//packages/envoy/internal/webhook:all_files",  # keep
+        "//packages/envoy/listenerwire/native:all_files",  # keep
+        "//packages/envoy/modelreplay/deliverypromise:all_files",  # keep
         "//packages/envoy/modelreplay/fixturelock:go_files",  # keep
         "//packages/envoy/scripts:airlock-lean-axioms.sh",  # keep
         "//tests/models:manifest_paths",  # keep
