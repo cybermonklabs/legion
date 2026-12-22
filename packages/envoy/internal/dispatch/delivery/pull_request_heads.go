@@ -307,6 +307,13 @@ func markHeadNotStored(err error) error {
 // also takes up a head whose CI record's deadline has passed (ci_record_expires_at), and never a
 // head it gave up for good (ci_gave_up_sha), and no write here names those two columns either.
 //
+// Every write, applied or refused by the event-time guard, ends the holds of its head commit:
+// right after the row's advisory lock, in its own transaction, it deletes the commit_pull_reads
+// rows of head.HeadSHA in head.Repo, the repository compared without case (endCommitPullReads).
+// The delete takes the rows of one pair before any owner lock this write takes, so two head writes
+// cannot each hold an owner lock while waiting on the other's rows. A refused write costs at most
+// one more ask of GitHub, and a transaction that fails rolls the delete back with the write.
+//
 // A merged pull request's merge commit is recorded as on its base branch, for good, as soon as
 // this row is written: GitHub completing the merge is itself the proof that the branch held
 // that commit, and branch_commits keeps a yes for good (branch.go). Nothing can prove it
@@ -448,6 +455,9 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete
 	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, head.Repo, head.Number); err != nil {
+		return headWritten{}, markHeadNotStored(err)
+	}
+	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
 	repo, err := storedHeadSpelling(ctx, tx, head.Repo, head.Number)
@@ -3226,10 +3236,12 @@ func RepositoryUnreadable(err error) bool {
 // may open at that commit a moment later, which is the whole of what this read repairs — while
 // GitHub naming a pull request whose head is another commit has answered it for now: the commit
 // is behind that pull request, and only a pull request opened later can put a head back on it.
-// So the read-time caller holds the pair off for CommitPullSettledFor on that answer rather
-// than asking again every CommitPullReadStaleAfter (delivery.CommitPullReads.Settle). The rows
-// written say nothing of it on their own: the row of a pull request whose head has moved on is
-// written at the head it has now, not at the commit that was asked about.
+// So the read-time caller holds the pair off on either answer rather than asking again every
+// CommitPullReadStaleAfter: until a head is written at the commit or a backstop of at most
+// CommitPullHeldMost ends (CommitPullHeldUntil), where Dispatch hears the events that write such
+// a head, and else for CommitPullSettledFor on the second answer (delivery.CommitPullReads.Settle).
+// The rows written say nothing of it on their own: the row of a pull request whose head has
+// moved on is written at the head it has now, not at the commit that was asked about.
 //
 // An attribution that fails part-way leaves the rows attributed before it written, as it always
 // has, and answers its error. A write that fails stops the store and answers its error; by then
@@ -3254,14 +3266,16 @@ func (a *Attributor) ReadThroughCommitPulls(
 
 // CommitPulls is what one read of GitHub found for one commit (Attributor.ReadCommitPulls): the
 // head row each pull request GitHub named would be written as, in the order GitHub named them,
-// and whether any of them has the commit as its head (AtHead), of the pull requests it keeps (it
-// keeps no pull request of another fork of the parent, readThroughRowKey). A writer's read stores
-// it (StoreCommitPulls). A read-only caller's read passes it to the rest of its own request instead
-// (HeadAnswers.Add), whose reads of the results path lay it on the stored rows
+// whether any pull request it keeps has the commit as its head (AtHead; see readThroughRowKey),
+// and whether GitHub named any pull request whose base repository is missing or differs from the
+// repository read (OtherBase), even if it keeps no row for that pull request. A writer's read
+// stores the rows (StoreCommitPulls). A read-only caller's read passes them to the rest of its own
+// request (HeadAnswers.Add), whose reads of the results path lay them on the stored rows
 // (Branches.ApplyCommitOnBranch among them), so both reads answer alike.
 type CommitPulls struct {
-	Heads  []PullRequestHead
-	AtHead bool
+	Heads     []PullRequestHead
+	AtHead    bool
+	OtherBase bool
 	// stamped carries only the checked marker of an unreadable existing row, not a new merge.
 	stamped bool
 }
@@ -3332,6 +3346,9 @@ func (a *Attributor) ReadCommitPulls(
 		return parentOfRepo, nil
 	}
 	for _, payload := range payloads {
+		if base := payload.Base.Repo.FullName; base == "" || !strings.EqualFold(base, repoFull) {
+			pulls.OtherBase = true
+		}
 		key, readVia, skip, err := readThroughRowKey(ctx, client, payload, repoFull, forkParent)
 		if err != nil {
 			return pulls, err

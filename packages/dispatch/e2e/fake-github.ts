@@ -66,6 +66,11 @@ import { harnessPorts } from "./harness-ports";
 // count by kind (file, visibility, proof) and by the token that made it, kept apart from the
 // OAuth and installation-token bootstrap traffic, which `GET /__fixture/requests` counts on its
 // own.
+//
+// A seeded pull request names its base repository (`FakePull.base_repo`, the pull request's own
+// repository when unset), a seeded repository says whether it is a fork (`FakeRepo.fork`), and a
+// repository can name commits GitHub no longer holds (`FakeRepo.gone_commits`), which its
+// commit-pulls read and its commits read each answer 422, counted as any other answer.
 
 const ARCHITECTURE_DIR = ".dispatch/architecture";
 
@@ -92,6 +97,10 @@ interface FakePull {
    *  request's head only when the two are the same, so a fork's name here is how a fixture
    *  describes a pull request that attributes nobody. */
   readonly head_repo?: string;
+  /** The repository the pull request is opened in, as GitHub's `base.repo.full_name`; the
+   *  repository it is seeded under when unset. A parent repository's name here is how a fixture
+   *  describes a fork's commit that GitHub names a parent's pull request for. */
+  readonly base_repo?: string;
   readonly base_ref?: string;
   readonly updated_at?: string;
   readonly merge_commit_sha?: string;
@@ -143,11 +152,14 @@ function pageOf<T>(items: readonly T[], url: URL): T[] {
   return items.slice((page - 1) * perPage, page * perPage);
 }
 
-/** The single-PR and commit-pulls reads return the same complete GitHub object, its `base.repo`
- *  named as the repository the pull request is in, `fullName`. */
+/** The single-PR and commit-pulls reads return the same complete GitHub object. The base
+ *  repository defaults to `fullName` unless the fixture names another. */
 function pullResponse(fullName: string, number: number, pull: FakePull) {
   return {
-    base: { ref: pull.base_ref ?? "main", repo: { archived: false, full_name: fullName } },
+    base: {
+      ref: pull.base_ref ?? "main",
+      repo: { archived: false, full_name: pull.base_repo ?? fullName },
+    },
     body: pull.body ?? "",
     created_at: pull.created_at ?? "2026-01-01T00:00:00Z",
     head: {
@@ -224,6 +236,13 @@ interface FakeRepo {
    *  answers 200 for beside the commits the fields above imply. A fixture that wants a commit
    *  refused simply leaves it out of every one of them. */
   readonly commits?: readonly string[];
+  /** Commits GitHub no longer holds, whatever field above names them: the commits read and the
+   *  commit-pulls read of each answer `422 No commit found for SHA`, as GitHub answers a commit a
+   *  force-push left unreachable and its garbage collection removed. */
+  readonly gone_commits?: readonly string[];
+  /** Whether the repository is a fork, as the repository read's `fork` answers it; false when
+   *  unset. */
+  readonly fork?: boolean;
   /** A repository Dispatch's App is not installed on: the installation lookup is GitHub's 404, so
    *  the server can reach no installation token for it, and a user's token, which GitHub limits to
    *  the App's installations beside public repositories, reads it only where it is PUBLIC. The
@@ -277,17 +296,15 @@ function commitFor(repo: FakeRepo): string {
 }
 
 /** Every commit a repository holds, which the commits read answers 200 for: each commit the
- *  fixture attaches something to — the pull requests GitHub names for a commit, where one of them
- *  is a number, a pull request of this repository, each pull request's head, the commits a branch
- *  holds, and the commits check runs and workflow runs hang off — the commit `files` derives, and
- *  the bare `commits` the fixture names. A commit whose pull requests are all another repository's
- *  (`"owner/repo#n"`) is held where the fixture names it otherwise, `commits` among them, so the
- *  fixture says itself whether the repository asked holds it. */
+ *  fixture attaches something to — a commit-pulls entry of this repository (a number), a pull
+ *  request's head, a branch commit, a check run or a workflow run — plus the commit `files`
+ *  derives and the bare `commits`, less `gone_commits`. An entry of another repository
+ *  (`"owner/repo#n"`) does not by itself make the commit held in the repository asked. */
 function heldCommits(repo: FakeRepo): Set<string> {
-  return new Set([
+  const held = new Set([
     commitFor(repo),
     ...Object.entries(repo.commit_pulls ?? {})
-      .filter(([, pulls]) => pulls.some((pull) => typeof pull === "number"))
+      .filter(([, pulls]) => pulls.length === 0 || pulls.some((pull) => typeof pull === "number"))
       .map(([sha]) => sha),
     ...Object.values(repo.pulls ?? {}).map((pull) => pull.head_sha),
     ...Object.values(repo.branch_commits ?? {}).flat(),
@@ -295,6 +312,8 @@ function heldCommits(repo: FakeRepo): Set<string> {
     ...Object.keys(repo.workflow_runs ?? {}),
     ...(repo.commits ?? []),
   ]);
+  for (const gone of repo.gone_commits ?? []) held.delete(gone);
+  return held;
 }
 
 /** The permissions an installation reports for a repository, in both installation answers. */
@@ -634,11 +653,12 @@ function restRepositoryAnswer(
   return Response.json(
     {
       default_branch: repo.default_branch ?? "main",
+      fork: repo.parent !== undefined || repo.fork === true,
       full_name: fullName,
       id: databaseIdOf(fullName, repo),
       node_id: nodeIdOf(fullName, repo),
       ...(reader === undefined ? {} : { permissions: { pull: true } }),
-      ...(repo.parent === undefined ? {} : { fork: true, parent: { full_name: repo.parent } }),
+      ...(repo.parent === undefined ? {} : { parent: { full_name: repo.parent } }),
       ...(visible
         ? { private: repo.visibility !== "PUBLIC", visibility: repo.visibility?.toLowerCase() }
         : {}),
@@ -1334,9 +1354,9 @@ const fake = {
     }
 
     // The pull requests GitHub names for a commit, which Dispatch reads through when a result
-    // names a commit that is the head of no pull request it has an event for: this repository's
-    // own, and another seeded repository's that `"owner/repo#n"` names, answered as in that
-    // repository (a fork's parent's). It must match before the bare `commits/{ref}` route below.
+    // names a commit that is the head of no pull request it has an event for. It answers this
+    // repository's pull requests and those named by `"owner/repo#n"`, or GitHub's 422 for a gone
+    // commit. It must match before the bare `commits/{ref}` route below.
     const commitPulls = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/commits\/([^/]+)\/pulls$/);
     if (request.method === "GET" && commitPulls !== null) {
       const fullName = `${commitPulls[1]}/${commitPulls[2]}`;
@@ -1344,7 +1364,11 @@ const fake = {
       if (repo === undefined) {
         return Response.json({ message: "Not Found" }, { status: 404 });
       }
-      const entries = repo.commit_pulls?.[commitPulls[3] ?? ""] ?? [];
+      const sha = commitPulls[3] ?? "";
+      if (repo.gone_commits?.includes(sha)) {
+        return Response.json({ message: `No commit found for SHA: ${sha}` }, { status: 422 });
+      }
+      const entries = repo.commit_pulls?.[sha] ?? [];
       return Response.json(
         entries.flatMap((entry) => {
           const named = commitPullOf(fullName, entry);
@@ -1391,7 +1415,8 @@ const fake = {
 
     // As GitHub does: the bare sha for `Accept: application/vnd.github.sha` (what the Go
     // client's Ref asks for), the commit's JSON otherwise, and `422 No commit found for SHA`
-    // for a commit the repository does not hold — the one answer HasCommit reads as absence.
+    // for a commit the repository does not hold, a gone commit among them — the one answer
+    // HasCommit reads as absence.
     // Only a 40-hex ref can be refused: any other ref is a commit-ish, which a branch read asks
     // this route for, and answers the repository's head as it always has.
     const commit = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/commits\/([^/]+)$/);

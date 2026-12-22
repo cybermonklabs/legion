@@ -1,0 +1,38 @@
+kind: Fixed
+body: |-
+  An issue whose change has not merged, and whose plan of its generation has two or more tasks and
+  no needs recorded for any of them, is now held instead of run (contract entry 20261220062702,
+  plan-sinks-hold). No writer of this release stores such a plan, since intake holds a plan of two
+  or more tasks to one task that no task needs, so this release holds it.
+  Every task of it is needed by no task, and this release merges only the one such task: before
+  this, such an issue ended done with no merge, or, on a plan that attests, each task stood passed
+  with nothing left to move it. A plan whose needs are recorded is not held, whatever number of its
+  tasks no task needs. The daemon holds
+  the issue at its boot, when it loads the issue's state and when it carries the plan into a new
+  generation or a first step; the issue stands at `held` with `holdReason: plan-sinks`, the workflow
+  core steps none of its work, a completion of it is refused `409 PLAN_SINKS_HELD` unspent, and its
+  architect is told once which version of the plan holds it and the version that ends the hold: one
+  that keeps every task with its steps and no needs, and adds one task that needs every task. The
+  beginning of each hold logs one line naming the issue and the plan's version, so the first boot
+  counts such issues, and each refused completion logs one line of its own, so the refused calls
+  are counted. The next version the architect registers records the needs of its tasks, as intake
+  requires, and ends the hold. An issue in verifying or at done is not held. Where one task stands
+  at its merge and every other is done, that task's merged pull request is the issue's merge:
+  before this, such an issue stood at merging after GitHub's merge with nothing to move it. Where
+  two tasks stand at their merges, or one there while another has work, the issue is held at
+  merging and no merger starts; a merge of one of those pull requests on GitHub anyway moves that
+  task alone on, and the issue stays held until the architect's version. A person's
+  todo on such a root is taken and keeps the hold: nothing of the root starts, and the status the
+  record keeps goes back over the todo with the words that name the version that ends it. The
+  architect's retry of a held task of such a plan, an operator's restart of any of its roles, and
+  every other agent call that moves its work or records an act of it (a move back, a sign-off, a
+  retro report, a stop of a task, a report or withdrawal of a defect, a close of a root, a declared
+  wait) are refused `409 PLAN_SINKS_HELD` with the same words, one log line each; a sign-off or an
+  architect's move back that names no task while two or more tasks run is first answered
+  `409 TASK_REQUIRED`, as on any issue. A GitHub,
+  Dispatch or daemon fact whose move would start a step of such an issue is applied, and the start
+  waits for the version that ends the hold, which starts each task it leaves at a step with no run.
+  A caller below the entry's contract is served the held issue with no `holdReason`.
+time: 2026-12-20T06:27:02Z
+custom:
+  Issue: pr11284
