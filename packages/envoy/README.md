@@ -91,6 +91,12 @@ The secrets broker (`cmd/cipherd`) supports these types for `agent-secrets secre
   it is human tier, names its `--requesters`, and takes a `--max-grant` of an hour or less, as a `google-service-account` secret does whether or not it is marked.
   The secret's `--requesters` name its one person owner, and at human tier the registered services that may ask beside them.
 
+- `userdata`: stores `{"service_account":"<id>@<project>.iam.gserviceaccount.com","bucket":"<bucket>","domain":"<domain>"}`;
+  releases a bare Google access token that reaches only `users/<email>/` of that bucket, where `<email>` is the lowercased address of the person the releasing session acts for.
+  The broker mints the account's token as for `google-service-account`, under the same `BROKER_SERVICE_ACCOUNT_SECRETS` binding, and trades it at Google's Security Token Service for a token with a Credential Access Boundary on that prefix. The scoped token lasts no longer than the account token and at most one hour.
+  A session that acts for no person, and a person whose address is not of the stored domain, get nothing.
+  The secret names its `--requesters`, people and groups alone.
+
 Without a type, the broker releases the stored value unchanged.
 
 One decoder reads each type's stored value, `secrets.ParseValue`, which the minters, the broker's policy load and `agent-secrets secret` all call.

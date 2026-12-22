@@ -875,7 +875,9 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readO
 		checksAtTheCut(ctx, checks)
 	} else {
 		for index := range checks {
-			reader.answer(ctx, &checks[index])
+			if err := reader.answer(ctx, &checks[index]); err != nil {
+				return issueCheckResults{}, nil, 0, err
+			}
 		}
 	}
 	body.Checks = checks
