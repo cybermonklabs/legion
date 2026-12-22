@@ -420,6 +420,12 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if actor, ok = s.askCloser(w, r, actor, input.Actor, func() (model.Actor, error) {
+		ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+		return ask.Author, err
+	}); !ok {
+		return
+	}
 	ask, ok := s.recordResolution(w, r, actor, input.Kind, input.Reason, nil)
 	if !ok {
 		return
@@ -427,12 +433,35 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
 }
 
-// recordResolution resolves or retracts the ask the path names without an answer, for actor, once
-// the route has read its body: kind is retracted or resolved, and reason is required, held to the
-// event's bound and to no opening of the settlement's own. POST /api/v1/asks/{id}/resolve
-// (resolveAsk) and PUT /api/v2/asks/{id}/state with state resolved or retracted (putAskStateV2)
-// each answer it in their own shape, the /api/v2 route reading its own on the write's transaction
-// (readBack). It writes a refusal itself and answers false.
+// askCloser is who a resolve or a retract of an ask records, by rewordAsk's rule for a reword: a
+// session closing another session's ask with a credential whose act on it is the person's
+// (actsAsPerson) is recorded as that person with the agent beside them, as an answer and a decline
+// are, and a session closing its own ask stays that session, acting for its owner. author reads the
+// ask's author, only for a caller this could make the person; an ask's author never changes, so
+// it is read before the close's transaction opens, as the person is (rewordAsk says why). ok is
+// false once it has written the refusal.
+func (s *server) askCloser(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor, author func() (model.Actor, error)) (model.Actor, bool) {
+	if actor.Kind != "session" || !actsAsPerson(r, s.callerHoldsScope(r, model.ScopePerson)) {
+		return actor, true
+	}
+	asker, err := author()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Actor{}, false
+	}
+	if asker.SameAs(actor) {
+		return actor, true
+	}
+	return s.personWithAgent(w, r, supplied)
+}
+
+// recordResolution resolves or retracts the ask the path names without an answer, for actor, the
+// actor its route resolved (askCloser), once the route has read its body: kind is retracted or
+// resolved, and reason is required, held to the event's bound and to no opening of the
+// settlement's own. POST /api/v1/asks/{id}/resolve (resolveAsk) and PUT /api/v2/asks/{id}/state
+// with state resolved or retracted (putAskStateV2) each answer it in their own shape, the /api/v2
+// route reading its own on the write's transaction (readBack). It writes a refusal itself and
+// answers false.
 func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor model.Actor, kind, reason string, readBack askReadBack) (model.Ask, bool) {
 	kind = strings.TrimSpace(kind)
 	// The reason is markdown every reader of the resolution is shown as the tree the server reads
@@ -473,8 +502,8 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 			// session, on a credential without the person scope, is refused. It is decided here,
 			// on the row read under the owner's lock and after that read's state checks, so a
 			// closed request answers its state's refusal first, and the rolled-back transaction
-			// writes nothing. Unlike a reword, a permitted close is recorded as the actor that made
-			// it, a person's credential naming a session as that session.
+			// writes nothing. A permitted close is recorded as the actor its route resolved
+			// (askCloser).
 			//
 			// The person scope lets the person close it; a person's pod's token holds that scope
 			// but is an agent acting for the person, so it may close only an approval request its
