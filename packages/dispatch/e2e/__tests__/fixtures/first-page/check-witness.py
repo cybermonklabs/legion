@@ -41,6 +41,7 @@ def check(events):
     begins = {}
     ends = {}
     steps = {}
+    durations = {}
     attached = {}
     for event in events:
         params = event.get("params", {})
@@ -135,11 +136,17 @@ def main(directory):
             and params["resultId"] == rows[title]["resultId"]
         )
 
-    missing = [event for event in events if not marker_for(event, FIRST)]
+    first = only([event for event in events if marker_for(event, FIRST)], FIRST)
+    only(first["params"]["attachments"], "the first load's attachment event")
+    missing = [event for event in events if event is not first]
     assert len(missing) == len(events) - 1
     controls = {"missing": refused(missing, f"{FIRST}: load receipt")}
     swapped = copy.deepcopy(events)
-    first, second = (only([event for event in swapped if marker_for(event, title)], title)["params"] for title in (FIRST, SUITE_HOOK))
+    first, second = (
+        only([event for event in swapped if marker_for(event, title)], title)["params"]
+        for title in (FIRST, SUITE_HOOK)
+    )
+    only(second["attachments"], "the suite-hook load's attachment event")
     for field in ("testId", "resultId"):
         first[field], second[field] = second[field], first[field]
     controls["swapped"] = refused(swapped, f"{FIRST}: load outside attempt hook window")

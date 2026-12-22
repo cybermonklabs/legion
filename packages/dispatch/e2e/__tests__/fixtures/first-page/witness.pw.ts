@@ -1,5 +1,22 @@
 import { createServer, type ServerResponse } from "node:http";
-import { type BrowserContext, expect, type Page, test } from "@playwright/test";
+import { type BrowserContext, expect, type Page } from "@playwright/test";
+import {
+  declareReusedFirstPage,
+  evidenceTest,
+  excludeFirstPage,
+  NO_FIRST_PAGE,
+} from "../../../first-page-evidence";
+
+let browserRequested = false;
+const test = evidenceTest.extend({
+  browser: [
+    async ({ browser }, use) => {
+      browserRequested = true;
+      await use(browser);
+    },
+    { scope: "worker" },
+  ],
+});
 
 function holdResource() {
   const requested = Promise.withResolvers<void>();
@@ -80,11 +97,13 @@ test.afterAll(async () => {
   await closed.promise;
 });
 
-test("declared Node-only row", async ({}, info) => {
+test("declared Node-only row", { annotation: { type: NO_FIRST_PAGE } }, async ({}, info) => {
+  expect(browserRequested).toBe(false);
   await info.attach("node-request", { body: JSON.stringify(await nodeRequest("no-page")) });
 });
 
 test("undeclared Node-only row", async () => {
+  expect(browserRequested).toBe(false);
   await nodeRequest("undeclared");
 });
 
@@ -92,6 +111,7 @@ test.describe("beforeEach load", () => {
   test.beforeEach(async ({ browser }, info) => {
     context = await browser.newContext();
     const internal = await context.newPage();
+    excludeFirstPage(internal);
     await internal.goto(`${origin}/auxiliary`);
     await internal.close();
     main = await context.newPage();
@@ -131,6 +151,7 @@ test("late load belongs to the previous attempt", async () => {
 });
 
 test("declared reused row", async ({}, info) => {
+  declareReusedFirstPage(main);
   expect(await main.locator("p").textContent()).toBe("document");
   await info.attach("node-request", { body: JSON.stringify(await nodeRequest("reused")) });
 });
