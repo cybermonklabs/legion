@@ -271,11 +271,19 @@ liveness and startup probes pass.
 It asks again every five seconds.
 Once no address waits, one staged process commits its prepared snapshot and every other adopts
 it, each publishing the load it holds with no read of the secret store, and serves.
+The exception: when a serving process of the new generation commits a reread before a staged
+process has adopted, that process holds a snapshot that is no longer the head and loads once from
+the secret store before it serves, as any serving process does when a peer's reread moves the
+head; its address's old processes answer the retried `POLICY_STALE` until that load succeeds.
 A staged process prepares a new candidate when its own is two minutes old (it offers and commits
 none older; a commit still waiting for the head's lock at that age is rolled back), when its own is
 no full load (the store answered from its last result), when the addresses offer different
 snapshots of one generation (the store moved between their loads; at most once a beat, until they
 meet), and when the head moves at the old generation.
+The two minutes are each process's own bound on what it offers and commits: the commit's gate
+checks that a peer's row is live and offers the snapshot, not how old the peer's load is, so a
+counted offer is bounded by the peer's own deadline and the moment its withdrawal takes.
+The head a commit validates carries the committer's own observation time.
 Before it loads, it withdraws its offer under the head's lock, so no commit counts a snapshot it is
 replacing, and it adopts the head with no load where that snapshot has already won; while a load
 fails its offer stays withdrawn.
