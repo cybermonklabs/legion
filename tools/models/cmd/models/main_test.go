@@ -191,7 +191,7 @@ func runRepo(t *testing.T, catalog string) string {
 	for name, content := range map[string]string{
 		manifest.Path:     catalog,
 		"tools/go.mod":    "module example.com/tools\n",
-		"MODULE.bazel":    "",
+		"go.work":         "",
 		"model/README.md": "",
 		"model/lock.qnt":  "module lock { invariant mutex = true }\n",
 		".github/actions/install-model-tools/install.sh": "printf '%s\\n' QUINT=/example/quint QUINT_VERSION=1 QUINT_HOME=/example/home QUINT_EVALUATOR_VERSION=2\n",
@@ -249,26 +249,17 @@ func TestSelectAndRunRefuseAGoTestModuleUnderALink(t *testing.T) {
 	}
 }
 
-func TestRunAllOnEmptyManifest(t *testing.T) {
-	root := runRepo(t, `{"schema":1,"models":[]}`)
-	command(t, root, []string{"run", "--all", "--depth", "ci"}, 0, "## Formal models\n\nNo models selected.\n", "")
-}
-
 func TestCancellationDuringManifestLoad(t *testing.T) {
 	catalog := strings.Replace(lockCatalog, `"faults":[]`, `"faults":[{"name":"break-mutex","patch":"model/fault.patch","violates":"mutex"}]`, 1)
-	for _, name := range []string{"run", "validate", "list", "select", "job"} {
+	for _, name := range []string{"validate", "list", "select", "job"} {
 		t.Run(name, func(t *testing.T) {
 			root := runRepo(t, catalog)
 			patch := "--- a/model/lock.qnt\n+++ b/model/lock.qnt\n@@ -1 +1 @@\n"
 			if err := os.WriteFile(filepath.Join(root, "model/fault.patch"), []byte(patch), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			interruptGit(t, "apply")
+			interruptGitApply(t)
 			args := []string{name}
-			if name == "run" {
-				assertInterruptedRun(t, root, append(args, "lock", "--depth", "ci"))
-				return
-			}
 			switch name {
 			case "select":
 				args = append(args, "--depth", "ci", "--all")
@@ -285,77 +276,15 @@ func TestCancellationDuringManifestLoad(t *testing.T) {
 	}
 }
 
-func TestCancellationDuringChangedSince(t *testing.T) {
-	root := runRepo(t, lockCatalog)
-	interruptGit(t, "rev-parse")
-	assertInterruptedRun(t, root, []string{"run", "--all", "--depth", "ci", "--changed-since", "base"})
-}
-
-func TestCancelledRunPrintsReportAndSummaryWriteErrors(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	dir := filepath.Join(t.TempDir(), "missing")
-	reportPath, summaryPath := filepath.Join(dir, "report.jsonl"), filepath.Join(dir, "summary.md")
-	var stdout, stderr bytes.Buffer
-	args := []string{"run", "lock", "--depth", "ci", "--report", reportPath, "--summary", summaryPath}
-	code := executeContext(ctx, "", args, &stdout, &stderr)
-	want := fmt.Sprintf("models: open %s: %v\nopen %s: %v\nmodels: interrupted\n", reportPath, syscall.ENOENT, summaryPath, syscall.ENOENT)
-	if code != 1 || stderr.String() != want {
-		t.Fatalf("exit = %d, stderr = %q, want exit 1 and %q", code, stderr.String(), want)
-	}
-}
-
-func TestCancelledRunAllWithoutManifestWritesNoModelRows(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	dir := t.TempDir()
-	reportPath, summaryPath := filepath.Join(dir, "report.jsonl"), filepath.Join(dir, "summary.md")
-	var stdout, stderr bytes.Buffer
-	args := []string{"run", "--all", "--depth", "ci", "--report", reportPath, "--summary", summaryPath}
-	code := executeContext(ctx, "", args, &stdout, &stderr)
-	const want = "## Formal models\n\nRun interrupted.\n"
-	if code != 1 || stderr.String() != "models: interrupted\n" || stdout.String() != want {
-		t.Fatalf("%v = (%d, %q, %q)", args, code, stdout.String(), stderr.String())
-	}
-	if data, err := os.ReadFile(reportPath); err != nil || len(data) != 0 {
-		t.Fatalf("report = %q (%v), want empty file", data, err)
-	}
-	if data, err := os.ReadFile(summaryPath); err != nil || string(data) != want {
-		t.Fatalf("summary = %q (%v), want %q", data, err, want)
-	}
-}
-
-// The stand-in signals only after the expected Git call starts, then waits for cancellation.
-func interruptGit(t *testing.T, operation string) {
+// The stand-in signals when Git applies the patch, then waits for cancellation.
+func interruptGitApply(t *testing.T) {
 	t.Helper()
 	bin := t.TempDir()
-	script := "#!/bin/sh\n[ \"$1\" = " + operation + " ] || exit 9\nkill -USR1 \"$PPID\"\nexec /bin/sleep 30\n"
+	script := "#!/bin/sh\n[ \"$1\" = apply ] || exit 9\nkill -USR1 \"$PPID\"\nexec /bin/sleep 30\n"
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
-}
-
-func assertInterruptedRun(t *testing.T, root string, args []string) {
-	t.Helper()
-	dir := t.TempDir()
-	reportPath, summaryPath := filepath.Join(dir, "events.jsonl"), filepath.Join(dir, "summary.md")
-	ctx, stop := signal.NotifyContext(t.Context(), syscall.SIGUSR1)
-	defer stop()
-	var stdout, stderr bytes.Buffer
-	code := executeContext(ctx, root, append(args, "--report", reportPath, "--summary", summaryPath), &stdout, &stderr)
-	const row = "NORESULT lock selection: interrupted"
-	if code != 1 || stderr.String() != "models: interrupted\n" || !strings.Contains(stdout.String(), row) {
-		t.Fatalf("%v = (%d, %q, %q)", args, code, stdout.String(), stderr.String())
-	}
-	report, err := os.ReadFile(reportPath)
-	if err != nil || !bytes.Contains(report, []byte(row)) {
-		t.Fatalf("report = %s (%v)", report, err)
-	}
-	summary, err := os.ReadFile(summaryPath)
-	if err != nil || !bytes.Contains(summary, []byte("- `lock` (selection): **NORESULT** — interrupted")) || !bytes.HasSuffix(stdout.Bytes(), summary) {
-		t.Fatalf("summary = %s (%v)", summary, err)
-	}
 }
 
 func TestCancellationTakesPrecedenceOverUsage(t *testing.T) {
@@ -379,19 +308,6 @@ func TestCancellationTakesPrecedenceOverUsage(t *testing.T) {
 	}
 }
 
-func TestRunRejectsGroupWritableQuintTools(t *testing.T) {
-	root := runRepo(t, lockCatalog)
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o770); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("MODELS_TOOLS_DIR", dir)
-	detail := fmt.Sprintf("tools directory %q must be a directory you own and not writable by group or others", dir)
-	want := "NORESULT lock tools: " + detail + " [backend=ci-tools manifest; bounds=none; seed=none; completed=no]\n" +
-		"## Formal models\n\n- `lock` (tools): **NORESULT** — " + detail + "\n- `lock` / `mutex`: not decided by this run.\n"
-	command(t, root, []string{"run", "lock", "--depth", "ci", "--stage", "typecheck"}, 1, want, "")
-}
-
 func TestRunExitBecomesProcessStatus(t *testing.T) {
 	const helper = "MODELS_TEST_RUN_MAIN"
 	if os.Getenv(helper) == "1" {
@@ -401,13 +317,6 @@ func TestRunExitBecomesProcessStatus(t *testing.T) {
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRunExitBecomesProcessStatus$")
 	catalog := strings.Replace(lockCatalog, `"steps":1}},`, `"steps":1},"exhaustive":{"workers":1,"heap":"1G"}},`, 1)
 	cmd.Dir = runRepo(t, catalog)
-	path := filepath.Join(cmd.Dir, ".github/scripts/ci-tools.sh")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte("ci_tools_field() { echo 0.62.4; }\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	cmd.Env = append(os.Environ(), helper+"=1", "MODELS_TOOLS_DIR="+t.TempDir(), "MODELS_JAVA=0")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

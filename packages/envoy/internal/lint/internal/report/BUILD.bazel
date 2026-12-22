@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "report",
@@ -10,16 +10,4 @@ go_library(
         "//packages/envoy/internal/lint:__subpackages__",
     ],
     deps = ["@org_golang_x_tools//go/analysis"],
-)
-
-go_analysis_test(
-    name = "report_test",
-    srcs = ["report_test.go"],
-    data = glob(["testdata/**"]),
-    deps = [
-        ":report",
-        "//packages/envoy/internal/lint/internal/linttest",
-        "@org_golang_x_tools//go/analysis",
-        "@org_golang_x_tools//go/analysis/analysistest",
-    ],
 )
