@@ -4,14 +4,15 @@ package api
 // each mount's valid request: for each server setting (callerServer), a world of the reads, the
 // read drive's seeded store (driveWorld.seed), whose values fill every GET row's drive, and worlds
 // of the writes, each the route tour's server (routeTour), on which each write's request is made
-// fresh. Each world holds every kind of caller's credential (capturedCallers), and every project
-// in it is private and alice's, so a full member that no list names does not see the row a
-// request names. Each world's server signs a person in by cookie or behind an Identity-Aware
-// Proxy (callerIAP), and holds the state a valid request of a mount the drive and the tour leave
-// unanswered needs: a document service with its test hooks on where the server mounts them
-// (callerHookedDocuments), a session that answers a probe of its conversation's history, and
-// GitHub answers for the merge window's repository, an architecture source and a CI job's run
-// (callerReadsGitHub, callerWritesGitHub).
+// fresh. Each world holds every kind of caller's credential (capturedCallers), and every project in
+// it is private and alice's, so a full member that no list names does not see the row a request
+// names, but in the world of a server whose projects are public (callerServer.public), where every
+// project is public, so every full member sees its rows. Each world's server signs a person in by
+// cookie or behind an Identity-Aware Proxy (callerIAP), and holds the state a valid request of a
+// mount the drive and the tour leave unanswered needs: a document service with its test hooks on
+// where the server mounts them (callerHookedDocuments), a session that answers a probe of its
+// conversation's history, and GitHub answers for the merge window's repository, an architecture
+// source and a CI job's run (callerReadsGitHub, callerWritesGitHub).
 
 import (
 	"context"
@@ -524,11 +525,11 @@ func callerAppKey(t *testing.T) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 }
 
-// equip makes the credentials of the world's callers once its rows are seeded: the other
-// project, the restricted member on its list and the outsider on none, each person's cookie,
-// alice's assertion behind iap, the two service-account tokens, every project private and
-// alice's, and then the cut; and the listener a socket's upgrade is dialed on, which lives as
-// long as the world.
+// equip makes the credentials of the world's callers once its rows are seeded: the other project,
+// the restricted member on its list and the outsider on none, each person's cookie, alice's
+// assertion behind iap, the two service-account tokens, every project private and alice's but in a
+// world whose projects are public (privatize), and then the cut; and the listener a socket's
+// upgrade is dialed on, which lives as long as the world.
 func (w *callerWorld) equip(t *testing.T, service *serviceTokenIssuer, iap *callerIAP) {
 	t.Helper()
 	w.said, w.personalTokens = map[string]bool{}, map[string]string{}
