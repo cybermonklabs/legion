@@ -7,7 +7,7 @@ runtime:
     image: ghcr.io/cybermonklabs/legion-worker@sha256:<64 hex>   # digest only
     storage_class: gp2          # required: the issue volumes' class (the cluster has no default)
     issue_volume: 50Gi          # default 50Gi; one volume per issue, and one for the controller's pod
-    kubeconfig: /home/ubuntu/.kube/legion-daemon-production   # relative to legion.yaml's directory
+    kubeconfig: /home/ubuntu/.kube/legion-daemon-production   # relative to legion.yaml's directory; its user may be an exec command (below)
     context: legion-daemon@example   # required when the kubeconfig sets no current context
     scheduling:                 # optional: every pod's whole placement on the cluster's general nodes
       node_selector: {}         # as written; it may not name legion.dev/pool, the retired Legion pool's label
@@ -49,6 +49,12 @@ daemon_url: http://<the address pods reach the daemon at>:<the daemon's own port
 capabilities:                   # optional: the deployment capabilities decided by name, with the reason (docs/kubernetes/the-deployments-capability-report.md); a gap is reported, never refused
   decided: { secrets: "<reason>", model-fallback: "<reason>", resource-limits: "<reason>", pool-capacity: "<reason>", repository-cache-room: "<reason>" }
 ```
+
+`kubeconfig` names the kubeconfig the runtime reaches its cluster through, and `context` the context in it.
+With no `kubeconfig`, the runtime reads the in-cluster credentials of the daemon's own pod (`kubeClient`, `packages/daemon/internal/daemon/kubernetes.go`).
+The kubeconfig's user may hold no token and be an `exec` command of `client.authentication.k8s.io/v1` instead, the shape a cloud's own plugin writes.
+The runtime runs that command when it needs a token and sends the token the command prints, in an `ExecCredential`, as the bearer of its requests (`TestKubeClientCallsTheExecCommandOfItsUser`), so no token is stored in the file.
+[Moving a project's pods to another cluster](moving-a-projects-pods-to-another-cluster.md#moving-a-projects-pods-to-another-cluster) reaches the other cluster this way.
 
 Every container of every Legion pod carries a cpu and memory limit and a request no greater than it, and an ephemeral-storage limit, its bound on the node's disk, over a smaller ephemeral-storage request.
 `runtime.kubernetes.resources` takes exactly two keys:

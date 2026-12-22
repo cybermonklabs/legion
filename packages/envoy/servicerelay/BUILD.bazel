@@ -1,0 +1,40 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_test(
+    name = "servicerelay_test",
+    srcs = [
+        "relay_test.go",
+        "route_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":servicerelay"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/ciphertest",
+        "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_library(
+    name = "servicerelay",
+    srcs = [
+        "relay.go",
+        "route.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/servicerelay",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipherclient",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
