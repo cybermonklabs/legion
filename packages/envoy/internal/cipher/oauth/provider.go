@@ -834,7 +834,7 @@ func WriteRefusal(w http.ResponseWriter, refusal *Refusal) {
 	if oauthError == "" {
 		oauthError = "invalid_request"
 	}
-	writeOAuthJSON(w, refusal.Status, map[string]string{"error": oauthError, "error_description": refusal.Error(), "code": refusal.Code})
+	writeOAuthJSON(w, refusal.Status, map[string]string{"error": oauthError, "error_description": refusal.Error()})
 }
 
 // writeOAuthJSON answers status with body and the no-store headers RFC 6749 and RFC 8628 require.
