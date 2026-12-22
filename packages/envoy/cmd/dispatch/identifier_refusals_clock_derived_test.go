@@ -749,7 +749,7 @@ type identifierPassOutput struct {
 }
 
 // identifierPassFailureLine is a line (*Reconcile).runOnce logs only after a step it runs after its
-// clock sample (delivery/reconcile.go:236 at W, :239 at B and H) has returned: record's
+// clock sample (delivery/reconcile.go:236 at W, :238 at B and H) has returned: record's
 // "dispatch delivery: <step>" for a step that reads GitHub, logEarlyFailures' for the head refresh
 // and the close, and the permission check's, each with the step's error. Nothing else logs these
 // messages; the two recorded steps whose names other files use as well are left out.
