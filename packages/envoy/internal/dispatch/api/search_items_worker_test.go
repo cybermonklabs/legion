@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -245,7 +246,7 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 		t.Fatalf("search_items holds %+v (a row: %v) for the ask after the pass the restore's commit woke, want %+v (a row: %v)", stored, held, live, wanted)
 	}
 
-	if written, err := database.FillDocumentSearch(testwait.Context(t)); err != nil || written == 0 {
+	if written, err := database.FillDocumentSearch(testwait.Context(t), versions.HeadForm); err != nil || written == 0 {
 		t.Fatalf("the document_search fill wrote %d rows (%v), want the document's row among them", written, err)
 	}
 	restAfter(t, run, 4, "the worker's wait after the fill's commit")
@@ -496,7 +497,7 @@ func followVisibilityOffTheTable(t *testing.T, database *store.Store, key search
 	}
 	// One batch of the worker's own: it takes the lock every batch takes, so it returns only once
 	// any batch in flight has committed, and it would take and write a row the write had queued.
-	if _, err := database.DrainSearchItemsQueue(context.Background()); err != nil {
+	if _, err := database.DrainSearchItemsQueue(context.Background(), versions.HeadForm); err != nil {
 		t.Fatalf("drain the search items queue after reserving %s %s's node: %v", key.kind, key.id, err)
 	}
 	after, held := storedSearchItems(t, database, `where kind = $1 and id = $2`, key.kind, key.id)[key]

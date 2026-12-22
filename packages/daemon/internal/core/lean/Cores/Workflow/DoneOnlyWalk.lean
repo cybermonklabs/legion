@@ -569,6 +569,10 @@ theorem KeepsDone.queueAttestationRead {a x : Stepping} {s' : State} {t : Task} 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' kd_step
 
+theorem KeepsDone.readForward {a x : Stepping} {t : Task} {head : String} (h : KeepsDone a x) :
+    KeepsDone a (readForward x t head) :=
+  readForward_of (P := KeepsDone a) h (fun _ _ => KeepsDone.emit h) t head
+
 theorem KeepsDone.waitAttestation {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
     KeepsDone a (waitAttestation x ti) := by
   ok_unfold [Workflow.waitAttestation]
@@ -752,7 +756,7 @@ theorem passRecorded_shape (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 /-- `passAttested`'s second part, through its closed form (`SettleFrame.passGate_eq`): it writes only its task, of
@@ -820,22 +824,26 @@ theorem KeepsDone.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
     (KeepsDone.enter (KeepsDone.put (KeepsDone.leftFrom h) rfl rfl rfl (TaskOK.notDone (h.task _) rfl hs))
       (EnterOK.notDone (KeepsDone.fresh_id h id) rfl hs)))
 
+/-- One iteration of the settle's last pass keeps the done-task rule. -/
+theorem KeepsDone.lackingStep {a p : Stepping} {s0 : State} {t : Task} (h : KeepsDone a p) :
+    KeepsDone a (Workflow.lackingStep s0 t p) := by
+  unfold Workflow.lackingStep
+  split
+  · split
+    · exact KeepsDone.waitVerifying h
+    · exact KeepsDone.returnMoved h
+  · split
+    · exact KeepsDone.rejoinAttester h
+    · split
+      · exact KeepsDone.readForward h
+      · exact h
+
 /-- The settle's last pass returns or rejoins tasks, and makes none done. -/
 theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (returnLacking x) := by
   rw [returnLacking_eq]
   split
   · exact h
-  · exact kd_forIn h fun t _ p hp => by
-      show KeepsDone a (lackingStep x.s t p)
-      unfold lackingStep
-      split
-      · split
-        -- while a task verifies the pass holds the task: the wait writes only its wait
-        · exact KeepsDone.waitVerifying hp
-        · exact KeepsDone.returnMoved hp
-      · split
-        · exact KeepsDone.rejoinAttester hp
-        · exact hp
+  · exact kd_forIn h fun _ _ _ hp => KeepsDone.lackingStep hp
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`). -/
 theorem KeepsDone.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsDone a x) :

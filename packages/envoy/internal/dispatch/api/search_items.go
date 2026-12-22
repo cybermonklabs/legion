@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // searchItemsWorkerGap is the least time between the starts of two passes of the worker, so a
@@ -27,7 +28,7 @@ const (
 // it drains the queue 20261201082432's triggers fill (store.DrainSearchItemsQueue) once at start,
 // then on each signal of wake, a wake on EventsChannel, at most once each searchItemsWorkerGap, and
 // drains again at once while a batch comes back full, until ctx ends. A statement that queued a row
-// notifies that channel at its commit (migration 20261222022401_search_items_queue_notify), as
+// notifies that channel at its commit (migration 20261222023301_search_items_queue_notify), as
 // every commit that appends an event does, so the worker also wakes on events that queued nothing:
 // each pass first reads whether the queue holds a row (store.SearchItemsQueued), which takes no
 // lock, and drains only where it does. Between passes it sends no statement. The boot registers
@@ -63,8 +64,8 @@ func searchItemsWorker(database *store.Store, wake <-chan struct{}, c clock.Cloc
 
 // drainSearchItemsQueue reads whether the queue holds a row and, where it does, runs the worker's
 // batches until one takes fewer than a full batch (store.SearchItemsQueueBatch), fails, or ctx
-// ends. It reports whether the queue was drained: false where the read or a batch failed or ctx
-// ended.
+// ends. It uses the head schema (versions.HeadForm) and reports whether the queue was drained:
+// false where the read or a batch failed or ctx ended.
 func drainSearchItemsQueue(ctx context.Context, database *store.Store) bool {
 	queued, err := database.SearchItemsQueued(ctx)
 	if err != nil {
@@ -77,7 +78,7 @@ func drainSearchItemsQueue(ctx context.Context, database *store.Store) bool {
 		return true
 	}
 	for ctx.Err() == nil {
-		taken, err := database.DrainSearchItemsQueue(ctx)
+		taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Error("dispatch: a search items worker batch failed; its queue rows wait for the worker's retry", "error", err)

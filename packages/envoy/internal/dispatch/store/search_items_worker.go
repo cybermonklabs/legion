@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -15,7 +16,7 @@ const searchItemsQueuedQuery = `select exists (select from search_items_queue)`
 // opens no transaction block: the worker's read before it drains (api.RunSearchItemsWorker). The
 // worker wakes on every commit that appends an event, and many of those queue nothing, so a pass
 // that finds the queue empty costs this read alone. A row committed after the read comes with its
-// own notification (migration 20261222022401_search_items_queue_notify), which earns the worker
+// own notification (migration 20261222023301_search_items_queue_notify), which earns the worker
 // another pass.
 func (s *Store) SearchItemsQueued(ctx context.Context) (bool, error) {
 	var queued bool
@@ -65,8 +66,9 @@ type searchItemKey struct{ kind, id string }
 // The queue rows are taken before the items are read, in the same transaction: a write that
 // commits after the take queues a row the take did not see, which the next batch takes and reads
 // again, and a write whose row was taken committed before the read, which sees it. The rows go
-// with the commit, so a batch that fails leaves them for the next one.
-func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
+// with the commit, so a batch that fails leaves them for the next one. form is the database's:
+// versions.HeadForm for the server's worker, or the form dispatch-seed read for its drain.
+func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (int, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
@@ -104,7 +106,7 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	var items []searchItem
-	for _, source := range searchItemSources {
+	for _, source := range searchItemSourcesOf(form) {
 		ids := claimed[source.kind]
 		if len(ids) == 0 {
 			continue

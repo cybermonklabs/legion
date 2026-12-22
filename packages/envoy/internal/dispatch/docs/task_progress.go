@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -26,7 +27,7 @@ import (
 const TaskProgressRule = "paragraph-task-markers-v1"
 
 // TaskProgressOwedChannel is the Postgres channel that the deferred triggers on artifact_versions
-// and issues (their function task_progress_owe, migrations 20261222022406 to 20261222022408)
+// and issues (their function task_progress_owe, migrations 20261222023306 to 20261222023308)
 // notify at the commit of a transaction that owed an issue its count in task_progress_owed, which
 // wakes the task progress loop of every process (RunTaskProgressReconciliation).
 const TaskProgressOwedChannel = "dispatch_task_progress_owed"
@@ -37,7 +38,7 @@ const TaskProgressOwedChannel = "dispatch_task_progress_owed"
 // which the caller has written already, and stamps that version and TaskProgressRule beside them
 // (recordTaskProgressStatement); so the issue read and list answer progress without parsing a
 // document, and the version's trigger, which runs at the commit, finds the count current and owes
-// the issue nothing (migration 20261222022406). It runs in the transaction that writes the
+// the issue nothing (migration 20261222023306). It runs in the transaction that writes the
 // version, so the version, the counts and the stamp commit together or not at all; a project
 // document or a non-primary artifact owns no issue row and records nothing. The caller holds the
 // issue's owner lock already (lockArtifactOwner, requireOpenOwner), and every writer of the row
@@ -80,19 +81,6 @@ const stampTaskProgress = `
 	select key, tasks_version, '` + TaskProgressRule + `' from counted
 	on conflict (issue_key) do update set counted_version = excluded.counted_version, rule = excluded.rule`
 
-// RecordTaskProgressMarkdown is RecordTaskProgress for a caller that holds the canonical markdown
-// it has just stored as the document's version rather than the tree: issue creation and an upload
-// insert their version row themselves, after the document write, and record the count once the
-// row exists so tasks_version names it. The markdown is read for its task items alone
-// (pmdoc.CountTasksMarkdown): a count never needs the whole document to fit the Proof schema.
-func RecordTaskProgressMarkdown(ctx context.Context, tx pgx.Tx, artifactID, markdown string) error {
-	progress, err := pmdoc.CountTasksMarkdown(markdown)
-	if err != nil {
-		return fmt.Errorf("count the stored document's task items: %w", err)
-	}
-	return recordTaskProgress(ctx, tx, artifactID, progress)
-}
-
 // latestPrimaryVersion is the number of the latest version of the primary document of the issue
 // whose key is i.key, in a query where i is in scope: that document's greatest
 // artifact_versions.number, or 0 for an issue whose document has no version row, which a count
@@ -103,7 +91,7 @@ func RecordTaskProgressMarkdown(ctx context.Context, tx pgx.Tx, artifactID, mark
 // stopped at its first row. A max() over a join of the two tables would read every version of the
 // document, since Postgres reads a min or max through an index only of one table. The drift
 // predicate, the reconciliation's snapshot and its publish all read it, so they never disagree on
-// which version a count names; the owing trigger function (migration 20261222022406) spells the
+// which version a count names; the owing trigger function (migration 20261222023306) spells the
 // same read.
 const latestPrimaryVersion = `coalesce((
 	select v.number from artifact_versions v
@@ -149,13 +137,13 @@ const (
 // issue task_progress_owed holds whose stored task count is not this build's count of its latest
 // version (TaskProgressDrift), in batches (ReconcileTaskProgress). It is a woken loop
 // (duty.RunWoken) with no lease: one pass at start, which counts what is owed however it came to
-// be owed - the drift the migration that made the table owed (20261222022409), a notification no
+// be owed - the drift the migration that made the table owed (20261222023309), a notification no
 // process heard - then a pass on each wake, and one at each due time a pass asks for. Its two
 // wakes are registered on the process's listener hub before the hub runs (cmd/dispatch's
 // configureWakes), which signals each of them after each LISTEN too, so what was owed while the
 // hub had no connection is counted then: owed, on TaskProgressOwedChannel, which the deferred
 // triggers notify when the commit of a version or of an issue left the issue's count behind its
-// latest version (migration 20261222022406), and membership, on processes.MembershipChannel. With
+// latest version (migration 20261222023306), and membership, on processes.MembershipChannel. With
 // nothing owed and nothing due it holds no timer and makes no statement.
 //
 // A trigger cannot judge a count read by another rule, since the rule is this build's label
@@ -235,7 +223,7 @@ const taskProgressOweBatch = 1000
 // The statement of one page of the step that owes the stamps of another rule: the stamps whose rule
 // is in one range of rules beside TaskProgressRule, below it (taskProgressOweBelow) or above it
 // (taskProgressOweAbove), after the stamp ($1, $2) in (rule, issue_key) order, at most $3 of them,
-// which the index of the stamps by rule and key (migration 20261222022405) reads in that order and
+// which the index of the stamps by rule and key (migration 20261222023305) reads in that order and
 // stops at. Of those candidates it owes each whose issue exists and that no row of task_progress_owed
 // owes already; a stamp has no foreign key, so its issue may be gone. It answers how many stamps it
 // read, the rule and key of the last, or the empty texts, and how many issues it owed. The page is
@@ -451,14 +439,15 @@ type taskProgressIssue struct {
 // in id order through the table's primary key, which it reads no further than the page, and answers
 // each issue those rows owe once, in the order of its first row of the page: its key, the ids of the
 // page's rows that owe it, the latest version of its primary document, the markdown of its newest
-// version that holds markdown or the empty text, and, on each row alike, the id of the page's last
-// row and how many rows the page holds. A row of an issue that lies past the page is read by a later
-// page. It reads the documents by the owed key and reads no row of issues, so an owed issue that is
-// gone is read too, with no version and no markdown, and the publish deletes its rows. It reads no
-// drift: the publish tests it under the owner locks, and an owed issue a writer has counted since it
+// text version (versions.IsDocument, versions.TextOf) or the empty text, and, on each row alike,
+// the id of the page's last row and how many rows the page holds. A later page reads the rows
+// that lie past this one. The snapshot reads documents by owed key without reading the issues
+// table, so it still finds a gone issue's owed rows, with no version and no markdown. The
+// publish deletes those rows.
+// The snapshot reads no drift: the publish tests it under owner locks, and an issue counted since it
 // was owed costs one markdown read before the publish deletes its rows. The owed issues are named
 // i, as the issues are where latestPrimaryVersion reads.
-const taskProgressSnapshot = `
+var taskProgressSnapshot = `
 	with page as (
 		select o.id, o.issue_key from task_progress_owed o
 		where o.id > $1
@@ -471,8 +460,8 @@ const taskProgressSnapshot = `
 	)
 	select i.key, i.owed, ` + latestPrimaryVersion + `,
 	       coalesce((
-	         select v.markdown from artifacts a join artifact_versions v on v.artifact_id = a.id
-	         where a.issue_key = i.key and a.is_primary and v.markdown is not null
+	         select ` + versions.TextOf("v") + ` from artifacts a join artifact_versions v on v.artifact_id = a.id
+	         where a.issue_key = i.key and a.is_primary and ` + versions.IsDocument("v") + `
 	         order by v.number desc limit 1
 	       ), ''),
 	       (select max(id) from page), (select count(*) from page)
