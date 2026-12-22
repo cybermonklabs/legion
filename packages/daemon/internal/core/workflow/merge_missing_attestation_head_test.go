@@ -324,6 +324,20 @@ func TestGateReadThatCannotBeQueuedHasANextMove(t *testing.T) {
 				if slices.ContainsFunc(replay, func(e Effect) bool { return e.Kind == EffectNotice }) {
 					t.Fatalf("the same conflict repeated its notice: %+v", replay)
 				}
+				for _, change := range []string{"head", "input"} {
+					changed := clone(after)
+					if change == "head" {
+						changed.Tasks[1].JoinedHead = "h2"
+					} else {
+						changed.Tasks[0].PassedHead, changed.Tasks[0].JoinedHead = "hw2", "hw2"
+					}
+					_, next := Step(changed, NewSettle(7))
+					if !slices.ContainsFunc(next, func(e Effect) bool {
+						return e.Kind == EffectJoin && e.Join.Task == "t" || e.Kind == EffectReadInputs && e.Inputs.Task == "t"
+					}) {
+						t.Fatalf("changing the %s after the notice did not ask a new join or read: %+v", change, next)
+					}
+				}
 			case tc.hasRun && !tc.needPassed:
 				if !read || joined || notice {
 					t.Fatalf("a queueable read must be asked without a rejoin or notice: %+v", effects)

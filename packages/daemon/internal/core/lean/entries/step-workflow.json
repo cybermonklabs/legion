@@ -8021,9 +8021,24 @@
       "test": "TestLean_Witnesses_ReachMergeMissing_gate_reads_with_current_run"
     },
     {
+      "name": "Workflow.Witnesses.ReachMergeMissing.gate_already_queued_read_counts",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_gate_already_queued_read_counts"
+    },
+    {
       "name": "Workflow.Witnesses.ReachMergeMissing.gate_unread_blocked_notifies_once",
       "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
       "test": "TestLean_Witnesses_ReachMergeMissing_gate_unread_blocked_notifies_once"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.gate_rejoins_after_unread_gate_head_changes",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_gate_rejoins_after_unread_gate_head_changes"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.gate_rejoins_after_unread_gate_input_changes",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_gate_rejoins_after_unread_gate_input_changes"
     },
     {
       "name": "Workflow.Witnesses.ReachMergeMissing.gate_rejoins_after_standing_work_read",

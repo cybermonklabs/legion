@@ -1682,7 +1682,10 @@ var progressModWitnessesReachMergeMissing = leanlink.NewTheorems("../../lean", "
 	"Workflow.Witnesses.ReachMergeMissing.gate_rejoins_with_passed_need",
 	"Workflow.Witnesses.ReachMergeMissing.gate_rejoins_without_current_run",
 	"Workflow.Witnesses.ReachMergeMissing.gate_reads_with_current_run",
+	"Workflow.Witnesses.ReachMergeMissing.gate_already_queued_read_counts",
 	"Workflow.Witnesses.ReachMergeMissing.gate_unread_blocked_notifies_once",
+	"Workflow.Witnesses.ReachMergeMissing.gate_rejoins_after_unread_gate_head_changes",
+	"Workflow.Witnesses.ReachMergeMissing.gate_rejoins_after_unread_gate_input_changes",
 	"Workflow.Witnesses.ReachMergeMissing.gate_rejoins_after_standing_work_read",
 	"Workflow.Witnesses.ReachMergeMissing.gate_work_blocked_names_input_once",
 	"Workflow.Witnesses.ReachMergeMissing.gate_rejoins_after_work_gate_head_changes",
@@ -1729,8 +1732,20 @@ func TestLean_Witnesses_ReachMergeMissing_gate_reads_with_current_run(t *testing
 	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.gate_reads_with_current_run")
 }
 
+func TestLean_Witnesses_ReachMergeMissing_gate_already_queued_read_counts(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.gate_already_queued_read_counts")
+}
+
 func TestLean_Witnesses_ReachMergeMissing_gate_unread_blocked_notifies_once(t *testing.T) {
 	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.gate_unread_blocked_notifies_once")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_gate_rejoins_after_unread_gate_head_changes(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.gate_rejoins_after_unread_gate_head_changes")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_gate_rejoins_after_unread_gate_input_changes(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.gate_rejoins_after_unread_gate_input_changes")
 }
 
 func TestLean_Witnesses_ReachMergeMissing_gate_rejoins_after_standing_work_read(t *testing.T) {
