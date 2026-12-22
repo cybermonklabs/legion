@@ -6,6 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -242,6 +245,119 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 			var title string
 			if err := w.db.Pool.QueryRow(ctx, `select title from issues where key = $1`, issue).Scan(&title); err != nil || title != revised {
 				t.Fatalf("approved call wrote title %q, want %q: %v", title, revised, err)
+			}
+		})
+	}
+}
+
+func TestCommandApprovalReadFaultAllowsRetry(t *testing.T) {
+	t.Parallel()
+	for _, stage := range []string{"claim", "call"} {
+		t.Run(stage, func(t *testing.T) {
+			w, _ := newRenewableCommandWitness(t)
+			ctx := t.Context()
+			const revised = "Approved ferry timetable"
+			issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry timetable")
+			before := w.issues(t)
+			token := mintPersonalToken(t, w.alice, "", "command starter", nil)
+			input := goingRunInput{Words: "Rename the ferry timetable"}
+			created := agentRequest(t, w.handler, http.MethodPost, commandBarRuns, input, token.Token)
+			requireCommandStatus(t, "start token-origin run", created, http.StatusCreated)
+			id := decodeBody[struct{ ID string }](t, created).ID
+			client, proposal := e4Lease(t, w.server, id)
+			change := e4Rename(t, issue, revised)
+			proposal.Proposal = &agentwire.PlanProposal{Summary: input.Words, Changes: []agentwire.PlanChange{change}}
+			answer, err := client.Call(ctx, proposal)
+			if err != nil || answer.Status != http.StatusOK || answer.Cut {
+				t.Fatalf("propose the rename: HTTP %d %s, %v", answer.Status, answer.Body, err)
+			}
+			path := commandBarRuns + "/" + id
+			reviewed := w.review(t, path, w.readPlan(t, path), commandTick{Row: 0, Tick: true})
+			requireCommandStatus(t, "approve with the signed browser session", reviewed, http.StatusOK)
+			approved := decodeBody[goingplan.Plan](t, reviewed)
+			if approved.State != "approved" || len(approved.Rows) != 1 || approved.Rows[0].State != "approved" {
+				t.Fatalf("review did not approve the rename: %s", reviewed.Body)
+			}
+			w.unchanged(t, before)
+
+			requireRun := func(wantState, wantLease string) {
+				t.Helper()
+				var state, lease, kind, login, tokenID string
+				err := w.db.Pool.QueryRow(ctx, `select r.state, coalesce(r.lease_token::text, ''),
+					g.kind, g.login, coalesce(g.token_id::text, '')
+					from going_runs r join going_run_grants g on g.run_id = r.id where r.id = $1`, id).
+					Scan(&state, &lease, &kind, &login, &tokenID)
+				if err != nil {
+					t.Fatalf("read run and its original grant: %v", err)
+				}
+				if state != wantState || lease != wantLease || kind != "token" || login != commandWitnessAlice || tokenID != token.ID {
+					t.Fatalf("run state=%q (want %q), lease matches=%t, grant=%q, owner=%q, original token matches=%t",
+						state, wantState, lease == wantLease, kind, login, tokenID == token.ID)
+				}
+			}
+			claimRow := func() agentwire.CallRequest {
+				t.Helper()
+				run, step := claimCommandRows(t, client, id, []int{0})
+				wanted := agentwire.PlanRow{Plan: approved.Number, Row: 0}
+				row := run.Rows[0]
+				if row.PlanRow != wanted || row.Tool != change.Tool || !goingplan.SameValue(row.Arguments, change.Arguments) {
+					t.Fatalf("worker got a different row from the approved rename: %+v", row)
+				}
+				return agentwire.CallRequest{Run: id, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+					Kind: agentwire.KindRoute, Row: &wanted, Tool: row.Tool, Arguments: row.Arguments}
+			}
+			requireRun("queued", "")
+			var call agentwire.CallRequest
+			if stage == "call" {
+				call = claimRow()
+				requireRun("working", call.LeaseToken)
+			}
+
+			// This database belongs only to this fixture. Make the approval read
+			// fail without changing any records, the lease, or the token grant.
+			seedExec(t, w.db, "hide the approval generation column",
+				`alter table going_plans rename column approver_generation to approver_generation_unreadable`)
+			var generation int64
+			var pgErr *pgconn.PgError
+			if err := w.db.Pool.QueryRow(ctx, `select approver_generation from going_plans where run_id = $1`, id).
+				Scan(&generation); !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.UndefinedColumn {
+				t.Fatalf("planted approval read did not return a PostgreSQL undefined-column error: %v", err)
+			}
+			var fault error
+			if stage == "claim" {
+				claim, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "approval-read-fault"})
+				fault = err
+				if claim.Run != nil {
+					t.Error("worker received approved rows while the approval could not be read")
+				}
+			} else {
+				_, fault = client.Call(ctx, call)
+			}
+			seedExec(t, w.db, "restore the approval generation column",
+				`alter table going_plans rename column approver_generation_unreadable to approver_generation`)
+			var refusal *agentwire.Error
+			if !errors.As(fault, &refusal) || refusal.Code != agentwire.CodeCallFailed {
+				t.Errorf("%s during a PostgreSQL approval read fault: got %v, want %s", stage, fault, agentwire.CodeCallFailed)
+			}
+			w.unchanged(t, before)
+			saved := w.readPlan(t, path)
+			if saved.Number != approved.Number || saved.Version != approved.Version || saved.State != "approved" ||
+				len(saved.Rows) != 1 || saved.Rows[0].State != "approved" {
+				t.Fatalf("%s fault changed the recorded approval: %+v", stage, saved)
+			}
+			if stage == "claim" {
+				requireRun("queued", "")
+				call = claimRow()
+			} else {
+				requireRun("working", call.LeaseToken)
+			}
+			result, err := client.Call(ctx, call)
+			if err != nil || result.Status != http.StatusOK || result.Cut {
+				t.Fatalf("execute the original approved rename after %s retry: HTTP %d %s, %v", stage, result.Status, result.Body, err)
+			}
+			var title string
+			if err := w.db.Pool.QueryRow(ctx, `select title from issues where key = $1`, issue).Scan(&title); err != nil || title != revised {
+				t.Fatalf("retried call wrote title %q, want %q: %v", title, revised, err)
 			}
 		})
 	}
