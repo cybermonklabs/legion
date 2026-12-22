@@ -297,7 +297,7 @@ func PaneEnvironment(environ []string, stateDir string) map[string]string {
 	env := make(map[string]string, len(environ))
 	for _, entry := range environ {
 		name, value, ok := strings.Cut(entry, "=")
-		if !ok || legionOwns(name, value) {
+		if !ok || name != "ERRANDS_TOKEN" && legionOwns(name, value) {
 			continue
 		}
 		env[name] = value
