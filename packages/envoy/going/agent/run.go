@@ -40,8 +40,9 @@ func newWorker(ctx context.Context, a *agent, run *agentwire.ClaimedRun, release
 }
 
 type savedProse struct {
-	Text string           `json:"text"`
-	Used agentwire.Budget `json:"sourced_prose_used"`
+	Text          string           `json:"text"`
+	Used          agentwire.Budget `json:"sourced_prose_used"`
+	Clarification bool             `json:"clarification,omitempty"`
 }
 
 func (w *worker) lose() { w.lost.Store(true); w.cancel() }
@@ -55,7 +56,7 @@ func (w *worker) work() {
 	if w.run.CallLimit > 0 {
 		level.Calls = min(level.Calls, w.run.CallLimit)
 	}
-	if w.agent.config.Model.ID == "" {
+	if w.agent.config.Model.ID == "" && !w.plansChange() {
 		w.end(agentwire.StateFailed, ReasonNoModel, nil)
 		return
 	}
@@ -106,6 +107,10 @@ func (w *worker) work() {
 		}
 		return
 	}
+	// A successful plan call has already parked the run and cleared this lease.
+	if state == agentwire.StateWaiting && w.plansChange() {
+		return
+	}
 	w.end(state, reason, offers)
 }
 
@@ -125,11 +130,14 @@ func (w *worker) answer(ctx context.Context, level Level) (state, reason string,
 		// finish that run without repeating the provider call or its reply.
 		if saved.Kind == agentwire.StepModel && len(saved.Body) != 0 {
 			var reply savedProse
-			if json.Unmarshal(saved.Body, &reply) == nil && reply.Used.Calls > 0 {
+			if json.Unmarshal(saved.Body, &reply) == nil && (reply.Used.Calls > 0 || reply.Clarification) {
 				w.turn = reply.Used
 				return agentwire.StateDone, "", nil, nil
 			}
 		}
+	}
+	if w.plansChange() {
+		return w.planChange(ctx, level, step)
 	}
 	selected, err := w.selectRead(ctx, step)
 	if err != nil {

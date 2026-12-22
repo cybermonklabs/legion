@@ -56,18 +56,18 @@ var goingWriteTools, goingWriteRoutes = func() (map[string]bool, map[[2]string]b
 
 func goingWriteTool(name string) bool { return goingWriteTools[name] }
 
-func (a *AgentListener) pendingGoingRows(ctx context.Context, caller resolvedCaller, run string) ([]agentwire.PlanRun, error) {
+func (a *AgentListener) pendingGoingRows(ctx context.Context, caller resolvedCaller, run string) ([]agentwire.PlanRun, bool, error) {
 	pool := a.s.deps.Store.Pool
 	plan, err := goingplan.PlanOf(ctx, pool, run, model.CanonicalLogin(caller.actor.ID))
 	if err != nil || plan == nil || plan.State != "approved" {
-		return nil, err
+		return nil, plan != nil, err
 	}
 	if err := a.s.renewGoingApproval(ctx, run, plan.Number, caller.actor.ID, nil); err != nil {
-		return nil, err
+		return nil, true, err
 	}
 	reader, err := a.s.goingPlanReader(ctx, pool, caller.actor)
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
 	var rows []agentwire.PlanRun
 	for _, row := range plan.Rows {
@@ -76,11 +76,11 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller resolvedCal
 		}
 		// Do not disclose edited arguments if access changed since the review.
 		if err := goingplan.CheckVisibility(ctx, reader.lookups, row); err != nil {
-			return nil, err
+			return nil, true, err
 		}
 		rows = append(rows, agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: plan.Number, Row: row.Number}, Tool: row.Tool, Arguments: row.Arguments})
 	}
-	return rows, nil
+	return rows, true, nil
 }
 
 func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
