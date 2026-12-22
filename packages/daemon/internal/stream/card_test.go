@@ -51,6 +51,36 @@ func TestACardsEndNamesItsEventAndARunsEndSaysWhetherItIsTheTurns(t *testing.T) 
 	}
 }
 
+// A run Oh My Pi ends awaiting only background work (isTerminal false, awaitingAsyncWork true)
+// ends its turn: the agent has finished the turn's input, and the background job's result, if it
+// ever comes, starts a turn of the agent's own. Only a run whose end leaves a continuation queued
+// (isTerminal false with no async wait) is followed by the next run of the same turn
+// (omp://rpc.md, agent_end).
+func TestARunThatEndsAwaitingOnlyBackgroundWorkEndsItsTurn(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.connect(testToken)
+	p.writeRaw(`{"type":"agent_end","isTerminal":false,"awaitingAsyncWork":true}` + "\n")
+	p.writeRaw(`{"type":"agent_end","isTerminal":false,"awaitingAsyncWork":false}` + "\n")
+	p.writeRaw(`{"type":"agent_end","isTerminal":false}` + "\n")
+	p.conn.Close()
+	want := []Event{
+		TurnEnd{Claim: testClaim, Terminal: true},
+		TurnEnd{Claim: testClaim, Terminal: false},
+		TurnEnd{Claim: testClaim, Terminal: false},
+		Closed{Claim: testClaim},
+	}
+	var got []Event
+	for range want {
+		got = append(got, h.next())
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("events = %#v, want %#v: a run awaiting only background work is the last of its turn", got, want)
+	}
+	if rest := h.stop(); len(rest) != 0 {
+		t.Fatalf("further events = %#v, want none", rest)
+	}
+}
+
 // Only a card that names its Envoy message is a take: a custom message of another type, a
 // notice pi-envoy writes under the card's type with no event id (its startup or fold wake), and a
 // card whose event id is no string push nothing, and the stream goes on reading. An agent_end

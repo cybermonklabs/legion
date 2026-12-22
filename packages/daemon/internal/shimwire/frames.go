@@ -876,16 +876,24 @@ type Handoff struct {
 type AgentStart struct{}
 
 // AgentEnd is OMP finishing a run of the agent. Its real form carries the whole transcript, which
-// is why it is the frame that arrives chunked. IsTerminal is Oh My Pi's word on whether the run is
-// the last of its turn: Oh My Pi writes false where a queued message or an Envoy card left
-// unread at the run's last step starts the next run at once, and writes nothing otherwise
-// (Terminal). The Claude Code bridge writes nothing, since each of its runs is a turn.
+// is why it is the frame that arrives chunked. IsTerminal and AwaitingAsyncWork are Oh My Pi's
+// word on whether the run is the last of its turn (omp://rpc.md, agent_end): IsTerminal false
+// means a continuation or an async delivery remains, and AwaitingAsyncWork true says the only
+// thing that remains is a background job's result. The Claude Code bridge writes neither, since
+// each of its runs is a turn.
 type AgentEnd struct {
-	IsTerminal *bool `json:"isTerminal,omitempty"`
+	IsTerminal        *bool `json:"isTerminal,omitempty"`
+	AwaitingAsyncWork *bool `json:"awaitingAsyncWork,omitempty"`
 }
 
-// Terminal is whether the run that ended is the last of its turn: no field, or true.
-func (f AgentEnd) Terminal() bool { return f.IsTerminal == nil || *f.IsTerminal }
+// Terminal is whether the run that ended is the last of its turn. Only a run that leaves a
+// continuation queued — a message or an Envoy card it took too late to read — is followed by the
+// next run of the same turn. A run that waits only on background work has finished its turn's
+// input: the job's result, if it ever comes, starts a turn of the agent's own, and a job that
+// never wakes the agent leaves no next run at all.
+func (f AgentEnd) Terminal() bool {
+	return f.IsTerminal == nil || *f.IsTerminal || (f.AwaitingAsyncWork != nil && *f.AwaitingAsyncWork)
+}
 
 // ToolExecutionStart is Oh My Pi beginning one tool call of a turn, and ToolExecutionEnd that
 // same call finishing. They are the only frames that say an agent mid-turn is still moving: the
@@ -1683,13 +1691,14 @@ func Decode(line []byte) (Frame, error) {
 		// The line is the far side's: the URL rule reads it whole before it is cut (redact.Runes).
 		return nil, fmt.Errorf("%w: %q", ErrNotAFrame, redact.Runes(string(line), 80))
 	}
-	// The head is read in the one pass that finds the type. agent_end's one member the daemon
-	// reads is taken in it too, since the frame carries the whole transcript and a second pass
-	// over it would read it all again; it is kept raw, so a member of that name in another frame,
-	// of whatever JSON type, decodes nothing.
+	// The head is read in the one pass that finds the type. agent_end's members the daemon reads
+	// are taken in it too, since the frame carries the whole transcript and a second pass over it
+	// would read it all again; they are kept raw, so a member of those names in another frame, of
+	// whatever JSON type, decodes nothing.
 	var head struct {
-		Type       string          `json:"type"`
-		IsTerminal json.RawMessage `json:"isTerminal"`
+		Type              string          `json:"type"`
+		IsTerminal        json.RawMessage `json:"isTerminal"`
+		AwaitingAsyncWork json.RawMessage `json:"awaitingAsyncWork"`
 	}
 	if err := json.Unmarshal(trimmed, &head); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrNotAFrame, err)
@@ -1716,6 +1725,11 @@ func Decode(line []byte) (Frame, error) {
 		if len(head.IsTerminal) > 0 {
 			if err := json.Unmarshal(head.IsTerminal, &end.IsTerminal); err != nil {
 				return nil, fmt.Errorf("%w: agent_end's isTerminal: %w", ErrMalformedFrame, err)
+			}
+		}
+		if len(head.AwaitingAsyncWork) > 0 {
+			if err := json.Unmarshal(head.AwaitingAsyncWork, &end.AwaitingAsyncWork); err != nil {
+				return nil, fmt.Errorf("%w: agent_end's awaitingAsyncWork: %w", ErrMalformedFrame, err)
 			}
 		}
 		return end, nil
