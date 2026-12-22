@@ -51,7 +51,8 @@
 #   toolchain              go, bun (failed unless it is the version the Dispatch commit's
 #                          .bun-version pins), node, PostgreSQL, weed and Playwright's browsers
 #   install, contracts,    bun install --frozen-lockfile --ignore-scripts, build:dispatch in
-#   dashboard              packages/contracts and build:web in packages/dispatch, as CI's jobs
+#   dashboard              packages/contracts and DISPATCH_TEST_HOOKS=1 build:web (the test
+#                          build) in packages/dispatch, as CI's jobs
 #   verified-binaries      dispatch, dev-oidc-issuer and natsd, cmd/dispatch's test binary as
 #                          dispatch-iap-e2e, and fixturebuckets where the commit holds its
 #                          command, each built with CGO_ENABLED=0 as
@@ -624,11 +625,11 @@ toolchain() {
   return "$status"
 }
 
-# dashboard builds the commit's web app, `bun --bun run build:web`, the build CI makes as
-# //packages/dispatch:web_dist: on Bun, whatever the commit's script says.
+# dashboard builds the browser test bundle CI makes as //packages/dispatch:web_dist. It enables
+# the test hooks directly and forces Vite onto Bun because the commit's scripts may do neither.
 dashboard() {
   set -euo pipefail
-  bun --bun run build:web
+  DISPATCH_TEST_HOOKS=1 bun --bun run build:web
   ls -l web/dist/THIRD_PARTY_NOTICES.txt
 }
 

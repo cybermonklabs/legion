@@ -628,7 +628,10 @@ bun_script_test(
 bun_build(
     name = "web_dist",
     srcs = _BUILD_DATA,
-    env = {"DISPATCH_BUILD": "bazel"},
+    env = {
+        "DISPATCH_BUILD": "bazel",
+        "DISPATCH_TEST_HOOKS": "1",
+    },
     memory = 5600,
     out_dir = "web/dist",
     script = "build:web",

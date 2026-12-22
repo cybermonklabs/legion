@@ -26,7 +26,7 @@ import { nextFrames } from "./frames";
 import { type MapSeed, type SeededIssue, seedLoop, seedMap } from "./issue-map-seed";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
-import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
+import { type ApiRequests, expectNothingLater, watchLoad } from "./traffic";
 
 const WIDE = { height: 900, width: 1440 };
 
@@ -435,7 +435,7 @@ test("opening R's Children tab reads its map once and lists no project, and a pa
 }) => {
   const { a, b, b1, b2, c, c1, r, x } = await seedMap();
   await page.setViewportSize(WIDE);
-  const traffic = watchApiRequests(page);
+  const traffic = await watchLoad(page);
   const chunks: string[] = [];
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
@@ -444,22 +444,25 @@ test("opening R's Children tab reads its map once and lists no project, and a pa
 
   // X's Children tab draws no list of children, only the line that says it has none.
   await page.goto(`/issues/${x.key}/children`);
-  await expect(childrenPanel(page).getByText("No child issues")).toBeVisible();
-  await expectLoadSettled(traffic);
+  await expectNothingLater(page, traffic, () =>
+    expect(childrenPanel(page).getByText("No child issues")).toBeVisible()
+  );
   expect(mapReads(traffic, x), "reads of X's map").toBe(0);
   expect(chunks, "map chunks fetched for X's Children tab").toEqual([]);
 
   // R's Activity tab draws no list of children either, though R has children.
   await page.goto(`/issues/${r.key}/activity`);
-  await expect(page.getByRole("list", { name: "Issue activity" })).toBeVisible();
-  await expectLoadSettled(traffic);
+  await expectNothingLater(page, traffic, () =>
+    expect(page.getByRole("list", { name: "Issue activity" })).toBeVisible()
+  );
   expect(mapReads(traffic, r), "reads of R's map on its Activity tab").toBe(0);
   expect(chunks, "map chunks fetched for R's Activity tab").toEqual([]);
 
   traffic.reset();
   await page.getByRole("tab", { name: "Children" }).click();
-  await expect(issueMap(page).locator("[data-map-card]").first()).toBeVisible();
-  await expectLoadSettled(traffic);
+  await expectNothingLater(page, traffic, () =>
+    expect(issueMap(page).locator("[data-map-card]").first()).toBeVisible()
+  );
   expect(mapReads(traffic, r), "reads of R's map once its Children tab opened").toBe(1);
   expect(
     traffic.requests
@@ -568,14 +571,13 @@ test("on a phone R's Children tab draws no arrow, and lists the lanes one under 
 // timer the page sets is on it, and run for a minute at the end, so a read on a timer would still
 // be sent while the row stays inside the suite's test time.
 // SLOW(>=2s): nine issues written through the API and read back, a page drawn, two writes waited
-// for on it, and its traffic waited out twice to a second and a half with nothing in flight.
+// for on it, and its traffic read twice once the page had nothing left to do.
 test("a status write and a new wait reach R's open map live, with no reload, and a minute with no write reads no map", async ({
   page,
 }) => {
   const { a, c1, r, x } = await seedMap();
   await page.setViewportSize(WIDE);
-  const traffic = watchApiRequests(page);
-  await page.clock.install();
+  const traffic = await watchLoad(page);
   await page.goto(`/issues/${r.key}/children`);
   await expect(mapCard(page, c1)).toHaveAttribute("data-map-state", "dim");
   await expect.poll(() => drawnArrows(page)).not.toEqual([]);
@@ -584,12 +586,14 @@ test("a status write and a new wait reach R's open map live, with no reload, and
   await patchIssue(c1.key, { status: "in_progress" });
   await expect(mapCard(page, c1)).toHaveAttribute("data-map-state", "bright");
   await patchIssue(a.key, { blocked_by: [x.key, c1.key] });
-  await expect.poll(() => drawnArrows(page)).toContain(arrow(c1, a));
-
-  await expectLoadSettled(traffic);
+  await expectNothingLater(page, traffic, () =>
+    expect.poll(() => drawnArrows(page)).toContain(arrow(c1, a))
+  );
   const before = mapReads(traffic, r);
   await page.clock.runFor(60_000);
-  await expectLoadSettled(traffic);
+  await expectNothingLater(page, traffic, () =>
+    expect(mapCard(page, c1)).toHaveAttribute("data-map-state", "bright")
+  );
   expect(mapReads(traffic, r) - before, "reads of R's map in a minute with no write").toBe(0);
 });
 
@@ -597,7 +601,7 @@ test("a first child arriving while Children is hidden loads no map read or chunk
   page,
 }) => {
   const { x } = await seedMap();
-  const traffic = watchApiRequests(page);
+  const traffic = await watchLoad(page);
   const chunks: string[] = [];
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
@@ -614,13 +618,13 @@ test("a first child arriving while Children is hidden loads no map read or chunk
     title: "First child",
   });
   // The hidden list proves the event refreshed the issue before the absence of a map is checked.
-  await expect(childrenPanel(page)).toContainText(child.key);
-  await expectLoadSettled(traffic);
+  await expectNothingLater(page, traffic, () =>
+    expect(childrenPanel(page)).toContainText(child.key)
+  );
   expect(mapReads(traffic, x), "hidden map requests after the first child arrives").toBe(0);
   expect(chunks, "hidden map chunks after the first child arrives").toEqual([]);
   await page.getByRole("tab", { name: "Children", exact: true }).click();
-  await expect(mapCard(page, child)).toBeVisible();
-  await expectLoadSettled(traffic);
+  await expectNothingLater(page, traffic, () => expect(mapCard(page, child)).toBeVisible());
   expect(mapReads(traffic, x)).toBe(1);
   expect(chunks).toHaveLength(1);
 });
