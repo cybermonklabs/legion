@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"sort"
@@ -165,6 +166,22 @@ type CIOKRun struct {
 	StartedAt string `json:"started_at,omitempty"`
 }
 
+// AppRun is a run that the record keeps beside a check's own run as the newest run of the check's
+// name by another App (State.ChecksByApp): its id, its status, GitHub's conclusion word of it and
+// when the record observed it, which order two observations of one run as they order a check's
+// (observationMayReplace). It is a value, so two records' runs compare whole (keepAppRuns).
+type AppRun struct {
+	CheckRunID checkRunID `json:"check_run_id"`
+	Status     string     `json:"status"`
+	Conclusion string     `json:"conclusion"`
+	ObservedAt string     `json:"observed_at"`
+}
+
+// appRun is c as the newest run of its name by its App (State.ChecksByApp).
+func (c Check) appRun() AppRun {
+	return AppRun{CheckRunID: c.CheckRunID, Status: c.Status, Conclusion: c.Conclusion, ObservedAt: c.ObservedAt}
+}
+
 // UnmarshalJSON reads records written by deployed listeners: their checks
 // carry updated_at instead of observed_at. The retired updated_at becomes
 // observed_at.
@@ -264,6 +281,22 @@ type State struct {
 	SHA    string           `json:"sha"`
 	Checks map[string]Check `json:"checks"`
 	Suites map[string]Suite `json:"suites"`
+	// ChecksByApp holds, of each check name, the newest run of each App other than the App of the
+	// name's own run in Checks, keyed by the name and then by the App's id as the run's
+	// observation names it. Checks keeps one run per name, the run of highest id, so without it a
+	// newer run of a name by another App takes the place of the run of the App that a base
+	// branch's rules name for the check; together the two hold the newest run of each check name
+	// per App, which the settlement names in check_runs_by_app (SummaryOf). It holds no run
+	// without an App and no run by the merge window or merge bot that matches that producer's
+	// own check. A same-name run from another App is still kept. A change here moves the
+	// snapshot (Hash) and re-arms the record (applyCheckRun). It is left out where no
+	// name has runs of two Apps, so such a record is written, hashed and settled in the bytes of
+	// the release before it. A listener or a Dispatch of an earlier release ignores it on read and
+	// drops it at its next write of the record, as it drops Check.Concluded, and its settlement
+	// still names each check once in check_runs. This release reads a record without it by Checks
+	// alone, one run per name, and fills it again at its next write of a run of another App, as the
+	// reconcile's next read of GitHub writes one; a rollback leaves Checks as this release wrote it.
+	ChecksByApp map[string]map[string]AppRun `json:"checks_by_app,omitempty"`
 	// Statuses holds the newest terminal commit status of each context, keyed by context
 	// (recordStatus), and is left out of a record that holds none.
 	Statuses       map[string]Status `json:"statuses,omitempty"`
@@ -462,7 +495,10 @@ func Key(owner, repo, number, sha string) string {
 // before the record held statuses. For included checks it includes the concluded run
 // (Check.Concluded), its id and conclusion, only where the check keeps one, so a
 // new concluded run moves the snapshot and a record that keeps none hashes as it
-// did before checks kept one.
+// did before checks kept one. It includes each run of another App the record keeps
+// beside a check's own (State.ChecksByApp), its name, App, id, status and
+// conclusion, so such a run that arrives, or that moves on, moves the snapshot, and
+// a record that keeps none hashes as it did before the record kept them.
 //
 // It leaves out every run of the merge window's own (Check.MergeWindow) and of the
 // merge bot's (Check.MergeBot): the snapshot is the CI runs a verify answer verified,
@@ -494,6 +530,13 @@ func (s State) snapshot() [sha256.Size]byte {
 		h.Write([]byte("check\x00" + name + "\x00" + strconv.FormatUint(uint64(check.CheckRunID), 10) + "\x00" + check.Status + "\x00" + check.Conclusion + "\x01"))
 		if check.Concluded != (ConcludedRun{}) {
 			h.Write([]byte("concluded\x00" + name + "\x00" + strconv.FormatUint(uint64(check.Concluded.CheckRunID), 10) + "\x00" + check.Concluded.Conclusion + "\x01"))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(s.ChecksByApp)) {
+		runs := s.ChecksByApp[name]
+		for _, app := range slices.Sorted(maps.Keys(runs)) {
+			run := runs[app]
+			h.Write([]byte("app run\x00" + name + "\x00" + app + "\x00" + strconv.FormatUint(uint64(run.CheckRunID), 10) + "\x00" + run.Status + "\x00" + run.Conclusion + "\x01"))
 		}
 	}
 	suiteIDs := make([]string, 0, len(s.Suites))
@@ -1838,7 +1881,75 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 // run in the place of a run of its name that was not (a run of that name from another App, or an
 // earlier run that holds no mark), whose snapshot moves -- re-arms the record (rearm), which takes
 // a held claim away, and clears SettledHash, whether or not rearm acted.
+//
+// Beside the run of its name, the record keeps the newest run of each other App of that name
+// (State.ChecksByApp): a run of another App that is older than the name's own run, which the
+// rules above leave out, is kept there where it is the newest of its App's runs of the name, and
+// so is the run a newer run of another App takes the place of. Such a run, or a later observation
+// of one (as a run that completes after a newer run of another App's), moves the snapshot, so it
+// re-arms the record as any other change does, and clears SettledHash. A run whose observation
+// names no App is kept there for no App. The configured App or a mark on the held run identifies
+// the publisher of the merge window's or merge bot's own check, including for an unconfigured
+// writer that rereads an older run from the same App.
 func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bool {
+	name := observation.CheckName
+	current := st.Checks[name]
+	id := checkRunID(observation.CheckRunID)
+	// A null App in a later observation does not erase the publisher of the same run.
+	if observation.AppID == "" && id != 0 {
+		if current.CheckRunID == id {
+			observation.AppID = current.AppID
+		} else {
+			for app, run := range st.ChecksByApp[name] {
+				if run.CheckRunID == id {
+					observation.AppID = app
+					break
+				}
+			}
+		}
+	}
+	marked := current.MergeWindow || current.MergeBot
+	ownApp := s.ownCheckApp(name)
+	if ownApp == "" && marked {
+		ownApp = current.AppID
+	}
+	owned := ownApp != "" && observation.AppID == ownApp ||
+		current.CheckRunID == id && marked
+	if owned && len(st.ChecksByApp[name]) == 0 &&
+		(current.CheckRunID >= id || current.AppID == "" || marked) {
+		return s.applyNamedRun(st, observation)
+	}
+	runs := appRunsOf(st, name, ownApp)
+	changed := s.applyNamedRun(st, observation)
+	if !owned {
+		run := AppRun{CheckRunID: id, Status: observation.Status, Conclusion: observation.Conclusion, ObservedAt: observation.ObservedAt}
+		runs = foldAppRun(runs, observation.AppID, run, appRunMayReplace)
+	}
+	if !keepAppRuns(st, name, runs) {
+		return changed
+	}
+	st.LastEventAt = s.clock.Now().UnixMilli()
+	rearm(st)
+	st.SettledHash = ""
+	return true
+}
+
+// ownCheckApp is the configured publisher of one of our own checks. A check name alone does not
+// identify its publisher.
+func (s *Store) ownCheckApp(name string) string {
+	switch name {
+	case contracts.MergeWindowCheck:
+		return s.mergeWindowApp
+	case contracts.MergeBotCheck:
+		return s.mergeBotApp
+	default:
+		return ""
+	}
+}
+
+// applyNamedRun folds observation into the run of its name (State.Checks) by applyCheckRun's
+// rules, and reports whether that changed st.
+func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation) bool {
 	if st.Checks == nil {
 		st.Checks = map[string]Check{}
 	}
@@ -1921,6 +2032,80 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 	}
 	rearm(st)
 	st.SettledHash = ""
+	return true
+}
+
+// appRunsOf is the newest run of each App of the check name that st keeps, keyed as ChecksByApp
+// keys them: the runs of other Apps beside the name's own run, and that run under its App
+// (foldAppRun). A record of the earlier form, which keeps no ChecksByApp, answers its own run
+// alone. The map belongs to the caller. A configured publisher or its existing mark identifies
+// an own check that must not be carried beside the primary run.
+func appRunsOf(st *State, name, ownApp string) map[string]AppRun {
+	runs := maps.Clone(st.ChecksByApp[name])
+	if ownApp != "" {
+		delete(runs, ownApp)
+	}
+	if own, held := st.Checks[name]; held && !own.MergeWindow && !own.MergeBot && own.AppID != ownApp {
+		runs = foldAppRun(runs, own.AppID, own.appRun(), appRunRanksAbove)
+	}
+	return runs
+}
+
+// foldAppRun is runs, the newest run of each App of one check name, with run, a run of the App
+// app, folded in: run is that App's run where runs holds none of that App, or one of a lower id,
+// or, at the same id, one that replaces(run, held) lets run take the place of. A run that names no
+// App ("") can stand for no App's run, since a base branch's rules name an App by its id, and a
+// run with no id is ordered against none of its App's, so neither changes anything: a run that a
+// writer of an earlier release left with no App is kept here once an observation names its App.
+// So the fold keeps the same runs in any order. runs may be nil; one that is not is changed in
+// place.
+func foldAppRun(runs map[string]AppRun, app string, run AppRun, replaces func(run, held AppRun) bool) map[string]AppRun {
+	if run.CheckRunID == 0 || app == "" {
+		return runs
+	}
+	if held, found := runs[app]; found && (run.CheckRunID < held.CheckRunID || run.CheckRunID == held.CheckRunID && !replaces(run, held)) {
+		return runs
+	}
+	if runs == nil {
+		runs = map[string]AppRun{}
+	}
+	runs[app] = run
+	return runs
+}
+
+// appRunMayReplace is whether run, a new observation, may take the place of held, the same run
+// the record keeps, by the rule of two observations of one run (observationMayReplace).
+func appRunMayReplace(run, held AppRun) bool {
+	return observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status)
+}
+
+// appRunRanksAbove is whether run ranks above held, two copies of one run (appRunOrder), the rule
+// by which records fold in any order (MergeStates).
+func appRunRanksAbove(run, held AppRun) bool {
+	return appRunOrder(run, held) > 0
+}
+
+// keepAppRuns stores runs beside the primary run, excluding its App and any copy of its run ID.
+// The ID also identifies duplicates when the record lacks an App. It reports whether the
+// secondary runs changed and leaves out empty maps.
+func keepAppRuns(st *State, name string, runs map[string]AppRun) bool {
+	own := st.Checks[name]
+	delete(runs, own.AppID)
+	maps.DeleteFunc(runs, func(_ string, run AppRun) bool { return run.CheckRunID == own.CheckRunID })
+	if maps.Equal(runs, st.ChecksByApp[name]) {
+		return false
+	}
+	if len(runs) == 0 {
+		delete(st.ChecksByApp, name)
+		if len(st.ChecksByApp) == 0 {
+			st.ChecksByApp = nil
+		}
+		return true
+	}
+	if st.ChecksByApp == nil {
+		st.ChecksByApp = map[string]map[string]AppRun{}
+	}
+	st.ChecksByApp[name] = runs
 	return true
 }
 
@@ -2208,7 +2393,8 @@ func checkRunIDIsOlder(incoming, stored uint64) bool {
 // rewrites one and changes none), so the fold ranks what the records hold and never the order or
 // the revision they were read at.
 //
-// Each check, suite and commit status is the one the records rank highest (checkOrder,
+// Each check, each App's newest run of a check's name beside it (State.ChecksByApp), each suite
+// and each commit status is the one the records rank highest (checkOrder, appRunOrder,
 // suiteOrder, statusOrder). The webhook mark and the overflow are any record's, and the last
 // event, the mark's time and the schema the greatest any holds. The identity is that of the
 // record whose key sorts first. The rest of a record is about settling that one record (its claim,
@@ -2228,10 +2414,23 @@ func MergeStates(states ...State) State {
 	}
 	merged := State{Owner: first.Owner, Repo: first.Repo, Number: first.Number, SHA: first.SHA,
 		Checks: map[string]Check{}, Suites: map[string]Suite{}}
+	byApp := map[string]map[string]AppRun{}
 	for _, st := range states {
 		for name, check := range st.Checks {
 			if held, ok := merged.Checks[name]; !ok || checkOrder(check, held) > 0 {
 				merged.Checks[name] = check
+			}
+			if !check.MergeWindow && !check.MergeBot && check.AppID != "" && check.CheckRunID != 0 {
+				byApp[name] = foldAppRun(byApp[name], check.AppID, check.appRun(), appRunRanksAbove)
+			}
+		}
+		for name, appRuns := range st.ChecksByApp {
+			runs := byApp[name]
+			for app, run := range appRuns {
+				runs = foldAppRun(runs, app, run, appRunRanksAbove)
+			}
+			if len(runs) > 0 {
+				byApp[name] = runs
 			}
 		}
 		for id, suite := range st.Suites {
@@ -2268,6 +2467,12 @@ func MergeStates(states ...State) State {
 		}
 		merged.Checks[name] = check
 	}
+	// Each App's newest run of a name is the copy of that App's runs of the name that the records
+	// rank highest, kept beside the merged check as a record keeps it (keepAppRuns), so a record
+	// that holds only another App's newer run of the name hides no run of the App another holds.
+	for name, runs := range byApp {
+		keepAppRuns(&merged, name, runs)
+	}
 	return merged
 }
 
@@ -2288,6 +2493,22 @@ func identityOrder(a, b State) int {
 // of one run neither of which carries a time, the one that finished ranks highest, where the
 // listener would keep whichever came last.
 func checkOrder(a, b Check) int {
+	if order := appRunOrder(a.appRun(), b.appRun()); order != 0 {
+		return order
+	}
+	return cmp.Or(
+		strings.Compare(a.URL, b.URL),
+		strings.Compare(a.Name, b.Name),
+		strings.Compare(a.AppID, b.AppID),
+		strings.Compare(a.StartedAt, b.StartedAt))
+}
+
+// appRunOrder ranks two copies of one App's run of a check name for MergeStates, above zero where
+// a ranks higher, as checkOrder ranks two copies of a check: the higher run id, then the later
+// time it was observed at, then the further status, then a conclusion over none, and last the
+// rest of the copy as written, so two copies that differ in anything rank the same way in any
+// order.
+func appRunOrder(a, b AppRun) int {
 	return cmp.Or(
 		cmp.Compare(a.CheckRunID, b.CheckRunID),
 		observedOrder(a.ObservedAt, b.ObservedAt),
@@ -2295,11 +2516,7 @@ func checkOrder(a, b Check) int {
 		concludedOrder(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Status, b.Status),
-		strings.Compare(a.ObservedAt, b.ObservedAt),
-		strings.Compare(a.URL, b.URL),
-		strings.Compare(a.Name, b.Name),
-		strings.Compare(a.AppID, b.AppID),
-		strings.Compare(a.StartedAt, b.StartedAt))
+		strings.Compare(a.ObservedAt, b.ObservedAt))
 }
 
 // suiteOrder ranks two records' copies of one suite as checkOrder ranks a check's, with no run id:

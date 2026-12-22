@@ -1,0 +1,6 @@
+{
+  "id": "close",
+  "lean": {
+    "modules": ["Cores.Close"]
+  }
+}
