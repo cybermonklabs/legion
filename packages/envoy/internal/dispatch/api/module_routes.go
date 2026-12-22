@@ -32,8 +32,8 @@ func (r Route) Ref() RouteRef { return r.route.ref }
 // module's defaults.
 func (r Route) Policy() Policy { return r.route.policy().WithDefaults(r.defaults) }
 
-// Handled reports whether the route has a handler.
-func (r Route) Handled() bool { return r.route.Handler != nil }
+// Handled reports whether the route has a handler: its own, or its recovery binding's.
+func (r Route) Handled() bool { return r.route.handler() != nil }
 
 // HandlerKey is the key that names the route's handler where a module serves it.
 func (r Route) HandlerKey() HandlerKey { return r.route.handlerKey }
