@@ -499,12 +499,20 @@ func TestACookieDocumentSocketClosesThoughABearerRidesBesideIt(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	rig := newDocumentSocketTokenRig(t, heartbeat, fake, withBrokerTokenServer)
 	rig.createSpec(t)
-	door := openedDoor(t, rig.server, rig.artifactID, rig.cookie)
-	shared := door.knock(t, http.Header{
+	// Prove the cookie is live without starting a second socket heartbeat on this clock.
+	read := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+rig.artifactID+"/text", nil)
+	read.AddCookie(rig.cookie)
+	response := httptest.NewRecorder()
+	rig.api.ServeHTTP(response, read)
+	if response.Code != http.StatusOK {
+		t.Fatalf("the cookie-only document read answered %d %s, want 200", response.Code, response.Body.String())
+	}
+	url := "ws" + strings.TrimPrefix(rig.server.URL, "http") + "/ws/doc/" + rig.artifactID
+	status, heard, code := documentSocketAnswer(t, url, http.Header{
 		"Cookie": {rig.cookie.Name + "=" + rig.cookie.Value}, "Authorization": {"Bearer agent-token"},
 	})
-	if shared.opened || shared.status != http.StatusUnauthorized || refusalCode([]byte(shared.body)) != "DOC_SOCKET_CREDENTIAL_REFUSED" {
-		t.Fatalf("shared bearer beside a valid cookie answered %d %s, want 401 DOC_SOCKET_CREDENTIAL_REFUSED", shared.status, shared.body)
+	if status != http.StatusUnauthorized || code != "DOC_SOCKET_CREDENTIAL_REFUSED" {
+		t.Fatalf("shared bearer beside a valid cookie answered %d %s, want 401 DOC_SOCKET_CREDENTIAL_REFUSED", status, heard)
 	}
 	token := mintPersonalToken(t, rig.tokens.handler, brokerTestPerson, "mixed upgrade", []string{model.ScopePerson})
 	lookups := rig.logins.looked.Load()
