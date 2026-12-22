@@ -80,7 +80,7 @@ func awaitingWords(s State, cause string, back Phase) string {
 // instruction for that hold and the instructions for a child where the hold carries them are each
 // the state's to decide, and a case pins none of their wording.
 func heldNoticeWords(before, code, names string) string {
-	return retroHeldWords("LEG-7", retroHold{code: code, names: names, before: before})
+	return retroHeldWords("LEG-7", retroHold{code: code, names: names, before: before}, false)
 }
 
 // waited is s once its wait on LEG-7's open children began at at: every run it holds started before.

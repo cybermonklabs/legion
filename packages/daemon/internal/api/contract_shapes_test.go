@@ -2369,11 +2369,11 @@ type answerField struct {
 // no body of it carries `endedAt` or `endedBy`. Both are realised by the resume's answer, whose
 // pause is ended, and by the refusal's `lastPause`.
 var excludedDeclaredFields = map[answerField]string{
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "repo"}}:         deploysNeverFilled,
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "workflow"}}:     deploysNeverFilled,
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "step"}}:         deploysNeverFilled,
-	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedAt"}}:    pauseNeverEnded,
-	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedBy"}}:    pauseNeverEnded,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "repo"}}:      deploysNeverFilled,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "workflow"}}:  deploysNeverFilled,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "step"}}:      deploysNeverFilled,
+	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedAt"}}: pauseNeverEnded,
+	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedBy"}}: pauseNeverEnded,
 }
 
 // pauseNeverEnded is the reason the two entries of the pause's answer share.

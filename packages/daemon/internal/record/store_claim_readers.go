@@ -25,6 +25,23 @@ func (s *Postgres) SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, sessi
 	return claims, nil
 }
 
+// ArchitectIssueOfSession reads the architect claim of tree that records session, through
+// claims_session as SessionClaimsTree does. Where two architect claims of the tree record the
+// session, the root's architect answers, then the lowest token in byte order.
+func (s *Postgres) ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, tree, session string) (string, bool, error) {
+	var issue string
+	err := tx.QueryRow(ctx, `select issue from claims where md5(session) = md5($2) and session = $2 and session <> ''
+		and tree = $1 and role = $3 order by (issue = tree) desc, token collate "C" limit 1`,
+		tree, session, string(claim.RoleArchitect)).Scan(&issue)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read the architect claim of session %s in %s: %w", session, tree, err)
+	}
+	return issue, true, nil
+}
+
 // SessionOfTree reads both halves in one statement, a case that asks the current half first and
 // the left half only where the current one finds no claim: PostgreSQL evaluates a case's branches
 // in order, where a select list of two exists would compute both. The current half is

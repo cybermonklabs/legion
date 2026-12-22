@@ -20,6 +20,7 @@
 # its index and bound.
 internal/record Postgres.AgentWaiters 1 token
 internal/record Postgres.AncestorsOf 1 token
+internal/record Postgres.ArchitectIssueOfSession 1 session
 internal/record Postgres.ArchitectLaunches 1 issues
 internal/record Postgres.ArchitectServed 1 issue
 internal/record Postgres.ClaimKeptDecisions 1 token
