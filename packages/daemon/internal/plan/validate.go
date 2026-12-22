@@ -735,11 +735,16 @@ func chainOf(cycle []string) string {
 	return strings.Join(append(chain, link(len(cycle)-1)), ", ")
 }
 
-func indexedNeeds(tasks []Task) [][]int {
+func taskIndices(tasks []Task) map[string]int {
 	index := make(map[string]int, len(tasks))
 	for i, task := range tasks {
 		index[task.ID] = i
 	}
+	return index
+}
+
+func indexedNeeds(tasks []Task) [][]int {
+	index := taskIndices(tasks)
 	needs := make([][]int, len(tasks))
 	for i, task := range tasks {
 		for _, id := range task.Needs {
