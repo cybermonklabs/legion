@@ -1,4 +1,6 @@
 import Cores.Workflow.Rows.InputsOf
+import Cores.Workflow.ProofsReturn
+import Cores.Workflow.Rows.StartsExact
 
 /-!
 # R7's return, whole: every failed step of a task that implements returns as R7 says
@@ -41,6 +43,13 @@ abbrev ReturnFn := Stepping → Nat → Int64 → Handoff → String → Notice 
 def Working (T : Task) (p : Int64) : Prop :=
   (stepAt T p).1.phase ≠ Accepting ∧ (stepAt T p).1.phase ≠ Retro ∧ (stepAt T p).1.phase ≠ Merging
 
+/-- Once listed inputs are returned, a held reporter adds only its failed end, and only if it
+entered the wait on this call. -/
+def HeldSuffix (before pre out : Stepping) (ti : Nat) (worked : StepRecord) : Prop :=
+  out = if (before.s.tasks.getD ti default).wait = WaitAttestation then pre
+    else (emit pre { (default : Effect) with kind := EffectEndStep,
+      step := { worked with result := ResultFailed } }).2
+
 /-- R7, whole, for a failed step of a task that implements. -/
 def ReturnRule (rw : ReturnFn) : Prop :=
   ∀ (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (ended : Notice) (worked : StepRecord),
@@ -50,14 +59,20 @@ def ReturnRule (rw : ReturnFn) : Prop :=
     (st.s.tasks.getD ti default).line.length < 2 ^ 62 → ImplementsAtSteps (st.s.tasks.getD ti default) →
     Working (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» →
     (0 < rt → Working (st.s.tasks.getD ti default) rt) →
-    let T := st.s.tasks.getD ti default
+    let pre := returnAttested st ti c
     let out := rw st ti rt c reason ended worked
     let T' := out.s.tasks.getD ti default
-    ReturnsTo T rt T'.«at» ∧ T'.pass = T.pass + 1 ∧ starts T.id st < starts T.id out ∧
-    (∀ j, j ≠ ti → out.s.tasks.getD j default = st.s.tasks.getD j default) ∧
-    EndsFailed out.effects T'.«at» ∧
-    (ended.kind ≠ "" → ∃ e ∈ out.effects, e.kind = EffectNotice ∧
-      (e.notice = ended ∨ (e.notice.kind = NoticeAwaitingChildren ∧ e.notice.task = T.id)))
+    if pre.1 then
+      let T := st.s.tasks.getD ti default
+      T'.«at» = T.«at» ∧ T'.pass = T.pass ∧ T'.wait = WaitAttestation ∧
+        starts T.id out = starts T.id st ∧ HeldSuffix st pre.2 out ti worked
+    else
+      let T := pre.2.s.tasks.getD ti default
+      ReturnsTo T rt T'.«at» ∧ T'.pass = T.pass + 1 ∧ starts T.id pre.2 < starts T.id out ∧
+        (∀ j, j ≠ ti → out.s.tasks.getD j default = pre.2.s.tasks.getD j default) ∧
+        EndsFailed out.effects T'.«at» ∧
+        (ended.kind ≠ "" → ∃ e ∈ out.effects, e.kind = EffectNotice ∧
+          (e.notice = ended ∨ (e.notice.kind = NoticeAwaitingChildren ∧ e.notice.task = T.id)))
 
 /-! ## Effects kept and added -/
 
@@ -194,10 +209,194 @@ theorem told_enter (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Hand
 
 /-! ## The theorem -/
 
-theorem returnAttested_implements {st : Stepping} {ti : Nat} (c : Handoff)
-    (h : implements (st.s.tasks.getD ti default) = true) : returnAttested st ti c = (false, st) := by
-  unfold returnAttested
-  simp only [id_pure, id_run, h, Bool.or_true, Bool.true_or, ↓reduceIte]
+private def KeepsReporter (base out : Stepping) (ti : Nat) : Prop :=
+  out.s.tasks.map (·.id) = base.s.tasks.map (·.id) ∧
+    out.s.tasks.getD ti default = base.s.tasks.getD ti default ∧
+    starts (base.s.tasks.getD ti default).id out = starts (base.s.tasks.getD ti default).id base
+
+private theorem foreignIndex {st : Stepping} {ti : Nat} {id : String}
+    (h : id ∈ st.s.tasks.map (·.id)) (hn : id ≠ (st.s.tasks.getD ti default).id) :
+    let k := (taskIndex st.s.tasks id).1
+    k < st.s.tasks.length ∧ (st.s.tasks.getD k default).id = id ∧ k ≠ ti := by
+  obtain ⟨-, hk, hId⟩ := Workflow.taskIndex_found h
+  exact ⟨hk, hId, fun e => hn (by rw [e] at hId; exact hId.symm)⟩
+
+private theorem starts_after_nonstarts (i : String) (base out : Stepping) (l : List Effect)
+    (he : out.effects = base.effects ++ l) (hn : ∀ e ∈ l, isStart i e = false) :
+    starts i out = starts i base := by
+  unfold starts count
+  rw [he, List.countP_append, (List.countP_eq_zero (l := l)).2 (fun e hm => by rw [hn e hm]; decide),
+    Nat.add_zero]
+
+private theorem starts_returnInput_other (i : String) (st : Stepping) (id : String) (place : Int64)
+    (why : FailedInput) (c : Handoff) (hm : id ∈ st.s.tasks.map (·.id)) (hne : id ≠ i) :
+    starts i (returnInput st id place why c) = starts i st := by
+  let k := (taskIndex st.s.tasks id).1
+  let X := st.s.tasks.getD k default
+  let moved := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1,
+    endedUnmerged := false }
+  let left := leftFrom st X place
+  have hl : left.s.tasks = st.s.tasks := leftFrom_tasks st X place
+  let pre : Stepping := { left with s.tasks := putTask st.s.tasks k moved }
+  let E := enter pre moved true c "" default
+  obtain ⟨-, hk, hid⟩ := Workflow.taskIndex_found hm
+  have hids : pre.s.tasks.map (·.id) = st.s.tasks.map (·.id) := ids_put rfl
+  have hidx : (taskIndex pre.s.tasks moved.id).1 = k := by
+    rw [taskIndex_of_ids _ hids]
+    change (taskIndex st.s.tasks (st.s.tasks.getD k default).id).1 = k
+    rw [hid]
+  have hget : pre.s.tasks.getD k default = moved := by
+    simp [pre, putTask, List.getD_eq_getElem?_getD, hk, k]
+  have hKey : key moved = key (pre.s.tasks.getD (taskIndex pre.s.tasks moved.id).1 default) := by
+    rw [hidx, hget]
+  have hd : moved.id ≠ i := hid.symm ▸ hne
+  have hu : starts i E ≤ starts i pre := by
+    simpa [one, hd, E] using starts_enter_le i pre moved true c "" default hKey
+  have he : starts i E = starts i pre := Nat.le_antisymm hu (starts_enter_ge i pre moved true c "" default)
+  calc
+    starts i (returnInput st id place why c) = starts i E := by
+      rw [returnInput_eq]
+      change (inputTail left id moved why c).effects.countP (isStart i) = _
+      rw [(inputTail_fields ..).2, countP_oweFailedFrom _ (isStart_failed i)]
+      rw [show (taskIndex left.s.tasks id).1 = k by rw [hl]]
+      rfl
+    _ = starts i pre := he
+    _ = starts i st := count_leftFrom _ (moot_not_start i) st X place
+
+private theorem holdsForeign_keeps {base st : Stepping} {ti : Nat}
+    (h : KeepsReporter base st ti) (ids : List String)
+    (hValid : ∀ id ∈ ids, id ∈ base.s.tasks.map (·.id) ∧ id ≠ (base.s.tasks.getD ti default).id) :
+    KeepsReporter base (holdInputs st ids) ti := by
+  induction ids generalizing st with
+  | nil => exact h
+  | cons id ids ih =>
+    refine ih ?_ (fun a ha => hValid a (.tail id ha))
+    obtain ⟨hm, hn⟩ := hValid id List.mem_cons_self
+    obtain ⟨-, -, hne⟩ := foreignIndex (h.1.symm ▸ hm) (h.2.1.symm ▸ hn)
+    dsimp only [holdInputs]
+    split
+    · exact h
+    · refine ⟨(waitVerifying_tasks _ _).2.1.trans h.1, ?_,
+        by unfold starts count; rw [(waitVerifying_frame _ _).2.2.2]; exact h.2.2⟩
+      rcases waitVerifying_cases st (taskIndex st.s.tasks id).1 with e | ⟨-, e⟩
+      · rw [e]; exact h.2.1
+      · rw [e, putTask_getD_ne (Ne.symm hne)]
+        exact h.2.1
+
+private theorem returnsForeign_keeps {base st : Stepping} {ti : Nat}
+    (h : KeepsReporter base st ti) (ids : List String) (why : FailedInput) (carried : Handoff)
+    (hValid : ∀ id ∈ ids, id ∈ base.s.tasks.map (·.id) ∧ id ≠ (base.s.tasks.getD ti default).id) :
+    KeepsReporter base (returnInputs st ids why carried) ti := by
+  unfold returnInputs
+  simp only [Id.run_bind, id_pure, id_run, id_bind]
+  refine forIn_inv_mem _ _ _ (fun p => KeepsReporter base p ti) h ?_
+  intro id hid p hp
+  obtain ⟨hm, hn⟩ := hValid id hid
+  obtain ⟨hk, hId, hne⟩ := foreignIndex (hp.1.symm ▸ hm) (hp.2.1.symm ▸ hn)
+  dsimp only
+  split
+  · exact hp
+  · have hf := returnInput_task_frame p id _ _ carried _ rfl hk hId
+    exact ⟨hf.1.trans hp.1, (hf.2 ti (Ne.symm hne)).trans hp.2.1,
+      (starts_returnInput_other _ p id _ _ carried (hp.1.symm ▸ hm) hn).trans hp.2.2⟩
+
+private theorem waitAttestation_reporter (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.length) :
+    (waitAttestation st ti).s.tasks.getD ti default = { st.s.tasks.getD ti default with wait := WaitAttestation } := by
+  obtain ⟨_, h⟩ := waitAttestation_spec st ti
+  rw [h]
+  split
+  · simp only [putTask, Workflow.getD_set_self hi]
+  · rename_i same
+    have hw : (st.s.tasks.getD ti default).wait = WaitAttestation := by simpa using same
+    generalize he : st.s.tasks.getD ti default = T at hw ⊢
+    cases T <;> simp_all
+
+/-- The listed-input prefix keeps the task ids. It changes only the reporter's wait, and only on
+the listed-only arm. The subsequent own return therefore has the same reporter and destination. -/
+theorem returnAttested_reporter (st : Stepping) (ti : Nat) (c : Handoff) (hi : ti < st.s.tasks.length) :
+    let T := st.s.tasks.getD ti default
+    let pre := returnAttested st ti c
+    pre.2.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
+      (pre.2.s.tasks.getD ti default = if pre.1 then { T with wait := WaitAttestation } else T) ∧
+      starts T.id pre.2 = starts T.id st := by
+  let T := st.s.tasks.getD ti default
+  rcases hStep : stepAt T T.«at» with ⟨step, ok⟩
+  cases ok
+  · simp [returnAttested, T, show stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» =
+      (step, false) from hStep]
+  let entry := (entryRun st.s.runs T.id T.«at» step.role).1
+  let ids := failedInputs st.s T T.«at» entry.entry
+  have hStep' : stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» = (step, true) := hStep
+  by_cases hn : ids = []
+  · simp only [returnAttested, hStep', Id.run_pure, Id.run_bind, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    have hz : ((failedInputs st.s T T.«at» entry.entry).length == 0) = true := by
+      change (ids.length == 0) = true
+      simp [hn]
+    simp only [hz, ↓reduceIte]
+    exact ⟨rfl, rfl, rfl⟩
+  have hz : (ids.length == 0) = false := by
+    simpa only [beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff] using hn
+  let own := ids.headD "" == T.id
+  let foreign := if own then ids.drop 1 else ids
+  let base := if !own then waitAttestation st ti else st
+  let told := failedTells base T (foreign.filter fun id => !onMain (taskOf base.s.tasks id).1)
+  let row := rowAt st.s.rows T.id T.«at» step.role
+  let why : FailedInput := { task := T.id, place := T.«at», reviewHead := row.decision.head,
+    reviewBody := row.decision.body }
+  have hRaw : returnAttested st ti c =
+      (!own, if aTaskVerifies st.s.tasks then holdInputs told foreign else returnInputs told foreign why c) := by
+    have hz' : ((failedInputs st.s T T.«at» entry.entry).length == 0) = false := hz
+    have hOwn : ((failedInputs st.s T T.«at» entry.entry).headD "" == T.id) = own := rfl
+    unfold returnAttested
+    simp only [Id.run_bind, Id.run_pure, hStep', Bool.not_true, Bool.false_eq_true, hz', hOwn, ↓reduceIte]
+    cases ho : own <;> simp [ho, base, foreign, told, failedTells, why, row, T, Id.run_bind, Id.run_pure]
+  have hBaseIds : base.s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
+    unfold base
+    split
+    · exact (waitAttestation_shape st ti hi).2.2.2.1
+    · rfl
+  have hBaseSelf : base.s.tasks.getD ti default = if !own then { T with wait := WaitAttestation } else T := by
+    unfold base
+    split
+    · exact waitAttestation_reporter st ti hi
+    · rfl
+  have hReporterId : (base.s.tasks.getD ti default).id = T.id := by
+    rw [hBaseSelf]; split <;> rfl
+  have hBaseStarts : starts T.id base = starts T.id st := by
+    unfold base
+    split
+    · obtain ⟨l, h, hKinds⟩ := (waitAttestation_fields st ti).2.2
+      exact starts_after_nonstarts _ st _ l h fun e hm => moot_not_start _ e (hKinds e hm)
+    · rfl
+  have hValid : ∀ id ∈ foreign, id ∈ base.s.tasks.map (·.id) ∧ id ≠ (base.s.tasks.getD ti default).id := by
+    intro id hid
+    have he : id ≠ T.id := failedInputs_other (s := st.s) (t := T) (place := T.«at») (entry := entry.entry) id hid
+    have hmem : id ∈ ids := by
+      unfold foreign at hid
+      split at hid
+      · exact List.mem_of_mem_drop hid
+      · exact hid
+    rw [hBaseIds, hReporterId]
+    exact ⟨failedForeignInput_found hmem he, he⟩
+  have hTold : KeepsReporter base told ti := by
+    obtain ⟨ht, -, -, -, -, -, l, he, heKinds⟩ := returnAttested_tells base T
+      (foreign.filter fun id => !onMain (taskOf base.s.tasks id).1)
+    refine ⟨by rw [show told.s.tasks = base.s.tasks from ht], by rw [show told.s.tasks = base.s.tasks from ht],
+      starts_after_nonstarts _ base told l he ?_⟩
+    intro e hm
+    simp [(heKinds e hm).1, isStart, EffectTell, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren]
+  rw [hRaw]
+  dsimp only
+  split
+  · have hf := holdsForeign_keeps hTold foreign hValid
+    have hs := hf.2.2
+    rw [hReporterId] at hs
+    exact ⟨hf.1.trans hBaseIds, hf.2.1.trans hBaseSelf, hs.trans hBaseStarts⟩
+  · have hf := returnsForeign_keeps hTold foreign why c hValid
+    have hs := hf.2.2
+    rw [hReporterId] at hs
+    exact ⟨hf.1.trans hBaseIds, hf.2.1.trans hBaseSelf, hs.trans hBaseStarts⟩
+
 
 /-- `returnPlace` read as the rule, for a task that stands at a step place. -/
 theorem returnPlace_spec (t : Task) (rt : Int64) (hok : (stepAt t t.«at»).2 = true) (hN : t.line.length < 2 ^ 62) :
@@ -269,15 +468,43 @@ theorem working_dest (T : Task) (rt d : Int64) (hsteps : ImplementsAtSteps T) (h
     · rw [h3 hr hex]; exact hw
 
 theorem return_rule : ReturnRule returnWork := by
-  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  simp only []
+  intro before ti rt c reason ended worked hti0 hfirst0 himp hok hN hsteps hw hwrt
+  dsimp only
+  have hFrame := returnAttested_reporter before ti c hti0
+  dsimp only at hFrame
+  generalize hRet : returnAttested before ti c = pre at hFrame ⊢
+  obtain ⟨held, st⟩ := pre
+  cases held
+  case true =>
+    simp only [↓reduceIte] at hFrame ⊢
+    have hout := returnWork_held ti rt c reason ended worked hRet
+    have ht : (returnWork before ti rt c reason ended worked).s.tasks = st.s.tasks := by
+      rw [hout]; split <;> rfl
+    have hc : starts (before.s.tasks.getD ti default).id (returnWork before ti rt c reason ended worked) =
+        starts (before.s.tasks.getD ti default).id st := by
+      rw [hout]
+      split
+      · rfl
+      · rw [count_emit]
+        simp [isStart, EffectEndStep, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren]
+    rw [ht, hFrame.2.1, hc]
+    exact ⟨rfl, rfl, rfl, hFrame.2.2, hout⟩
+  simp only [Bool.false_eq_true, ↓reduceIte] at hFrame ⊢
+  obtain ⟨hIds, hSelf, -⟩ := hFrame
+  have hti : ti < st.s.tasks.length := by
+    have hn := congrArg List.length hIds
+    simp only [List.length_map] at hn
+    rwa [hn]
+  have hfirst : (taskIndex st.s.tasks (st.s.tasks.getD ti default).id).1 = ti := by
+    rw [hSelf, Rows.taskIndex_of_ids _ hIds]
+    exact hfirst0
+  rw [← hSelf] at himp hok hN hsteps hw hwrt
   generalize hTdef : st.s.tasks.getD ti default = T at himp hok hN hsteps hw hwrt hfirst
   obtain ⟨hspec, hne⟩ := returnPlace_spec T rt hok hN
-  have heq := returnWork_eq st ti rt c reason ended worked
-    (returnAttested_implements c (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hne)
+  have heq := returnWork_after_inputs ti rt c reason ended worked hRet (by rw [hTdef]; exact hne)
   rw [hTdef] at heq
   let P := returnPlace T rt
-  have heq' : returnWork st ti rt c reason ended worked =
+  have heq' : returnWork before ti rt c reason ended worked =
       tailOf (leftFrom st T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
         { worked with result := ResultFailed, returnedTo := P } := heq
   have hLt : (leftFrom st T P).s.tasks = st.s.tasks := leftFrom_tasks st T P
@@ -288,7 +515,7 @@ theorem return_rule : ReturnRule returnWork := by
   let w : StepRecord := { worked with result := ResultFailed, returnedTo := P }
   let E := enter { L with s.tasks := putTask L.s.tasks ti T2 } T2 true c reason ended
   let endE : Effect := { (default : Effect) with kind := EffectEndStep, step := w }
-  have hout : returnWork st ti rt c reason ended worked = (emit E endE).2 := heq'
+  have hout : returnWork before ti rt c reason ended worked = (emit E endE).2 := heq'
   rw [hout]
   have hwd : Working T P := working_dest T rt P hsteps hN hw hwrt hspec
   have hs : stepAt T2 T2.«at» = stepAt T P := rfl

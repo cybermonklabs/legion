@@ -1,4 +1,4 @@
-import Cores.Workflow.Rows.ReturnRule
+import Cores.Workflow.Rows.ReturnWhole
 import Cores.Workflow.Rows.Fixtures
 
 /-!
@@ -26,15 +26,68 @@ def fixing : Stepping :=
             rows := [coded] },
     effects := [], «at» := 200 }
 
+/-- Mutate only the own-return suffix. Listed-input effects and the held branch are real. -/
+def withOwnAdded (f : Stepping → Task → List Effect → List Effect) : ReturnFn :=
+  fun st ti rt c reason ended worked =>
+    let pre := returnAttested st ti c
+    let out := returnWork st ti rt c reason ended worked
+    if pre.1 then out else
+      { out with effects := pre.2.effects ++ f pre.2 (pre.2.s.tasks.getD ti default)
+        (out.effects.drop pre.2.effects.length) }
+
+theorem withOwnAdded_meets_rule (f : List Effect → List Effect)
+    (hCount : ∀ id l, l.countP (isStart id) ≤ (f l).countP (isStart id))
+    (hEnds : ∀ l d, EndsFailed l d → EndsFailed (f l) d)
+    (hNotice : ∀ l e, e ∈ l → ∃ e' ∈ f l, e'.kind = e.kind ∧ e'.notice = e.notice) :
+    ReturnRule (withOwnAdded fun _ _ => f) := by
+  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  have hR := return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  have hX := return_exact st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  simp only [withOwnAdded]
+  dsimp only at hR hX ⊢
+  by_cases held : (returnAttested st ti c).1 = true
+  · simpa only [held, ↓reduceIte] using hR
+  simp only [held, ↓reduceIte] at hR hX ⊢
+  let pre := (returnAttested st ti c).2
+  generalize hOut : returnWork st ti rt c reason ended worked = out at hR hX ⊢
+  obtain ⟨hDest, hPass, hStart, hOther, ⟨e, hLast, hKind, hResult, hPlace⟩, hTold⟩ := hR
+  obtain ⟨m, hsuffix⟩ := hX.2.2.1
+  have he : out.effects = pre.effects ++ m := hsuffix.symm
+  have hDrop : out.effects.drop pre.effects.length = m := by rw [he, List.drop_left]
+  rw [hDrop]
+  have hn : m ≠ [] := by
+    intro hNil
+    simp only [starts, count, he, hNil, List.append_nil] at hStart
+    exact (Nat.lt_irrefl _) hStart
+  have hEndsOrig : EndsFailed m (out.s.tasks.getD ti default).«at» := by
+    rw [he, List.getLast?_append] at hLast
+    cases hM : m.getLast? with
+    | none => exact (hn (List.getLast?_eq_none_iff.mp hM)).elim
+    | some last =>
+      rw [hM] at hLast
+      change some last = some e at hLast
+      exact ⟨e, (Option.some.inj hLast) ▸ hM, hKind, hResult, hPlace⟩
+  refine ⟨hDest, hPass, ?_, hOther, ?_, ?_⟩
+  · have hs := hCount (pre.s.tasks.getD ti default).id m
+    simp only [starts, count, he, List.countP_append] at hStart ⊢
+    omega
+  · obtain ⟨q, hq, hk, hr, hp⟩ := hEnds m _ hEndsOrig
+    exact ⟨q, by simp [List.getLast?_append, hq], hk, hr, hp⟩
+  · intro hk
+    obtain ⟨q, hq, hKind, hNoticeq⟩ := hTold hk
+    rw [he] at hq
+    rcases List.mem_append.mp hq with hq | hq
+    · exact ⟨q, List.mem_append_left _ hq, hKind, hNoticeq⟩
+    · obtain ⟨q', hq', hKind', hNotice'⟩ := hNotice m q hq
+      exact ⟨q', List.mem_append_right _ hq', hKind'.trans hKind, hNotice'.symm ▸ hNoticeq⟩
+
 /-- Keep the kind and the task the rule reads; corrupt the rest of the start and drop its open's payload. -/
 def wrongPayload (e : Effect) : Effect :=
   { e with owe := { e.owe with place := 99, role := "wrong-role", claim := "wrong-claim", entry := 99,
                                 movedBack := false, failed := default },
            «open» := default }
 
-def wrongReturnStarts : ReturnFn := fun st ti rt c reason ended worked =>
-  let out := returnWork st ti rt c reason ended worked
-  { out with effects := out.effects.map wrongPayload }
+def wrongReturnStarts : ReturnFn := withOwnAdded fun _ _ l => l.map wrongPayload
 
 theorem wrong_count (id : String) (l : List Effect) :
     (l.map wrongPayload).countP (isStart id) = l.countP (isStart id) := by
@@ -45,16 +98,10 @@ theorem wrong_ends {l : List Effect} {d : Int64} (h : EndsFailed l d) : EndsFail
   exact ⟨wrongPayload e, by simp only [List.getLast?_map, he, Option.map_some], hk, hr, hd⟩
 
 theorem wrong_starts_satisfy_return_rule : ReturnRule wrongReturnStarts := by
-  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  obtain ⟨hd, hp, hs, hc0, he, hn⟩ :=
-    return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  refine ⟨hd, hp, ?_, hc0, wrong_ends he, ?_⟩
-  · change starts _ st < ((returnWork st ti rt c reason ended worked).effects.map wrongPayload).countP (isStart _)
-    rw [wrong_count]
-    exact hs
-  · intro hkind
-    obtain ⟨e, he, hk, hn⟩ := hn hkind
-    exact ⟨wrongPayload e, List.mem_map.mpr ⟨e, he, rfl⟩, hk, hn⟩
+  refine withOwnAdded_meets_rule (·.map wrongPayload) (fun i l => (wrong_count i l).symm.le)
+    (fun _ _ => wrong_ends) ?_
+  intro l e he
+  exact ⟨wrongPayload e, List.mem_map.mpr ⟨e, he, rfl⟩, rfl, rfl⟩
 
 theorem wrong_start_payloads :
     let out := wrongReturnStarts fixing 0 0 default "" default default
@@ -119,23 +166,18 @@ theorem duplicate_last {l : List Effect} {e : Effect} (hl : l.getLast? = some e)
       · rw [List.getLast?_cons_of_ne_nil hne]
         exact hi
 
-def duplicateReturnStarts : ReturnFn := fun st ti rt c reason ended worked =>
-  let out := returnWork st ti rt c reason ended worked
-  { out with effects := duplicateStarts out.effects }
+def duplicateReturnStarts : ReturnFn := withOwnAdded fun _ _ => duplicateStarts
 
 theorem duplicate_starts_satisfy_return_rule : ReturnRule duplicateReturnStarts := by
-  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  obtain ⟨hd, hp, hs, hc0, ⟨e, he, hek, her, hed⟩, hn⟩ :=
-    return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  refine ⟨hd, hp, ?_, hc0, ⟨e, duplicate_last he hek, hek, her, hed⟩, ?_⟩
-  · change starts _ st < (duplicateStarts _).countP (isStart _)
+  refine withOwnAdded_meets_rule duplicateStarts ?_ ?_ ?_
+  · intro i l
     rw [duplicate_count]
-    change count _ _ < count _ _ at hs
-    simp only [count] at hs ⊢
     omega
-  · intro hkind
-    obtain ⟨e, he, hk, hn⟩ := hn hkind
-    exact ⟨e, duplicate_keeps _ e he, hk, hn⟩
+  · intro l d h
+    obtain ⟨e, hl, hk, hr, hd⟩ := h
+    exact ⟨e, duplicate_last hl hk, hk, hr, hd⟩
+  · intro l e he
+    exact ⟨e, duplicate_keeps l e he, rfl, rfl⟩
 
 theorem two_return_starts :
     (returnWork fixing 0 0 default "" default default).effects.countP (isStart "b") = 1 ∧

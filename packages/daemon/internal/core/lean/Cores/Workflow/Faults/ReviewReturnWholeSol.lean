@@ -40,33 +40,32 @@ theorem poison_ends {l : List Effect} {d : Int64} (h : EndsFailed l d) : EndsFai
   obtain ⟨e, he, hk, hr, hd⟩ := h
   exact ⟨poisonOpen e, by simp only [List.getLast?_map, he, Option.map_some], hk, hr, hd⟩
 
-def poisonedReturn : ReturnFn := fun st ti rt c reason ended worked =>
-  let out := returnWork st ti rt c reason ended worked
-  { out with effects := out.effects.map poisonOpen }
+def poisonedReturn : ReturnFn := withOwnAdded fun _ _ l => l.map poisonOpen
 
 theorem poisoned_return_rule : ReturnRule poisonedReturn := by
-  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  obtain ⟨hd, hp, hs, hc0, he, hn⟩ :=
-    return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  refine ⟨hd, hp, ?_, hc0, poison_ends he, ?_⟩
-  · change starts _ st < ((returnWork st ti rt c reason ended worked).effects.map poisonOpen).countP (isStart _)
-    rw [poison_count]
-    exact hs
-  · intro hkind
-    obtain ⟨e, he, hk, hn⟩ := hn hkind
-    exact ⟨poisonOpen e, List.mem_map.mpr ⟨e, he, rfl⟩, hk, hn⟩
+  refine withOwnAdded_meets_rule (·.map poisonOpen) (fun i l => (poison_count i l).symm.le)
+    (fun _ _ => poison_ends) ?_
+  intro l e he
+  exact ⟨poisonOpen e, List.mem_map.mpr ⟨e, he, rfl⟩, rfl, rfl⟩
 
 theorem poisoned_return_exact : ReturnExactR2 poisonedReturn := by
-  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  obtain ⟨hs, hw, ho⟩ :=
-    returnExact_r2 return_exact st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  refine ⟨fun id => ?_, ?_, fun h => poison_opens (ho h)⟩
-  · change ((returnWork st ti rt c reason ended worked).effects.map poisonOpen).countP (isStart id) = _
-    rw [poison_count]
-    exact hs id
-  · change ((returnWork st ti rt c reason ended worked).effects.map poisonOpen).countP _ = _
-    rw [poison_wrong_count]
-    exact hw
+  intro before ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  have h' := returnExact_r3 return_exact before ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  simp only [poisonedReturn, withOwnAdded]
+  dsimp only at h' ⊢
+  by_cases hHeld : (returnAttested before ti c).1 = true
+  · simpa only [hHeld, ↓reduceIte] using h'
+  simp only [hHeld, ↓reduceIte] at h' ⊢
+  let pre := (returnAttested before ti c).2
+  generalize returnWork before ti rt c reason ended worked = out at h' ⊢
+  obtain ⟨hs, hw, ⟨m, hm⟩, ho⟩ := h'
+  have hdrop : out.effects.drop pre.effects.length = m := by rw [← hm, List.drop_left]
+  rw [hdrop] at ho ⊢
+  refine ⟨fun id => ?_, ?_, fun h => opensAfter_concat h (poison_opens ?_)⟩
+  · simpa only [starts, count, List.countP_append, poison_count, ← hm] using hs id
+  · simpa only [count, List.countP_append, poison_wrong_count, ← hm] using hw
+  · have hEmpty : OpensAfter [] := by intro k e he; simp at he
+    simpa only [List.nil_append] using opensAfter_append_right hEmpty ho
 
 theorem poisoned_satisfies_whole : ReturnWholeR2 poisonedReturn := ⟨poisoned_return_rule, poisoned_return_exact⟩
 

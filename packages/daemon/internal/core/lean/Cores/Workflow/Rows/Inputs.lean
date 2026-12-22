@@ -70,18 +70,20 @@ theorem setAgentWaitFailure_tasks (st : Stepping) (ep : Core.EffectID) (why : Fa
           simp [ForInStep.val] at hr)) r heq
   · exact ⟨rfl, rfl⟩
 
-private theorem inputTail_tasks (st : Stepping) (id : String) (input : Task) (why : FailedInput)
+theorem inputTail_fields (st : Stepping) (id : String) (input : Task) (why : FailedInput)
     (carried : Handoff) :
-    (inputTail st id input why carried).s.tasks =
-      (enter { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks id).1 input }
-        input true carried "" default).s.tasks := by
+    let entered := enter { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks id).1 input }
+      input true carried "" default
+    (inputTail st id input why carried).s.tasks = entered.s.tasks ∧
+      (inputTail st id input why carried).effects = oweFailedFrom entered.effects st.effects.length id why := by
   unfold inputTail
   simp only [Id.run_bind, id_pure, id_run, id_bind]
-  refine forIn_inv _ _ _ (fun p : Stepping => p.s.tasks = _) rfl ?_
+  refine forIn_inv _ _ _ (fun p : Stepping => p.s.tasks = _ ∧ p.effects = _) ⟨rfl, rfl⟩ ?_
   intro e p hp
   split
   · split
-    · exact (setAgentWaitFailure_tasks p e.id why).1.trans hp
+    · obtain ⟨ht, he⟩ := setAgentWaitFailure_tasks p e.id why
+      exact ⟨ht.trans hp.1, he.trans hp.2⟩
     · exact hp
   · exact hp
 
@@ -99,7 +101,7 @@ theorem returnInput_task_frame (st : Stepping) (id : String) (place : Int64) (wh
   have hl : left.s.tasks = st.s.tasks := leftFrom_tasks st X place
   have eqTail : returnInput st id place why carried = inputTail left id moved why carried := by
     rw [returnInput_eq, hidx]
-  rw [eqTail, inputTail_tasks, hl, hidx]
+  rw [eqTail, (inputTail_fields ..).1, hl, hidx]
   let pre : Stepping := { left with s.tasks := putTask st.s.tasks k moved }
   have hi : pre.s.tasks.map (·.id) = st.s.tasks.map (·.id) := ids_put rfl
   have hj : (taskIndex pre.s.tasks moved.id).1 = k := by
