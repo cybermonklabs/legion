@@ -125,7 +125,7 @@ func (call issueWriteCall) acceptancePreviousStatus(before, after model.Issue, c
 // child's current close is the writer's own acceptance close, which recorded the status the write
 // asks for. kept says a person closed an ancestor after that close, which the undo keeps: a cookie's
 // close records a user actor, and a bearer's close records a session actor and, when its credential
-// holds the person scope, closed_by_person.
+// holds the person scope and is no person's pod's token, closed_by_person.
 func (call issueWriteCall) canUndoAcceptanceClose(ctx context.Context, q queryer, before model.Issue, chain []string) (undo, kept bool, err error) {
 	err = q.QueryRow(ctx, `
 		with child_close as (

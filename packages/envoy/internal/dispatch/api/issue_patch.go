@@ -1091,7 +1091,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// event below carries: every other event the write appends builds a payload of its own.
 	payload.WriteID = call.writeID
 	payload.AcceptancePreviousStatus = call.acceptancePreviousStatus(before, after, closing)
-	payload.ClosedByPerson = closing && call.writer.credential.Holds(model.ScopePerson)
+	// A person's pod's token holds the person scope, but its agent acts for its person and is not
+	// that person (model.Credential.PersonPod, personPodRequest), so its close is no person's close.
+	payload.ClosedByPerson = closing && call.writer.credential.Holds(model.ScopePerson) && !call.writer.credential.PersonPod
 	// nil on a write that left the assignee alone, which is what names the status move's logins
 	// and nobody else. A move names the person the issue's questions reached before it and the
 	// person they reach after it: the assignee on each side, and the project's default, read

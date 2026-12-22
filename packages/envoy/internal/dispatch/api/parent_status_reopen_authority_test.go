@@ -180,11 +180,14 @@ func TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose(t *testing.T) {
 	daemon := liveDaemonToken(agent.jkt)
 	claimed := liveNamedToken(agent.jkt)
 	claimed.Session = daemon.Session
-	const ownDaemon, unscopedSession, otherDaemon, personAgent = "proven-daemon", "session-without-daemon-scope", "other-project-daemon", "person-scoped-token"
+	const ownDaemon, unscopedSession, otherDaemon, personAgent, personPod = "proven-daemon", "session-without-daemon-scope", "other-project-daemon", "person-scoped-token", "person-pod-token"
 	rig.broker.Says(ownDaemon, daemon)
 	rig.broker.Says(unscopedSession, claimed)
 	rig.broker.Says(otherDaemon, liveDaemonTokenOf(agent.jkt, ruleUnlistedProject))
 	rig.broker.Says(personAgent, personScopedTokenAnswer(agent.jkt))
+	pod := personScopedTokenAnswer(agent.jkt)
+	pod.PersonPod = true
+	rig.broker.Says(personPod, pod)
 	createTestProject(t, rig.handler, brokerTestProject, ruleUnlistedProject)
 	issues := ruleRig{handler: rig.handler, database: rig.database}
 	parent := issues.fileIn(t, brokerTestProject, "Tree containing closed issues", "in_progress", "")
@@ -271,6 +274,21 @@ func TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose(t *testing.T) {
 		undo(t, key)
 		setIssueStatus(t, rig.handler, key, "done")
 		refuse(t, key, ownDaemon, fenced(t, key, "in_progress"), "ISSUE_CLOSED")
+	})
+	// A person's pod's token holds the person scope, but its agent acts for its person and is not
+	// that person (model.Credential.PersonPod): its close of an ancestor after the acceptance close
+	// is no person's close, so the daemon's undo is taken, and its reopen repairs the ancestor. The
+	// person-scoped broker token and the personal token below, which are the person's own, keep
+	// the undo as it stands.
+	t.Run("an-ancestor-closed-by-a-persons-pod", func(t *testing.T) {
+		ancestor := issues.fileIn(t, brokerTestProject, "Ancestor a person's pod closes", "in_progress", "")
+		key := issues.fileIn(t, brokerTestProject, "Acceptance below the pod's close", "in_progress", ancestor)
+		body := map[string]any{"status": "done", "expected_sequence": issueLastSeq(t, rig.database, key), "refuse_open_foreign_children": true}
+		requireTaken(t, "write the daemon's acceptance", write(t, key, ownDaemon, body), http.StatusOK)
+		requireTaken(t, "the pod's close of the ancestor", write(t, ancestor, personPod, map[string]any{"status": "done"}), http.StatusOK)
+		requireTaken(t, "the daemon's undo", write(t, key, ownDaemon, fenced(t, key, "in_progress")), http.StatusOK)
+		issues.requireIssue(t, key, "in_progress", ancestor)
+		issues.requireIssue(t, ancestor, "in_progress", "")
 	})
 	// A person's close of an ancestor after the acceptance close supersedes the daemon's undo,
 	// whatever credential the person writes with: a cookie records a user actor, and both bearers
