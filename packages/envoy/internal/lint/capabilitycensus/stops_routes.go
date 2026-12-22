@@ -224,7 +224,8 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 	"docs.Service.FollowClosedIssueVersions": {Kind: Holds, Reason: "a reopen's follow of the versions a settlement wrote while the issue was closed (recordRestoredAsksTx), " +
 		"which moves each open approval request and carries an approval as a version's own write does: graph writes over nodes and words the server builds " +
 		"from stored versions, and the reads of the stored state they are made of: each listed document's row and its approved version, which the reopen " +
-		"lists under the issue's owner lock and only the document's removal deletes, taking that lock first (removeArtifact, artifactRemovalClears); the " +
+		"lists under the issue's owner lock and only the document's removal deletes, taking that lock first (removeArtifact, artifactRemovalClears, " +
+		"which sends versions.DeleteVersionsOf); the " +
 		"asks and the ask events a restored ask's state is read from: each ask's creation writes its ask.opened event in the same transaction, " +
 		"and no statement deletes either (Census.Undeleted); " + issueDescendantsRow +
 		"; a carry's judgment by the form of The Spec (SpecForm.carryBreaksForm), which answers a breach of the form and no refusal, and reads each " +
@@ -232,7 +233,7 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		"the one statement that deletes a document's row is its removal's (removeArtifact), which refuses a document any approval request names " +
 		"(artifactIsUntouched), and no statement deletes an ask (Census.Undeleted); and " + newerContentReason,
 		Facts: Facts{
-			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}, "artifact_versions": {"api.artifactRemovalClears"}},
+			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}, "artifact_versions": artifactVersionDeleters},
 			Callers:  map[string][]string{"api.artifactRemovalClears": {"api.server.removeArtifact"}},
 		}},
 	"docs.Ledger.Commit": {Kind: Holds, Reason: "the ledger's commit of the reopen's follow of stored versions (docs.Service.FollowClosedIssueVersions), graph writes over " +
@@ -260,7 +261,8 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 	"docs.Service.ClosedIssueVersions": {Kind: Holds, Reason: "a reopen's read of the issue's documents it lists in its transaction under the issue's owner lock, " +
 		"which its caller takes before it (writeIssueAttempt, prepareRestoration, and planReopenAbove for each closed issue above it the reopen " +
 		"moves, whose locks lockPatchOwnersAndParent took with the issue's), and of each one's owner and latest version (lockArtifactOwner, " +
-		"latestVersion): a document's row and its versions are deleted only by its removal (removeArtifact, artifactRemovalClears), which takes that " +
+		"latestVersion): a document's row and its versions are deleted only by its removal (removeArtifact, artifactRemovalClears, which sends " +
+		"versions.DeleteVersionsOf), which takes that " +
 		"lock first (openArtifactWrite); every document's row is inserted with its first version in one transaction (createIssueFrom, and " +
 		"QueueNewArtifact, whose callers CreateDocument and storeArtifact write that version, and the offline seeds of a database the server then " +
 		"serves: dispatch-seed's seedRun.writeDocument, and the eval seed's seedWriter.writeIssues and writeArtifacts, both in the one transaction " +
@@ -280,7 +282,7 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 				"docs.CreateDocument":              "2c6aa82d5283a955",
 				"api.server.storeArtifact":         "5719834d3babb674",
 			},
-			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}, "artifact_versions": {"api.artifactRemovalClears"}},
+			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}, "artifact_versions": artifactVersionDeleters},
 			Inserters: map[string][]string{"artifacts": {"api.server.createIssueFrom", "docs.QueueNewArtifact", "main.seedRun.writeDocument",
 				"eval.seedWriter.writeIssues", "eval.seedWriter.writeArtifacts"}},
 			Callers: map[string][]string{
@@ -440,3 +442,9 @@ var uploadStops = map[string]RouteStop{
 }
 
 const uploadAnswerReason = "the upload's answer reads its row with no include (answerUploadV2), so it reads no document text and no blocks"
+
+// artifactVersionDeleters are the holders of the module's deletes of artifact_versions: the
+// constant versions.DeleteVersionsOf, at its declaration, and artifactRemovalClears, which sends
+// it. The fold reads each use of the constant as a statement of the function that uses it, so a
+// function other than artifactRemovalClears that sends it still breaks the claim.
+var artifactVersionDeleters = []string{"api.artifactRemovalClears", "versions.DeleteVersionsOf"}
