@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -132,7 +133,7 @@ func TestHashCohortTransitionPreservesRecordedLaunchPrompts(t *testing.T) {
 		}
 	}))
 	t.Cleanup(upstream.Close)
-	client := dispatch.New(upstream.URL, upstream.Client().Transport)
+	client := dispatch.New(upstream.URL, api.DaemonAPIVersion(), upstream.Client().Transport)
 	ctx := context.Background()
 	listed, err := client.ListIssues(ctx, testProject, nil)
 	if err != nil {

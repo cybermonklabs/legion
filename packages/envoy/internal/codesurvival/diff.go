@@ -55,21 +55,45 @@ var LogArgs = []string{"-c", "core.quotePath=false", "log", "--reverse", "--firs
 // ParseDiff reads every file of one commit's patch: its part of `git log -p -U0 -M`, or the text
 // GitHub's diff media type serves for the commit or compare route. It refuses a hunk header it
 // cannot read and a hunk whose lines its counts do not hold. No path it answers shares memory with
-// text, so a caller can drop text once it has the files.
+// text, so a caller can drop text once it has the files. It is a DiffStream fed text's lines.
 func ParseDiff(text []byte) ([]FileDiff, error) {
-	var reader diffReader
+	var stream DiffStream
 	// The text after the last newline is no line: a text that ends with one ends there.
-	for number := 1; len(text) > 0; number++ {
+	for len(text) > 0 {
 		line, rest, _ := bytes.Cut(text, []byte{'\n'})
-		if err := reader.line(line); err != nil {
-			return nil, fmt.Errorf("codesurvival: line %d of the patch: %w", number, err)
+		if err := stream.Line(line); err != nil {
+			return nil, err
 		}
 		text = rest
 	}
-	if err := reader.flush(); err != nil {
+	return stream.Files()
+}
+
+// DiffStream reads one commit's patch as ParseDiff does, a line at a time, so its caller holds no
+// more of the patch than the line it hands over. Its zero value is ready to read a patch.
+type DiffStream struct {
+	reader diffReader
+	lines  int
+}
+
+// Line reads the patch's next line, its newline left off. It keeps nothing of line, so the caller
+// may reuse line's memory once Line returns. Of a line too long to hold, the caller may hand its
+// first part alone: the first byte of a hunk's line tells what the line is, and a header line's
+// path or mode is far shorter than any buffer that part fills.
+func (s *DiffStream) Line(line []byte) error {
+	s.lines++
+	if err := s.reader.line(line); err != nil {
+		return fmt.Errorf("codesurvival: line %d of the patch: %w", s.lines, err)
+	}
+	return nil
+}
+
+// Files ends the patch and answers its files. The stream reads no line after it.
+func (s *DiffStream) Files() ([]FileDiff, error) {
+	if err := s.reader.flush(); err != nil {
 		return nil, fmt.Errorf("codesurvival: the end of the patch: %w", err)
 	}
-	return reader.files, nil
+	return s.reader.files, nil
 }
 
 type diffReader struct {
@@ -144,9 +168,14 @@ func (r *diffReader) flush() error {
 	if err != nil {
 		return err
 	}
-	r.file.Hunks = hunks
+	// The file keeps its hunks at their exact size, and the reader reuses its own buffer for the
+	// next file's: a commit of a few hundred thousand files holds no spare capacity in each.
+	if len(hunks) > 0 {
+		r.file.Hunks = make([]Hunk, len(hunks))
+		copy(r.file.Hunks, hunks)
+	}
 	r.files = append(r.files, r.file)
-	r.open, r.hunks = false, hunkReader{}
+	r.open, r.hunks = false, hunkReader{hunks: hunks[:0]}
 	return nil
 }
 

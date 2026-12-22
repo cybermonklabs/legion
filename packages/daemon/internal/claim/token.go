@@ -218,7 +218,7 @@ func ResolveSlot(project, issue string, role Role, named Token) (Token, Agent, e
 	}
 	prefix, slot, ok := named.Cut()
 	if claimProject, _ := splitClaimPrefix(prefix); !ok || claimProject != project {
-		return "", "", fmt.Errorf("the claim %s a supervise row names is not of the daemon's project %s", named, project)
+		return "", "", fmt.Errorf("the claim %s an outbox row names is not of the daemon's project %s", named, project)
 	}
 	return named, slot, nil
 }
@@ -323,6 +323,16 @@ func (t Token) Slot() (Agent, bool) {
 	}
 	_, agent, ok := t.Cut()
 	return agent, ok
+}
+
+// DisplayName is how a person reads t's claim while it is on role: the role alone where t names
+// the agent named for role or no agent of an issue, else "role (agent)" with the agent t ends in
+// (Cut), so two agents of one role read apart (`implementer (implementer-2)`).
+func (t Token) DisplayName(role Role) string {
+	if _, agent, ok := t.Cut(); ok && string(agent) != string(role) {
+		return fmt.Sprintf("%s (%s)", role, agent)
+	}
+	return string(role)
 }
 
 // ControllerToken is the project controller's role token, `legion-<project>-controller`
