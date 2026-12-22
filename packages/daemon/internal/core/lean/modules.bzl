@@ -1740,6 +1740,9 @@ MODULES = {
         "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.ProgressStalls",
     ],
+    "Cores.Workflow.Witnesses.RouteStallsPlant": [
+        "Cores.Workflow.ProgressClose",
+    ],
     "Cores.Workflow.Witnesses.Restated": [
         "Cores.Workflow.ProofsBase",
     ],
