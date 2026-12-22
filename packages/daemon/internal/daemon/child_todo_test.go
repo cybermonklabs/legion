@@ -9,10 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func childTodoEvent(t *testing.T, issue dispatch.Issue, actor dispatch.Actor, authorized bool) intake.DispatchIssue {
+func childStatusEvent(t *testing.T, issue dispatch.Issue, actor dispatch.Actor, authorized bool) intake.DispatchIssue {
 	t.Helper()
 	payload := map[string]any{
-		"key": issue.Key, "title": issue.Title, "status": "todo", "parent": issue.Parent, "rank": issue.Rank,
+		"key": issue.Key, "title": issue.Title, "status": issue.Status, "parent": issue.Parent, "rank": issue.Rank,
 		"labels": issue.Labels, "resolved_repo": issue.ResolvedRepo, "blocked_by": issue.BlockedBy,
 		"last_seq": issue.LastSeq, "changed": []string{"status"},
 	}
@@ -32,7 +32,7 @@ func deliverChildTodo(t *testing.T, line *ancestryLine, child, parent, writer st
 	shown := shownUnder(child, "todo", parent, true)
 	shown.LastSeq, shown.Labels = 2, []string{"legion"}
 	line.client.issues[child] = shown
-	line.deliver(childTodoEvent(t, shown, dispatch.Actor{Kind: "session", ID: writer}, authorized))
+	line.deliver(childStatusEvent(t, shown, dispatch.Actor{Kind: "session", ID: writer}, authorized))
 }
 
 func TestAnotherSessionsTodoOnAnUnrecordedChildRecordsNothing(t *testing.T) {
@@ -75,7 +75,7 @@ func TestAChildTodoDeliveredAfterAPauseDoesNotStartItsWork(t *testing.T) {
 	line := newAncestryLine(t, tree, bound)
 	todo := shownUnder(child, "todo", tree, true)
 	todo.LastSeq, todo.Labels = 2, []string{"legion"}
-	event := childTodoEvent(t, todo, dispatch.Actor{Kind: "session", ID: "ses-managing-architect"}, true)
+	event := childStatusEvent(t, todo, dispatch.Actor{Kind: "session", ID: "ses-managing-architect"}, true)
 	shown := shownUnder(child, "backlog", tree, true)
 	shown.LastSeq = event.Seq + 1
 	line.client.issues[child] = shown

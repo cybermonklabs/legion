@@ -163,7 +163,7 @@ func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
 func (r *childArchitectRig) written(id string, issue dispatch.Issue, actor dispatch.Actor) {
 	r.t.Helper()
 	r.dispatch.issue = issue
-	r.apply(id, childTodoEvent(r.t, issue, actor, true))
+	r.apply(id, childStatusEvent(r.t, issue, actor, true))
 }
 
 // drain runs the outbox until no row it may run is due: each pass runs the rows due when it starts,
