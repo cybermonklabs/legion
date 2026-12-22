@@ -58,8 +58,8 @@ else
     declared_cases+="$item,"
   done
 fi
-tools=(bun git jj jq tar awk python3)
-[[ -n "${LEGION_E2E_COMPOSED_BUILD:-}" ]] || tools+=(go)
+tools=(bun jj jq tar awk python3)
+[[ -n "${LEGION_E2E_COMPOSED_BUILD:-}" ]] || tools+=(git go)
 for tool in "${tools[@]}"; do command -v "$tool" >/dev/null || refuse_input "$tool is required"; done
 if [[ -n "$writer" ]]; then command -v pg_dump >/dev/null || refuse_input 'pg_dump is required for writer captures'; fi
 [[ -d "$root/node_modules" ]] || refuse_input 'run bun install at the checkout root first'
