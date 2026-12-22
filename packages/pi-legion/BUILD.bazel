@@ -417,10 +417,13 @@ bun_test(
 # (controller-p0-services.ts), which nats_jetstream does, so no row starts a container. Its rig runs
 # Bazel's builds of the rig's programs (_RIG_BINARIES), which it keys by the tree's label-texts key
 # (SKILL_SCENARIOS_PREBUILT_KEY, in the copy's git index).
+# Seed the operator's native modules so the disposable controller profile links them.
 bun_test(
     name = "bun_test_controller_p0",
     srcs = _CONTROLLER_P0_TESTS,
-    before = _LANES_BEFORE + "\n",
+    before = _LANES_BEFORE + """
+bun -e 'import { homedir } from "node:os"; import { linkOmpNatives } from "./packages/pi-shared/test/omp-natives.ts"; await linkOmpNatives(process.env.LEGION_TEST_OMP, homedir())'
+""",
     bun_args = _CONTROLLER_P0_TESTS,
     data = _GO_DATA + _RIG_BINARIES.values(),
     deadline = 300,
