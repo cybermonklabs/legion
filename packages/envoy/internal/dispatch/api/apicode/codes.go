@@ -1184,11 +1184,13 @@ var (
 	// RepositoryNotTheProjects refuses a run of a repository that is not the project's default
 	// repository.
 	RepositoryNotTheProjects = both("REPOSITORY_NOT_THE_PROJECTS", http.StatusForbidden)
+	// DefaultRepositoryIDsNotRecorded refuses test reports whose default repository lacks a verified identity.
+	DefaultRepositoryIDsNotRecorded = v2Only("DEFAULT_REPOSITORY_IDS_NOT_RECORDED", http.StatusConflict)
 	// CheckRunNotTheRuns refuses a report that disagrees with the verified run's identity.
 	CheckRunNotTheRuns = both("CHECK_RUN_NOT_THE_RUNS", http.StatusForbidden)
 	// CheckRunNotShown refuses a token whose check run GitHub refuses Dispatch for good, with its
 	// 403 or 404: the App cannot see the run, or no such run exists, so the run is not proven.
-	CheckRunNotShown = v1Only("CHECK_RUN_NOT_SHOWN", http.StatusForbidden)
+	CheckRunNotShown = both("CHECK_RUN_NOT_SHOWN", http.StatusForbidden)
 	// SpecFilesRefused refuses a result at a commit whose spec files the graph logic refuses
 	// (specgraph.Judge): such files hold no check to write a result for.
 	SpecFilesRefused = v1Only("SPEC_FILES_REFUSED", http.StatusConflict)

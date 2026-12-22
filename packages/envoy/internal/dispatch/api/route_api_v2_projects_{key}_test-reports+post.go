@@ -22,9 +22,11 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.TestReportNeedsResultsToken, Code: apicode.ResultsScopeRequired},
 			{Condition: apicode.TestReportCommitMismatch, Code: apicode.CommitNotTheRuns},
 			{Condition: apicode.TestReportRepositoryMismatch, Code: apicode.RepositoryNotTheProjects},
+			{Condition: apicode.TestReportRepositoryUnconfirmed, Code: apicode.DefaultRepositoryIDsNotRecorded},
 			{Condition: apicode.TestReportRunMismatch, Code: apicode.CheckRunNotTheRuns},
 			{Condition: apicode.TestReportJobMismatch, Code: apicode.CheckNotThisJobs},
 			{Condition: apicode.TestReportGitHubUnreadable, Code: apicode.CheckRunUnreadable},
+			{Condition: apicode.TestReportGitHubNotShown, Code: apicode.CheckRunNotShown},
 		},
 	}
 })

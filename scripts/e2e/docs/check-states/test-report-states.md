@@ -13,7 +13,7 @@ Each row has its own issue, open pull request, and branch-scoped `k3` check with
 | Row | What the driver requires |
 | --- | --- |
 | `report-before-start` | The real route accepts a passing report while the driver holds the issue's settlement lease. The driver stops Dispatch, removes the pending marks for that issue, and restarts Dispatch on the same database. Its first event at H1 is `yes/test_pass`. The listener stays down until after the assertion, so no GitHub CI settlement can drive the change. |
-| `late-report` | A report at earlier head H0 supplies the declaration. The pull request moves to H1 with no report there, so `k3` stays `no/test_not_run`. The driver stops the listener and waits for pending marks to drain. A passing report at H1 changes the state to `yes/test_pass` without a new webhook. |
+| `late-report` | A report at earlier head H0 supplies the declaration. At H1, with no report, `k3` stays `no/no_result` without a CI case. The driver stops the listener and waits for pending marks to drain. A passing report at H1 changes the state to `yes/test_pass` without a new webhook. |
 | `former-head` | H2's passing report makes H2 `yes/test_pass` but never makes H1 pass. A report for H1 arrives after the move and stores `no/test_fail` at H1. H2 stays `yes/test_pass`. |
 | `no-outcome-read` | A passing report settles normally. No GitHub request attributable to the settler reads the check's outcome. This assertion also runs in every other row. |
 | `state-and-event` | Dispatch stores the new `yes/test_pass` and publishes the matching event. An event alone does not pass the row. |

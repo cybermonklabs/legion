@@ -3,6 +3,7 @@ package api
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -39,10 +40,16 @@ type testReportRunFixture struct {
 	artifactRun                          int64
 	artifactAttempt                      int
 	attemptRepository, headRepository    int64
+	attemptOwnerID, headOwnerID          int64
+	repositoryID, ownerID                int64
+	repositoryUnreadable                 bool
 	attemptRun, jobRun                   int64
 	attemptNumber, jobAttempt            int
 	checkRunID                           int64
 	workflow, tokenWorkflow, checkRunURL string
+	jobHead, jobName                     string
+	duplicateJob                         bool
+	jobsStatus                           int
 }
 
 type testReportRig struct {
@@ -55,6 +62,11 @@ type testReportRig struct {
 
 func newTestReportRig(t *testing.T) *testReportRig {
 	t.Helper()
+	return newTestReportRigWithDefault(t, true)
+}
+
+func newTestReportRigWithDefault(t *testing.T, configure bool) *testReportRig {
+	t.Helper()
 	github := newTestReportGitHub(t)
 	rig := newBrokerTokenRigOn(t, testServerOptions{
 		app: &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)}, githubAPIBase: github.url,
@@ -62,10 +74,55 @@ func newTestReportRig(t *testing.T) *testReportRig {
 	if response := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "ACME", "name": "ACME"}); response.Code != http.StatusCreated {
 		t.Fatalf("create ACME: %d %s", response.Code, response.Body.String())
 	}
-	if response := rig.asPerson(t, http.MethodPut, "/api/v1/projects/ACME/default-repository", map[string]any{"repo": "acme/widgets"}); response.Code != http.StatusOK {
-		t.Fatalf("set default repository: %d %s", response.Code, response.Body.String())
+	if configure {
+		setDefaultRepository(t, rig.handler, "ACME", "acme/widgets")
 	}
 	return &testReportRig{brokerTokenRig: rig, db: rig.database, caller: newBrokerCaller(t), github: github}
+}
+
+func TestADefaultRepositoryPinRequiresConfirmationToFollowNameReuse(t *testing.T) {
+	t.Parallel()
+	for _, method := range []string{http.MethodPut, http.MethodPatch} {
+		t.Run(method, func(t *testing.T) {
+			rig := newTestReportRigWithDefault(t, false)
+			seedExec(t, rig.db, "legacy default repository", `update projects set default_repo = 'acme/widgets' where key = 'ACME'`)
+			run := testReportRunFixture{Commit: testReportHead, RunID: 78, RunAttempt: 3, RunKind: "pull_request", Branch: "topic"}
+			response := rig.post(t, run, nil)
+			if response.Code != http.StatusConflict || gateRefusalOf(response).Code != "DEFAULT_REPOSITORY_IDS_NOT_RECORDED" {
+				t.Fatalf("unpinned intake = %d %s, want 409 DEFAULT_REPOSITORY_IDS_NOT_RECORDED", response.Code, response.Body.String())
+			}
+			configure := func(repo any) {
+				t.Helper()
+				switch method {
+				case http.MethodPut:
+					setDefaultRepository(t, rig.handler, "ACME", repo)
+				case http.MethodPatch:
+					patchedDefaultRepository(t, "configure the default repository", patchDefaultRepositoryV2(t, rig.handler, "ACME", repo))
+				}
+			}
+			configure("acme/widgets")
+			reused := run
+			reused.repositoryID, reused.attemptRepository, reused.headRepository = 45, 45, 45
+			rig.github.run.Store(&reused)
+			rig.served.fillDefaultRepositoryIDs(t.Context())
+			response = rig.post(t, reused, nil)
+			if response.Code != http.StatusForbidden || gateRefusalOf(response).Code != "REPOSITORY_NOT_THE_PROJECTS" {
+				t.Fatalf("intake after the background fill = %d %s, want 403 REPOSITORY_NOT_THE_PROJECTS", response.Code, response.Body.String())
+			}
+			if response := rig.post(t, run, nil); response.Code != http.StatusCreated {
+				t.Fatalf("intake from the pinned repository = %d %s, want 201", response.Code, response.Body.String())
+			}
+			rig.github.run.Store(&reused)
+			configure("acme/widgets")
+			if response := rig.post(t, reused, nil); response.Code != http.StatusCreated {
+				t.Fatalf("intake after an explicit confirmation = %d %s, want 201", response.Code, response.Body.String())
+			}
+			configure(nil)
+			if response := rig.post(t, reused, nil); response.Code != http.StatusForbidden || gateRefusalOf(response).Code != "REPOSITORY_NOT_THE_PROJECTS" {
+				t.Fatalf("intake when the default is cleared = %d %s, want 403 REPOSITORY_NOT_THE_PROJECTS", response.Code, response.Body.String())
+			}
+		})
+	}
 }
 
 func (rig *testReportRig) seedStaging(t *testing.T, run testReportRunFixture, numbers ...int) {
@@ -100,16 +157,33 @@ func TestATestReportIsTakenOnlyFromItsVerifiedRun(t *testing.T) {
 	}{
 		{"verified pull request head", func(_ *testReportRunFixture, input *testReportInput) { input.Repository = "ACME/Widgets" }, 201, ""},
 		{"same repository name with another repository id", func(run *testReportRunFixture, _ *testReportInput) { run.attemptRepository = 45 }, 403, "REPOSITORY_NOT_THE_PROJECTS"},
+		{"reused repository name in both GitHub answers", func(run *testReportRunFixture, _ *testReportInput) {
+			run.repositoryID, run.attemptRepository, run.headRepository = 45, 45, 45
+		}, 403, "REPOSITORY_NOT_THE_PROJECTS"},
+		{"same repository ID with another owner", func(run *testReportRunFixture, _ *testReportInput) {
+			run.ownerID = 12
+		}, 403, "REPOSITORY_NOT_THE_PROJECTS"},
+		{"attempt alone names a different owner", func(run *testReportRunFixture, _ *testReportInput) {
+			run.attemptOwnerID = 12
+		}, 403, "REPOSITORY_NOT_THE_PROJECTS"},
+		{"attempt head alone names a different owner", func(run *testReportRunFixture, _ *testReportInput) {
+			run.headOwnerID = 12
+		}, 403, "REPOSITORY_NOT_THE_PROJECTS"},
 		{"fork head", func(run *testReportRunFixture, _ *testReportInput) { run.headRepository = 46 }, 403, "REPOSITORY_NOT_THE_PROJECTS"},
 		{"pull request merge commit", func(_ *testReportRunFixture, input *testReportInput) { input.Commit = testReportMerge }, 403, "COMMIT_NOT_THE_RUNS"},
 		{"request names another attempt", func(_ *testReportRunFixture, input *testReportInput) { input.RunAttempt++ }, 403, "CHECK_RUN_NOT_THE_RUNS"},
 		{"GitHub returns another run", func(run *testReportRunFixture, _ *testReportInput) { run.attemptRun = 79 }, 403, "CHECK_RUN_NOT_THE_RUNS"},
 		{"GitHub returns another attempt", func(run *testReportRunFixture, _ *testReportInput) { run.attemptNumber = 4 }, 403, "CHECK_RUN_NOT_THE_RUNS"},
-		{"job of another run", func(run *testReportRunFixture, _ *testReportInput) { run.jobRun = 79 }, 403, "CHECK_RUN_NOT_THE_RUNS"},
-		{"job of another attempt", func(run *testReportRunFixture, _ *testReportInput) { run.jobAttempt = 4 }, 403, "CHECK_RUN_NOT_THE_RUNS"},
+		{"job of another run", func(run *testReportRunFixture, _ *testReportInput) { run.jobRun = 79 }, 409, "CHECK_NOT_THIS_JOBS"},
+		{"job of another attempt", func(run *testReportRunFixture, _ *testReportInput) { run.jobAttempt = 4 }, 409, "CHECK_NOT_THIS_JOBS"},
 		{"job does not name the check run", func(run *testReportRunFixture, _ *testReportInput) {
 			run.checkRunURL = "https://api.github.test/repos/acme/widgets/check-runs/98"
 		}, 409, "CHECK_NOT_THIS_JOBS"},
+		{"two jobs name the check run", func(run *testReportRunFixture, _ *testReportInput) { run.duplicateJob = true }, 409, "CHECK_NOT_THIS_JOBS"},
+		{"the matched job names another head", func(run *testReportRunFixture, _ *testReportInput) { run.jobHead = testReportMerge }, 403, "CHECK_RUN_NOT_THE_RUNS"},
+		{"the matched job and check run differ in name", func(run *testReportRunFixture, _ *testReportInput) { run.jobName = "not-report" }, 409, "CHECK_NOT_THIS_JOBS"},
+		{"the attempt's job listing is unavailable", func(run *testReportRunFixture, _ *testReportInput) { run.jobsStatus = http.StatusServiceUnavailable }, 503, "CHECK_RUN_UNREADABLE"},
+		{"GitHub does not show the attempt's jobs", func(run *testReportRunFixture, _ *testReportInput) { run.jobsStatus = http.StatusNotFound }, 403, "CHECK_RUN_NOT_SHOWN"},
 		{"token uses another workflow", func(run *testReportRunFixture, _ *testReportInput) { run.tokenWorkflow = ".github/workflows/lint.yaml" }, 409, "CHECK_NOT_THIS_JOBS"},
 		{"run uses another workflow", func(run *testReportRunFixture, _ *testReportInput) { run.workflow = ".github/workflows/lint.yaml" }, 409, "CHECK_NOT_THIS_JOBS"},
 		{"ordinary agent credential", nil, 403, "RESULTS_SCOPE_REQUIRED"},
@@ -263,6 +337,8 @@ func TestAGroupTestReportRequiresTheExactStagingBinding(t *testing.T) {
 	rig := newTestReportRig(t)
 	run := testReportRunFixture{Commit: testReportHead, RunID: 78, RunAttempt: 3, RunKind: "group", Branch: testReportStaging}
 	rig.seedStaging(t, run, 56, 57)
+	seedExec(t, rig.db, "mixed-case staging repository", `update merge_bot_stagings set repo = 'Acme/Widgets' where repo = 'acme/widgets'`)
+	seedExec(t, rig.db, "mixed-case push repository", `update merge_bot_staging_pushes set repo = 'Acme/Widgets' where repo = 'acme/widgets'`)
 	for _, wrong := range []testReportRunFixture{
 		{Commit: testReportMerge, RunID: 78, RunAttempt: 3, RunKind: "group", Branch: testReportStaging},
 		{Commit: testReportHead, RunID: 79, RunAttempt: 3, RunKind: "group", Branch: testReportStaging},
@@ -286,8 +362,9 @@ func TestAGroupTestReportRequiresTheExactStagingBinding(t *testing.T) {
 }
 
 type testReportGitHub struct {
-	url string
-	run atomic.Pointer[testReportRunFixture]
+	url             string
+	run             atomic.Pointer[testReportRunFixture]
+	repositoryReads atomic.Int64
 }
 
 func (run testReportRunFixture) event() (event, ref, sha string) {
@@ -353,7 +430,17 @@ func (g *testReportGitHub) mux(t *testing.T) *http.ServeMux {
 		fmt.Fprint(w, `{"token":"ghs_fake_77","expires_at":"2099-01-01T00:00:00Z"}`)
 	})
 	mux.HandleFunc("GET "+repo, func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"id":44,"full_name":"acme/widgets","default_branch":"main","owner":{"id":11}}`)
+		g.repositoryReads.Add(1)
+		var id, ownerID int64 = 44, 11
+		if run := g.run.Load(); run != nil {
+			if run.repositoryUnreadable {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			id = testReportFixtureValue(run.repositoryID, id)
+			ownerID = testReportFixtureValue(run.ownerID, ownerID)
+		}
+		fmt.Fprintf(w, `{"id":%d,"full_name":"acme/widgets","default_branch":"main","owner":{"id":%d}}`, id, ownerID)
 	})
 	mux.HandleFunc("GET "+repo+"/actions/runs/{id}/attempts/{attempt}", func(w http.ResponseWriter, r *http.Request) {
 		run := g.run.Load()
@@ -370,9 +457,10 @@ func (g *testReportGitHub) mux(t *testing.T) *http.ServeMux {
 		if workflow == "" {
 			workflow = ".github/workflows/ci.yaml"
 		}
-		fmt.Fprintf(w, `{"id":%d,"run_attempt":%d,"event":%q,"path":%q,"head_branch":%q,"head_sha":%q,"repository":{"id":%d},"head_repository":{"id":%d}}`,
+		fmt.Fprintf(w, `{"id":%d,"run_attempt":%d,"event":%q,"path":%q,"head_branch":%q,"head_sha":%q,"repository":{"id":%d,"owner":{"id":%d}},"head_repository":{"id":%d,"owner":{"id":%d}}}`,
 			testReportFixtureValue(run.attemptRun, run.RunID), testReportFixtureValue(run.attemptNumber, run.RunAttempt), event, workflow, run.Branch, run.Commit,
-			testReportFixtureValue(run.attemptRepository, 44), testReportFixtureValue(run.headRepository, 44))
+			testReportFixtureValue(run.attemptRepository, 44), testReportFixtureValue(run.attemptOwnerID, 11),
+			testReportFixtureValue(run.headRepository, 44), testReportFixtureValue(run.headOwnerID, 11))
 	})
 	mux.HandleFunc("GET "+repo+"/check-runs/{check}", func(w http.ResponseWriter, r *http.Request) {
 		run := g.run.Load()
@@ -382,18 +470,36 @@ func (g *testReportGitHub) mux(t *testing.T) *http.ServeMux {
 		}
 		fmt.Fprintf(w, `{"id":%d,"name":"report","head_sha":%q,"status":"in_progress"}`, run.checkRunID, run.Commit)
 	})
-	mux.HandleFunc("GET "+repo+"/actions/jobs/{check}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+repo+"/actions/runs/{id}/attempts/{attempt}/jobs", func(w http.ResponseWriter, r *http.Request) {
 		run := g.run.Load()
-		if run == nil || r.PathValue("check") != strconv.FormatInt(run.checkRunID, 10) {
+		if run == nil || r.PathValue("id") != strconv.FormatInt(run.RunID, 10) || r.PathValue("attempt") != strconv.Itoa(run.RunAttempt) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		checkRunURL := run.checkRunURL
-		if checkRunURL == "" {
-			checkRunURL = "https://api.github.test" + repo + "/check-runs/" + r.PathValue("check")
+		if run.jobsStatus != 0 {
+			w.WriteHeader(run.jobsStatus)
+			return
 		}
-		fmt.Fprintf(w, `{"id":%d,"run_id":%d,"run_attempt":%d,"name":"report","head_sha":%q,"check_run_url":%q}`,
-			run.checkRunID, testReportFixtureValue(run.jobRun, run.RunID), testReportFixtureValue(run.jobAttempt, run.RunAttempt), run.Commit, checkRunURL)
+		checkURL := fmt.Sprintf("https://api.github.test%s/check-runs/%d", repo, run.checkRunID)
+		jobs := []map[string]any{{
+			"id": run.checkRunID + 1, "name": "sibling", "head_sha": run.Commit, "status": "completed",
+			"check_run_url": fmt.Sprintf("https://api.github.test%s/check-runs/%d", repo, run.checkRunID+2),
+		}}
+		if testReportFixtureValue(run.jobRun, run.RunID) == run.RunID && testReportFixtureValue(run.jobAttempt, run.RunAttempt) == run.RunAttempt {
+			job := map[string]any{
+				"id": run.checkRunID + 3, "name": cmp.Or(run.jobName, "report"),
+				"head_sha": cmp.Or(run.jobHead, run.Commit), "status": "in_progress",
+				"check_run_url": cmp.Or(run.checkRunURL, checkURL),
+			}
+			jobs = append(jobs, job)
+			if run.duplicateJob {
+				jobs = append(jobs, map[string]any{
+					"id": run.checkRunID + 4, "name": "duplicate", "head_sha": run.Commit,
+					"status": "in_progress", "check_run_url": checkURL,
+				})
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(jobs), "jobs": jobs})
 	})
 	mux.HandleFunc("GET "+repo+"/actions/runs/{id}/artifacts", func(w http.ResponseWriter, r *http.Request) {
 		run := g.run.Load()

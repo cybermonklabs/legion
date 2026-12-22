@@ -3,12 +3,18 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -63,30 +69,87 @@ func (s *server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	ids := s.readDefaultRepositoryIDs(r.Context(), repo)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	project, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, r.PathValue("key"), repo)
+	project, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, r.PathValue("key"), repo, ids)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	stored := projectDefaultRepository{Project: project.Key, Repo: project.DefaultRepo}
-	if event == nil {
-		// The row holds this value already. Nothing changed, so nothing is written and no event
-		// is appended; the answer is still the stored value.
-		WriteJSON(w, http.StatusOK, stored)
-		return
-	}
+	// A same-name confirmation can pin a previously unconfirmed repository without changing the project.
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), *event)
-	WriteJSON(w, http.StatusOK, stored)
+	if event != nil {
+		s.publish(r.Context(), *event)
+	}
+	WriteJSON(w, http.StatusOK, projectDefaultRepository{Project: project.Key, Repo: project.DefaultRepo})
+}
+
+func (s *server) readDefaultRepositoryIDs(ctx context.Context, repo *string) *specresults.RepositoryIDs {
+	if repo == nil || s.deps.GitHub == nil {
+		return nil
+	}
+	ids, err := s.fetchDefaultRepositoryIDs(ctx, *repo)
+	if err == nil {
+		return &ids
+	}
+	if !errors.Is(err, githubapp.ErrNoAppKey) {
+		s.log().Warn("dispatch: default repository IDs could not be confirmed", "repository", *repo, "error", err)
+	}
+	return nil
+}
+
+func (s *server) fetchDefaultRepositoryIDs(ctx context.Context, repo string) (specresults.RepositoryIDs, error) {
+	owner, name, _ := strings.Cut(repo, "/")
+	token, err := s.deps.GitHub.RepositoryToken(ctx, owner, name)
+	if err != nil {
+		return specresults.RepositoryIDs{}, err
+	}
+	return specresults.ReadRepositoryIDs(ctx, s.deps.GitHub, token, repo)
+}
+
+const DefaultRepositoryIDsFillInterval = 10 * time.Minute
+
+// RunDefaultRepositoryIDsFill verifies unconfirmed defaults at boot and after each interval.
+func RunDefaultRepositoryIDsFill(ctx context.Context, deps Deps) {
+	if deps.GitHub == nil {
+		return
+	}
+	ctx = githubrate.WithCaller(ctx, "default_repository_ids_fill")
+	s := &server{deps: deps}
+	for ctx.Err() == nil {
+		s.fillDefaultRepositoryIDs(ctx)
+		if err := s.clock().Sleep(ctx, DefaultRepositoryIDsFillInterval); err != nil {
+			return
+		}
+	}
+}
+
+func (s *server) fillDefaultRepositoryIDs(ctx context.Context) {
+	pending, err := specresults.ProjectsOwingRepositoryIDs(ctx, s.deps.Store.Pool)
+	if err != nil {
+		s.log().Warn("dispatch: could not list unconfirmed default repositories", "error", err)
+		return
+	}
+	for _, project := range pending {
+		ids, err := s.fetchDefaultRepositoryIDs(ctx, project.Repo)
+		if err != nil {
+			s.log().Warn("dispatch: default repository ID fill could not read GitHub", "project", project.Project, "repository", project.Repo, "error", err)
+			continue
+		}
+		if err := pgx.BeginFunc(ctx, s.deps.Store.Pool, func(tx pgx.Tx) error {
+			return specresults.FillDefaultRepositoryIDs(ctx, tx, project, ids)
+		}); err != nil {
+			s.log().Warn("dispatch: default repository ID fill could not store its decision", "project", project.Project, "repository", project.Repo, "error", err)
+		}
+	}
 }
 
 // writeProjectDefaultRepository stores repo, nil for none, as the default repository of the
@@ -97,7 +160,7 @@ func (s *server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 // The row is read in the transaction that wrote it, so the event carries the row as this write
 // left it, and a key no project carries is 404 PROJECT_NOT_FOUND. repo is the value parseIssueRepo
 // read.
-func (s *server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, repo *string) (model.Project, *model.Event, error) {
+func (s *server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, repo *string, ids *specresults.RepositoryIDs) (model.Project, *model.Event, error) {
 	// The project's owner lock before its row's update, as every projects writer takes them
 	// (createIssue, writeProjectGatedSteps, lockEventOwner): taking the row first and the lock at
 	// the append below would wait, holding the row, on an issue create that holds the lock in its
@@ -118,6 +181,11 @@ func (s *server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, a
 	project, err := s.loadProject(ctx, tx, key)
 	if err != nil {
 		return model.Project{}, nil, err
+	}
+	if ids != nil {
+		if err := specresults.RecordDefaultRepositoryIDs(ctx, tx, key, *repo, *ids); err != nil {
+			return model.Project{}, nil, err
+		}
 	}
 	if written.RowsAffected() == 0 {
 		return project, nil, nil

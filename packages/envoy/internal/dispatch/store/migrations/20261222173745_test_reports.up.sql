@@ -42,3 +42,15 @@ create trigger test_reports_immutable before update or delete on test_reports
     for each row execute function test_report_is_immutable();
 create trigger test_report_bindings_immutable before update or delete on test_report_bindings
     for each row execute function test_report_is_immutable();
+
+-- Keep confirmed names across project changes, and record when an automatic read disagrees.
+create table project_default_repo_ids (
+    project text not null,
+    repo text not null check (repo = lower(repo)),
+    repo_id bigint check (repo_id > 0),
+    owner_id bigint check (owner_id > 0),
+    refusal text check (refusal <> ''),
+    primary key (project, repo),
+    check ((repo_id is not null and owner_id is not null and refusal is null)
+        or (repo_id is null and owner_id is null and refusal is not null))
+);

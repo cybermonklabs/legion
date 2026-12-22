@@ -50,20 +50,18 @@ func changeTestReportInput(change func(*testReportInput)) func(*testing.T, *rout
 func setupTestReportTour(t *testing.T, tour *routeTour) tourRequest {
 	t.Helper()
 	project := tour.project(t)
-	if response := dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/projects/"+project+"/default-repository", map[string]string{"repo": "acme/widgets"}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("set %s's default repository: %d %s", project, response.Code, response.Body.String())
-	}
 	run := testReportRunFixture{Commit: testReportHead, RunID: 78, RunAttempt: 3, RunKind: "pull_request", Branch: "topic", checkRunID: 97}
 	github := &testReportGitHub{}
 	github.run.Store(&run)
 	mux := github.mux(t)
 	for _, path := range []string{
 		"/repos/acme/widgets/installation", "/repos/acme/widgets", "/repos/acme/widgets/check-runs/97",
-		"/repos/acme/widgets/actions/jobs/97", "/repos/acme/widgets/actions/runs/78/attempts/3",
+		"/repos/acme/widgets/actions/runs/78/attempts/3", "/repos/acme/widgets/actions/runs/78/attempts/3/jobs",
 	} {
 		tour.github.answer(http.MethodGet, path, mux.ServeHTTP)
 	}
 	tour.github.answer(http.MethodPost, "/app/installations/77/access_tokens", mux.ServeHTTP)
+	setDefaultRepository(t, tour.handler, project, "acme/widgets")
 	caller := newBrokerCaller(t)
 	token := "tour-test-report-" + project
 	tour.brokerTokens.Says(token, run.token(caller.jkt, project))

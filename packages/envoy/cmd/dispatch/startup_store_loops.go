@@ -252,6 +252,8 @@ func (startup *startupState) startStoreLoops() {
 	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.
 	// Timer that stays.
 	go api.RunIssueAskRepair(ctx, appCtx.APIDeps(), issueAskRepairLeases)
+	// Timer that stays.
+	go api.RunDefaultRepositoryIDsFill(ctx, appCtx.APIDeps())
 }
 
 // decisionsStepInterval is the pause startStoreLoops gives the decisions step between ticks:

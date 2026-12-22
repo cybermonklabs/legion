@@ -563,12 +563,14 @@ var (
 )
 
 var (
-	TestReportNeedsResultsToken  = Condition{"test report without a results token"}
-	TestReportCommitMismatch     = Condition{"test report commit differs from its verified checkout"}
-	TestReportRepositoryMismatch = Condition{"test report outside the project's repository"}
-	TestReportRunMismatch        = Condition{"test report outside its verified run or attempt"}
-	TestReportJobMismatch        = Condition{"test report not from a verified job of ci.yaml"}
-	TestReportGitHubUnreadable   = Condition{"GitHub did not answer a test report identity read"}
+	TestReportNeedsResultsToken     = Condition{"test report without a results token"}
+	TestReportCommitMismatch        = Condition{"test report commit differs from its verified checkout"}
+	TestReportRepositoryMismatch    = Condition{"test report outside the project's repository"}
+	TestReportRepositoryUnconfirmed = Condition{"test report for an unconfirmed default repository"}
+	TestReportRunMismatch           = Condition{"test report outside its verified run or attempt"}
+	TestReportJobMismatch           = Condition{"test report not from a verified job of ci.yaml"}
+	TestReportGitHubUnreadable      = Condition{"GitHub did not answer a test report identity read"}
+	TestReportGitHubNotShown        = Condition{"GitHub does not show the test report's run identity"}
 )
 
 // The conditions of an ask's write: its reword, its answer, its decline and resolution, its

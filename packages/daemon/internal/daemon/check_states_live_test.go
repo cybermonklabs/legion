@@ -219,6 +219,7 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
 	if r.reportGrant != nil {
+		o = bootEnviron(r.cfg, o)
 		o.environ = r.reportGrant.daemonIdentity(o.environment())
 	}
 	r.daemonLog = newRecordingLog(r.log())

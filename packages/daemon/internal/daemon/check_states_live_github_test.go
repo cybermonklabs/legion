@@ -577,7 +577,7 @@ func (r *statesProof) checkStandInPullLifecycle() {
 // statesRepository is a repository as GitHub's REST answers it.
 func statesRepository(full string) map[string]any {
 	owner, name, _ := strings.Cut(full, "/")
-	repo := map[string]any{"full_name": full, "name": name, "owner": map[string]any{"login": owner}, "default_branch": "main"}
+	repo := map[string]any{"full_name": full, "name": name, "owner": map[string]any{"login": owner, "id": 4844}, "default_branch": "main"}
 	if full == liveRepo {
 		repo["id"] = statesReportRepoID
 	}

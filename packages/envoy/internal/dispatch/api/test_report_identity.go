@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -33,8 +34,10 @@ type testReportIdentity struct {
 }
 
 type testReportRepository struct {
-	ID       int64  `json:"id"`
-	FullName string `json:"full_name"`
+	ID    int64 `json:"id"`
+	Owner struct {
+		ID int64 `json:"id"`
+	} `json:"owner"`
 }
 
 type testReportRunAttempt struct {
@@ -46,15 +49,6 @@ type testReportRunAttempt struct {
 	HeadSHA    string               `json:"head_sha"`
 	Repository testReportRepository `json:"repository"`
 	HeadRepo   testReportRepository `json:"head_repository"`
-}
-
-type testReportActionsJob struct {
-	ID          int64  `json:"id"`
-	RunID       int64  `json:"run_id"`
-	RunAttempt  int64  `json:"run_attempt"`
-	Name        string `json:"name"`
-	HeadSHA     string `json:"head_sha"`
-	CheckRunURL string `json:"check_run_url"`
 }
 
 func (s *server) verifyTestReportRun(ctx context.Context, project string, run oauthwire.Run, input testReportInput) (testReportIdentity, error) {
@@ -79,35 +73,47 @@ func (s *server) verifyTestReportRun(ctx context.Context, project string, run oa
 			return testReportIdentity{}, errorf(apicode.CheckRunNotTheRuns, "a main report requires a push or manual run on main")
 		}
 	}
-	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, s.deps.Store.Pool, project, run.Repository)
+	pinned, refusal, isDefault, err := specresults.DefaultRepositoryIDs(ctx, s.deps.Store.Pool, project, run.Repository)
 	if err != nil {
 		return testReportIdentity{}, err
 	}
 	if !isDefault || !strings.EqualFold(input.Repository, run.Repository) {
 		return testReportIdentity{}, errorf(apicode.RepositoryNotTheProjects, "the report and token must name the default repository of project %s", project)
 	}
+	if pinned.ID == 0 {
+		if refusal != "" {
+			return testReportIdentity{}, errorf(apicode.DefaultRepositoryIDsNotRecorded,
+				"project %s has not confirmed %s: %s; confirm the intended repository with an authorized default repository set", project, run.Repository, refusal)
+		}
+		return testReportIdentity{}, errorf(apicode.DefaultRepositoryIDsNotRecorded,
+			"project %s has not confirmed the GitHub IDs of %s; Dispatch has not read them yet, or its GitHub App cannot read the repository", project, run.Repository)
+	}
 	owner, name, _ := strings.Cut(run.Repository, "/")
 	client := s.deps.GitHub
 	token, err := client.RepositoryToken(ctx, owner, name)
 	if err != nil {
-		return testReportIdentity{}, githubUnanswered("the repository "+run.Repository, apicode.CheckRunUnreadable, err)
+		return testReportIdentity{}, testReportIdentityReadRefusal(err, "the repository "+run.Repository)
 	}
 	root := githubapp.RepoPath(owner, name)
-	var repo testReportRepository
-	if err := readTestReportGitHub(ctx, client, token, run.Repository, root, &repo); err != nil {
-		return testReportIdentity{}, err
+	repo, err := specresults.ReadRepositoryIDs(ctx, client, token, run.Repository)
+	if err != nil {
+		return testReportIdentity{}, testReportIdentityReadRefusal(err, "the repository "+run.Repository)
 	}
-	if repo.ID <= 0 || repo.FullName == "" {
-		return testReportIdentity{}, githubUnanswered("the repository "+run.Repository, apicode.CheckRunUnreadable,
-			fmt.Errorf("GitHub named no numeric ID or full name"))
+	if repo != pinned {
+		return testReportIdentity{}, errorf(apicode.RepositoryNotTheProjects,
+			"GitHub names repository %d owned by %d, but project %s confirmed repository %d owned by %d",
+			repo.ID, repo.OwnerID, project, pinned.ID, pinned.OwnerID)
 	}
 	var attempt testReportRunAttempt
 	attemptPath := fmt.Sprintf("%s/actions/runs/%d/attempts/%d", root, run.ID, run.Attempt)
 	if err := readTestReportGitHub(ctx, client, token, run.Repository, attemptPath, &attempt); err != nil {
 		return testReportIdentity{}, err
 	}
-	if attempt.Repository.ID != repo.ID || attempt.HeadRepo.ID != repo.ID {
-		return testReportIdentity{}, errorf(apicode.RepositoryNotTheProjects, "the run and its head must belong to repository %d, the default repository of project %s", repo.ID, project)
+	if attempt.Repository.ID != pinned.ID || attempt.HeadRepo.ID != pinned.ID {
+		return testReportIdentity{}, errorf(apicode.RepositoryNotTheProjects, "the run and its head must belong to repository %d, the default repository of project %s", pinned.ID, project)
+	}
+	if attempt.Repository.Owner.ID != pinned.OwnerID || attempt.HeadRepo.Owner.ID != pinned.OwnerID {
+		return testReportIdentity{}, errorf(apicode.RepositoryNotTheProjects, "the run and its head must name owner %d of the default repository of project %s", pinned.OwnerID, project)
 	}
 	if attempt.ID != run.ID || attempt.RunAttempt != run.Attempt || attempt.Event != run.EventName {
 		return testReportIdentity{}, errorf(apicode.CheckRunNotTheRuns, "GitHub returned a different run, attempt or event than this token names")
@@ -120,7 +126,7 @@ func (s *server) verifyTestReportRun(ctx context.Context, project string, run oa
 		(input.RunKind != "pull_request" && (attempt.HeadSHA != run.SHA || attempt.HeadBranch != branch)) {
 		return testReportIdentity{}, errorf(apicode.CheckRunNotTheRuns, "GitHub did not confirm the run's head commit and branch")
 	}
-	if err := s.verifyTestReportJob(ctx, client, token, owner, name, run, attempt); err != nil {
+	if err := s.verifyTestReportJob(ctx, owner, name, run, attempt.HeadSHA); err != nil {
 		return testReportIdentity{}, err
 	}
 
@@ -135,7 +141,7 @@ func (s *server) verifyTestReportRun(ctx context.Context, project string, run oa
 	} else if input.Commit != attempt.HeadSHA {
 		return testReportIdentity{}, errorf(apicode.CommitNotTheRuns, "the report names commit %s, but this run tested %s", input.Commit, attempt.HeadSHA)
 	}
-	identity := testReportIdentity{Repository: strings.ToLower(repo.FullName), RepositoryID: repo.ID,
+	identity := testReportIdentity{Repository: strings.ToLower(run.Repository), RepositoryID: pinned.ID,
 		Commit: input.Commit, RunID: run.ID, RunAttempt: input.RunAttempt, RunKind: input.RunKind,
 		DispatchMode: mode, Branch: attempt.HeadBranch}
 	if input.RunKind == "group" {
@@ -149,33 +155,52 @@ func (s *server) verifyTestReportRun(ctx context.Context, project string, run oa
 
 func readTestReportGitHub(ctx context.Context, client *githubapp.Client, token, repo, path string, value any) error {
 	if err := client.ReadRepositoryObject(ctx, token, repo, path, value); err != nil {
-		return githubUnanswered(path, apicode.CheckRunUnreadable, err)
+		return testReportIdentityReadRefusal(err, path)
 	}
 	return nil
 }
 
-func (s *server) verifyTestReportJob(ctx context.Context, client *githubapp.Client, token, owner, name string, run oauthwire.Run, attempt testReportRunAttempt) error {
-	var job testReportActionsJob
-	path := githubapp.RepoPath(owner, name) + "/actions/jobs/" + strconv.FormatInt(run.CheckRun, 10)
-	if err := readTestReportGitHub(ctx, client, token, run.Repository, path, &job); err != nil {
-		return err
+func testReportIdentityReadRefusal(err error, what string) error {
+	return githubReadRefusal(err, what, "so the run's identity is not proven",
+		apicode.CheckRunNotShown, apicode.CheckRunUnreadable)
+}
+
+func (s *server) verifyTestReportJob(ctx context.Context, owner, name string, run oauthwire.Run, head string) error {
+	client := s.deps.GitHub
+	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, s.clock(), client, owner, name, run.ID, int(run.Attempt))
+	if err != nil {
+		var page *githubapp.ActionsPageStatusError
+		if _, limited := githubapp.AsRateLimit(err); !limited && errors.As(err, &page) &&
+			(page.Status == http.StatusForbidden || page.Status == http.StatusNotFound) {
+			err = errors.Join(githubapp.ErrRepositoryUnreadable, err)
+		}
+		return testReportIdentityReadRefusal(err, fmt.Sprintf("jobs of %s run %d attempt %d", run.Repository, run.ID, run.Attempt))
 	}
-	// GitHub does not promise that a job uses its check run's ID. Confirm the reference in
-	// GitHub's answer before accepting a job addressed this way.
-	checkPath := githubapp.RepoPath(owner, name) + "/check-runs/" + strconv.FormatInt(run.CheckRun, 10)
-	if job.ID != run.CheckRun || job.Name == "" || !strings.HasSuffix(job.CheckRunURL, checkPath) {
-		return errorf(apicode.CheckNotThisJobs, "GitHub did not identify a job for check run %d", run.CheckRun)
+	// The job ID and check-run ID are independent. Membership comes from the verified attempt's
+	// job listing; only check_run_url connects its job to the token's check run.
+	var job *delivery.FetchedJob
+	for i := range jobs {
+		if jobs[i].CheckRunID != run.CheckRun {
+			continue
+		}
+		if job != nil {
+			return errorf(apicode.CheckNotThisJobs, "more than one job of this attempt names check run %d", run.CheckRun)
+		}
+		job = &jobs[i]
 	}
-	if job.RunID != run.ID || job.RunAttempt != run.Attempt || job.HeadSHA != attempt.HeadSHA {
-		return errorf(apicode.CheckRunNotTheRuns, "GitHub did not confirm this job's run, attempt and head")
+	if job == nil || job.Name == "" {
+		return errorf(apicode.CheckNotThisJobs, "no identified job of this attempt names check run %d", run.CheckRun)
+	}
+	if job.HeadSHA != head {
+		return errorf(apicode.CheckRunNotTheRuns, "the job and workflow attempt name different heads")
 	}
 	check, err := s.specReads.CheckRun(ctx, specresults.NewRepository(client, run.Repository), run.CheckRun)
 	if err != nil {
-		return githubUnanswered(checkPath, apicode.CheckRunUnreadable, err)
+		return testReportIdentityReadRefusal(err, fmt.Sprintf("check run %d of %s", run.CheckRun, run.Repository))
 	}
-	if check.HeadSHA != attempt.HeadSHA {
+	if check.HeadSHA != head {
 		return errorf(apicode.CheckRunNotTheRuns, "%s", specresults.CheckRunCommitRefusal(
-			check.HeadSHA, fmt.Sprintf("check run %d", run.CheckRun), "the workflow attempt", attempt.HeadSHA))
+			check.HeadSHA, fmt.Sprintf("check run %d", run.CheckRun), "the workflow attempt", head))
 	}
 	if check.Name != job.Name {
 		return errorf(apicode.CheckNotThisJobs, "the check run and its job have different names")
@@ -228,7 +253,7 @@ func (s *server) testReportStagingMembers(ctx context.Context, identity testRepo
 		select array(select (member->>'number')::int from jsonb_array_elements(s.members) as member)
 		from merge_bot_staging_pushes p
 		join merge_bot_stagings s on s.repo = p.repo and s.id = p.staging
-		where p.repo = $1 and p.ref = $2 and p.run = $3 and p.sent_at is not null and s.sha = $4`,
+		where lower(p.repo) = lower($1) and p.ref = $2 and p.run = $3 and p.sent_at is not null and s.sha = $4`,
 		identity.Repository, identity.Branch, identity.RunID, identity.Commit).Scan(&members)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && len(members) == 0) {
 		return nil, errorf(apicode.CheckRunNotTheRuns, "no merge bot staging binds this branch, commit and workflow run")

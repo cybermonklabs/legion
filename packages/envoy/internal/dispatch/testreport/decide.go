@@ -166,11 +166,9 @@ func Decide(ctx context.Context, q Querier, issueKey, checkID string, revision i
 	expected := map[string]struct{}{}
 	conflictsWithCheck := map[attemptKey]struct{}{}
 	for _, r := range reports {
-		if basis.matches(r.Observation) {
-			for _, test := range r.scoped {
-				if test.Freshness == "fresh" {
-					expected[test.TestID] = struct{}{}
-				}
+		for _, test := range r.scoped {
+			if test.Freshness == "fresh" {
+				expected[test.TestID] = struct{}{}
 			}
 		}
 		if r.AttemptConflict && len(r.Tests) != 0 {

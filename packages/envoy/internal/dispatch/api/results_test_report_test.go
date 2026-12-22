@@ -57,7 +57,7 @@ func readerTestReportFor(t *testing.T, database *store.Store, project, repo, com
 	}
 }
 
-func wantReportEvent(t *testing.T, rig *checkStatesRig, head, answer, reason, ciCase string) {
+func wantReportEvent(t *testing.T, rig *checkStatesRig, head, answer, reason, ciCase string) []checkStatesEvent {
 	t.Helper()
 	events := settleOwed(t, rig)
 	wantEvents(t, "test report state", events, stateWant{"k1", head, answer, reason})
@@ -65,6 +65,7 @@ func wantReportEvent(t *testing.T, rig *checkStatesRig, head, answer, reason, ci
 	if !held || row.state != answer || row.reason != reason || row.ciCase != ciCase || events[0].Payload.CICase != ciCase {
 		t.Fatalf("event=%+v, stored=%+v (held %v); want %s/%s/%s", events[0].Payload, row, held, answer, reason, ciCase)
 	}
+	return events
 }
 
 func TestAReportMovesTheStateAtTheFormerAndCurrentHead(t *testing.T) {
@@ -85,6 +86,28 @@ func TestAReportMovesTheStateAtTheFormerAndCurrentHead(t *testing.T) {
 	}
 	readerTestReport(t, rig.database, eachHeadH2, "legion/work", 102, readerReportBinding{rig.issue, "k1", "//:one", "fail", 1})
 	wantReportEvent(t, rig, eachHeadH2, "unknown", "pass_and_fail", "test_unknown")
+}
+
+func TestADeclaredHeadIsQuietUntilATestReportEnds(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, headRuleVerification)
+	pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
+	settleOwed(t, rig)
+	binding := readerReportBinding{rig.issue, "k1", "//:one", "pass", 1}
+	readerTestReport(t, rig.database, eachHeadH1, "legion/work", 100, binding)
+	wantReportEvent(t, rig, eachHeadH1, "yes", "", "test_pass")
+
+	pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH2, rig.issue, formerSecond(10))
+	pending := wantReportEvent(t, rig, eachHeadH2, "no", "no_result", "")
+	wantQuiet(t, "new head inherited a declaration but not a report", pending, true)
+
+	binding.outcome = "not_run"
+	readerTestReport(t, rig.database, eachHeadH2, "legion/work", 101, binding)
+	terminal := wantReportEvent(t, rig, eachHeadH2, "no", "no_result", "test_not_run")
+	wantQuiet(t, "an accepted report ended without running the test", terminal, false)
+
+	readerTestReport(t, rig.database, eachHeadH2, "legion/work", 102, binding)
+	wantEvents(t, "a later report gives the same terminal state", settleOwed(t, rig))
 }
 
 func TestAnOldHeadsReportArrivingLateChangesOnlyThatHead(t *testing.T) {

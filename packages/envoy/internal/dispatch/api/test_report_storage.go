@@ -68,6 +68,7 @@ func (s *server) storeTestReport(ctx context.Context, project string, identity t
 		DispatchMode: identity.DispatchMode, Branch: identity.Branch, PayloadSHA256: fmt.Sprintf("%x", sha256.Sum256(payload)),
 	}
 	answer := testReportReceipt{Refused: []testReportRefusal{}}
+	var committed []model.Event
 	err = pgx.BeginFunc(ctx, s.deps.Store.Pool, func(tx pgx.Tx) error {
 		// Two reports for one repository can affect the same head even when they test different commits.
 		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('test-report:' || lower($1), 0))`, report.Repository); err != nil {
@@ -156,19 +157,26 @@ func (s *server) storeTestReport(ctx context.Context, project string, identity t
 				continue
 			}
 			payload.Commit = subject.head.HeadSHA
-			if _, err := s.appendEvent(ctx, tx, issueOwner(subject.issue).event(testReportRecorded, actor, payload)); err != nil {
+			event, err := s.appendEvent(ctx, tx, issueOwner(subject.issue).event(testReportRecorded, actor, payload))
+			if err != nil {
 				return err
 			}
+			committed = append(committed, event)
 			emitted[key] = true
 		}
 		payload.Commit = report.Commit
 		for _, issue := range merged {
-			if _, err := s.appendEvent(ctx, tx, issueOwner(issue).event(testReportRecorded, actor, payload)); err != nil {
+			event, err := s.appendEvent(ctx, tx, issueOwner(issue).event(testReportRecorded, actor, payload))
+			if err != nil {
 				return err
 			}
+			committed = append(committed, event)
 		}
 		return nil
 	})
+	if err == nil && len(committed) != 0 {
+		s.publish(ctx, committed...)
+	}
 	return answer, err
 }
 
@@ -314,6 +322,12 @@ func (s *server) testReportBindings(ctx context.Context, q queryer, identity tes
 				branches[ref.Issue] = refs
 			}
 			start := len(accepted)
+			if identity.RunKind == "group" && len(refs) == 0 && reportRepositoryInCheckScope(block, identity.Repository) {
+				// Full staging inventories can name checks outside the group's members. Keep
+				// the tested branch, not an unrelated pull request's branch, for later scope reads.
+				accepted = append(accepted, testreport.Binding{Issue: ref.Issue, Block: ref.Block, Revision: ref.Revision,
+					TestID: test.TestID, Outcome: test.Outcome, Branch: identity.Branch})
+			}
 			for _, branch := range refs {
 				if testReportBranchScope(set.scope, ref.Block, identity.Repository)(branch) {
 					accepted = append(accepted, testreport.Binding{Issue: ref.Issue, Block: ref.Block, Revision: ref.Revision,
@@ -329,6 +343,22 @@ func (s *server) testReportBindings(ctx context.Context, q queryer, identity tes
 		}
 	}
 	return accepted, nil
+}
+
+func reportRepositoryInCheckScope(block displaymodel.CheckBlock, repository string) bool {
+	repo, valid := checkapply.RepoScope(block.CIRepo)
+	if !valid || (repo != "" && !strings.EqualFold(repo, repository)) {
+		return false
+	}
+	if len(block.Branches) == 0 {
+		return true
+	}
+	for branch := range docs.CheckBranchScope(block.Branches) {
+		if branch.Repo == "" || strings.EqualFold(branch.Repo, repository) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *server) testReportBranches(ctx context.Context, q queryer, identity testReportIdentity, issue string) ([]string, error) {

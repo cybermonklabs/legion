@@ -110,7 +110,8 @@ func (e testReportEvidence) state(basis model.CheckBasis) (model.PassStandsSubje
 	case "stale":
 		return state, "test_stale"
 	default:
-		return state, "test_not_run"
+		// An inherited declaration supplies no evidence at this head; only a terminal report ends the wait.
+		return state, ""
 	}
 }
 

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "specresults",
     srcs = [
+        "default_repository_ids.go",
         "reads.go",
         "specresults.go",
     ],

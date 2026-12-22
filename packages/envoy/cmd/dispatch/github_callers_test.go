@@ -451,6 +451,24 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				"deploy_workflow_path":".github/workflows/deploy.yaml","pr_checks_workflow_path":".github/workflows/pr.yaml",
 				"production_job_names":["production"],"population_authors":["octocat"]}`, http.StatusOK)
 		}},
+		{"default_repository_ids_fill", "the boot pass that confirms default repository IDs", "default_repository_ids_fill", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				api.RunDefaultRepositoryIDsFill(ctx, appCtx.APIDeps())
+			}()
+			defer func() {
+				cancel()
+				<-done
+			}()
+			testwait.Eventually(t, "the boot pass to confirm the legacy default repository", func() bool {
+				var repoID, ownerID int64
+				return database.Pool.QueryRow(t.Context(), `
+					select repo_id, owner_id from project_default_repo_ids where project = 'CIR' and repo = $1`,
+					ciResultsRepo).Scan(&repoID, &ownerID) == nil && repoID == 7100 && ownerID == 71
+			})
+		}},
 		{"rate_reading", "the rate reading's pass", "rate_reading", func(t *testing.T) {
 			readPasses(t, appCtx.GitHub(), &logtest.Buffer{}, &steppedClock{at: time.Now(), passes: 1})
 		}},
@@ -885,6 +903,9 @@ func newCIResultsGitHub(reset func() int64) *ciResultsGitHub {
 		strconv.Itoa(ciResultsScheduledRun): run(ciResultsScheduledRun, contracts.CIResultsPath, "schedule", "main", []any{}),
 	}
 	repo := "/repos/" + ciResultsRepo
+	g.mux.HandleFunc("GET "+repo, func(w http.ResponseWriter, _ *http.Request) {
+		encode(w, map[string]any{"id": 7100, "full_name": ciResultsRepo, "owner": map[string]any{"id": 71}})
+	})
 	g.mux.HandleFunc("GET "+repo+"/actions/workflows/{file}/runs", func(w http.ResponseWriter, r *http.Request) {
 		listed, total := []any{}, 0
 		if r.PathValue("file") == contracts.CIResultsPath {
@@ -944,8 +965,9 @@ func newCIResultsGitHub(reset func() int64) *ciResultsGitHub {
 
 // serve answers requests for ciResultsRepo and reports whether it answered.
 func (g *ciResultsGitHub) serve(w http.ResponseWriter, r *http.Request) bool {
+	repo := "/repos/" + ciResultsRepo
 	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_") ||
-		!strings.HasPrefix(r.URL.Path, "/repos/"+ciResultsRepo+"/") {
+		(r.URL.Path != repo && !strings.HasPrefix(r.URL.Path, repo+"/")) {
 		return false
 	}
 	g.mu.Lock()

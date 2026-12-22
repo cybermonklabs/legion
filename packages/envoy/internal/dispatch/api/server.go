@@ -2550,7 +2550,7 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // of the table in it, both versions' alike, with the route's "<method> <pattern>" and the mounted
 // route, which carries all three: its read class (routeRow.Read: a row's own, or a route file's
 // routeDecl.Read, which v1Route copies), whether a results token may call it
-// (apiRoute.ResultsScope, which the route file declares) and
+// (apiRoute.ResultsScope) and
 // whether an approve-only token may (apiRoute.ApproveOnly, which applyApprovePolicy stamps); and
 // GET /ws/live with its own name (liveSocketRoute) and the empty route (apiRoute{}), which
 // classes nothing as a read and states neither, nor CallerIntrospection, so the exception never
@@ -2701,7 +2701,7 @@ func resultsOnlyRequest(r *http.Request) bool {
 // the routes that state ResultsScope, in words, in the order routes() mounts them (by pattern and
 // then method), followed by the mounted caller-introspection routes (callerIntrospectionRefusalSuffix).
 // It is built once from the rows the server mounts (register), so it names every such route a
-// running Dispatch mounts, and no other. Only a route file states ResultsScope.
+// running Dispatch mounts, and no other.
 func resultsOnlyRefusal(routes []apiRoute) string {
 	var listed []string
 	for _, route := range routes {

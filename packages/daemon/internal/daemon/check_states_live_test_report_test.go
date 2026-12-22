@@ -124,7 +124,7 @@ func (r *statesProof) lateReport(issue *statesIssue) {
 
 	// The earlier inventory declares k3, but its evidence cannot pass k3 at H1.
 	from, atH1 := r.moveReportPull(issue, pull, h1)
-	r.requireReportEvent(issue, h1, from, "missing-report", "no", "test_not_run")
+	r.requireReportEvent(issue, h1, from, "missing-report", "no", "")
 	r.listener.stop()
 	defer r.listener.start()
 	r.awaitReportMarksDrained(issue)

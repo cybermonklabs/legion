@@ -81,6 +81,32 @@ func TestATestReportStoresItsAttemptAndMarksInOneTransaction(t *testing.T) {
 	requireReportEvents(t, r, []string{fmt.Sprintf("ACME-1:%d:%s:100:1:pull_request", accepted.ReportID, testReportCommit)})
 }
 
+func TestAGroupReportKeepsAValidBindingOutsideItsMembers(t *testing.T) {
+	t.Parallel()
+	r, marks := testReportStorageRig(t, 2)
+	marks.head(t, "acme/widgets", 70, testReportOtherCommit, "open", "ACME-1")
+	testReportVerification(t, r, "ACME-2", checkStatesBlock("k1",
+		ciCheckOrdinary+` branches="acme/widgets:feature/other"`, "The other branch passes its test."))
+	run := storageFixture("group")
+	run.Branch = "automation/merge-bot/report-test/1"
+	r.seedStaging(t, run, 70)
+	receipt := requireTestReport(t, r, run, reportTest("one", "ACME-2", "k1"))
+	if len(receipt.Refused) != 0 {
+		t.Fatalf("the staging inventory refused a valid check outside its members: %+v", receipt.Refused)
+	}
+	var branch string
+	if err := r.db.Pool.QueryRow(t.Context(), `select branch from test_report_bindings where report_id = $1 and issue_key = 'ACME-2'`,
+		receipt.ReportID).Scan(&branch); err != nil || branch != run.Branch {
+		t.Fatalf("binding records branch %q, want tested ref %q: %v", branch, run.Branch, err)
+	}
+	basis := testreport.Staging("acme/widgets", run.Commit, run.RunID, run.RunAttempt).
+		WithBranchScope(func(branch string) bool { return branch == "feature/other" })
+	answer, err := testreport.Decide(t.Context(), r.db.Pool, "ACME-2", "k1", 1, basis)
+	if err != nil || answer.State != "none" {
+		t.Fatalf("a report outside the check's branch scope decided it: %+v: %v", answer, err)
+	}
+}
+
 func TestAGroupReportMarksEachMembersIssue(t *testing.T) {
 	t.Parallel()
 	r, marks := testReportStorageRig(t, 3)

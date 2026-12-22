@@ -236,6 +236,24 @@ func TestAnUnrelatedAttemptAtTheSameCommitCannotDecideAnotherBasis(t *testing.T)
 	wantState(t, db, PullRequestHead(repo, merge), "pass")
 }
 
+func TestAStagingAttemptCannotPassByOmittingAnotherAttemptsDeclaration(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	first := Staging(repo, group, 10, 1)
+	second := Staging(repo, group, 10, 2)
+	insert(t, db, report(group, "group", 10, 1), binding(testA, "pass", revision))
+	wantState(t, db, first, "pass")
+	insert(t, db, report(group, "group", 10, 2), binding(testA, "pass", revision), binding(testB, "pass", revision))
+	if answer := wantState(t, db, first, "not_run"); answer.RunAttempt != 1 || !slices.Equal(answer.Tests, []Test{
+		{TestID: "//checks:a_test", Outcome: "pass", Revision: 18, Freshness: "fresh"},
+	}) {
+		t.Fatalf("answer = %+v; want attempt 1's single observation, without credit for attempt 2's test", answer)
+	}
+	if answer := wantState(t, db, second, "pass"); answer.RunAttempt != 2 || len(answer.Tests) != 2 {
+		t.Fatalf("answer = %+v; want attempt 2's two passing tests", answer)
+	}
+}
+
 func TestAnOldRevisionFailureDoesNotVetoACurrentPass(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -250,7 +268,7 @@ func TestAnOldRevisionFailureDoesNotVetoACurrentPass(t *testing.T) {
 	if len(answer.Observations) != 2 || !slices.Equal(answer.Observations[1].Tests, []Test{oldFailure}) {
 		t.Fatalf("observations = %+v; want the older failure retained", answer.Observations)
 	}
-	insert(t, db, report(merge, "group", 10, 2), binding(testB, "fail", revision))
+	insert(t, db, report(merge, "group", 10, 2), binding(testA, "fail", revision))
 	wantState(t, db, MainAt(repo, merge), "unknown")
 }
 
@@ -401,20 +419,33 @@ func TestAManualLabelsReportCannotAuthorizeMainButItsFailureCanVeto(t *testing.T
 	full := report(merge, "main", 20, 1)
 	full.DispatchMode = "full"
 	insert(t, db, full, binding(testA, "pass", revision))
-	answer = wantState(t, db, basis, "pass")
-	if answer.RunID != 20 || len(answer.Tests) != 1 || answer.Tests[0].TestID != testA {
-		t.Fatalf("answer = %+v; want the full report, not the newer labels-only report", answer)
+	answer = wantState(t, db, basis, "not_run")
+	if answer.RunID != 20 || !slices.Equal(answer.Tests, []Test{
+		{TestID: "//checks:a_test", Outcome: "pass", Revision: 18, Freshness: "fresh"},
+	}) {
+		t.Fatalf("answer = %+v; want the full report without credit for the other report's test", answer)
 	}
 	inventory, err := SelectDeclarations(t.Context(), db.Pool, issue, []Basis{basis})
 	if err != nil || !slices.Equal(inventory[block], []string{testA}) {
 		t.Fatalf("declarations = %v, %v; want the full report's test", inventory, err)
 	}
 
+	full = report(merge, "main", 21, 1)
+	full.DispatchMode = "full"
+	insert(t, db, full, binding(testA, "pass", revision), binding(testB, "pass", revision))
+	answer = wantState(t, db, basis, "pass")
+	if answer.RunID != 21 || !slices.Equal(answer.Tests, []Test{
+		{TestID: "//checks:a_test", Outcome: "pass", Revision: 18, Freshness: "fresh"},
+		{TestID: "//checks:b_test", Outcome: "pass", Revision: 18, Freshness: "fresh"},
+	}) {
+		t.Fatalf("answer = %+v; want both passing tests from full run 21", answer)
+	}
+
 	labels.RunAttempt++
 	labels.PayloadSHA256 = strings.Repeat("c", 64)
 	insert(t, db, labels, binding(testB, "fail", revision))
 	answer = wantState(t, db, basis, "unknown")
-	if answer.RunID != 20 || len(answer.Observations) != 3 || answer.Observations[0].State != "fail" {
+	if answer.RunID != 21 || len(answer.Observations) != 4 || answer.Observations[0].State != "fail" {
 		t.Fatalf("answer = %+v; want the full report vetoed by the labels-only failure", answer)
 	}
 }
