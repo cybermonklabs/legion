@@ -48,24 +48,27 @@ func raceConditionalClaim(t *testing.T, role, seed, winner, claimant string) (*R
 	t.Helper()
 	reg, _, _, _ := clockedColdRegistry(t)
 
-	if _, err := reg.SetRole(seed, "example-host", role, false); err != nil {
+	if _, _, err := reg.SetRole(seed, "example-host", role, false); err != nil {
 		t.Fatalf("seed %s's claim on %s: %v", seed, role, err)
 	}
 	read, err := reg.RoleClaim(context.Background(), role)
 	if err != nil {
 		t.Fatalf("read %s's claim: %v", role, err)
 	}
+	// Both claims below change the role's holder, which waits for the clock to pass the seed's
+	// epoch.
+	passHolderEpoch(t, reg, role)
 
 	racing := &racingUpdateKeyValue{KeyValue: reg.roleKV.Legacy()}
 	racing.beforeFirstUpdate = func() {
-		if _, err := reg.SetRole(winner, "example-host", role, false); err != nil {
+		if _, _, err := reg.SetRole(winner, "example-host", role, false); err != nil {
 			t.Errorf("the claim that wins the race: %v", err)
 		}
 	}
 	reg.roleKV = withTwin(racing, reg.roleKV)
 
 	required := read.Revision
-	_, err = reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+	_, _, err = reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
 		SessionID:        claimant,
 		MachineID:        "example-host",
 		ClientInstanceID: roleClaimInstance,
@@ -110,7 +113,7 @@ func TestAConditionalClaimThatLosesTheConditionalWriteIsAMismatchNotAStoreFailur
 
 // The same race whose winner names the claimant's own session. A claim with no precondition
 // reads that as its own concurrent success where the winner names its process too
-// (TestSetRoleSoftTreatsSameProcessCASConflictAsConcurrentSuccess); a conditional one is still
+// (TestAClaimWhoseWriteFailedIsSuccessOnlyForTheClaimantsOwnProcess); a conditional one is still
 // refused, whichever process won, because the revision its caller sequenced on is gone. The
 // session now holds the role, so its record keeps the role's topic.
 func TestAConditionalClaimLostToAClaimOfItsOwnSessionIsStillAMismatch(t *testing.T) {
