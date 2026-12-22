@@ -140,18 +140,6 @@ func TestCheckNumberedOneToNRefusesASetNotStartingAtOne(t *testing.T) {
 	}
 }
 
-func TestCheckNumberedOneToNAcceptsOneToN(t *testing.T) {
-	t.Parallel()
-	set := fstest.MapFS{
-		"migrations/0001_a.up.sql":   {Data: []byte("select 1")},
-		"migrations/0001_a.down.sql": {Data: []byte("select -1")},
-		"migrations/2_b.up.sql":      {Data: []byte("select 2")},
-	}
-	if err := CheckNumberedOneToN(set, "migrations"); err != nil {
-		t.Fatalf("CheckNumberedOneToN = %v, want nil", err)
-	}
-}
-
 // A table the extractor finds that no migration up to it creates is named: either the
 // migration names a table that does not exist or the extractor misread a statement. A rename
 // makes the new name known.

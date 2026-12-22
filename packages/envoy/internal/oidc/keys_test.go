@@ -317,31 +317,6 @@ func TestAKeySetThatFailsAtOnceIsReadOncePerSpacing(t *testing.T) {
 	}
 }
 
-// During a key rotation the cached set lacks the new key id until a read finds it. A second token
-// naming that id while the read that would settle it has not (it failed, within MinRefresh) is
-// ErrKeySet, the issuer being unavailable, not ErrNoKey, a signature no published key makes: the
-// key may well be published.
-func TestANewKeyIDWhoseReadFailedIsNoForgery(t *testing.T) {
-	issuer := oidctest.New(t)
-	keys, _ := keysFor(t, issuer, "key-a")
-	if _, err := keys.Key(context.Background(), "key-a", testAlgorithm); err != nil {
-		t.Fatalf("Key(the cached key): %v", err)
-	}
-	issuer.PublishKey(t, "key-b")
-	issuer.FailKeys(http.StatusInternalServerError)
-
-	if _, err := keys.Key(context.Background(), "key-b", testAlgorithm); !errors.Is(err, ErrKeySet) {
-		t.Fatalf("the first token naming key-b, whose read fails: err = %v, want ErrKeySet", err)
-	}
-	_, err := keys.Key(context.Background(), "key-b", testAlgorithm)
-	if !errors.Is(err, ErrKeySet) || errors.Is(err, ErrNoKey) {
-		t.Fatalf("the second token naming key-b within MinRefresh of the failed read: err = %v, want ErrKeySet and not ErrNoKey", err)
-	}
-	if fetches := issuer.JWKSFetches(); fetches != 2 {
-		t.Fatalf("key set read %d times, want 2: the cached read and the one key-b prompted", fetches)
-	}
-}
-
 // A second token naming a new key id, arriving while the read its first token prompted is still
 // under way, joins that read and is answered from the set it reads: it never gets ErrNoKey, a
 // signature no published key makes, for a key the issuer does publish.

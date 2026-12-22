@@ -97,7 +97,7 @@ const (
 	// judged again once, so each repository stores what this build computes. A stamped build is a
 	// new identity at each release on its own (Evaluator.Build); an unstamped one, a test's or a
 	// build from a changed checkout, has only this and conflicts.MethodVersion to tell it apart.
-	verdictRules = 20
+	verdictRules = 21
 )
 
 // A settling read must start after the last moment a write is sent and GitHub's work on it ends,
@@ -116,6 +116,8 @@ type Evaluator struct {
 	GitHub *githubapp.Client
 	Worker *conflicts.Client
 	Repos  []string
+	// ClaimRepos uses explicit issue claims for decision journal rows in these repositories.
+	ClaimRepos []string
 	// QueueCaps is each repository's queue cap, applied to each snapshot Load answers before it is
 	// judged (QueueCaps.Apply): the setting's value, so a change of it changes the next pass's
 	// verdicts.
@@ -268,7 +270,7 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	next := e.clock().Now().Add(PassInterval)
 	// The changes Dispatch recorded since the last pass become journal rows before any repository
 	// reads its undecided rows, so this pass decides them.
-	if _, err := lease.Exec(ctx, `select merge_window_journal_dispatch_changes()`); err != nil {
+	if _, err := lease.Exec(ctx, `select merge_window_journal_claimed_dispatch_changes($1::text[])`, e.ClaimRepos); err != nil {
 		e.log().Error("dispatch: merge window: journal Dispatch's recorded changes", "error", err)
 	}
 	reads := publicationReadBudget{remaining: publicationReadsPerPass}
