@@ -343,8 +343,12 @@ func TestKeyedReversalChecksTheRelationshipsOfItsHeldRows(t *testing.T) {
 			}
 			requireCommandStatus(t, "the source issue is still visible", dispatchRequest(
 				t, w.alice, http.MethodGet, "/api/v2/issues/"+public, nil, ""), http.StatusOK)
-			requireCommandStatus(t, "the other issue is now hidden", dispatchRequest(
-				t, w.alice, http.MethodGet, "/api/v2/issues/"+private, nil, ""), http.StatusNotFound)
+			hidden := dispatchRequest(t, w.alice, http.MethodGet, path+"/plan", nil, "")
+			requireCommandStatus(t, "the live plan refuses its hidden target", hidden, http.StatusNotFound)
+			if code, _ := refusalOf(t, hidden); code != apicode.GoingPlanNotFound.Name() ||
+				bytes.Contains(hidden.Body.Bytes(), []byte(private)) {
+				t.Fatalf("the live plan did not hide the private target: %s", hidden.Body)
+			}
 			repeat := send()
 			requireCommandStatus(t, "replay after the private target became hidden", repeat, tc.want)
 			if tc.want == http.StatusNotFound {
