@@ -419,7 +419,9 @@ func TestWorkingCopyStartsOnceTheRefusalsBookmarkSavesTheWork(t *testing.T) {
 		if saved := v.commitAt(t, ws, name); saved != work {
 			t.Fatalf("after the %s start bookmark %s stands on %s, want the work %s", round, name, saved, work)
 		}
-		if body := v.runner(t).Out(v.root, v.realJJ, "file", "show", "-r", name, "left.txt", "--ignore-working-copy", "-R", ws); body != written {
+		// root: names the file from the workspace's root: the helper runs in the volume's root,
+		// outside the workspace, where a bare left.txt names no path of the repository.
+		if body := v.runner(t).Out(v.root, v.realJJ, "file", "show", "-r", name, `root:"left.txt"`, "--ignore-working-copy", "-R", ws); body != written {
 			t.Fatalf("after the %s start left.txt at bookmark %s reads %q, want %q as it was written", round, name, body, written)
 		}
 		if parent := v.commitAt(t, ws, name+"-"); parent != head {
