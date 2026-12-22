@@ -33,6 +33,8 @@ create table recoveries (
 );
 create trigger recoveries_tree_fence after insert or update or delete on recoveries
   for each row execute function legion_tree_fence('claim', 'claim');
+create trigger recoveries_truncate_fence before truncate on recoveries
+  for each statement execute function legion_tree_fence();
 alter table claims add column provider_error_at timestamptz, add column clean_turn_at timestamptz;
 alter table slots add column recovery_restart bigint not null default 0 check (recovery_restart >= 0);
 

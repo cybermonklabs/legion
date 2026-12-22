@@ -52,7 +52,7 @@ var everyFactType = []intake.Fact{
 	intake.WorkerSilent{}, intake.WorkerBackgroundStalled{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{},
 	intake.ControllerTick{}, intake.EntrySweep{}, intake.LingerDeadline{}, intake.OwedPass{}, intake.ProjectResumed{},
 	intake.SignalDeadline{}, intake.P0BoundChanged{}, intake.ControllerMemoryGuardKill{}, intake.DaemonBooted{},
-	intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{}, intake.ProjectUpdated{}, intake.ForeignIssue{},
+	intake.OwnersAcceptanceRepair{}, intake.ProjectUpdated{}, intake.ForeignIssue{},
 	intake.RankDecisionRead{}, intake.RankExpired{}, intake.BasePush{}, intake.WaitDeclared{}, intake.WaitNews{}, intake.WaitDue{},
 }
 
@@ -172,7 +172,7 @@ func guardRuntime(t *testing.T, pool *store.Pool) *workflowRuntime {
 	st.Pool().UseProject(cfg.Project)
 	tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
 	w, err := openWorkflow(ctx, cfg, st, stateTestRun, "project-id", sharedScratchBroker().daemonTransport(cfg.Project, nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
-		appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, coredaemon.Limits{})
+		appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, coredaemon.Limits{}, record.RecoveryStops{})
 	if err != nil {
 		t.Fatalf("open the workflow: %v", err)
 	}

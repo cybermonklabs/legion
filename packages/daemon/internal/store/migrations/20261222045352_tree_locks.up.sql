@@ -90,7 +90,14 @@
 -- end $$;
 -- drop trigger production_checks_tree_fence on production_checks;
 -- create trigger production_checks_tree_fence after insert or update or delete on production_checks for each row execute function legion_tree_fence('tree', 'tree');
--- create trigger listener_reports_tree_fence after insert or update or delete on listener_reports for each row execute function legion_tree_fence('exclusive');
+-- do $listener_fence$
+-- begin
+--   if to_regclass('listener_reports') is not null
+--       or not exists (select 1 from schema_version where version = 20261222043457) then
+--     create trigger listener_reports_tree_fence after insert or update or delete on listener_reports
+--       for each row execute function legion_tree_fence('exclusive');
+--   end if;
+-- end $listener_fence$;
 -- delete from schema_version where version = 20261222045352;
 -- commit;
 drop function legion_take_trees(text, text[], text[], text[], text[], int[], text[], text[], text[]);
@@ -270,5 +277,12 @@ end $$;
 drop trigger production_checks_tree_fence on production_checks;
 create trigger production_checks_tree_fence after insert or update or delete on production_checks for each row execute function legion_tree_fence('issue', 'issue');
 
--- The listener report is written alone by a greatest() upsert and read without a barrier.
-drop trigger listener_reports_tree_fence on listener_reports;
+-- The listener report is written outside the barrier. Its row fence goes away;
+-- keep its truncate fence. Idle-release removal may already have dropped it.
+do $listener_fence$
+begin
+  if to_regclass('listener_reports') is not null
+      or not exists (select 1 from schema_version where version = 20261222043457) then
+    drop trigger listener_reports_tree_fence on listener_reports;
+  end if;
+end $listener_fence$;
