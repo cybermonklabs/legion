@@ -55,7 +55,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 					merge = PullRequestKey{Repo: pr.Repo, Number: pr.Number}
 				}
 				st.applyOnMain(at, ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-					Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked, mainHead(t, pr), merge)
+					Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}, ended, worked, mainHead(t, pr), merge)
 			} else {
 				st.endHold(ti, settledPullRequestWords(t.ID, row.Commit, pr), worked)
 			}
@@ -67,7 +67,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 			entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
 			ended, worked := endingOf(s, t, stands, row, entry)
 			st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-				Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
+				Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}, ended, worked)
 		}
 	case p.Tells && pr.State == PullRequestOpen:
 		st.tellPullRequestAtAnotherHead(t, stands, row, pr)

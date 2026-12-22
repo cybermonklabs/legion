@@ -39,7 +39,7 @@ func TestATaskStartsAfterItsNeedsMergeUnlessItAttestsIt(t *testing.T) {
 			}, Tasks: []record.PlanTask{
 				{Task: "a", Merges: true, State: tc.state, StepWait: tc.wait, PassedHead: "a1", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
 				{Task: "b", Needs: []string{"a"}, State: record.TaskWaiting},
-				{Task: "t", Needs: []string{"a"}, State: record.TaskWaiting},
+				{Task: "t", Needs: []string{"a"}, Attests: []string{"a"}, State: record.TaskWaiting},
 			}}
 			for _, task := range []struct {
 				id    string

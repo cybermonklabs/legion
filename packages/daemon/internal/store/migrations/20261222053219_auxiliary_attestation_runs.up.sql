@@ -1,7 +1,9 @@
 -- The earlier release reads extra runs as ordinary runs. Finish the affected
--- issue generations and drain extra starts before rolling back. Run the guard
--- with the daemon stopped. Keep the nullable column and recorded runs.
+-- issue generations and drain extra starts before rolling back. Stop every daemon
+-- that shares this database before running the way back. The guard runs before
+-- the column and migration record are removed. Completed run rows stay.
 --
+-- begin;
 -- do $$
 -- begin
 --   if not exists (select 1 from schema_version where version = 20261222053219) then
@@ -16,4 +18,7 @@
 --     raise exception 'finish the affected issue generations and drain extra attestation starts before rolling back';
 --   end if;
 -- end $$;
+-- alter table if exists step_starts drop column if exists auxiliary_read;
+-- delete from schema_version where version = 20261222053219;
+-- commit;
 alter table step_starts add column auxiliary_read jsonb;

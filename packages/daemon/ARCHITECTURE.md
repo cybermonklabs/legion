@@ -24,9 +24,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - Every fact applies through `intake.ApplyFact`, which commits the event's processed mark with the workflow's changes before the message is acknowledged: delivery is at-least-once and unordered across topics.
   A first-seen fact that is unspent, or a refused production-check report, leaves no mark, so a later delivery is judged again.
 
-- Facts apply one at a time under one lock, not one per tree: admission's promotion writes another tree's records, so per-tree locks would need cross-tree ordering and could deadlock.
+- Facts still apply one at a time: admission can write records of a different tree.
+  The runner takes the pool's fact gate before it borrows a connection, then takes the exclusive project barrier before any other database lock in that transaction.
+  The exclusive barrier also takes the older database-wide lock, so daemons of different releases still exclude each other during an upgrade.
 
-- `internal/issuelock` is taken before the fact lock and never while it is held: an acceptance holds its issue's lock while its fact waits for the fact lock.
+- `internal/issuelock` is taken before the project barrier every fact applies under (`internal/treelock`, through `store.TransactScoped`) and never while that barrier is held: an acceptance holds its issue's lock while its fact waits for the barrier.
 
 - One daemon serves a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   A second daemon on one state directory would take over the worker-stream socket, and `internal/issuelock` locks only within one process.
@@ -106,6 +108,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A need that merges by itself is the exception (`record.StoredPlan.PassedFor`, `JoinOf`): a task that attests it starts once its last step passed, also while it waits at its merge's gate, and any other task starts only after that merge, from the default branch, which holds it, never from the need's own branch, which GitHub may have deleted.
   A testing or review step attests its own task when it follows that task's last implementation step. It also attests each other task with an implementation step listed in its task's `attests`.
   A need alone adds no wait for an attester.
+  The workflow refuses a plan whose `attests` names no task of the plan, a task of another issue, or a task the listing task does not need.
   A failed attestation sends back only the inputs it names, then the attester joins their corrected work again.
 
 - At its first start, a task takes `legion/<KEY>.<task slug>`. The task `default` takes `legion/<KEY>` unless another task keeps it, in which case it takes `legion/<KEY>.default`. An assigned branch stays with its task.

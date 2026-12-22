@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // ownersLine is the line of the owner's plan seedOwnersPlan writes: an implementer, a reviewer,
@@ -310,7 +311,7 @@ func TestABackwardMoveReachesOnlyThePhasesOfTheTasksLine(t *testing.T) {
 	}
 	back := func(to phase.Phase) intake.Result {
 		t.Helper()
-		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "back-to-"+string(to),
+		result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "back-to-"+string(to),
 			intake.BackwardMove{Issue: root.Key, Requester: claim.RoleReviewer, To: to, Reason: "probe"}, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("the move back to %s: %v", to, err)
@@ -359,7 +360,7 @@ func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	stands(record.TaskPlace{Kind: record.PlaceStep, Position: 3}, phase.Testing)
 
-	result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "tester-back-to-reviewing",
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "tester-back-to-reviewing",
 		intake.BackwardMove{Issue: root.Key, Requester: claim.RoleTester, To: phase.Reviewing, Reason: "the review missed a case"}, engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("the tester's move back to reviewing: %v", err)
@@ -377,7 +378,7 @@ func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
 	todays := migratedPool(t)
 	today := stepRoot(t, todays, phase.Testing)
 	seedAt(t, todays, today, phase.Testing)
-	result, err = intake.ApplyFact(t.Context(), countedFixturePool(todays), "api", "tester-back-to-reviewing",
+	result, err = intake.ApplyFact(t.Context(), testpg.ForProject(todays), "api", "tester-back-to-reviewing",
 		intake.BackwardMove{Issue: today.Key, Requester: claim.RoleTester, To: phase.Reviewing, Reason: "the review missed a case"}, engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("the tester's move back to reviewing on today's plan: %v", err)
