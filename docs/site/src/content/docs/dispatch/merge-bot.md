@@ -189,14 +189,12 @@ pull request's stored open head, and a check whose `ci_repo` Dispatch cannot rea
 still keep the pull request out. The interim ends for an issue once any of its checks names
 branches. The results routes still answer such a check.
 
-In stage and land mode the issue's design gate is a readiness fact as well, until main's ruleset
-requires `Legion verification`: that check carries the gate once it is required, and the bot then
-reads no gate of its own. Until then the bot reads the verdict the issue's Legion daemon published
-when it builds a group, when a staging run ends and before each merge. A head whose gate
-does not read open stays out of the group as `design_gate_not_open`, so the next staging leaves it
-out rather than testing the same group again. A gate with no publication, a publication from a
-daemon older than the verdict, or an unknown verdict holds the head too; a gate read that fails
-leaves the issue's facts not read, which holds the head as well.
+In stage, drain and land mode the bot reads the design gate only for a Legion pull request.
+The bot reads the gate even when the ruleset requires `Legion verification` or `Dispatch verification`.
+The bot reads the published verdict when it builds a group, when a staging run ends and before
+each merge. A head whose required gate does not read open stays out of the group as
+`design_gate_not_open`. An absent or unknown publication holds the head too. If the
+bot cannot read the gate, it leaves the issue's facts unread and holds the head.
 Dispatch stores a publication's `open` only from the issue's Legion daemon's own broker token (it
 holds `legion-status` and proves the daemon's session), and stores any other publication as
 absent, a shared token that names the daemon's session included.
