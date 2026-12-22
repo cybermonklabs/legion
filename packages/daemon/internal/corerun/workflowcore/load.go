@@ -546,6 +546,9 @@ func (c Core) rows(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 	if err != nil {
 		return nil, err
 	}
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
+		q.phaseRows = phases
+	}
 	signOffs, err := record.SignOffsOf(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, err

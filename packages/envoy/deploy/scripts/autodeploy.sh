@@ -456,15 +456,34 @@ schema_label() {
   fi
 }
 
+# newest_published_main prints the newest of origin main's last 30 commits that has a published
+# image. Its caller reads it in a command substitution, so it logs why it prints none on file
+# descriptor 3.
 newest_published_main() {
-  local sha
-  jj -R "$REPO" git fetch >/dev/null 2>&1
+  local tip sha fetched
+  # jj's fetch writes to standard error even when nothing changed, so what it wrote is logged
+  # only when it failed, on the stop line itself.
+  if ! fetched=$(jj -R "$REPO" git fetch 2>&1 >/dev/null); then
+    log "could not fetch origin: ${fetched//$'\n'/ }; not deploying" >&3
+    return 1
+  fi
+  # A bookmark in conflict with a deletion can report just one added commit.
+  if ! tip=$(jj --ignore-working-copy -R "$REPO" bookmark list --all-remotes 'exact:main' \
+    -T 'if(remote == "origin" && present && !conflict, added_targets.map(|c| c.commit_id()).join("\n") ++ "\n")'); then
+    log "could not read origin's main bookmark; not deploying" >&3
+    return 1
+  fi
+  if [[ ! "$tip" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    log "origin's main bookmark has no single unconflicted tip; not deploying" >&3
+    return 1
+  fi
   while IFS= read -r sha; do
     if timeout 60 docker manifest inspect "$IMAGE:$sha" >/dev/null 2>&1; then
       printf '%s\n' "$sha"
       return 0
     fi
-  done < <(jj -R "$REPO" log -r 'ancestors(main@origin, 30)' --no-graph -T 'commit_id ++ "\n"')
+  done < <(jj --ignore-working-copy -R "$REPO" log -r "ancestors(commit_id(\"$tip\"), 30)" --no-graph -T 'commit_id ++ "\n"')
+  log "no published image among the last 30 main commits" >&3
   return 1
 }
 
@@ -698,8 +717,6 @@ run_once() {
       log "main has a newer published image: $sha (deployed $deployed)"
       deploy "$sha" "$deployed" "${recorded#=}"
     fi
-  else
-    log "no published image among the last 30 main commits"
   fi
 }
 

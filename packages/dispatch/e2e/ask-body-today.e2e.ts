@@ -1378,6 +1378,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const paths = getPaths(traffic);
   const issue = `/api/v1/issues/${data.key}`;
   const api = "/api/v1";
+  const referenceReads = `${api}/reference-reads`;
   const specArtifact = `${api}/artifacts/${data.specArtifactId}`;
   const picture = `${issue}/artifacts/${data.pictureSlug}/versions/1`;
   const askRead = (id: string) => `${api}/asks/${id}`;
@@ -1420,12 +1421,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       data.asks.approval.id,
     ].map(askRead)
   );
-  const replyPaneReads = new Set([
-    askRead(data.records.thread),
-    issue,
-    `${issue}/comments`,
-    `${issue}/messages`,
-  ]);
+  const replyPaneReads = new Set([askRead(data.records.thread), issue, `${issue}/messages`]);
+  const commentThreadRead = `${api}/comments/${data.threads.comment}`;
   const inbox =
     surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
   const done = surface.startsWith("Done");
@@ -1448,7 +1445,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     // Main sends the reads a text's references make in one request, a `read` for each
     // (`/api/v1/reference-reads`), so a batch is a read of this surface where each read it names
     // is one.
-    if (sent.pathname === `${api}/reference-reads`) {
+    if (sent.pathname === referenceReads) {
       const reads = sent.searchParams.getAll("read");
       return reads.length > 0 && reads.every((read) => allowed(read));
     }
@@ -1473,6 +1470,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       if (surface === "Inbox drawer") {
         // This drawer opens over Agents, whose groups read the sessions' ask counts.
         if (path === `${api}/me/asks/by-session`) return true;
+        // The comment card reads its seeded thread, not all comments on the issue.
+        if (path === commentThreadRead) return true;
         return replyPaneReads.has(path) || askReads.has(path) || path === picture;
       }
       return false;
@@ -1528,6 +1527,20 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     paths.filter((path) => !allowed(path)),
     `${surface} sent reads absent on main`
   ).toEqual([]);
+  if (surface === "Inbox drawer") {
+    // Each batch member is served as its own read; preserve repeats and the request that carried it.
+    const threadReads = traffic.requests.flatMap(({ method, path }) => {
+      if (method !== "GET") return [];
+      if (path === commentThreadRead) return [path];
+      const sent = new URL(path, "http://ask-body.test");
+      if (sent.pathname !== referenceReads) return [];
+      return sent.searchParams
+        .getAll("read")
+        .flatMap((read) => (read === commentThreadRead ? [path] : []));
+    });
+    expect(threadReads, "the drawer reads the seeded comment thread exactly once").toHaveLength(1);
+    expect(threadReads[0], "the drawer reads its comment thread directly").toBe(commentThreadRead);
+  }
   // R21: a list of decision cards reads the first lines of the statements its decisions shaped
   // in one batch, so a surface that draws one sends that read at most once on its load, naming
   // them all and never one alone, and a surface that draws no decision card sends none. Every
