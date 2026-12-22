@@ -850,41 +850,53 @@ async function settings() {
   );
   need(token, "settings-real-token-prerequisite");
   await page.goto("/settings");
-  const createBox = page.getByRole("checkbox", {
+  const editButton = page.getByRole("button", { name: "Edit Settings preservation", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Edit Settings preservation", exact: true });
+  const createBox = dialog.getByRole("checkbox", {
     name: "Create issues (Settings preservation)",
     exact: true,
   });
   const personName = "Act as you (Settings preservation)";
-  await page
+  // The Scopes group holds the boxes alone: the dialog's token prefix line stays out of the image.
+  const scopeGroup = dialog.getByRole("group", { name: "Scopes", exact: true });
+  await editButton.click();
+  await dialog
     .getByRole("checkbox", {
       name: "Create issues (Settings preservation)",
       exact: true,
       checked: true,
     })
     .waitFor();
-  await page.getByRole("checkbox", { name: personName, exact: true, checked: false }).waitFor();
-  const cell = page.getByRole("cell").filter({ has: createBox });
-  await screenshot("settings-before", cell);
+  await dialog.getByRole("checkbox", { name: personName, exact: true, checked: false }).waitFor();
+  await screenshot("settings-before", scopeGroup);
   for (const [ticked, expected, name] of [
     [true, ["person", "issue-create"], "tick-person"],
     [false, ["issue-create"], "untick-person"],
   ] as const) {
+    // The boxes hold a draft of the whole set: a person's real click changes the draft only, and
+    // Save sends it.
+    await dialog.getByRole("checkbox", { name: personName, exact: true, checked: !ticked }).click();
+    await dialog
+      .getByRole("checkbox", { name: personName, exact: true, checked: ticked })
+      .waitFor();
     const response = page.waitForResponse(
       (answer) =>
         new URL(answer.url()).pathname === `/api/v1/me/agent-tokens/${token.id}` &&
         answer.request().method() === "PATCH"
     );
-    // The box is controlled by the saved token: it shows the new state only once the PATCH
-    // answers, so the click is a person's real click and the wait below reads the saved state.
-    await page.getByRole("checkbox", { name: personName, exact: true, checked: !ticked }).click();
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
     const answered = await response;
     const data: unknown = await answered.json();
     await capture(data);
     const sent = z.object({ scopes: z.array(z.string()) }).parse(answered.request().postDataJSON());
     const parsed = tokenSchema.safeParse(data);
-    await page
+    // A saved change closes the dialog. Reopened, its boxes start from the token the list read
+    // back from the answer, so the reads below see the saved set rather than the draft.
+    await dialog.waitFor({ state: "hidden" });
+    await editButton.click();
+    await dialog
       .getByRole("checkbox", { name: personName, exact: true, checked: ticked })
-      .and(page.locator(':not([aria-disabled="true"])'))
+      .and(dialog.locator(':not([aria-disabled="true"])'))
       .waitFor();
     const stillChosen = await createBox.isChecked();
     record(
@@ -906,8 +918,10 @@ async function settings() {
       data,
       challenge: "",
     });
-    await screenshot(`settings-${name}`, cell);
+    await screenshot(`settings-${name}`, scopeGroup);
   }
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
   await whoami("settings-final-issue-create-only-whoami", token.token, ["issue-create"]);
   for (const version of ["v1", "v2"])
     await create(

@@ -478,8 +478,9 @@ func installationsOf(lines []map[string]any) []string {
 // afresh, and each installation's repository is listed once and remembered. A last case reads one
 // pass over two installations whose resets differ: only the line of the one in the last minute
 // before a reset of its own says before_reset.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestRateReadingIsOneJSONLine(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	start := time.Now().Truncate(time.Second)
 	github, base := newRateReadingGitHub(t, start.Add(70*time.Second), start.Add(time.Hour),
 		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreUsed: 120, coreLimit: 5000, graphQLUsed: 40, graphQLLimit: 5000,
@@ -489,12 +490,13 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 		rateInstallation{id: 103, owner: "example-user", repository: "example-user/tools", failure: mintRefused,
 			permissions: map[string]string{"metadata": "read"}},
 	)
-	counter := githubrate.NewCounter()
+	var warnings logtest.Buffer
+	counter := newDispatchGitHubCounter(&warnings)
 
 	// Another client of the same process, as the API's and the CI reconcile's are, counting into
 	// the one Counter: it mints the first installation's token and spends it.
 	other := rateReadingClient(t, base, githubapp.WithRateCounter(counter))
-	token, err := other.Token(t.Context(), 101)
+	token, err := other.Token(githubrate.WithCaller(t.Context(), "api"), 101)
 	if err != nil {
 		t.Fatalf("mint installation 101's token: %v", err)
 	}
@@ -503,6 +505,21 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 	}
 	if _, status, _, err := other.GraphQL(t.Context(), token, "query { viewer { login } }", nil); err != nil || status != http.StatusOK {
 		t.Fatalf("query as no caller: status %d, %v", status, err)
+	}
+	var warning struct {
+		Level        string   `json:"level"`
+		Message      string   `json:"msg"`
+		Method       string   `json:"method"`
+		Path         string   `json:"path"`
+		Installation string   `json:"installation"`
+		Stack        []string `json:"stack"`
+	}
+	if err := json.Unmarshal([]byte(warnings.String()), &warning); err != nil {
+		t.Fatalf("decode the untagged GitHub warning as one JSON record: %v: %q", err, warnings.String())
+	}
+	if warning.Level != "WARN" || warning.Message != githubrate.UntaggedMsg || warning.Method != http.MethodPost ||
+		warning.Path != "/graphql" || warning.Installation != "101" || len(warning.Stack) == 0 {
+		t.Fatalf("untagged GitHub warning did not identify the query: %+v", warning)
 	}
 
 	client := rateReadingClient(t, base, githubapp.WithRateCounter(counter))

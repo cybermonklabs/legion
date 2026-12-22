@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A backward move between two phases that show the same Dispatch status writes no status row, so
@@ -103,7 +104,7 @@ func TestABackwardMoveWhosePostDispatchWouldRefuseIsRefused(t *testing.T) {
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "backward", Phase: phase.Testing, Generation: 1, Status: PhaseStatus(phase.Testing), Rank: "U"}, phase.Testing)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
-			result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "backward", intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleTester, To: phase.Planning, Reason: tc.reason}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+			result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "backward", intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleTester, To: phase.Planning, Reason: tc.reason}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 			if err != nil || refusalCode(result) != tc.code {
 				t.Fatalf("the move = %+v, %v; want %s", result.Refusal, err, tc.code)
 			}

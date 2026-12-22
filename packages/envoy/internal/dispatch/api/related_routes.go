@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -66,7 +65,7 @@ func (s *server) getRelated(w http.ResponseWriter, r *http.Request) {
 		ExcludeIssues: query["exclude_issues"],
 		KeywordsOnly:  keywordsOnly,
 	}
-	if length := itemblocks.Units16(request.checkText()); length > contracts.SearchQueryMax {
+	if length := text.Units16(request.checkText()); length > contracts.SearchQueryMax {
 		tooLong := capExceededError("title and text", length, contracts.SearchQueryMax)
 		writeError(w, r, tooLong.code, tooLong.message+"; send a longer text with POST")
 		return
@@ -89,7 +88,7 @@ func (s *server) postRelated(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if length := itemblocks.Units16(request.Title); length > contracts.IssueTitleMax {
+	if length := text.Units16(request.Title); length > contracts.IssueTitleMax {
 		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
 		return
 	}
@@ -146,6 +145,7 @@ func (s *server) answerRelated(w http.ResponseWriter, r *http.Request, request r
 		excludeIssues: excluded,
 		keywordsOnly:  request.KeywordsOnly,
 		question:      question,
+		trees:         wantsDisplayTrees(r),
 		viewer:        fixedRelatedViewer(viewer),
 	})
 	WriteJSON(w, http.StatusOK, suggestions)
@@ -159,7 +159,7 @@ func (s *server) requireProjectIssue(r *http.Request, project, key string) error
 	}
 	var issueProject string
 	err := s.deps.Store.Pool.QueryRow(r.Context(), `select project_key from issues where key = $1`, key).Scan(&issueProject)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && issueProject != project && !projectSeen(r.Context())(issueProject) {
 		return errorf(apicode.ExcludeIssueInput, "exclude_issue issue %s not found", key)
 	}
 	if err != nil {

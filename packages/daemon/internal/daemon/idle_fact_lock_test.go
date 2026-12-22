@@ -90,7 +90,7 @@ func endsUnderTheFactLock(t *testing.T, pool *store.Pool, pass func()) {
 	case <-done:
 	case <-time.After(testwait.Bounded(t, 30*time.Second, time.Second)):
 		_ = fact.Rollback(context.Background())
-		<-done
+		testwait.Receive(t, "the pass to end once the fact lock is let go", done)
 		t.Fatal("the pass did not end while another transaction held the fact lock")
 	}
 	if err := fact.Rollback(context.Background()); err != nil {

@@ -1,9 +1,9 @@
 package api
 
 // status_change.go is POST /api/v1/issues/{key}/status-change and the status-change form of PATCH
-// /api/v2/issues/{key} (a body carrying include_children, unlink_children or dry_run): a status
-// change of one issue that names, with an option, what happens to the open issues under it, so
-// that no closed issue keeps an open issue below it (R24, parent_status_rule.go).
+// /api/v2/issues/{key} (a body carrying include_children, unlink_children, include_parent or
+// dry_run set to true): a status change of one issue that can also name what happens to the open
+// issues under it so that no closed issue keeps an open issue below it (R24, parent_status_rule.go).
 //
 // The call is a sequence of single-issue writes, each one the PATCH's own write (writeIssue) in a
 // transaction of its own, in an order where every write keeps the rule: the unlinks of
@@ -48,7 +48,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -448,7 +447,7 @@ func (s *server) planStatusChangeUnderLocks(
 	callerProject := writer.callerProject
 	var credential access.Credential
 	if callerProject != "" {
-		credential = access.Credential{Listed: []string{callerProject}}
+		credential = listedCredential(ctx, callerProject)
 		project, private, err := issueProject(ctx, tx, key)
 		if err != nil {
 			return statusChangePlan{}, nil, err
@@ -493,9 +492,13 @@ func (s *server) planStatusChangeUnderLocks(
 	// (statusChangeRead.leftOut). The call does not move or unlink those issues, and neither its
 	// answer nor its dry run names them. The parent status rule still judges each issue below an
 	// issue that the plan closes, a left-out issue included (parentStatusConflictOf reads it as it
-	// stands).
+	// stands). A caller whose viewer does not see every row (viewerHidesRows) is held the same way
+	// to the projects it sees, whatever its credential names, so a cascade neither moves nor names
+	// an issue of a project it does not see.
+	viewer, _ := viewerFrom(ctx)
+	hides := viewerHidesRows(ctx)
 	var keys []string
-	if callerProject != "" {
+	if callerProject != "" || hides {
 		keys = again.walked()
 	} else {
 		keys = make([]string, 0, len(steps))
@@ -508,10 +511,11 @@ func (s *server) planStatusChangeUnderLocks(
 		return statusChangePlan{}, nil, err
 	}
 	var leftOut map[string]bool
-	if callerProject != "" {
+	if callerProject != "" || hides {
 		leftOut = again.leftOut(func(key string) bool {
 			row := rows[key]
-			return !access.CredentialCovers(credential, row.project, row.private)
+			return callerProject != "" && !access.CredentialCovers(credential, row.project, row.private) ||
+				hides && !slices.Contains(viewer.Sees, row.project)
 		})
 	}
 	writes := issueWritePlan{steps: make([]issueWriteStep, 0, len(steps))}
@@ -627,7 +631,7 @@ func (run *statusChangeRun) steps(ctx context.Context, steps []statusChangeStep)
 			}
 		}
 		ran = append(ran, answeredStatusChangeEntry(written.issue, written.previousLastSeq))
-		ran = written.reopenedAbove.appendEntries(ran, run.writer.callerProject, nil)
+		ran = written.reopenedAbove.appendEntries(ctx, ran, run.writer.callerProject, nil)
 		if written.moved != nil {
 			run.moved = append(run.moved, *written.moved)
 		}
@@ -773,7 +777,7 @@ func (run *statusChangeRun) namedComment() string {
 			options = append(options, move.Option)
 		}
 	}
-	room := itemblocks.Units16("\n" + movesLeftOutLine(len(moves)))
+	room := text.Units16("\n" + movesLeftOutLine(len(moves)))
 	var lines strings.Builder
 	units, left := 0, 0
 	for index, move := range moves {
@@ -782,7 +786,7 @@ func (run *statusChangeRun) namedComment() string {
 		if index < len(moves)-1 {
 			bound -= room
 		}
-		if units += itemblocks.Units16(line); units > bound {
+		if units += text.Units16(line); units > bound {
 			left = len(moves) - index
 			break
 		}

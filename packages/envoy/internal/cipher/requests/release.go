@@ -49,9 +49,9 @@ const MintMessage = "broker: a token was minted for a call"
 
 // mintedFrom is what a release minted a value from, as its MintMessage lines name it: the GitHub
 // App's id, which a github-app or github-app-kms secret's stored value names (app_id); the account,
-// which is the service account a google-service-account or anthropic-federation token is minted as
-// (the stored value's service_account, which its minter mints for only where it is the deployment's
-// binding of the secret), or the one GitHub account a scope of one account mints for; and the
+// which is the service account a google-service-account, anthropic-federation or userdata token
+// is minted as (the stored value's service_account, which must match the deployment's binding of
+// the secret), or the one GitHub account a scope of one account mints for; and the
 // repositories and permissions of the GitHub scope the mint asked for (gitHubScope), the request's
 // target's where it named one. A scope whose value is githubname.ValueApp gives no account,
 // repository or permission: the App's JSON Web Token has none, whatever the profile names. None of
@@ -88,7 +88,7 @@ func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFr
 		if json.Unmarshal([]byte(value), &named) == nil {
 			from.app = named.AppID
 		}
-	case secretType == policy.TypeGoogleServiceAccount || secretType == policy.TypeAnthropicFederation:
+	case secretType == policy.TypeGoogleServiceAccount || secretType == policy.TypeAnthropicFederation || secretType == policy.TypeUserData:
 		if json.Unmarshal([]byte(value), &named) == nil {
 			from.account = named.ServiceAccount
 		}
@@ -288,6 +288,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		}
 	}()
 	rules := checked.set.ProxyRules()
+	person := m.releasePerson(checked.enr)
 	for _, g := range checked.granted {
 		// The name's binding, nil for a name whose secret's proxy tag names no kind. Every kind
 		// binds at least one host (proxyrules.Validate), so a binding is a name the airlock holds
@@ -315,7 +316,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		if want.narrowing != nil {
 			served = narrowedServed(served, *want.narrowing)
 		}
-		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served, entry != nil)
+		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served, entry != nil, person)
 		if err != nil {
 			return nil, err
 		}

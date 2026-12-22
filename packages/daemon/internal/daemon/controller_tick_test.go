@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -39,7 +40,7 @@ func TestTheControllerTickQueuesOneWakeWhileASlotIsFree(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	// The daemon's own path: `legion controller start` mints the capability and its session
 	// registers with it, both under the project token (api/controller.go).
-	st, err := store.Open(context.Background(), pool.Config().ConnString())
+	st, err := testpg.OpenStore(context.Background(), pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -82,7 +83,7 @@ func TestTheControllerTickQueuesOneWakeWhileASlotIsFree(t *testing.T) {
 	go func() { w.tickController(ctx); close(done) }()
 	testwait.Eventually(t, "three ticks applied", func() bool { return processed() >= 3 })
 	cancel()
-	<-done
+	testwait.Receive(t, "the controller tick loop to return after its cancel", done)
 	if rows, issue := ticks(); rows != 1 || issue != "CAPTURE" {
 		t.Fatalf("tick notices = %d on %q; want one, named by the project", rows, issue)
 	}
@@ -114,7 +115,7 @@ func TestTheControllerTickComesShortlyAfterTheRuntimeStarts(t *testing.T) {
 	go func() { w.tickController(ctx); close(done) }()
 	testwait.Eventually(t, "the first tick, an hour before the interval's", processed)
 	cancel()
-	<-done
+	testwait.Receive(t, "the controller tick loop to return after its cancel", done)
 }
 
 // The tick of a daemon that booted carries the silent list, because the boot registers the
@@ -168,9 +169,16 @@ func TestControllerTickOfABootedWorkflowNamesTheBackgroundStalledWorker(t *testi
 // background work (config.Config.WorkerSilence, config.Config.WorkerBackground).
 func bootedTickWorkflow(t *testing.T, pool *store.Pool) *workflowRuntime {
 	t.Helper()
+	return bootedTickWorkflowOn(t, pool, time.Now)
+}
+
+// bootedTickWorkflowOn is bootedTickWorkflow opened on clock, the daemon's one clock
+// (openWorkflow's clock).
+func bootedTickWorkflowOn(t *testing.T, pool *store.Pool, clock func() time.Time) *workflowRuntime {
+	t.Helper()
 	ctx := context.Background()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -192,7 +200,7 @@ func bootedTickWorkflow(t *testing.T, pool *store.Pool) *workflowRuntime {
 	}
 	tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
 	w, err := openWorkflow(ctx, cfg, st, stateTestRun, "project-id", dispatch.BearerTransport("dispatch-token", nil), nil,
-		newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), log, tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, coredaemon.Limits{}, nil)
+		newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), log, tokens, repositoriesGitHub(t), nil, "", clock, nil, nil, ownActs{}, coredaemon.Limits{}, nil)
 	if err != nil {
 		t.Fatalf("open the workflow: %v", err)
 	}
@@ -223,6 +231,9 @@ func seedSilentPhaseWorker(t *testing.T, pool *store.Pool, key string, lastStep 
 	}
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := records.OpenTreeLifecycle(ctx, tx, project, key, treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}

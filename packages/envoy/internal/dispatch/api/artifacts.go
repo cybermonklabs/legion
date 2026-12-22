@@ -216,7 +216,7 @@ const issueUploadRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts"
 // keyed upload, the handler's for an unkeyed one), and a malformed Idempotency-Key to the keyed
 // layer's 400, which spools no body either and refuses the request's form before anything is
 // looked up. An issue of a project the caller does not read now (callerReads) is refused as one no
-// row holds, closed or open, as the document check further in refuses it (withinSeenDocument).
+// row holds, closed or open, as the sight gate in front of it answers it (holdToSight).
 //
 // The refusal stands in for the handler, so it answers only a request whose handler would run. A
 // repeat under a key the keyed layer answers itself (requestKeyAnswersItself) - its first upload's
@@ -870,6 +870,17 @@ func (s *server) personScoped(r *http.Request, actor model.Actor) bool {
 	return actor.Kind != "user" && s.callerHoldsScope(r, model.ScopePerson)
 }
 
+func (s *server) withDocumentWriter(r *http.Request) *http.Request {
+	if _, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !ok {
+		r = s.withResolvedCaller(r)
+	}
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		return r
+	}
+	return r.WithContext(docs.WithPointerCaller(r.Context(), caller))
+}
+
 func (s *server) storeArtifact(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -885,6 +896,9 @@ func (s *server) storeArtifact(
 	// would make have been made (putUploadedFile, artifact_files.go).
 	if !s.putUploadedFile(w, r, kind, sha, input, target) {
 		return
+	}
+	if kind == "doc" {
+		r = s.withDocumentWriter(r)
 	}
 	personScoped := kind == "doc" && s.personScoped(r, actor)
 	tx, err := s.begin(r.Context())
@@ -1077,8 +1091,8 @@ func (s *server) storeArtifact(
 	}
 	var documentMarkdown string
 	// documentReadBack is the rendering this write stored, read back by its own parse (docs'
-	// Ledger.ReadBackOf), which the task count and the advice's blocks read in place of parsing
-	// the same markdown again (docs.RecordWrittenTaskProgress, documentBlocksFor).
+	// Ledger.ReadBackOf), which the advice's blocks read in place of parsing the same markdown
+	// again (documentBlocksFor).
 	var documentReadBack *pmdoc.Node
 	var documentChanges model.ReferenceChanges
 	// indexedBlocks is what the block index stated in the node and tuple store, which waits for
@@ -1356,7 +1370,7 @@ type artifactText struct {
 	// handler wrote before the body was named did (TestResponseShapes). It is absent for a
 	// document with no ask block (docs.AskedText leaves it nil, which omitzero drops), as the
 	// release before answered every document, and the document marks it optional to a reader.
-	Asks []model.TextAsk `json:"asks,omitzero"`
+	Asks []displaymodel.TextAskWithTrees `json:"asks,omitzero"`
 	// DeleteCount is how many times the document has been deleted (artifact_deletions'
 	// delete_count), read after the text (documentDeleteCount) and answered for every document, 0
 	// for one never deleted: the dashboard reads it with the text it admits a document by, and
@@ -1446,6 +1460,7 @@ func (s *server) writeArtifactText(w http.ResponseWriter, r *http.Request, notFo
 	if wantsDisplayTrees(r) {
 		reader := s.readDisplayTrees(r.Context(), true)
 		reader.text(&answer.MarkdownTree, answer.Markdown)
+		shapeTextAsks(reader, answer.Asks)
 		reader.resolve()
 	}
 	WriteJSON(w, http.StatusOK, answer)
@@ -1466,6 +1481,28 @@ func textNotFound(err error) error {
 // textNotFoundMessage is the words of every 404 ARTIFACT_TEXT_NOT_FOUND: the document is gone,
 // and the edits the browser saved of it are kept for the person to copy or discard.
 const textNotFoundMessage = "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them."
+
+// shapeTextAsks registers the stored texts each ask entry of a document's text carries with
+// reader: the words an answer gave and each label it chose (registerSelectedLabels), which
+// fills the entry of SelectedTrees at its own index so a reader draws a chosen option from the
+// tree of exactly the label beside it. Both are stored texts - the ask's own answer text and an
+// option's label, whose trees the write of the ask stored - so they go through the request's
+// own reader.
+//
+// With no reader every entry stays as it stood, so a caller that asked for no trees reads the
+// bytes it read before.
+func shapeTextAsks(reader *displayTreeReader, asks []displaymodel.TextAskWithTrees) {
+	if reader == nil {
+		return
+	}
+	for index := range asks {
+		entry := &asks[index]
+		reader.textOf(&entry.AnswerTree, entry.Answer)
+		if entry.Selected != nil {
+			registerSelectedLabels(reader, *entry.Selected, &entry.SelectedTrees)
+		}
+	}
+}
 
 // readsAsks reports whether this request said that it reads the asks member of the text routes'
 // answer: `Dispatch-Asks: 1` (contracts.DispatchAsksHeader) and nothing else. Such a reader is
@@ -1558,7 +1595,8 @@ func textBlocks(blocks []model.ArtifactBlock) *[]model.ArtifactBlock {
 // version versionOfText names beside its markdown.
 func answeredText(text docs.AskedText, blocks *[]model.ArtifactBlock, version *int, unsettled bool) artifactText {
 	return artifactText{
-		Asks: text.Asks, Markdown: text.Markdown, Token: text.Token, Unsettled: unsettled, Version: version, Blocks: blocks,
+		Asks: displaymodel.TextAsksWithTrees(text.Asks), Markdown: text.Markdown, Token: text.Token, Unsettled: unsettled, Version: version,
+		Blocks: blocks,
 	}
 }
 
@@ -2359,6 +2397,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	r = s.withDocumentWriter(r)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return
@@ -3865,7 +3904,10 @@ func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifac
 // Deps.TestHooksEnabled is set, so a browser-test harness can truncate its database between
 // scenarios with no document the previous scenario had open still writing to it. It answers only
 // once every process has closed its documents (runTestHookEverywhere): a room still open on
-// another process would write to the tables the harness truncates next.
+// another process would write to the tables the harness truncates next. It stops the settlements
+// still armed on a timer rather than running them (docs.Service.Quiesce), so a document that owed
+// one still owes it afterwards, and a test that needs the document settled loads its room, whose
+// load arms the settlement again.
 func (s *server) quiesceDocuments(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

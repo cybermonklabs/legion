@@ -142,9 +142,9 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 // half a megabyte to hold one reply. requestConfirmed, which still subscribes that way, is
 // measured beside it, so a measurement that could not see the channel fails here rather than
 // passing the probe.
+//
+//nolint:paralleltest // it counts the bytes the process allocated per request (runtime.ReadMemStats around them), which a test beside it would be counted into.
 func TestARequestCoreAllocatesNoSubscriptionChannelOfTheDefaultSize(t *testing.T) {
-	// Not parallel: it counts the bytes the process allocated per request (runtime.ReadMemStats
-	// around them), which a test beside it would be counted into.
 	client, responder := requestCoreClient(t)
 	subject := DeliverSubject("ses_allocation")
 	if _, err := responder.Subscribe(subject, func(msg *nats.Msg) { _ = msg.Respond(nil) }); err != nil {
@@ -302,6 +302,33 @@ func TestReachesPrivateStreamSubjectBoundsInterests(t *testing.T) {
 			t.Errorf("ReachesPrivateStreamSubject(%q, %q, %v) = %v, want %v", tc.SessionID, tc.Topic, tc.Roles, got, tc.Want)
 		}
 	}
+	t.Run("task subagent topics stay private to the parent", func(t *testing.T) {
+		const parent = "ses_v"
+		const agent = "notifications.agent."
+		const alias = "subagent~c2VzX3Y~child"
+		for _, tc := range []struct {
+			session string
+			topic   string
+			private bool
+		}{
+			{parent, agent + alias, false},
+			{parent, agent + "PRIV." + alias, false},
+			{"ses_w", agent + alias, true},
+			{"ses_w", agent + "PRIV." + alias, true},
+			{alias, agent + alias, true},
+			{parent, agent + "*." + alias, true},
+			{parent, agent + "PRIV.subagent~c2VzX3Y~*", true},
+			{parent, agent + "subagent~c2VzX3Y=~child", true},
+			{parent, agent + alias + ".lookalike", true},
+			{parent, agent + "ses_w", true},
+			{parent, "notifications.envoy.exceptions." + agent + alias, true},
+			{parent, "notifications.legion.priv.controller", true},
+		} {
+			if got := ReachesPrivateStreamSubject(tc.session, tc.topic, nil); got != tc.private {
+				t.Errorf("ReachesPrivateStreamSubject(%q, %q, nil) = %v, want %v", tc.session, tc.topic, got, tc.private)
+			}
+		}
+	})
 }
 
 // Every private stream subject of the listener has a shared case of its own: a literal subject

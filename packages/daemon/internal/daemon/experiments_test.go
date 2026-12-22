@@ -164,7 +164,7 @@ func TestAnExperimentReachesOnlyTheRolesItNames(t *testing.T) {
 	wantVariants := func(roles []claim.Role) []runtime.Variant {
 		return []runtime.Variant{{Experiment: "cheaper-model", Name: "open", ConfigFiles: []string{"/etc/legion-experiments/open.yml"}, Roles: roles}}
 	}
-	wantInstructions := []string{"/state/experiments/cheaper-model/open.md"}
+	wantInstructions := []runtime.VariantInstruction{{Experiment: "cheaper-model", Arm: "open", Path: "/state/experiments/cheaper-model/open.md"}}
 
 	roles := []claim.Role{claim.RolePlanner, claim.RoleImplementer}
 	named := declare(roles)
@@ -172,12 +172,12 @@ func TestAnExperimentReachesOnlyTheRolesItNames(t *testing.T) {
 		spec := spawn(named, role)
 		treated := role == claim.RolePlanner || role == claim.RoleImplementer
 		switch {
-		case treated && (!reflect.DeepEqual(spec.Variants, wantVariants(roles)) || !reflect.DeepEqual(spec.Prompt.VariantInstructionsPaths, wantInstructions)):
-			t.Errorf("the %s of a treated tree: variants = %+v, instructions = %q; want the arm %+v and %q",
-				role, spec.Variants, spec.Prompt.VariantInstructionsPaths, wantVariants(roles), wantInstructions)
-		case !treated && (len(spec.Variants) != 0 || len(spec.Prompt.VariantInstructionsPaths) != 0):
-			t.Errorf("the %s of a treated tree, a role the experiment leaves out: variants = %+v, instructions = %q; want neither",
-				role, spec.Variants, spec.Prompt.VariantInstructionsPaths)
+		case treated && (!reflect.DeepEqual(spec.Variants, wantVariants(roles)) || !reflect.DeepEqual(spec.Prompt.VariantInstructions, wantInstructions)):
+			t.Errorf("the %s of a treated tree: variants = %+v, instructions = %+v; want the arm %+v and %+v",
+				role, spec.Variants, spec.Prompt.VariantInstructions, wantVariants(roles), wantInstructions)
+		case !treated && (len(spec.Variants) != 0 || len(spec.Prompt.VariantInstructions) != 0):
+			t.Errorf("the %s of a treated tree, a role the experiment leaves out: variants = %+v, instructions = %+v; want neither",
+				role, spec.Variants, spec.Prompt.VariantInstructions)
 		}
 	}
 
