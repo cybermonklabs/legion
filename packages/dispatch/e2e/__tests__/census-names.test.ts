@@ -33,7 +33,6 @@ const clean: Tree = {
   "packages/dispatch/web/src/app.ts":
     'import { helper } from "./lib/helper";\nexport { helper };\n',
   "packages/dispatch/web/src/lib/helper.ts": "export const helper = 1;\n",
-  "packages/design/src/fonts/inter/package.json": json({ name: "Inter" }),
 };
 
 /** The lines of the five counts, each 0 unless given. */
@@ -165,14 +164,19 @@ test(
 test(
   "CN6: a package.json under packages/dispatch other than the two allowed is a hit",
   async () => {
-    const tree = { ...clean, "packages/dispatch/web/package.json": json({ name: "web" }) };
+    const tree = {
+      ...clean,
+      "packages/dispatch/web/package.json": json({ name: "web" }),
+      "packages/dispatch/web/src/fonts/inter/package.json": json({ name: "Inter" }),
+    };
     expect(await census(committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "group names",
         "files read: 4",
         "hit packages/dispatch/web/package.json: an unexpected package.json under packages/dispatch",
-        ...counts({ manifests: 1 }),
+        "hit packages/dispatch/web/src/fonts/inter/package.json: an unexpected package.json under packages/dispatch",
+        ...counts({ manifests: 2 }),
       ],
     });
   },

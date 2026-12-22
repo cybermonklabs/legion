@@ -40,10 +40,7 @@ const oldName = ["@sjawhar", "dispatch"].join("/");
 const dockerfile = "packages/envoy/docker/Dockerfile";
 
 /** The manifests `packages/dispatch` may hold. */
-const allowedManifests = [
-  "packages/dispatch/package.json",
-  "packages/dispatch/e2e/package.json",
-];
+const allowedManifests = ["packages/dispatch/package.json", "packages/dispatch/e2e/package.json"];
 
 /** The name parts that make a file of `web/src` a test file. */
 const testNameParts = [".test.", ".spec.", ".e2e.", "fixture", ".coverage."];

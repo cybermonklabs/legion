@@ -10,11 +10,9 @@ const subsetSh = readFileSync(join(import.meta.dir, "subset.sh"), "utf8");
 
 /** The value of subset.sh's `name=` line. */
 export function subsetScriptValue(name: string): string {
-  const match = new RegExp(`^${name}=(\\S+)$`, "m").exec(subsetSh);
-  if (match === null) {
-    throw new Error(`subset.sh has no ${name}= line`);
-  }
-  return match[1];
+  const value = new RegExp(`^${name}=(\\S+)$`, "m").exec(subsetSh)?.[1];
+  if (value === undefined) throw new Error(`subset.sh has no ${name}= line`);
+  return value;
 }
 
 /** The code points UNICODES keeps, as each entry's first and last: an entry is `U+XXXX` or
@@ -25,10 +23,12 @@ export function subsetRanges(): (readonly [first: number, last: number])[] {
     .split(",")
     .map((entry) => {
       const match = /^U\+([0-9A-F]{1,6})(?:-([0-9A-F]{1,6}))?$/i.exec(entry.trim());
-      if (match === null) {
+      const start = match?.[1];
+      const end = match?.[2];
+      if (start === undefined) {
         throw new Error(`subset.sh's UNICODES has an entry this reads no range from: ${entry}`);
       }
-      const first = Number.parseInt(match[1], 16);
-      return [first, match[2] === undefined ? first : Number.parseInt(match[2], 16)] as const;
+      const first = Number.parseInt(start, 16);
+      return [first, end === undefined ? first : Number.parseInt(end, 16)] as const;
     });
 }

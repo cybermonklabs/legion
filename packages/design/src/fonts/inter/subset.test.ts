@@ -34,9 +34,9 @@ test("the shipped font file is the one subset.sh holds it to", () => {
 });
 
 test("subset.sh cuts the characters the face's unicode-range names", () => {
-  const face = fontFaces(
-    readFileSync(join(import.meta.dir, "..", "..", "theme.css"), "utf8")
-  ).find((faceDeclarations) => faceDeclarations.get("font-family") === '"Dispatch Inter"');
+  const face = fontFaces(readFileSync(join(import.meta.dir, "..", "..", "theme.css"), "utf8")).find(
+    (faceDeclarations) => faceDeclarations.get("font-family") === '"Dispatch Inter"'
+  );
   if (face === undefined) {
     throw new Error('theme.css has no @font-face rule whose font-family is "Dispatch Inter"');
   }
