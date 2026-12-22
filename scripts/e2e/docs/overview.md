@@ -39,6 +39,7 @@ the proofs run on a shared devbox, where an unbounded container takes cores and 
 What an earlier run left stays for [`lib/leftovers.sh`](./lib/leftovers.md#libleftoverssh) to name to the operator.
 Every scratch Postgres keeps its data directory on `tmpfs`, so no run leaves a volume behind, and tmpfs is charged to the container's memory.
 Every scratch Postgres gets `--cpus 2 --memory 2g`.
+A scratch PostgreSQL container using the default `dynamic_shared_memory_type=posix` also gets `--shm-size 1g` ([Containers a test starts](../../../docs/testing/containers-a-test-starts.md)).
 NATS gets `--cpus 1` `--memory 512m`, enough for one run's JetStream streams.
 `broker-boot-recovery.sh`'s nginx sidecars get `--memory 256m` in every arm.
 The original candidate positive and an already-fixed actual merge base get `--cpus 0.2` with one worker.

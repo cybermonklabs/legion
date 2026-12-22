@@ -82,7 +82,7 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 		{name: "the listener's handler chain", chain: true, causes: []registrationRefusal{
 			refusedTokensOpening, refusedConsumerError, refusedRegistryUnavailable, refusedStoreUnavailable,
 			refusedInterestPlanConflict, refusedAnswerUnrecorded, refusedAnswerStoreError, refusedConsumerLimit,
-			refusedEdgeBusUnavailable,
+			refusedEdgeBusUnavailable, refusedPrivateProjectsUnknown, refusedRegistrationRepairFailed,
 		}, run: chainRefusals},
 	}
 	rowOf := map[registrationRefusal]string{}
@@ -980,6 +980,37 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 			requireRecorded(t, "a registration at the edge whose role release the bus does not answer", recorder, http.StatusServiceUnavailable, busUnansweredPrefix)
 		})
 		return oneRefusal(refusedEdgeBusUnavailable)
+	})
+	rows.row(t, refusedPrivateProjectsUnknown, func(t *testing.T) map[registrationRefusal]int {
+		// A listener that is not an edge whose copy of the private projects holds no list: no read
+		// of the bucket has answered since its start.
+		t.Run("a listener that has read no list of private projects", func(t *testing.T) {
+			private := newPrivateRigWith(t, privateRigOptions{unread: true})
+			private.deps.registrationRefusals = refusals
+			const sessionID = "ses_refused_private_unread"
+			recorder := private.subscribe(t, private.namedToken(sessionID, "INFRA"), sessionID, privTopic)
+			requireRecorded(t, "a registration of a project's topic its token does not name while the listener holds no list of private projects", recorder, http.StatusServiceUnavailable, `"reason":"`+privateProjectsUnknown+`"`)
+		})
+		return oneRefusal(refusedPrivateProjectsUnknown)
+	})
+	rows.row(t, refusedRegistrationRepairFailed, func(t *testing.T) map[registrationRefusal]int {
+		// A listener that is not an edge refuses a registration for a private project's topic, and
+		// the update of the session consumer's filter that its repair of the stored interests makes
+		// is denied, as a grant without the session consumers' calls answers it.
+		t.Run("a listener whose repair of a refused registration's filter is denied", func(t *testing.T) {
+			private := newPrivateRig(t)
+			private.deps.registrationRefusals = refusals
+			const sessionID = "ses_refused_repair_denied"
+			token := private.namedToken(sessionID, "INFRA")
+			requireStatus(t, private.subscribe(t, token, sessionID, "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"), http.StatusOK, "the registration of PRIV's topic while PRIV is public")
+			private.makePrivate(t, "PRIV")
+			private.deps.consumers.consumers.SetUpdateFault(func(string) error {
+				return fmt.Errorf("%w: %w", bus.ErrConsumerNotGranted, fmt.Errorf("%w: nats: Permissions Violation for Publish to %q", bus.ErrPublishDenied, "$JS.API.CONSUMER.CREATE."+bus.Stream))
+			})
+			recorder := private.subscribe(t, token, sessionID, "notifications.dispatch.issue.PRIV.PRIV-2.comment.created")
+			requireRecorded(t, "a registration refused for PRIV's topic whose filter repair is denied", recorder, http.StatusServiceUnavailable, `"reason":"`+registrationRepairFailed+`"`)
+		})
+		return oneRefusal(refusedRegistrationRepairFailed)
 	})
 }
 
