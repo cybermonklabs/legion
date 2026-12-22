@@ -333,9 +333,6 @@ go_test(
         anchored(MEASUREMENTS),
     ],  # keep
     data = glob(["testdata/**"]) + [
-        # version_text_inventory_test.go reads the module's non-test Go source and module path.
-        "//packages/envoy:go.mod",  # keep
-        "//packages/envoy:go_tree",  # keep
         "//packages/envoy/deploy/scripts:autodeploy.sh",  # keep
         "//packages/envoy/deploy/scripts:autodeploy_test.sh",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
