@@ -4,11 +4,9 @@
 // record, and releases granted values. Its HTTP API is documented at
 // https://cybermonklabs.github.io/legion/broker/reference/api/. The broker opens no Dispatch ask
 // and issues nothing in Dispatch: Dispatch's server lists pending requests and links each to the
-// broker's page, and relays a machine login's decision with its typed code. The broker reads
-// Dispatch in three places, each with its own projected ServiceAccount token: its model judge,
-// whether an issue is open (BROKER_JUDGE_DISPATCH_URL); its project access, whether a person may
-// see the projects a token names (BROKER_PROJECT_ACCESS_URL); and which repositories a project's
-// issues resolve to, which it relays to an edge listener (BROKER_PROJECT_REPOSITORIES_URL).
+// broker's page, and relays a machine login's decision with its typed code.
+// The model judge and assignee lookup read Dispatch with a broker-issued token. The project
+// access and repository readers use their own projected service-account tokens.
 package main
 
 import (
@@ -585,9 +583,9 @@ func main() {
 	// A machine login the edge opened is signed for BROKER_EDGE_URL, and the launcher credential
 	// its approval mints authenticates through this chain as any other does.
 	enr.Chain.EdgeAudience = cfg.EdgeURL
-	// The broker's one read of Dispatch, where BROKER_JUDGE_DISPATCH_URL names one: the request
-	// machine and the model judge share it, its token cache and its client.
-	dispatch := judgeDispatch(cfg)
+	mux := http.NewServeMux()
+	dispatch, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, localJudgeExchange{handler: mux})
+	fatal(err)
 	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, retry, kms, dispatch, groupReader)
 	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
 	reqMachine.Issuers = identities.Issuers
@@ -769,7 +767,6 @@ func main() {
 		go runClientChecks(ctx, cfg.SignIn, st)
 	}
 
-	mux := http.NewServeMux()
 	// The fleet budget this process divides is its store's own (Backend.RereadBudget): under
 	// Google Secret Manager a reread spends that project's shared metadata quota.
 	// api.RereadRate divides it among the pods the serving clock counts below, and moves this
@@ -951,6 +948,9 @@ func main() {
 			stopNotify()
 		}
 	}()
+	if cfg.JudgeDispatchCheck != "" {
+		go checkJudgeDispatchAtStart(ctx, dispatch, cfg.JudgeDispatchCheck, cfg.ProjectAccessTokenFile)
+	}
 	if proxyServer != nil {
 		go func() {
 			if err := proxyServer.Serve(started.AirlockListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -1960,22 +1960,6 @@ func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader 
 	return current, nil
 }
 
-// judgeDispatch is the broker's one read of Dispatch, at BROKER_JUDGE_DISPATCH_URL under the token
-// BROKER_JUDGE_DISPATCH_TOKEN_FILE holds, and nil where that URL is unset: the model judge reads a
-// request's issue with it, and the request machine a Legion pod's issue's assignee. main builds it
-// once and hands both the same one, so they share its token cache and its client.
-func judgeDispatch(cfg config.Config) *judge.Dispatch {
-	if cfg.JudgeDispatchURL == "" {
-		return nil
-	}
-	return &judge.Dispatch{
-		BaseURL: cfg.JudgeDispatchURL,
-		Account: ciphertoken.NewAccountToken("BROKER_JUDGE_DISPATCH_TOKEN_FILE", cfg.JudgeDispatchTokenFile),
-		HTTP:    &http.Client{Timeout: judgeDispatchTimeout},
-		Commit:  buildRelease(),
-	}
-}
-
 // The request machine answers every question the model judge asks of the broker. The assertion
 // lives here, where the two already meet, and never in internal/cipher/requests: that package
 // must not import the judge, since the judge imports it. Breaking any method of judge.Requests
@@ -1991,10 +1975,8 @@ var _ judge.Requests = (*requests.Machine)(nil)
 // a shorter bound of its own (requests' assigneeBound).
 const judgeDispatchTimeout = 10 * time.Second
 
-// wireJudge gives m the broker's model judge, when this deployment configures one, and logs in
-// one line which of the two brokers this is. The five settings are all-or-none (config.Load
-// refuses a start that sets some of them), so the model URL alone says whether there is a judge,
-// and a judge always has dispatch, the read of Dispatch main built once and gave m as well.
+// wireJudge gives m the broker's model judge when this deployment configures one. The judge and
+// assignee lookup share the Dispatch client and its cached trade.
 // The line of a broker with a judge names the identity whose token it presents to its model:
 // metadata for the metadata server's identity token, or the service account
 // BROKER_JUDGE_MODEL_ACCOUNT names, whose token is minted at generateIdToken. It is read off the
@@ -2400,13 +2382,15 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return runPolicyConfig(args[1:], stdout, stderr)
 	case policyHeadCommand:
 		return runPolicyHead(ctx, args[1:], stdout, stderr)
+	case judgeDispatchCheckCommand:
+		return runJudgeDispatchCheck(ctx, args[1:], stdout, stderr)
 	case removedAirlockCheckCommand:
 		fmt.Fprintf(stderr, "broker: %s is removed: the airlock's rules are the kinds of the profiles file now; check that file with broker %s\n",
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand)
 	return 2
 }
 

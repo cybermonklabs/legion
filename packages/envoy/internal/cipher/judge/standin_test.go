@@ -14,8 +14,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -27,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
@@ -792,16 +789,6 @@ func (f *fakeRequests) boundedCalls() []boundedCall {
 	return append([]boundedCall(nil), f.bounded...)
 }
 
-// tokenFile writes a projected token for the Dispatch stand-in to read back.
-func tokenFile(t *testing.T, token string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "dispatch-token")
-	if err := os.WriteFile(path, []byte(token+"\n"), 0o600); err != nil {
-		t.Fatalf("write the token file: %v", err)
-	}
-	return path
-}
-
 // testOptions judges with the three stand-ins, under the policy whose tags give the judge
 // testSecret.
 func testOptions(t *testing.T, d *dispatchStandIn, m *modelStandIn, r *fakeRequests) Options {
@@ -809,7 +796,7 @@ func testOptions(t *testing.T, d *dispatchStandIn, m *modelStandIn, r *fakeReque
 	r.policy = testPolicy(t)
 	return Options{
 		Policy:   r.policy,
-		Dispatch: Dispatch{BaseURL: d.server.URL, Account: ciphertoken.NewAccountToken("BROKER_JUDGE_DISPATCH_TOKEN_FILE", tokenFile(t, "projected-token")), HTTP: d.server.Client()},
+		Dispatch: newDispatchClient(t, d, "projected-token"),
 		Model: Model{
 			ID: testModel,
 			Endpoint: agentloop.Endpoint{

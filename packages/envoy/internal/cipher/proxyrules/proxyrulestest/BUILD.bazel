@@ -38,7 +38,7 @@ go_test(
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/judge",
         "//packages/envoy/internal/cipher/secrets",
-        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
         "@com_github_aws_aws_sdk_go_v2//aws",

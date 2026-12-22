@@ -220,7 +220,7 @@ DEV_BROKER_LOG="$WORK_DIR/dev-broker.log"
 PROFILES_FILE="$WORK_DIR/profiles.json"
 MEMORY_SECRETS_FILE="$WORK_DIR/memory-secrets.json"
 AZURE_TOKEN_FILE="$WORK_DIR/azure-identity-token"
-JUDGE_DISPATCH_TOKEN_FILE="$WORK_DIR/judge-dispatch-token"
+JUDGE_EXCHANGE_TOKEN_FILE="$WORK_DIR/judge-exchange-token"
 KEY_DIR="$WORK_DIR/session-key"
 ENROLL_JSON="$WORK_DIR/enrollment.json"
 RENEW_LOG="$WORK_DIR/renew.log"
@@ -377,9 +377,9 @@ SECOND_JUDGE_GUIDANCE="grant for the stack release job"
 JUDGE_MODEL="the-stand-in-judge-model"
 JUDGE_MODEL_PROTOCOL="anthropic-messages"
 JUDGE_MODEL_AUDIENCE="https://model.airlock.test"
-# The bearer the judge presents to the Dispatch stand, which takes any bearer and refuses a
-# read that carries none.
-JUDGE_DISPATCH_TOKEN="the-stand-in-dispatch-service-account-token"
+# The stand's Kubernetes issuer projects this account a token for the broker exchange alone.
+JUDGE_EXCHANGE_ACCOUNT="system:serviceaccount:example:dispatch-judge"
+JUDGE_EXCHANGE_AUDIENCE="example-judge-exchange"
 # The values the memory store holds for the two stored secrets. They are this script's own strings
 # and open nothing; a check compares what a stand-in was sent against them by length and prefix.
 DEMO_VALUE="the-real-airlock-demo-token-9f3a7c"
@@ -843,8 +843,11 @@ jq -n \
 chmod 600 "$MEMORY_SECRETS_FILE"
 printf '%s' "$AZURE_FEDERATED_TOKEN" >"$AZURE_TOKEN_FILE"
 chmod 600 "$AZURE_TOKEN_FILE"
-printf '%s' "$JUDGE_DISPATCH_TOKEN" >"$JUDGE_DISPATCH_TOKEN_FILE"
-chmod 600 "$JUDGE_DISPATCH_TOKEN_FILE"
+jq -n --arg subject "$JUDGE_EXCHANGE_ACCOUNT" --arg audience "$JUDGE_EXCHANGE_AUDIENCE" \
+  '{subject: $subject, audience: $audience}' |
+  curl -fsS -H 'Content-Type: application/json' --data-binary @- "$ISSUER_URL/_dev/mint" |
+  jq -er '.token | select(type == "string" and length > 0)' >"$JUDGE_EXCHANGE_TOKEN_FILE"
+chmod 600 "$JUDGE_EXCHANGE_TOKEN_FILE"
 
 # --- The two fronts, bound before the brokers exist. Each broker's BROKER_PUBLIC_URL and
 # BROKER_AIRLOCK_PROXY_URL must name the front at boot - a session's proof is verified against
@@ -918,6 +921,8 @@ start_broker() {
   BROKER_DRAIN_SECONDS=0 \
   BROKER_K8S_OIDC_ISSUER="$ISSUER_URL" \
   BROKER_K8S_OIDC_AUDIENCE="$BROKER_AUDIENCE" \
+  BROKER_EXCHANGE_K8S_AUDIENCE="$JUDGE_EXCHANGE_AUDIENCE" \
+  BROKER_EXCHANGE_READ_ACCOUNTS="$JUDGE_EXCHANGE_ACCOUNT=dispatch-judge=dispatch-judge" \
   BROKER_API_ACCOUNTS="dispatch=$API_ACCOUNT listener=$LISTENER_ACCOUNT" \
   BROKER_SERVICE_LOGINS="$SERVICE=$REGISTRAR_ACCOUNT" \
   BROKER_SERVICES="$SERVICE=$POD_ACCOUNT" \
@@ -950,7 +955,7 @@ start_broker() {
   BROKER_JUDGE_MODEL_PROTOCOL="$JUDGE_MODEL_PROTOCOL" \
   BROKER_JUDGE_MODEL_AUDIENCE="$JUDGE_MODEL_AUDIENCE" \
   BROKER_JUDGE_DISPATCH_URL="$JUDGE_DISPATCH_URL" \
-  BROKER_JUDGE_DISPATCH_TOKEN_FILE="$JUDGE_DISPATCH_TOKEN_FILE" \
+  BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE="$JUDGE_EXCHANGE_TOKEN_FILE" \
   BROKER_JUDGE_TEST_SKIP_CHECKS="$JUDGE_SKIP_CHECKS" \
   GCE_METADATA_HOST="$METADATA_ADDRESS" \
   KUBERNETES_SERVICE_HOST='' \
@@ -1084,7 +1089,7 @@ dev-airlock: ready.
   export AIRLOCK_MODEL_ANSWER_URL=$MODEL_ANSWER_URL
   export AIRLOCK_DISPATCH_URL=$DISPATCH_URL
   export AIRLOCK_DISPATCH_RECORDS=$RECORDS_URL/records/dispatch
-  export AIRLOCK_DISPATCH_TOKEN_FILE=$(printf %q "$JUDGE_DISPATCH_TOKEN_FILE")
+  export AIRLOCK_JUDGE_EXCHANGE_TOKEN_FILE=$(printf %q "$JUDGE_EXCHANGE_TOKEN_FILE")
   export AIRLOCK_DISPATCH_OPEN_ISSUE=$DISPATCH_OPEN_ISSUE
   export AIRLOCK_DISPATCH_DONE_ISSUE=$DISPATCH_DONE_ISSUE
   export AIRLOCK_DISPATCH_ANSWERED_ASK=$DISPATCH_ANSWERED_ASK

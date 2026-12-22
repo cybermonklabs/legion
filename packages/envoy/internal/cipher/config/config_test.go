@@ -4289,7 +4289,7 @@ func TestLoadRefusesSignInOffBesideTheJudge(t *testing.T) {
 		delete(e, name)
 	}
 	e["BROKER_SIGNIN"] = "off"
-	const want = "BROKER_SIGNIN=off refuses at once every request that would wait for a person, so the broker's model judge, which decides such a request, would never run: unset the judge's settings (BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE, BROKER_JUDGE_DISPATCH_URL, BROKER_JUDGE_DISPATCH_TOKEN_FILE) or BROKER_SIGNIN"
+	const want = "BROKER_SIGNIN=off refuses at once every request that would wait for a person, so the broker's model judge, which decides such a request, would never run: unset the judge's settings (BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE) or BROKER_SIGNIN"
 	if _, err := Load(env(e)); err == nil || err.Error() != want {
 		t.Fatalf("Load(BROKER_SIGNIN=off beside the judge) = %v, want %q", err, want)
 	}
@@ -4360,12 +4360,23 @@ func TestLoadRefusesAnAirlockTestSettingItCannotActOn(t *testing.T) {
 	}
 }
 
-// judgeSettings are the five settings the model judge needs, in the one order every message
-// naming them uses. They are spelled out here rather than read from JudgeSettings, so a
-// reordering of that list shows up as a failing test and not as a quietly renumbered refusal.
+func TestLoadReadsDispatchForAssigneesWithoutAModelJudge(t *testing.T) {
+	t.Parallel()
+	e := signInOffEnv()
+	e["BROKER_JUDGE_DISPATCH_URL"] = "https://dispatch.example"
+	e["BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE"] = "/var/run/broker-exchange/token"
+	cfg, err := Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.JudgeModelURL != "" || cfg.JudgeDispatchURL != "https://dispatch.example" {
+		t.Fatalf("got judge model URL %q and Dispatch URL %q; want Dispatch without a model", cfg.JudgeModelURL, cfg.JudgeDispatchURL)
+	}
+}
+
+// judgeSettings are the model settings, in the order missing settings are reported.
 var judgeSettings = []string{
 	"BROKER_JUDGE_MODEL_URL", "BROKER_JUDGE_MODEL", "BROKER_JUDGE_MODEL_AUDIENCE",
-	"BROKER_JUDGE_DISPATCH_URL", "BROKER_JUDGE_DISPATCH_TOKEN_FILE",
 }
 
 // judgeEnv is validEnv with the judge configured: the endpoint it calls its model at, the
@@ -4378,7 +4389,7 @@ func judgeEnv() map[string]string {
 	e["BROKER_JUDGE_MODEL"] = "claude-opus-4-5"
 	e["BROKER_JUDGE_MODEL_AUDIENCE"] = "https://model.internal.example"
 	e["BROKER_JUDGE_DISPATCH_URL"] = "https://dispatch.internal.example"
-	e["BROKER_JUDGE_DISPATCH_TOKEN_FILE"] = "/var/run/secrets/dispatch/token"
+	e["BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE"] = "/var/run/secrets/exchange/token"
 	return e
 }
 
@@ -4393,7 +4404,7 @@ func TestLoadReadsTheJudgeSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.JudgeModelURL != "" || cfg.JudgeModel != "" || cfg.JudgeModelAudience != "" ||
-		cfg.JudgeDispatchURL != "" || cfg.JudgeDispatchTokenFile != "" || cfg.JudgeModelAccount != "" {
+		cfg.JudgeDispatchURL != "" || cfg.JudgeDispatchExchangeTokenFile != "" || cfg.JudgeModelAccount != "" {
 		t.Fatalf("with none of them set the judge reads %+v; want every field empty", cfg)
 	}
 
@@ -4406,7 +4417,7 @@ func TestLoadReadsTheJudgeSettings(t *testing.T) {
 		{"BROKER_JUDGE_MODEL", cfg.JudgeModel},
 		{"BROKER_JUDGE_MODEL_AUDIENCE", cfg.JudgeModelAudience},
 		{"BROKER_JUDGE_DISPATCH_URL", cfg.JudgeDispatchURL},
-		{"BROKER_JUDGE_DISPATCH_TOKEN_FILE", cfg.JudgeDispatchTokenFile},
+		{"BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE", cfg.JudgeDispatchExchangeTokenFile},
 	} {
 		if row.got != e[row.setting] {
 			t.Errorf("%s reads %q; want %q", row.setting, row.got, e[row.setting])
@@ -4484,10 +4495,7 @@ func TestTheJudgeAccountIsHeldToOneServiceAccountEmail(t *testing.T) {
 	}
 }
 
-// TestLoadRefusesAHalfConfiguredJudge pins that the five are all-or-none: every set short of
-// all five and short of none refuses, naming the ones it lacks in the order JudgeSettings
-// fixes, so a deployment that forgot one is told which rather than running a judge that
-// decides nothing.
+// Each nonempty subset of model settings must fail and list exactly what is missing.
 func TestLoadRefusesAHalfConfiguredJudge(t *testing.T) {
 	for mask := 1; mask < 1<<len(judgeSettings)-1; mask++ {
 		e := judgeEnv()

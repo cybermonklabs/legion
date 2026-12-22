@@ -48,10 +48,7 @@ func newCountingServer(t *testing.T, body string) *countingServer {
 	return s
 }
 
-// judgeTokenFile writes the projected ServiceAccount token the judge would present to Dispatch,
-// the file BROKER_JUDGE_DISPATCH_TOKEN_FILE names. It is read when the judge calls Dispatch and
-// never at boot, so what is in it does not matter here; that it exists is what a deployment has
-// to get right.
+// judgeTokenFile is the projection the broker would trade. These boot cases never trade it.
 func judgeTokenFile(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "dispatch-token")
@@ -76,7 +73,7 @@ func judgeBootEnv(t *testing.T, model, dispatch *countingServer) []string {
 		"BROKER_JUDGE_MODEL=" + testJudgeModel,
 		"BROKER_JUDGE_MODEL_AUDIENCE=" + testJudgeAudience,
 		"BROKER_JUDGE_DISPATCH_URL=" + dispatch.URL,
-		"BROKER_JUDGE_DISPATCH_TOKEN_FILE=" + judgeTokenFile(t),
+		"BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE=" + judgeTokenFile(t),
 	}
 }
 

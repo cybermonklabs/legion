@@ -28,6 +28,9 @@ import (
 // built from it because the public leak check reads the whole URN as an access token.
 const tokenTypeURN = "urn:ietf:params:oauth:token-type:"
 
+// DispatchJudge names the read account's fixed service and session.
+const DispatchJudge = "dispatch-judge"
+
 const (
 	// ClientID is the OAuth client the agent-secrets helper logs a machine in as, and the client
 	// whose access token a dev box session exchanges for a Dispatch one.

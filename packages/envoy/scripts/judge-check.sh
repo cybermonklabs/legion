@@ -1066,7 +1066,7 @@ check_k10() {
 	sleep 2
 	kill "${BROKER_PIDS[1]}" 2>/dev/null || true
 	start_extra_broker restarted BROKER_JUDGE_MODEL_URL= BROKER_JUDGE_MODEL= BROKER_JUDGE_MODEL_AUDIENCE= \
-		BROKER_JUDGE_DISPATCH_URL= BROKER_JUDGE_DISPATCH_TOKEN_FILE= BROKER_JUDGE_MODEL_PROTOCOL=
+		BROKER_JUDGE_DISPATCH_URL= BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE= BROKER_JUDGE_MODEL_PROTOCOL=
 	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
 	K10[lost_listed_restart]="$(listed "$lost_record")"
 	# The hold is two minutes from the write; the list reads it at once when it ends. 150 is

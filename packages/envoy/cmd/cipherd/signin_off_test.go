@@ -64,7 +64,7 @@ func signInOffEnv() []string {
 
 // signInOnJudgeDetail is the model judge's boot line on a broker that signs people in and has no
 // judge, as main logs it: the sign-in-off change leaves that broker's line as it was.
-const signInOnJudgeDetail = "none of BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE, BROKER_JUDGE_DISPATCH_URL, BROKER_JUDGE_DISPATCH_TOKEN_FILE is set, so every human-tier request waits for the person who decides it today"
+const signInOnJudgeDetail = "none of BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE is set, so every human-tier request waits for the person who decides it today"
 
 // TestTheBinaryWithSignInOffServesNoApprovalPageAndRefusesWhatAPersonWouldApprove drives the
 // REAL compiled broker on a real Postgres. First with the switch unset and the four sign-in

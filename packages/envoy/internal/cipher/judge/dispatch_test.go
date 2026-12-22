@@ -7,24 +7,30 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// newDispatchClient is the judge's Dispatch pointed at the stand-in, with a token file holding
-// token.
 func newDispatchClient(t *testing.T, d *dispatchStandIn, token string) Dispatch {
 	t.Helper()
-	return Dispatch{
-		BaseURL: d.server.URL,
-		Account: ciphertoken.NewAccountToken("BROKER_JUDGE_DISPATCH_TOKEN_FILE", tokenFile(t, token)),
-		HTTP:    d.server.Client(),
+	return Dispatch{BaseURL: d.server.URL, HTTP: fixtureDispatchHTTP(token)}
+}
+
+type fixtureDispatchTransport string
+
+func (token fixtureDispatchTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.TrimSpace(string(token)) == "" {
+		return nil, errors.New("the fixture could not obtain a Dispatch credential")
 	}
+	out := r.Clone(r.Context())
+	out.Header.Set("Authorization", "DPoP "+string(token))
+	return http.DefaultTransport.RoundTrip(out)
+}
+
+func fixtureDispatchHTTP(token string) *http.Client {
+	return &http.Client{Transport: fixtureDispatchTransport(token)}
 }
 
 // TestTheReadNamesItself: both reads name the judge and the broker's build in their User-Agent,
@@ -49,8 +55,7 @@ func TestTheReadNamesItself(t *testing.T) {
 			t.Cleanup(named.Close)
 			dispatch := Dispatch{
 				BaseURL: named.URL,
-				Account: ciphertoken.NewAccountToken("BROKER_JUDGE_DISPATCH_TOKEN_FILE", tokenFile(t, "projected-token")),
-				HTTP:    named.Client(),
+				HTTP:    fixtureDispatchHTTP("fixture-token"),
 				Commit:  tc.commit,
 			}
 			if _, err := dispatch.Issue(t.Context(), testIssue); err != nil {
@@ -69,10 +74,7 @@ func TestTheReadNamesItself(t *testing.T) {
 	}
 }
 
-// TestIssueReadsTheIssueAndItsSpecWithTheProjectedToken: two GETs, each presenting the token as
-// it stands in the file, and nothing else. A read that writes would be a read the broker's
-// Dispatch credential is not there for.
-func TestIssueReadsTheIssueAndItsSpecWithTheProjectedToken(t *testing.T) {
+func TestIssueReadsTheIssueAndItsSpec(t *testing.T) {
 	stand := newDispatch(t, "doing", testSpec)
 	issue, err := newDispatchClient(t, stand, "projected-token").Issue(t.Context(), testIssue)
 	if err != nil {
@@ -86,8 +88,8 @@ func TestIssueReadsTheIssueAndItsSpecWithTheProjectedToken(t *testing.T) {
 	}
 	calls := stand.got()
 	want := []dispatchCall{
-		{http.MethodGet, "/api/v1/issues/" + testIssue, "Bearer projected-token"},
-		{http.MethodGet, "/api/v1/issues/" + testIssue + "/artifacts/spec/text", "Bearer projected-token"},
+		{http.MethodGet, "/api/v1/issues/" + testIssue, "DPoP projected-token"},
+		{http.MethodGet, "/api/v1/issues/" + testIssue + "/artifacts/spec/text", "DPoP projected-token"},
 	}
 	if len(calls) != len(want) {
 		t.Fatalf("Dispatch got %+v; want exactly the two reads", calls)
@@ -96,37 +98,6 @@ func TestIssueReadsTheIssueAndItsSpecWithTheProjectedToken(t *testing.T) {
 		if call != want[i] {
 			t.Errorf("call %d is %+v; want %+v", i, call, want[i])
 		}
-	}
-}
-
-// TestIssueReadsTheTokenAgainForEveryCall: a token rotated under the broker is used by the next
-// call, with no restart, as secrets.AzureLogin's projected token is. The reader's cache is
-// lapsed here (TTL zero, as ciphertoken.AccountToken's own doc says such a test does), since a
-// broker's reader holds what it read for ciphertoken.AccountTokenCacheTTL and the rotation this
-// proves is one a run meets 30 seconds later.
-func TestIssueReadsTheTokenAgainForEveryCall(t *testing.T) {
-	stand := newDispatch(t, "doing", testSpec)
-	path := filepath.Join(t.TempDir(), "dispatch-token")
-	if err := os.WriteFile(path, []byte("first-token\n"), 0o600); err != nil {
-		t.Fatalf("write the token file: %v", err)
-	}
-	dispatch := Dispatch{
-		BaseURL: stand.server.URL,
-		Account: &ciphertoken.AccountToken{Path: path},
-		HTTP:    stand.server.Client(),
-	}
-	if _, err := dispatch.Issue(t.Context(), testIssue); err != nil {
-		t.Fatalf("the first read: %v", err)
-	}
-	if err := os.WriteFile(path, []byte("second-token\n"), 0o600); err != nil {
-		t.Fatalf("rotate the token file: %v", err)
-	}
-	if _, err := dispatch.Issue(t.Context(), testIssue); err != nil {
-		t.Fatalf("the read after the rotation: %v", err)
-	}
-	calls := stand.got()
-	if len(calls) != 4 || calls[0].authorization != "Bearer first-token" || calls[2].authorization != "Bearer second-token" {
-		t.Errorf("Dispatch got %+v; want the first read on the first token and the second on the rotated one", calls)
 	}
 }
 
@@ -183,13 +154,12 @@ func TestAnIssueWithNoSpecDocumentIsNoFailure(t *testing.T) {
 	}
 }
 
-// TestIssueRefusesAnUnreadableToken: a token file the broker cannot read, or one that is empty,
-// is this deployment's own misconfiguration, and no call is made at all.
+// A transport that cannot obtain its credential sends no request to Dispatch.
 func TestIssueRefusesAnUnreadableToken(t *testing.T) {
 	stand := newDispatch(t, "doing", testSpec)
 	for _, c := range []struct{ name, token string }{
-		{"an empty file", ""},
-		{"a file of spaces", "   \n"},
+		{"no credential", ""},
+		{"only spaces", "   \n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if _, err := newDispatchClient(t, stand, c.token).Issue(t.Context(), testIssue); err == nil {
@@ -197,21 +167,13 @@ func TestIssueRefusesAnUnreadableToken(t *testing.T) {
 			}
 		})
 	}
-	missing := Dispatch{
-		BaseURL: stand.server.URL,
-		Account: ciphertoken.NewAccountToken("BROKER_JUDGE_DISPATCH_TOKEN_FILE", filepath.Join(t.TempDir(), "absent")),
-		HTTP:    stand.server.Client(),
-	}
-	if _, err := missing.Issue(t.Context(), testIssue); err == nil {
-		t.Error("Issue read an issue with no token file; want a refusal")
-	}
 	if calls := stand.got(); len(calls) != 0 {
 		t.Errorf("Dispatch got %d calls with no token to present; want none", len(calls))
 	}
 }
 
 // TestAssigneeReadsTheIssueAlone: the broker asks Dispatch whose issue a Legion pod's claim names
-// in one GET of the issue, with the projected token, and never reads its spec. The answer is the
+// in one GET of the issue and never reads its spec. The answer is the
 // issue's assignee, and an issue nobody is assigned to answers "". A 404 is ErrNoIssue and any
 // other refusal a failure of the read, as for Issue.
 func TestAssigneeReadsTheIssueAlone(t *testing.T) {
@@ -221,7 +183,7 @@ func TestAssigneeReadsTheIssueAlone(t *testing.T) {
 	if got, err := dispatch.Assignee(t.Context(), testIssue); err != nil || got != "ada@example.com" {
 		t.Fatalf("Assignee = %q, %v; want ada@example.com", got, err)
 	}
-	if calls := stand.got(); len(calls) != 1 || calls[0] != (dispatchCall{http.MethodGet, "/api/v1/issues/" + testIssue, "Bearer projected-token"}) {
+	if calls := stand.got(); len(calls) != 1 || calls[0] != (dispatchCall{http.MethodGet, "/api/v1/issues/" + testIssue, "DPoP projected-token"}) {
 		t.Fatalf("Dispatch got %+v; want exactly the one issue read", calls)
 	}
 
@@ -255,7 +217,7 @@ func TestTheJudgesIssueReadDoesNotReadTheAssignee(t *testing.T) {
 }
 
 // TestDispatchReadsAnAsk: the third read, GET /api/v1/asks/{id}, which the judge makes when a
-// request's reason cites an ask. It presents the same projected token, reads the ask
+// request's reason cites an ask. It uses the same transport, reads the ask
 // out of the body the route answers with, tells an ask Dispatch does not hold (404, ErrNoAsk)
 // from a read that failed, and refuses an answer that is no JSON object.
 func TestDispatchReadsAnAsk(t *testing.T) {
@@ -275,7 +237,7 @@ func TestDispatchReadsAnAsk(t *testing.T) {
 			t.Errorf("the options read %v; want the labels the ask offered", ask.Options)
 		}
 		calls := stand.got()
-		want := dispatchCall{http.MethodGet, "/api/v1/asks/" + testAsk, "Bearer projected-token"}
+		want := dispatchCall{http.MethodGet, "/api/v1/asks/" + testAsk, "DPoP projected-token"}
 		if len(calls) != 1 || calls[0] != want {
 			t.Errorf("Dispatch got %+v; want exactly %+v", calls, want)
 		}

@@ -243,7 +243,7 @@ func TestTheSettingsListIsEveryNameThePolicyParseReads(t *testing.T) {
 		}
 	}
 	credentials := append(slices.Clone(config.SignInSettings), "BROKER_DATABASE_URL", "BROKER_AIRLOCK_CA_KEY_FILE", "BROKER_AZURE_TOKEN_FILE",
-		"BROKER_ENVOY_ACCOUNT_TOKEN_FILE", "BROKER_JUDGE_DISPATCH_TOKEN_FILE", "BROKER_PROJECT_ACCESS_TOKEN_FILE", "BROKER_NATS_XKEY_SEED_FILE")
+		"BROKER_ENVOY_ACCOUNT_TOKEN_FILE", "BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE", "BROKER_PROJECT_ACCESS_TOKEN_FILE", "BROKER_NATS_XKEY_SEED_FILE")
 	for _, name := range listed {
 		// The 1Password store's name holds PASSWORD (BROKER_ONEPASSWORD_VAULT names a vault); a
 		// password setting of it would hold the word again.

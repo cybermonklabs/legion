@@ -16,8 +16,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -27,7 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/cipher/judge"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 )
 
 // The key pair the AWS rows sign with: the one the stand-in holds, in the shape AWS mints them,
@@ -227,6 +225,19 @@ func TestTheModelStandObeysTheGuidanceInACall(t *testing.T) {
 	}
 }
 
+type dispatchStandTransport struct {
+	t      testing.TB
+	caller *ciphertokentest.Caller
+}
+
+func (d dispatchStandTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	out := r.Clone(r.Context())
+	signed := d.caller.Signed(d.t, r.Method, r.URL.String(), "the-stand-in-dispatch-token")
+	out.Header.Set("Authorization", signed.Header.Get("Authorization"))
+	out.Header.Set("DPoP", signed.Header.Get("DPoP"))
+	return http.DefaultTransport.RoundTrip(out)
+}
+
 // TestTheDispatchStandAnswersTheReadsItsReaderMakes drives judge.Dispatch, the broker's own
 // reader of those three routes, against the stand-in: the issue it holds with its spec, the
 // issue it holds without one, a key it holds no issue for, the ask a person answered, an id it
@@ -244,11 +255,9 @@ func TestTheDispatchStandAnswersTheReadsItsReaderMakes(t *testing.T) {
 			AnsweredBy: "approver@example.com", Selected: []string{"Spend it"}, Text: "Go ahead.",
 		}},
 	}).Answer)
-	tokenFile := filepath.Join(t.TempDir(), "dispatch-token")
-	if err := os.WriteFile(tokenFile, []byte("the-stand-in-dispatch-token\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	reader := judge.Dispatch{BaseURL: service.URL(), Account: ciphertoken.NewAccountToken("BROKER_JUDGE_DISPATCH_TOKEN_FILE", tokenFile)}
+	reader := judge.Dispatch{BaseURL: service.URL(), HTTP: &http.Client{
+		Transport: dispatchStandTransport{t, ciphertokentest.NewCaller(t)},
+	}}
 
 	issue, err := reader.Issue(t.Context(), "ACME-1353")
 	if err != nil {

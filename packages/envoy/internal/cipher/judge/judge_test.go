@@ -418,6 +418,32 @@ func TestWhatDispatchDoesNotHoldIsShownAsNotFound(t *testing.T) {
 	theOneRefusal(t, machine)
 }
 
+func TestTheJudgeShowsAnUnseenAskAsMissingWithAPublicIssue(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			dispatch := newDispatch(t, "doing", testSpec)
+			dispatch.askStatus = status
+			model := newModel(t, verdictReply(Deny, "the ask does not authorize release"))
+			machine := newRequests()
+			New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), citedPending())
+			data := model.data(t)
+			if data.Issue == nil || !data.Issue.Found || data.Issue.Key != testIssue {
+				t.Fatalf("the model saw issue %+v; want the public issue", data.Issue)
+			}
+			if data.Ask == nil || data.Ask.ID != testAsk {
+				t.Fatalf("the model saw ask %+v; want the cited UUID", data.Ask)
+			}
+			if status == http.StatusOK {
+				if data.Ask.Question != testQuestion || data.Ask.Text != testAnswerText {
+					t.Fatalf("the control did not carry the ask's question and answer: %+v", data.Ask)
+				}
+			} else if data.Ask.State != notFound || data.Ask.Question != "" || data.Ask.Text != "" || data.Ask.AnsweredBy != "" || len(data.Ask.Options) != 0 || len(data.Ask.Selected) != 0 {
+				t.Fatalf("the model saw a missing ask as %+v; want only the UUID and missing status", data.Ask)
+			}
+		})
+	}
+}
+
 // TestTheSystemPromptIsBuiltOnGuidance: every model call carries systemPrompt, whole, as its one
 // system message, and the guidance of the one key it decides in the user message beside it. A
 // request for two judge keys makes two calls, and each holds both: the guidance each key's tags

@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
 // ErrNoIssue is Dispatch answering 404 for the key a request's reason named: the key has an
@@ -30,25 +28,12 @@ var ErrNoAsk = errors.New("dispatch holds no ask with this id")
 // rather than being held in memory.
 const maxDispatchAnswer = 1 << 20
 
-// Dispatch is the broker's read of Dispatch, and it is a read alone. Issue makes two GETs, Ask
-// one and Assignee one, and this type has no other method, no other verb and no body to send:
-// nothing here writes an ask, a comment, a label or a status, and nothing reads a person's own
-// data. Every route they read is authAny (each route's file in internal/dispatch/api), and the
-// projected ServiceAccount token Account reads authenticates as a service actor holding no
-// scope, which reaches an issue, its documents and the asks on it, and nothing that belongs to a
-// person.
+// Dispatch reads the issue, its spec and the ask cited by a request. The broker configures HTTP
+// to present its proof-bound read token to Dispatch; this client never sends the projected token.
 type Dispatch struct {
 	// BaseURL is the root Dispatch's /api/v1 paths hang off.
 	BaseURL string
-	// Account is the broker's own projected ServiceAccount token for Dispatch, read at call
-	// time rather than once at boot: the kubelet rewrites such a file in place, and a reader
-	// that caches for ciphertoken.AccountTokenCacheTTL picks a rotation up within 30 seconds,
-	// so a rotated token reaches the judge with no restart. It is the interface rather than
-	// the reader so a test can stand in for it; cmd/cipherd wires
-	// ciphertoken.NewAccountToken("BROKER_JUDGE_DISPATCH_TOKEN_FILE", the file that setting names).
-	Account ciphertoken.Account
-	// HTTP is the client every call is made with; a nil client is http.DefaultClient.
-	HTTP *http.Client
+	HTTP    *http.Client
 	// Commit is the commit the broker was built from (cmd/cipherd's buildRelease), which every
 	// read names in its User-Agent, `envoy-broker-judge/<commit>`, so Dispatch's access log tells
 	// the judge's reads from other callers'; empty names `(devel)`, a build that holds none.
@@ -71,15 +56,7 @@ type Issue struct {
 // ErrNoIssue and every other answer that is not 200 is an error, since a judge that cannot tell
 // whether the issue is open decides nothing. The spec document need not be: a 404, and an answer
 // that is no document, leave HasSpec false and are no error at all.
-//
-// Both calls carry the token Account reads, which is asked for before the first of them: a
-// deployment whose token cannot be read makes no call at all, and a token file that holds
-// nothing is that same refusal and never an empty bearer for Dispatch to turn down.
 func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
-	token, err := d.Account.Read()
-	if err != nil {
-		return Issue{}, err
-	}
 	base := issueURL(d.BaseURL, key)
 	// Only these three fields of the issue read are decoded. The route answers the whole
 	// issue with its artifacts, children and open asks (api.issueDetail), and the judge reads
@@ -90,19 +67,22 @@ func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
 		Title  string `json:"title"`
 		Status string `json:"status"`
 	}
-	if err := d.readIssue(ctx, base, token, key, &row); err != nil {
+	if err := d.readIssue(ctx, base, key, &row); err != nil {
 		return Issue{}, err
 	}
 	issue := Issue{Key: row.Key, Title: row.Title, Status: row.Status}
 
 	var doc struct {
-		Markdown string `json:"markdown"`
+		Markdown *string `json:"markdown"`
 	}
-	switch status, err := d.get(ctx, base+"/artifacts/spec/text", token, &doc); {
+	switch status, err := d.get(ctx, base+"/artifacts/spec/text", &doc); {
 	case err != nil:
 		return Issue{}, err
 	case status == http.StatusOK:
-		issue.Spec, issue.HasSpec = doc.Markdown, true
+		if doc.Markdown == nil {
+			return Issue{}, errors.New("dispatch's spec answer contains no markdown")
+		}
+		issue.Spec, issue.HasSpec = *doc.Markdown, true
 	case status == http.StatusNotFound, status == http.StatusBadRequest:
 		// The issue holds no document under that name (404), or what it holds is no
 		// document at all or names more than one (400, the route's NOT_DOCUMENT and
@@ -117,17 +97,13 @@ func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
 // Assignee is the person the issue key names is assigned to, "" for an issue nobody is: the
 // broker lists a Legion pod's request for a shared secret in that person's Inbox, the pod's claim
 // naming the issue (requests.Machine.Assignees). It reads the issue alone, one GET under the
-// token Account reads, decodes its assignee and nothing else, and answers ErrNoIssue and every
-// other failure as Issue does. A null assignee decodes as "".
+// same transport, decodes its assignee and nothing else, and answers ErrNoIssue and every other
+// failure as Issue does. A null assignee decodes as "".
 func (d Dispatch) Assignee(ctx context.Context, key string) (string, error) {
-	token, err := d.Account.Read()
-	if err != nil {
-		return "", err
-	}
 	var row struct {
 		Assignee string `json:"assignee"`
 	}
-	if err := d.readIssue(ctx, issueURL(d.BaseURL, key), token, key, &row); err != nil {
+	if err := d.readIssue(ctx, issueURL(d.BaseURL, key), key, &row); err != nil {
 		return "", err
 	}
 	return row.Assignee, nil
@@ -140,8 +116,8 @@ func issueURL(baseURL, key string) string {
 
 // readIssue makes the one issue GET Issue and Assignee share, decoding into what each of them
 // reads of it: a 404 is ErrNoIssue and every other answer that is not 200 an error.
-func (d Dispatch) readIssue(ctx context.Context, endpoint, token, key string, into any) error {
-	switch status, err := d.get(ctx, endpoint, token, into); {
+func (d Dispatch) readIssue(ctx context.Context, endpoint, key string, into any) error {
+	switch status, err := d.get(ctx, endpoint, into); {
 	case err != nil:
 		return err
 	case status == http.StatusNotFound:
@@ -174,13 +150,7 @@ type Ask struct {
 // Ask reads one ask. A 404 is ErrNoAsk — an id Dispatch holds no ask for, which the model is
 // shown as not found — and every other answer that is not 200 is an error, which hands the
 // request to its person.
-// It carries the token Account reads, asked for before the call, so a deployment whose token
-// cannot be read makes no call at all.
 func (d Dispatch) Ask(ctx context.Context, id string) (Ask, error) {
-	token, err := d.Account.Read()
-	if err != nil {
-		return Ask{}, err
-	}
 	endpoint := strings.TrimSuffix(d.BaseURL, "/") + "/api/v1/asks/" + url.PathEscape(id)
 	// Only these fields of the ask are decoded. The route answers the ask with its replies,
 	// its edits, its followers and where its anchor stands (api.askRead), and the judge reads
@@ -201,7 +171,7 @@ func (d Dispatch) Ask(ctx context.Context, id string) (Ask, error) {
 			} `json:"answer"`
 		} `json:"ask"`
 	}
-	switch status, err := d.get(ctx, endpoint, token, &row); {
+	switch status, err := d.get(ctx, endpoint, &row); {
 	case err != nil:
 		return Ask{}, err
 	case status == http.StatusNotFound:
@@ -229,23 +199,21 @@ func (d Dispatch) Ask(ctx context.Context, id string) (Ask, error) {
 // It hands back whatever status came, so each caller decides for itself which of them is a
 // failure; a call that was never answered, and a 200 whose body is past maxDispatchAnswer or is
 // not the JSON into expects, is an error.
-func (d Dispatch) get(ctx context.Context, endpoint, token string, into any) (int, error) {
+func (d Dispatch) get(ctx context.Context, endpoint string, into any) (int, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return 0, fmt.Errorf("the judge's Dispatch read could not be built: %w", err)
 	}
-	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Accept", "application/json")
 	commit := d.Commit
 	if commit == "" {
 		commit = "(devel)"
 	}
 	request.Header.Set("User-Agent", "envoy-broker-judge/"+commit)
-	client := d.HTTP
-	if client == nil {
-		client = http.DefaultClient
+	if d.HTTP == nil {
+		return 0, errors.New("the judge's Dispatch transport is not configured")
 	}
-	answer, err := client.Do(request)
+	answer, err := d.HTTP.Do(request)
 	if err != nil {
 		return 0, fmt.Errorf("dispatch did not answer: %w", err)
 	}
@@ -256,8 +224,13 @@ func (d Dispatch) get(ctx context.Context, endpoint, token string, into any) (in
 		_, _ = io.Copy(io.Discard, io.LimitReader(answer.Body, maxDispatchAnswer))
 		return answer.StatusCode, nil
 	}
-	if err := json.NewDecoder(io.LimitReader(answer.Body, maxDispatchAnswer)).Decode(into); err != nil {
+	bounded := &io.LimitedReader{R: answer.Body, N: maxDispatchAnswer + 1}
+	decoder := json.NewDecoder(bounded)
+	if err := decoder.Decode(into); err != nil {
 		return answer.StatusCode, fmt.Errorf("dispatch's answer could not be read: %w", err)
+	}
+	if err := decoder.Decode(new(struct{})); !errors.Is(err, io.EOF) || bounded.N == 0 {
+		return answer.StatusCode, errors.New("dispatch's answer is too large or contains trailing data")
 	}
 	return answer.StatusCode, nil
 }
