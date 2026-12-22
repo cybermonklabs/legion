@@ -112,6 +112,7 @@ type Run struct {
 	Session  uuid.UUID         `json:"session"`
 	Call     string            `json:"call"`
 	Epoch    int64             `json:"epoch"`
+	Workdir  string            `json:"workdir"`
 	Name     string            `json:"name"`
 	Args     json.RawMessage   `json:"args,omitempty"`
 	Deadline time.Duration     `json:"deadline"`
@@ -153,6 +154,8 @@ var (
 	ErrRecordDirLost = errors.New("executor: the record directory was removed or replaced; restart the executor")
 	// ErrLiveTools means a retired executor's records name a live supervisor.
 	ErrLiveTools = errors.New("executor: a record of the directory names a live toolwrap")
+	// ErrWorkspace refuses a command not bound to this executor's configured workspace.
+	ErrWorkspace = errors.New("executor: the command's workspace does not match this executor's workdir")
 )
 
 const (
@@ -205,6 +208,11 @@ func New(cfg Config) (*Executor, error) {
 	case cfg.ID == "", cfg.Dir == "", cfg.Resolve == nil, cfg.Log == nil, cfg.Start == nil:
 		return nil, errors.New("executor: the config needs ID, Dir, Resolve, Log and Start")
 	}
+	workdir, err := filepath.Abs(cfg.Workdir)
+	if err != nil {
+		return nil, fmt.Errorf("executor: resolve workdir: %w", err)
+	}
+	cfg.Workdir = workdir
 	if cfg.Toolwrap == "" {
 		self, err := os.Executable()
 		if err != nil {
@@ -227,7 +235,6 @@ func New(cfg Config) (*Executor, error) {
 	if cfg.OutputDir == "" {
 		cfg.OutputDir = cfg.Dir
 	}
-	var err error
 	if cfg.Dir, err = filepath.Abs(cfg.Dir); err != nil {
 		return nil, fmt.Errorf("executor: record directory: %w", err)
 	}
@@ -428,6 +435,9 @@ func (e *Executor) observe(s *session, sid uuid.UUID, epoch int64) error {
 // the record goes. Run returns once the tool runs; its output and result reach the log as it
 // goes.
 func (e *Executor) Run(ctx context.Context, r Run) error {
+	if err := e.checkWorkdir(r.Workdir); err != nil {
+		return err
+	}
 	s := e.session(r.Session)
 	defer s.mu.Unlock()
 	if err := e.checkIdentity(); err != nil {
@@ -496,6 +506,13 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		e.cfg.Logf("executor: release %s: %v", r.Call, err)
 	}
 	e.follow(r.Session, r.Call, sup.exited)
+	return nil
+}
+
+func (e *Executor) checkWorkdir(workdir string) error {
+	if !filepath.IsAbs(workdir) || filepath.Clean(workdir) != e.cfg.Workdir {
+		return ErrWorkspace
+	}
 	return nil
 }
 

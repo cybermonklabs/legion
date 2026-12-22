@@ -104,9 +104,14 @@ func (s *session) loadInheritedHooks(loaded sessionlog.Snapshot) error {
 func (s *session) childHooks() (json.RawMessage, error) {
 	var inherited []hooks.Spec
 	for _, h := range s.extensionHooks {
-		if h.Source.Kind == hooks.SourceDefinition {
-			inherited = append(inherited, h)
+		switch h.Source.Kind {
+		case hooks.SourceDefinition:
+			h.Source.Kind, h.Source.Name = inheritedHookSource, s.id.String()
+		case inheritedHookSource:
+		default:
+			continue
 		}
+		inherited = append(inherited, h)
 	}
 	if len(inherited) == 0 {
 		return nil, nil

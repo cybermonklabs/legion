@@ -729,7 +729,7 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 	xl := &execLog{log: db.log, gate: newGate(), hold: func(string) bool { return false }, started: w.started}
 	w.m = newMachine(t, xl, w.tools)
 	gl := &gatewayLog{Log: db.log, gate: newGate(), hold: func(string) bool { return false }, dup: w.dup}
-	w.front = newFront(t, gl, "sim-executor")
+	w.front = newFront(t, gl, "sim-executor", w.m.work)
 	w.model = &fakeModel{t: t, w: w, plan: p}
 	w.sid = w.front.newSession(w.m.work)
 	t.Cleanup(func() {

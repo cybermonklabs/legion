@@ -77,10 +77,10 @@ func (l *PG) AgentDefinition(ctx context.Context, digest string) (string, []byte
 func (l *PG) RegisterExecutor(ctx context.Context, e Executor) (uuid.UUID, error) {
 	var incarnation uuid.UUID
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		return tx.QueryRow(ctx, pg.Write(`insert into executors (id, url, token, incarnation)
-			values ($1, $2, $3, gen_random_uuid())
-			on conflict (id) do update set url = $2, token = $3, incarnation = gen_random_uuid()
-			returning incarnation`, e.ID, e.URL, e.Token)).Scan(&incarnation)
+		return tx.QueryRow(ctx, pg.Write(`insert into executors (id, url, token, incarnation, workdir)
+			values ($1, $2, $3, gen_random_uuid(), $4)
+			on conflict (id) do update set url = $2, token = $3, incarnation = gen_random_uuid(), workdir = $4
+			returning incarnation`, e.ID, e.URL, e.Token, e.Workdir)).Scan(&incarnation)
 	})
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("sessionlog: register executor %s: %w", e.ID, err)
@@ -92,8 +92,8 @@ func (l *PG) RegisterExecutor(ctx context.Context, e Executor) (uuid.UUID, error
 func (l *PG) ResolveExecutor(ctx context.Context, id string) (Executor, error) {
 	e := Executor{ID: id}
 	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-		err := tx.QueryRow(ctx, pg.Read(`select url, token, incarnation from executors where id = $1`, id)).
-			Scan(&e.URL, &e.Token, &e.Incarnation)
+		err := tx.QueryRow(ctx, pg.Read(`select url, token, incarnation, workdir from executors where id = $1`, id)).
+			Scan(&e.URL, &e.Token, &e.Incarnation, &e.Workdir)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNoExecutor
 		}
@@ -103,6 +103,22 @@ func (l *PG) ResolveExecutor(ctx context.Context, id string) (Executor, error) {
 		return Executor{}, fmt.Errorf("sessionlog: resolve executor %s: %w", id, err)
 	}
 	return e, nil
+}
+
+// ExecutorWorkdir is readable by the gateway's role, unlike ResolveExecutor's bearer token.
+func (l *PG) ExecutorWorkdir(ctx context.Context, id string) (string, error) {
+	var dir string
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		err := tx.QueryRow(ctx, pg.Read(`select workdir from executors where id = $1 and workdir <> ''`, id)).Scan(&dir)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNoExecutor
+		}
+		return err
+	})
+	if err != nil {
+		return "", fmt.Errorf("sessionlog: resolve workdir of executor %s: %w", id, err)
+	}
+	return dir, nil
 }
 
 // ExecutorIncarnations reads a single registry snapshot of the requested IDs without their tokens.

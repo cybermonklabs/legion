@@ -17,6 +17,7 @@ go_test(
         "acp_test.go",
         "actors_test.go",
         "footprint_test.go",
+        "hooks_test.go",
         "model_test.go",
         "recovery_test.go",
         "rig_test.go",
@@ -33,11 +34,13 @@ go_test(
         "//packages/daemon/cmd/legion",
         "//packages/daemon/cmd/legion-toolwrap",
         "//packages/daemon/internal/agentsession/e2e/historyfixture",
+        "//packages/daemon/internal/agentsession/e2e/hookfixture",
         "//packages/daemon/internal/agentsession/e2e/mockmodel",
     ],  # keep
     deadline = 900,  # keep
     env = {
         "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
+        "LEGION_HARNESS_E2E_HOOKFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/hookfixture)",
         "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
         "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/mockmodel)",
         "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
@@ -47,6 +50,7 @@ go_test(
     tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/hooks",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/testpg/testdb",
@@ -154,4 +158,76 @@ go_control_test(
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/gateway",
     patch = "controls/authenticate-first-caller.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_drops_inherited_hooks",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-drops-inherited-hooks.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_ignores_hook_deny",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-ignores-hook-deny.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_loads_workspace_hooks",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-loads-workspace-hooks.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_repeats_stop_hook",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-repeats-stop-hook.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_reruns_hook",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-reruns-hook.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_gateway_ignores_forged_hooks",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/gateway",
+    patch = "controls/gateway-ignores-forged-hooks.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_gateway_ignores_workspace",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/gateway",
+    patch = "controls/gateway-ignores-workspace.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_request_prepends_hook_text",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/reqctx",
+    patch = "controls/request-prepends-hook-text.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_executor_ignores_workspace",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/executor",
+    patch = "controls/executor-ignores-workspace.patch",
 )

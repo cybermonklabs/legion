@@ -119,7 +119,7 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustAppend(t, gw, sid, input(t, "d1", true, "do it"), AppendOpts{})
-	endpoint := Executor{ID: "exec-1", URL: "http://127.0.0.1:1", Token: "secret"}
+	endpoint := Executor{ID: "exec-1", URL: "http://127.0.0.1:1", Token: "secret", Workdir: "/executor-workspace"}
 	first, err := exe.RegisterExecutor(ctx, endpoint)
 	if err != nil || first == uuid.Nil {
 		t.Fatalf("the executor registered incarnation %s, %v", first, err)
@@ -127,6 +127,12 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 	incarnation, err := exe.RegisterExecutor(ctx, endpoint)
 	if err != nil || incarnation == uuid.Nil || incarnation == first {
 		t.Fatalf("the executor registered incarnation %s on restart, %v; want a new one", incarnation, err)
+	}
+	if dir, err := gw.ExecutorWorkdir(ctx, endpoint.ID); err != nil || dir != endpoint.Workdir {
+		t.Fatalf("the gateway read the executor workspace as %q, %v", dir, err)
+	}
+	if _, err := gw.ResolveExecutor(ctx, endpoint.ID); !isPermissionDenied(err) {
+		t.Fatalf("the gateway's read of an executor's token: %v, want permission denied", err)
 	}
 	ids := []string{"exec-1"}
 	if got, err := exe.ExecutorIncarnations(ctx, ids); err != nil || got["exec-1"] != incarnation {

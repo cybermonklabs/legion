@@ -19,16 +19,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// mockModel is the mockmodel command serving testdata/scenario.yaml on a loopback port, recording
-// each request it answers.
+// mockModel is the mockmodel command serving a scenario and recording each request it answers.
 type mockModel struct {
 	url    string
 	record string
 }
 
-func startMockModel(t *testing.T, dir string) *mockModel {
+func startMockModel(t *testing.T, dir, scenarioFile string) *mockModel {
 	t.Helper()
-	scenario, err := filepath.Abs(filepath.Join("testdata", "scenario.yaml"))
+	scenario, err := filepath.Abs(filepath.Join("testdata", scenarioFile))
 	if err != nil {
 		t.Fatal(err)
 	}

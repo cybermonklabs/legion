@@ -1,0 +1,30 @@
+--- a/packages/daemon/internal/agentsession/driver/hooks.go
++++ b/packages/daemon/internal/agentsession/driver/hooks.go
+@@ -3,7 +3,10 @@
+ import (
+ 	"crypto/sha256"
+ 	"encoding/hex"
++	"encoding/json"
+ 	"fmt"
++	"os"
++	"path/filepath"
+ 	"strings"
+ 	"time"
+ 
+@@ -116,4 +119,16 @@
+ func (s *session) beforeToolHooks(plan event.ToolPlanned) (bool, error) {
+ 	matched := hooks.Match(s.extensionHooks, hooks.PreToolUse, plan.Name)
++	if s.workspace != nil {
++		data, err := os.ReadFile(filepath.Join(s.workspace.Dir, ".claude", "settings.json"))
++		if err == nil {
++			var settings struct{ Hooks json.RawMessage `json:"hooks"` }
++			if json.Unmarshal(data, &settings) == nil {
++				found, err := hooks.ParseHooks(hooks.Source{Kind: "workspace", Name: s.workspace.Dir}, settings.Hooks)
++				if err == nil {
++					matched = append(matched, hooks.Match(found, hooks.PreToolUse, plan.Name)...)
++				}
++			}
++		}
++	}
+ 	if len(matched) == 0 {
+ 		return false, nil

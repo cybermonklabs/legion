@@ -75,8 +75,9 @@ type session struct {
 	unregistered map[string]bool
 	// terminal is each failed model_reply that ends its turn, with the turn's fault: a failed
 	// attempt that another model followed is in the log but ends nothing.
-	terminal map[int64]core.Fault
-	queue    []core.Effect
+	terminal    map[int64]core.Fault
+	queue       []core.Effect
+	hookHistory hookHistory
 
 	model     *modelRun
 	modelDone chan modelResult
@@ -225,6 +226,7 @@ func (s *session) resume() error {
 	var floor int64
 	var baseFacts facts
 	if loaded.Checkpoint != nil {
+		s.hookHistory.checkpoint = loaded.Checkpoint.Seq
 		cp, err := event.Decode[event.Checkpoint](loaded.Checkpoint.Body)
 		if err != nil {
 			return fmt.Errorf("checkpoint seq %d: %w", loaded.Checkpoint.Seq, err)
@@ -257,16 +259,45 @@ func (s *session) resume() error {
 	}
 	s.refreshAllowed()
 	s.terminal = terminalReplies(loaded.Tail)
+	var reconciled bool
+	var frontier int64
+	if len(s.extensionHooks) != 0 {
+		frontier = hookReplayFrontier(loaded.Tail)
+	}
 	for _, ev := range loaded.Tail {
+		if s.d.hooks.beforeFeed != nil && ev.Seq >= frontier {
+			p, matched, err := s.feedHookPoint(ev)
+			if err != nil {
+				return err
+			}
+			if s.missingHookFacts(p, matched) {
+				if !reconciled {
+					if _, err := s.reconcile(); err != nil {
+						return err
+					}
+					reconciled = true
+				}
+				if err := s.finishFeedHooks(p, matched); err != nil {
+					return err
+				}
+			}
+		}
 		if err := s.feed(ev, false, true); err != nil {
 			return err
 		}
 	}
+	// The earlier reconciliation, if any, fenced the executor before writing hook facts. It
+	// did not see calls whose plans or starts were still ahead in the replay.
 	rec, err := s.reconcile()
 	if err != nil {
 		return err
 	}
 	s.step(core.Recovered{Live: callIDs(rec.Live), Exited: callIDs(rec.Exited), Missing: callIDs(rec.Missing)})
+	if s.fed < s.hookHistory.writtenThrough {
+		if err := s.catchUp(); err != nil {
+			return err
+		}
+	}
 	if loaded.Checkpoint == nil {
 		// The session's first decision: the checkpoint that opens its first window with the head
 		// every request of the window keeps.
@@ -533,6 +564,7 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 				return fmt.Errorf("checkpoint seq %d: %w", ev.Seq, err)
 			}
 			s.window = w
+			s.hookHistory.checkpoint = ev.Seq
 			s.refreshAllowed()
 		case event.KindWorkspaceSet:
 			set, err := event.Decode[event.WorkspaceSet](ev.Body)
@@ -636,6 +668,9 @@ func (s *session) at(seq int64) (core.State, facts) {
 
 // rebase moves the base to a checkpoint's covers_to_seq, which its new window opens at.
 func (s *session) rebase(coversTo int64) {
+	if coversTo <= s.origin.seq {
+		return
+	}
 	st, f := s.at(coversTo)
 	s.origin = snap{seq: coversTo, state: st, facts: f}
 	i := slices.IndexFunc(s.since, func(ev event.Event) bool { return ev.Seq > coversTo })
@@ -643,29 +678,37 @@ func (s *session) rebase(coversTo int64) {
 		i = len(s.since)
 	}
 	s.since = slices.Clone(s.since[i:])
+	s.hookHistory.compact(coversTo, int(st.Turn))
 }
 
 // catchUp reads the log after the newest seq fed and feeds each event in order. While a model call
 // runs it feeds nothing, and a cancel or close request it reads cancels the call.
 func (s *session) catchUp() error {
-	evs, err := s.log().Range(s.ctx(), s.id, s.fed+1, math.MaxInt64)
-	if err != nil {
-		return fmt.Errorf("read the log after seq %d: %w", s.fed, err)
-	}
-	if s.model != nil {
+	for {
+		evs, err := s.log().Range(s.ctx(), s.id, s.fed+1, math.MaxInt64)
+		if err != nil {
+			return fmt.Errorf("read the log after seq %d: %w", s.fed, err)
+		}
+		if s.model != nil {
+			for _, ev := range evs {
+				if ev.Kind == event.KindCancelRequested || ev.Kind == event.KindCloseRequested {
+					s.model.stop()
+				}
+			}
+			return nil
+		}
 		for _, ev := range evs {
-			if ev.Kind == event.KindCancelRequested || ev.Kind == event.KindCloseRequested {
-				s.model.stop()
+			if err := s.feed(ev, true, false); err != nil {
+				return err
 			}
 		}
-		return nil
-	}
-	for _, ev := range evs {
-		if err := s.feed(ev, true, false); err != nil {
-			return err
+		if s.fed >= s.hookHistory.writtenThrough {
+			return nil
+		}
+		if len(evs) == 0 {
+			return fmt.Errorf("hook outcomes committed through %d but the log stopped at %d", s.hookHistory.writtenThrough, s.fed)
 		}
 	}
-	return nil
 }
 
 // drain carries out the queued effects in order, stopping at the first that fails.

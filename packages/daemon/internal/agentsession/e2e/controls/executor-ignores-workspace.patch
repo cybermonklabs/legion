@@ -1,0 +1,9 @@
+--- a/packages/daemon/internal/agentsession/executor/executor.go
++++ b/packages/daemon/internal/agentsession/executor/executor.go
+@@ -513,6 +513,3 @@
+ func (e *Executor) checkWorkdir(workdir string) error {
+-	if !filepath.IsAbs(workdir) || filepath.Clean(workdir) != e.cfg.Workdir {
+-		return ErrWorkspace
+-	}
+ 	return nil
+ }

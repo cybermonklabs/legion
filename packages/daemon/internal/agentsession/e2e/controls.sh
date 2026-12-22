@@ -25,6 +25,15 @@ declare -A runs=(
 	[driver-reads-whole-log]='^(TestDriverMemory|TestStepOverhead)$'
 	[executor-ignores-lost-records]='^TestAnExecutorThatIsGoneEndsItsCalls$/^records_removed_while_running$'
 	[log-permits-every-actor]='^TestActorsAcceptance$'
+	[driver-drops-inherited-hooks]='^TestChildKeepsParentHooks$'
+	[driver-ignores-hook-deny]='^TestHookBlocks$/^(run|split)$/^deny-path$'
+	[driver-loads-workspace-hooks]='^TestHookSources$'
+	[driver-repeats-stop-hook]='^TestStopContinuesOnce$'
+	[driver-reruns-hook]='^TestHookFactBeforeAct$'
+	[executor-ignores-workspace]='^TestHookWorkspaceBinding$'
+	[gateway-ignores-forged-hooks]='^TestHookInputCannotForgeInheritance$'
+	[gateway-ignores-workspace]='^TestHookWorkspaceBinding$'
+	[request-prepends-hook-text]='^TestHookAddsText$'
 )
 declare -A messages=(
 	[authenticate-first-caller]="the peer must not read the owner's session"
@@ -34,6 +43,15 @@ declare -A messages=(
 	[driver-reads-whole-log]='must not grow with the history|a step must read no more as the history grows|a step must cost no more as the history grows'
 	[executor-ignores-lost-records]='the executor kept running without its records'
 	[log-permits-every-actor]="the peer must not read the owner's session"
+	[driver-drops-inherited-hooks]='guarded/x.txt exists'
+	[driver-ignores-hook-deny]='guarded/x.txt exists'
+	[driver-loads-workspace-hooks]='workspace bash call refused'
+	[driver-repeats-stop-hook]='Stop hook repeated'
+	[driver-reruns-hook]='the hook ran twice'
+	[executor-ignores-workspace]='the mismatched workspace let the tool run'
+	[gateway-ignores-forged-hooks]='client-sent inherited_hooks was not refused by session/prompt|client-sent inherited_hooks was not refused by _session/steering|client-sent inherited_hooks was not refused by _dev.theorem.legion/submit'
+	[gateway-ignores-workspace]='session/new accepted the wrong workspace|workspace method accepted the wrong workspace|workspace request appended 1 workspace_set events'
+	[request-prepends-hook-text]='hook text broke the model request prefix'
 )
 
 controls=("$@")

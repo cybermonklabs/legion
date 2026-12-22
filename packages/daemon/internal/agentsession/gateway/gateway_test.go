@@ -770,6 +770,9 @@ func TestNewSessionTakesItsAgentWorkspaceAndKey(t *testing.T) {
 		}
 	}
 
+	if _, err := r.log.RegisterExecutor(r.ctx, sessionlog.Executor{ID: "pod-7", Workdir: "/repo"}); err != nil {
+		t.Fatal(err)
+	}
 	byBody, err := create(map[string]any{legionacp.KeyAgentDefinition: definition, legionacp.KeyWorkspace: legionacp.WorkspaceRef{ExecutorID: "pod-7", Dir: "/repo"}})
 	if err != nil {
 		t.Fatal(err)
@@ -840,6 +843,9 @@ func TestRequestsOnASessionThisConnectionNeverLoaded(t *testing.T) {
 			t.Fatal(err)
 		}
 		return res
+	}
+	if _, err := r.log.RegisterExecutor(r.ctx, sessionlog.Executor{ID: "pod-9", Workdir: "/repo"}); err != nil {
+		t.Fatal(err)
 	}
 	ws := call(legionacp.MethodWorkspace, legionacp.WorkspaceParams{SessionID: sid.String(), Workspace: &legionacp.WorkspaceRef{ExecutorID: "pod-9", Dir: "/repo"}, Reason: legionacp.WorkspacePause, DeliveryID: "ws-1"})
 	if again := call(legionacp.MethodWorkspace, legionacp.WorkspaceParams{SessionID: sid.String(), Reason: legionacp.WorkspacePause, DeliveryID: "ws-1"}); !again.Dup || again.Seq != ws.Seq {
