@@ -1,16 +1,23 @@
 package main
 
 import (
+	"context"
+	"crypto/ecdsa"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"golang.org/x/oauth2"
+
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -22,26 +29,25 @@ func TestBrokerAuthenticatedPersonWritesTimeOutBeforeActing(t *testing.T) {
 			r := newApprovalCredentialsRig(t)
 			a := r.signIn(rigAda)
 			key := ciphertest.NewSigningKey(t)
-			form := r.machineSignInForm(a)
-			form.Set(oauthwire.FormApprove, "true")
-			open, got := r.tokenRequest(key, form)
-			if got.status != http.StatusOK || open.ApproveRequest.Code == "" {
-				t.Fatalf("open box approve request: %s", got)
-			}
-			code := open.ApproveRequest.Code
-			id := pendingEarlierAccountRequest(t, r, a, code, false)
-			if got := r.cookieSend(a, http.MethodPost, "/api/v1/credential-requests/"+id+"/approve",
-				fmt.Sprintf(`{"code":%q,"scopes":["approve"]}`, code)); got.status != http.StatusOK {
-				t.Fatalf("confirm the box's approval permission: %s", got)
-			}
-			form.Del(oauthwire.FormApprove)
-			token, got := r.tokenRequest(key, form)
-			if got.status != http.StatusOK || token.AccessToken == "" {
-				t.Fatalf("trade for the confirmed box's token: %s", got)
+			var token string
+			if action == "mint" {
+				token = consentedPersonTokenForBudget(t, r, a, key)
+			} else {
+				form := r.machineSignInForm(a)
+				form.Set("requested_token_type", oauthwire.TokenTypeProxyPlaceholder)
+				grant, got := r.tokenRequest(key, form)
+				if got.status != http.StatusOK || grant.GrantID == "" {
+					t.Fatalf("open a broker approve grant: %s", got)
+				}
+				thumbprint, err := proof.Thumbprint(&key.PublicKey)
+				if err != nil {
+					t.Fatal(err)
+				}
+				token = r.broker.MintApproveGrantForTest(t, grant.GrantID, thumbprint)
 			}
 			ctx := testwait.Context(t)
 
-			path, body, relayedPath := "/api/v1/me/agent-tokens", `{"name":"past the action deadline"}`, ""
+			path, body, relayedPath := "/api/v1/me/agent-tokens", `{"name":"past the action deadline","scopes":["person"]}`, ""
 			if action == "relay" {
 				login := r.client.DeviceLogin(t, ciphertest.NewSigningKey(t), a.email, "bounded-relay")
 				id := pendingEarlierAccountRequest(t, r, a, login.UserCode, false)
@@ -53,7 +59,7 @@ func TestBrokerAuthenticatedPersonWritesTimeOutBeforeActing(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			sign.Header.Set("Authorization", "DPoP "+token.AccessToken)
+			sign.Header.Set("Authorization", "DPoP "+token)
 			resp, err := (&http.Client{Transport: cipherclient.NewDPoPTransport(key, capture)}).Do(sign)
 			if err != nil {
 				t.Fatal(err)
@@ -87,6 +93,13 @@ func TestBrokerAuthenticatedPersonWritesTimeOutBeforeActing(t *testing.T) {
 					t.Fatal(err)
 				}
 				got := testwait.Receive(t, "the action after releasing the lock past the deadline", result)
+				if action == "mint" {
+					var count int
+					if err := r.people.pool.QueryRow(ctx, `select count(*) from agent_tokens where owner = $1`, a.email).Scan(&count); err != nil {
+						t.Fatal(err)
+					}
+					t.Fatalf("broker-authenticated mint outlived its budget and returned %d after unlock, local tokens=%d", got.status, count)
+				}
 				t.Fatalf("broker-authenticated %s outlived its budget and returned %d after unlock", action, got.status)
 			}
 			if err := lock.Rollback(ctx); err != nil {
@@ -103,6 +116,45 @@ func TestBrokerAuthenticatedPersonWritesTimeOutBeforeActing(t *testing.T) {
 			}
 		})
 	}
+}
+
+func consentedPersonTokenForBudget(t *testing.T, r *credentialsRig, person *rigPerson, key *ecdsa.PrivateKey) string {
+	t.Helper()
+	thumbprint, err := proof.Thumbprint(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	object, err := record.Sign(key, r.broker.URL, []record.AuthorizationDetail{{
+		Type: "launcher_credential", Identifier: "bounded-writer", Actions: []string{oauthwire.ScopePerson},
+	}}, "Dispatch sign-in", person.email, nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := &oauth2.Config{ClientID: oauthwire.ClientID, Scopes: []string{oauthwire.ScopeDispatch},
+		Endpoint: oauth2.Endpoint{DeviceAuthURL: r.broker.URL + "/v1/oauth/device_authorization", TokenURL: r.broker.URL + "/v1/oauth/token", AuthStyle: oauth2.AuthStyleInParams}}
+	ctx := context.WithValue(testwait.Context(t), oauth2.HTTPClient, &http.Client{Transport: cipherclient.NewDPoPTransport(key, r.transport), Timeout: 10 * time.Second})
+	grant, err := config.DeviceAuth(ctx, oauth2.SetAuthURLParam("request", object), oauth2.SetAuthURLParam("dpop_jkt", thumbprint))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := pendingEarlierAccountRequest(t, r, person, grant.UserCode, true)
+	if got := r.cookieSend(person, http.MethodPost, "/api/v1/credential-requests/"+id+"/approve",
+		fmt.Sprintf(`{"code":%q,"scopes":["person"]}`, grant.UserCode)); got.status != http.StatusOK {
+		t.Fatalf("approve consent for the broker token: %s", got)
+	}
+	token, err := ciphertest.RedeemDeviceCode(ctx, config, grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	minted, got := r.tokenRequest(key, url.Values{
+		"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"}, "client_id": {oauthwire.ExchangeClientID},
+		"subject_token": {token.AccessToken}, "subject_token_type": {oauthwire.SubjectTokenTypeAccessToken},
+		oauthwire.FormSession: {"deadline-person"},
+	})
+	if got.status != http.StatusOK || minted.AccessToken == "" {
+		t.Fatalf("trade the consented sign-in for a session token: %s", got)
+	}
+	return minted.AccessToken
 }
 
 func newApprovalCredentialsRig(t *testing.T) *credentialsRig {

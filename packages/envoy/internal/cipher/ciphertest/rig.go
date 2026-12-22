@@ -825,6 +825,23 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	return rig
 }
 
+// MintApproveGrantForTest runs the broker's proxy minting step for a grant the
+// test's own rig issued. Tests of Dispatch can then present the same credential
+// shape without also building a proxy and its certificate chain.
+func (r *Rig) MintApproveGrantForTest(t *testing.T, id, thumbprint string) string {
+	t.Helper()
+	grants := oauthstore.ApproveGrants{Store: oauthstore.New(r.Store.Pool)}
+	grant, err := grants.MintedByID(t.Context(), strings.TrimPrefix(id, "approve:"))
+	if err != nil {
+		t.Fatalf("read the test broker's approve grant: %v", err)
+	}
+	token, err := r.deps.OAuth.MintGrantToken(t.Context(), grant, thumbprint)
+	if err != nil {
+		t.Fatalf("mint the test broker's approve grant token: %v", err)
+	}
+	return token
+}
+
 // openSecretStore opens backend as cmd/cipherd opens the store it mounts: its configuration
 // parsed from this process's environment under prefix, its open settings read from the same
 // environment (Backend.ParseOpen, as config.Load reads them), and OpenStore lent the broker's

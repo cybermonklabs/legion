@@ -848,6 +848,7 @@ func (r *credentialsRig) machineSignInForm(p *rigPerson) url.Values {
 type tokenAnswer struct {
 	AccessToken    string `json:"access_token"`
 	CredentialID   string `json:"credential_id"`
+	GrantID        string `json:"grant_id"`
 	ApproveRequest struct {
 		Code string `json:"code"`
 	} `json:"approve_request"`
