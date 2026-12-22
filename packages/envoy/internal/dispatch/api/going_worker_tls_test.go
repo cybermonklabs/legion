@@ -3,7 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -13,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -30,6 +30,7 @@ import (
 const (
 	workerTLSAudience = "dispatch-command-worker-api"
 	workerTLSSubject  = "system:serviceaccount:dispatch:dispatch-command-worker"
+	workerTLSKeyID    = "fixture-worker"
 	workerTLSName     = "example.com" // A DNS name in the standard httptest certificate.
 	workerChatCanary  = "fixture-worker-chat"
 	serverDecisionKey = "fixture-server-decision"
@@ -82,37 +83,12 @@ func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
 		t.Fatal("missing worker chat key returned a fallback credential")
 	}
 	noChatKey.Store(false)
-	public := httptest.NewTLSServer(mux)
-	defer public.Close()
-	publicReq, err := http.NewRequestWithContext(ctx, http.MethodPost, public.URL+"/agent/v1", bytes.NewBufferString(`{"version":"agent/v1","call":"hello","body":{"instance":"private-loopback"}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
 	valid := issuer.Mint(t, key, issuer.Claims(workerTLSSubject, workerTLSAudience))
-	publicReq.Header.Set("Authorization", "Bearer "+valid)
-	publicReq.Header.Set("Content-Type", "application/json")
-	response, err := public.Client().Do(publicReq)
-	if err != nil {
-		t.Fatal("public HTTPS listener did not answer the worker route probe")
-	}
-	response.Body.Close()
-	if response.StatusCode != http.StatusNotFound && response.StatusCode != http.StatusUnauthorized && response.StatusCode != http.StatusForbidden {
-		t.Fatalf("public worker route probe returned status %d; want refusal", response.StatusCode)
-	}
 	wrongName := newWorkerTLSClient(t, listener.Addr().String(), "not-worker.example", tokenFile, roots)
 	_, err = wrongName.Hello(ctx, hello)
 	var nameError x509.HostnameError
 	if !errors.As(err, &nameError) {
 		t.Fatal("same listener and token with the wrong TLS name must fail certificate name verification")
-	}
-	// Use the same client, valid projected token and trusted TLS name on the
-	// public socket as well as looking for an HTTP alias there.
-	publicProbe, stopPublicProbe := context.WithTimeout(ctx, time.Second)
-	_, err = newWorkerTLSClient(t, public.Listener.Addr().String(), workerTLSName, tokenFile, roots).Hello(publicProbe, hello)
-	stopPublicProbe()
-	var trustError x509.UnknownAuthorityError
-	if err == nil || errors.As(err, &nameError) || errors.As(err, &trustError) {
-		t.Fatal("public socket accepted agent/v1 hello or the probe failed before reaching the public protocol")
 	}
 
 	read := agentwire.CallRequest{Run: id, Kind: agentwire.KindRoute, Tool: "dispatch_whoami"}
@@ -163,6 +139,27 @@ func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
 	if token, err := good.Chat(ctx, agentwire.Lease{Run: id, LeaseToken: claim.LeaseToken}); err != nil || token != workerChatCanary {
 		t.Fatal("active lease did not return the scoped chat credential")
 	}
+
+	t.Run("untrusted-signature", func(t *testing.T) {
+		claims := issuer.Claims(workerTLSSubject, workerTLSAudience)
+		neighbor := issuer.Mint(t, key, claims)
+		writeWorkerTLSToken(t, tokenFile, neighbor)
+		if _, err := good.Hello(ctx, hello); err != nil {
+			t.Fatal("the trusted token with the same claims was not accepted")
+		}
+		if answer, err := good.Call(ctx, read); err != nil || answer.Status != http.StatusOK || !bytes.Contains(answer.Body, []byte("alice")) {
+			t.Fatal("the trusted token with the same claims could not read under the current lease")
+		}
+
+		// Use the published key ID but not its signing key. The claims and
+		// key lookup stay the same, so refusal must check the signature.
+		unpublished := oidctest.NewKey(t, workerTLSKeyID)
+		writeWorkerTLSToken(t, tokenFile, issuer.Mint(t, unpublished, claims))
+		t.Cleanup(func() { writeWorkerTLSToken(t, tokenFile, valid) })
+		_, err := good.Hello(ctx, hello)
+		workerTLSRequireCode(t, err, agentwire.CodeUnauthorized)
+		refuse(t, read, decision, agentwire.CodeUnauthorized)
+	})
 
 	for _, tc := range []struct {
 		name   string
@@ -219,6 +216,94 @@ func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
 		s7Exec(t, db, `insert into going_run_grants (run_id, kind, login) values ($1, 'header', 'alice')`, id)
 		s7Exec(t, db, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, id)
 		refuse(t, read, decision, agentwire.CodeStaleLease)
+	})
+}
+
+func TestS7PrivateWorkerTLSRenewAuthority(t *testing.T) {
+	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+	id, sessions := s7SignedInQueue(t, mux, db, served, "Renew before Stop")
+	listener, roots, tokenFile, _, _ := newWorkerTLSFixture(t, served, nil)
+	client := newWorkerTLSClient(t, listener.Addr().String(), workerTLSName, tokenFile, roots)
+	const instance = "private-tls-renew-authority"
+	run := s7Claim(t, client, id, instance)
+	current := agentwire.RenewRequest{Instance: instance, Leases: []agentwire.Lease{{Run: id, LeaseToken: run.LeaseToken}}}
+
+	healthy, err := client.Renew(t.Context(), current)
+	if err != nil || len(healthy.Stopped) != 0 || len(healthy.Lost) != 0 || len(healthy.Renewed) != 1 ||
+		healthy.Renewed[0].Run != id || !healthy.Renewed[0].EndsAt.After(run.LeaseEndsAt) {
+		t.Fatalf("current lease did not renew: %+v, %v", healthy, err)
+	}
+
+	generation, err := sessions.EnsureSession(t.Context(), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("alice", generation, testSigningKey, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := served.deps.Origins.Canonical()
+	req := newDispatchRequest(t, http.MethodPut, origin+commandBarRuns+"/"+id+"/state", map[string]string{"state": "stopped"}, "")
+	req.AddCookie(cookie)
+	req.Header.Set("Origin", origin)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	type renewal struct {
+		answer agentwire.RenewAnswer
+		err    error
+	}
+	result := make(chan renewal, 1)
+	go func() {
+		answer, err := client.Renew(ctx, current)
+		result <- renewal{answer, err}
+	}()
+	// The renewal is the only request that can register a global waiter
+	// here. Wait for registration after the real store renewal, not just
+	// for the client goroutine to start.
+	signal := served.goingRunEvents
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		signal.mu.Lock()
+		held := signal.runs[""] != nil
+		signal.mu.Unlock()
+		select {
+		case early := <-result:
+			t.Fatalf("current renewal answered before Stop: %+v, %v", early.answer, early.err)
+		default:
+		}
+		if held {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("current renewal never reached its long poll")
+		case <-tick.C:
+		}
+	}
+	res := httptest.NewRecorder()
+	mux.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("signed-in Stop returned status %d", res.Code)
+	}
+	select {
+	case held := <-result:
+		if held.err != nil || !slices.Equal(held.answer.Stopped, []string{id}) || len(held.answer.Renewed) != 0 || len(held.answer.Lost) != 0 {
+			t.Fatalf("the renewal already held at Stop did not receive Stopped only: %+v, %v", held.answer, held.err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the renewal already held at Stop did not answer")
+	}
+
+	t.Run("wrong-initial-lease", func(t *testing.T) {
+		wrongLease, nonexistent := uuid.NewString(), uuid.NewString()
+		answer, err := client.Renew(t.Context(), agentwire.RenewRequest{Instance: instance, Leases: []agentwire.Lease{
+			{Run: id, LeaseToken: wrongLease}, {Run: nonexistent, LeaseToken: wrongLease},
+		}})
+		if err != nil || !slices.Equal(answer.Lost, []string{id, nonexistent}) || len(answer.Stopped) != 0 || len(answer.Renewed) != 0 {
+			t.Fatalf("a wrong initial lease must see both stopped and nonexistent runs as Lost only: %+v, %v", answer, err)
+		}
 	})
 }
 
@@ -395,7 +480,7 @@ func workerTLSRequireCode(t *testing.T, err error, code string) {
 func newWorkerTLSFixture(t *testing.T, served *server, chatToken func(context.Context) (string, error)) (*workerFaultListener, *x509.CertPool, string, *oidctest.Issuer, *oidctest.Key) {
 	t.Helper()
 	issuer := oidctest.New(t)
-	key := issuer.PublishKey(t, "fixture-worker")
+	key := issuer.PublishKey(t, workerTLSKeyID)
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	writeWorkerTLSToken(t, tokenFile, issuer.Mint(t, key, issuer.Claims(workerTLSSubject, workerTLSAudience)))
 	tlsFixture := httptest.NewTLSServer(http.NotFoundHandler())

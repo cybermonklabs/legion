@@ -2,14 +2,21 @@ package main
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
 func workerListenerEnv() map[string]string {
@@ -23,7 +30,7 @@ func workerListenerEnv() map[string]string {
 func privateWorkerEnv() map[string]string {
 	return map[string]string{
 		workerAddress: "127.0.0.1:8767", workerTLSName: "worker.example", workerTokenFile: "/fixture/projected",
-		workerChatEndpoint: "http://gateway.invalid", workerChatAddr: "127.0.0.1:8000",
+		workerChatEndpoint: "https://example.com", workerChatAddr: "127.0.0.1:8000",
 		workerChatModel: "worker-chat", workerChatQuota: "1000000",
 	}
 }
@@ -134,9 +141,9 @@ func TestS7PrivateWorkerSettings(t *testing.T) {
 	_, err := resolveWorkerListener(envGetter(values), values[workerOIDCAudience])
 	workerSettingError(t, err, workerOIDCAudience)
 
-	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != "gateway.invalid" {
-			t.Errorf("gateway Host = %q, want the configured name, not the dial address", r.Host)
+	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "example.com" || r.TLS == nil || r.TLS.ServerName != "example.com" {
+			t.Errorf("gateway did not receive Host and TLS server name example.com")
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -147,6 +154,16 @@ func TestS7PrivateWorkerSettings(t *testing.T) {
 	if err != nil || !client.Private() || cfg.Model.ID != values[workerChatModel] || cfg.Model.Endpoint.Token != nil {
 		t.Fatalf("worker did not resolve its private endpoint and credential-free model: %v", err)
 	}
+	transport := cfg.Model.Endpoint.Transport.(*http.Transport)
+	t.Cleanup(transport.CloseIdleConnections)
+	// Trust the local fixture cert in place of the worker's system roots.
+	// Leave the server name to the production transport and the request URL.
+	roots := x509.NewCertPool()
+	roots.AddCert(gateway.Certificate())
+	if transport.TLSClientConfig == nil {
+		transport.TLSClientConfig = &tls.Config{}
+	}
+	transport.TLSClientConfig.RootCAs = roots
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, cfg.Model.Endpoint.BaseURL, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -158,5 +175,61 @@ func TestS7PrivateWorkerSettings(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != http.StatusNoContent {
 		t.Fatalf("gateway replied %s", res.Status)
+	}
+	req, err = http.NewRequestWithContext(t.Context(), http.MethodGet, "https://wrong-gateway.invalid", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad, err := transport.RoundTrip(req)
+	if bad != nil {
+		bad.Body.Close()
+	}
+	var nameError x509.HostnameError
+	if !errors.As(err, &nameError) {
+		t.Fatalf("the same Service IP with the wrong TLS name must fail hostname verification; got %v", err)
+	}
+}
+
+func TestS7PrivateWorkerRejectsPlaintextGateway(t *testing.T) {
+	values := privateWorkerEnv()
+	values[workerChatEndpoint] = "http://example.com"
+	// runAgent resolves these settings before handing either client to the
+	// worker loop. A successful resolution would permit plaintext chat.
+	_, _, err := resolvePrivateWorker(envGetter(values))
+	workerSettingError(t, err, workerChatEndpoint)
+}
+
+func TestS7PublicWorkerAliasAbsent(t *testing.T) {
+	const path = "/agent/v1"
+	issuer := oidctest.New(t)
+	key := issuer.PublishKey(t, "worker-alias-fixture")
+	values := workerListenerEnv()
+	claims := issuer.Claims("system:serviceaccount:dispatch:dispatch-command-worker", values[workerOIDCAudience])
+	claims["iss"] = values[workerOIDCIssuer]
+	token := issuer.Mint(t, key, claims)
+	options := routes.AppContextOptions{WebDistDir: filepath.Dir(writeFile(t, "index.html", "<html>Dashboard</html>"))}
+	router := routerFor(t, resolveWith(t, values), options)
+	root := func(next http.Handler) http.Handler {
+		return dispatchHandler(next, metrics.New(), nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
+	}
+	probe := func(handler http.Handler) int {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"version":"agent/v1","call":"hello","body":{"instance":"private-loopback"}}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		return serve(handler, req).Code
+	}
+
+	// Inject a mounted but auth-gated alias behind the same production
+	// root handler: its 401 must not count as absence.
+	injected := http.NewServeMux()
+	injected.HandleFunc("POST "+path, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	injected.Handle("/", router)
+	if got := probe(root(injected)); got != http.StatusUnauthorized {
+		t.Fatalf("injected auth-gated worker alias returned %d; want 401", got)
+	}
+	if got := probe(root(router)); got != http.StatusNotFound {
+		t.Fatalf("production public handler returned %d for POST %s; want 404 (no worker alias)", got, path)
 	}
 }
