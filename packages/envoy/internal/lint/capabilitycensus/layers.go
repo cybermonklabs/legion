@@ -24,9 +24,6 @@ const (
 	nextLayerCall = "next layer"
 	rowAdvice     = "Name in the row the judge that calls the predicate its wrap decides by, so judgeStep judges the rule at the row routeLayers applies it from; " +
 		"a stop the walk shows goes into capabilitycensus.Stops with its reason"
-	// routeJudgeType is package api's type of a route's judge, the judge judgeStep runs after the
-	// table's.
-	routeJudgeType = "capabilityJudge"
 	// apiRouteName and routeHandlerField are package api's type of a route and its field that holds
 	// the route's own handler, which routeLayers wraps.
 	apiRouteName      = apiPath + ".apiRoute"
@@ -383,7 +380,7 @@ func (r *reader) readStepCalls(n *node) {
 			"run the judge of each row that applies to the route, in the table's order")
 		return
 	}
-	judgeType, _ := r.pass.Pkg.Scope().Lookup(routeJudgeType).(*types.TypeName)
+	judgeType, _ := r.pass.Pkg.Scope().Lookup(judgeFuncType).(*types.TypeName)
 	ast.Inspect(n.body, func(visited ast.Node) bool {
 		x, ok := visited.(*ast.CallExpr)
 		if !ok || inLoop[x] {
