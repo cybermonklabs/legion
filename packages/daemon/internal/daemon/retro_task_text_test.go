@@ -43,14 +43,14 @@ func retroTaskOfTheMerge(t *testing.T, who, task string) {
 	}
 }
 
-// suspendIdleWorker models the end of the implementer's session after its turn and pending task
+// endIdleWorker models the end of the implementer's session after its turn and pending task
 // end. It writes the queued claim with no process while the fake daemon is down, keeping the
 // session. The next boot does not start the implementer, whose phase has ended; the retro's
 // start launches it again. The rig drops the old pane and reconnects it in reattach.
 //
 // Wait for the claim to be idle, its starts to finish, and the architect to be between turns,
 // so the restart cuts off no work.
-func (r *ownerStepsRig) suspendIdleWorker(c *stepClaimant) {
+func (r *ownerStepsRig) endIdleWorker(c *stepClaimant) {
 	t := r.t
 	t.Helper()
 	c.waitState(supervise.StateIdle)
@@ -109,7 +109,7 @@ func TestALaterTextReachesTheRetroBesideTheMergeAtItsSend(t *testing.T) {
 	}
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 	r.runStep("tester", answerPass, phase.Accepting)
-	r.suspendIdleWorker(implementer)
+	r.endIdleWorker(implementer)
 
 	if into := r.signOff(r.key); into != phase.Merging {
 		t.Fatalf("the owner's sign-off of %s moved it into %s, want merging", r.key, into)
@@ -144,7 +144,7 @@ func TestALaterTextReachesTheRetroBesideTheMergeAtItsSend(t *testing.T) {
 		holdsText(t, "held retro after version 2", pending.Task, one, two)
 	}
 
-	// The implementer comes back: the resumed process says ready in the implementer's own session,
+	// The implementer comes back: the relaunched process says ready in the implementer's own session,
 	// and the held task is sent to it.
 	r.reattach(implementer)
 	retro := takeText(implementer)

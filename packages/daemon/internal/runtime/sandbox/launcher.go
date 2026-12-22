@@ -373,7 +373,7 @@ func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, 
 	if session == nil {
 		return runtime.WorkspaceWork{PodUID: pod}, noLauncherRead(issue, pod, silent, nil, nil)
 	}
-	return r.launcherRead(ctx, issue, pod, session, mergedHeads)
+	return r.launcherRead(ctx, issue, pod, session, false, mergedHeads)
 }
 
 // noLauncherRead is the answer for issue's pod pod where no launcher of the pod reads a workspace
@@ -416,16 +416,18 @@ func noLauncherRead(issue, pod string, silent []claim.Token, shims []string, una
 
 // launcherRead sends the read of issue's workspace to session, the reading launcher of pod
 // (launchers.podLaunchers), in a frame that carries mergedHeads (shimwire.WorkspaceWork.MergedHeads),
-// which the launcher's read leaves out with their ancestors. A frame the
+// which the launcher's read leaves out with their ancestors, and allHeads, the scope. A frame the
 // wire refuses, more heads than shimwire.MaxWorkspaceWorkMergedHeads or a head that is not a commit
-// id among them, is the read's error and is not sent. A clean answer from a launcher that did not
-// affirm it counted side heads is runtime.ErrWorkspaceSideHeadsNotRead, never an answer of no work.
-// Every answer, an error's included, names pod.
-func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *launcherSession, mergedHeads []string) (runtime.WorkspaceWork, error) {
+// id among them, is the read's error and is not sent. A clean answer to the ordinary read from a
+// launcher that did not affirm it counted side heads, a launcher built before that read, is read
+// again as that launcher's all-head read (shimwire.WorkspaceWork.AllHeads), which counts them; an
+// answer to the all-head read that does not affirm that scope is the read's error, never an answer
+// of no work. Every answer, an error's included, names pod.
+func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *launcherSession, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	none := runtime.WorkspaceWork{PodUID: pod}
 	id := rand.Text()
 	budget := runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout)
-	frame := shimwire.WorkspaceWork{ID: id, Issue: issue, TimeoutMs: int(budget.Milliseconds()), MergedHeads: mergedHeads}
+	frame := shimwire.WorkspaceWork{ID: id, Issue: issue, TimeoutMs: int(budget.Milliseconds()), AllHeads: allHeads, MergedHeads: mergedHeads}
 	if err := frame.Validate(); err != nil {
 		return none, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
@@ -439,8 +441,13 @@ func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *
 	if !ok {
 		return none, fmt.Errorf("read %s's workspace through launcher %s: answered by a %s frame", issue, session.token, answer.FrameType())
 	}
+	if result.OK && allHeads && !result.AllHeads {
+		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher answered clean without counting side heads and did not make the all-head read asked in its place: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)", issue, session.token)
+	}
 	work, refused, err := runtime.WorkspaceWorkOf(result)
 	switch {
+	case errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead) && !allHeads:
+		return r.launcherRead(ctx, issue, pod, session, true, mergedHeads)
 	case err != nil:
 		return none, fmt.Errorf("read %s's workspace through launcher %s: %w", issue, session.token, err)
 	case refused != "":

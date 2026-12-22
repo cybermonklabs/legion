@@ -398,8 +398,8 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		// a start that has come due since an earlier read. The start rows read here are those that
 		// wait for a role of the pod (idleWaitingRow), so neither a start queued for news alone nor
 		// a worker start that still waits for an admission slot its issue does not hold cancels the
-		// teardown, and nor does a start that waits for the pod, built before its role or unable to
-		// adopt its task's branch: it starts in the pod that replaces this one.
+		// teardown, and nor does a start that waits for the pod, built before its role: it starts in
+		// the pod that replaces this one.
 		overtaken, err := releaseOvertaken(ctx, tx, project, release.Issue, mark)
 		if err != nil {
 			return err

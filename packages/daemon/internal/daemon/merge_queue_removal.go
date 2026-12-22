@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -125,10 +124,9 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, _ 
 }
 
 // heldMessage is one message a row delivers to a role of its issue and holds until a session of
-// that role takes it (deliverHeld): the issue, the message's phase, the role's claim token and
-// role, what names the message in the row's waits and errors ("the merge-queue removal of
-// LEGION-208"), the text published, the attributes of the row's log lines, and the two lines the
-// delivery itself logs: the row's end on a claim that failed, and the delivery. Each
+// that role takes it (deliverHeld): the role's claim token and role, what names the message in
+// waits and errors ("the merge-queue removal of LEGION-208"), the text published, and the log
+// attributes and lines for an undelivered row or a delivery. Each
 // message is for the session of the role's current launch: it is published only once that launch
 // has registered its session, and while the role's claim has no launch yet the row waits for the
 // claim's first launch to register its session, whatever the listener would answer. It is
@@ -145,8 +143,6 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, _ 
 // composes the message's text by it), so the delivery reads no role's definition; the merger, one
 // of Legion's roles, is none.
 type heldMessage struct {
-	issue               record.Issue
-	phase               phase.Phase
 	token               claim.Token
 	role                claim.Role
 	what                string

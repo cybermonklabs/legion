@@ -184,7 +184,7 @@ func (r *outbox) validateConflictNotice(ctx context.Context, row record.OutboxRo
 	if err != nil {
 		return heldMessageRead{}, outboxkit.Verdict{}, fmt.Errorf("the conflict notice for %s: read whether its %s reviews a recorded head: %w", row.Issue, role, err)
 	}
-	return r.validateHeldMessage(ctx, row, heldMessage{issue: *issue, phase: issue.Phase, token: token, role: role,
+	return r.validateHeldMessage(ctx, row, heldMessage{token: token, role: role,
 		what: "the conflict notice for " + row.Issue, message: record.ConflictNotice(pr), attributes: attributes,
 		claimEnded: "outbox conflict notice finished undelivered: the role's claim has failed",
 		delivered:  "outbox conflict notice delivered", reviews: reviews,
@@ -224,7 +224,7 @@ func (r *outbox) validateMergeQueueRemoval(ctx context.Context, row record.Outbo
 	if err != nil {
 		return heldMessageRead{}, outboxkit.Verdict{}, err
 	}
-	issue, pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
+	_, pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
 	if err != nil {
 		return heldMessageRead{}, outboxkit.Verdict{}, err
 	}
@@ -233,7 +233,7 @@ func (r *outbox) validateMergeQueueRemoval(ctx context.Context, row record.Outbo
 		r.log.Info("outbox merge-queue removal finished undelivered: the issue left merging at that head", append(attributes, "why", left)...)
 		return heldMessageRead{}, outboxkit.Verdict{Drop: "the issue left merging at that head"}, nil
 	}
-	return r.validateHeldMessage(ctx, row, heldMessage{issue: issue, phase: issue.Phase, token: token, role: claim.RoleMerger,
+	return r.validateHeldMessage(ctx, row, heldMessage{token: token, role: claim.RoleMerger,
 		what: "the merge-queue removal of " + row.Issue, message: payload.Message(row.Issue, pr.Repo), attributes: attributes,
 		claimEnded: "outbox merge-queue removal finished undelivered: the merger's claim has failed",
 		delivered:  "outbox merge-queue removal delivered to the merger"})
@@ -296,7 +296,7 @@ func (r *outbox) validateMergeForwardMessage(ctx context.Context, row record.Out
 	if err != nil {
 		return heldMessageRead{}, outboxkit.Verdict{}, fmt.Errorf("the merge-forward %s of %s: read whether its %s reviews a recorded head: %w", payload.Step, row.Issue, payload.Role, err)
 	}
-	return r.validateHeldMessage(ctx, row, heldMessage{issue: *issue, phase: payload.Phase, token: token, role: payload.Role,
+	return r.validateHeldMessage(ctx, row, heldMessage{token: token, role: payload.Role,
 		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: payload.MessageOf(row.Issue, *pr, reviews),
 		attributes: attributes,
 		claimEnded: "outbox merge-forward message finished undelivered: the role's claim has failed",

@@ -43,8 +43,8 @@ import (
 // telling a launch twice when the merge may still be running. A resend at launch ready uses that
 // launch's number, and the claim cannot move to an earlier launch. The act's ask sets no minimum.
 //
-// A row of an ask ends in a transaction of its own that holds the fact lock (endMergeForwardAsk),
-// whether it ends undelivered or delivered, because the ready of a launch of the asked role sends
+// An ask ends under the exclusive project barrier (endMergeForwardAsk) whether delivered or not.
+// When the role's launch becomes ready, the workflow sends
 // the ask only where no row of it is queued, and leaves the ask to such a row (the workflow's
 // askAgainAtLaunch). Every read this attempt ends the row on is made before the end lands - the
 // rule above, the claim heldClaim reads failed, the launch the publish reached - and the role

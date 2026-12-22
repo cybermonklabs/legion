@@ -55,12 +55,19 @@ Once the store marks the release committed under the pod's launch turn, no cause
 
 **The close of a left pod.**
 The child's park or close was its one close: it stopped or closed each of its claims and deleted its Sandbox, and nothing of its running tree closes it again.
-Once a pod built again for it has had no turn in progress, no delivery waiting for a role of it and no background work reported for the quiet period, the pass finishes that close: it stops each live claim and suspends the issue's Sandbox, which deletes it with the pod and the disk.
-Where a live claim stands, the pass first queues the workspace check alone, through that role's shim: a clean read queues the stops and the suspension, and a read that finds work, or fails, records a decline and keeps the pod under `unpushed_work` or `workspace_unread`, with the role told once.
-Where no claim is live, the pod's launcher makes the read, and a clean read queues the Sandbox suspension alone; a read that finds work, or cannot be made, keeps the pod as the release of a pod no claim owns keeps one (`unowned_unpushed_work`, `unowned_workspace_unread`), and the issue's architect is told once (`workspace-kept`).
+Once a pod built again for it has had no turn in progress, no delivery waiting for a role of it and no background work reported for the quiet period, the pass finishes that close:
+it stops each live claim and suspends the issue's Sandbox, which deletes it with the pod and the disk.
+Where a live claim stands, the pass first queues the workspace check alone, through that role's shim:
+a clean read queues the stops and the suspension, and a read that finds work, or fails, records a decline and keeps the pod under `unpushed_work` or `workspace_unread`, with the role told once.
+Where no claim is live, the pod's launcher makes the read, and a clean read queues the Sandbox suspension alone;
+a read that finds work, or cannot be made, keeps the pod as the release of a pod no claim owns keeps one (`unowned_unpushed_work`, `unowned_workspace_unread`), and the issue's architect is told once (`workspace-kept`).
 The stops and the suspension carry the newest turn start the pass read, so a turn that starts after the read leaves them without acting, and the next pass decides the close again with a read of its own.
 While that check waits on the lane, the pass holds the pod as its own act under way (`releasing`), which no record counts.
-The close also keeps the pod while a role stop or a Sandbox suspension of the issue is still queued, or a look of the issue's production check or a retro after its close is open (`tree_not_live`); while the project is paused (`paused`); while a live claim is in a turn, starting or stopping (`in_turn`); while a stopped claim records a process (`unowned_claim_process`); while a delivery waits for a role of the pod (`delivery_waiting`); and while a live role has reported nothing since its last turn or reports background work of its own (`unreported`, `background_work`).
+The close also keeps the pod while a role stop or a Sandbox suspension of the issue is still queued, or a look of the issue's production check or a retro after its close is open (`tree_not_live`);
+while the project is paused (`paused`); while a live claim is in a turn, starting or stopping (`in_turn`);
+while a stopped claim records a process (`unowned_claim_process`);
+while a delivery waits for a role of the pod (`delivery_waiting`);
+and while a live role has reported nothing since its last turn or reports background work of its own (`unreported`, `background_work`).
 A background task or job of the role's own that has ended counts as background work until its result has reached the role's conversation, since that result can start a turn of its own in the issue's working copy.
 On Claude Code that is a backgrounded command or a background subagent, until the `<task-notification>` prompt naming it, a `TaskStop` of it, or ten minutes after a `Stop` first no longer listed it (`UNREPORTED_TASK_BOUND_MS`, `packages/claude-envoy/src/background-tasks.ts`), whichever comes first.
 A turn that ends in a `StopFailure` or an operator's stop carries no task list, so a task owed there, and the background work that turn end keeps for a tool call it saw, hold until a later `Stop`, the task's notification, or two hours, the longest a backgrounded command may run in Claude Code 2.1.311 (`UNLISTED_TASK_SAFETY_BOUND_MS`).
@@ -68,7 +75,8 @@ A background workflow or a remote subagent is not followed this way.
 On Oh My Pi it is any job, until the job manager no longer lists it among the results it owes (`delivery.pendingJobIds`).
 Every other pod of an issue that has left the workflow, or whose tree lingers, is held as `tree_not_live` while its close is still to come or still running.
 When a tree starts lingering, it keeps a verifying member's production-check worker and any agent doing that member's retro.
-The member's last open check or retro queues teardown of its Sandbox when it ends and neither kind of work remains open. The pod does not wait for the tree's linger to end or for an idle timer.
+The member's last open check or retro queues teardown of its Sandbox when it ends and neither kind of work remains open.
+The pod does not wait for the tree's linger to end or for an idle timer.
 A child whose Sandbox the runtime does not hold, which is nearly every such child, is passed over with no line and no record.
 
 **What the read counts.**

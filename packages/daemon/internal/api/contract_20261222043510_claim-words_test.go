@@ -252,6 +252,13 @@ func TestTheStateLaneServesAClaimsWordAndInTurnFromTheEntryAndTheStoredStateBelo
 			atEntry: []stateevent.FieldChange{phaseMove, claimMove(`null`, `"queued"`), inTurnMove(`null`, `false`)}},
 		{name: "a failure", row: []stateevent.FieldChange{claimMove(`"registered"`, `"failed"`)},
 			atEntry: []stateevent.FieldChange{claimMove(`"starting"`, `"failed to start"`)}},
+		// Rows the release before queued, in states this release does not have.
+		{name: "a legacy suspension", row: []stateevent.FieldChange{claimMove(`"working"`, `"suspended"`)},
+			atEntry: []stateevent.FieldChange{claimMove(`"running"`, `"queued"`), inTurnMove(`true`, `false`)}},
+		{name: "a legacy retirement", row: []stateevent.FieldChange{claimMove(`"idle"`, `"retired"`)},
+			atEntry: []stateevent.FieldChange{claimMove(`"running"`, `"queued"`)}},
+		{name: "a legacy uncertain launch", row: []stateevent.FieldChange{claimMove(`"launching"`, `"launch_uncertain"`)},
+			atEntry: []stateevent.FieldChange{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, contract := range []int{entry - 1, entry, DaemonAPIVersion()} {

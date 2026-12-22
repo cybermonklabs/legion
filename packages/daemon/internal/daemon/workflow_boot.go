@@ -416,7 +416,7 @@ func CensusCore(pool *store.Pool) workflow.CoreDoor {
 // with no owner at work (intake.OwnersAcceptanceRepair, workflow's ownersAcceptanceRepair): a run
 // that release started under the architect above the issue, and an owner it left failed with no
 // start queued. It runs after the boot fact, so it reads the runs and claims that fact settled.
-// Like repairCutoverMergers it is applied under the one event id the project keeps for it, so
+// It is applied under the one event id the project keeps for it, so
 // processed_events records that it ran and a later boot's apply is a duplicate that repairs
 // nothing: a boot replays nothing it does not owe.
 func (w *workflowRuntime) repairOwnersAcceptances(ctx context.Context) error {

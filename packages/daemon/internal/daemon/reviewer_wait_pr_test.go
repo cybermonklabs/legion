@@ -197,9 +197,8 @@ func TestReviewerWaitsForPullRequestAndReceivesHeldMessage(t *testing.T) {
 		!strings.Contains(view.LastStartFailure, "no pull request is recorded") {
 		t.Fatalf("visible claim = %+v, want launching with the pull request wait", view)
 	}
-	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Implementing}
-	row := mustOutboxRow(t, issue.Key, record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardLanded, Head: reviewWaitBase, Landed: reviewWaitHead, Base: "main", Phase: phase.Reviewing, PullRequest: 86}, time.Now())
-	held := heldMessage{issue: issue, token: token, role: claim.RoleReviewer, what: "the early reviewer message", message: message, claimEnded: "ended", delivered: "delivered"}
+	row := mustOutboxRow(t, "LEGION-208", record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardLanded, Head: reviewWaitBase, Landed: reviewWaitHead, Base: "main", Phase: phase.Reviewing, PullRequest: 86}, time.Now())
+	held := heldMessage{token: token, role: claim.RoleReviewer, what: "the early reviewer message", message: message, claimEnded: "ended", delivered: "delivered"}
 	if err := runner.deliverHeld(ctx, row, held, runner.supervisedClaim(token)); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("delivery before launch = %v, want wait", err)
 	}

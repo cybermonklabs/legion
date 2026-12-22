@@ -33,9 +33,10 @@ var taskHeldAddedFields = []string{"PlanTask"}
 
 // The held-start checkpoint precedes the step-run conversion, but ReadClaim needs these later,
 // independent claim and delivery columns without changing the historical plan-task shape.
+// claims_over comes before end_kept_task, whose backfill reads the table claims_over makes.
 var claimReadVersions = []int{claimProcessLifetimeVersion, stepRunWaitsVersion, 20261210175931, 20261211074433, 20261211130303, claimPodReplacementHoldVersion,
 	deliveryShimRecordVersion, claimStartObligationVersion, claimWakePlaceVersion, claimAnsweredModelVersion, quietReplacementsVersion,
-	endKeptTaskVersion, backgroundSinceVersion}
+	claimsOverVersion, endKeptTaskVersion, backgroundSinceVersion}
 
 // addClaimRecoveryTimes gives a historical fixture the two nullable columns the live claim
 // reader and writer name. It leaves the later recovery migration's table, fence and index
