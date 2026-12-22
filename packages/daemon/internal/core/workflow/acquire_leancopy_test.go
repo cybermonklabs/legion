@@ -372,10 +372,11 @@ func acquireWithLean(t *testing.T, r AcquireRequest) AcquireDecision {
 	rd := leancodec.NewReader(b)
 	outcome := AcquireOutcome(rd.String())
 	holder := rd.String()
+	existingWork := rd.Bool()
 	if err := rd.Done(); err != nil {
 		t.Fatalf("read the copy's decision of %+v: %v", r, err)
 	}
-	return AcquireDecision{Outcome: outcome, Holder: holder}
+	return AcquireDecision{Outcome: outcome, Holder: holder, ExistingWork: existingWork}
 }
 
 // acknowledgeTakeoverWithLean checks a request, session and revision: type number 2 of Cores.Workflow.Acquire.Link.

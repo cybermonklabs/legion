@@ -89,6 +89,7 @@ def Outcome.text : Outcome → String
 structure Decision where
   outcome : Outcome
   holder : String := ""
+  existingWork : Bool := false
 
 /-- `acquireHolder`: the claim that refuses a take-in. -/
 def claimHolder (c : Claim) : String :=
@@ -151,8 +152,8 @@ def staleHolder (r : Request) (revision : UInt64) : String :=
   "the takeover of " ++ r.issue ++ " was acknowledged at management revision " ++
     toString revision.toNat ++ ", and the issue is now at revision " ++ toString r.revision.toNat
 
-/-- `workflow.Acquire`. If neither loop returns, every started claim and acting start it saw
-counts as existing work, so finding any of them gives the Go loop's final `existing` flag. -/
+/-- `workflow.Acquire`. Once the blocking claims and starts are ruled out, existing work means
+another tree's plan, any started claim or any acting start. Only `.children` returns that flag. -/
 def acquire (r : Request) : Decision :=
   if r.done then { outcome := .closed, holder := r.issue ++ " is done" }
   else if r.tree != "" && r.within == r.tree then { outcome := .taken }
@@ -171,7 +172,9 @@ def acquire (r : Request) : Decision :=
         | some s => { outcome := .held, holder := startHolder s }
         | none =>
           if !r.children.isEmpty && !r.includeChildren then
-            { outcome := .children, holder := ", ".intercalate r.children }
+            { outcome := .children, holder := ", ".intercalate r.children,
+              existingWork := (r.plannedBy.find? (fun tree => tree != r.tree)).isSome ||
+                r.claims.any (fun c => !c.unstarted) || r.starts.any (·.acting) }
           else
             match r.plannedBy.find? (fun tree => tree != r.tree) with
             | some _ => { outcome := .takeOver }
