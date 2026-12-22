@@ -76,6 +76,9 @@ type Current struct {
 	// Current that waited.
 	every time.Duration
 	clk   clock.Clock
+	// activated is closed once this Current publishes a set of a committed revision: at NewCurrent
+	// for one that was not staged, and by Activate for one that was.
+	activated chan struct{}
 }
 
 // valueKey is what a type secret's value is decoded under: the version of the value the listing
@@ -149,7 +152,7 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 	if clk == nil {
 		clk = clock.Real()
 	}
-	c := &Current{loader: loader, mu: make(chan struct{}, 1), recent: map[string]time.Time{}, values: map[string]*valueState{}, now: clk.Now, every: every, clk: clk}
+	c := &Current{loader: loader, mu: make(chan struct{}, 1), recent: map[string]time.Time{}, values: map[string]*valueState{}, now: clk.Now, every: every, clk: clk, activated: make(chan struct{})}
 	if loader.Revisions != nil {
 		var err error
 		c.descriptor, c.configurationDigest, err = loader.Configuration.Descriptor()
@@ -179,6 +182,7 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 		}
 		moved++
 	}
+	close(c.activated)
 	c.reloadEvery(ctx)
 	return c, nil
 }
@@ -223,6 +227,11 @@ var ErrActivationStopped = errors.New("the activation of this process's profile 
 // Staged reports whether this Current has yet to activate its profile generation: its first load
 // built a set of a generation higher than the head's, committed nothing, and Activate has not run.
 func (c *Current) Staged() bool { return c.staged.Load() != nil }
+
+// Activated is closed once this Current publishes a set of a committed revision, so work that
+// reads the live policy and is not a request, such as a boot check that only logs, starts once
+// there is one.
+func (c *Current) Activated() <-chan struct{} { return c.activated }
 
 // Activate is the last step before this process serves, run once everything of its start that can
 // fail has succeeded, its listeners bound: it records this process at its address as able to serve
@@ -271,6 +280,7 @@ func (c *Current) Activate(ctx, until context.Context) error {
 		moved++
 	}
 	c.staged.Store(nil)
+	close(c.activated)
 	c.reloadEvery(ctx)
 	return nil
 }

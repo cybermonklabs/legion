@@ -2225,13 +2225,21 @@ func appOperationsCheckTimeout(cfg config.Config) time.Duration {
 // live policy current and the store secretStore at every operation, and signed and sent by
 // githubApp, the releases' GitHub App minter (newGitHubApp). It checks the bindings beside
 // serving (checkAppOperations), logging to logger: the check only logs, and a slow store must not
-// delay the start of a broker whose sockets are already bound.
+// delay the start of a broker whose sockets are already bound. The check starts once current has
+// a set of a committed revision (policy.Current.Activated): a staged process's set serves nothing,
+// so every binding would read as unresolved against it.
 func newAppOperations(serving context.Context, cfg config.Config, current *policy.Current, secretStore secretstore.Store, githubApp secrets.GitHubApp, logger *slog.Logger) *appops.Executor {
 	executor := &appops.Executor{Policy: current, Store: secretStore, GitHub: githubApp, Bindings: cfg.AppOperations}
 	for _, account := range unscopedAppAccounts(cfg) {
 		logger.Warn(AppOperationUnscopedMessage, "account", account)
 	}
-	go checkAppOperations(serving, cfg, executor, logger)
+	go func() {
+		select {
+		case <-current.Activated():
+			checkAppOperations(serving, cfg, executor, logger)
+		case <-serving.Done():
+		}
+	}()
 	return executor
 }
 
