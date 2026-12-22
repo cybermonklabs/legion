@@ -241,12 +241,17 @@ func newTasksRigWith(t *testing.T, options tasksRigOptions) *tasksRig {
 	proof.cfg.WorkerSilence = options.silence
 	proof.cfg.Roles, proof.cfg.Models = options.roles, options.models
 	r := newTasksPodRig(t, &proof, options.conflicting)
-	r.podPass, r.clock, r.tune, r.logs = options.podPass, options.clock, options.tune, options.logs
+	r.podPass, r.clock, r.tune = options.podPass, options.clock, options.tune
 	dispatch := scratchDispatchOptions{}
 	if options.dispatchEvents {
 		dispatch.natsURL = natsURL
 	}
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, dispatch), 1, config.Project{}, nil)
+	// The log lives on the owner's rig (stepRecordsRig.logs), so it is set once that rig is: boot
+	// makes one where none is given.
+	if options.logs != nil {
+		r.logs = options.logs
+	}
 	r.boot()
 	r.registerArchitects()
 	architect := r.worker(claim.RoleArchitect)
