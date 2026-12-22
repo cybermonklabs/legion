@@ -186,8 +186,9 @@ func TestSignOffScopeCoversRestingRootsAndChildren(t *testing.T) {
 			case restingNeverLet:
 				seedMirrorChild(t, pool, tc.key, "backlog", basisAncestor)
 			default:
-				seedAt(t, pool, record.Issue{Key: tc.key, Tree: tc.key, Project: "BET", Phase: phase.Implementing,
-					Status: "in_progress", Generation: 1, HandedOver: true}, phase.Implementing)
+				seedAt(t, pool, record.Issue{Key: tc.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Tree: tc.key, Project: "BET", Title: tc.key, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+					Rank: "S", HandedOver: true, LastDispatchSeq: 1}, phase.Implementing)
 				basis := restingBasis()
 				basis.RegisteredAt = basisEngineNow
 				seedGate(t, pool, record.OpenOnBasis(record.DesignGate{Issue: tc.key, ArtifactID: "artifact-bet-301", LatestVersion: 4}, *basis))
@@ -226,6 +227,7 @@ func TestGateRemovalScopeCoversStoredBasis(t *testing.T) {
 				engine := testEngine(config.DesignGateRootIssues, nil)
 				seedGatedTree(t, pool)
 				seedLiveAncestor(t, pool)
+				seedInitializedWorkflowCore(t, pool, "LEGION")
 				waiting := pendingBasis()
 				waiting.RegisteredAt = basisEngineNow
 				seedGate(t, pool, record.PendOnBasis(record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4}, *waiting, "ask-100"))
@@ -263,6 +265,13 @@ func TestGateRemovalScopeCoversStoredBasis(t *testing.T) {
 				told := noticesOfKind(t, pool, basisAncestor, "resting-root")
 				if len(told) != wantNotices || wantNotices != 0 && !strings.Contains(told[0].Reason, "ask-100") {
 					t.Fatalf("old ancestor's notices = %#v, want %d naming the ended request", told, wantNotices)
+				}
+				if name == "register without basis" {
+					root := issueRecord(t, pool, gatedRoot)
+					if root.ViewOf != basisAncestor || root.DeclaredSeq != 7 {
+						t.Fatalf("registration recorded view %q and hand-back %d, want %s and 7",
+							root.ViewOf, root.DeclaredSeq, basisAncestor)
+					}
 				}
 			}
 		})
@@ -302,6 +311,8 @@ func TestArtifactApprovalScopeCoversCarriedGate(t *testing.T) {
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		seedLiveAncestor(t, pool)
 		seedGatedTree(t, pool)
+		seedInitializedWorkflowCore(t, pool, "LEGION")
+		seedGate(t, pool, record.DesignGate{Issue: basisAncestor, ArtifactID: basisDoc, LatestVersion: 4})
 		seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: basisDoc, LatestVersion: 4, Carried: true})
 		fact := stepApproval(basisAncestor, basisDoc, 4, askSeq(60))
 		scope, attempts := intake.ScopeOf(fact), []bool{true}
@@ -320,9 +331,16 @@ func TestArtifactApprovalScopeCoversCarriedGate(t *testing.T) {
 			}
 			return engine.SettleFact(ctx, tx)
 		})
+		own := gatesOf(t, pool, basisAncestor)[record.DesignStepSpec]
+		if own.Carried || !record.GateOpen(own) || own.ApprovedMark.Seq != 60 {
+			t.Fatalf("owner's gate = %#v, want it opened by event 60 as the original", own)
+		}
 		gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]
 		if !gate.Carried || !record.GateOpen(gate) || gate.ApprovedMark.Seq != 60 {
 			t.Fatalf("carried gate = %#v, want it opened by event 60", gate)
+		}
+		if told := noticesOfKind(t, pool, gatedRoot, "carried-gate-opened"); len(told) != 1 {
+			t.Fatalf("carried gate opening notices = %#v, want one", told)
 		}
 	}
 }

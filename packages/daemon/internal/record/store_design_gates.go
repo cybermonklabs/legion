@@ -220,6 +220,11 @@ func guardOtherAncestors(ctx context.Context, tx pgx.Tx, ancestor string, gates 
 			others = append(others, gate.Basis.Issue)
 		}
 	}
+	// The caller already holds the named ancestor. With no others, there is no further read
+	// to guard; passing an empty list would ask for a project-wide read instead.
+	if len(others) == 0 {
+		return nil
+	}
 	return treelock.ProjectReadOfAncestors(ctx, tx, others...)
 }
 
