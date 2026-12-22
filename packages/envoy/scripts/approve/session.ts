@@ -26,6 +26,11 @@
 // which loads none of the envoy-client modules this file runs the session with.
 
 import { readFileSync, writeFileSync } from "node:fs";
+import {
+  holdUrlUserinfo,
+  scrubError,
+  scrubProcessStreams,
+} from "../../../contracts/src/held-secrets";
 import type { ApproveRoute } from "../../../envoy-client/src/bearer";
 import { brokerCredential } from "../../../envoy-client/src/broker-credential";
 import { DispatchClient } from "../../../envoy-client/src/dispatch-http";
@@ -111,7 +116,7 @@ async function proxied(
 ): Promise<Response> {
   const proxy = new URL(route.proxyUrl);
   proxy.username = "agent";
-  proxy.password = route.placeholder;
+  proxy.password = route.proxyPassword;
   const init: RequestInit & { proxy: string; tls: { ca: string } } = {
     method,
     headers: {
@@ -120,7 +125,7 @@ async function proxied(
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    proxy: proxy.toString(),
+    proxy: holdUrlUserinfo(proxy.toString()),
     tls: { ca: route.caCertificate },
   };
   return await fetch(PUBLIC + path, init);
@@ -241,5 +246,8 @@ async function main(): Promise<void> {
   }
 }
 
-await main();
+scrubProcessStreams();
+await main().catch((error: unknown) => {
+  throw scrubError(error);
+});
 process.exit(0);
