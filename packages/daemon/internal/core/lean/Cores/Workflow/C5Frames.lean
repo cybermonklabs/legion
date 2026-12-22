@@ -234,14 +234,21 @@ def ListedRetryJoin (original : Task) : Prop :=
       (stepAt t t.«at»).2 = true ∧ retriesListedInput snapshot t (stepAt t t.«at»).1.role = true ∧
       (completionInputs snapshot t t.«at»).2 = true
 
-/-- Only a taken report or a settle on an attesting, non-lingering plan runs the rejoin pass. On the
-loaded input's distinct ids, the rejoin is either of a non-implementer at its first attesting step,
-or of an implementing task through the ready listed-retry branch. A raw duplicate-id state can select
-one snapshot row's branch and rejoin a different row found by its id. -/
+def JoinedByStaleRefusal (s : State) (e : Event) (task : String) : Prop :=
+  let r := e.report
+  let t := Case.task s r
+  let code := (attestationOf s t (Case.row s r) (Case.entry s r) r (Case.current s r) (Case.late s r)).2.1
+  e.kind = EventReport ∧ t ∈ s.tasks ∧ t.id = task ∧ staleRefusalRejoin s t code = true ∧
+    (stepAt t (firstAttesting t)).2 = true
+
+/-- An attestation rejoin comes from a settle or a taken report's settle pass, or directly from an
+unspent stale refusal on the source report. Under the loaded input's distinct ids a pass uses the
+non-implementing or listed-retry arm on the task it selected, not another row with a duplicate id. -/
 def JoinedByEvent (s : State) (e : Event) (task : String) : Prop :=
-  (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) ∧ s.attests = true ∧ s.lingers = false ∧
+  ((e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) ∧ s.attests = true ∧ s.lingers = false ∧
     ∃ t ∈ s.tasks, t.id = task ∧
-      (DistinctTasks s → (implements t = false ∧ (stepAt t (firstAttesting t)).2 = true) ∨ ListedRetryJoin t)
+      (DistinctTasks s → (implements t = false ∧ (stepAt t (firstAttesting t)).2 = true) ∨ ListedRetryJoin t)) ∨
+  JoinedByStaleRefusal s e task
 
 /-! ## The task of an id -/
 

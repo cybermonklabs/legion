@@ -942,8 +942,7 @@ theorem rejoin_frame (st : Stepping) (j : Nat) (c : Bool := false) :
     · exact ⟨frame, Or.inr (Or.inr ⟨hv, hw, hjoin⟩)⟩
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
-  generalize (if implements (st.s.tasks.getD j default) then (st.s.tasks.getD j default).«at»
-    else firstAttesting (st.s.tasks.getD j default)) = place
+  generalize firstAttesting (st.s.tasks.getD j default) = place
   split
   · exact ⟨Frame.refl _ _, Or.inl rfl⟩
   split

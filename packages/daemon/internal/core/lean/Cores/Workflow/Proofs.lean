@@ -419,6 +419,17 @@ def RefusedSpent (s : State) (r : Report) (code : String) (out : State × List E
   out.1 = { s with applied := putApplied s.applied { key := r.key, report := r.body }, lastEffect := s.lastEffect + 1 } ∧
   ∃ f, out.2 = [f] ∧ RefusalAfter s.lastEffect 409 code f
 
+def attestationRefusalBase (s : State) (t : Core.Time) (r : Report) (code : String) : Stepping :=
+  let st : Stepping := { s, effects := [], «at» := t }
+  if staleRefusalRejoin s (Case.task s r) code then rejoinAttester st (Case.index s r) else st
+
+/-- The stale refusal leaves the report unspent. Its exact guard rejoins the original task before
+emitting the refusal; every other attestation refusal has no preceding writes. -/
+def AttestationDeclines (s : State) (t : Core.Time) (r : Report) (code : String) (out : State × List Effect) : Prop :=
+  if staleRefusalRejoin s (Case.task s r) code then
+    out.1.applied = s.applied ∧ ∃ words, out = refuse (attestationRefusalBase s t r code) 409 code words
+  else Refused s 409 code out
+
 /-- Clause 6's outcome (clause 10 of the statement): an invalid report gets the refusal the first of doc.go's rules that
 answers it names, with that rule's status and code, its key spent or not as the rule says (doc.go:402-404, "A refusal
 marked spent adds (r.Key, r.Body) to Applied ...; an unspent one does not"):
@@ -429,11 +440,12 @@ marked spent adds (r.Key, r.Body) to Applied ...; an unspent one does not"):
 - rule 11 (doc.go:472), Lingers: 409 TREE_LINGERING, spent;
 - rule 13 (doc.go:475-477): 409 RETURN_REFUSED, spent;
 - rule 14a (doc.go:483-486): 409 HANDOFF_HEAD_MERGED_FORWARD, spent;
-- rule 14c (doc.go:497-510): 409 and the code rule 14c names (`AttestRules.attestCode`), unspent;
+- rule 14c (doc.go:497-510): 409 and the code rule 14c names (`AttestRules.attestCode`), unspent; a ready stale join
+  is requested before the refusal (`AttestationDeclines`).
 - rule 15 (doc.go:514-515): 400 HANDOFF_REPORT_REQUIRED where reported ends with r.Role's handoff record and r has no
   Body, else HANDOFF_REPORT_UNEXPECTED, unspent;
 - rule 16 (doc.go:516-517): 400 PLAN_RATING_REQUIRED where r ends the retro, else PLAN_RATING_UNEXPECTED, unspent. -/
-def InvalidOutcome (s : State) (r : Report) (out : State × List Effect) : Prop :=
+def InvalidOutcome (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
   (Serves s r → r.role = Architect → RefusedSpent s r "ACCEPTANCE_IS_SIGN_OFF" out) ∧
   (Serves s r → r.role ≠ Architect → (taskIndex s.tasks (scopeTask s r)).2 = false →
     RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
@@ -446,7 +458,7 @@ def InvalidOutcome (s : State) (r : Report) (out : State × List Effect) : Prop 
   (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ForwardFenced s r →
     RefusedSpent s r "HANDOFF_HEAD_MERGED_FORWARD" out) ∧
   (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
-    AttestationRefused s r → Refused s 409 (AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r
+    AttestationRefused s r → AttestationDeclines s t r (AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r
       (Case.current s r) (Case.late s r)) out) ∧
   (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
     ¬ AttestationRefused s r → BodyMismatch s r →
@@ -1445,8 +1457,22 @@ theorem clause_fenced {s : State} {t : Core.Time} {r : Report} (h : Fenced s r) 
   rw [hw']
   exact refused_spent s t r _ _
 
+theorem attestationDeclines_refuse (s : State) (t : Core.Time) (r : Report) (code words : String) :
+    AttestationDeclines s t r code (refuse (attestationRefusalBase s t r code) 409 code words) := by
+  unfold AttestationDeclines
+  split
+  · rename_i hgate
+    refine ⟨?_, words, rfl⟩
+    unfold attestationRefusalBase
+    rw [if_pos hgate]
+    exact (SettleFrame.rejoin_frame _ _ false).1.1.1
+  · rename_i hgate
+    unfold attestationRefusalBase
+    rw [if_neg hgate]
+    exact refused_refuse s t 409 code words
+
 theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : AttestRefused s r) :
-    Refused s 409 (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r)
+    AttestationDeclines s t r (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r)
       (Case.late s r)).2.1 (report s t r) := by
   obtain ⟨hJ, hcl, hl, hRet, hF, hAt⟩ := h
   have f0 := Fresh.bools hJ.1.1.1.1
@@ -1464,7 +1490,9 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true
         (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = true := by
       simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, bne_iff_ne] using hAt
-    have hrep : report s t r = refuse { s, effects := [], «at» := t } 409
+    let ac := attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true
+      (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)
+    have hrep : report s t r = refuse (attestationRefusalBase s t r ac.2.1) 409
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true
           (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true
@@ -1473,7 +1501,7 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
         hAt']
     rw [hrep]
     simp only [Case.late, fc, Bool.true_and]
-    exact refused_refuse s t _ _ _
+    exact attestationDeclines_refuse s t r _ _
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
     have hlf : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
     have hsite : site s r = stepOfRole (Case.task s r) r.role := by
@@ -1483,17 +1511,18 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
       simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = true := by
       simpa only [attestationRefused_copy, Case.late, fc, Bool.false_and, bne_iff_ne] using hAt
-    have hrep : report s t r = refuse { s, effects := [], «at» := t } 409
+    let ac := attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false
+    have hrep : report s t r = refuse (attestationRefusalBase s t r ac.2.1) 409
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.2 := by
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf, hl,
         hF', hAt']
     rw [hrep]
     simp only [Case.late, fc, Bool.false_and]
-    exact refused_refuse s t _ _ _
+    exact attestationDeclines_refuse s t r _ _
 
 /-- Clause 6 (clause 10 of the statement): an invalid report gets the refusal the first rule that answers it names. -/
-theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : InvalidOutcome s r (report s t r) := by
+theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : InvalidOutcome s t r (report s t r) := by
   refine ⟨fun hS ha => ?_, fun hS ha hf => ?_, fun hS ha hf hp => ?_, fun hJ hc hlf => ?_,
     fun hJ hcl hl => ?_, fun hJ hcl hl hRet => ?_, fun hJ hcl hl hRet hF => ?_, fun hJ hcl hl hRet hF hAt => ?_,
     fun hJ hcl hl hRet hF hAt hB => ?_, fun hJ hcl hl hRet hF hAt hB hRat => ?_⟩
@@ -8828,9 +8857,9 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
     (AnotherAuthor s r → Refused s 409 "HANDOFF_NOT_THE_STEPS_WORKER" out) ∧
     (StaleEntryAhead s r → ∃ code, Refused s 409 code out) ∧
     (StaleEntryBehind s r → BehindOutcome s r out) ∧
-    (Invalid s r → InvalidOutcome s r out) ∧
+    (Invalid s r → InvalidOutcome s t r out) ∧
     (Fenced s r → RefusedSpent s r "HANDOFF_HEAD_MERGED_FORWARD" out) ∧
-    (AttestRefused s r → Refused s 409 (AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r
+    (AttestRefused s r → AttestationDeclines s t r (AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r
       (Case.current s r) (Case.late s r)) out) ∧
     (Valid s r → Passing s t r →
       PlanCases s (TakenBase s t r s' ∧ Advances s t r s' effs)
@@ -10662,7 +10691,7 @@ def InvalidOutcome (out : State × List Effect) : Prop :=
   (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ForwardFenced s r →
     RefusedSpent s r "HANDOFF_HEAD_MERGED_FORWARD" out) ∧
   (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
-    AttestationRefused s r → Refused s 409 (attestCode s r) out) ∧
+    AttestationRefused s r → AttestationDeclines s t r (attestCode s r) out) ∧
   (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
     ¬ AttestationRefused s r → BodyMismatch s r →
     Refused s 400 (if Takes s r then "HANDOFF_REPORT_REQUIRED" else "HANDOFF_REPORT_UNEXPECTED") out) ∧
@@ -10705,7 +10734,7 @@ theorem late_iff : Late s r ↔ Workflow.LateReviewed s r := by
 theorem deferredRound_iff : DeferredRound s t r ↔ Workflow.DeferredRound s t r := by
   simp only [DeferredRound, Workflow.DeferredRound, task_eq]
 theorem invalidOutcome_iff (out : State × List Effect) :
-    InvalidOutcome s r out ↔ Workflow.InvalidOutcome s r out := by
+    InvalidOutcome s t r out ↔ Workflow.InvalidOutcome s t r out := by
   simp only [InvalidOutcome, Workflow.InvalidOutcome, serves_iff, found_iff, task_eq, judged_iff, current_iff,
     left_iff, returnRefused_iff, forwardFenced_iff, attestationRefused_iff, attestCode_eq, bodyMismatch_iff,
     takes_iff, ratingMismatch_iff, endsRetro_iff, Bool.not_eq_true]
@@ -10733,9 +10762,9 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
     (ReportRule.AnotherAuthor s r → Refused s 409 "HANDOFF_NOT_THE_STEPS_WORKER" out) ∧
     (ReportRule.StaleEntryAhead s r → ∃ code, Refused s 409 code out) ∧
     (ReportRule.StaleEntryBehind s r → BehindOutcome s r out) ∧
-    (ReportRule.Invalid s r → ReportRule.InvalidOutcome s r out) ∧
+    (ReportRule.Invalid s r → ReportRule.InvalidOutcome s t r out) ∧
     (ReportRule.Fenced s r → RefusedSpent s r "HANDOFF_HEAD_MERGED_FORWARD" out) ∧
-    (ReportRule.AttestRefused s r → Refused s 409 (ReportRule.attestCode s r) out) ∧
+    (ReportRule.AttestRefused s r → AttestationDeclines s t r (ReportRule.attestCode s r) out) ∧
     (ReportRule.Valid s r → ReportRule.Passing s t r →
       PlanCases s (TakenBase s t r s' ∧ Advances s t r s' effs)
         (LateReviewOutcomeWith S s t r out ∨ AttestAdvancesWith S s t r out ∨
