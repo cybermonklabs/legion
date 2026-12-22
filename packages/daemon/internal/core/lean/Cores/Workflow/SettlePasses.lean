@@ -887,7 +887,7 @@ theorem forIn_range_pos {β : Type} (n : Nat) (init : β) (f : Nat → β → Id
   rw [Std.Legacy.Range.forIn_eq_forIn_range']
   have hsize : [0:n].size = n := by simp [Std.Legacy.Range.size]
   rw [hsize]
-  exact SettleKeeps.forIn_range_induct n init f P h0 hs
+  exact forIn_range_induct n init f P h0 hs
 
 theorem rel_beq_false {α : Type} [BEq α] [LawfulBEq α] {a b : α} (h : a ≠ b) : (a == b) = false :=
   Bool.eq_false_iff.mpr fun h' => h (beq_iff_eq.mp h')
@@ -1127,7 +1127,7 @@ theorem rejoin_kept (c : Stepping) (j : Nat) (hi : implements (c.s.tasks.getD j 
   · by_cases hok : (stepAt (c.s.tasks.getD j default) (firstAttesting (c.s.tasks.getD j default))).2 = true
     · rw [SettleAttest.rejoin_full c j hi hok]
       simp only [SettleAttest.rejoinedFrom, hv, Bool.false_eq_true, ↓reduceIte]
-      refine ⟨rfl, rfl, ?_⟩
+      refine ⟨by trivial, by trivial, ?_⟩
       show (c.s.tasks.set j (SettleAttest.Rejoined (c.s.tasks.getD j default))).map SettleAttest.view =
         c.s.tasks.map SettleAttest.view
       exact view_set_keeps (view_rejoined hs)
@@ -1467,7 +1467,9 @@ theorem blocking_rejoin_verifying {c : Stepping} {j : Nat} {input : String} {ide
   · rw [h]
     apply waitVerifying_of_not_holdable
     left
-    simp [holdable, hs, hw, TaskRunning, TaskPassed, WaitAttestation]
+    unfold holdable
+    rw [hs, hw]
+    decide
 
 /-- All attempted blocking rejoins leave a stepping that has a verifier unchanged. -/
 theorem rejoinBlocking_verifying (D : Stepping) (input : String) (identity : AgentIdentity)
@@ -1477,7 +1479,7 @@ theorem rejoinBlocking_verifying (D : Stepping) (input : String) (identity : Age
     (fun j b _ hb => by
       subst b
       rcases Classical.em (BlockingAttester D.s input identity (D.s.tasks.getD j default)) with hc | hc
-      · exact ⟨D, by rw [attesterBody_go hc, blocking_rejoin_verifying hv hc], rfl⟩
+      · exact ⟨D, by rw [attesterBody_go hc, blocking_rejoin_verifying hv hc] <;> rfl, rfl⟩
       · exact ⟨D, attesterBody_skip hc, rfl⟩)
 
 /-- The release leaves every field unchanged while a task verifies. -/
@@ -1490,7 +1492,7 @@ theorem releaseBlocking_verifying (D : Stepping) (hv : aTaskVerifies D.s.tasks =
       (fun k _ b hb => by
         subst b
         rcases Classical.em (WaiterReleases D.s (D.s.agentWaiters.getD k default)) with hc | hc
-        · exact ⟨D, by rw [releaseBody_go hc, rejoinBlocking_verifying D _ _ hv], rfl⟩
+        · exact ⟨D, by rw [releaseBody_go hc, rejoinBlocking_verifying D _ _ hv] <;> rfl, rfl⟩
         · exact ⟨D, releaseBody_skip hc, rfl⟩)
 
 /-- The release's chain is constant while a task verifies, including repeated attempts at one attester. -/
@@ -1517,8 +1519,7 @@ theorem agentsReleased_release (D : Stepping) : AgentsReleased D (releaseBlockin
       refine ⟨hat, hfr, SettleFrame.length_of_ids (SettleAttest.ids_of_view hv), fun j hj => ⟨fun hr => ⟨?_, ?_⟩,
         fun hr => ?_⟩, hch⟩
       · intro he
-        rw [hV] at he
-        contradiction
+        cases he
       · intro _
         exact (ht j hj).1 ((before_end D.s j).mpr hr)
       · exact (ht j hj).2 fun hb => hr ((before_end D.s j).mp hb)
@@ -1526,8 +1527,7 @@ theorem agentsReleased_release (D : Stepping) : AgentsReleased D (releaseBlockin
       refine ⟨rfl, rfl, rfl, fun _ _ => ⟨fun _ => ⟨fun _ => rfl, ?_⟩, fun _ => rfl⟩,
         releaseChain_verifying D hV⟩
       intro he
-      rw [hV] at he
-      contradiction
+      cases he
 
 /-! ### Fixtures -/
 
