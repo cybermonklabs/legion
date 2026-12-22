@@ -22,8 +22,11 @@ import (
 // executor's credential, or why it cannot read it.
 const identityScript = `id -u; printf '%s\n' "$LEGION_SESSION_TOKEN"; cat "$CREDENTIAL" 2>&1 || true`
 
-// The executor runs as root in the test's container. Only the test tool, not
-// the executor, switches to the newly created account.
+// A tool process runs as the configured tool user: it sees the session's
+// identity and token, but cannot read the executor's credential file. The
+// control runs the same tool as the executor's own user and must read that
+// file, so a failed read alone cannot make the test pass. The executor runs
+// as root in the test's container, which creates the tool user.
 func TestToolIdentity(t *testing.T) {
 	name := os.Getenv("LEGION_TEST_TOOL_USER")
 	if name == "" {

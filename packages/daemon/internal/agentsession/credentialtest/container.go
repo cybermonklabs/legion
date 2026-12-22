@@ -22,6 +22,10 @@ import (
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 )
 
+// GuestDir is the working directory of the guest test. Copy package-relative
+// fixtures beneath it to give the guest the same layout as go test.
+const GuestDir = "/guest"
+
 // File copies a declared runfile (or an absolute path from a control) to an
 // absolute path in the guest. Env optionally gives the guest that path.
 type File struct {
@@ -42,7 +46,7 @@ func Run(t *testing.T, guest string, files []File, env ...string) {
 		}
 		t.Skip("run with the Bazel credential container target")
 	}
-	const executable = "/credential-scenario"
+	const executable = GuestDir + "/credential-scenario"
 	dst := []testcontainers.ContainerFile{containerFile(t, guest, executable, 0o755)}
 	for _, file := range files {
 		dst = append(dst, containerFile(t, file.Source, file.GuestPath, file.Mode))
@@ -60,6 +64,9 @@ func Run(t *testing.T, guest string, files []File, env ...string) {
 			Files: dst,
 			HostConfigModifier: func(cfg *container.HostConfig) {
 				cfg.NetworkMode = "host"
+				// The end-to-end scenario runs both deployment modes at once.
+				cfg.Resources.NanoCPUs = 2_000_000_000
+				cfg.Resources.Memory = 2 << 30
 			},
 		},
 	})
@@ -81,13 +88,13 @@ func Run(t *testing.T, guest string, files []File, env ...string) {
 	defer stop()
 	args := append([]string{"env", "-i", "PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=/root", "LEGION_TEST_TOOL_USER=" + toolUser}, env...)
 	args = append(args, executable, "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.v", "-test.count=1", "-test.timeout=5m", "-test.paniconexit0")
-	code, out = run(t, ctx, ctr, args)
+	code, out = run(t, ctx, ctr, args, tcexec.WithWorkingDir(GuestDir))
 	// The audit control runner checks the guest's original failure message.
 	if _, err := os.Stdout.Write(out); err != nil {
 		t.Fatalf("print the credential scenario output: %v", err)
 	}
-	if code != 0 || !bytes.Contains(out, []byte("\n--- PASS: "+t.Name()+" (")) {
-		t.Fatalf("credential scenario %s did not pass in the container (exit %d)", t.Name(), code)
+	if code != 0 || !bytes.Contains(out, []byte("\n--- PASS: "+t.Name()+" (")) || bytes.Contains(out, []byte("--- SKIP: ")) {
+		t.Fatalf("credential scenario %s failed or skipped in the container (exit %d)", t.Name(), code)
 	}
 }
 
@@ -108,9 +115,9 @@ func containerFile(t *testing.T, source, guestPath string, mode int64) testconta
 	return testcontainers.ContainerFile{HostFilePath: path, ContainerFilePath: guestPath, FileMode: mode}
 }
 
-func run(t *testing.T, ctx context.Context, ctr testcontainers.Container, cmd []string) (int, []byte) {
+func run(t *testing.T, ctx context.Context, ctr testcontainers.Container, cmd []string, opts ...tcexec.ProcessOption) (int, []byte) {
 	t.Helper()
-	code, stdout, err := ctr.Exec(ctx, cmd, tcexec.WithUser("0:0"), tcexec.Multiplexed())
+	code, stdout, err := ctr.Exec(ctx, cmd, append([]tcexec.ProcessOption{tcexec.WithUser("0:0"), tcexec.Multiplexed()}, opts...)...)
 	if err != nil {
 		t.Fatalf("run %s in credential container: %v", cmd[0], err)
 	}

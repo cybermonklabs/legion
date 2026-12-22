@@ -39,6 +39,7 @@ E2E_DATA = glob(["testdata/**"]) + [
 # keep
 TOOLUSER_ENV = E2E_ENV | CREDENTIAL_ENV | {
     "LEGION_HARNESS_CREDENTIAL_FIXTURES": "$(rlocationpath :testdata/credential-fixtures.json)",
+    "LEGION_HARNESS_E2E_SCENARIO": "$(rlocationpath :testdata/scenario.yaml)",
     "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :e2e_credential_guest)",
 }
 
@@ -337,13 +338,13 @@ go_control_test(
 # keep
 go_control_run_test(
     name = "control_e2e_authenticate_first_caller_run",
+    size = "enormous",
     deadline = 900,
     env = E2E_ENV,
     filter = "TestActorsAcceptance",
     library = "//packages/daemon/internal/agentsession/gateway",
     message = "the peer must not read the owner's session",
     patch = "controls/authenticate-first-caller.patch",
-    size = "enormous",
     services = ["postgres"],
     tags = [
         "nightly-harness-control",
@@ -379,13 +380,13 @@ _A18_CONTROLS = [
 [
     go_control_run_test(
         name = "control_e2e_" + patch.replace("-", "_") + "_run",
+        size = "enormous",
         deadline = 900,
         env = E2E_ENV,
         filter = "TestAcceptedInputsStaySendable/run/" + witness,
         library = "//packages/daemon/internal/agentsession/" + library,
         message = message,
         patch = "controls/" + patch + ".patch",
-        size = "enormous",
         services = ["postgres"],
         tags = [
             "nightly-harness-control",

@@ -15,17 +15,6 @@ _E2E_ENV = {
     "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath %s)" % _LEGION_TOOLWRAP,
 }
 
-def _credential_attrs(env, guest, tags = [], **kwargs):
-    # The mutated service wrapper already owns and loads the same declared image.
-    image = image_attributes(CREDENTIAL_IMAGES)
-    return dict(
-        env = env | CREDENTIAL_ENV | {"LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath %s)" % guest},
-        env_inherit = image.env_inherit,
-        services = ["postgres"],
-        tags = tags + ["requires-docker"] + image.tags,
-        **kwargs
-    )
-
 _TESTS = {
     "agentdef": struct(label = _HARNESS + "agentdef:agentdef_test", attrs = {}),
     "driver": struct(label = _HARNESS + "driver:driver_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
@@ -34,16 +23,17 @@ _TESTS = {
     "e2e_steps": struct(label = _HARNESS + "e2e:e2e_steps_test", attrs = {"deadline": 2700, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_tooluser": struct(
         label = _HARNESS + "e2e:e2e_tooluser_test",
-        attrs = _credential_attrs(
-            _E2E_ENV | {"LEGION_HARNESS_CREDENTIAL_FIXTURES": "$(rlocationpath :testdata/credential-fixtures.json)"},
-            ":e2e_credential_guest",
-            deadline = 900,
-            tags = ["x86_64"],
-        ),
-    ),
-    "executor": struct(
-        label = _HARNESS + "executor:executor_test",
-        attrs = _credential_attrs(_TOOLWRAP_ENV, ":executor_credential_guest"),
+        attrs = {
+            "deadline": 900,
+            "env": _E2E_ENV | CREDENTIAL_ENV | {
+                "LEGION_HARNESS_CREDENTIAL_FIXTURES": "$(rlocationpath :testdata/credential-fixtures.json)",
+                "LEGION_HARNESS_E2E_SCENARIO": "$(rlocationpath :testdata/scenario.yaml)",
+                "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :e2e_credential_guest)",
+            },
+            "services": ["postgres"],
+            "tags": ["requires-docker", "x86_64"],
+        },
+        images = CREDENTIAL_IMAGES,
     ),
     "executor_core": struct(label = _HARNESS + "executor:executor_core_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "filetool": struct(label = _HARNESS + "filetool:filetool_test", attrs = {}),
@@ -58,6 +48,12 @@ def audit_control(name, library, test, filter, message, patch = None, **kwargs):
     target = _TESTS[test]
     patch = patch or name.removeprefix("control_audit_").replace("_", "-") + ".patch"
     attrs = target.attrs | kwargs
+    if getattr(target, "images", []):
+        # The mutated service wrapper owns and loads the image. Resolve its
+        # labels here, where Bazel has the calling BUILD package.
+        image = image_attributes(target.images)
+        attrs["env_inherit"] = image.env_inherit
+        attrs["tags"] = attrs["tags"] + image.tags
     if test.startswith("e2e"):
         attrs["tags"] = attrs["tags"] + ["nightly-harness-control"]
         attrs["size"] = "enormous"

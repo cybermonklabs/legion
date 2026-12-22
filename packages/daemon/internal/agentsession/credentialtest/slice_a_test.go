@@ -30,6 +30,9 @@ func runHarness(t *testing.T, files []File, env ...string) {
 	} {
 		files = append(files, File{Source: os.Getenv(binary.env), GuestPath: binary.path, Env: binary.env, Mode: 0o755})
 	}
+	files = append(files, File{
+		Source: os.Getenv("LEGION_HARNESS_E2E_SCENARIO"), GuestPath: GuestDir + "/testdata/scenario.yaml", Mode: 0o644,
+	})
 	Run(t, os.Getenv("LEGION_TEST_CREDENTIAL_GUEST"), files, append(env, postgres+"="+os.Getenv(postgres))...)
 }
 
