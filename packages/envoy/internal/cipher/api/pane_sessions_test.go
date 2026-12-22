@@ -1,9 +1,8 @@
 // pane_sessions_test.go drives POST /v1/oauth/exchange/pane-sessions and its /release on the real
-// broker api_test.go mounts: a box's daemon, presenting its own machine subject token, records
-// that the panes proving one key may trade that machine identity under one session name, and the
-// token exchange then admits such a trade as that session, as it admits a sandbox session's, and
-// refuses every other trade of the machine naming a session its entry does not fix exactly as it
-// refused it before.
+// broker api_test.go mounts, and the pane's trade they admit: a box's daemon, presenting its own
+// machine subject token, records that the pane proving one key may trade under one session name,
+// and the token exchange then admits that pane's trade, which names the machine as its subject and
+// carries no machine token, as that session's own, as it admits a sandbox session's.
 package api_test
 
 import (
@@ -19,7 +18,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
 // wirePaneSession is POST /v1/oauth/exchange/pane-sessions's answer as a registrar reads it.
@@ -94,11 +95,33 @@ func (ts *testServer) releasesPane(t *testing.T, what, token, session string, ge
 	}
 }
 
-// tradeAs trades subjectToken for session with a DPoP proof of key and answers what the exchange
-// answered, with the access token it issued, "" for none.
+// tradeAs trades subjectToken, a machine subject token, for session with a DPoP proof of key and
+// answers what the exchange answered, with the access token it issued, "" for none.
 func (ts *testServer) tradeAs(t *testing.T, key *ecdsa.PrivateKey, subjectToken, session string) (exchanged, string) {
 	t.Helper()
-	answer := tokenEndpointCall(t, ts.URL, key, podExchangeForm(subjectToken, session))
+	return ts.tradeForm(t, key, podExchangeForm(subjectToken, session))
+}
+
+// paneSessionTokenType is the subject_token_type of a pane's trade, whose subject_token is the
+// registrar's machine, as the registration answered it, and never a token.
+const paneSessionTokenType = "urn:envoy:params:oauth:token-type:pane-session"
+
+// paneTrade is a pane's trade: the machine machine, as the registration answered it, as its
+// subject, the session it names, and a DPoP proof of key, with no machine token.
+func (ts *testServer) paneTrade(t *testing.T, key *ecdsa.PrivateKey, machine, session string) (exchanged, string) {
+	t.Helper()
+	return ts.tradeForm(t, key, url.Values{
+		"grant_type": {cipherclient.GrantTypeTokenExchange}, "client_id": {oauthwire.ExchangeClientID},
+		"subject_token": {machine}, oauth.FormSubjectTokenType: {paneSessionTokenType},
+		oauthwire.FormSession: {session},
+	})
+}
+
+// tradeForm posts form to the token endpoint with a DPoP proof of key and answers what the
+// exchange answered, with the access token it issued, "" for none.
+func (ts *testServer) tradeForm(t *testing.T, key *ecdsa.PrivateKey, form url.Values) (exchanged, string) {
+	t.Helper()
+	answer := tokenEndpointCall(t, ts.URL, key, form)
 	var body struct {
 		AccessToken string `json:"access_token"`
 		Error       string `json:"error"`
@@ -123,32 +146,45 @@ func (ts *testServer) introspectToken(t *testing.T, token string) oauthwire.Intr
 	return read
 }
 
-// TestAPaneOfARegisteredSessionTradesAsThatSession: the daemon's machine identity,
-// ciphertest.DaemonExchangeAccount, whose entry fixes legion-daemon:<project>, names the session S
-// of one of its panes. Before any registration that trade is refused, the control. The daemon then
-// registers S for the panes proving key k, generation 1, and is answered the row: its machine,
-// S, k and 1. A trade naming S proved with k is admitted, and its token reads back as S's own: the
-// session S, the entry's project and person under the named scope, and no legion-status, the
-// daemon's own scope. The same trade proved with another key, and one naming a session no
-// registration names, are each refused exactly as the control was. The daemon's own trade under
-// its fixed session is unchanged and still carries legion-status.
+// TestAPaneOfARegisteredSessionTradesAsThatSession: the daemon's machine identity M,
+// ciphertest.DaemonExchangeAccount, whose entry fixes legion-daemon:<project>, registers the
+// session S of one of its panes for the key k, generation 1, presenting its machine token, and is
+// answered the row: M, S, k and 1. A pane, holding no machine token, then trades with M as its
+// subject, S and a proof of k: before the registration that is refused 400 invalid_grant, the
+// control; after it, admitted, and its token reads back as S's own: the session S, the entry's
+// project and person under the named scope, bound to k, and no legion-status, the daemon's own
+// scope. The same pane trade proved with another key is refused exactly as the control was; one
+// naming a session no registration names, and one naming the daemon's own fixed session, are
+// refused 400 invalid_grant. A trade of M's machine token naming S, proved with k, is refused as
+// every machine trade naming a session its entry does not fix is: the registration admits a
+// pane's trade, never the machine token's. The daemon's own trade under its fixed session is
+// unchanged and still carries legion-status.
 func TestAPaneOfARegisteredSessionTradesAsThatSession(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
 	const session, unregistered = "architect-pane-s1", "architect-pane-s2"
 	token := ts.machineToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")
+	machine := kubernetes.Principal(ciphertest.DaemonExchangeAccount)
 	key, other := newSigningKey(t), newSigningKey(t)
 	k := thumbprintOf(t, key)
+	refusedGrant := func(what string, answer exchanged) {
+		t.Helper()
+		if answer.status != http.StatusBadRequest || answer.code != "invalid_grant" || answer.issued {
+			t.Fatalf("%s = %+v, want 400 invalid_grant and no token", what, answer)
+		}
+	}
 
-	control, _ := ts.tradeAs(t, key, token, session)
-	if control.status != http.StatusBadRequest || control.code != "invalid_request" || control.issued || control.description == "" {
-		t.Fatalf("the daemon's machine trade under %s before any registration = %+v, want 400 invalid_request and no token", session, control)
+	control, _ := ts.paneTrade(t, key, machine, session)
+	refusedGrant("the pane's trade under "+session+" before any registration", control)
+	machineControl, _ := ts.tradeAs(t, key, token, session)
+	if machineControl.status != http.StatusBadRequest || machineControl.code != "invalid_request" || machineControl.issued {
+		t.Fatalf("the machine token's trade under %s before any registration = %+v, want 400 invalid_request and no token", session, machineControl)
 	}
 
 	ts.registersPane(t, "the daemon's registration of "+session+" for k", token, session, k, 1,
-		wirePaneSession{Machine: kubernetes.Principal(ciphertest.DaemonExchangeAccount), Session: session, Thumbprint: k, Generation: 1})
+		wirePaneSession{Machine: machine, Session: session, Thumbprint: k, Generation: 1})
 
-	answer, access := ts.tradeAs(t, key, token, session)
+	answer, access := ts.paneTrade(t, key, machine, session)
 	if answer.status != http.StatusOK || !answer.issued {
 		t.Fatalf("the pane's trade under %s proved with k = %+v, want 200 with an access token", session, answer)
 	}
@@ -160,11 +196,15 @@ func TestAPaneOfARegisteredSessionTradesAsThatSession(t *testing.T) {
 			read, session, ciphertest.ExchangePerson, ciphertest.ExchangeProject, oauthwire.ScopeLegionStatus)
 	}
 
-	if refused, _ := ts.tradeAs(t, other, token, session); refused != control {
-		t.Fatalf("the trade under %s proved with another key = %+v, want exactly the control's refusal %+v", session, refused, control)
+	if refused, _ := ts.paneTrade(t, other, machine, session); refused != control {
+		t.Fatalf("the pane's trade under %s proved with another key = %+v, want exactly the control's refusal %+v", session, refused, control)
 	}
-	if refused, _ := ts.tradeAs(t, key, token, unregistered); refused != control {
-		t.Fatalf("the trade under %s, which no registration names = %+v, want exactly the control's refusal %+v", unregistered, refused, control)
+	refused, _ := ts.paneTrade(t, key, machine, unregistered)
+	refusedGrant("the pane's trade under "+unregistered+", which no registration names", refused)
+	refused, _ = ts.paneTrade(t, key, machine, ciphertest.DaemonExchangeSession)
+	refusedGrant("the pane's trade under the daemon's own session "+ciphertest.DaemonExchangeSession, refused)
+	if refused, _ := ts.tradeAs(t, key, token, session); refused != machineControl {
+		t.Fatalf("the machine token's trade under %s proved with k after the registration = %+v, want exactly its refusal before it %+v", session, refused, machineControl)
 	}
 
 	own, ownAccess := ts.tradeAs(t, newSigningKey(t), token, ciphertest.DaemonExchangeSession)
@@ -220,11 +260,11 @@ func TestAPaneRegistrationIsHeldToItsRegistrarAndItsRow(t *testing.T) {
 
 	ts.registersPane(t, "generation 5 for k1", token, session, k1, 5, wirePaneSession{Machine: daemon, Session: session, Thumbprint: k1, Generation: 5})
 	ts.registersPane(t, "generation 3 for k2", token, session, k2, 3, wirePaneSession{Machine: daemon, Session: session, Thumbprint: k1, Generation: 5})
-	if answer, _ := ts.tradeAs(t, first, token, session); answer.status != http.StatusOK || !answer.issued {
-		t.Fatalf("the trade proved with k1 after the lower write = %+v, want 200: the row kept k1", answer)
+	if answer, _ := ts.paneTrade(t, first, daemon, session); answer.status != http.StatusOK || !answer.issued {
+		t.Fatalf("the pane's trade proved with k1 after the lower write = %+v, want 200: the row kept k1", answer)
 	}
-	if answer, _ := ts.tradeAs(t, second, token, session); answer.issued {
-		t.Fatalf("the trade proved with k2 after the lower write = %+v, want a refusal: the lower write changed nothing", answer)
+	if answer, _ := ts.paneTrade(t, second, daemon, session); answer.issued {
+		t.Fatalf("the pane's trade proved with k2 after the lower write = %+v, want a refusal: the lower write changed nothing", answer)
 	}
 
 	status, body = ts.registerPane(t, ts.machineToken(t, ciphertest.ExchangeAccount, "exchange-pod-uid"), session, k2, 9)
@@ -235,11 +275,12 @@ func TestAPaneRegistrationIsHeldToItsRegistrarAndItsRow(t *testing.T) {
 	}
 }
 
-// TestAReleasedPaneSessionTradesNoMore: the daemon registers S for key k at generation 2, and the
-// pane trades. A release at generation 1, below the row's, releases nothing, {"released": 0}, and
-// the pane still trades. A release at generation 2 is {"released": 1}, and the pane's next trade is
-// refused exactly as a trade naming no registered session is; the same release again answers the
-// same. The daemon's next registration, generation 3, makes the row live again, and the pane trades.
+// TestAReleasedPaneSessionTradesNoMore: before any registration a pane's trade under S is refused,
+// the control. The daemon registers S for key k at generation 2, and the pane trades. A release
+// at generation 1, below the row's, releases nothing, {"released": 0}, and the pane still trades.
+// A release at generation 2 is {"released": 1}, and the pane's next trade is refused exactly as the
+// control was; the same release again answers the same. The daemon's next registration,
+// generation 3, makes the row live again, and the pane trades.
 func TestAReleasedPaneSessionTradesNoMore(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -248,12 +289,15 @@ func TestAReleasedPaneSessionTradesNoMore(t *testing.T) {
 	daemon := kubernetes.Principal(ciphertest.DaemonExchangeAccount)
 	key := newSigningKey(t)
 	k := thumbprintOf(t, key)
-	control, _ := ts.tradeAs(t, key, token, "reviewer-pane-never-registered")
+	control, _ := ts.paneTrade(t, key, daemon, session)
+	if control.status != http.StatusBadRequest || control.code != "invalid_grant" || control.issued {
+		t.Fatalf("the pane's trade under %s before any registration = %+v, want 400 invalid_grant and no token", session, control)
+	}
 
 	ts.registersPane(t, "generation 2", token, session, k, 2, wirePaneSession{Machine: daemon, Session: session, Thumbprint: k, Generation: 2})
 	trades := func(what string) {
 		t.Helper()
-		if answer, _ := ts.tradeAs(t, key, token, session); answer.status != http.StatusOK || !answer.issued {
+		if answer, _ := ts.paneTrade(t, key, daemon, session); answer.status != http.StatusOK || !answer.issued {
 			t.Fatalf("the pane's trade %s = %+v, want 200 with an access token", what, answer)
 		}
 	}
@@ -261,8 +305,8 @@ func TestAReleasedPaneSessionTradesNoMore(t *testing.T) {
 	ts.releasesPane(t, "the release at generation 1", token, session, 1, 0)
 	trades("after a release below the row's generation")
 	ts.releasesPane(t, "the release at generation 2", token, session, 2, 1)
-	if refused, _ := ts.tradeAs(t, key, token, session); refused != control {
-		t.Fatalf("the pane's trade after the release = %+v, want exactly the refusal of a session no registration names %+v", refused, control)
+	if refused, _ := ts.paneTrade(t, key, daemon, session); refused != control {
+		t.Fatalf("the pane's trade after the release = %+v, want exactly the control's refusal %+v", refused, control)
 	}
 	ts.releasesPane(t, "the release at generation 2 again", token, session, 2, 1)
 	ts.registersPane(t, "generation 3, after the release", token, session, k, 3, wirePaneSession{Machine: daemon, Session: session, Thumbprint: k, Generation: 3})
