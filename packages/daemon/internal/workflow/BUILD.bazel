@@ -228,6 +228,7 @@ go_test(
         "closed_unmerged_test.go",
         "completion_entry_test.go",
         "completion_latest_row_test.go",
+        "configured_review_merge_state_test.go",
         "conflict_active_round_test.go",
         "conflict_merge_forward_test.go",
         "conflict_notice_test.go",
