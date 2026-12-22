@@ -1145,8 +1145,8 @@ export function createLegionTool(deps: {
         "Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
         "When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
         "Do this before done, or at once after a done that you wrote first. " +
-        "Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " +
-        "A restart is backlog, then rerun_child. " +
+        "Write icebox only when a person asked for that move, or as the first step of a restart. " +
+        "A restart is icebox, then rerun_child. " +
         "Say why in a dispatch comment. " +
         "Write no status on a child that is already done, because a move out of done ends an open production check. " +
         "After each move, read the child back (dispatch read --issue <KEY>). " +
