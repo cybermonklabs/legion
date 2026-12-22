@@ -100,7 +100,7 @@ with_tools_test(
         "//tests/models:model_reads",
         "//tools/models/cmd/models",
     ],
-    deadline = 1500,
+    deadline = 900,
     env = {"MODELS_JOB_LIMIT": "6"},
     tags = [
         "block-network",
@@ -139,7 +139,7 @@ with_tools_test(
         "//tests/models:model_reads",
         "//tools/models/cmd/models",
     ],
-    deadline = 1500,
+    deadline = 900,
     tags = [
         "block-network",
         "cpu:16",
