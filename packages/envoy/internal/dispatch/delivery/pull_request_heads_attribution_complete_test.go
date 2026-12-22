@@ -674,7 +674,12 @@ func TestAFailedHistoryReadNamesItselfOnTheRowItLeavesIncomplete(t *testing.T) {
 		if _, _, err := NewAttributor().ReadThroughCommitPulls(WithReadID(ctx, "the writer's read"), pool, fake.newTestClient(), nil, deliveryRepo, sha("e"), now); err != nil {
 			t.Fatalf("the read-through: %v", err)
 		}
-		wantStamp(t, "#851's row", readIncompleteStamp(t, ctx, pool, 851), "the writer's read", now, now, "500")
+		stamp := readIncompleteStamp(t, ctx, pool, 851)
+		wantStamp(t, "#851's row", stamp, "the writer's read", now, now, "500")
+		got, found, err := ResultsCommitPullFailure(ctx, pool, deliveryRepo, sha("e"))
+		if err != nil || !found || got.By != stamp.By || !got.At.Equal(stamp.At) || got.Cause != stamp.Cause {
+			t.Fatalf("commit discovery failure = %+v, %t, %v; want the same writer failure as #851's row: %+v", got, found, err, stamp)
+		}
 	})
 	t.Run("a read-only caller's read", func(t *testing.T) {
 		t.Parallel()
@@ -741,4 +746,32 @@ func TestAFailedHistoryReadNamesItselfOnTheRowItLeavesIncomplete(t *testing.T) {
 		}
 		wantStamp(t, "#854's row", readIncompleteStamp(t, ctx, pool, 854), "the delivery", from, time.Now(), errEnvelopeBodyCut.Error())
 	})
+}
+
+func TestClosedUnmergedHistoryFailureDoesNotInvalidateResultsCoverage(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	fake := newFakeGitHub(t)
+	history := longHistory(deliveryRepo, 853, "")
+	history.closed = true
+	commitPullsHistories(t, fake, deliveryRepo, func(w http.ResponseWriter, _ *http.Request, _ *servedHistory) bool {
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprint(w, `{"message":"Server Error"}`)
+		return true
+	}, history)
+	now := time.Now()
+	commit := sha("e")
+	if _, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, fake.newTestClient(), nil, deliveryRepo, commit, now); err != nil {
+		t.Fatal(err)
+	}
+	if stamp := readIncompleteStamp(t, ctx, pool, history.number); !strings.Contains(stamp.Cause, "500") {
+		t.Fatalf("the closed row lost its incomplete history cause: %+v", stamp)
+	}
+	proofs, err := ResultsAnsweredCommitPulls(ctx, pool, []string{commit}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, proved := proofs[[2]string{deliveryRepo, commit}]; !proved {
+		t.Fatal("an unread history for a closed, unmerged pull request prevented complete results coverage")
+	}
 }

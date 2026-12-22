@@ -3658,9 +3658,8 @@ func RepositoryUnreadable(err error) bool {
 // recorded at the head of a pull request no event has reached Dispatch for stands at it at once.
 // It is its two halves in turn: ReadCommitPulls asks GitHub and answers the rows, and
 // StoreCommitPulls writes them. It answers how many rows it wrote and whether any pull request
-// it saw has sha as its head (atHead). A repository the App cannot read writes nothing and comes
-// back as the App's own error, which each caller logs at Info and carries on from (api/results.go's
-// readThroughPullRequests): the answer about that result stands as its stored rows leave it.
+// it saw has sha as its head (atHead). Failed discovery leaves the writer's cause for later
+// results reads. Only a newer attempt that stores a whole answer clears that cause.
 //
 // atHead is the difference between the two answers GitHub gives about a commit no pull request
 // of Dispatch's heads. GitHub naming nothing leaves the question wide open — the pull request
@@ -3687,17 +3686,32 @@ func (a *Attributor) ReadThroughCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull, sha string, now time.Time,
 ) (written int, atHead bool, err error) {
+	attempt, err := beginResultsCommitPulls(ctx, pool, repoFull, sha)
+	if err != nil {
+		return 0, false, err
+	}
 	pulls, readErr := a.readCommitPulls(ctx, pool, client, nil, true, HeadAnswers{}, repoFull, sha, now)
-	written, err = StoreCommitPulls(ctx, pool, broker, pulls, nil)
-	if err == nil {
-		err = readErr
+	written, storeErr := StoreCommitPulls(ctx, pool, broker, pulls, nil)
+	cause := causeText(readErr)
+	whole := !pulls.OtherBase
+	for _, head := range pulls.Heads {
+		if head.State != "closed" && !head.AttributionComplete {
+			whole = false
+			if cause == "" {
+				cause = head.incomplete.Cause
+			}
+		}
 	}
-	if err == nil && !pulls.OtherBase && !slices.ContainsFunc(pulls.Heads, func(head PullRequestHead) bool {
-		return !head.AttributionComplete
-	}) {
-		err = RecordResultsCommitPulls(ctx, pool, repoFull, sha, now)
+	var outcomeErr error
+	switch {
+	case cause != "":
+		outcomeErr = recordResultsCommitPullFailure(ctx, pool, repoFull, sha, attempt, now, cause)
+	case readErr == nil && storeErr == nil && whole:
+		outcomeErr = recordResultsCommitPulls(ctx, pool, repoFull, sha, attempt, now)
+	default:
+		outcomeErr = discardResultsCommitPullAttempt(ctx, pool, repoFull, sha, attempt)
 	}
-	return written, pulls.AtHead, err
+	return written, pulls.AtHead, errors.Join(readErr, storeErr, outcomeErr)
 }
 
 // CommitPulls is what one read of GitHub found for one commit (Attributor.ReadCommitPulls): the

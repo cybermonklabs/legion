@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"strings"
@@ -449,17 +450,108 @@ func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, no
 	return answered, nil
 }
 
-// RecordResultsCommitPulls marks a whole list whose attribution and heads a
-// normal writer has stored. A new head invalidates it through endCommitPullReads.
-func RecordResultsCommitPulls(ctx context.Context, pool *store.Pool, repo, sha string, now time.Time) error {
+// beginResultsCommitPulls gives an attempt a database-issued fence before its fetch. Starting
+// another attempt never clears the last failure, but only the current attempt may publish.
+func beginResultsCommitPulls(ctx context.Context, pool *store.Pool, repo, sha string) (int64, error) {
+	var attempt int64
+	err := pool.QueryRow(ctx, `
+		insert into results_commit_pull_outcomes (repo, sha) values (lower($1), $2)
+		on conflict (repo, sha) do update set attempt = excluded.attempt
+		returning attempt
+	`, repo, sha).Scan(&attempt)
+	if err != nil {
+		return 0, fmt.Errorf("begin discovery of pull requests for %s at %s: %w", repo, sha, err)
+	}
+	return attempt, nil
+}
+
+func recordResultsCommitPullFailure(ctx context.Context, pool *store.Pool, repo, sha string, attempt int64, at time.Time, cause string) error {
+	// The result is already committed. Give its failure a bounded write even if a
+	// disconnect ended the request.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
 	_, err := pool.Exec(ctx, `
+		update results_commit_pull_outcomes set failed_by = $4, failed_at = $5, failure = $6
+		where repo = lower($1) and sha = $2 and attempt = $3
+	`, repo, sha, attempt, ReadIDOf(ctx), at, cause)
+	if err != nil {
+		return fmt.Errorf("store the discovery failure for %s at %s: %w", repo, sha, err)
+	}
+	return nil
+}
+
+// recordResultsCommitPulls clears the failure and marks coverage in the same statement,
+// once this attempt stored a whole answer. A new head can invalidate coverage without
+// touching a failure or the fence in results_commit_pull_outcomes.
+func recordResultsCommitPulls(ctx context.Context, pool *store.Pool, repo, sha string, attempt int64, now time.Time) error {
+	_, err := pool.Exec(ctx, `
+		with current_attempt as (
+			delete from results_commit_pull_outcomes
+			where repo = lower($1) and sha = $2 and attempt = $3
+			returning repo, sha
+		)
 		insert into commit_pull_reads (repo, sha, not_before, answered, answered_whole_at, results_recorded_at)
-		values (lower($1), $2, $3, true, clock_timestamp(), clock_timestamp())
+		select repo, sha, $4::timestamptz, true, clock_timestamp(), clock_timestamp() from current_attempt
 		on conflict (repo, sha) do update set answered = true,
 			answered_whole_at = greatest(clock_timestamp(), commit_pull_reads.answered_whole_at + interval '1 microsecond'),
 			results_recorded_at = clock_timestamp()
-	`, repo, sha, now)
-	return err
+	`, repo, sha, attempt, now)
+	if err != nil {
+		return fmt.Errorf("store whole pull request discovery for %s at %s: %w", repo, sha, err)
+	}
+	return nil
+}
+
+// discardResultsCommitPullAttempt removes an attempt that proved no whole answer
+// and has no discovery failure to publish. A previous failure remains visible.
+func discardResultsCommitPullAttempt(ctx context.Context, pool *store.Pool, repo, sha string, attempt int64) error {
+	_, err := pool.Exec(ctx, `
+		delete from results_commit_pull_outcomes
+		where repo = lower($1) and sha = $2 and attempt = $3 and failure is null
+	`, repo, sha, attempt)
+	if err != nil {
+		return fmt.Errorf("discard incomplete pull request discovery for %s at %s: %w", repo, sha, err)
+	}
+	return nil
+}
+
+const resultsCommitPullFailureSource = `from results_commit_pull_outcomes where failure is not null`
+
+// ResultsCommitPullFailure returns the writer's failure for one repository and commit.
+func ResultsCommitPullFailure(ctx context.Context, q store.Queryer, repo, sha string) (EarlierRead, bool, error) {
+	var read EarlierRead
+	err := q.QueryRow(ctx, `select failed_by, failed_at, failure `+resultsCommitPullFailureSource+` and repo = lower($1) and sha = $2`, repo, sha).
+		Scan(&read.By, &read.At, &read.Cause)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return EarlierRead{}, false, nil
+	}
+	if err != nil {
+		return EarlierRead{}, false, fmt.Errorf("read the pull request discovery failure for %s at %s: %w", repo, sha, err)
+	}
+	return read, true, nil
+}
+
+// ResultsCommitPullFailures reads stored discovery failures in one query, keyed by
+// lowercase repository and commit.
+func ResultsCommitPullFailures(ctx context.Context, q store.Queryer, shas []string) (map[[2]string]EarlierRead, error) {
+	if len(shas) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `select repo, sha, failed_by, failed_at, failure `+resultsCommitPullFailureSource+` and sha = any($1)`, shas)
+	if err != nil {
+		return nil, fmt.Errorf("read pull request discovery failures: %w", err)
+	}
+	failures := make(map[[2]string]EarlierRead)
+	var key [2]string
+	var read EarlierRead
+	_, err = pgx.ForEachRow(rows, []any{&key[0], &key[1], &read.By, &read.At, &read.Cause}, func() error {
+		failures[key] = read
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read pull request discovery failures: %w", err)
+	}
+	return failures, nil
 }
 
 // ResultsAnsweredCommitPulls reads the stored coverage for a results GET. An

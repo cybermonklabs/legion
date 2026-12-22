@@ -65,8 +65,11 @@ func (c *comparisonReader) learnStored(ctx context.Context, checks []displaymode
 	q := c.server.deps.Store.Pool
 	var answered map[[2]string]struct{}
 	var answeredErr error
+	var failed map[[2]string]delivery.EarlierRead
+	var failedErr error
 	if len(shas) > 0 {
 		answered, answeredErr = delivery.ResultsAnsweredCommitPulls(ctx, q, shas, c.server.resultsNow())
+		failed, failedErr = delivery.ResultsCommitPullFailures(ctx, q, shas)
 	}
 	for issue, coverage := range issues {
 		links, err := delivery.UnrecordedPullRequestLinks(ctx, q, issue)
@@ -86,6 +89,17 @@ func (c *comparisonReader) learnStored(ctx context.Context, checks []displaymode
 				continue
 			}
 			for _, sha := range commits {
+				if prior, found := failed[[2]string{repo, sha}]; found {
+					c.discoveryFailed(issue, repo, readCause{
+						key: causeKey{dependency: dependencyCommitPulls, repo: repo, commit: sha},
+						err: earlierReadErr(errCommitPullsNotRecorded, prior),
+					})
+					continue
+				}
+				if failedErr != nil {
+					c.discoveryFailed(issue, repo, storedHeadsCause(repo, sha, failedErr))
+					continue
+				}
 				if recorded := heads[sha]; len(recorded) > 0 {
 					if slices.ContainsFunc(recorded, storedUnattributed) {
 						c.discoveryFailed(issue, repo, unattributedCauses(repo, sha, recorded)...)

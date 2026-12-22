@@ -1495,11 +1495,12 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 // issue resolving to no repository, or a resolve that failed — leaves nothing to read through,
 // and it is answered before the database is read, since no head this read found could be used.
 //
-// It never fails the record: the row is written, and a head Dispatch could not learn leaves the
-// result read exactly as it would have been without the call. Once the stored heads are read, it
-// arms its GitHub deadline (gitHubDeadline, on the server's clock) for the read of the commit's
-// pull requests (delivery.WithHistoryDeadline, delivery.WithGitHubDeadline), and that read carries
-// the request's log_id as its read id (delivery.WithReadID, accesslog.LogID).
+// It never fails the record: the row is written, and a failed discovery leaves its cause.
+// The claim keeps overlapping writes in this process from fetching the pair again. It is
+// released at the end of the attempt so a later result can discover a newly opened pull request.
+// The GitHub deadline applies only to the pull request reads (delivery.WithHistoryDeadline,
+// delivery.WithGitHubDeadline). The write stores the request's log ID as the read ID
+// (delivery.WithReadID, accesslog.LogID).
 func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha string, repo *string) {
 	if repo == nil || s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return
@@ -1512,11 +1513,16 @@ func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 	if known {
 		return
 	}
+	key, claimed := strings.ToLower(*repo), time.Now()
+	if !s.commitPulls.Claim(key, sha, claimed) {
+		return
+	}
+	defer s.commitPulls.Release(key, sha, claimed)
 	stop, release := s.clock().WithTimeoutCause(ctx, s.gitHubDeadline(), errResultsGitHubDeadline)
 	defer release()
 	read := delivery.WithReadID(delivery.WithGitHubDeadline(delivery.WithHistoryDeadline(ctx, stop, nil), stop), accesslog.LogID(ctx))
-	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(read, s.deps.Store.Pool, s.deps.GitHub, s.deps.Events, *repo, sha, time.Now()); err != nil {
+	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(read, s.deps.Store.Pool, s.deps.GitHub, s.deps.Events, *repo, sha, claimed); err != nil {
 		slog.Info("dispatch: a recorded result's read-through of its commit's pull requests failed",
-			"repo", *repo, "commit", sha, "error", err)
+			"repo", *repo, "commit", sha, "read_id", delivery.ReadIDOf(read), "error", err)
 	}
 }

@@ -1,0 +1,1 @@
+drop table results_commit_pull_outcomes;

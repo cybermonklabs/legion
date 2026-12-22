@@ -382,6 +382,118 @@ func TestReadThroughCommitPullsStoresEveryPullRequestNamedForACommit(t *testing.
 	}
 }
 
+func TestReadThroughCommitPullsPersistsDiscoveryFailure(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, sha = "acme/widgets", "806d92a3a68f2b1754c34bc6d6b70dc05f58b83a"
+	fake := newFakeGitHub(t)
+	var healthy atomic.Bool
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		if healthy.Load() {
+			mustEncode(t, w, []any{})
+			return
+		}
+		http.Error(w, "discovery unavailable", http.StatusBadGateway)
+	})
+	start := time.Now().UTC().Truncate(time.Microsecond)
+	_, _, readErr := NewAttributor().ReadThroughCommitPulls(WithReadID(ctx, "post-failing-discovery"), pool, fake.newTestClient(), nil, repo, sha, start)
+	if readErr == nil || !strings.Contains(readErr.Error(), "502") {
+		t.Fatalf("expected a discovery error from GitHub's 502, got %v", readErr)
+	}
+	if err := SweepCommitPullReads(ctx, pool, start.Add(CommitPullHeldMost)); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := ResultsCommitPullFailure(ctx, pool, "ACME/Widgets", sha)
+	if err != nil || !found {
+		t.Fatalf("the failed write left no durable discovery failure: %v", err)
+	}
+	if got.By != "post-failing-discovery" || !got.At.Equal(start) || got.Cause != readErr.Error() {
+		t.Fatalf("stored failure = %+v, want request post-failing-discovery at %v with original error %q", got, start, readErr)
+	}
+	failures, err := ResultsCommitPullFailures(ctx, pool, []string{sha, strings.Repeat("1", 40)})
+	if err != nil || len(failures) != 1 || failures[[2]string{repo, sha}] != got {
+		t.Fatalf("batched failures = %+v, %v; want only %+v for %s at %s", failures, err, got, repo, sha)
+	}
+
+	healthy.Store(true)
+	if _, _, err := NewAttributor().ReadThroughCommitPulls(WithReadID(ctx, "post-whole-discovery"), pool, fake.newTestClient(), nil, repo, sha, start.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	covered, err := ResultsAnsweredCommitPulls(ctx, pool, []string{sha}, start.Add(time.Hour))
+	if _, ok := covered[[2]string{repo, sha}]; err != nil || !ok {
+		t.Fatalf("newer whole write left no coverage: %v", err)
+	}
+	if got, found, err := ResultsCommitPullFailure(ctx, pool, repo, sha); err != nil || found {
+		t.Fatalf("newer whole write left failure %+v, %t, %v", got, found, err)
+	}
+}
+
+func TestReadThroughCommitPullsRejectsStaleOutcomes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		olderStatus int
+		newerStatus int
+	}{
+		{"stale failure cannot replace coverage", http.StatusInternalServerError, http.StatusOK},
+		{"stale whole write cannot clear failure", http.StatusOK, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			const repo = "acme/widgets"
+			sha := fmt.Sprintf("%040x", tc.olderStatus)
+			fake := newFakeGitHub(t)
+			var asks atomic.Int32
+			olderAsked, letOlderGo := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(letOlderGo) })
+			fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
+				status := tc.newerStatus
+				if asks.Add(1) == 1 {
+					close(olderAsked)
+					select {
+					case <-letOlderGo:
+					case <-r.Context().Done():
+						return
+					}
+					status = tc.olderStatus
+				}
+				if status != http.StatusOK {
+					http.Error(w, http.StatusText(status), status)
+					return
+				}
+				mustEncode(t, w, []any{})
+			})
+			client := fake.newTestClient()
+			defer release()
+			start := time.Now().UTC().Truncate(time.Microsecond)
+			newerAt := start.Add(time.Microsecond)
+			older := make(chan error, 1)
+			go func() {
+				_, _, err := NewAttributor().ReadThroughCommitPulls(WithReadID(ctx, "older-post"), pool, client, nil, repo, sha, start)
+				older <- err
+			}()
+			testwait.Receive(t, "the older writer to send discovery", olderAsked)
+			_, _, newerErr := NewAttributor().ReadThroughCommitPulls(WithReadID(ctx, "newer-post"), pool, client, nil, repo, sha, newerAt)
+			release()
+			olderErr := testwait.Receive(t, "the older writer to finish", older)
+			if (newerErr != nil) != (tc.newerStatus != http.StatusOK) || (olderErr != nil) != (tc.olderStatus != http.StatusOK) {
+				t.Fatalf("older error = %v, newer error = %v, want errors for HTTP statuses %d and %d", olderErr, newerErr, tc.olderStatus, tc.newerStatus)
+			}
+			got, found, err := ResultsCommitPullFailure(ctx, pool, repo, sha)
+			if err != nil || found != (newerErr != nil) ||
+				(found && (got.By != "newer-post" || !got.At.Equal(newerAt) || got.Cause != newerErr.Error())) {
+				t.Fatalf("durable failure = %+v, %t, %v; want only the newer writer's outcome: %v", got, found, err, newerErr)
+			}
+			covered, err := ResultsAnsweredCommitPulls(ctx, pool, []string{sha}, newerAt)
+			_, proved := covered[[2]string{repo, sha}]
+			if err != nil || proved != (newerErr == nil) {
+				t.Fatalf("coverage = %t, %v; want coverage only for the newer writer's success", proved, err)
+			}
+		})
+	}
+}
+
 // HeadStoredAt compares the repository without case, and the two spellings meet here: a row the
 // intake writes carries GitHub's own spelling of the repository, from the envelope's
 // `full_name` (`Acme/Widgets`), while the results read passes the lowercase spelling an issue's

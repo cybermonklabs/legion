@@ -32,6 +32,7 @@ type servedHistory struct {
 	number int
 	// merged makes the pull request closed and merged; it is open otherwise.
 	merged bool
+	closed bool // A closed, unmerged pull request.
 	base   string
 	// history is the pull request's whole history, oldest first; its last commit is the head.
 	history []githubapp.Commit
@@ -115,7 +116,7 @@ func (h *servedHistory) url() string {
 // commits, or in the list form of a commit's pull requests, which carries no count.
 func (h *servedHistory) pullJSON(listForm bool) map[string]any {
 	state := "open"
-	if h.merged {
+	if h.closed || h.merged {
 		state = "closed"
 	}
 	answer := map[string]any{
