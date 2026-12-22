@@ -224,7 +224,7 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 		default:
 		}
 		if frame, err := frames.NextMsg(time.Millisecond); err == nil {
-			return "frame of seq " + frame.Header.Get(relayHeaderStreamSeq), true
+			return "frame of seq " + frame.Header.Get(bus.RelayHeaderStreamSeq), true
 		}
 		return "", false
 	})
@@ -276,7 +276,7 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 	}
 	if earliest.Subject != readSubject {
 		t.Fatalf("once the connection was back the relay sent a frame of seq %s with no read of the selection bucket before it, want the last floor's write made again first:\n%s",
-			earliest.Header.Get(relayHeaderStreamSeq), rig.harness.logs.String())
+			earliest.Header.Get(bus.RelayHeaderStreamSeq), rig.harness.logs.String())
 	}
 	var record consumernames.Record
 	testwait.Until(t, "the session's record to hold the relay's last floor once the connection was back", func() (string, bool) {

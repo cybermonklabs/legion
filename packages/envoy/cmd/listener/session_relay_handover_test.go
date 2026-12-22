@@ -269,8 +269,8 @@ func TestAHandOverOfAPullLostToAnInPlaceReconnectLeavesNoMessageToTheAckWait(t *
 			givenSeq, storedSeq, handOverMessagesLate, ackWait, frameEvents(got), kept)
 	}
 	requireFrames(t, []relayedFrame{*givenFrame, *storedFrame}, given, stored)
-	if delivered := storedFrame.msg.Header.Get(relayHeaderDelivered); delivered != "1" {
-		t.Fatalf("the message stored after the next owner's restart was sent with %s %q, want 1, its first delivery", relayHeaderDelivered, delivered)
+	if delivered := storedFrame.msg.Header.Get(bus.RelayHeaderDelivered); delivered != "1" {
+		t.Fatalf("the message stored after the next owner's restart was sent with %s %q, want 1, its first delivery", bus.RelayHeaderDelivered, delivered)
 	}
 	if kept != 0 {
 		t.Fatalf("the proxy counted %d deliveries of stream messages to the old pull's inbox %s on the old connection, want none", kept, oldInbox)

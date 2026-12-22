@@ -806,8 +806,8 @@ func TestASessionEntryWriteTheDropLostIsAnsweredAndEachCallerThatActsAgainRecove
 // requireRepositoryGap fails t unless frame carries the repository gap the session is owed.
 func requireRepositoryGap(t *testing.T, what string, frame relayedFrame) {
 	t.Helper()
-	if gap, reason := frame.msg.Header.Get(relayHeaderGap), frame.msg.Header.Get(relayHeaderGapReason); gap != "true" || reason != relayGapRepositoryWithheld {
-		t.Fatalf("%s carries %s %q and %s %q, want true and %s: the repository gap the session is owed", what, relayHeaderGap, gap, relayHeaderGapReason, reason, relayGapRepositoryWithheld)
+	if gap, reason := frame.msg.Header.Get(bus.RelayHeaderGap), frame.msg.Header.Get(bus.RelayHeaderGapReason); gap != "true" || reason != bus.RelayGapRepositoryWithheld.Name() {
+		t.Fatalf("%s carries %s %q and %s %q, want true and %s: the repository gap the session is owed", what, bus.RelayHeaderGap, gap, bus.RelayHeaderGapReason, reason, bus.RelayGapRepositoryWithheld.Name())
 	}
 }
 
