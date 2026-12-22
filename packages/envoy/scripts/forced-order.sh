@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server <version>] [-drop <point>]... [-timeout <duration>] [-compile <dir>] <package>...
 #
 # Runs the forced-order tests of each package on the hooked nats-server: every test named
 # TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
@@ -9,8 +9,8 @@
 # shared testdata/hooked/zz_measure.go and that version's zz_measure_write.go to its server
 # package, and builds the tests against the copy through
 # a replace directive (go refuses an -overlay of a file in the module cache). A module of the
-# workspace (go.work) builds in a copy of the workspace file, with absolute `use` paths and the
-# replace added, so every other module version is the one CI's own build of it links, except
+# workspace (go.work) builds with a private copy of the workspace file that resolves the same
+# `use` paths and adds the replacement, so every other module version is the one CI links, except
 # where the hooked version requires a later one: 2.10.29 adds go.uber.org/automaxprocs and
 # changes no other version. A workspace that does not use the module, or that replaces a
 # module with a directory, is refused. Replacements whose targets are module versions remain in
@@ -151,10 +151,8 @@ if [ -n "$workspace" ] && [ "$workspace" != off ]; then
     die "$workspace replaces $path_replaces module(s) with a directory, which the copy of it cannot carry"
 fi
 
-# The copy every go command of this script reads and may write in place of the repository's own
-# files: a copy of the workspace file with absolute use paths, or of the module's go.mod and
-# go.sum. Even reading the linked version can record checksums (a go.mod moved to a version whose
-# checksums go.work.sum lacks), so that read goes to the copy too.
+# Go commands read and can update checksums, so build against a copy of go.work or go.mod and
+# its sum file, not the originals.
 if [ -n "$in_workspace" ]; then
   if [ -n "$output" ]; then
     # The build action owns this source tree. Keep the workspace relative to it, so Go

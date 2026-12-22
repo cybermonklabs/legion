@@ -23,7 +23,7 @@ cd "$work/src"
 bash packages/envoy/scripts/forced-order.sh -C "$module" -compile "$out" "$@"
 """
 
-# The compile, not its test runner, now owns the two CPU slots and memory reservation.
+# The linked suite's race build needs two CPU slots and up to 3,300 MB.
 def _build_resources(_os, _inputs):
     return {"cpu": 2, "memory": 3300}
 

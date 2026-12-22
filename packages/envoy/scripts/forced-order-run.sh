@@ -17,7 +17,7 @@ run_package() {
   binary=$binaries/${path##*/}.test
   events=$(mktemp "$events_dir/forced-order-${path##*/}.XXXXXX.jsonl")
   (
-    cd "$root/$module/$path"
+    cd "$root/$module/$path" || exit
     "$test2json" -t -p "$import_prefix/$path" "$binary" \
       -test.paniconexit0 -test.v=test2json -test.count=1 -test.timeout "${GO_TEST_TIMEOUT:-10m}" -test.run '^TestForcedOrder'
   ) >"$events" || status=$?
