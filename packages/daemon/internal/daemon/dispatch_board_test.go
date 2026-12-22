@@ -41,8 +41,9 @@ const liveRepo = "acme/widgets"
 // (logEvents) to the daemon's read of it after a cursor, recording each such read (issueLogReads),
 // and takes the record of each step the daemon
 // writes (putStep), the rating a retro gave the plan (putRating), the experiment and the variant of
-// the record's issue (putExperiment) and the plan of each run (putPlan) from the daemon's own
-// session alone, as Dispatch's routes take them, and refuses a write whose id names another issue's
+// the record's issue (putExperiment), the plan of each run (putPlan) and each attestation
+// (putAttestation) from the daemon's own session alone, as Dispatch's routes take them, and
+// refuses a write whose id names another issue's
 // record or plan 409 STEP_OTHER_ISSUE or PLAN_OTHER_ISSUE, as Dispatch's store
 // does, keeping nothing of it. It keeps the content of each close-wait.md the daemon uploads,
 // by issue, for a test to read back (takeCloseWait, closeWaitsOf); its token read answers a missing
@@ -705,6 +706,8 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.putStep(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/steps/"), req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/plans/"):
 		b.putPlan(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/plans/"), req, w)
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/attestations/"):
+		b.putAttestation(key, req, w)
 	default:
 		b.t.Errorf("Dispatch request = %s %s", req.Method, path)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -1332,6 +1335,23 @@ func (b *liveDispatch) putPlan(key, id string, req *http.Request, w http.Respons
 	stored := setOnce(b.plans, key, id, write)
 	if err := json.NewEncoder(w).Encode(stored); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the plan %s: %v", id, err)
+	}
+}
+
+// putAttestation takes an attestation of key, as Dispatch's PUT
+// /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place} does for a credential
+// that proves no session: only the session legion-daemon:<project> writes one (403 STEP_WRITER
+// for any other writer), and the answer is 200 with the write. It keeps nothing, since no proof
+// reads an attestation back from the board, and it refuses no value for its form, as Dispatch
+// does, since the daemon writes only the attestations its own runs raised.
+func (b *liveDispatch) putAttestation(key string, req *http.Request, w http.ResponseWriter) {
+	write, ok := b.daemonWrite(key, "an attestation record", req, w)
+	if !ok {
+		return
+	}
+	write["issue"] = key
+	if err := json.NewEncoder(w).Encode(write); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the attestation %s: %v", req.URL.Path, err)
 	}
 }
 
