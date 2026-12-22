@@ -4,7 +4,7 @@ import Cores.Workflow.LoadedPlan
 /-!
 # The rule of a pull request event
 
-doc.go:773-793:
+doc.go:787-807:
 
 > A PullRequest event p at time t changes nothing where p is not Own: p is Own where its pull request is the task's
 > own, the one PullRequest holds (PullRequest is held, its State not empty, and p's pull request has its Repo and its
@@ -45,10 +45,10 @@ functions that meet it agree at every pull request event. `PullRequestOwn` state
 state (`OwnOnly`) with the table of cases the Go note lists.
 
 The rule uses terms that doc.go defines in other lines, read from doc.go in `CaseRules`: phase(T) is
-`CaseRules.phaseOf` (doc.go:438-441), entry, the run of a role at a place with the highest Entry, is
-`CaseRules.runThere` (doc.go:449-450); `CaseRules` proves each equal to the copy's `standing` and `entryRun`. The
-phase-finished notice and the end of a run are as doc.go:617-618 and doc.go:674-679 name them, and "moves on as a
-report's move does" is the copy's `moveOn` (To move on, doc.go:612-644). This module states from doc.go the task a pull
+`CaseRules.phaseOf` (doc.go:445-448), entry, the run of a role at a place with the highest Entry, is
+`CaseRules.runThere` (doc.go:456-460); `CaseRules` proves each equal to the copy's `standing` and `entryRun`. The
+phase-finished notice and the end of a run are as doc.go:624-625 and doc.go:686-691 name them, and "moves on as a
+report's move does" is the copy's `moveOn` (To move on, doc.go:619-656). This module states from doc.go the task a pull
 request event names, when T is judged, when a pull request lets an implementation move, and each effect the rule names.
 -/
 
@@ -56,7 +56,7 @@ namespace Workflow
 
 namespace PullRequestRules
 
-/-- doc.go:773-775: p is Own where its pull request is the task's own, the one PullRequest holds: PullRequest
+/-- doc.go:787-789: p is Own where its pull request is the task's own, the one PullRequest holds: PullRequest
 is held (its State is not empty), and p's pull request has its Repo and its Number. -/
 def Own (s : State) (p : PullRequestEvent) : Prop :=
   s.pullRequest.state ≠ "" ∧ p.pullRequest.repo = s.pullRequest.repo ∧ p.pullRequest.number = s.pullRequest.number
@@ -68,10 +68,10 @@ theorem own_iff (s : State) (p : PullRequestEvent) : Own s p ↔ s.ownsPullReque
   unfold Own State.ownsPullRequest
   simp [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, and_assoc]
 
-/-- doc.go:776, "T, the task p.Task names": the index in `s.tasks` of the first task with the id `p.task`. -/
+/-- doc.go:790, "T, the task p.Task names": the index in `s.tasks` of the first task with the id `p.task`. -/
 def namedTask (s : State) (p : PullRequestEvent) : Option Nat := s.tasks.findIdx? (·.id == p.task)
 
-/-- doc.go:776-779: T "is judged where it stands in implementing" (phase(T), doc.go:438-441), "its steps not passed (a
+/-- doc.go:790-793: T "is judged where it stands in implementing" (phase(T), doc.go:445-448), "its steps not passed (a
 passed task holds no completion, on main or not, and its event moves nothing)", and row "holds a completion (a Commit or
 a Record)". A task's steps passed where it is passed, verifying or done (`stepsPassed`), whatever role its last step
 has. -/
@@ -80,40 +80,40 @@ def Judged (T : Task) (row : Row) : Prop :=
 
 instance (T : Task) (row : Row) : Decidable (Judged T row) := by unfold Judged; infer_instance
 
-/-- doc.go:590-591: the pull request "lets an implementation move (open, or merged other than into another issue's
+/-- doc.go:597-598: the pull request "lets an implementation move (open, or merged other than into another issue's
 branch)". -/
 def LetsMove (pr : PullRequest) : Prop :=
   (pr.state = PullRequestOpen ∨ pr.state = PullRequestMerged) ∧ pr.mergedIntoIssueBase = false
 
 instance (pr : PullRequest) : Decidable (LetsMove pr) := by unfold LetsMove; infer_instance
 
-/-- doc.go:789-791, "lets an implementation move or is merged": a held completion is held only while its pull request
+/-- doc.go:803-805, "lets an implementation move or is merged": a held completion is held only while its pull request
 can still change, so at its own head a pull request merged into any branch applies it too, where the tree does not
-linger (doc.go:790-793: while the tree lingers, nothing ends a hold; `outcome` reads the linger beside `Applies`). -/
+linger (doc.go:805-807: while the tree lingers, nothing ends a hold; `outcome` reads the linger beside `Applies`). -/
 def Applies (pr : PullRequest) : Prop := LetsMove pr ∨ pr.state = PullRequestMerged
 
 instance (pr : PullRequest) : Decidable (Applies pr) := by unfold Applies; infer_instance
 
-/-- doc.go:775-776: "PullRequest becomes p's, the row the record holds after its handler's write". -/
+/-- doc.go:789-790: "PullRequest becomes p's, the row the record holds after its handler's write". -/
 def recorded (s : State) (p : PullRequestEvent) : State := { s with pullRequest := p.pullRequest }
 
-/-- doc.go:789-790: "carrying row's report under the implement word"; a row's report is "that step's row's Version,
-Role, Session, Commit as Head, Verdict, Summary and Report as Body" (doc.go:818-819). -/
+/-- doc.go:803-804: "carrying row's report under the implement word"; a row's report is "that step's row's Version,
+Role, Session, Commit as Head, Verdict, Summary and Report as Body" (doc.go:832-833). -/
 def carried (row : Row) : Handoff :=
   { word := "implement", version := row.version, role := row.role, session := row.session, head := row.commit,
     verdict := row.verdict, summary := row.summary, body := row.report }
 
-/-- doc.go:790, "telling Owner phase-finished": notice (phase-finished) tells Owner that T's step it left finished,
-"its role, the phase T stood in, and row's Summary and Verdict" (doc.go:617-618), at T's Task and Place (doc.go:292-294).
+/-- doc.go:804, "telling Owner phase-finished": notice (phase-finished) tells Owner that T's step it left finished,
+"its role, the phase T stood in, and row's Summary and Verdict" (doc.go:624-625), at T's Task and Place (doc.go:297-298).
 -/
 def phaseFinished (s : State) (T : Task) (row : Row) : Notice :=
   { (default : Notice) with
     to := s.owner, kind := NoticePhaseFinished, task := T.id, place := T.«at», role := (stepAt T T.«at»).1.role,
     phase := Implementing, summary := row.summary, verdict := row.verdict }
 
-/-- doc.go:790, "ending row's run": end_step names the run, "(Task, Place, Role, row's Claim, entry's Entry, row's
-Record) with Result passed for a move on", and "Commit row's Commit" (doc.go:676-679); entry is the run of T's step's
-role at T's place with the highest Entry (doc.go:449-450), the run of row. -/
+/-- doc.go:804, "ending row's run": end_step names the run, "(Task, Place, Role, row's Claim, entry's Entry, row's
+Record) with Result passed for a move on", and "Commit row's Commit" (doc.go:688-691); entry is the run of T's step's
+role at T's place with the highest Entry (doc.go:456-460), the run of row. -/
 def rowRun (s : State) (T : Task) (row : Row) : StepRecord :=
   { (default : StepRecord) with
     task := T.id, place := T.«at», role := (stepAt T T.«at»).1.role, claim := row.claim,
@@ -121,7 +121,7 @@ def rowRun (s : State) (T : Task) (row : Row) : StepRecord :=
     result := ResultPassed,
     record := row.record, commit := row.commit }
 
-/-- doc.go:789-791: "T moves on as a report's move does" (`moveOn`, To move on, doc.go:612-644) from the state where
+/-- doc.go:803-805: "T moves on as a report's move does" (`moveOn`, To move on, doc.go:619-656) from the state where
 PullRequest is p's and "MovedAt is t", carrying row's report, telling Owner phase-finished and ending row's run. -/
 def moved (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) (T : Task) (row : Row) :
     State × List Effect :=
@@ -129,7 +129,7 @@ def moved (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) (T : Tas
     (phaseFinished s T row) (rowRun s T row)
   (st.s, st.effects)
 
-/-- doc.go:792, "notice (pull-request-missing) to Owner": a notice of Kind pull-request-missing to Owner, at T's Task
+/-- doc.go:806, "notice (pull-request-missing) to Owner": a notice of Kind pull-request-missing to Owner, at T's Task
 and Place, with the words of `words_held.go` for row's Commit and p's pull request; it takes the id LastEffect+1
 (doc.go:17). -/
 def missing (s : State) (T : Task) (row : Row) (pr : PullRequest) : Effect :=
@@ -139,7 +139,7 @@ def missing (s : State) (T : Task) (row : Row) (pr : PullRequest) : Effect :=
       to := s.owner, kind := NoticePullRequestMissing, task := T.id, place := T.«at»,
       why := pullRequestAtAnotherHeadWords s.issue row.commit pr s.implementer } }
 
-/-- doc.go:779-781: the pull request `pr` can change no more and does not hold the commit `commit`: it is closed without
+/-- doc.go:793-795: the pull request `pr` can change no more and does not hold the commit `commit`: it is closed without
 merging (a reopen is a new pull request), or merged, into any branch, at another head. -/
 def SettledAt (pr : PullRequest) (commit : String) : Prop :=
   pr.state = PullRequestClosed ∨ pr.state = PullRequestMerged ∧ pr.head ≠ commit
@@ -147,7 +147,7 @@ def SettledAt (pr : PullRequest) (commit : String) : Prop :=
 instance (pr : PullRequest) (commit : String) : Decidable (SettledAt pr commit) := by
   unfold SettledAt; infer_instance
 
-/-- doc.go:779-781, 786-789: where PullRequest is settled against row's Commit (`SettledAt`) and the tree does not
+/-- doc.go:793-795, 800-803: where PullRequest is settled against row's Commit (`SettledAt`) and the tree does not
 linger, the event ends the hold as the refusal the completion would have had at its own time (`settledPullRequestWords`:
 closed without merging, or naming the merged head). From the state where PullRequest is p's, T, its wait cleared and its
 pass count raised, enters its place again moved back, carrying no report, since the refusal is of the one row holds,
@@ -159,14 +159,14 @@ def refused (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) (T : T
     (settledPullRequestWords T.id row.commit p.pullRequest) (rowRun s T row)
   (st.s, st.effects)
 
-/-- doc.go:781-782: T's work is on main at the event `p`: T is on main (`onMain`: its own pull request merged to main,
+/-- doc.go:795-796: T's work is on main at the event `p`: T is on main (`onMain`: its own pull request merged to main,
 or its passed head merged outside it), or p's pull request merged to main. -/
 def WorkOnMain (T : Task) (p : PullRequestEvent) : Prop :=
   onMain T = true ∨ p.pullRequest.state = PullRequestMerged ∧ p.pullRequest.mergedIntoIssueBase = false
 
 instance (T : Task) (p : PullRequestEvent) : Decidable (WorkOnMain T p) := by unfold WorkOnMain; infer_instance
 
-/-- doc.go:781-786: where the pull request is settled against row's Commit, the tree does not linger and T's work is on
+/-- doc.go:795-800: where the pull request is settled against row's Commit, the tree does not linger and T's work is on
 main (`WorkOnMain`), the hold ends by applying T's step as work on main (R7: no more work is asked of a merged task):
 from the state where PullRequest is p's and MovedAt is t, T moves on as a report's move does, carrying row's report as
 the record holds it, under the implement word (so the runner finds its row), telling Owner phase-finished and ending
@@ -179,7 +179,7 @@ def onMainApplied (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) 
     (mainHead T p.pullRequest)
   (st.s, st.effects)
 
-/-- The whole output doc.go:773-793 gives a pull request event `p` at time `t` in the state `s`: row, the row of T's own
+/-- The whole output doc.go:787-807 gives a pull request event `p` at time `t` in the state `s`: row, the row of T's own
 step (`stepRow`), and its cases of a pull request that can change no more. A task whose steps passed is not judged
 (`Judged`), so its event records the pull request and changes nothing more. -/
 def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List Effect :=
@@ -192,14 +192,14 @@ def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List E
       let T := s.tasks.getD ti default
       let row := stepRow s T
       if Judged T row then
-        -- doc.go:779-789: a pull request closed, or merged at another head, ends the hold, as work on main where T's
+        -- doc.go:793-803: a pull request closed, or merged at another head, ends the hold, as work on main where T's
         -- work is on main.
         if SettledAt p.pullRequest row.commit then
           if s.lingers = false then
             if WorkOnMain T p then onMainApplied s t p ti T row else refused s t p ti T row
           else (recorded s p, [])
         else if row.commit = p.pullRequest.head then
-          -- doc.go:790-791: "where the tree does not linger and PullRequest lets an implementation move or is merged"
+          -- doc.go:805: "where the tree does not linger and PullRequest lets an implementation move or is merged"
           if s.lingers = false ∧ Applies p.pullRequest then moved s t p ti T row
           else (recorded s p, [])
         -- "at another head, where p.Tells and PullRequest is open"
@@ -211,7 +211,7 @@ def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List E
 end PullRequestRules
 
 open PullRequestRules in
-/-- doc.go:773-793 over a step function `stepFn`: at every state `s` and every pull request event `e`, the output is
+/-- doc.go:787-807 over a step function `stepFn`: at every state `s` and every pull request event `e`, the output is
 the whole output the rule gives `e`'s pull request event at `e`'s time (`PullRequestRules.outcome`). -/
 def PullRequestEventRule (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventPullRequest → stepFn s e = outcome s e.«at» e.pullRequest
@@ -516,7 +516,7 @@ theorem stepRow_implementer {s : State} {T : Task} (hS : Progress.ImplementerSte
 
 end PullRequestRules
 
-/-- The copy's `step` meets doc.go:773-793. -/
+/-- The copy's `step` meets doc.go:787-807. -/
 theorem pull_request_event_rule : PullRequestEventRule step := by
   intro s e hk
   have h : step s e = pullRequestEvent s e.«at» e.pullRequest := by
@@ -639,7 +639,7 @@ open Witness
 /-- The implementer's pass at `h9`, a head the pull request, open at `h2`, does not hold. -/
 def heldPass : Report := { implementer with gitHubUnread := true, commit := "h9" }
 
-/-- The state the held pass leaves: task `a` held in implementing (doc.go:590-594). -/
+/-- The state the held pass leaves: task `a` held in implementing (doc.go:597-601). -/
 def held : State := (step (at_ 2) (NewReport 200 heldPass)).1
 
 /-- A pull request event of the task `task`, at the head `head`, of held's pull request: Own, since it has the Repo and
@@ -731,12 +731,12 @@ theorem covers_no_task :
   decide +kernel
 
 /-- Own, at another head, the pull request merged into another issue's branch, the tree not lingering and T's work not
-on main (doc.go:779-781, 786-789): the hold ends as the completion's refusal. Task `a` stays at implementing (2), its
+on main (doc.go:793-795, 800-803): the hold ends as the completion's refusal. Task `a` stays at implementing (2), its
 pass count raised; the implementer is owed again with the words that name the merged head `h7`, its start opened; the
 held run ends failed, returned to place 2; and the row no longer holds the completion. Merged to main at `h7`, T's work
-then on main (doc.go:781-786), the hold ends as work on main: `a` moves on to place 3, its pass count kept, its passed
+then on main (doc.go:795-800), the hold ends as work on main: `a` moves on to place 3, its pass count kept, its passed
 head `h7`, its step's row still holding the completion at `h9`, and no refusal. While the tree lingers, nothing more
-changes (doc.go:792-793). -/
+changes (doc.go:806-807). -/
 theorem covers_merged_other_head :
     step held (mergedEvent "h7" true) = refused held 300 (mergedEvent "h7" true).pullRequest 0 heldTask heldRow ∧
     (step held (mergedEvent "h7" true)).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
@@ -756,10 +756,10 @@ theorem covers_merged_other_head :
       (recorded { held with lingers := true } (mergedEvent "h7" false).pullRequest, []) := by
   decide +kernel
 
-/-- Own, the pull request closed without merging, the tree not lingering and T's work not on main (doc.go:779-781,
-786-789): at another head, or at row's Commit, the hold ends as the completion's refusal, closed without merging: the
+/-- Own, the pull request closed without merging, the tree not lingering and T's work not on main (doc.go:793-795,
+800-803): at another head, or at row's Commit, the hold ends as the completion's refusal, closed without merging: the
 implementer is owed again with those words, its start opened, and the held run ends; while the tree lingers, PullRequest
-becomes p's and nothing more changes (doc.go:792-793). -/
+becomes p's and nothing more changes (doc.go:806-807). -/
 theorem covers_closed_after_hold :
     step held (closedEvent "h7") = refused held 300 (closedEvent "h7").pullRequest 0 heldTask heldRow ∧
     (step held (closedEvent "h9")).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
