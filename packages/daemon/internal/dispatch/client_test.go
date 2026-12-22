@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -1106,6 +1107,61 @@ func TestDesignStartBasisReadsTheFirstReviewInCommitOrderOfEachHighestApprovedVe
 	}
 	if !reflect.DeepEqual(basis, want) {
 		t.Fatalf("design start basis = %+v, want %+v", basis, want)
+	}
+}
+
+func TestDesignStartBasisFencesOnlyChangesToItsReviews(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, events string
+		wantApproval bool
+	}{
+		{"unrelated issue and document events", `[
+			{"seq":21,"type":"issue.updated","payload":{}},
+			{"seq":22,"type":"artifact.changes_requested","payload":{"artifact_id":"decisions"}}
+		]`, true},
+		{"a withdrawal of the spec", `[
+			{"seq":21,"type":"issue.updated","payload":{}},
+			{"seq":22,"type":"artifact.changes_requested","payload":{"artifact_id":"spec"}}
+		]`, false},
+		{"an incomplete event window", `[{"seq":22,"type":"issue.updated","payload":{}}]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var issueReads atomic.Int32
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/v2/issues/LEGION-8", func(w http.ResponseWriter, _ *http.Request) {
+				seq := 20
+				if issueReads.Add(1) > 1 {
+					seq = 22
+				}
+				writeJSON(t, w, map[string]any{"key": "LEGION-8", "primary_artifact_id": "spec", "verification_artifact_id": "verification", "last_seq": seq})
+			})
+			mux.HandleFunc("GET /api/v1/artifacts/{id}/reviews", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `[{"version":1,"state":"approved","kind":"person","actor":{"kind":"user","id":"alice"}}]`)
+			})
+			mux.HandleFunc("GET /api/v1/issues/LEGION-8/events", func(w http.ResponseWriter, r *http.Request) {
+				if got := r.URL.Query().Get("after"); got != "20" {
+					t.Errorf("event window starts after %q, want 20", got)
+					http.Error(w, "unexpected event window", http.StatusBadRequest)
+					return
+				}
+				_, _ = io.WriteString(w, tc.events)
+			})
+			server := httptest.NewServer(mux)
+			defer server.Close()
+
+			basis, err := ReadDesignStartBasis(t.Context(), New(server.URL, server.Client().Transport), "LEGION-8")
+			if !tc.wantApproval {
+				if err == nil || basis.ReviewedThrough != 0 {
+					t.Fatalf("design start basis = %+v, %v; want the unsafe read refused", basis, err)
+				}
+				return
+			}
+			if err != nil || basis.SpecApproved != 1 || basis.VerificationApproved != 1 || basis.ReviewedThrough != 22 {
+				t.Fatalf("design start basis = %+v, %v; want both v1 approvals fenced through 22", basis, err)
+			}
+		})
 	}
 }
 

@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -53,17 +54,62 @@ func ReadDesignStartBasis(ctx context.Context, client Client, key string) (Desig
 	if len(read.SpecVerdicts) == 0 && len(read.VerificationVerdicts) == 0 {
 		return read, nil
 	}
-	// The review list has commit order but no event sequences. Fence it with the
-	// issue's sequence so an older event delivered later cannot undo the read.
+	// Reviews have commit order but no event sequences. The issue log can
+	// confirm the read through unrelated writes without admitting a stale review.
 	after, err := client.IssueRow(ctx, key)
 	if err != nil {
 		return DesignStartBasis{}, fmt.Errorf("confirm the design review read of %s: %w", key, err)
 	}
-	if issue.LastSeq != after.LastSeq || read.Spec != after.PrimaryArtifactID || read.Verification != after.VerificationArtifactID {
+	if after.LastSeq < issue.LastSeq || read.Spec != after.PrimaryArtifactID || read.Verification != after.VerificationArtifactID {
 		return DesignStartBasis{}, fmt.Errorf("issue %s changed while reading design reviews", key)
 	}
-	read.ReviewedThrough = issue.LastSeq
+	if err := confirmDesignReviewWindow(ctx, client, key, read.Spec, read.Verification, issue.LastSeq, after.LastSeq); err != nil {
+		return DesignStartBasis{}, err
+	}
+	read.ReviewedThrough = after.LastSeq
 	return read, nil
+}
+
+func confirmDesignReviewWindow(ctx context.Context, client Client, key, spec, verification string, after, through int64) error {
+	for after < through {
+		page, err := client.EventsPage(ctx, key, after)
+		if err != nil {
+			return fmt.Errorf("read design review events of %s: %w", key, err)
+		}
+		for _, raw := range page.Events {
+			var event struct {
+				Seq  int64  `json:"seq"`
+				Type string `json:"type"`
+			}
+			if err := json.Unmarshal(raw, &event); err != nil {
+				return fmt.Errorf("read design review event of %s after %d: %w", key, after, err)
+			}
+			if event.Seq != after+1 || event.Type == "" {
+				return fmt.Errorf("incomplete design review event window of %s after %d", key, after)
+			}
+			if event.Type == "artifact.approved" || event.Type == "artifact.changes_requested" {
+				var review struct {
+					Payload struct {
+						Document string `json:"artifact_id"`
+					} `json:"payload"`
+				}
+				if err := json.Unmarshal(raw, &review); err != nil {
+					return fmt.Errorf("read design review event of %s at %d: %w", key, event.Seq, err)
+				}
+				if document := review.Payload.Document; document == "" || document == spec || document == verification {
+					return fmt.Errorf("issue %s changed while reading design reviews", key)
+				}
+			}
+			after = event.Seq
+			if after == through {
+				return nil
+			}
+		}
+		if !page.More || len(page.Events) == 0 {
+			return fmt.Errorf("incomplete design review event window of %s after %d", key, after)
+		}
+	}
+	return nil
 }
 
 func designStartVerdicts(reviews []Review) ([]DesignReviewVerdict, int, time.Time) {
