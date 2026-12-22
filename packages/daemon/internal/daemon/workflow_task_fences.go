@@ -208,18 +208,27 @@ func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.St
 //
 // An open retro belongs to one task and one claim. A phase delivery stands after the close
 // if the close kept that retro's existing turn (Entry > 0). If the close or merge opened a
-// new retro (Entry == 0), only its separate delivery of no phase stands.
+// new retro (Entry == 0), only its separate delivery of no phase stands. A delivery that names a
+// task whose retro is not open stands only on a retro run of that task: one agent runs the retros
+// of several tasks, so another task's open retro on the same claim, beside its merge or after it,
+// is no turn of this one.
 func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase, task string) (bool, error) {
-	if at == phase.Retro {
-		retro, err := readRetroRef(ctx, tx, records, record.TaskRetroKey{Issue: issue, Generation: generation, Task: task}, token)
-		if err != nil {
-			return false, err
-		}
-		if retro != nil && retro.Open() {
-			return retro.Agent == token && retro.Entry > 0, nil
-		}
+	if at != phase.Retro {
+		return records.StepStands(ctx, tx, issue, generation, token, at)
 	}
-	return records.StepStands(ctx, tx, issue, generation, token, at)
+	retro, err := readRetroRef(ctx, tx, records, record.TaskRetroKey{Issue: issue, Generation: generation, Task: task}, token)
+	if err != nil {
+		return false, err
+	}
+	if retro != nil && retro.Open() {
+		return retro.Agent == token && retro.Entry > 0, nil
+	}
+	stands, err := records.StepStands(ctx, tx, issue, generation, token, at)
+	if err != nil || !stands || task == "" {
+		return stands, err
+	}
+	run, found, err := records.RunOfClaim(ctx, tx, issue, generation, token)
+	return found && run.Ref.Task().String() == task, err
 }
 
 // signOffEntryHolds is whether the merger of issue, read in tx, still stands on entry, given in the

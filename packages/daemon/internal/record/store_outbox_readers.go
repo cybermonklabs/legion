@@ -516,8 +516,9 @@ func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, no
 // message are for the claim they name, which their writer names wherever it is not the role's own
 // token, and otherwise for the role's own claim on the row's own issue, as the executors read it
 // (ClaimOrOwn, SuperviseRequest.ClaimOf); a message for a released agent names that role too.
-// The merge-queue message goes to the issue's merger, whose token its executor builds (the
-// daemon's mergeQueueRemoval); a role message names the claim's token itself
+// The merge-queue message goes to the merger of its pull request's task, the claim of that task's
+// merge run, which its executor reads (the daemon's mergeQueueRemoval): every merge runs on the
+// merger's own claim, one merge at a time; a role message names the claim's token itself
 // (record.RoleMessage.Role); and a kept prompt to an agent of a task names the claim it carries,
 // the worker on that agent's step, which can be another role's claim
 // (record.CapPrompt.Claim, the daemon's capPrompt).

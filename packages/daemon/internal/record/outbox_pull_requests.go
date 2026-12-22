@@ -48,14 +48,15 @@ func (MergeQueueRead) OutboxKind() OutboxKind { return OutboxKindMergeQueueRead 
 // repository is issueRepo: Repo, and issueRepo for a row that names none (repoOrIssues).
 func (p MergeQueueRead) RepoOf(issueRepo string) string { return repoOrIssues(p.Repo, issueRepo) }
 
-// MergeQueueRemoval tells the issue's merger, on the merger's own role topic, that the pull request
-// left the merge queue at Head. The fact the merge-queue read applies writes it when GitHub did not
-// report the pull request merged (MergeQueueRead). Repo and Number are the pull request, its
+// MergeQueueRemoval tells the merger of the pull request's own task, on the topic of the claim of
+// that task's open merge run, that the pull request left the merge queue at Head. The fact the
+// merge-queue read applies writes it when GitHub did not report the pull request merged
+// (MergeQueueRead). Repo and Number are the pull request, its
 // repository "" in a row of the release before, which means the issue's (RepoOf), and Head the head
 // that left the queue. Unread is that no read of GitHub succeeded, so the daemon does not know
 // whether GitHub merged the pull request, and the message says so. The row carries no reason for
-// the removal, so the merger reads the reason on GitHub itself. The row names no role: the
-// merger is the one role it is ever for.
+// the removal, so the merger reads the reason on GitHub itself. The row names no role and no task:
+// the merger is the one role it is ever for, and the pull request names its task.
 //
 // The row is held as an architect's notice is held, not ended as a hook prompt nobody holds is:
 // it wakes a released merger and waits until the merger's session holds its role, since
@@ -63,10 +64,13 @@ func (p MergeQueueRead) RepoOf(issueRepo string) string { return repoOrIssues(p.
 // queue. While the root's design gate is closed, or while the merger is owed news of the approved
 // design whose change set is not recorded yet, it neither wakes nor tells a released merger, which
 // could enqueue the pull request again against the gate or before it reads what changed, and it
-// waits as the merger's start waits; a merger whose session holds its role is told at once. The
-// row ends undelivered when the issue has left merging at Head (its phase is not merging, it is
-// out of the workflow, its tree lingers, or its pull request is not open at Head), and when the
-// merger's claim is failed or retired. A merger with no claim yet is no end: the row waits for it.
+// waits as the merger's start waits; a merger whose session holds its role is told at once. While
+// the task stands at its merge with no merge run open, its merger's start waiting for the merger's
+// agent, the row waits for that start, so another task's merge on the same claim is told nothing.
+// The row ends undelivered when the task has left its merge at Head (it stands at another phase,
+// the issue is out of the workflow, its tree lingers, or the pull request is not the task's own or
+// not open at Head), and when the merger's claim is failed or retired. A merger with no claim yet
+// is no end: the row waits for it.
 type MergeQueueRemoval struct {
 	Repo   string `json:"repo,omitempty"`
 	Number int    `json:"number"`
