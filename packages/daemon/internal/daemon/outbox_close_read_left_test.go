@@ -328,13 +328,15 @@ func TestAFailingCloseReadBacksOffToAnHour(t *testing.T) {
 // An event that changes what a close waits for makes its read at once, though the read has failed
 // for an hour and its row waits an hour: the hour is the row's due time, which the event moves to
 // now. The events are a result recorded on the issue, a person's first version of the issue's
-// Verification document, whose lack failed each read, and a person's approval of that document
-// after reads that failed on Dispatch's results route. A failed read stores no answer, so a
-// version or an approval is taken as one of the Verification document by the document the failed
-// read learned from Dispatch's results, or by the one the answered read it replaced named.
+// Verification document, whose lack failed each read or whose read a failed comparison of a passed
+// head ended, and a person's approval of that document after reads that failed on Dispatch's
+// results route. A failed read stores no answer, so a version or an approval is taken as one of the
+// Verification document by the document the failed read learned from Dispatch's results, or by
+// the one the answered read it replaced named.
 func TestAnEventMakesAReadBackedOffForAnHourRunNow(t *testing.T) {
 	t.Parallel()
 	const verification = "verification-208"
+	const task = "t"
 	blocks := map[int][]dispatch.DocumentBlock{1: {{ID: "c-after", Type: "check", Attributes: map[string]string{"when": "after_merge"}, Text: "The change answers."}}}
 	// backedOff seeds the issue merged in verifying, runs one read that answers where answered,
 	// then fails a read at its 13th attempt, whose row then waits an hour, and answers that row.
@@ -380,6 +382,37 @@ func TestAnEventMakesAReadBackedOffForAnHourRunNow(t *testing.T) {
 			},
 			answer: func(r *closeReadLeftRig) {
 				r.board.approval, r.board.blocks = dispatch.Approval{LatestVersion: 1}, blocks
+			},
+			event: intake.DispatchArtifact{Key: closeReadLeftIssue, ArtifactID: verification, Kind: intake.DispatchArtifactVersion, Version: 1,
+				Mark: record.EventMark{Seq: 3}},
+		},
+		{
+			name: "a first version of the Verification document after a passed-head comparison failed",
+			fail: func(r *closeReadLeftRig) {
+				r.board.results.VerificationArtifactID = verification
+				// Dispatch can serve the first version before its event reaches the daemon.
+				r.board.approval, r.board.blocks = dispatch.Approval{LatestVersion: 1}, blocks
+				issue := recordOf(r.t, r.pool, r.records, closeReadLeftIssue)
+				if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact",
+						Source: record.PlanSourceOwner, GivenAt: r.entered}
+					tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: task, PlanVersion: 1,
+						BlockText: "Task t.", State: record.TaskWaiting}}
+					if err := r.records.PutPlan(ctx, tx, version, tasks, nil); err != nil {
+						return err
+					}
+					return r.records.SetPassedHead(ctx, tx, issue.Key, issue.Generation, task, "2222222222222222222222222222222222222222")
+				}); err != nil {
+					r.t.Fatalf("store the plan and passed head of %s: %v", issue.Key, err)
+				}
+			},
+			answer: func(r *closeReadLeftRig) {
+				issue := recordOf(r.t, r.pool, r.records, closeReadLeftIssue)
+				if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					return r.records.SetPassedHead(ctx, tx, issue.Key, issue.Generation, task, issue.Merge.Head)
+				}); err != nil {
+					r.t.Fatalf("record the pass at the merged head of %s: %v", issue.Key, err)
+				}
 			},
 			event: intake.DispatchArtifact{Key: closeReadLeftIssue, ArtifactID: verification, Kind: intake.DispatchArtifactVersion, Version: 1,
 				Mark: record.EventMark{Seq: 3}},

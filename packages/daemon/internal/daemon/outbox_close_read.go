@@ -522,7 +522,7 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads 
 	}
 	answer.MergeAncestry = ancestry
 	if answer.Unmerged, answer.HeldCarriedHeads, err = r.readUnmergedHeads(ctx, issue, heads); err != nil {
-		return record.CheckReadAnswer{}, err
+		return record.CheckReadAnswer{Results: results}, err
 	}
 	return answer, nil
 }
