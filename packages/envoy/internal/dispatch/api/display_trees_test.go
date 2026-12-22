@@ -887,3 +887,35 @@ func TestReadersOfOneListAtOnceAreAnsweredTheSameTrees(t *testing.T) {
 		}
 	}
 }
+
+// The read shapes that declare a row's members themselves, rather than embed the row, hold every
+// member of it in its order, each tree beside its text: a member the row gains that a shape does
+// not would vanish from every answer the shape writes, with or without the header.
+func TestTheReadShapesThatCopyARowHoldEveryMemberOfIt(t *testing.T) {
+	t.Parallel()
+	// withTrees is the members of row with each tree named in after inserted after its text.
+	withTrees := func(row reflect.Type, after map[string]string) []string {
+		var members []string
+		for _, member := range jsonFieldNames(row) {
+			members = append(members, member)
+			if tree, beside := after[member]; beside {
+				members = append(members, tree)
+			}
+		}
+		return members
+	}
+	for _, mirror := range []struct {
+		shape, row any
+		trees      map[string]string
+	}{
+		{artifactReferencesRead{}, model.ArtifactReferences{}, nil},
+		{displaymodel.SessionAnswerWithTrees{}, model.SessionAnswer{}, map[string]string{"text": "text_tree", "selected": "selected_trees"}},
+		{askRewriteRead{}, model.TextRewrite{}, nil},
+		{rewriteWordingRead{}, model.TextWording{}, map[string]string{"body": "body_tree"}},
+	} {
+		shape, row := reflect.TypeOf(mirror.shape), reflect.TypeOf(mirror.row)
+		if got, want := jsonFieldNames(shape), withTrees(row, mirror.trees); !slices.Equal(got, want) {
+			t.Errorf("%s declares %q, want %s's members in its order with their trees, %q", shape, got, row, want)
+		}
+	}
+}
