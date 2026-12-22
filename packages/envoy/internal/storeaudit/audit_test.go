@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/storesites"
@@ -189,7 +190,8 @@ func noSwitchedProcessWritesOnTheFirstHub(t *testing.T, name string) {
 }
 
 // eachSwitchedProcessNamesAStoreOnTheEmptyHub: on a hub that holds no store, the process with the
-// variable stops or waits, and its output names a store.
+// variable stops or waits, and a line of its output names a store it needs with the message of
+// that store's maker's repair (missingMessages).
 func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t *testing.T, name string) {
 	eachBuild(t, name, func(t *testing.T, c *cluster, list storesites.List, p storesites.Process, b build) *result {
 		acc := c.account(t)
@@ -202,13 +204,66 @@ func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t *testing.T, name string) {
 				t.Errorf("%s %s on the empty hub served its point at start %d, %s after it: it neither stopped nor waited", name, b, i+1, start.ServedAfter)
 			}
 		}
-		if len(res.Waited) == 0 {
-			t.Errorf("%s %s on the empty hub named no store in its output", name, b)
+		messages := missingMessages(t, list, name, r.settings)
+		if !slices.ContainsFunc(res.Waited, func(line string) bool { return namesMissing(line, messages) }) {
+			t.Errorf("%s %s on the empty hub named no store it needs with the message of its maker's repair %q; its lines that name a store:\n%s",
+				name, b, messages, strings.Join(res.Waited, "\n"))
 		}
 		judgeNoWrites(t, res)
 		c.clearAccount(t, acc)
 		return res
 	})
+}
+
+// missingMessages are the messages p with the variable gives each store it needs under run that is
+// missing (dispatch://INFRA-9444/spec, "The messages"), by store: bus.ErrBucketMissing's for a
+// copied bucket, and otherwise the error of a store the variable leaves unmade, which names the
+// variable's removal too where p makes the store with the variable unset. It fails t where the
+// repair the bus names for a store is not that of the store's maker in the register. A store an
+// operator step makes keeps the message of its own code, which names no repair, so it has none.
+func missingMessages(t *testing.T, list storesites.List, p string, run storesites.Settings) map[string]string {
+	t.Helper()
+	unset := run.With(storesites.Settings{operatorMade: ""})
+	messages := map[string]string{}
+	for _, store := range neededStores(list, p, run) {
+		maker, _ := makerOf(list, store)
+		var want bus.Repair
+		switch maker.Kind {
+		case storesites.MakerBucketsCreate:
+			want = bus.RepairBucketsCreate
+		case storesites.MakerRow:
+			want = bus.RepairTopologyJob
+		case storesites.MakerSessionListener:
+			want = bus.RepairSessionListener
+		default:
+			continue
+		}
+		missing := bus.StoreNotMade(store, createsStore(list, p, unset, store), nil)
+		if got := missing.Repair(); got != want {
+			t.Errorf("the bus names %q as the repair of a missing %s, whose maker in the register is %s", got, store, maker.Kind)
+		}
+		if want == bus.RepairBucketsCreate {
+			messages[store] = bus.ErrBucketMissing.Error()
+		} else {
+			messages[store] = missing.Error()
+		}
+	}
+	return messages
+}
+
+// namesMissing is whether line names one of the stores of messages and holds that store's message
+// whole: not as the head of the longer message that names the variable's removal too.
+func namesMissing(line string, messages map[string]string) bool {
+	for store, message := range messages {
+		names := []string{store}
+		if bucket, ok := strings.CutPrefix(store, "KV_"); ok {
+			names = append(names, bucket)
+		}
+		if len(namingLines(line, names)) > 0 && strings.Contains(line, message) && !strings.Contains(line, message+", or remove") {
+			return true
+		}
+	}
+	return false
 }
 
 // theMakersMakeEveryNeededStore: on an account `envoy-infra buckets create`, the table's Apply and

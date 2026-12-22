@@ -1532,6 +1532,46 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	return update.sent.Subjects, nil
 }
 
+// ErrStreamNotMade is a stream or a bucket a start with StreamsOperatorMadeEnvVar set found
+// missing: such a start makes no store, since another step makes each one. The error wrapping it
+// names the stream.
+var ErrStreamNotMade = errors.New(StreamsOperatorMadeEnvVar + "=1 makes no store")
+
+// streamNotMade is the error of a start with StreamsOperatorMadeEnvVar set that found stream
+// missing: it names the stream, and wraps ErrStreamNotMade and answer, the server's own.
+func streamNotMade(stream string, answer error) error {
+	return fmt.Errorf("%s is missing, and %w (%w)", stream, ErrStreamNotMade, answer)
+}
+
+// readOperatorMadeStream is ensureStreamWithConfig for a client with StreamsOperatorMadeEnvVar
+// set: it reads the stream, sent again while the server leaves the read unanswered (readAgain),
+// and returns the subjects it carries, and a stream it finds missing is streamNotMade. It writes
+// nothing: no create, no reconcile, no role-lane migration. The stream's configuration is its
+// maker's, so cfg and defaultsAnUnsetCap, which decide what a reconcile writes, are not read. A
+// start (atStart) that finds the stream with no leader, as a raise its maker just made leaves it,
+// waits for one, as ensureStreamWithConfig does, since a write sent now draws no answer.
+func readOperatorMadeStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, _ *nats.StreamConfig, _ bool, at streamEnsure) ([]string, error) {
+	ctx, cancel := hangGuard(ctx, startGuardOf(ctx))
+	defer cancel()
+	ctx = withReadLimit(ctx)
+	read := Stream + " STREAM.INFO"
+	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
+	switch {
+	case errors.Is(err, nats.ErrStreamNotFound):
+		return nil, streamNotMade(Stream, err)
+	case unanswered(err) || ctx.Err() != nil:
+		return nil, namedRequest(read, err)
+	case err != nil:
+		return nil, err
+	}
+	if leaderless(info) && at == atStart {
+		if err := awaitStreamLeader(ctx, logger, js, afterOpen, Stream); err != nil {
+			return nil, err
+		}
+	}
+	return info.Config.Subjects, nil
+}
+
 // startGuardKey is the context key of the start's hang guard a client's ensure of the stream arms
 // (withStartGuard).
 type startGuardKey struct{}

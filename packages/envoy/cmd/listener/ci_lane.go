@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -26,6 +29,10 @@ const ciLaneStartPause = time.Second
 // the topology table, the webhook listener is the program that makes the CI lane's stream, and an
 // update could undo what an operator or that Job set.
 //
+// With operatorMade, the start's ENVOY_STREAMS_OPERATOR_MADE (bus.StreamsOperatorMadeEnvVar), it
+// makes no stream: it reads the stream the topology Job made, and a stream the hub lacks ends the
+// start at once with an error that wraps bus.ErrStreamNotMade (operatorMadeStreams).
+//
 // A failure that is no refusal (ciLaneStartRefused) is tried again until guard, the hang guard the
 // bucket opens take too: the hub answers so while the stream has no leader, as during a hub
 // server's restart or the stream's election, and a start that ended on it would stop every webhook
@@ -36,7 +43,10 @@ const ciLaneStartPause = time.Second
 // it would log nothing for it. Such a create is kept, and logged as made, with create_answer_lost,
 // once an attempt that ends with no error finds what it names as its row declares it; kept creates
 // are logged before the attempt's own, so the stream's line comes before its consumers'.
-func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, guard time.Duration, logger *logging.Logger) error {
+func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, operatorMade bool, guard time.Duration, logger *logging.Logger) error {
+	if operatorMade {
+		conn = operatorMadeStreams{conn}
+	}
 	var row topology.Store
 	for _, store := range topology.Declared() {
 		if store.Name() == topology.CIEventsStream {
@@ -88,14 +98,31 @@ func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, guard t
 	}
 }
 
+// streamCreatePrefix is the subject prefix of a JetStream stream create.
+const streamCreatePrefix = "$JS.API.STREAM.CREATE."
+
+// operatorMadeStreams is the requester of a start that makes no stream
+// (bus.StreamsOperatorMadeEnvVar): it sends every request but a stream create, which it refuses
+// before sending it with an error wrapping bus.ErrStreamNotMade, naming the stream. Its consumer
+// creates still go out.
+type operatorMadeStreams struct{ reconcile.Requester }
+
+func (o operatorMadeStreams) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	if stream, ok := strings.CutPrefix(subject, streamCreatePrefix); ok {
+		return nil, fmt.Errorf("%s is missing, and %w", stream, bus.ErrStreamNotMade)
+	}
+	return o.Requester.RequestWithContext(ctx, subject, data)
+}
+
 // ciLaneStartRefused reports whether err, a failure of ensureCIEventsStream's CreateOnly, is a
-// refusal that no later attempt changes: a call the grant denies (bus.ErrPublishDenied, which the
-// client's requester returns at once), or an error answer of the JetStream API other than
-// "temporarily unavailable" and "no suitable peers", which a hub answers while a stream has no
-// leader or one of its servers restarts.
+// refusal that no later attempt changes: a stream an operator-made start found missing
+// (bus.ErrStreamNotMade), a call the grant denies (bus.ErrPublishDenied, which the client's
+// requester returns at once), or an error answer of the JetStream API other than "temporarily
+// unavailable" and "no suitable peers", which a hub answers while a stream has no leader or one of
+// its servers restarts.
 func ciLaneStartRefused(err error) bool {
 	var answer *reconcile.APIError
-	return errors.Is(err, bus.ErrPublishDenied) ||
+	return errors.Is(err, bus.ErrStreamNotMade) || errors.Is(err, bus.ErrPublishDenied) ||
 		errors.As(err, &answer) && answer.ErrCode != reconcile.ErrCodeTemporarilyUnavailable &&
 			answer.ErrCode != reconcile.ErrCodeNoSuitablePeers
 }

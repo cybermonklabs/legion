@@ -17,6 +17,32 @@ const (
 	SessionMaxAgeEnvVar  = "ENVOY_SESSION_MAX_AGE"
 )
 
+// StreamsOperatorMadeEnvVar is the setting of a program whose streams and buckets other steps
+// make: set to 1, the program's start reads every stream and bucket it needs and makes none,
+// stopping, naming the store, when one is missing (ErrStreamNotMade), but a missing copied bucket
+// (CopiedBuckets), which is ErrBucketMissing here as everywhere, since `envoy-infra buckets create`
+// makes it; its client runs no keeper, and a bucket's age is left as its maker set it
+// (SetKeyValueMaxAge). The topology Job makes each store of its table (topology.Declared), and the
+// hub's session listener, which runs with the setting unset, makes the others at its start. Unset,
+// the start makes and reconciles its streams as it always has. The bus reads it from the connect's
+// environment (WithEnvironment), as it reads the NATS credential, so every program connecting
+// through it takes it; ParseStreamsOperatorMade reads the value.
+const StreamsOperatorMadeEnvVar = "ENVOY_STREAMS_OPERATOR_MADE"
+
+// ParseStreamsOperatorMade reads StreamsOperatorMadeEnvVar: "1" is on, and unset, blank or "0"
+// off. Anything else is refused naming the variable and the value, so a "true" never reads as off
+// and has the start make its streams.
+func ParseStreamsOperatorMade(raw string) (bool, error) {
+	switch value := strings.TrimSpace(raw); value {
+	case "", "0":
+		return false, nil
+	case "1":
+		return true, nil
+	default:
+		return false, fmt.Errorf("invalid %s %q: want 1, or 0 or unset", StreamsOperatorMadeEnvVar, value)
+	}
+}
+
 // MaxReplicas is the most copies NATS keeps of a stream or a bucket, and so the largest
 // ReplicasEnvVar ParseNATSReplicas takes. aws:WebhookListener's rendering
 // (github.com/sjawhar/envoy/infra/aws/rendering) refuses a larger natsReplicas by this bound, so a
