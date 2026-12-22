@@ -578,6 +578,38 @@ func TestBootStandsAStoppedChildInVerifyingAtItsRecordedMerge(t *testing.T) {
 	}
 }
 
+func TestBootDoesNotTakeALinkedMergeAsAStoppedChildsOwnMerge(t *testing.T) {
+	t.Parallel()
+	rig := heldChild(t, stoppedBeforeItsFirstStep)
+	link := linkOpenPullRequestToStoppedChild(rig)
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: waitChild, Repo: link.Repo, Number: link.Number,
+		Branch: "fix/other", Base: claim.IssueBranch(waitChild), Linked: true, MergeSHA: "linked-merge", MergedAt: waitMergedAt,
+		Failing: []string{}})
+	if got := storedPullRequest(t, rig.pool, link.Repo, link.Number); got == nil || !got.Linked || got.State != record.PullRequestMerged {
+		t.Fatalf("linked pull request = %+v, want a recorded linked merge", got)
+	}
+	rig.fact(intake.DaemonBooted{Boot: 1})
+	staysHeld(rig, phase.Admitted, "todo", "boot with only a linked merge")
+}
+
+func TestABootTakesAStoppedChildsRecordedOwnMergeWithALegacyBaseMark(t *testing.T) {
+	t.Parallel()
+	rig := heldChild(t, stoppedBeforeItsFirstStep)
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: waitChild, Repo: waitRepo, Number: waitChildNumber,
+		Branch: claim.IssueBranch(waitChild), Base: claim.IssueBranch(waitRoot), HeadSHA: headTwo, MergeSHA: waitChildMerge,
+		MergedAt: waitMergedAt, MergedIntoIssueBase: true, Failing: []string{}})
+	issue := rig.issue(waitChild)
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		waits, requester, err := rig.engine.CloseWaits(ctx, tx, issue)
+		if err == nil && (!waits || requester != "") {
+			t.Errorf("close decision = (%t, %q), want the own merge to hold the close without naming a requester", waits, requester)
+		}
+		return err
+	})
+	rig.fact(intake.DaemonBooted{Boot: 1})
+	rig.stands(waitChild, phase.Verifying, "todo")
+}
+
 func TestFinishingAnActiveTaskTakesAMergeWhenTheStoppedChildBecomesHeld(t *testing.T) {
 	t.Parallel()
 	last := stepPlace(2)
@@ -617,18 +649,18 @@ func TestClosingTheLinkedPullRequestResumesAStoppedChildsVerification(t *testing
 	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo, "todo")
 }
 
-func TestAStoppedChildsMergeIntoAnotherIssuesBranchIsNotItsOwnMerge(t *testing.T) {
+func TestAStoppedChildsOwnMergeTakesItToVerifyingRegardlessOfBase(t *testing.T) {
 	t.Parallel()
 	rig := heldChild(t, stoppedBeforeItsFirstStep)
 	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitChildNumber, MergeSHA: waitChildMerge, HeadSHA: headTwo,
 		Base: claim.IssueBranch(waitRoot), MergedAt: waitMergedAt})
-	if pr := storedPullRequest(t, rig.pool, waitRepo, waitChildNumber); pr == nil || !pr.MergedIntoIssueBase {
-		t.Fatalf("the merge into the root branch was not recorded as such: %+v", pr)
+	rig.stands(waitChild, phase.Verifying, "todo")
+	if got := rig.issue(waitChild).Merge.Number; got != waitChildNumber {
+		t.Fatalf("the merge that started verification was #%d, want the child's own #%d", got, waitChildNumber)
 	}
-	staysHeld(rig, phase.Admitted, "todo", "its merge into the root branch")
-
-	rig.fact(intake.DaemonBooted{Boot: 1})
-	staysHeld(rig, phase.Admitted, "todo", "boot with only a merge into the root branch")
+	if got := rig.rows(waitChild, "close_read"); got != 1 {
+		t.Fatalf("close reads after the child's own merge = %d, want one", got)
+	}
 }
 
 func linkOpenPullRequestToStoppedChild(rig *waitRig) intake.PullRequestLink {
@@ -732,24 +764,25 @@ func TestAMergingTaskStoppedAtItsMergeNamesTheTaskThatHoldsIt(t *testing.T) {
 	}
 }
 
-// A passed input whose own pull request already merged does not block the stopped child's merge.
-func TestAStoppedChildEntersVerifyingBesideAnInputThatStandsAsMerged(t *testing.T) {
+// A stopped child waits for the other task's recorded completion, not a pull request snapshot.
+func TestAStoppedChildWaitsForAnInputThatHasPassedButIsNotDone(t *testing.T) {
 	t.Parallel()
 	rig := heldChildAwaitingAttestation(t, true)
 	seedPR(t, rig.pool, ownPullRequestOfB(record.PullRequestMerged))
 	rig.mergeChild()
-	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo, PhaseStatus(phase.Implementing))
+	staysHeld(rig, phase.Implementing, PhaseStatus(phase.Implementing), "its merge before the other task is done")
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "b", record.TaskPassed, stepPlace(1))
 }
 
-func TestAnInputsLaterMergeReleasesAStoppedChildsVerification(t *testing.T) {
+func TestAnInputsMergeDoesNotReplaceItsRecordedCompletion(t *testing.T) {
 	t.Parallel()
 	rig := heldChildAwaitingAttestation(t, true)
 	rig.mergeChild()
 	staysHeld(rig, phase.Implementing, PhaseStatus(phase.Implementing), "its merge while the input's pull request is open")
 
 	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: 45, MergeSHA: "merge-b", HeadSHA: "head-b", MergedAt: rig.now})
-	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo, PhaseStatus(phase.Implementing))
+	staysHeld(rig, phase.Implementing, PhaseStatus(phase.Implementing), "the other task's merge before its recorded completion")
+	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "b", record.TaskPassed, stepPlace(1))
 }
 
 func TestFinishingTheOtherTaskStandsAStoppedChildInVerifyingAtItsMerge(t *testing.T) {
