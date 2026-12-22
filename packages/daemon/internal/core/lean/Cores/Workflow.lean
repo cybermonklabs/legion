@@ -267,6 +267,16 @@ import Cores.Workflow.Faults.ApprovalUnbound
 import Cores.Workflow.Faults.SettleBindsTaskPull
 import Cores.Workflow.Faults.RerunRunMarked
 import Cores.Workflow.Faults.RecordedResetsApprovedHead
+import Cores.Workflow.Faults.RerunReviewAnyEntry
+import Cores.Workflow.Faults.ExpiryKeepsWait
+import Cores.Workflow.Faults.RerunToldLoadedWhy
+import Cores.Workflow.Faults.RerunWhyKept
+import Cores.Workflow.Faults.ResetBindsNoMerge
+import Cores.Workflow.Faults.EntryBindsNoMerge
+import Cores.Workflow.Faults.ReplacementInherits
+import Cores.Workflow.Faults.SettleKeepsReplaced
+import Cores.Workflow.Faults.ResetKeepsEarlierWhy
+import Cores.Workflow.Faults.MergeTakesReplacement
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

@@ -896,6 +896,14 @@ theorem KeepsStarts.stuckRound {a x : Stepping} {t : Task} {row : Row} {r : Roun
   ok_unfold [Workflow.stuckRound]
   repeat' keeps_step
 
+/-- Go's `tellStuck` (`core/workflow/review.go:468-474` at c2101c3a): a stuck round is told on its merge state or on
+its other causes; neither writes a held start. `roundAfter` tells it also where its task waits for a verifying
+(a9cc8390). -/
+theorem KeepsStarts.tellStuck {a x : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String}
+    (h : KeepsStarts a x) : KeepsStarts a (tellStuck x t row r by_) := by
+  unfold Workflow.tellStuck
+  exact keeps_ite (KeepsStarts.tellStuckMergeState h) (KeepsStarts.stuckRound h)
+
 theorem KeepsStarts.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String}
     (h : KeepsStarts a x) : KeepsStarts a (tellRejection x t row other by_) := by
   unfold Workflow.tellRejection

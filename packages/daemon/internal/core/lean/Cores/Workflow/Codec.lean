@@ -233,13 +233,17 @@ instance : Wire LineStep where
     pure (⟨phase, role, claim, implements, attests, type, owner, agent, claimAgent⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+/-- Go `PutTask`/`GetTask` (`core/workflow/leancopy/codec.go:531-583` on INFRA-6532's mirror of 08819779): each field in
+the order Go declares it (`core/workflow/types.go` at 08819779), S3's f1 fields `rerunWhy`, `mergePull` and
+`mergePullHead` (`types.go:195-213`) after `reruns` and before `round`. -/
 instance : Wire Task where
   put x rest := Wire.put x.id <| Wire.put x.line <| Wire.put x.at <| Wire.put x.state <|
     Wire.put x.pass <| Wire.put x.ownersRetro <| Wire.put x.retroHeldTold <|
     Wire.put x.needs <| Wire.put x.passedHead <| Wire.put x.joinedHead <| Wire.put x.joinedInputs <|
     Wire.put x.joinAttempt <| Wire.put x.wait <| Wire.put x.joinBlocked <| Wire.put x.joinUnqueued <|
     Wire.put x.pullState <| Wire.put x.pullHead <| Wire.put x.pullMergeForward <| Wire.put x.pullMergedIntoIssueBase <|
-    Wire.put x.agentHeldByChildren <| Wire.put x.passedHeadOnMain <| Wire.put x.reruns <| Wire.put x.round <|
+    Wire.put x.agentHeldByChildren <| Wire.put x.passedHeadOnMain <| Wire.put x.reruns <| Wire.put x.rerunWhy <|
+    Wire.put x.mergePull <| Wire.put x.mergePullHead <| Wire.put x.round <|
     Wire.put x.readCompared <| Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
@@ -264,6 +268,9 @@ instance : Wire Task where
     let (agentHeldByChildren, bs) ← Wire.get (α := Bool) bs
     let (passedHeadOnMain, bs) ← Wire.get (α := Bool) bs
     let (reruns, bs) ← Wire.get (α := List Int64) bs
+    let (rerunWhy, bs) ← Wire.get (α := String) bs
+    let (mergePull, bs) ← Wire.get (α := Int64) bs
+    let (mergePullHead, bs) ← Wire.get (α := String) bs
     let (round, bs) ← Wire.get (α := Int64) bs
     let (readCompared, bs) ← Wire.get (α := List Input) bs
     let (readComparedKnown, bs) ← Wire.get (α := Bool) bs
@@ -271,8 +278,8 @@ instance : Wire Task where
     let (pullNumber, bs) ← Wire.get (α := Int64) bs
     pure (⟨id, line, at_, state, pass, ownersRetro, retroHeldTold, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
-      pullMergedIntoIssueBase, agentHeldByChildren, passedHeadOnMain, reruns, round, readCompared, readComparedKnown,
-      pullRepo, pullNumber⟩, bs)
+      pullMergedIntoIssueBase, agentHeldByChildren, passedHeadOnMain, reruns, rerunWhy, mergePull, mergePullHead, round,
+      readCompared, readComparedKnown, pullRepo, pullNumber⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 /-- Go `PutRun`/`GetRun` (`core/workflow/leancopy/codec.go:641-661` at c2101c3a): since c2101c3a the run's pull request
@@ -991,6 +998,8 @@ instance : Mark LineStep where
     Mark.mark (p + 4) x.implements, Mark.mark (p + 5) x.attests, Mark.mark (p + 6) x.type,
     Mark.mark (p + 7) x.owner, Mark.mark (p + 8) x.agent, Mark.mark (p + 9) x.claimAgent⟩
 
+/-- Go `MarkTask` (`core/workflow/leancopy/codec.go:585-610` on INFRA-6532's mirror of 08819779): S3's f1 fields at
+`+23` (`rerunWhy`), `+24` (`mergePull`) and `+25` (`mergePullHead`), and the fields after them from `+26`. -/
 instance : Mark Task where
   mark p x := ⟨Mark.mark (p + 1) x.id, Mark.mark (p + 2) x.line, Mark.mark (p + 3) x.at,
     Mark.mark (p + 4) x.state, Mark.mark (p + 5) x.pass,
@@ -1000,8 +1009,9 @@ instance : Mark Task where
     Mark.mark (p + 14) x.joinBlocked, Mark.mark (p + 15) x.joinUnqueued, Mark.mark (p + 16) x.pullState,
     Mark.mark (p + 17) x.pullHead, Mark.mark (p + 18) x.pullMergeForward, Mark.mark (p + 19) x.pullMergedIntoIssueBase,
     Mark.mark (p + 20) x.agentHeldByChildren, Mark.mark (p + 21) x.passedHeadOnMain, Mark.mark (p + 22) x.reruns,
-    Mark.mark (p + 23) x.round, Mark.mark (p + 24) x.readCompared, Mark.mark (p + 25) x.readComparedKnown,
-    Mark.mark (p + 26) x.pullRepo, Mark.mark (p + 27) x.pullNumber⟩
+    Mark.mark (p + 23) x.rerunWhy, Mark.mark (p + 24) x.mergePull, Mark.mark (p + 25) x.mergePullHead,
+    Mark.mark (p + 26) x.round, Mark.mark (p + 27) x.readCompared, Mark.mark (p + 28) x.readComparedKnown,
+    Mark.mark (p + 29) x.pullRepo, Mark.mark (p + 30) x.pullNumber⟩
 
 /-- Go `MarkRun` (`core/workflow/leancopy/codec.go:663-670` at c2101c3a): the pull request at `+13`. -/
 instance : Mark Run where

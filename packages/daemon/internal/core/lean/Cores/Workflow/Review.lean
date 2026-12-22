@@ -147,8 +147,8 @@ def byMergeState : String := "GitHub's merge state for the head"
 def byMergeStateUnread : String := "a read of GitHub's merge state for the head that failed"
 def byDraft : String := "GitHub's draft flag of the pull request"
 def byPush : String := "a push"
-/-- Go `byDeferredReviewExpired` (`core/workflow/review.go:459` at c2101c3a): the summary of the notice an expired wait
-for a merge-state answer tells (`tellDeferredReviewExpired`). -/
+/-- Go `byDeferredReviewExpired` (`core/workflow/review.go:459` at 08819779): the summary of the notice an expired wait
+for a merge-state answer tells (`deferredReviewExpired`). -/
 def byDeferredReviewExpired : String := "the wait for a merge-state answer expired"
 
 /-- R13 (v117) and A8: the merger may merge the head, which the approval reads yes at. -/
@@ -443,7 +443,9 @@ def withoutDeferred (row : Row) : Row := Id.run do
 report at a conflicting head defers its notice to GitHub's merge state (the core's rule 17), or an approval of a pull
 request of the round waits on its merge state. The round's pull requests are `reviewRound`'s: the task's own and each
 open linked one that merges in it, a linked draft not (`mergesInRound`; the engine owes no read of GitHub's merge state
-for a linked pull request outside the round, `mergeStateOwed`, `workflow/review.go:2097` at 3e5132c7). -/
+for a linked pull request outside the round, `mergeStateOwed`, `workflow/review.go:2097` at 3e5132c7). S3's Go
+08819779 restates it through `approvalWaits` with the same meaning (`core/workflow/review.go:607-617` at 08819779): the
+copy keeps this form, which its proofs read, and `roundWaits_approvalWaits` proves it equal to Go's. -/
 def roundWaits (s : State) (t : Task) : Bool :=
   let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
   roundStands t &&
@@ -451,6 +453,59 @@ def roundWaits (s : State) (t : Task) : Bool :=
      s.pullRequest.state != "" && roundWaitsOnMergeState row.decision s.pullRequest true ||
      worksLinks t && s.linked.any fun pr =>
        pr.state == PullRequestOpen && mergesInRound pr false && roundWaitsOnMergeState pr.decision pr false)
+
+/-- Go's `roundDecision` (`core/workflow/review.go:638-647` at 08819779): the decision an approval of `pr` is judged on
+in the round of `t`, and whether `pr` is a member of that round: the task's own where `own`, judged on `row`, the
+reviewer's row, where the record holds it; else a linked one, judged on its own decision, where `t` works the links
+(`worksLinks`) and `pr` is open and merges in the round (`mergesInRound`). -/
+def roundDecision (t : Task) (row : Row) (pr : PullRequest) (own : Bool) : ReviewDecision × Bool :=
+  if own then (row.decision, pr.state != "")
+  else (pr.decision, worksLinks t && pr.state == PullRequestOpen && mergesInRound pr false)
+
+/-- Go's `approvalWaits` (`core/workflow/review.go:619-624` at 08819779): an approval of `pr`, a pull request of the
+round of `t`, waits on GitHub's merge state (`roundWaitsOnMergeState`), judged on the decision of `pr`'s round
+(`roundDecision`). -/
+def approvalWaits (t : Task) (row : Row) (pr : PullRequest) (own : Bool) : Bool :=
+  (roundDecision t row pr own).2 && roundWaitsOnMergeState (roundDecision t row pr own).1 pr own
+
+/-- Go's `approvalReads` (`core/workflow/review.go:626-636` at 08819779): GitHub's next answer about `pr`'s head can end
+the round of `t` on an approval: `pr` is open and a member of the round, its round's approval stands (`approvalStands`,
+an approval a forward merge carried among them; `roundDecision`), and the record holds no confirmed conflict at the
+head, which decides the round whatever GitHub answers (`conflictRound`). It reads no merge state, as `approvalWaits`
+does: a CI settlement that concludes the head's last check can turn the state the record holds into one the round ends
+on, and a settlement moves no round, so GitHub's next answer is the fact that ends it. -/
+def approvalReads (t : Task) (row : Row) (pr : PullRequest) (own : Bool) : Bool :=
+  let d := (roundDecision t row pr own).1
+  (roundDecision t row pr own).2 && pr.state == PullRequestOpen && d.state == DecisionApproved &&
+    approvalStands pr own d.head && !conflictRound pr
+
+/-- `approvalWaits` of the task's own pull request: it is held, and its approval waits on the merge state. -/
+theorem approvalWaits_own (t : Task) (row : Row) (pr : PullRequest) :
+    approvalWaits t row pr true = (pr.state != "" && roundWaitsOnMergeState row.decision pr true) := rfl
+
+/-- `approvalWaits` over the linked pull requests is `roundWaits`' linked arm. -/
+theorem any_approvalWaits_linked (t : Task) (row : Row) (linked : List PullRequest) :
+    linked.any (fun pr => approvalWaits t row pr false) =
+      (worksLinks t && linked.any fun pr =>
+        pr.state == PullRequestOpen && mergesInRound pr false && roundWaitsOnMergeState pr.decision pr false) := by
+  show (linked.any fun pr => worksLinks t && pr.state == PullRequestOpen && mergesInRound pr false &&
+    roundWaitsOnMergeState pr.decision pr false) = _
+  induction linked with
+  | nil => simp
+  | cons pr rest ih =>
+    simp only [List.any_cons, ih]
+    cases worksLinks t <;> simp
+
+/-- S3's Go 08819779 restates `roundWaits` through `approvalWaits` (`core/workflow/review.go:611-617`): the copy's
+`roundWaits` is that form. -/
+theorem roundWaits_approvalWaits (s : State) (t : Task) :
+    roundWaits s t =
+      (roundStands t &&
+        (s.pullRequest.state != "" && deferredFor (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer) s.pullRequest ||
+          approvalWaits t (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer) s.pullRequest true ||
+          s.linked.any fun pr => approvalWaits t (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer) pr false)) := by
+  rw [any_approvalWaits_linked, approvalWaits_own]
+  rfl
 
 def toldFindings (d : ReviewDecision) (head : String) : List StuckTold :=
   if d.toldHead != head then []
