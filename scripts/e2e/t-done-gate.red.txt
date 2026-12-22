@@ -35,9 +35,9 @@ go packages/envoy/internal/dispatch/api ^TestLinkingAMergedPullRequestAndClosing
 go packages/envoy/internal/dispatch/api ^TestV1CodesAreTheCodesOfC8a44f97$ packages/envoy/internal/dispatch/api/testdata/v1-codes.txt
 go packages/envoy/internal/dispatch/api ^TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites$/^v1$ packages/contracts/schemas/dispatch-openapi/components/schemas/StatusChangeInput.json packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D%2Fstatus-change.json packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D%2Fstatus-writes.json packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D.json
 #
-# TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites/v2: inherited ask-rewrite stream drift;
-# the snapshot assertion fails on sg8 itself (20261222T210714Z-e8a2cf0dbd24-7913) and on
-# the combined tree (20261222T205839Z-e8a2cf0dbd24-7df7). Neither is a red-at-base result for this change.
+# The sg8 ask-rewrite snapshot exception ended when the train repaired that unrelated route.
+# The separate v2 snapshot row below copies only the close-gate schema edits.
+#
 go packages/envoy/internal/dispatch/api ^TestTheV2DocumentListsEveryCodeItCanAnswer$ packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_CHANGED.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_NOT_PASSING.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_UNREADABLE.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CLOSE_BASIS_CHANGED.json
 go packages/envoy/internal/dispatch/api ^TestACloseDoesNotUseAPassSupersededByAConcurrentFail$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit$ packages/envoy/internal/dispatch/api/close_checks_test.go
@@ -53,3 +53,4 @@ go packages/envoy/internal/dispatch/api ^TestAChangedCloseBasisTakesPrecedenceOv
 go packages/envoy/internal/dispatch/api ^TestWritePathStatementCounts$ packages/envoy/internal/dispatch/api/write_path_statements_test.go
 go packages/envoy/internal/dispatch/delivery ^TestAStaleCompareCannotOverwriteStoredBranchMembership$ packages/envoy/internal/dispatch/delivery/pull_request_heads_test.go
 e2e scripts/e2e/check-states.sh done-reads-checks scripts/e2e/check-states.sh packages/daemon/internal/daemon/check_states_live_done_reads_checks_test.go packages/daemon/internal/daemon/check_states_live_github_test.go
+go packages/envoy/internal/dispatch/api ^TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites$/^v2$ packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_CHANGED.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_NOT_PASSING.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_UNREADABLE.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CLOSE_BASIS_CHANGED.json packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fstatus-writes.json packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D.json packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Flegion-outages.json
