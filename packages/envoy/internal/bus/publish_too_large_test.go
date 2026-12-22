@@ -89,17 +89,21 @@ func TestPublishRefusesAnEnvelopeNATSCannotTakeWhole(t *testing.T) {
 }
 
 // sizeRig is a client owning the stream on a server of the package's shared ones, and that
-// server's max payload, which the size tests below share.
+// server's max payload, which the size tests below share. The client's own clock and its
+// acknowledgement clock stand still until the test's give-up (movedAtTheGiveUp), so a publish a row
+// needs stored, and its wait for the stream's answer, end there and not at publishBound's five
+// seconds on the wall clock.
 type sizeRig struct {
 	client     *Client
 	url        string
 	maxPayload int
 }
 
-func newSizeRig(t *testing.T) sizeRig {
+func newSizeRig(t *testing.T, options ...ConnectOption) sizeRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{url}, answered(t)...)
+	heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, err := ConnectOwningStream([]string{url}, answered(t, append([]ConnectOption{WithClock(heldClock), WithPublishAcknowledgementClock(heldClock)}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -435,16 +439,22 @@ func mustEncode(t *testing.T, item contracts.Envelope) []byte {
 // check cannot pass by refusing every send as too large.
 func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext(t *testing.T) {
 	t.Parallel()
-	rig := newSizeRig(t)
+	// The windows' deadlines and their first sends' waits for a connection run on a window clock
+	// that stands still until the test's give-up (WithWindowClock, movedAtTheGiveUp), and the live
+	// request's pre-send read and its wait for the stream's answer take the time left to the give-up
+	// (RequestOptions.Timeout), so no five-second bound on the wall clock decides a control.
+	windows := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	rig := newSizeRig(t, WithWindowClock(windows))
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
-	// freshWindow is a publish window of its own under a live deadline, so a send on it pins the
-	// connection only once it is past every refusal of its own.
+	// freshWindow is a publish window of its own whose deadline is the test's give-up on the window
+	// clock, so a send on it pins the connection only once it is past every refusal of its own.
+	windowEnd := windows.Now().Add(untilGiveUp(t))
 	freshWindow := func() *window {
-		return rig.client.WindowUntil(func() time.Time { return time.Now().Add(time.Minute) }).(*window)
+		return rig.client.WindowUntil(func() time.Time { return windowEnd }).(*window)
 	}
-	spentWindow := rig.client.WindowUntil(func() time.Time { return time.Now().Add(-time.Second) })
-	consumers, err := ConnectSessionConsumers([]string{rig.url}, 0, nil)
+	spentWindow := rig.client.WindowUntil(func() time.Time { return windows.Now().Add(-time.Second) })
+	consumers, err := ConnectSessionConsumers([]string{rig.url}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the session consumers: %v", err)
 	}
@@ -493,7 +503,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 		}, sent, pinned},
 		{"a publish window's request", "its deadline live", core, windowHeader(forwardID), func(payload string) error {
 			lastWindow = freshWindow()
-			return <-lastWindow.Request(holder, sizeEnvelope(core, payload), RequestOptions{MsgID: forwardID})
+			return <-lastWindow.Request(holder, sizeEnvelope(core, payload), RequestOptions{MsgID: forwardID, Timeout: untilGiveUp(t)})
 		}, sent, pinned},
 		{"a relay frame", "its connection up", "", frame, func(data string) error {
 			return consumers.Publish(ended, &nats.Msg{Subject: DeliverSubject("ses_spent_time"), Header: frame, Data: []byte(data)})

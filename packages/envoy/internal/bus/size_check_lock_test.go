@@ -23,13 +23,13 @@ const smallMaxPayload = 64 << 10
 // A check that waited for the lock answers only once the attempt ends at the client's connect
 // timeout, so the subtest fails on the lock's state, and the row then fails on the checks by name:
 // they waited for nats.go's connection lock. The verdict reads the lock's own state and the hold's
-// counts, never how long a call took; AnswersWithinAttempt's one wall-clock bound is its 30 s guard
-// against a call that never answers.
+// counts, never how long a call took; a call that never answers fails the row at the test's
+// give-up.
 func TestTheSizeChecksAnswerWhileAReconnectHoldsTheConnectionLock(t *testing.T) {
 	t.Parallel()
 	_, server := testnats.StartConfig(t, "max_payload: "+strconv.Itoa(smallMaxPayload)+"\njetstream {}\n", []string{"-js"}, true)
 	hold := testnats.StartHandshakeHold(t, server)
-	client, err := Connect([]string{hold.URL()}, WithName(t.Name()))
+	client, err := Connect([]string{hold.URL()}, WithName(t.Name()), startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestTheMaxPayloadCapHoldsWhileAReconnectHoldsTheConnectionLock(t *testing.T
 	const payloadCap = smallMaxPayload / 2
 	_, server := testnats.StartConfig(t, "max_payload: "+strconv.Itoa(smallMaxPayload)+"\njetstream {}\n", []string{"-js"}, true)
 	hold := testnats.StartHandshakeHold(t, server)
-	client, err := Connect([]string{hold.URL()}, WithName(t.Name()), WithMaxPayloadCap(payloadCap))
+	client, err := Connect([]string{hold.URL()}, WithName(t.Name()), WithMaxPayloadCap(payloadCap), startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}
