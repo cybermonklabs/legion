@@ -726,16 +726,10 @@ func LastSeen() []string {
 	return keyedBucketCalls(bus.LastSeenBucket, bus.LastSeenPrefix+"*")
 }
 
-// DispatchDurables are the fixed durables Dispatch binds on the notification stream, which the
-// hub's duplicate-durable check reserves for one Dispatch user: the durables it may delete as well
-// as bind (dispatchTakeOverDurables) and the CI intake's, which it never deletes.
+// DispatchDurables are the fixed consumers whose Dispatch grant includes deletion. The merge bot's
+// runner durable and the CI intake's (bus.DispatchCIDurable) are granted separately and never
+// deleted by Dispatch.
 func DispatchDurables() []string {
-	return append(dispatchTakeOverDurables(), bus.DispatchCIDurable)
-}
-
-// dispatchTakeOverDurables are the durables Dispatch deletes and creates again when it takes one
-// over, so its grant holds their delete.
-func dispatchTakeOverDurables() []string {
 	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable}
 }
 
@@ -752,9 +746,9 @@ func dispatchTakeOverDurables() []string {
 // filter, so it can read any retained notification; and a consumer it creates can deliver any
 // payload onto a session's frames, since
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
-// acknowledgements of each durable it takes over (dispatchTakeOverDurables), the CI intake's calls,
-// the KV calls for its webhook-redelivery bucket, every session's agent stream control subject, and
-// the document-room subjects.
+// acknowledgements of each durable it takes over (DispatchDurables), the CI intake's calls, the
+// merge bot's runner durable's calls, the KV calls for its webhook-redelivery bucket, every
+// session's agent stream control subject, and the document-room subjects.
 // Subscribe: every session's agent stream frames, and the document-room subjects.
 //
 // Dispatch's CI intake creates dispatch-ci itself with action create (bus.Client.CreateCIDurable).
@@ -800,7 +794,7 @@ func Dispatch(machineID string) Permissions {
 	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane)
 	listener = publishing(listener, githubLane)
 	publish := listener.Publish
-	for _, durable := range dispatchTakeOverDurables() {
+	for _, durable := range DispatchDurables() {
 		publish = append(publish,
 			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
 			jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+durable+".>",
@@ -816,11 +810,22 @@ func Dispatch(machineID string) Permissions {
 			jsAck+bus.Stream+"."+durable+".>",
 		)
 	}
+	// The CI intake's durable and the merge bot's runner durable are bound, never deleted, so
+	// neither grant holds a delete. The CI intake's has several filter subjects, so its create
+	// names no filter in its subject.
 	publish = append(publish,
 		jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.DispatchCIDurable,
 		jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+bus.DispatchCIDurable,
 		jsAPI+"CONSUMER.MSG.NEXT."+bus.Stream+"."+bus.DispatchCIDurable,
 		jsAck+bus.Stream+"."+bus.DispatchCIDurable+".>",
+	)
+	durable := bus.DispatchMergeBotRunnerDurable
+	publish = append(publish,
+		jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
+		jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+durable+".>",
+		jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+durable,
+		jsAPI+"CONSUMER.MSG.NEXT."+bus.Stream+"."+durable,
+		jsAck+bus.Stream+"."+durable+".>",
 	)
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
