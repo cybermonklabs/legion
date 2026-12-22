@@ -258,22 +258,8 @@ func TestReviewMergeBaseDoesNotReadMergeDenseHistoryBehindIt(t *testing.T) {
 	const lanes, layers = 1024, 512
 	const sideLength = layers + 2
 	var stream strings.Builder
-	history := "refs/heads/history"
+	old := reviewImportDenseHistory(&stream, lanes, layers, func(layer, _ int) int { return 2 + layer })
 	mark := func(n int) string { return ":" + strconv.Itoa(n) }
-	reviewImportCommit(&stream, history, 1, "", 1, "root")
-	for i := range lanes {
-		reviewImportCommit(&stream, history, 2+i, ":1", 2, mark(i))
-	}
-	// Each generation merges pairs from the previous generation. Rotating which
-	// bit pairs the lanes makes the last tip reach the full width within ten edges.
-	for layer := 1; layer < layers; layer++ {
-		prev := 2 + (layer-1)*lanes
-		for i := range lanes {
-			reviewImportCommit(&stream, history, prev+lanes+i, mark(prev+i), 2+layer, "merge")
-			fmt.Fprintf(&stream, "merge %s\n", mark(prev+(i^(1<<(layer%10)))))
-		}
-	}
-	old := 2 + (layers-1)*lanes
 	fork := old + lanes
 	reviewImportCommit(&stream, "refs/heads/fork", fork, mark(old), layers+2, "fork")
 	side := "refs/heads/side"
@@ -354,6 +340,87 @@ func TestReviewMergeBaseDoesNotReadMergeDenseHistoryBehindIt(t *testing.T) {
 		}
 		t.Logf("preparation with a missing side path verified %d objects", store.readObjects)
 	})
+}
+
+func reviewImportDenseHistory(stream *strings.Builder, lanes, layers int, date func(layer, lane int) int) int {
+	const history = "refs/heads/history"
+	mark := func(n int) string { return ":" + strconv.Itoa(n) }
+	reviewImportCommit(stream, history, 1, "", date(0, 0)-1, "root")
+	for i := range lanes {
+		reviewImportCommit(stream, history, 2+i, ":1", date(0, i), mark(i))
+	}
+	// Rotating the pairs makes a tip reach every lane within ten edges.
+	for layer := 1; layer < layers; layer++ {
+		prev := 2 + (layer-1)*lanes
+		for i := range lanes {
+			reviewImportCommit(stream, history, prev+lanes+i, mark(prev+i), date(layer, i), "merge")
+			fmt.Fprintf(stream, "merge %s\n", mark(prev+(i^(1<<(layer%10)))))
+		}
+	}
+	return 2 + (layers-1)*lanes
+}
+
+func TestReviewBoundsStaleReadsWithDistinctDates(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	const lanes, layers, sideLength = 1024, 512, 514
+	const forkDate = 10_000 + lanes*layers
+	var stream strings.Builder
+	mark := func(n int) string { return ":" + strconv.Itoa(n) }
+	old := reviewImportDenseHistory(&stream, lanes, layers, func(layer, lane int) int {
+		return 10_000 + layer*lanes + lane
+	})
+	fork := old + lanes
+	reviewImportCommit(&stream, "refs/heads/fork", fork, mark(old), forkDate, "fork")
+	reviewImportCommit(&stream, "refs/heads/review", 0, mark(fork), forkDate+sideLength+2, "head")
+	cases := []struct {
+		name   string
+		first  int
+		budget int
+	}{
+		{"fair_dates", forkDate + 1, 2 * sideLength},
+		{"backdated", 1, 200 * sideLength},
+	}
+	for n, tc := range cases {
+		parent := old
+		for i := range sideLength {
+			id := fork + n*sideLength + i + 1
+			reviewImportCommit(&stream, "refs/heads/side-"+tc.name, id, mark(parent), tc.first+i, "side")
+			parent = id
+		}
+		reviewImportCommit(&stream, "refs/heads/"+tc.name, 0, mark(fork), forkDate+sideLength+1, "base")
+		fmt.Fprintf(&stream, "merge %s\n", mark(parent))
+	}
+	argv := []string{"git", "fast-import", "--quiet"}
+	run := NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CloneTimeout, map[string]string{"git": f.git})
+	result, err := run.Run(t.Context(), Command{Argv: argv, Dir: f.ws.Clone, Stdin: stream.String(), Timeout: CloneTimeout})
+	if _, err := checkedResult(argv, result, err); err != nil {
+		t.Fatal(err)
+	}
+	head := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", "review")
+	want := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", "fork")
+	f.checkout(head)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", tc.name)
+			if gitBase := f.fixture.Run(f.ws.Clone, f.git, "-c", "core.commitGraph=false", "merge-base", "--all", base, head); gitBase != want {
+				t.Fatalf("control: Git merge base = %s; want %s", gitBase, want)
+			}
+			store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(store.close)
+			got, err := store.mergeBase(t.Context(), base, head)
+			if err != nil || got != want {
+				t.Fatalf("merge base = %q, %v after %d verified commits; want %s", got, err, store.readObjects, want)
+			}
+			t.Logf("merge base verified %d commits", store.readObjects)
+			if store.readObjects > tc.budget {
+				t.Fatalf("verified %d commits, want at most %d for a %d-commit side path", store.readObjects, tc.budget, sideLength)
+			}
+		})
+	}
 }
 
 func TestReviewPreparationBatchesCommitReadsAcrossDates(t *testing.T) {

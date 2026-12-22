@@ -269,6 +269,9 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 	const staleBurst = 32
 	credit := staleBurst
 	staleLookahead := 0
+	// Wider batches may spend at most one eighth of the remaining object budget.
+	// After that, both stale allowances grow only with live work.
+	wideStaleCredit := (reviewLimits.readObjects - store.readObjects) / 8
 	var probe []string
 	resolveLiveHoles := func(incomplete *reviewIncompleteObjects) error {
 		needed := incomplete.ids
@@ -446,7 +449,9 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			// Work from later dates cannot spend the slots reserved for the
 			// next stale entry in priority order, even when every read succeeds.
 			credit -= firstDateStale
-			staleLookahead -= len(visit) - firstDateStale
+			laterDates := len(visit) - firstDateStale
+			staleLookahead -= laterDates
+			wideStaleCredit = max(0, wideStaleCredit-laterDates)
 			for _, entry := range visit {
 				if _, verified := store.commits[entry.id]; !verified {
 					unread = append(unread, entry.id)
@@ -540,9 +545,7 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 				mark(parent, entry.marks, commit.date, entry.depth+1)
 			}
 		}
-		// Let several small date groups share a read without giving
-		// lookahead an allowance independent of live progress.
-		staleLookahead = 64 * credit
+		staleLookahead = max(credit, min(64*credit, wideStaleCredit))
 		liveBatchesSinceStale++
 		if pendingRepair != nil {
 			repairWaves--
