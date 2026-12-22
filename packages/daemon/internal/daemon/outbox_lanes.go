@@ -55,6 +55,12 @@ const outboxHoldRecheck = 100 * time.Millisecond
 
 var errOutboxRowHeld = errors.New("held by the outbox's test hold until it lets the row through")
 
+// A missed claim can mean the first due row was rewritten unreadable after listing.
+// A caller must not use the rest of that lane's old list.
+var errOutboxListStale = errors.New("outbox row was not claimed from the lane's list")
+
+var errOutboxClaimedUnreadable = errors.New("claimed outbox row is unreadable")
+
 // timers is the clock the lanes' timers are armed on: the outbox's, or the wall clock for an outbox
 // a test built by hand without one.
 func (r *outbox) timers() supervise.Clock {
@@ -235,9 +241,10 @@ func (r *outbox) sweep(ctx context.Context) {
 // backing off or held. A lane that has nothing to run goes back to waiting, so it costs an idle
 // lane one list; a lane whose rows a lapsed lease held back is the one it is for, and so is every
 // lane a resume lets its held rows out on (decision 22), and every lane a row this build cannot
-// read holds, which arms no timer of its own (runGranted). The lanes it does not find leave the
-// memory of the rows this build cannot read (unreadableRows.forget).
+// read holds, which arms no timer of its own (runGranted). The sweep forgets only
+// absent lanes whose warning history has not grown since it began (unreadableRows.forget).
 func (r *outbox) wakeUnfinished(ctx context.Context) {
+	warnings := r.unread.loggedBefore()
 	var lanes []record.LaneKey
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -249,7 +256,7 @@ func (r *outbox) wakeUnfinished(ctx context.Context) {
 		}
 		return
 	}
-	r.unread.forget(lanes)
+	r.unread.forget(lanes, warnings)
 	for _, key := range lanes {
 		r.wakeLane(key)
 	}
@@ -426,11 +433,11 @@ func (r *outbox) runGranted(ctx context.Context, lane *outboxLane, except []reco
 type drainOutcome int
 
 const (
-	// drainFailed is a list or a claim that failed: the lane waits for a wake or the sweep.
+	// drainFailed is a list or claim error, or a repeatedly listed row the lane cannot claim.
 	drainFailed drainOutcome = iota
 	// drainEmpty is a last list that found nothing due.
 	drainEmpty
-	// drainHeld is a list whose first row this build cannot read (readableHead).
+	// drainHeld means the lane met a row this build cannot read, on its list or after claim.
 	drainHeld
 )
 
@@ -440,9 +447,10 @@ const (
 // read (readableHead); a list that starts with such a row ends the drain held. It reports how it
 // ended and the moment of the last list, which the lane's read of its next due row shares so no row
 // that comes due between the two is missed by both. A list that fails is logged, and the lane
-// waits for a wake or the sweep rather than exiting; so does a lane one of whose claims failed,
-// since the row it left is due.
+// waits for a wake or the sweep rather than exiting; so does a lane one of whose claims failed.
+// A missed claim discards the rest of the list and lists again before the lane can run more.
 func (r *outbox) drain(ctx context.Context, key record.LaneKey, except []record.OutboxKind) (drainOutcome, time.Time) {
+	var missed int64
 	for {
 		now := r.nowFor(record.LaneKinds(key.Lane)...)
 		rows, err := r.listDue(ctx, key.Issue, key.Lane, except, now)
@@ -463,9 +471,24 @@ func (r *outbox) drain(ctx context.Context, key record.LaneKey, except []record.
 			if ctx.Err() != nil {
 				return drainFailed, now
 			}
-			if err := r.runRow(ctx, row); err != nil {
+			err := r.runRow(ctx, row)
+			switch err {
+			case errOutboxListStale:
+				if missed == row.ID {
+					// A repeatedly unclaimable row must not spin the lane.
+					return drainFailed, now
+				}
+				missed = row.ID
+			case errOutboxClaimedUnreadable:
+				// A re-list could omit the unreadable row while its lease is still live.
+				return drainHeld, now
+			case nil:
+				missed = 0
+				continue
+			default:
 				return drainFailed, now
 			}
+			break
 		}
 	}
 }
@@ -502,9 +525,9 @@ func (r *outbox) nextDue(ctx context.Context, issue string, lane record.OutboxLa
 // outside every transaction with the lease renewed under it, and the finish or retry fences on the
 // lease token. A row queued again during the run (record's queuedAgainMark) is freed by that
 // finish rather than deleted, and the lane's drain lists it again at once. It reports a claim that
-// failed, and a test hold's deferral it could not record (below). A claim that returns nothing —
-// another runner's lease, a row finished since the list, or one an older row of its issue since
-// queued ahead of — is no one's failure and is passed over silently. A claimed row whose kind
+// failed, and a test hold's deferral it could not record (below). A claim that returns nothing
+// can mean another lease, a new ordering constraint, or an unreadable rewrite; the caller must
+// discard its remaining view of the lane. A claimed row whose kind
 // spends a GitHub budget a limit still stands on (deferral) runs nothing and is retried at that
 // limit's end, so it never meets the limit again. The settle runs even once ctx has ended: the
 // effect ran, so what it came to is recorded on a bounded context of its own
@@ -543,7 +566,7 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 		return err
 	}
 	if !claimed {
-		return nil
+		return errOutboxListStale
 	}
 	if limit, ok := r.deferral(row.Kind, r.now().UTC()); ok {
 		cause := fmt.Errorf("deferred until %s behind row %d's GitHub rate limit: %w", limit.until.Format(time.RFC3339), limit.row, limit.err)
@@ -571,8 +594,9 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	leaseUntil := renewal.stop()
 	var unreadable *outboxkit.UnreadableRowError
 	if errors.As(err, &unreadable) {
-		// The lane will report it on a list after the lease expires.
-		return nil
+		// A fresh list need not include this row until its lease expires. Stop
+		// this lane without settling it or running from the old list.
+		return errOutboxClaimedUnreadable
 	}
 	if ended := r.nowFor(row.Kind); ended.After(leaseUntil) {
 		r.log.Warn("outbox row ran past its lease; its finish or retry fences on the token, and a drop of its issue's catch-ups keeps a catch-up naming kept decisions while its claim stands",

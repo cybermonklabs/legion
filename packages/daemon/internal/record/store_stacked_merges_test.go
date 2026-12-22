@@ -41,7 +41,7 @@ func TestTheStackedMergesOfABaseAreOneIndexedRead(t *testing.T) {
 				if state == PullRequestMerged {
 					pr.MergeSHA, pr.MergedAt, pr.MergedIntoIssueBase = fmt.Sprintf("%040d", number+100000), at, intoIssueBase
 				}
-				must(t, records.PutPullRequest(ctx, tx, pr))
+				must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 			}
 		}
 		put(open, PullRequestOpen, "main", false)

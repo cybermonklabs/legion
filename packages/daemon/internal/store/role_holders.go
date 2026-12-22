@@ -73,6 +73,12 @@ func roleHolder(state supervise.ClaimState, session string) string {
 	return session
 }
 
+const enqueueRoleHoldersSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lane)
+	values ($1, $2, $3::jsonb, 0, $4, '', $5)
+	on conflict (issue) where kind = 'role_holders_publish'
+	do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = ` + queueAgainLeaseSQL + `
+	where outbox.id = any($6) and ` + outboxReadable
+
 // EnqueueRoleHolders writes the one role_holders_publish row of issue, due at nextAt, and answers
 // whether it wrote it. The payload names the issue alone, since the executor reads the set
 // when the row runs, so a row the outbox already holds is made due again rather than queued
@@ -108,23 +114,12 @@ func EnqueueRoleHolders(ctx context.Context, tx pgx.Tx, project, issue string, n
 	if err != nil {
 		return false, fmt.Errorf("enqueue the role-holders publish of %s: %w", issue, err)
 	}
-	locked, err := outboxread.LockReadable(ctx, tx, `kind = $1 and issue = $2`, roleHoldersPublishKind, issue)
-	if err != nil {
-		return false, fmt.Errorf("enqueue %s for %s: %w", roleHoldersPublishKind, issue, err)
-	}
-	if len(locked.Refused) > 0 {
-		return false, nil
-	}
-	tag, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lane)
-		values ($1, $2, $3::jsonb, 0, $4, '', $5)
-		on conflict (issue) where kind = 'role_holders_publish'
-		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = `+queueAgainLeaseSQL+`
-		where `+outboxReadable,
+	queued, err := outboxread.UpsertForIssue(ctx, tx, enqueueRoleHoldersSQL,
 		roleHoldersPublishKind, issue, string(payload), nextAt, roleHoldersPublishLane)
 	if err != nil {
 		return false, fmt.Errorf("enqueue %s for %s: %w", roleHoldersPublishKind, issue, err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return queued, nil
 }
 
 // PublishRoleHolders turns the role-holder publication on: from this call on, each claim write

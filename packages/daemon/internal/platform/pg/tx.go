@@ -87,16 +87,19 @@ func (p *Pool) Read(ctx context.Context, iso Isolation, fn func(ctx context.Cont
 // body. A write transaction it opened, not joined, that commits with no Write, no Batch holding a
 // Write and no Copy sent, its declared first statements (WithFirst) included, counts in its
 // class's WriteNoWrite and is logged once for each calling stack (noteWroteNothing).
+// A raw join makes the transaction ineligible for that count: its statements have no class.
 func (p *Pool) transact(ctx context.Context, options pgx.TxOptions, fn func(ctx context.Context, tx Tx) error) error {
-	readOnly := options.AccessMode == pgx.ReadOnly
-	var wrote *bool
-	if !readOnly && !CommitScoped(ctx) && !declaresWrite(firstOf(ctx)) {
-		wrote = new(bool)
-	}
-	err := TransactRaw(ctx, begins{p}, options, func(ctx context.Context, raw pgx.Tx) error {
-		return fn(ctx, &typedTx{raw: raw, readOnly: readOnly, wrote: wrote})
+	track := options.AccessMode != pgx.ReadOnly && !CommitScoped(ctx) && !declaresWrite(firstOf(ctx))
+	var tracked *storeTx
+	err := TransactRaw(ctx, typedBegins{begins{p}}, options, func(ctx context.Context, raw pgx.Tx) error {
+		tx := wrapTyped(raw)
+		if track && tx.raw != nil {
+			tracked = tx.raw
+			tracked.writeTracker = &tracked.wrote
+		}
+		return fn(ctx, tx)
 	})
-	if err == nil && wrote != nil && !*wrote {
+	if err == nil && tracked != nil && !tracked.wrote {
 		p.noteWroteNothing(ClassOf(ctx))
 	}
 	return err
@@ -128,6 +131,9 @@ func (b begins) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 
 func (b begins) PG() *Pool { return b.pool }
 
+// typedBegins distinguishes a typed opener from a raw door without changing its pool identity.
+type typedBegins struct{ begins }
+
 // ErrUnrecognizedRawTx refuses a raw transaction whose access mode this layer cannot know.
 var ErrUnrecognizedRawTx = errors.New("platform/pg: raw transaction was not opened by this layer")
 
@@ -137,37 +143,29 @@ var ErrUnrecognizedRawTx = errors.New("platform/pg: raw transaction was not open
 //
 // class is the class the call names, which dispatch://INFRA-8409/spec gives this call; it never
 // changes the connection's accounting, and nothing reads it yet.
-func FromRaw(tx pgx.Tx, class Class) Tx {
-	own, ok := tx.(*storeTx)
-	if !ok || own == nil {
-		return &typedTx{unrecognized: true}
-	}
-	return &typedTx{raw: tx, readOnly: own.readOnly}
+func FromRaw(tx pgx.Tx, class Class) Tx { return wrapTyped(tx) }
+
+func wrapTyped(tx pgx.Tx) *typedTx {
+	own, _ := tx.(*storeTx)
+	return &typedTx{raw: own}
 }
 
-// typedTx is Tx over a pgx transaction of this layer, or, unrecognized, over a raw transaction
-// FromRaw was given that this layer did not open, which refuses every statement and savepoint.
-// wrote is nil unless the caller counts write transactions that sent no write statement.
-// Savepoints share the outer transaction's tracker.
-type typedTx struct {
-	raw          pgx.Tx
-	readOnly     bool
-	unrecognized bool
-	wrote        *bool
-}
+// typedTx is the typed API over one transaction or savepoint of this layer. A nil raw refuses
+// every statement and savepoint because the layer cannot know the transaction's access mode.
+type typedTx struct{ raw *storeTx }
 
 func (t *typedTx) admit(kind Kind, refused error, what string) error {
 	writes := kind == KindWrite || kind == KindCopy
 	switch {
-	case t.unrecognized:
+	case t.raw == nil:
 		return ErrUnrecognizedRawTx
 	case refused != nil:
 		return refused
-	case t.readOnly && writes:
+	case t.raw.readOnly && writes:
 		return fmt.Errorf("%w: %s", ErrStatementClass, what)
 	}
-	if writes && t.wrote != nil {
-		*t.wrote = true
+	if writes && t.raw.writeTracker != nil {
+		*t.raw.writeTracker = true
 	}
 	return nil
 }
@@ -213,19 +211,19 @@ func (t *typedTx) CopyFrom(ctx context.Context, table Identifier, columns []stri
 }
 
 func (t *typedTx) Savepoint(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error {
-	if t.unrecognized {
+	if t.raw == nil {
 		return ErrUnrecognizedRawTx
 	}
 	return Savepoint(ctx, t.raw, func(ctx context.Context, savepoint pgx.Tx) error {
-		return fn(ctx, &typedTx{raw: savepoint, readOnly: t.readOnly, wrote: t.wrote})
+		return fn(ctx, wrapTyped(savepoint))
 	})
 }
 
-func (t *typedTx) ReadOnly() bool { return t.readOnly }
+func (t *typedTx) ReadOnly() bool { return t.raw != nil && t.raw.readOnly }
 
 func (t *typedTx) Xid() string {
-	if own, ok := t.raw.(*storeTx); ok && own != nil {
-		return own.xid
+	if t.raw != nil {
+		return t.raw.xid
 	}
 	return ""
 }

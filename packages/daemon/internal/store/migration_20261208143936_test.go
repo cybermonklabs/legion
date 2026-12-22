@@ -173,8 +173,8 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 // migrations above them that were never on main (notOnMainVersions), including the owner plan
 // selections and the tree fence that protects step_sign_offs. The step-run migration changes
 // step_starts in place, so each old row keeps its start and end commits, and record.Run reads them.
-// A rollback to main removes daemon recovery, then the fence, then the other migrations in
-// reverse order.
+// A rollback to main removes daemon recovery, the tree lock and scope changes, and the fence,
+// then rolls back owner-plan selection and the remaining migrations in reverse order.
 // The step-run way back folds step_starts to the latest run of each place and keeps its commits.
 // Both the second rollback and the roll forward preserve those commits. A rollback past the
 // step commits drops both columns; rolling forward again keeps the runs and claims but they
@@ -262,6 +262,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	recoveryWayBack := wayBackOf(t, daemonRecoveriesVersion, "the release with daemon recovery")
 	fenceWayBack := wayBackOf(t, treeFenceVersion, "the tree write fence")
 	execAll(t, store, recoveryWayBack)
+	rollBackC3TreeLocks(t, store)
 	for run := 1; run <= 2; run++ {
 		execAll(t, store, fenceWayBack)
 		execAll(t, store, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease),
@@ -285,6 +286,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
 
 	execAll(t, store, recoveryWayBack)
+	rollBackC3TreeLocks(t, store)
 	execAll(t, store, fenceWayBack)
 	execAll(t, store, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease))
 	execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease))

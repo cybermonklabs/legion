@@ -360,6 +360,23 @@ func (s *Postgres) OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, k
 	return row, true, nil
 }
 
+// StackedCarryReadWaiting locks a readable row of the same read until tx ends.
+// All the read's fields must match. Extra noncritical keys do not change its identity;
+// an unreadable row does not suppress a new read of this issue.
+func (s *Postgres) StackedCarryReadWaiting(ctx context.Context, tx pgx.Tx, issue string, read StackedCarryRead) (bool, error) {
+	payload, err := json.Marshal(read)
+	if err != nil {
+		return false, fmt.Errorf("encode the stacked carry read of %s: %w", issue, err)
+	}
+	const sameRead = `issue = $1 and kind = $2 and not coalesce(lease_token <> '' and lease_until > now(), false)
+		and payload @> $3::jsonb`
+	locked, err := outboxread.LockReadable(ctx, tx, sameRead, issue, string(OutboxKindStackedCarryRead), string(payload))
+	if err != nil {
+		return false, fmt.Errorf("read whether the stacked carry read of %s on %s waits to run: %w", issue, read.Base, err)
+	}
+	return len(locked.IDs) != 0, nil
+}
+
 // UnfinishedLanes is every lane of project's issues with a row still in the outbox — due, running,
 // backing off or held — by issue then lane: the lanes the runner starts. Each row's lane is its
 // effective lane (EffectiveLane), read here from its stored lane and its kind rather than mapped
@@ -722,6 +739,20 @@ func (s *Postgres) PendingStatusWrites(ctx context.Context, tx pgx.Tx, project s
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list pending Dispatch status writes: %w", err)
+	}
+	return pending, nil
+}
+
+// PendingStatusWritesOf reads only the unfinished Dispatch status writes of issue, oldest first.
+func (s *Postgres) PendingStatusWritesOf(ctx context.Context, tx pgx.Tx, issue string) ([]OutboxRow, error) {
+	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
+		where kind = '`+string(OutboxKindDispatchStatus)+`' and issue = $1 order by id`, issue)
+	if err != nil {
+		return nil, fmt.Errorf("list pending Dispatch status writes of %s: %w", issue, err)
+	}
+	pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (OutboxRow, error) { return scanOutbox(row) })
+	if err != nil {
+		return nil, fmt.Errorf("read pending Dispatch status writes of %s: %w", issue, err)
 	}
 	return pending, nil
 }

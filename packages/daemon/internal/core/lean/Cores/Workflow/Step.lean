@@ -645,7 +645,8 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := endingOf st.s t step.phase row entry
     st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+                         verdict := row.verdict, summary := row.summary, body := row.report,
+                         record := row.record } ended worked
   return st
 
 /-- Go's loop in `settleAttestations`: the whole pass again, at most `fuel` passes, returning early when a pass changes
@@ -734,7 +735,7 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
         let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
         st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                        head := row.commit, verdict := row.verdict, summary := row.summary,
-                                       body := row.report } ended worked (mainHead t pr)
+                                       body := row.report, record := row.record } ended worked (mainHead t pr)
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
           (endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
@@ -745,7 +746,8 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
       let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                           verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+                           verdict := row.verdict, summary := row.summary, body := row.report,
+                           record := row.record } ended worked
   else if p.tells && pr.state == PullRequestOpen then
     st := tellPullRequestAtAnotherHead st t row.commit pr
   return (st.s, st.effects)
@@ -926,7 +928,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if !takes then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+                             record := row.record }
   if lateReview then
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row
@@ -1112,7 +1115,7 @@ def lastReport (s : State) (t : Task) : Handoff :=
     let (word, writer) := handoffOf step.phase
     let word := if writer != step.role then "" else word
     { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-      verdict := row.verdict, summary := row.summary, body := row.report }
+      verdict := row.verdict, summary := row.summary, body := row.report, record := row.record }
 
 /-- Go's `releaseHeldRetro` (`settle.go`). -/
 def releaseHeldRetro (st : Stepping) : Stepping := Id.run do

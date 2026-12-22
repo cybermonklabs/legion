@@ -772,7 +772,7 @@ func (r *podUpdateRig) recordsItsPullRequest(state record.PullRequestState) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutPullRequest(r.ctx, tx, record.PullRequest{State: state, Issue: podUpdateIssue,
-			Repo: "acme/widgets", Number: 42, Branch: "legion/" + podUpdateIssue, HeadSHA: "head", Failing: []string{}})
+			Repo: "acme/widgets", Number: 42, Branch: "legion/" + podUpdateIssue, HeadSHA: "head", Failing: []string{}}, record.PullRequestWritePut)
 	}); err != nil {
 		r.t.Fatalf("record the pull request of %s as %s: %v", podUpdateIssue, state, err)
 	}

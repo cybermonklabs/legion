@@ -99,7 +99,7 @@ func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 					if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, "default")); err != nil {
 						return err
 					}
-					return records.PutPullRequest(ctx, tx, openOn(86, "legion/"+key, head))
+					return records.PutPullRequest(ctx, tx, openOn(86, "legion/"+key, head), record.PullRequestWritePut)
 				}); err != nil {
 					t.Fatal(err)
 				}

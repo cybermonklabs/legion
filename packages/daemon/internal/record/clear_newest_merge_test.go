@@ -83,9 +83,9 @@ func TestAClearKeepsTheNewestMergeOfTheSetAsTheSnapshot(t *testing.T) {
 							t.Fatalf("seed the snapshot %+v = %t, %v; want it written", *tc.snapshot, written, err)
 						}
 					}
-					must(t, records.PutPullRequest(ctx, tx, own))
+					must(t, records.PutPullRequest(ctx, tx, own, PullRequestWritePut))
 					if tc.other != nil {
-						must(t, records.PutPullRequest(ctx, tx, *tc.other))
+						must(t, records.PutPullRequest(ctx, tx, *tc.other, PullRequestWritePut))
 					}
 					if tc.linked {
 						must(t, records.ReplacePullRequestLinks(ctx, tx, key, []PullRequestLink{{Repo: tc.other.Repo, Number: tc.other.Number}}))

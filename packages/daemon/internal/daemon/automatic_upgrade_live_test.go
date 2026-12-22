@@ -544,7 +544,7 @@ func (r *upgradeRun) seed(s *upgradeStep) {
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{
 			State: record.PullRequestOpen, Issue: r.issue, Repo: upgradeRepository.String(), Number: 1, Branch: claim.IssueBranch(r.issue),
 			HeadSHA: head, Base: r.origin.branch, Failing: []string{},
-		}); err != nil {
+		}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		if err := proof.admit(ctx, tx, r.issue); err != nil {

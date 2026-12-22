@@ -13,16 +13,13 @@ var statementKinds = []string{"SelectStmt", "InsertStmt", "UpdateStmt", "DeleteS
 // scope is what a query level sees from around it: the names it reads a bound value by beside $n
 // (parameters), the relations of the levels that hold it, innermost level first, which a
 // correlated reference reads, the WITH queries in scope, the functions whose bodies hold the
-// statement (expanded, so a function that calls itself ends), and whether an unkeyed read of tree
-// state counts (reads): it does under a top-level SELECT, and not under a write, which the write
-// fence holds.
+// statement (expanded, so a function that calls itself ends).
 type scope struct {
 	s        *schema
 	params   parameters
 	outer    [][]*relation
 	ctes     map[string]judged
 	expanded []string
-	reads    bool
 }
 
 // relation is one relation a query level reads: a table, a WITH query, a subquery or the rows of a
@@ -82,16 +79,16 @@ func (left judged) union(right judged) judged {
 	return j
 }
 
-// judgeStatement judges node, a statement as the parse tree wraps it, in sc: a SELECT, an INSERT,
-// an UPDATE or a DELETE as a query level, and any other statement for the functions it calls.
-func judgeStatement(node map[string]any, sc *scope) (judged, error) {
+// judgeStatement judges node, a statement as the parse tree wraps it. ReadTarget tells a WITH
+// mutation that its enclosing SELECT also reads its returned rows.
+func judgeStatement(node map[string]any, sc *scope, readTarget bool) (judged, error) {
 	for kind, value := range node {
 		inner := asMap(value)
 		switch kind {
 		case "SelectStmt":
 			return judgeQuery(inner, sc)
 		case "InsertStmt", "UpdateStmt", "DeleteStmt", "MergeStmt":
-			return judgeWrite(kind, inner, sc)
+			return judgeWrite(kind, inner, sc, readTarget)
 		}
 	}
 	read, err := (&level{sc: sc}).walk(node)
@@ -101,12 +98,12 @@ func judgeStatement(node map[string]any, sc *scope) (judged, error) {
 // withQueries is sc with the WITH queries of node's WITH clause, each judged on its own as a query
 // level in the scope of the ones before it, and whether one of them reads tree state
 // project-wide. A recursive WITH that reads a table of tree state reads it project-wide.
-func withQueries(node map[string]any, sc *scope) (*scope, bool, error) {
+func withQueries(node map[string]any, sc *scope, readTarget bool) (*scope, bool, error) {
 	with := asMap(node["withClause"])
 	if with == nil {
 		return sc, false, nil
 	}
-	if with["recursive"] == true && sc.reads && namesTable(node, sc.s.tables) {
+	if with["recursive"] == true && namesTable(with, sc.s.tables) {
 		return sc, true, nil
 	}
 	inner := *sc
@@ -116,7 +113,7 @@ func withQueries(node map[string]any, sc *scope) (*scope, bool, error) {
 	}
 	for _, query := range asList(with["ctes"]) {
 		common := asMap(asMap(query)["CommonTableExpr"])
-		j, err := judgeStatement(asMap(common["ctequery"]), &inner)
+		j, err := judgeStatement(asMap(common["ctequery"]), &inner, readTarget)
 		if err != nil || j.read {
 			return sc, j.read, err
 		}
@@ -130,7 +127,7 @@ func withQueries(node map[string]any, sc *scope) (*scope, bool, error) {
 // judgeQuery judges node, a SELECT: each part of a set operation on its own, and otherwise one
 // query level, whose relations each must be keyed.
 func judgeQuery(node map[string]any, sc *scope) (judged, error) {
-	sc, read, err := withQueries(node, sc)
+	sc, read, err := withQueries(node, sc, true)
 	if err != nil || read {
 		return judged{read: read}, err
 	}
@@ -151,21 +148,24 @@ func judgeQuery(node map[string]any, sc *scope) (judged, error) {
 	return lv.judge(node, quals, node["targetList"], node["valuesLists"])
 }
 
-// judgeWrite judges node, an INSERT, an UPDATE, a DELETE or a MERGE (kind): an UPDATE's or a
-// DELETE's table is a relation of the level, with the relations of its FROM or USING, keyed by its
-// WHERE; an INSERT reads no row of its table, and its SELECT is a query level of its own.
-func judgeWrite(kind string, node map[string]any, sc *scope) (judged, error) {
-	sc, read, err := withQueries(node, sc)
+// judgeWrite counts the independent sources of a mutation. Its target stays in scope for key
+// inference, but only a surrounding SELECT makes the rows a WITH mutation returns a read.
+func judgeWrite(kind string, node map[string]any, sc *scope, readTarget bool) (judged, error) {
+	sc, read, err := withQueries(node, sc, readTarget)
 	if err != nil || read {
 		return judged{read: read}, err
 	}
 	lv := &level{sc: sc.withParams(levelParameters(node, sc.params, sc.s.functions))}
 	var quals []qual
-	if kind == "UpdateStmt" || kind == "DeleteStmt" {
+	if kind != "InsertStmt" {
 		if target := asMap(node["relation"]); target != nil {
-			lv.relations = append(lv.relations, lv.table(target))
+			relation := lv.table(target)
+			relation.tree = readTarget && len(asList(node["returningList"])) != 0 && relation.tree
+			lv.relations = append(lv.relations, relation)
 		}
 		quals = append(lv.collect(node["fromClause"]), lv.collect(node["usingClause"])...)
+		// MERGE can act on unmatched source rows, so its ON clause cannot bind that source.
+		quals = append(quals, lv.collect(node["sourceRelation"])...)
 		quals = append(quals, qual{expr: node["whereClause"], targets: slices.Clone(lv.relations)})
 	}
 	return lv.judge(node, quals, node["returningList"], nil)
@@ -193,8 +193,8 @@ func (lv *level) inner() *scope {
 }
 
 // judge is the verdict of the level once quals key its relations: a read where a table of tree
-// state stays unkeyed (and reads count), where a query inside the level reads, or where a function
-// it calls reads; and otherwise its outputs, the expressions of targets or the rows of values.
+// state stays unkeyed, where a query inside the level reads, or where a function it calls reads;
+// and otherwise its outputs, the expressions of targets or the rows of values.
 func (lv *level) judge(node map[string]any, quals []qual, targets, values any) (judged, error) {
 	lv.key(quals)
 	if slices.ContainsFunc(lv.relations, func(r *relation) bool { return r.read }) {
@@ -204,7 +204,7 @@ func (lv *level) judge(node map[string]any, quals []qual, targets, values any) (
 	for _, r := range lv.relations {
 		if !r.keyed {
 			j.bounded = false
-			if r.tree && lv.sc.reads {
+			if r.tree {
 				return judged{read: true}, nil
 			}
 		}
@@ -299,7 +299,7 @@ func (lv *level) table(table map[string]any) *relation {
 func (lv *level) subquery(sub map[string]any) *relation {
 	name, columns, known := fromColumns(map[string]any{"RangeSubselect": sub}, lv.sc.s, lv.withQuery)
 	judge := func(sc *scope, query map[string]any) *relation {
-		j, err := judgeStatement(query, sc)
+		j, err := judgeStatement(query, sc, false)
 		r := queryRelation(name, columns, known, j)
 		if r.read = j.read || err != nil; r.read {
 			r.known = false
@@ -408,7 +408,7 @@ func (lv *level) walk(node any) (bool, error) {
 			case key == "withClause" || key == "RangeSubselect":
 				continue
 			case inner != nil && slices.Contains(statementKinds, key):
-				if j, err := judgeStatement(map[string]any{key: inner}, lv.inner()); j.read || err != nil {
+				if j, err := judgeStatement(map[string]any{key: inner}, lv.inner(), false); j.read || err != nil {
 					return j.read, err
 				}
 				continue

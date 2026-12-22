@@ -88,14 +88,13 @@ const dequeueRetry = 20 * time.Millisecond
 // Envoy's listener is dequeueListener, which answers that no live session holds a merger's topic
 // (the 404 notify reads as ErrNoHolder), and counts each such refusal, until the test says the
 // merger's session holds it. The project sets `production_check: off` (workflowConfig's project
-// names no check), so the close of cases 2, 18, 19 and 20 opens no check and wakes no role.
+// names no check), so the close of cases 2, 17, 18 and 19 opens no check and wakes no role.
 //
-// A merger is a claim stored suspended by the daemon before the boot, its session kept. The boot's
-// resume by rule starts each such merger of an issue in merging whose tree runs (workflow's
-// booted), and the merger's start waits while its tree's design gate is closed or what changed in
-// the approved design is unrecorded (the outbox's mergerWaitsForTheDesignGate); a lingering tree's
-// merger stays suspended. So every resume of a merger here is the boot's, and the rig waits for
-// each before any case runs (dequeueRig.boot): a removal starts no launch of its own
+// A merger starts queued with its session kept. At boot, workflow's resume by rule starts
+// mergers of issues in merging whose trees still run, unless the design gate is closed or the
+// changes to the approved design are unrecorded (mergerWaitsForTheDesignGate). A lingering
+// tree's merger stays queued. Every resume this test expects comes from the boot, and the rig waits
+// for each before any case runs (dequeueRig.boot): a removal starts no launch of its own
 // (resumedByBootOnly). Admission's slot repair and the entry sweep start a claim only when it
 // stands behind the entry its phases row names (admit's owedEntryRoles, workflow.OwedEntry), and no
 // case of this test writes a phase row, so every role here stands at entry 0 and was given
@@ -152,10 +151,10 @@ const dequeueRetry = 20 * time.Millisecond
 //     session told nothing while the gate is closed, and once the test opens the gate, with what
 //     changed in the version it approves recorded, the merger is resumed and told once.
 //  9. The issue's tree lingers: its root has closed, and a linger leaves every member where it
-//     stood, so the issue still stands in merging, but the close suspended the tree's merger, and
-//     the workflow no longer works the phase. An issue that is its own root leaves merging when that
-//     root closes, so this case's issue is a member of a second root that is done and lingers. The
-//     removal reads nothing, owes nothing, publishes nothing and starts no launch.
+//     stood. The issue still stands in merging, but the workflow no longer works the phase.
+//     An issue that is its own root leaves merging when that root closes, so this case's issue
+//     is a member of a second root that is done and lingers.
+//     The removal reads nothing, owes nothing, publishes nothing and starts no launch.
 //  10. The record does not show the pull request open: the same holds. The record shows it closed
 //     only after the boot, since the boot's start read reads every issue whose pull request the
 //     record shows open, and the boot waits for that read.
@@ -214,6 +213,15 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	closedFirst := rig.seed(t, phase.Merging, supervise.StateQueued, false)
 	rig.oweNews(t, owed)
 	rig.boot(t)
+	checkRemovalLog := func(t *testing.T, issue dequeueIssue, msg, reason string, merging bool, reads float64) {
+		t.Helper()
+		lines := rig.logged(t, msg, issue.key)
+		if len(lines) != 1 || lines[0]["reason"] != reason || lines[0]["merging_at_head"] != merging ||
+			lines[0]["merge_queue_reads"] != reads {
+			t.Fatalf("%s: removal lines %v, want one with reason %q, merging_at_head %t and merge_queue_reads %g",
+				issue.key, lines, reason, merging, reads)
+		}
+	}
 
 	t.Run("a merger the boot resumed is told once its session holds the role", func(t *testing.T) {
 		issue := resumed
@@ -230,6 +238,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		})
 		rig.told(t, issue, false)
 		rig.readsWere(t, issue, reads, 1)
+		checkRemovalLog(t, issue, dequeueReadQueued, "CI_FAILURE", true, 1)
 		rig.resumedByBootOnly(t, issue)
 		if stands := rig.phase(t, issue.key); stands != phase.Merging {
 			t.Fatalf("%s stands in %s after the removal, want %s: the merger decides what a removal means, and the daemon moves no phase for it",
@@ -402,7 +411,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 					return err
 				}
 				pr.Number += 1000
-				return rig.records.PutPullRequest(ctx, tx, *pr)
+				return rig.records.PutPullRequest(ctx, tx, *pr, record.PullRequestWritePut)
 			}); err != nil {
 				t.Fatalf("replace %s's pull request with another: %v", issue.key, err)
 			}
@@ -436,6 +445,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		if queued := rig.logged(t, dequeueReadQueued, issue.key); len(queued) != 0 {
 			t.Fatalf("the workflow queued the read %v, want none: GitHub's reason says the pull request merged", queued)
 		}
+		checkRemovalLog(t, issue, dequeueByMerge, "MERGE", true, 0)
 		if written := outboxWrites(t, rig.pool, issue.key, record.OutboxKindMergeQueueRead); written != 0 {
 			t.Fatalf("%d merge-queue read rows of %s were written, want none", written, issue.key)
 		}
@@ -467,6 +477,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		if taken := rig.logged(t, dequeueMergeTaken, issue.key); len(taken) != 1 {
 			t.Fatalf("the workflow logged %v for the removal, want one line that it applied the merge the event reports", taken)
 		}
+		checkRemovalLog(t, issue, dequeueMergeTaken, "MERGE", true, 0)
 		if written := outboxWrites(t, rig.pool, issue.key, record.OutboxKindMergeQueueRead); written != 0 {
 			t.Fatalf("%d merge-queue read rows of %s were written, want none", written, issue.key)
 		}
@@ -510,6 +521,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.await(t, "the workflow's drop of the removal", func() bool {
 			return len(rig.logged(t, dequeueReadDropped, issue.key)) == 1
 		})
+		checkRemovalLog(t, issue, dequeueReadDropped, "MERGE", false, 0)
 		if applied := rig.logged(t, dequeueMergeTaken, issue.key); len(applied) != 0 {
 			t.Fatalf("the workflow applied the removal's merge %v after the closed, want nothing applied", applied)
 		}
@@ -621,11 +633,10 @@ func newDequeueRig(t *testing.T) *dequeueRig {
 // the slot row seedWorkflowTree writes for every root (which admission's first pass releases for
 // an issue in accepting, retro or merging: record.KeepsSlot), its lifecycle open under the
 // workflow, on an open pull request GitHub last read mergeable and clean at the issue's head on
-// main, so the boot's start read applies nothing. Its merger's claim stands in merger, where a
-// suspended claim is the daemon's, its session kept, which the boot's resume by rule starts in
-// merging unless the closed gate holds its start. An issue in implementing has its implementer
-// suspended too. No phase row is written, so no role of the issue is behind its entry and the
-// slot repair starts no worker of it (workflow.OwedEntry).
+// main, so the boot's start read applies nothing. A queued merger keeps its session, and the
+// boot's resume by rule starts it in merging unless the design gate holds its start. An issue in
+// implementing has its implementer queued too. No phase row is written, so no role of the issue
+// is behind its entry and the slot repair starts no worker of it (workflow.OwedEntry).
 // gateClosed records the root's design gate closed by a newer version of its spec than the one
 // approved, and the merger's phase as having taken that approved version, as the upgrade's seed
 // or the phase's entry records it (design_news_told).
@@ -643,7 +654,7 @@ func (r *dequeueRig) seed(t *testing.T, stands phase.Phase, merger supervise.Cla
 	}
 	seedWorkflowTree(t, r.cfg.PostgresDSN, r.project, startedAgainIssue(r.cfg, key, key, stands), claims...)
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutPullRequest(ctx, tx, openPullRequest(issue)); err != nil {
+		if err := r.records.PutPullRequest(ctx, tx, openPullRequest(issue), record.PullRequestWritePut); err != nil {
 			return err
 		}
 		if !gateClosed {
@@ -662,11 +673,10 @@ func (r *dequeueRig) seed(t *testing.T, stands phase.Phase, merger supervise.Cla
 	return r.track(issue)
 }
 
-// seedUnderSecondRoot records, before the boot, one case's issue in merging as a member of a tree
-// whose root is another issue. The member carries what seed gives an issue: its suspended merger,
-// bound to the root's lifecycle, and the open pull request seed records. lingering records the
-// root closed and lingering already (closedAndLingering); otherwise the root stands open in merging
-// until a case closes it (closeTree).
+// seedUnderSecondRoot records an issue in merging as a member of a tree whose root is another
+// issue. The member has a queued merger bound to the root's lifecycle, and an open pull request.
+// If lingering is true, the root starts closed and lingering. Otherwise it stays open in
+// merging until a case closes it (closeTree).
 func (r *dequeueRig) seedUnderSecondRoot(t *testing.T, lingering bool) dequeueIssue {
 	t.Helper()
 	index := len(r.issues) + 1
@@ -686,7 +696,7 @@ func (r *dequeueRig) seedUnderSecondRoot(t *testing.T, lingering bool) dequeueIs
 	seedWorkflowTree(t, r.cfg.PostgresDSN, r.project, root, merger)
 	putOutboxIssue(t, r.pool, r.records, startedAgainIssue(r.cfg, key, rootKey, phase.Merging))
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPullRequest(context.Background(), tx, openPullRequest(issue))
+		return r.records.PutPullRequest(context.Background(), tx, openPullRequest(issue), record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record the pull request of %s: %v", key, err)
 	}
@@ -794,7 +804,7 @@ func (r *dequeueRig) recordPullRequest(t *testing.T, issue dequeueIssue, change 
 			return fmt.Errorf("the record holds no pull request for %s", issue.key)
 		}
 		change(pr)
-		return r.records.PutPullRequest(ctx, tx, *pr)
+		return r.records.PutPullRequest(ctx, tx, *pr, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record the pull request of %s: %v", issue.key, err)
 	}
@@ -813,8 +823,7 @@ func (r *dequeueRig) leaveWorkflow(t *testing.T, issue dequeueIssue) {
 	putOutboxIssue(t, r.pool, r.records, *recorded)
 }
 
-// claim is role's claim on key standing in state, which for a suspended claim is the idle
-// release's: suspended by `released`, with the session it ran in kept.
+// claim is role's claim on key in state, with its existing session kept.
 func (r *dequeueRig) claim(t *testing.T, key string, role claim.Role, state supervise.ClaimState) supervise.Claim {
 	t.Helper()
 	token, err := claim.NewToken(r.project, key, role)
@@ -823,8 +832,6 @@ func (r *dequeueRig) claim(t *testing.T, key string, role claim.Role, state supe
 	}
 	held := supervise.Claim{Token: token, Project: r.project, Tree: key, Issue: key, Role: role, Generation: 1, ServingGeneration: 1,
 		State: state, Session: "ses_" + string(role) + "_" + key, SessionFile: filepath.Join(r.cfg.StateDir, key+"-"+string(role)+".jsonl")}
-	if state == supervise.StateQueued {
-	}
 	return held
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // prName names a pull request with its repository, since an issue's set spans repositories.
@@ -60,6 +61,9 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 			return false, err
 		}
 		if held != nil {
+			if err := treelock.ProjectReadOfIssues(ctx, tx, held.Issue); err != nil {
+				return false, err
+			}
 			moved = append(moved, *held)
 		}
 	}
@@ -121,9 +125,19 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 // a link or a fact carries and then under the other name of its configured pair (ghrepo.Under), as
 // linkedRow reads the row (record.Store.PullRequestLinkOf), nil for none.
 func (e *Engine) linkOf(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequestLink, error) {
-	return ghrepo.Under(e.cfg.RepositoryRenames, repo, func(name string) (*record.PullRequestLink, error) {
+	link, err := ghrepo.Under(e.cfg.RepositoryRenames, repo, func(name string) (*record.PullRequestLink, error) {
 		return e.store.PullRequestLinkOf(ctx, tx, name, number)
 	})
+	if err != nil || link == nil {
+		return link, err
+	}
+	if treelock.NoTree(ctx) {
+		return nil, treelock.ErrConditionFailed
+	}
+	if err := treelock.ProjectReadOfIssues(ctx, tx, link.Issue); err != nil {
+		return nil, err
+	}
+	return link, nil
 }
 
 // readUnrecordedLink queues the read of the link of pull request number of repo
@@ -148,6 +162,9 @@ func (e *Engine) readUnrecordedLink(ctx context.Context, tx pgx.Tx, repo string,
 	row, err := linkedRow(ctx, e.store, e.cfg.RepositoryRenames, tx, repo, number)
 	if err != nil || row != nil {
 		return err
+	}
+	if treelock.NoTree(ctx) {
+		return treelock.ErrConditionFailed
 	}
 	e.logOnCommit(ctx, "workflow: a linked pull request the record holds no row of yet is reported "+what+", and its link is read again",
 		"issue", link.Issue, "pullRequest", prName(link.Repo, link.Number))

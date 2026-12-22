@@ -31,6 +31,7 @@ func TestMain(m *testing.M) {
 }
 
 const (
+	fenceProject = "TEST"
 	fenceIssueA  = "TEST-1"
 	fenceIssueB  = "TEST-2"
 	fenceChildA  = "TEST-3"
@@ -52,6 +53,7 @@ func TestALockReadableStatementInAFencedTransactionTouchesOnlyHeldTrees(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			st := testpg.CloneStore(t, "outbox_fence")
+			st.Pool().UseProject(fenceProject)
 			if st.Pool().Config().MaxConns < 2 {
 				t.Fatal("the fence test needs two database connections, one for each tree")
 			}
@@ -60,7 +62,7 @@ func TestALockReadableStatementInAFencedTransactionTouchesOnlyHeldTrees(t *testi
 				values ($1, $1, $4, 'tree A', 'implementing', 1, 'in_progress', 'A', 1),
 				       ($2, $2, $4, 'tree B', 'implementing', 1, 'in_progress', 'B', 1),
 				       ($3, $1, $4, 'in tree A', 'implementing', 1, 'in_progress', 'C', 1)`,
-				fenceIssueA, fenceIssueB, fenceChildA, testpg.Project); err != nil {
+				fenceIssueA, fenceIssueB, fenceChildA, fenceProject); err != nil {
 				t.Fatal(err)
 			}
 			a := plantFencedOutboxRow(t, st, tc, fenceIssueA, now, false)
@@ -148,8 +150,8 @@ func requireOutboxFenceB(ctx context.Context, tx pgx.Tx) error {
 	if err := tx.QueryRow(ctx, `select coalesce(current_setting('legion.fence', true), '')`).Scan(&fence); err != nil {
 		return err
 	}
-	if fence != "trees:"+fenceIssueB {
-		return fmt.Errorf("transaction fence = %q, want only B (no exclusive retry)", fence)
+	if want := "trees:" + fenceIssueB + ";issues:;project:" + fenceProject; fence != want {
+		return fmt.Errorf("transaction fence = %q, want %q (only B, no exclusive retry)", fence, want)
 	}
 	return nil
 }
@@ -215,8 +217,9 @@ type fencedOutboxWriter struct {
 
 // The operations that run outside tree scope are not called here:
 // countIntakeGiveUp, EnqueueGatedSteps, EnqueueProjectController,
-// FinishStateRows, MarkPauseHeldRows, Resume, ExpeditePauseStops and DropEndedCorePoints.
+// FinishStateRows, MarkPauseHeldRows, Resume and ExpeditePauseStops.
 // RenameIssueRepository and CancelIssueRelease take the exclusive barrier.
+// TestAnEndedObligationDropsOnlyItsReadableUnleasedPoints in workflowcore checks DropEndedCorePoints.
 func fencedOutboxWriters() []fencedOutboxWriter {
 	records := record.NewStore()
 	start := func(issue string) record.OutboxPayload {
@@ -334,7 +337,7 @@ func fencedOutboxWriters() []fencedOutboxWriter {
 		{name: "EnqueueRoleHolders", due: time.Hour, payload: func(issue string) record.OutboxPayload {
 			return record.RoleHoldersPublish{Issue: issue}
 		}, run: func(ctx context.Context, tx pgx.Tx, row record.OutboxRow, now time.Time) error {
-			_, err := store.EnqueueRoleHolders(ctx, tx, testpg.Project, row.Issue, now)
+			_, err := store.EnqueueRoleHolders(ctx, tx, fenceProject, row.Issue, now)
 			return err
 		}},
 		{name: "EnqueueGatewayClass", due: time.Hour, leased: true, payload: func(issue string) record.OutboxPayload {

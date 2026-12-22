@@ -450,7 +450,7 @@ func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stor
 func (c Core) tree(ctx context.Context, tx pgx.Tx, issue record.Issue, s *workflow.State) error {
 	open, err := c.flow.ChildrenOpen(ctx, tx, issue)
 	if err != nil {
-		return err
+		return fmt.Errorf("read open Dispatch children of %s: %w", issue.Key, err)
 	}
 	for _, child := range open {
 		s.OpenChildren = append(s.OpenChildren, workflow.OpenChild{Key: child.Key, Status: child.Status, Cycle: child.Cycle})
@@ -465,7 +465,7 @@ func (c Core) tree(ctx context.Context, tx pgx.Tx, issue record.Issue, s *workfl
 	}
 	resting, err := record.RestingRoots(ctx, tx, c.store, issue.Key)
 	if err != nil {
-		return err
+		return fmt.Errorf("read roots resting on %s: %w", issue.Key, err)
 	}
 	for _, root := range resting {
 		s.Resting = append(s.Resting, workflow.RestingRoot{Key: root.Key, Steps: record.StepNames(root.Steps), Phase: workflow.Phase(root.Phase)})

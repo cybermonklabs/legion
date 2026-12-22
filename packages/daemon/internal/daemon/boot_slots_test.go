@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -151,7 +150,7 @@ func TestASecondBootOnTheSameStoreLeavesEverySlotStartAndPlaceAsItWas(t *testing
 	if _, err := st.AdmitClaim(ctx, supervise.Claim{Token: implementer, Project: project, Tree: root, Issue: child,
 		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateQueued,
 		Session: "ses_implementer", SessionFile: "/dev/null"}); err != nil {
-		t.Fatalf("record the suspended implementer: %v", err)
+		t.Fatalf("record the queued implementer: %v", err)
 	}
 
 	// One slot, which the root's architect holds while it writes the spec, so the child's resume
@@ -235,17 +234,21 @@ func preReleaseStore(t *testing.T) *store.Store {
 
 // treeFenceMigration is the write fence, which gives a trigger to every table of tree state, so it
 // names every table a migration before it creates (dispatchValueSequencesMigration's
-// dispatch_issue_refills among them). storeWithholding withholds the fence and daemon recovery,
-// which uses it, beside any version it withholds. Store.Migrate applies them in version order.
+// dispatch_issue_refills among them).
 const treeFenceMigration = 20261222035058
 
-const daemonRecoveriesMigration = 20261222053042
+// These migrations run after the fence. The tree lock changes replace fence triggers, and
+// daemon recovery uses the fence function on its own table.
+const (
+	treeScopeHeadsMigration   = 20261222045321
+	treeLocksMigration        = 20261222045352
+	daemonRecoveriesMigration = 20261222053042
+)
 
-// storeWithholding is a database of the test's own, named after database, carrying every embedded
-// migration but versions, the tree fence and daemon recovery where it withholds any, each applied as
-// Store.Migrate applies it (applyMigrationsByHand), so a later Store.Migrate, the test's own or a
-// booting daemon's, applies the versions it withholds. It answers the store, for the test's seeds
-// and reads, and its URL, for a daemon's configuration.
+// storeWithholding opens a database with every embedded migration applied as Store.Migrate
+// applies it (applyMigrationsByHand), except the requested versions. When it withholds any,
+// it also leaves the fence, the tree scope and lock changes, and daemon recovery for the upgrade.
+// It returns the store for seeds and reads and its URL for a daemon's configuration.
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, database)
@@ -259,7 +262,7 @@ func storeWithholding(t *testing.T, database string, versions ...int) (*store.St
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	if len(versions) > 0 {
-		versions = append(slices.Clone(versions), treeFenceMigration, daemonRecoveriesMigration)
+		versions = append(slices.Clone(versions), treeFenceMigration, treeScopeHeadsMigration, treeLocksMigration, daemonRecoveriesMigration)
 	}
 	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(migration migrations.Migration) bool {
 		return slices.Contains(versions, migration.Version)
@@ -348,19 +351,23 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 		if _, err := tx.Exec(ctx, `update issues set linger_until = $2 where key = $1`, lingering, lingers); err != nil {
 			return err
 		}
+		// Seed the slots in the old columns: PutSlot now also writes recovery_restart.
 		for index, root := range []string{spec, running, lingering} {
-			if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: index, AdmittedAt: time.Now().UTC()}); err != nil {
+			if _, err := tx.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, $2, $3)`, root, index, time.Now().UTC()); err != nil {
+				return err
+			}
+		}
+		// The lifecycles of the three trees, as the pre-release daemon opened them: this release's
+		// OpenTreeLifecycle takes the tree locks of treeLocksMigration, which this store does not
+		// hold until the boot's Migrate.
+		for _, root := range []string{spec, running, lingering} {
+			if _, err := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, project, root); err != nil {
 				return err
 			}
 		}
 		return nil
 	}); err != nil {
 		t.Fatalf("seed the pre-release records: %v", err)
-	}
-	for _, root := range []string{spec, running, lingering} {
-		if _, err := st.OpenTreeLifecycle(ctx, project, root, treelifecycle.AuthorityWorkflow); err != nil {
-			t.Fatalf("open the lifecycle of %s: %v", root, err)
-		}
 	}
 
 	if _, err := st.Migrate(ctx); err != nil {

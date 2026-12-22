@@ -51,7 +51,8 @@ func TestTheMigrationLeavesAGateThatNeverOpenedUnopened(t *testing.T) {
 			values ($1, 'spec', 1, null)`, root); err != nil {
 			return err
 		}
-		return records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Now().UTC()})
+		_, err := tx.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, $2)`, root, time.Now().UTC())
+		return err
 	}); err != nil {
 		t.Fatalf("seed the pre-release records: %v", err)
 	}

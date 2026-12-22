@@ -54,7 +54,7 @@ func askedTaskPullRequests(t *testing.T, tx pgx.Tx, bMerges bool) (PullRequest, 
 			State: PullRequestOpen, Number: 42 + 3*i, HeadSHA: "head-" + task.Task,
 			MergeForward: &MergeForward{Head: "head-" + task.Task, Base: "main", Phase: phase.Step,
 				Role: claim.RoleImplementer, Why: ConflictCheckNotGreen}}
-		must(t, records.PutPullRequest(ctx, tx, pr))
+		must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 		read, err := records.PullRequestOfTask(ctx, tx, id)
 		must(t, err)
 		if read == nil || read.Task != task.Task || read.Branch != branch {
@@ -105,20 +105,6 @@ func TestAMergeForwardHoldOfOneTaskAtStepReachesThatTasksRoleAlone(t *testing.T)
 	if worker := issue.RunWorkerAt(runs, "c", phase.Step); worker != "" {
 		t.Errorf("task c, which runs no step, names worker %q", worker)
 	}
-}
-
-// taskRowsStore is a Store whose Phases answers no row and whose TaskPullRequestRows answers prs,
-// the rows of each task's pull request. Every other method is the embedded store's, nil here: a
-// reader that calls one fails the test.
-type taskRowsStore struct {
-	phaseRowsStore
-	prs []PullRequest
-}
-
-func (taskRowsStore) Phases(context.Context, pgx.Tx, string) ([]PhaseRow, error) { return nil, nil }
-
-func (s taskRowsStore) TaskPullRequestRows(context.Context, pgx.Tx, string) ([]PullRequest, error) {
-	return s.prs, nil
 }
 
 // Each run's own pull request determines its merge-forward hold, not the issue's merging task's
@@ -187,7 +173,7 @@ func TestTheMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T) {
 			must(t, err)
 			first := PullRequest{Issue: issue.Key, Repo: issue.Repo, Branch: branch, Number: 41,
 				Base: "feature/widget", HeadSHA: "head-41", State: PullRequestOpen, Failing: []string{}}
-			must(t, records.PutPullRequest(ctx, tx, first))
+			must(t, records.PutPullRequest(ctx, tx, first, PullRequestWritePut))
 			const token claim.Token = "legion-legion-legion-208-merger"
 			if ran {
 				start := runStart(place.StepPlace("a"), token, planGivenAt)
@@ -198,7 +184,7 @@ func TestTheMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T) {
 			}
 			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: issue.Repo, Branch: branch,
 				Number: 42, Base: issue.DefaultBranch, HeadSHA: "head-42", MergeSHA: "merge-42",
-				State: PullRequestMerged, MergedAt: planGivenAt, Failing: []string{}}))
+				State: PullRequestMerged, MergedAt: planGivenAt, Failing: []string{}}, PullRequestWritePut))
 			ranked, err := records.MergePullRequestRow(ctx, tx, issue.Key)
 			must(t, err)
 			if ranked == nil || ranked.Number != 42 || !MergedInMerging(ranked, phase.Merging) {
@@ -217,7 +203,7 @@ func TestTheMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T) {
 				t.Fatalf("the run-owned pull request reads merged %t, want %t", got, !ran)
 			}
 			first.State, first.MergeSHA, first.MergedAt = PullRequestMerged, "merge-41", planGivenAt
-			must(t, records.PutPullRequest(ctx, tx, first))
+			must(t, records.PutPullRequest(ctx, tx, first, PullRequestWritePut))
 			own, err = records.MergeRunPullRequestRow(ctx, tx, issue.Key)
 			must(t, err)
 			if !MergedInMerging(own, phase.Merging) {

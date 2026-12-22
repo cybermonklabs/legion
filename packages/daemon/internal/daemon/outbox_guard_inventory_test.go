@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/legion/daemon/internal/testoutbox"
 )
 
 var outboxMutation = regexp.MustCompile(`(?is)\b(?:delete\s+from|update)\s+(?:public\.)?outbox\b`)
@@ -31,7 +32,7 @@ type outboxChange struct {
 
 // outboxChanges lists every function of the daemon's production source that runs SQL which
 // deletes, updates or upserts stored outbox rows, keyed "<file under packages/daemon>:<function>".
-// A statement a package-level variable holds counts for the function that runs it (aliases). A
+// A statement a package-level variable holds counts for the function that runs it (StatementOwner). A
 // statement carries the predicate where the expression that builds it names outboxReadable, the
 // identifier of record's predicate and of store's copy.
 func outboxChanges(t *testing.T) map[string]outboxChange {
@@ -41,11 +42,6 @@ func outboxChanges(t *testing.T) map[string]outboxChange {
 		t.Fatal("cannot locate the daemon source")
 	}
 	root := filepath.Dir(filepath.Dir(filepath.Dir(testcheckout.Runfile(source))))
-	aliases := map[string]string{
-		"internal/record/store.go:claimRowSQL":                         "internal/record/store_outbox_leases.go:ClaimRow",
-		"internal/record/store.go:markPauseHeldRowsSQL":                "internal/record/store_outbox_readers.go:MarkPauseHeldRows",
-		"internal/record/store_outbox_queue.go:enqueueGatewayClassSQL": "internal/record/store_outbox_queue.go:enqueueGatewayClass",
-	}
 	changes := map[string]outboxChange{}
 	err := filepath.WalkDir(filepath.Join(root, "internal"), func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -71,9 +67,7 @@ func outboxChanges(t *testing.T) map[string]outboxChange {
 		}
 		rel = filepath.ToSlash(rel)
 		for _, decl := range file.Decls {
-			owner := func(ast.Node) string { return "" }
-			switch decl := decl.(type) {
-			case *ast.FuncDecl:
+			if decl, ok := decl.(*ast.FuncDecl); ok {
 				key := rel + ":" + decl.Name.Name
 				var text bytes.Buffer
 				if err := format.Node(&text, fset, decl); err != nil {
@@ -82,18 +76,6 @@ func outboxChanges(t *testing.T) map[string]outboxChange {
 				change := changes[key]
 				change.source = text.String()
 				changes[key] = change
-				owner = func(ast.Node) string { return key }
-			case *ast.GenDecl:
-				owner = func(n ast.Node) string {
-					for _, spec := range decl.Specs {
-						value, ok := spec.(*ast.ValueSpec)
-						if !ok || len(value.Names) != 1 || n.Pos() < value.Pos() || n.End() > value.End() {
-							continue
-						}
-						return aliases[rel+":"+value.Names[0].Name]
-					}
-					return ""
-				}
 			}
 			var stack []ast.Node
 			ast.Inspect(decl, func(n ast.Node) bool {
@@ -114,7 +96,7 @@ func outboxChanges(t *testing.T) map[string]outboxChange {
 				if !outboxMutation.MatchString(text) && !outboxUpsert.MatchString(text) && !gatewayClassUpsert.MatchString(text) {
 					return true
 				}
-				key := owner(lit)
+				key := testoutbox.StatementOwner(rel, decl, lit)
 				if key == "" {
 					t.Errorf("%s: outbox-changing SQL in %s that no function runs and no alias names", fset.Position(lit.Pos()), rel)
 					return true
@@ -191,7 +173,7 @@ func everyOutboxChangeHasReadableGuard(t *testing.T) {
 			t.Errorf("%s has %d outbox-changing statements but no owning function", site, change.statements)
 			continue
 		}
-		if !strings.Contains(change.source, "outboxread.LockReadable(") {
+		if !strings.Contains(change.source, "outboxread.LockReadable(") && !strings.Contains(change.source, "outboxread.UpsertForIssue(") {
 			t.Errorf("%s has %d outbox-changing statements and takes no readable-row lock", site, change.statements)
 		}
 		if change.guarded != change.statements {

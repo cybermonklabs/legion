@@ -435,7 +435,7 @@ type Store interface {
 	// once, so it was read before the merge. A merged record written onto a row that merged keeps
 	// where the row merged (MergedIntoIssueBase). It refuses a record that a list read or a row read
 	// made, which loads none of that memory (PullRequest.SettledHeads).
-	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
+	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest, kind PullRequestWrite) error
 	// SetPullRequestDraft fences GitHub's draft observation by its updated_at, accepting an equal
 	// time or none and retaining the recorded clock where at is zero. Where the flag changes, it
 	// stamps DraftChangedAt with recordedAt, the daemon's clock. It reports a changed flag; an
@@ -508,9 +508,12 @@ type Store interface {
 	// ClearStackedCheckWaits clears the wait of each of issue's pull requests, whichever task's row
 	// holds it: an issue that leaves at a status other than done owes no production check.
 	ClearStackedCheckWaits(ctx context.Context, tx pgx.Tx, issue string) error
-	// StackedCheckWaits reads only closes in this project waiting for this repository and branch,
-	// each with the branch of the row that holds it.
+	// StackedCheckWaits is a project-wide read of closes waiting for this repository and branch.
+	// It does not run under a tree-scoped write.
 	StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error)
+	// StackedCheckWaitsOf returns issue's standing waits on its pull requests of repo, in branch
+	// order. A fact under a tree-scoped write uses this read for its own issue.
+	StackedCheckWaitsOf(ctx context.Context, tx pgx.Tx, issue, repo string) ([]StackedCheckWait, error)
 	// ProductionCheckAt reads the check of issue opened at openedAt, nil for none. A zero time
 	// is a legacy look fence and can name only the newest check, and only at generation zero.
 	ProductionCheckAt(ctx context.Context, tx pgx.Tx, issue string, openedAt time.Time) (*ProductionCheck, error)
@@ -1061,6 +1064,7 @@ type Store interface {
 	EndRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, id, cause, by string, at time.Time) (bool, error)
 	RunOfWait(ctx context.Context, tx pgx.Tx, issue, id string) (Run, bool, error)
 	WaitingRuns(ctx context.Context, tx pgx.Tx, project string) ([]Run, error)
+	WaitingRunsInScope(ctx context.Context, tx pgx.Tx, project string) ([]Run, error)
 	// RunOfNotice resolves the wire notice at the issue's current generation.
 	RunOfNotice(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (Run, bool, error)
 	// LatestRun is the latest run of place on issue, whatever its mark, and true; false where the
@@ -1332,10 +1336,10 @@ type Store interface {
 	// GatesForBasisArtifact is every gate whose basis names artifactID as the ancestor's document,
 	// in issue and then step order: the steps it stands open on and the steps pending on a request
 	// of it, of every tree. A step whose basis has ended is not among them.
-	GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error)
+	GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, ancestor, artifactID string) ([]DesignGate, error)
 	// GatesByPendingAsk is every gate pending on ask, the ancestor's open approval request, in
 	// issue and then step order, of every tree.
-	GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ask string) ([]DesignGate, error)
+	GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ancestor, ask string) ([]DesignGate, error)
 	// GatesOnBasisOfOtherProjects is every gate of an issue of project that Dispatch does not show
 	// done whose basis, standing or pending, is an issue of another project (the text of its key
 	// before the first "-"), in issue and then step order: the steps whose ancestor's events the
@@ -1482,6 +1486,7 @@ type Store interface {
 	// every recorded issue of its own daemon's project its own.
 	Assignments(ctx context.Context, tx pgx.Tx, project string) (map[string][]Assignment, error)
 	Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error)
+	HoldsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error
 	ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error
 	// MarkSlotWait records whether issue's slot holder waits on another issue while it keeps the
@@ -1683,6 +1688,10 @@ type Store interface {
 	// next. The earliest waiting row is the one answered, and it is held until tx ends, so no lane
 	// claims it before the change that relies on it commits.
 	OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error)
+	// StackedCarryReadWaiting says whether a stacked_carry_read row of issue that no live lease holds
+	// asks for the same wait, merge and commits. The row found is held until tx ends, as
+	// OutboxWaiting holds its own.
+	StackedCarryReadWaiting(ctx context.Context, tx pgx.Tx, issue string, read StackedCarryRead) (bool, error)
 	// UnfinishedLanes is each (issue, effective lane) with a row of project still in the outbox,
 	// by issue then lane, a lane this build does not run included.
 	UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error)
@@ -1745,6 +1754,7 @@ type Store interface {
 	StartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) (string, bool, error)
 	ClearStartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) error
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
+	PendingStatusWritesOf(ctx context.Context, tx pgx.Tx, issue string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest
 	// state row project's daemon committed, 0 while the project has none, and the store id the
 	// row was made with, empty while there is none.
@@ -1831,11 +1841,10 @@ type Store interface {
 	// lock and finds the acceptance recorded, so it writes nothing back (the outbox's
 	// overAcceptance).
 	DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error
-	// DropEndedCorePoints deletes the core_point rows (CorePoint) of project that core asked for
-	// obligation and that no lane has leased, in the transaction that ends the obligation: a point
-	// a lane is running is left to that run, which finds the obligation ended and finishes its row
-	// with nothing done.
-	DropEndedCorePoints(ctx context.Context, tx pgx.Tx, project, core string, obligation ObligationRef) error
+	// DropEndedCorePoints deletes the readable, unleased core_point rows of an ended
+	// obligation on its owner issue. The caller already holds that issue's tree.
+	// A leased point's runner finds the obligation ended and finishes its row.
+	DropEndedCorePoints(ctx context.Context, tx pgx.Tx, project, issue, core string, obligation ObligationRef) error
 	// DropOutboxRow deletes row by id, kind and issue, returning whether it removed the row.
 	// It takes the row so a caller can wake its lane after deletion. The executor restrictions
 	// of DropOutboxRows apply here too.

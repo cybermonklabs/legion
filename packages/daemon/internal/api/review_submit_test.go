@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -380,6 +381,24 @@ func TestAReviewSubmittedAtAHeadThePullRequestLeftDecidesNothing(t *testing.T) {
 // request no record of an issue names.
 const assignedSideHead = "7777777777777777777777777777777777777777"
 
+// withNoFactScopeRetry checks the real write's scope without changing which handlers it runs.
+// The callers are not parallel because the tree-lock runner uses the process's default logger.
+func withNoFactScopeRetry(t *testing.T, fact string, apply func()) {
+	t.Helper()
+	var observed lockedLog
+	previous, output, flags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&observed, nil)))
+	defer func() {
+		slog.SetDefault(previous)
+		log.SetOutput(output)
+		log.SetFlags(flags)
+	}()
+	apply()
+	if retries := observed.lines("tree lock: retrying transaction", "(intake."+fact+")"); len(retries) != 0 {
+		t.Errorf("%s retried outside the trees its own write names: %v", fact, retries)
+	}
+}
+
 // A review assignment of the issue (an architect's assign_review) records a side pull request for its
 // reviewer, and the reviewer reviews it through submit_review naming it: the daemon posts the
 // review on that pull request at the assigned head, its repository matched without case. A pull
@@ -400,8 +419,11 @@ func TestASubmittedReviewOfTheAssignedSidePullRequestIsPostedAtTheAssignedHead(t
 			AssignedBy: "legion-legion-legion-208-architect", AssignedAt: time.Now().UTC()})
 	})
 
-	answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "comment", "body": "The side change reads well.",
-		"pullRequest": map[string]any{"repo": "ACME/widgets", "number": 77}}))
+	var answer submittedAnswer
+	withNoFactScopeRetry(t, "PullRequestReview", func() {
+		answer = submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "comment", "body": "The side change reads well.",
+			"pullRequest": map[string]any{"repo": "ACME/widgets", "number": 77}}))
+	})
 	if answer.Head != assignedSideHead || answer.ReviewID == 0 {
 		t.Fatalf("the submission answered %+v, want a review id and the assigned head %s", answer, assignedSideHead)
 	}

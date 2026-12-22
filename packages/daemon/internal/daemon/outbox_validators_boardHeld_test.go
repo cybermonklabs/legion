@@ -233,7 +233,7 @@ func boardHeldIssue(at phase.Phase, status string) record.Issue {
 func boardHeldPullRequest(t *testing.T, pool *store.Pool, records record.Store, pr record.PullRequest) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutPullRequest(ctx, tx, pr)
+		return records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record pull request #%d: %v", pr.Number, err)
 	}

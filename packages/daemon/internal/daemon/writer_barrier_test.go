@@ -181,7 +181,7 @@ func checksThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Context) 
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 7, Branch: "legion/CAPTURE-1",
-			HeadSHA: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", State: record.PullRequestOpen, Generation: 1})
+			HeadSHA: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", State: record.PullRequestOpen, Generation: 1}, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record CAPTURE-1's pull request acme/widgets#7: %v", err)
 	}

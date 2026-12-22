@@ -544,7 +544,7 @@ func seedMergeablePullRequest(t *testing.T, pool *store.Pool, issue string) {
 	records := record.NewStore()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue,
-			Repo: startedAgainRepo, Number: 42, Branch: "legion/" + issue, HeadSHA: "head", Failing: []string{}})
+			Repo: startedAgainRepo, Number: 42, Branch: "legion/" + issue, HeadSHA: "head", Failing: []string{}}, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record the pull request of %s: %v", issue, err)
 	}

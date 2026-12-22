@@ -43,7 +43,8 @@ const ownWriteAskersRows = `select row(issue, reading_seq, status, requester, pe
 // every row of defects, and drops the table own_write_askers and the column. Run a second time it
 // fails nothing, prints the first and the third list empty and the kept requests again, which it
 // keeps, and the server's notices that the table and the column are gone. The store then matches
-// the schema without the request-asker migration, its dependent tree fence and daemon recovery.
+// the schema without the request-asker migration, the fence that protects it, and the scope,
+// lock and recovery migrations that depend on the fence.
 //
 // The negative controls are the migration absent, where the check's refusals are taken and the
 // test fails there, the way back without its delete of the merge reads, where the outbox still
@@ -60,6 +61,7 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 		t.Helper()
 		for _, migration := range all {
 			if migration.Version == requestAskerVersion || migration.Version == treeFenceVersion ||
+				migration.Version == treeScopeHeadsVersion || migration.Version == projectBarriersVersion ||
 				migration.Version == daemonRecoveriesVersion {
 				continue
 			}
@@ -136,9 +138,10 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 		if _, err := store.Migrate(t.Context()); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
-		// Daemon recovery depends on the fence, and the fence protects own_write_askers.
-		execAll(t, store, wayBackOf(t, daemonRecoveriesVersion, "the release with daemon recovery"),
-			wayBackOf(t, treeFenceVersion, "the tree write fence"))
+		// Remove recovery and the scope and lock changes before the fence that protects own_write_askers.
+		execAll(t, store, wayBackOf(t, daemonRecoveriesVersion, "the release with daemon recovery"))
+		rollBackC3TreeLocks(t, store)
+		execAll(t, store, wayBackOf(t, treeFenceVersion, "the tree write fence"))
 		notice := func(kind, noticeKind string) string {
 			return `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 				values ('` + kind + `', 'ACME-1', '{"kind": "` + noticeKind + `"}', 0, now(), '')`

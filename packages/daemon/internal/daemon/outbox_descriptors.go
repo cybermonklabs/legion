@@ -132,6 +132,7 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		validated(r, r.validateCloseRead, r.closeRead, none),
 		validated(r, r.validateMergeRead, r.mergeRead, githubRetry),
 		validated(r, r.validateForwardMergeRead, r.forwardMergeRead, none),
+		effect(r, r.stackedCarryRead, none),
 		// record.LaneRecord
 		// No validator: a step record is history of a run that went on without it, owed whatever the
 		// issue did since; only Dispatch's answer ends it (recordRefused).

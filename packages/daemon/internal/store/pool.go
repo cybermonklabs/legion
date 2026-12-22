@@ -49,13 +49,19 @@ func (p *Pool) logger() *slog.Logger {
 	return p.pg.Logger()
 }
 
-// UseProject sets the project whose barrier and tree keys the pool's transactions take
-// (treelock.Take, which the transaction layer reads through Project). The daemon calls it once at
-// boot, before any transaction; a pool with none refuses every barrier.
-func (p *Pool) UseProject(project string) { p.project.Store(&project) }
+// UseProject binds the project barrier on an ungated pool. A gated pool already has a project.
+func (p *Pool) UseProject(project string) {
+	if p.pg.GateProject() == "" {
+		p.project.Store(&project)
+	}
+}
 
-// Project is the project UseProject set, or "".
+// Project names the same project for the epoch gate and the barrier. An ungated pool uses the
+// binding from UseProject; a pool with no project refuses to take a barrier.
 func (p *Pool) Project() string {
+	if project := p.pg.GateProject(); project != "" {
+		return project
+	}
 	if project := p.project.Load(); project != nil {
 		return *project
 	}

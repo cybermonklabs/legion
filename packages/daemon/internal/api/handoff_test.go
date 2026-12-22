@@ -282,7 +282,7 @@ func seedPullRequestAt(t *testing.T, h *harness, key, head string, at time.Time)
 	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{
 			State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 42, Branch: "legion/" + key, HeadSHA: head, HeadUpdatedAt: at,
-		})
+		}, record.PullRequestWritePut)
 	})
 	if err != nil {
 		t.Fatalf("seed the pull request of %s: %v", key, err)
@@ -774,7 +774,7 @@ func recordPullRequest(t *testing.T, h *harness, state record.PullRequestState) 
 	t.Helper()
 	recorded := record.PullRequest{State: state, Issue: "LEGION-208", Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headSHA, Failing: []string{}}
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutPullRequest(context.Background(), tx, recorded)
+		return record.NewStore().PutPullRequest(context.Background(), tx, recorded, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record the %s pull request: %v", state, err)
 	}
@@ -1731,7 +1731,7 @@ func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
 	h.recordIssue(issue)
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208",
-			Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
+			Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"}, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record the pull request: %v", err)
 	}

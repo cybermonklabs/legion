@@ -358,6 +358,7 @@ go_test(
         "intake_giveups_test.go",
         "issue_record_test.go",
         "issues_test.go",
+        "late_review_rejoin_test.go",
         "launch_failure_retry_test.go",
         "leak_check_cause_test.go",
         "left_session_claims_test.go",

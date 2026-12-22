@@ -322,7 +322,9 @@ func TestAForwardReadIsClearedOnlyWhenItsStretchOfWorkEnds(t *testing.T) {
 				if withAsk {
 					pr.MergeForward = &record.MergeForward{Head: forwardHead, Base: "main", Role: claim.RoleMerger,
 						Phase: phase.Merging, Why: record.ConflictMergeNext, AskedAt: firstConflictRead}
-					seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutPullRequest(t.Context(), tx, pr) })
+					seedRecord(t, pool, func(tx pgx.Tx) error {
+						return record.NewStore().PutPullRequest(t.Context(), tx, pr, record.PullRequestWritePut)
+					})
 				}
 				var cleared []record.PullRequest
 				engine := readsAfter(2 * time.Minute)

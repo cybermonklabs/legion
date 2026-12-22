@@ -1164,18 +1164,20 @@ func PutHandoff(w *leancodec.Writer, h workflow.Handoff) {
 	w.String(h.Verdict)
 	w.String(h.Summary)
 	w.String(h.Body)
+	w.String(h.Record)
 }
 
 func GetHandoff(r *leancodec.Reader) workflow.Handoff {
 	return workflow.Handoff{Word: r.String(), Version: r.Int64(), Role: r.String(), Session: r.String(),
-		Head: r.String(), Verdict: r.String(), Summary: r.String(), Body: r.String()}
+		Head: r.String(), Verdict: r.String(), Summary: r.String(), Body: r.String(), Record: r.String()}
 }
 
 func MarkHandoff(at int64, h workflow.Handoff) workflow.Handoff {
 	return workflow.Handoff{Word: leancodec.MarkString(at+1, h.Word), Version: leancodec.MarkInt64(at+2, h.Version),
 		Role: leancodec.MarkString(at+3, h.Role), Session: leancodec.MarkString(at+4, h.Session),
 		Head: leancodec.MarkString(at+5, h.Head), Verdict: leancodec.MarkString(at+6, h.Verdict),
-		Summary: leancodec.MarkString(at+7, h.Summary), Body: leancodec.MarkString(at+8, h.Body)}
+		Summary: leancodec.MarkString(at+7, h.Summary), Body: leancodec.MarkString(at+8, h.Body),
+		Record: leancodec.MarkString(at+9, h.Record)}
 }
 
 func PutNotice(w *leancodec.Writer, n workflow.Notice) {

@@ -81,6 +81,8 @@ func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.T
 	return row, true, nil
 }
 
+var renewOutboxLeaseSQL builtSQL = "update outbox set lease_until = $3 where " + outboxLeaseCandidates + " and outbox.id = any($4) and " + outboxReadable
+
 // RenewOutboxLease moves the lease on row id to until while leaseToken still holds it, so a lane
 // running a long row keeps it from the lapse that would let another claim it mid-run. A lease an
 // enqueue marked queued again (queuedAgainMark) is still the run's, and is renewed. renewed
@@ -91,12 +93,11 @@ func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.T
 // (outboxread.LockReadable) is not renewed, and answers renewed false and gone false, as a row
 // another lease holds does.
 func (s *Postgres) RenewOutboxLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, until time.Time) (renewed, gone bool, err error) {
-	locked, err := outboxread.LockReadable(ctx, tx, "id = $1 and "+heldUnder("$2"), id, leaseToken)
+	locked, err := outboxread.LockReadable(ctx, tx, string(outboxLeaseCandidates), id, leaseToken)
 	if err != nil {
 		return false, false, fmt.Errorf("renew the lease of outbox row %d: %w", id, err)
 	}
-	tag, err := tx.Exec(ctx, "update outbox set lease_until = $3 where id = $1 and "+heldUnder("$2")+" and outbox.id = any($4) and "+string(outboxReadable),
-		id, leaseToken, until, locked.IDs)
+	tag, err := tx.Exec(ctx, string(renewOutboxLeaseSQL), id, leaseToken, until, locked.IDs)
 	if err != nil {
 		return false, false, fmt.Errorf("renew the lease of outbox row %d: %w", id, err)
 	}
@@ -146,13 +147,14 @@ func ReadStartLeaseGate(ctx context.Context, tx pgx.Tx, row OutboxRow, recovery 
 	return gate, nil
 }
 
+var expediteOutboxSQL builtSQL = "update outbox set next_at = $2 where id = $1 and next_at > $2 and outbox.id = any($3) and " + outboxReadable
+
 func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error) {
 	locked, err := outboxread.LockReadable(ctx, tx, "id = $1 and next_at > $2", row.ID, now)
 	if err != nil {
 		return false, fmt.Errorf("expedite outbox row %d: %w", row.ID, err)
 	}
-	tag, err := tx.Exec(ctx, "update outbox set next_at = $2 where id = $1 and next_at > $2 and outbox.id = any($3) and "+string(outboxReadable),
-		row.ID, now, locked.IDs)
+	tag, err := tx.Exec(ctx, string(expediteOutboxSQL), row.ID, now, locked.IDs)
 	if err != nil {
 		return false, fmt.Errorf("expedite outbox row %d: %w", row.ID, err)
 	}
@@ -185,6 +187,14 @@ func heldUnder(p string) string {
 	return "(lease_token = " + p + "::text or lease_token = " + p + "::text || '" + queuedAgainMark + "')"
 }
 
+var outboxLeaseCandidates = builtSQL("id = $1 and " + heldUnder("$2"))
+
+var (
+	finishOutboxDeleteSQL builtSQL = "delete from outbox where id = $1 and lease_token = $2 and outbox.id = any($3) and " + outboxReadable
+	finishOutboxFreeSQL   builtSQL = `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null
+		where id = $1 and lease_token = $2::text || '` + queuedAgainMark + `' and outbox.id = any($3) and ` + outboxReadable
+)
+
 // finishLease ends the run of row id that leaseToken holds, and answers whether that lease held
 // it. A row the run still holds as it claimed it is deleted. A row an enqueue queued again while
 // the run held it (queuedAgainMark) is freed instead, as the row that enqueue would have inserted
@@ -195,20 +205,18 @@ func heldUnder(p string) string {
 // free reads the mark, or waits on the lock and inserts a fresh row once the delete commits. A row
 // this build cannot read is neither deleted nor freed, and false is answered as for a lease lost.
 func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error) {
-	locked, err := outboxread.LockReadable(ctx, tx, "id = $1 and "+heldUnder("$2"), id, leaseToken)
+	locked, err := outboxread.LockReadable(ctx, tx, string(outboxLeaseCandidates), id, leaseToken)
 	if err != nil {
 		return false, fmt.Errorf("finish outbox row %d: %w", id, err)
 	}
-	tag, err := tx.Exec(ctx, "delete from outbox where id = $1 and lease_token = $2 and outbox.id = any($3) and "+string(outboxReadable),
-		id, leaseToken, locked.IDs)
+	tag, err := tx.Exec(ctx, string(finishOutboxDeleteSQL), id, leaseToken, locked.IDs)
 	if err != nil {
 		return false, fmt.Errorf("finish outbox row %d: %w", id, err)
 	}
 	if tag.RowsAffected() == 1 {
 		return true, nil
 	}
-	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null
-		where id = $1 and lease_token = $2::text || '`+queuedAgainMark+`' and outbox.id = any($3) and `+string(outboxReadable), id, leaseToken, locked.IDs)
+	tag, err = tx.Exec(ctx, string(finishOutboxFreeSQL), id, leaseToken, locked.IDs)
 	if err != nil {
 		return false, fmt.Errorf("free outbox row %d, queued again while it ran: %w", id, err)
 	}
@@ -235,6 +243,10 @@ func (s *Postgres) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, 
 	return nil
 }
 
+const stateRowsThrough = `issue = $1 and state_tx = $2 and state_seq > $3 and state_seq <= $4 and state_tx is not null`
+
+var finishStateRowsSQL builtSQL = `delete from outbox where ` + stateRowsThrough + ` and outbox.id = any($5) and ` + outboxReadable
+
 // FinishStateRows finishes head while its lease still holds it, and with it every row of head's
 // transaction whose sequence is above head's and at most through: the rows published beside head
 // in one message (StateRowsAfter). A lease no longer head's is ErrOutboxLeaseLost, as
@@ -249,17 +261,19 @@ func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRo
 	if through <= head.StateSeq {
 		return nil
 	}
-	const stateRowsThrough = `issue = $1 and state_tx = $2 and state_seq > $3 and state_seq <= $4 and state_tx is not null`
 	locked, err := outboxread.LockReadable(ctx, tx, stateRowsThrough, head.Issue, head.StateTx, head.StateSeq, through)
 	if err != nil {
 		return fmt.Errorf("finish the state rows of row %d through sequence %d: %w", head.ID, through, err)
 	}
-	if _, err := tx.Exec(ctx, `delete from outbox where `+stateRowsThrough+` and outbox.id = any($5) and `+string(outboxReadable),
-		head.Issue, head.StateTx, head.StateSeq, through, locked.IDs); err != nil {
+	if _, err := tx.Exec(ctx, string(finishStateRowsSQL), head.Issue, head.StateTx, head.StateSeq, through, locked.IDs); err != nil {
 		return fmt.Errorf("finish the state rows of row %d through sequence %d: %w", head.ID, through, err)
 	}
 	return nil
 }
+
+var retryOutboxSQL builtSQL = `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4,
+		awaits_pod_since = case when $5::timestamptz is null then null else coalesce(awaits_pod_since, $5::timestamptz) end,
+		lease_token = '', lease_until = null where ` + outboxLeaseCandidates + ` and outbox.id = any($6) and ` + outboxReadable
 
 // RetryOutbox returns row id to the outbox, due again at nextAt, while leaseToken holds it, a lease
 // an enqueue marked queued again (queuedAgainMark) included: one more attempt, its lease cleared,
@@ -274,14 +288,11 @@ func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRo
 // text of lastErr, is what every reader of such a wait tests (pods.StartWaitsForPodSQL). A row this
 // build cannot read (outboxread.LockReadable) is left as it is, as a row the lease no longer holds.
 func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error {
-	locked, err := outboxread.LockReadable(ctx, tx, "id = $1 and "+heldUnder("$2"), id, leaseToken)
+	locked, err := outboxread.LockReadable(ctx, tx, string(outboxLeaseCandidates), id, leaseToken)
 	if err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", id, err)
 	}
-	if _, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4,
-		awaits_pod_since = case when $5::timestamptz is null then null else coalesce(awaits_pod_since, $5::timestamptz) end,
-		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2")+` and outbox.id = any($6) and `+string(outboxReadable),
-		id, leaseToken, nextAt, storetext.FarSideError(lastErr), awaitsPodAt, locked.IDs); err != nil {
+	if _, err := tx.Exec(ctx, string(retryOutboxSQL), id, leaseToken, nextAt, storetext.FarSideError(lastErr), awaitsPodAt, locked.IDs); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", id, err)
 	}
 	return nil

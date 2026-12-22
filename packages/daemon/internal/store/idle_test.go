@@ -1036,11 +1036,10 @@ func TestAPhaseEndedMessageToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRu
 	}
 }
 
-// The store's rule for a start that waits for its admission slot (slotWaitingStart, read by the
-// idle view) repeats record's outboxInOrder, which holds such a start back until the slot comes.
-// For a current start marked to wait: without a slot the outbox lists no due start and the idle
-// view reads nothing waiting. With a slot the start is due, and the idle view reads it as waiting.
-// An ordinary start is due and holds the pod, whether a slot stands or not.
+// The idle view, due-row listing, and lease claim share pods.StartWaitsForSlotSQL.
+// A start marked to wait is due and holds the pod only once it has a slot. An ordinary
+// start does not need a slot, but a slot reserved for recovery admits only the exact
+// recovery start it names.
 func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

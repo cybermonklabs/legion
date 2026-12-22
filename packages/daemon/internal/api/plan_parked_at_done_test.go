@@ -88,7 +88,8 @@ func TestAPlanGivenBeforeARecordParkedAtDoneRunsAgainIsItsFirstStep(t *testing.T
 		parkedAtDone(t, a, "in_progress")
 		if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			return a.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: key, Repo: "acme/widgets",
-				Number: 78, Branch: claim.IssueBranch(key), HeadSHA: strings.Repeat("8", 40), MergeSHA: strings.Repeat("f", 40), Failing: []string{}, Generation: 2})
+				Number: 78, Branch: claim.IssueBranch(key), HeadSHA: strings.Repeat("8", 40), MergeSHA: strings.Repeat("f", 40), Failing: []string{}, Generation: 2}, record.PullRequestWritePut)
+
 		}); err != nil {
 			t.Fatalf("merge the pull request of %s: %v", key, err)
 		}

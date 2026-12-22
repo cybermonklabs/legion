@@ -360,11 +360,9 @@ func (r *idleWakeRig) podReady(pod, uid string, roles map[string]string) {
 	r.pods.podReady(pod, uid, key, wanted, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
 }
 
-// seed records one issue, its tree's lifecycle and its implementer's suspended claim, as
-// check_wake_test.go's rig seeds a claim the daemon will resume. The issue is its own tree root,
-// or, where parent names the root it is a child of (idleRigOptions.Parents), a child in that
-// root's tree, which holds no slot and opens no lifecycle of its own: its claim binds the root's.
-// Either is in the workflow at `implementing`.
+// seed records one issue, a queued implementer claim and, for a root, its admission slot and
+// tree lifecycle. A child uses its parent's tree and holds no slot. Both start at implementing.
+// The daemon's boot starts the queued claim for each open step.
 func (r *idleWakeRig) seed(name, key string, index int, parent string) idleRigIssue {
 	r.t.Helper()
 	tree, root := key, parent == ""
@@ -407,7 +405,7 @@ func (r *idleWakeRig) seed(name, key string, index int, parent string) idleRigIs
 		Token: token, Project: r.project, Tree: tree, Issue: key, Role: claim.RoleImplementer, Generation: 1,
 		State: supervise.StateQueued,
 	}); err != nil {
-		r.t.Fatalf("record the suspended implementer of %s: %v", key, err)
+		r.t.Fatalf("record the queued implementer of %s: %v", key, err)
 	}
 	writePrompt(r.t, r.cfg, token)
 	return idleRigIssue{name: name, key: key, tree: tree, pod: sandbox.SandboxName(token), role: claim.RoleImplementer}

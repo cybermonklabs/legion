@@ -402,11 +402,11 @@ type failingPullWrites struct {
 	armed *armedFailure
 }
 
-func (s failingPullWrites) PutPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
+func (s failingPullWrites) PutPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest, kind record.PullRequestWrite) error {
 	if s.armed.fire() {
 		return errors.New("the database closed the connection")
 	}
-	return s.Store.PutPullRequest(ctx, tx, pr)
+	return s.Store.PutPullRequest(ctx, tx, pr, kind)
 }
 
 // failingTokens is a runtime's token source whose next mint of an installation token fails once

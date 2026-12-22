@@ -474,7 +474,7 @@ func TestARowOfARunWhoseOwnMergeIsRecordedMakesNoBranch(t *testing.T) {
 			}
 			r := newRig(t, map[string]string{"main": nextBaseHead}, nil)
 			if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-				return r.runner.records.PutPullRequest(ctx, tx, tc.pr)
+				return r.runner.records.PutPullRequest(ctx, tx, tc.pr, record.PullRequestWritePut)
 			}); err != nil {
 				t.Fatalf("record pull request #%d of LEGION-208: %v", tc.pr.Number, err)
 			}

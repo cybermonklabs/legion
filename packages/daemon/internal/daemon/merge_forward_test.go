@@ -84,7 +84,7 @@ func mergeForwardRunnerOn(t *testing.T, pool *store.Pool, records record.Store, 
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return runner.records.PutPullRequest(ctx, tx, record.PullRequest{State: state, Issue: "LEGION-208", Repo: "acme/widgets",
 			Number: 86, Branch: "legion/LEGION-208", HeadSHA: "sha-1", HeadUpdatedAt: time.Now(), Failing: []string{},
-			CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: asked})
+			CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: asked}, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("seed the pull request and LEGION-208 in %s: %v", at, err)
 	}
@@ -369,7 +369,7 @@ func TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndeliver
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				return runner.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208",
 					Repo: "acme/widgets", Number: 86, Branch: "legion/LEGION-208", HeadSHA: "sha-1", HeadUpdatedAt: time.Now(),
-					Failing: []string{}, CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: tc.asked})
+					Failing: []string{}, CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: tc.asked}, record.PullRequestWritePut)
 			}); err != nil {
 				t.Fatalf("seed the pull request: %v", err)
 			}

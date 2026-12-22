@@ -582,7 +582,7 @@ func TestAHeldTasksMergeOpensTheStackedCheckWaitingOnItsBranch(t *testing.T) {
 				records := record.NewStore()
 				if err := records.PutPullRequest(t.Context(), tx, record.PullRequest{State: record.PullRequestMerged, Issue: child,
 					Repo: root.Repo, Number: 60, Branch: "legion/" + child, Base: branch, HeadSHA: "head-child", MergeSHA: "merge-child",
-					MergedAt: merged, MergedIntoIssueBase: true, Failing: []string{}}); err != nil {
+					MergedAt: merged, MergedIntoIssueBase: true, Failing: []string{}}, record.PullRequestWritePut); err != nil {
 					return err
 				}
 				return records.SetStackedCheckWait(t.Context(), tx, child, "legion/"+child, branch, merged)

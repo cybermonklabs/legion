@@ -576,7 +576,7 @@ func (f *lookIDFixture) seedImplementing() {
 		return f.records.PutPullRequest(ctx, tx, record.PullRequest{
 			State: record.PullRequestOpen, Issue: f.key, Repo: liveRepo, Number: f.number, Branch: claim.IssueBranch(f.key),
 			HeadSHA: lookIDHead, Base: lookIDBranch, Failing: []string{},
-		})
+		}, record.PullRequestWritePut)
 	})
 	f.openLifecycle()
 	if _, err := f.st.AdmitClaim(ctx, supervise.Claim{
@@ -618,7 +618,7 @@ func (f *lookIDFixture) seedTwinRoot(twin string, number int) {
 		if err := f.records.PutPullRequest(ctx, tx, record.PullRequest{
 			State: record.PullRequestOpen, Issue: twin, Repo: liveRepo, Number: number, Branch: claim.IssueBranch(twin),
 			HeadSHA: lookIDHead, Base: lookIDBranch, Failing: []string{},
-		}); err != nil {
+		}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		return f.admit(ctx, tx, twin)
@@ -1610,7 +1610,7 @@ func (f *lookIDFixture) seedImplementerCheck() time.Time {
 		if err := f.records.PutPullRequest(ctx, tx, record.PullRequest{
 			State: record.PullRequestMerged, Issue: f.key, Repo: liveRepo, Number: f.number, Branch: claim.IssueBranch(f.key),
 			HeadSHA: lookIDHead, MergeSHA: lookIDMerge, Base: lookIDBranch, Failing: []string{},
-		}); err != nil {
+		}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		if err := f.records.PutProductionCheck(ctx, tx, check); err != nil {

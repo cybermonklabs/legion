@@ -92,10 +92,14 @@ func withoutImageWrappers(path string) string {
 // testInput is whether a variable is one a person or CI sets for the tests themselves, which Guard
 // keeps: the LEGION_TEST_* and LEGION_E2E* services and binaries (LEGION_TEST_PG_DSN,
 // LEGION_TEST_OMP), and GITHUB_ACTIONS, which turns a missing prerequisite's skip into a failure.
-// LEGION_GO_JOB_ARTIFACTS is the output directory supplied by scripts/e2e/daemon-go-job.sh.
+// LEGION_GO_JOB_ARTIFACTS is the output directory supplied by scripts/e2e/daemon-go-job.sh, and
+// LEGION_FALLBACK_CENSUS (store.CensusEnv) the directory scripts/e2e/fallback-census.sh gives each
+// test binary for its census lines: without it a package that guards its environment writes none,
+// and the census judge reads that package as UNKNOWN.
 func testInput(key string, keep []string) bool {
 	return strings.HasPrefix(key, "LEGION_TEST_") || strings.HasPrefix(key, "LEGION_E2E") ||
-		key == "LEGION_GO_JOB_ARTIFACTS" || key == "GITHUB_ACTIONS" || slices.Contains(keep, key)
+		key == "LEGION_GO_JOB_ARTIFACTS" || key == "LEGION_FALLBACK_CENSUS" || key == "GITHUB_ACTIONS" ||
+		slices.Contains(keep, key)
 }
 
 // guardedKeep is what the last Guard kept beyond the test inputs; nil until a Guard ran.
@@ -229,6 +233,18 @@ func realTools(path string) (string, error) {
 		onPath, found := lookpath.On(path, tool.name)
 		if !found {
 			continue
+		}
+		if tool.name == "git" {
+			// The declared launcher invokes the musl loader. Probing /proc would return the
+			// loader, not a Git command. Match the file as Guard can run again through its link.
+			if declared := os.Getenv("LEGION_TEST_GIT"); filepath.IsAbs(declared) {
+				selected, selectedErr := os.Stat(onPath)
+				pinned, pinnedErr := os.Stat(declared)
+				if selectedErr == nil && pinnedErr == nil && os.SameFile(selected, pinned) {
+					targets[tool.name] = declared
+					continue
+				}
+			}
 		}
 		binary, err := runningBinary(work, path, onPath, tool.args, tool.env)
 		if err != nil {

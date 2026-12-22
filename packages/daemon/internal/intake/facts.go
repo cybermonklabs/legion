@@ -917,6 +917,9 @@ type PendingBasisRead struct {
 	BasisVersion    int
 	Ask             string
 	Read            BasisRead
+	// Ancestor is the issue whose approval request the step waits on. An older queued seed may
+	// omit it; the ancestor guard then checks the issue named by the stored gate.
+	Ancestor string
 }
 
 func (f PendingBasisRead) namedIssue() (string, bool) { return f.Issue, true }
@@ -2004,6 +2007,33 @@ type PullRequestBranchReadDone struct {
 }
 
 func (f PullRequestBranchReadDone) namedIssue() (string, bool) { return f.Issue, true }
+
+// StackedCarryReadDone is the daemon's read of whether a merge into an issue's default branch
+// holds the change a done issue's production check waits for (record.StackedCarryRead) ending:
+// never decoded from an event. Issue is the issue whose check waits; Branch, Base and After its
+// wait as the read was queued (the branch of Issue's pull request that holds it, the branch it is
+// on, and the time after which a merge of that branch carries it); Commit the merge commit at
+// which the change stands on Base; Repo, Number and Head the pull request that merged into the
+// default branch and its head at that merge. Status is GitHub's compare of Commit with Head (ahead,
+// behind, identical or diverged), "" where the read failed at its last attempt, and Unread why it
+// failed, "" where it was read. The workflow's handler opens the check on that merge where Status
+// is ahead or identical, and otherwise leaves the wait for a later merge of Base and tells the
+// issue's architect that this merge is not shown to hold the change (workflow's stackedCarryRead). Like
+// every fact, it applies under the one fact lock (ApplyFact, SerializeFacts).
+type StackedCarryReadDone struct {
+	Issue  string
+	Repo   string
+	Branch string
+	Base   string
+	After  time.Time
+	Commit string
+	Number int
+	Head   string
+	Status string
+	Unread string
+}
+
+func (f StackedCarryReadDone) namedIssue() (string, bool) { return f.Issue, true }
 
 // PullRequestMissing is the daemon's per-issue read of GitHub finding no open pull request on
 // Branch, the branch of Issue, whose implementer recorded its handoff at HandoffCommit while Issue
@@ -3848,9 +3878,9 @@ func LookIDLine(id string) string {
 // transaction, after its own. The fact commits through store.TransactScoped, so a fact whose
 // commit's reply is lost is reported by what the store says of it.
 //
-// A fact runs under the project barrier held exclusive (treelock.Exclusive), so the facts of a
-// project apply one at a time: handlers read and rewrite whole records, and admission's slots span
-// every tree, so two facts in flight together would each act on what the other is about to change.
+// A fact applies under its scope (ScopeOf): the shared barriers and keys of the trees it writes,
+// or the exclusive barrier for an operation that spans trees. A write outside the held trees or a
+// project-wide read that needs the exclusive barrier rolls back and runs again exclusive.
 // The runner takes the pool's fact gate (store.Pool.FactGate) before it asks the pool for a
 // connection, and releases it at the fact's COMMIT, as the first of its commit hooks, so the facts
 // of one process wait for each other outside the pool rather than each on a connection of its own,
@@ -3893,11 +3923,17 @@ func LookIDLine(id string) string {
 // with that pull request's key (ErrPullRequestKeyNotHeld), and a recorder whose transaction found
 // a review kept after its reads runs again (keptReviewAttempts).
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
+	result, _, err := applyFact(ctx, pool, source, eventID, fact, handlers...)
+	return result, err
+}
+
+// applyFact also reports whether the committed transaction kept a new processed-events mark.
+func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, bool, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 	hooks := hooksFor(fact)
 	if hooks != nil && hooks.BeforeTransaction != nil {
 		if err := hooks.BeforeTransaction(ctx, source, eventID, fact); err != nil {
-			return Result{}, err
+			return Result{}, false, err
 		}
 	}
 	joins := pg.CommitScoped(ctx)
@@ -3916,7 +3952,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	resolver := reviewResolverOf(handlers)
 	var unnamed []PullRequestLink
 	for attempt := 1; ; {
-		result, err := applyFactAttempt(ctx, pool, source, eventID, fact, unnamed, handlers, hooks, joins, resolver, attempt)
+		result, marked, err := applyFactAttempt(ctx, pool, source, eventID, fact, unnamed, handlers, hooks, joins, resolver, attempt)
 		var refused *pullRequestKeyNotHeld
 		if errors.As(err, &refused) && !joins && len(unnamed) < unnamedKeysBound &&
 			!slices.ContainsFunc(unnamed, func(pr PullRequestLink) bool { return pr.Number == refused.number }) {
@@ -3933,13 +3969,13 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 			}
 			slog.Info("intake: a recorder found a review kept after its reads at each of its attempts; it wrote nothing and runs again on its own retry",
 				"source", source, "event_id", eventID, "attempts", attempt, "error", err)
-			return result, keptReviewRetry(err)
+			return result, false, keptReviewRetry(err)
 		}
 		if attempt > 1 {
 			slog.Info("intake: a recorder ran again because a review was kept for its pull request after it read the kept reviews",
 				"source", source, "event_id", eventID, "attempts", attempt, "attempts_bound", keptReviewAttempts, "error", err)
 		}
-		return result, err
+		return result, marked, err
 	}
 }
 
@@ -3953,15 +3989,20 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 // another: a handler that took the barrier after the identity lock would take the two in the
 // reverse of a normal fact's order.
 func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, unnamed []PullRequestLink, handlers []Handler,
-	hooks *TestHooks, joins bool, resolver ReviewResolver, attempt int) (Result, error) {
+	hooks *TestHooks, joins bool, resolver ReviewResolver, attempt int) (Result, bool, error) {
 	// The fact's transaction names read committed rather than taking the database's default level:
 	// a fact's writes that wait on another transaction's write of their row read that row again once
 	// it commits, the claim's message mark of a listener's report among them
 	// (store.MarkClaimMessageTx), and at repeatable read such a write fails to serialize instead. The
 	// runner's own transaction names it (store.TransactScoped), and so does testpg's unserialized one. A join
 	// is unchanged by it: an open transaction that names no level is read committed already.
+	scope, overridden := scopeOf(fact)
+	if !overridden {
+		scope = scopeRepositoryNames(scope, resolver)
+	}
+	ctx = treelock.WithFact(ctx, strings.TrimPrefix(fmt.Sprintf("%T", fact), "intake."), !overridden)
 	transact := func(write func(context.Context, pgx.Tx) error) error {
-		return store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), treelock.Exclusive(), write)
+		return store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), scope, write)
 	}
 	if hooks != nil && hooks.Transact != nil {
 		transact = func(write func(context.Context, pgx.Tx) error) error {
@@ -3985,18 +4026,19 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	if !joins {
 		var err error
 		if resolution, err = resolveKeptReviews(ctx, pool, recorders, resolver); err != nil {
-			return Result{}, err
+			return Result{}, false, err
 		}
 		if hooks != nil && hooks.AfterKeptReviewsResolved != nil && len(recorders) > 0 {
 			hooks.AfterKeptReviewsResolved(ctx, source, eventID, fact, attempt)
 		}
 	}
 	var result Result
+	var marked bool
 	all := handlers
 	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
-		result = Result{}
-		// The identity locks of the pull requests the fact can keep a fact of or record come
-		// right after the barrier and before anything the fact reads (kept.go).
+		result, marked = Result{}, false
+		// The pull request identity locks come after the barriers and tree keys, before any
+		// handler reads or takes another leaf lock.
 		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution}
 		ctx = withRecording(ctx, rec)
 		if err := takePullRequestKeys(ctx, tx, rec, numbers); err != nil {
@@ -4044,6 +4086,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 			}
 		}
 		if kept || older {
+			marked = firstSeen
 			return closeReplayed(ctx, tx, record.IntakeApplied)
 		}
 
@@ -4085,28 +4128,26 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 		// unmarked again: a PlanGiven applies whatever its mark (factApplies), and its mark from a
 		// give taken stays, for a release before, which reads the give as one applied.
 		_, report := fact.(CheckReport)
+		marked = firstSeen
 		if firstSeen && ((report && result.Refusal != nil) || result.Unspent) {
 			if err := record.NewStore().ForgetProcessed(ctx, tx, source, eventID); err != nil {
 				return err
 			}
+			marked = false
 		}
 		return closeReplayed(ctx, tx, record.IntakeApplied)
 	}); err != nil {
-		return Result{}, err
+		return Result{}, false, err
 	}
-	return result, nil
+	return result, marked, nil
 }
 
-// OnCommitBeforeNextFact runs fn once ctx's fact has committed and before the next fact of the
-// process can take the pool's gate: ApplyFact runs it within the release of the fact's gate, its
-// first commit hook (pg.OnCommitBeforeRelease), while every hook of pg.OnCommit runs after that
-// release, when the next fact may already hold the gate and the barrier. So what fn records in
-// memory is there for the next fact to read under the barrier. A transaction that holds no gate
-// runs fn as a hook of pg.OnCommit. A commit whose outcome was unknown runs it late, with the rest
-// of its hooks, after the next fact may have taken the gate, so fn must be safe to run late as
-// every commit hook must; what the next fact must read in that case is registered with
-// pg.OnCommitOutcomeUnknown, which runs before ApplyFact releases the gate. It holds the gate while
-// it runs, so it does no I/O and waits on nothing.
+// OnCommitBeforeNextFact runs fn after the commit and before a later exclusive fact can take
+// the pool's gate. Shared facts already inside the gate may run before it. Its users record
+// what only admission passes read, and every pass runs exclusive. A transaction with no gate
+// registers fn as a regular commit hook. If the commit outcome was unknown, the hook runs only
+// when the store learns it committed; use pg.OnCommitOutcomeUnknown to run before release in
+// that case. fn holds the gate while it runs, so it must do no I/O and wait on nothing.
 func OnCommitBeforeNextFact(ctx context.Context, fn func()) {
 	pg.OnCommitBeforeRelease(ctx, fn)
 }
@@ -4209,17 +4250,14 @@ var errFoundUnmarked = errors.New("the fact's id was found unmarked")
 
 // recordDuplicate does for a fact of source's eventID that Applied read as applied what ApplyFact
 // does for a duplicate, and runs no handler: no Reader reads the fact and no Apply applies it, so
-// a delivered Dispatch fact already recorded is not read back (readDispatchFact). It runs, as
-// ApplyFact does, through store.TransactScoped under the exclusive barrier, and in that one
-// transaction finds the id marked (MarkProcessed answers it not first seen), records the stream
-// position ctx carries (recordStreamPosition) and closes the replay ctx carries as already applied
-// (closeReplayed). It answers whether it found the id marked. A committed processed_events row goes
-// away only inside the transaction of the fact that marked it (ApplyFact, ForgetProcessed), so an
-// id Applied read is still marked here; one found unmarked all the same rolls the transaction back,
-// its mark with it, and answers false, for the caller to handle the fact as one not applied.
+// a delivered Dispatch fact already recorded is not read back (readDispatchFact). It holds the
+// shared barrier with no tree key: the event mark, stream position and replay close
+// belong to no tree. It answers whether it found the event already marked. A mark goes away only
+// inside the transaction of the fact that wrote it. If a mark read before this transaction is
+// nevertheless absent, roll back the mark this attempt made and let the caller handle the fact.
 func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID string) (bool, error) {
 	source, eventID = storetext.Text(source), storetext.Text(eventID)
-	err := store.TransactScoped(ctx, pool, "record duplicate fact "+source+"/"+eventID, treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactScoped(ctx, pool, "record duplicate fact "+source+"/"+eventID, treelock.None(), func(ctx context.Context, tx pgx.Tx) error {
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
 			return err

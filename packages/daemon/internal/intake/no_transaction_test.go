@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -21,17 +23,27 @@ import (
 
 // factLocks counts the statements a pool's connections send that take the project barrier
 // (treelock.Take, through the tree_locks functions), which every transaction ApplyFact opens takes
-// first.
-type factLocks struct{ taken atomic.Int64 }
+// first, and of those the ones refused because the scope names an issue, pull request or head the
+// record does not hold (LGT03), after which the runner applies the fact again exclusive.
+type factLocks struct{ taken, refused atomic.Int64 }
+
+// takeStatementKey marks the context of a take statement for TraceQueryEnd.
+type takeStatementKey struct{}
 
 func (l *factLocks) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.Contains(data.SQL, "legion_take_exclusive(") || strings.Contains(data.SQL, "legion_take_trees(") {
 		l.taken.Add(1)
+		return context.WithValue(ctx, takeStatementKey{}, true)
 	}
 	return ctx
 }
 
-func (l *factLocks) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (l *factLocks) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	var pgerr *pgconn.PgError
+	if take, _ := ctx.Value(takeStatementKey{}).(bool); take && errors.As(data.Err, &pgerr) && pgerr.Code == "LGT03" {
+		l.refused.Add(1)
+	}
+}
 
 // A repository the daemon hears carries far more GitHub events than Legion's own pull requests: other pull
 // requests opened and pushed to, their reviews and CI settlements, and every workflow its CI runs.
@@ -264,7 +276,7 @@ func recordPullRequest(t *testing.T, pool *pgxpool.Pool, key string, number int)
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "sjawhar/legion", Number: number, Branch: "legion/" + key,
-			HeadSHA: "head-captured", State: record.PullRequestOpen, Generation: 1})
+			HeadSHA: "head-captured", State: record.PullRequestOpen, Generation: 1}, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record %s's pull request #%d: %v", key, number, err)
 	}

@@ -109,7 +109,7 @@ func pwPullRequestNumbered(t *testing.T, pool *pgxpool.Pool, key string, number 
 	inTx(t, pool, func(tx pgx.Tx) {
 		pr := record.PullRequest{Issue: key, Repo: "acme/widgets", Number: number, Branch: "legion/" + key, HeadSHA: "head-42",
 			Generation: 1, State: state, Base: "main", Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}
-		if err := record.NewStore().PutPullRequest(context.Background(), tx, pr); err != nil {
+		if err := record.NewStore().PutPullRequest(context.Background(), tx, pr, record.PullRequestWritePut); err != nil {
 			t.Fatalf("record the pull request of %s: %v", key, err)
 		}
 	})
@@ -468,7 +468,7 @@ func pwSeedForward(t *testing.T, pool *pgxpool.Pool, asked *record.MergeForward)
 			t.Fatalf("read the pull request of %s = %+v, %v; want the one recorded", spParent, pr, err)
 		}
 		pr.MergeForward = asked
-		if err := records.PutPullRequest(context.Background(), tx, *pr); err != nil {
+		if err := records.PutPullRequest(context.Background(), tx, *pr, record.PullRequestWritePut); err != nil {
 			t.Fatalf("record the merge forward of %s: %v", spParent, err)
 		}
 	})
@@ -488,7 +488,7 @@ func pwConflicting(t *testing.T, pool *pgxpool.Pool) {
 			t.Fatalf("read the pull request of %s = %+v, %v; want the one recorded", spParent, pr, err)
 		}
 		pr.Mergeability, pr.MergeState, pr.ConflictingHead = record.MergeabilityConflicting, record.MergeStateDirty, pr.HeadSHA
-		if err := records.PutPullRequest(context.Background(), tx, *pr); err != nil {
+		if err := records.PutPullRequest(context.Background(), tx, *pr, record.PullRequestWritePut); err != nil {
 			t.Fatalf("record the conflict of %s: %v", spParent, err)
 		}
 	})

@@ -557,6 +557,10 @@ func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, 
 	return nil
 }
 
+var countIntakeGiveUpSQL builtSQL = `update outbox set payload = jsonb_set(payload, '{count}', to_jsonb($2::bigint))
+		|| jsonb_build_object('giveUps', (case when jsonb_typeof(payload->'giveUps') = 'array'
+			then payload->'giveUps' else '[]'::jsonb end) || $3::jsonb) where id = $1 and outbox.id = any($4) and ` + outboxReadable
+
 // countIntakeGiveUp counts giveUp in project's intake-gave-up notice and answers that notice's
 // outbox id. It takes the project's transaction-scoped lock first, so the give-ups of the three
 // consumers, each in a transaction of its own, join one row rather than each opening one. The
@@ -610,9 +614,7 @@ func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project str
 	if err != nil {
 		return 0, fmt.Errorf("encode a give-up for notice %d: %w", row.ID, err)
 	}
-	if _, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{count}', to_jsonb($2::bigint))
-		|| jsonb_build_object('giveUps', (case when jsonb_typeof(payload->'giveUps') = 'array'
-			then payload->'giveUps' else '[]'::jsonb end) || $3::jsonb) where id = $1 and outbox.id = any($4) and `+string(outboxReadable),
+	if _, err := tx.Exec(ctx, string(countIntakeGiveUpSQL),
 		row.ID, notice.Count, string(encoded), locked.IDs); err != nil {
 		return 0, fmt.Errorf("count a give-up in %s's intake-gave-up notice %d: %w", project, row.ID, err)
 	}

@@ -55,7 +55,7 @@ func rcPullRequest(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{State: record.PullRequestOpen, Issue: key,
 			Repo: "acme/widgets", Number: number, Branch: claim.IssueBranch(key), Base: "main", HeadSHA: "head-" + strconv.Itoa(number),
-			Failing: []string{}}); err != nil {
+			Failing: []string{}}, record.PullRequestWritePut); err != nil {
 			t.Fatalf("record the pull request #%d of %s: %v", number, key, err)
 		}
 	})

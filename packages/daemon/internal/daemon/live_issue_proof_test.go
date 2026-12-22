@@ -107,7 +107,7 @@ func (p *liveIssueProof) seedImplementing(head string) {
 		if err := p.records.PutPullRequest(ctx, tx, record.PullRequest{
 			State: record.PullRequestOpen, Issue: p.key, Repo: liveRepo, Number: p.number, Branch: "legion/" + p.key,
 			HeadSHA: head, Base: p.base, Failing: []string{},
-		}); err != nil {
+		}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		return p.admit(ctx, tx, p.key)

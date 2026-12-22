@@ -47,7 +47,8 @@ func TestTheMigrationLeavesTheGateOfARootWaitingOnItsFirstApprovalUnopened(t *te
 			values ($1, 'spec', 1, null)`, waiting); err != nil {
 			return err
 		}
-		return records.PutSlot(ctx, tx, record.Slot{Issue: waiting, Index: 0, AdmittedAt: time.Now().UTC()})
+		_, err := tx.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, $2)`, waiting, time.Now().UTC())
+		return err
 	}); err != nil {
 		t.Fatalf("seed the pre-release records: %v", err)
 	}

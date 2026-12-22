@@ -22,7 +22,7 @@ func (r *Runner[S, E, F]) Apply(ctx context.Context, subject, key string, e E) (
 		return Result[F]{}, fmt.Errorf("apply a %s event: it needs a subject and a key", r.core.Name())
 	}
 	var result Result[F]
-	err := store.TransactScoped(ctx, r.pool, "apply a "+r.core.Name()+" event", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactScoped(ctx, r.pool, "apply a "+r.core.Name()+" event", treelock.ForIssueWork(subject), func(ctx context.Context, tx pgx.Tx) error {
 		held, err := r.lock(ctx, tx, subject)
 		if err != nil {
 			return err
@@ -38,17 +38,17 @@ func (r *Runner[S, E, F]) Apply(ctx context.Context, subject, key string, e E) (
 
 // errApplyInOutsideScope refuses an ApplyIn whose ctx carries no open transaction's commit scope:
 // the commit hooks of its carriers would have no commit to wait on.
-var errApplyInOutsideScope = errors.New("corerun: ApplyIn needs ctx to carry its transaction's commit scope (store.Transact)")
+var errApplyInOutsideScope = errors.New("corerun: ApplyIn needs ctx to carry its transaction's commit scope (store.TransactScoped)")
 
 // ApplyIn is Apply in tx, the transaction the caller holds open on ctx, for a caller that holds a
 // transaction but not the pool it was opened on, such as a fact's handler or its settle
-// (intake.Settler): it takes the project lock and the subject lock Apply takes, in tx, so two
-// applies of one subject serialize as Apply's do, and it applies e under key as Apply does, or
-// answers the result stored for key. It settles as Apply does (Core.SettleFact), in the caller's
-// fact where ctx holds one. A carrier of subject may apply to subject again in tx: the subject's
-// minted id is recorded before the carriers run, so the inner apply mints after the outer one. ctx
-// must carry tx's commit scope (store.Transact), so the hooks its carriers register wait on that
-// transaction's commit. A failed apply leaves tx to its caller, whose transaction it fails.
+// (intake.Settler). The caller's scope must cover subject before ApplyIn takes the composition and
+// subject row locks. It applies e under key as Apply does, or answers the result stored for key,
+// and settles as Apply does (Core.SettleFact), in the caller's fact where ctx holds one. A carrier
+// of subject may apply to subject again in tx: the subject's minted id is recorded before the
+// carriers run, so the inner apply mints after the outer one. ctx must carry tx's commit scope so
+// that commit hooks wait on that transaction's commit. The caller must propagate a failed apply to
+// its transaction runner; ApplyIn neither takes another tree key nor retries.
 func (r *Runner[S, E, F]) ApplyIn(ctx context.Context, tx pgx.Tx, subject, key string, e E) (Result[F], error) {
 	return r.applyIn(ctx, tx, subject, key, e, nil)
 }
@@ -95,7 +95,8 @@ func (r *Runner[S, E, F]) applyIn(ctx context.Context, tx pgx.Tx, subject, key s
 // ends; the outbox runs such a row again on its backoff.
 func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, error) {
 	delivered := false
-	err := store.TransactScoped(ctx, r.pool, "deliver a "+r.core.Name()+" point", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactScoped(ctx, r.pool, "deliver a "+r.core.Name()+" point", treelock.ForIssueWork(p.Issue), func(ctx context.Context, tx pgx.Tx) error {
+		delivered = false
 		h, err := r.lock(ctx, tx, p.Issue)
 		if err != nil {
 			return err
@@ -131,6 +132,9 @@ type held struct {
 }
 
 func (r *Runner[S, E, F]) lock(ctx context.Context, tx pgx.Tx, subject string) (held, error) {
+	if err := treelock.RequireIssues(ctx, tx, subject); err != nil {
+		return held{}, fmt.Errorf("require the subject's tree: %w", err)
+	}
 	compositionTime, err := r.core.LockComposition(ctx, tx, subject)
 	if err != nil {
 		return held{}, fmt.Errorf("lock the composition: %w", err)

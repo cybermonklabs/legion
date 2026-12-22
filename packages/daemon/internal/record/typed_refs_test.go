@@ -131,7 +131,7 @@ func TestRunReferencesKeepTheirRun(t *testing.T) {
 		pullRequest := func(number int, branch string) record.PullRequest {
 			pr := record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: number, Branch: branch,
 				HeadSHA: "head-" + branch, State: record.PullRequestOpen, MergeState: record.MergeStateClean, Failing: []string{}}
-			must(t, records.PutPullRequest(ctx, tx, pr))
+			must(t, records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut))
 			return pr
 		}
 		prA, prB := pullRequest(42, branchA), pullRequest(43, branchB)
@@ -254,7 +254,7 @@ func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 		must(t, err)
 		pr := record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 41, Branch: branch,
 			HeadSHA: "head", State: record.PullRequestOpen, MergeState: record.MergeStateClean, Failing: []string{}}
-		must(t, records.PutPullRequest(ctx, tx, pr))
+		must(t, records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut))
 		noRuns := func() {
 			t.Helper()
 			runs, err := records.Runs(ctx, tx, []string{issue.Key})

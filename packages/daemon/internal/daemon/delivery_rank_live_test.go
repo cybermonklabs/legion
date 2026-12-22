@@ -528,7 +528,7 @@ func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
 		if err != nil {
 			return err
 		}
-		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: liveRepo, Number: number, Branch: "legion/" + issue.Key, HeadSHA: admissionIssuesHead, CheckedHead: admissionIssuesHead, CheckRuns: []record.AttemptRun{{Name: admissionIssuesCheck, ID: 1}}}); err != nil {
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: liveRepo, Number: number, Branch: "legion/" + issue.Key, HeadSHA: admissionIssuesHead, CheckedHead: admissionIssuesHead, CheckRuns: []record.AttemptRun{{Name: admissionIssuesCheck, ID: 1}}}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "seeded-implementer", HandoffCommit: "implement-1"}); err != nil {

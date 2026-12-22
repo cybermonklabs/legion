@@ -331,7 +331,7 @@ func (f *reasonFixture) seed(made createdIssue, spec string, initial dispatch.Is
 			pull := stepRecordsPullRequest(f.key, doneByChecksPull+1)
 			pull.HeadSHA = "aaaaaaaaaa" + "aaaaaaaaaa" + "aaaaaaaaaa" + "aaaaaaaaaa"
 			f.graph.open(pull.Number, pull.Branch, pull.HeadSHA)
-			if err := f.records.PutPullRequest(ctx, tx, pull); err != nil {
+			if err := f.records.PutPullRequest(ctx, tx, pull, record.PullRequestWritePut); err != nil {
 				return err
 			}
 		}

@@ -73,9 +73,6 @@ func (s *Postgres) SessionOfTree(ctx context.Context, tx pgx.Tx, tree, session s
 // neither does a hold whose claim's row is gone: a hold outlives its claim's row, with no foreign
 // key between them.
 func (s *Postgres) SessionClaim(ctx context.Context, tx pgx.Tx, project, session string) (SessionClaim, bool, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return SessionClaim{}, false, err
-	}
 	if session == "" {
 		return SessionClaim{}, false, nil
 	}

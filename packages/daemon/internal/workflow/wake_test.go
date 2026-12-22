@@ -120,8 +120,9 @@ func wakeTokenOf(t *testing.T, issue string, role claim.Role) claim.Token {
 	return token
 }
 
-// seedWakeClaimOf records the claim of issue's role, an issue of the rig's tree, queued with its
-// session kept, serving the run of generation serving (0 for none).
+// seedWakeClaimOf records the claim of issue's role, queued with its session kept and serving
+// the run of generation serving (0 for none). It records the session's owner in claim_sessions
+// so the wake takes the tree that holds it.
 func seedWakeClaimOf(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, session string, serving int64) {
 	t.Helper()
 	token := wakeTokenOf(t, issue, role)
@@ -130,6 +131,13 @@ func seedWakeClaimOf(t *testing.T, pool *pgxpool.Pool, issue string, role claim.
 		values ($1, $5, 'LEGION-208', $6, $2, 1, $3, '', 'queued', $4, 0, 0, 0, 0)`,
 		string(token), string(role), session, serving, wakeProjectToken(t), issue); err != nil {
 		t.Fatalf("seed the queued %s claim of %s: %v", role, issue, err)
+	}
+	if session == "" {
+		return
+	}
+	if _, err := pool.Exec(context.Background(), `insert into claim_sessions (project, kind, name, claim) values ($1, 'session', $2, $3)`,
+		wakeProjectToken(t), session, string(token)); err != nil {
+		t.Fatalf("hold the session of the queued %s claim of %s: %v", role, issue, err)
 	}
 }
 

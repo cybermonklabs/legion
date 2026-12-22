@@ -56,6 +56,8 @@ const (
 	// own that calls no handler's Apply: of each stride, the review and the checks settlement
 	// (drainBacklog).
 	drainKept = drainOthers * 2 / drainStride
+	// Each unrecorded Legion pull request's opening retries exclusive after its scoped take.
+	drainTransactions = drainLegion + drainKept + drainLegionIssues
 	// lagMessage is the message of lagWatch's warn line (consume.go), word for word: a consumer
 	// reached a message more than consumerLagWarn after its publish. The row leaves out a warn line
 	// only when its message is this one and its fields are lagFields (isLagLine), so a line that
@@ -233,13 +235,9 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 		if waiting = count; waiting == 0 {
 			return true
 		}
-		// Each Legion event costs its fact's transaction, and each review or checks settlement of
-		// a pull request the daemon does not record costs the transaction that keeps it (kept.go),
-		// which calls no handler's Apply. Every other event of another pull request, and every
-		// workflow run, still costs none.
-		if begun := counter.begun.Load(); begun > drainLegion+drainKept {
-			t.Fatalf("%d transactions begun with %d messages still waiting, want one for each of the %d Legion events, one for each of the %d kept facts, and none for any other",
-				begun, waiting, drainLegion, drainKept)
+		if begun := counter.begun.Load(); begun > drainTransactions {
+			t.Fatalf("%d transactions begun with %d messages still waiting, want at most %d including kept facts and opened retries",
+				begun, waiting, drainTransactions)
 		}
 		return false
 	}) {
@@ -291,11 +289,9 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 		t.Errorf("the consumer and the handlers logged, want nothing at warn or above but lagWatch's line:\n%s", others.String())
 	}
 
-	// Only the Legion events and the kept facts took a transaction, and each Legion event was
-	// applied. A kept fact's transaction writes its mark and its kept row and calls no handler's
-	// Apply (kept.go), so the marks hold the Legion events and the kept reviews and settlements.
-	if begun := counter.begun.Load(); begun != drainLegion+drainKept {
-		t.Errorf("%d transactions begun, want %d: one for each Legion event, one for each kept fact and none for any other", begun, drainLegion+drainKept)
+	// Only Legion's own events, their opened retries, and kept reviews and settlements use a transaction.
+	if begun := counter.begun.Load(); begun != drainTransactions {
+		t.Errorf("%d transactions begun, want %d including kept facts and opened retries", begun, drainTransactions)
 	}
 	var want []string
 	for _, event := range backlog {

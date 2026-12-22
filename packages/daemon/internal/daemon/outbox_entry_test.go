@@ -663,7 +663,7 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: rig.issue.Key,
 			Repo: "acme/widgets", Number: 42, Branch: "legion/" + rig.issue.Key, HeadSHA: "head", CheckedHead: "head",
-			Failing: []string{}})
+			Failing: []string{}}, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record the pull request the implementer's completion is held to: %v", err)
 	}

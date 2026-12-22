@@ -47,11 +47,10 @@ func (p *PodRecords) ClaimByToken(ctx context.Context, tx pgx.Tx, token string) 
 }
 
 // ClaimBySession is the claim that keeps session, the session a listener's report names a message
-// was sent to, and whether this daemon's project holds one.
+// was sent to, and whether this daemon's project holds one. A message to a session takes the tree
+// of the claim that holds it (treelock.ForSessions). This read needs no exclusive barrier;
+// a write to a claim in a different tree trips the write fence.
 func (p *PodRecords) ClaimBySession(ctx context.Context, tx pgx.Tx, session string) (supervise.Claim, bool, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return supervise.Claim{}, false, err
-	}
 	// The digest is claims_session's key and the literal `session <> ''` its predicate, so a
 	// generic plan of this statement can read the index; `session = $2` keeps the answer exact.
 	return p.listenerClaim(ctx, tx, `and md5(session) = md5($2) and session = $2 and session <> ''`, session, "session")

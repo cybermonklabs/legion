@@ -226,21 +226,24 @@ func (s *Postgres) OpenRetroAfterClose(ctx context.Context, tx pgx.Tx, issue str
 	return nil
 }
 
+const retroRows = `issue = $1 and (
+		(kind = 'retro_bound' and payload->>'generation' = $2)
+		or (kind = 'supervise' and payload->>'op' = 'start' and payload->>'retroRun' = $2)
+	)`
+
+var dropRetroQueuedSQL builtSQL = `delete from outbox where ` + retroRows + ` and outbox.id = any($3) and ` + outboxReadable
+
 // DropRetroQueued deletes every queued retro_bound row and every queued supervise start naming run
 // generation of issue from the outbox: called when the merger's return stops an open retro beside
 // the merge, so no bound or start for that stopped retro stays queued. A row this build cannot
 // read (outboxread.LockReadable) is left as it is.
 func (s *Postgres) DropRetroQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error {
-	const retroRows = `issue = $1 and (
-		(kind = 'retro_bound' and payload->>'generation' = $2)
-		or (kind = 'supervise' and payload->>'op' = 'start' and payload->>'retroRun' = $2)
-	)`
 	run := fmt.Sprintf("%d", generation)
 	locked, err := outboxread.LockReadable(ctx, tx, retroRows, issue, run)
 	if err != nil {
 		return fmt.Errorf("drop queued retro rows of %s run %d: %w", issue, generation, err)
 	}
-	if _, err := tx.Exec(ctx, `delete from outbox where `+retroRows+` and outbox.id = any($3) and `+string(outboxReadable), issue, run, locked.IDs); err != nil {
+	if _, err := tx.Exec(ctx, string(dropRetroQueuedSQL), issue, run, locked.IDs); err != nil {
 		return fmt.Errorf("drop queued retro rows of %s run %d: %w", issue, generation, err)
 	}
 	return nil

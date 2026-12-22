@@ -1531,7 +1531,8 @@ func (r *replayRow) seedOther() {
 	if err := store.Transact(context.Background(), r.b.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: r.key, Repo: r.repo, Number: r.other,
 			Branch: r.branch, Base: "main", HeadSHA: r.head, HeadUpdatedAt: time.Now().Add(-time.Hour), Failing: []string{},
-			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}, record.PullRequestWritePut)
+
 	}); err != nil {
 		r.t().Fatalf("record %s's pull request #%d: %v", r.key, r.other, err)
 	}

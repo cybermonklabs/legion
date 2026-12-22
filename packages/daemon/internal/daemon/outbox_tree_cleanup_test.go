@@ -896,6 +896,64 @@ func TestTheCloseRowsOfOneTreeReleaseItOnce(t *testing.T) {
 	}
 }
 
+// A close whose reservation another close confirms must still run the ordinary close of its
+// own stored claim. A queued claim remains queued after a close, so the runtime release of
+// that exact claim shows that the fallback ran rather than silently finishing the row.
+func TestAReservedTreeCloseThatLosesCleanupStillClosesItsClaim(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	until := time.Now().Add(-time.Minute)
+	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until}
+	child := record.Issue{Key: "LEGION-209", Repo: root.Repo, DefaultBranch: root.DefaultBranch, GitHubRepo: root.GitHubRepo,
+		Project: root.Project, Tree: root.Key, Parent: &root.Key, Title: "child", Phase: phase.Done, Generation: 1, Status: "done", Rank: "V"}
+	putOutboxIssue(t, pool, records, root)
+	putOutboxIssue(t, pool, records, child)
+	st := outboxTreeStore(t, pool, root.Key)
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.store, sup.deps.Store = st, st
+	token := mustClaimToken(t, child.Key, claim.RoleImplementer)
+	// Only the ordinary close loads this queued claim from the store. It runs nothing,
+	// so it does not prevent the other close from confirming the cleanup first.
+	if _, err := st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key,
+		Issue: child.Key, Role: claim.RoleImplementer, Generation: 1, State: supervise.StateQueued}); err != nil {
+		t.Fatalf("store the queued claim: %v", err)
+	}
+	trees := &reserveThen{Store: st}
+	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records,
+		supervisor: sup, trees: trees, project: "legion"}
+	closeOf := func(issue string, role claim.Role) record.OutboxRow {
+		return mustOutboxRow(t, issue, record.SuperviseRequest{Op: "tree_close", Tree: root.Key,
+			Role: role, Generation: 1, Linger: 1}, time.Now())
+	}
+	trees.then = func() {
+		// Move the child after its close reserved cleanup, then let the root's close confirm it.
+		child.Tree, child.Parent, child.Generation = child.Key, nil, 2
+		putOutboxIssue(t, pool, records, child)
+		if err := runner.execute(ctx, closeOf(root.Key, claim.RoleArchitect)); err != nil {
+			t.Fatalf("the competing close did not confirm cleanup: %v", err)
+		}
+		if _, found := sup.Machine(token); found {
+			t.Fatal("the competing close loaded the child's claim; the losing close must find no local machine")
+		}
+	}
+	if err := runner.execute(ctx, closeOf(child.Key, claim.RoleImplementer)); err != nil {
+		t.Fatalf("the close that lost cleanup: %v", err)
+	}
+	if releases := len(rt.CallsOf("CleanupTree")); releases != 1 {
+		t.Fatalf("tree cleanups = %d, want one", releases)
+	}
+	if released := rt.CallsOf("Release"); len(released) != 1 || released[0].Released.Claim != token || released[0].Released.Locator != nil {
+		t.Fatalf("claim releases = %+v, want one release of the stored claim %s with no locator", released, token)
+	}
+	held, found, err := st.ClaimOfProject(ctx, "legion", token)
+	if err != nil || !found || held.State != supervise.StateQueued {
+		t.Fatalf("claim after losing the cleanup race: state=%s found=%t err=%v, want queued", held.State, found, err)
+	}
+}
+
 // heldTreeRelease is the fake runtime whose first release of a tree holds until the test lets it
 // go (letGo), having said so (held), so that other close rows of the tree run during it. The fake
 // records that release once it is let go.

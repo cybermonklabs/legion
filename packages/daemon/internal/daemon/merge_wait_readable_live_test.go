@@ -225,7 +225,7 @@ func (r *mergeWaitReadableLive) seed() {
 				State: seeded.state, Issue: seeded.key, Repo: liveRepo, Number: seeded.number,
 				Branch: claim.IssueBranch(seeded.key), HeadSHA: seeded.head, Base: mergeWaitBase,
 				HeadUpdatedAt: r.openedAt, Failing: []string{},
-			}); err != nil {
+			}, record.PullRequestWritePut); err != nil {
 				return err
 			}
 			task := fmt.Sprintf("Review pull request #%d at %s.", seeded.number, seeded.head) + reviewround.RoundSentence("")

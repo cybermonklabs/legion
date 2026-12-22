@@ -1455,7 +1455,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 					LastDispatchSeq: 1, ChildrenWait: &held, ChildrenWaitedAt: &waited}),
 				records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 2, ApprovedVersion: new(2)}),
 				records.PutPullRequest(ctx, tx, record.PullRequest{Issue: child, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209",
-					HeadSHA: "head-42", Generation: 1, State: record.PullRequestOpen}),
+					HeadSHA: "head-42", Generation: 1, State: record.PullRequestOpen}, record.PullRequestWritePut),
+
 				records.PutPhase(ctx, tx, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: pwRoleToken(t, child, claim.RoleImplementer)}),
 				records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 			} {

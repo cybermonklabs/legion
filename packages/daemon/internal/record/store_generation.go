@@ -278,7 +278,7 @@ func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssue
 	if err := s.clearPullRequests(ctx, tx, notOpen(where)+keptSQL, describe, key, generation, key, kept.repos, kept.numbers); err != nil {
 		return nil, err
 	}
-	if err := clearNeverMergedConfirmations(ctx, tx, where, key, describe); err != nil {
+	if err := clearNeverMergedConfirmations(ctx, tx, by, key, describe); err != nil {
 		return nil, err
 	}
 	if err := clearReviewAssignments(ctx, tx, where, key, describe); err != nil {
@@ -328,7 +328,7 @@ func (s *Postgres) ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue s
 	if err := s.clearPullRequests(ctx, tx, notOpen(where), describe, issue, generation, issue); err != nil {
 		return err
 	}
-	if err := clearNeverMergedConfirmations(ctx, tx, where, issue, describe); err != nil {
+	if err := clearNeverMergedConfirmations(ctx, tx, clearedIssue, issue, describe); err != nil {
 		return err
 	}
 	if err := clearReviewAssignments(ctx, tx, where, issue, describe); err != nil {
@@ -434,13 +434,11 @@ func runStatements(where, phases string) []string {
 	}
 }
 
-// clearNeverMergedConfirmations resets the never-merged confirmation of each issue where selects,
-// with key as $1: a clear starts a generation, and a confirmation given for the one it leaves
-// authorizes nothing of the next (ConsumeNeverMergedConfirmation). where reads the issue column,
-// as every other statement of a clear does, so the issues table is read under that name.
-func clearNeverMergedConfirmations(ctx context.Context, tx pgx.Tx, where, key, describe string) error {
-	tag, err := tx.Exec(ctx, `update issues set never_merged_confirmed = false where never_merged_confirmed
-		and key in (select issue from (select key as issue from issues) covered where `+where+`)`, key)
+// clearNeverMergedConfirmations resets the confirmation of each issue selected by key or tree.
+// A confirmation of the generation that a clear leaves authorizes nothing in the next.
+func clearNeverMergedConfirmations(ctx context.Context, tx pgx.Tx, by clearIssueBy, key, describe string) error {
+	tag, err := tx.Exec(ctx, `update issues set never_merged_confirmed = false
+		where never_merged_confirmed and `+string(by)+` = $1`, key)
 	if err != nil {
 		return fmt.Errorf("%s: reset the never-merged confirmation: %w", describe, err)
 	}

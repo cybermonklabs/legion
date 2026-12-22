@@ -53,7 +53,7 @@ func TestAConflictKeepsPhaseAndTakesNoSlot(t *testing.T) {
 		rowRuleRoot(t, pool, tc.row, string(rune('a'+index)))
 		inTx(t, pool, func(tx pgx.Tx) {
 			if err := record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: tc.row.key,
-				Repo: "acme/widgets", Number: tc.number, Branch: "legion/" + tc.row.key, HeadSHA: "head", Base: "main", Failing: []string{}}); err != nil {
+				Repo: "acme/widgets", Number: tc.number, Branch: "legion/" + tc.row.key, HeadSHA: "head", Base: "main", Failing: []string{}}, record.PullRequestWritePut); err != nil {
 				t.Fatalf("seed the pull request of %s: %v", tc.row.key, err)
 			}
 		})

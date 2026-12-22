@@ -226,7 +226,7 @@ func (r *ownerRig) pullRequest(key string, number int, state record.PullRequestS
 		pr.MergeSHA = "merge-" + key
 	}
 	inTx(r.t, r.pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPullRequest(context.Background(), tx, pr); err != nil {
+		if err := record.NewStore().PutPullRequest(context.Background(), tx, pr, record.PullRequestWritePut); err != nil {
 			r.t.Fatalf("put the pull request of %s: %v", key, err)
 		}
 	})

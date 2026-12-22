@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "sqlcheck",
@@ -6,6 +6,7 @@ go_library(
     # puts it on them.
     testonly = True,
     srcs = [
+        "basestate.go",
         "calls.go",
         "classify.go",
         "columns.go",
@@ -20,8 +21,20 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/libpgquery",
         "//packages/daemon/internal/treelock",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
     ],
+)
+
+go_test(
+    name = "sqlcheck_test",
+    srcs = [
+        "classify_test.go",
+        "keys_test.go",
+    ],
+    embed = [":sqlcheck"],
+    tags = ["no-test-services"],  # keep
 )

@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // PullRequestKey names one pull request by its repository, as the record's row spells it, and its
@@ -71,6 +72,12 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 	}
 	open, err := e.store.OpenPullRequestsOnBase(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil {
+		return intake.Result{}, err
+	}
+	if len(open) != 0 && treelock.NoTree(ctx) {
+		return intake.Result{}, treelock.ErrConditionFailed
+	}
+	if err := coverPullRequestRows(ctx, tx, open); err != nil {
 		return intake.Result{}, err
 	}
 	var owed []BaseRead

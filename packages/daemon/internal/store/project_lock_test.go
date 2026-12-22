@@ -303,23 +303,26 @@ func TestAProjectIsFreeOnceItsHolderLetsGo(t *testing.T) {
 	// Each row takes a project of its own on the one database.
 	for _, row := range []struct {
 		name, project string
-		letGo         func(t *testing.T, hold *ProjectLock, transport net.Conn)
+		takeAndLetGo  func(t *testing.T, project string)
 		// atOnce is a row whose next take must be taken at its first try.
 		atOnce bool
 	}{
-		{name: "Release", project: "RELEASED", atOnce: true, letGo: func(t *testing.T, hold *ProjectLock, _ net.Conn) {
+		{name: "Release", project: "RELEASED", atOnce: true, takeAndLetGo: func(t *testing.T, project string) {
+			hold := takeHeld(t, st, project, holderOptions())
 			ctx, cancel := context.WithTimeout(context.Background(), checkBound)
 			defer cancel()
 			if err := hold.Release(ctx); err != nil {
 				t.Fatalf("release the hold: %v", err)
 			}
 		}},
-		{name: "the client closes its socket with no Terminate", project: "DROPPED", letGo: func(t *testing.T, _ *ProjectLock, transport net.Conn) {
+		{name: "the client closes its socket with no Terminate", project: "DROPPED", takeAndLetGo: func(t *testing.T, project string) {
+			transport := takeHeldTransport(t, st, project)
 			if err := transport.Close(); err != nil {
 				t.Fatalf("close the hold's socket: %v", err)
 			}
 		}},
-		{name: "pg_terminate_backend of the holder's backend", project: "TERMINATED", letGo: func(t *testing.T, hold *ProjectLock, _ net.Conn) {
+		{name: "pg_terminate_backend of the holder's backend", project: "TERMINATED", takeAndLetGo: func(t *testing.T, project string) {
+			hold := takeHeld(t, st, project, holderOptions())
 			var signalled bool
 			if err := observer.QueryRow(context.Background(), `select pg_terminate_backend($1)`, hold.ServerPID()).Scan(&signalled); err != nil || !signalled {
 				t.Fatalf("terminate the holder's backend: %v, %v", signalled, err)
@@ -327,34 +330,7 @@ func TestAProjectIsFreeOnceItsHolderLetsGo(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// Capture the transport from the connection configuration rather than exposing
-			// the hold's driver connection from the pg layer.
-			config := st.Pool().Config()
-			config.MinConns = 0
-			// A prefer-TLS configuration can dial once for TLS and again for plain TCP.
-			// This fixture captures the one transport that becomes the session.
-			config.ConnConfig.TLSConfig = nil
-			config.ConnConfig.Fallbacks = nil
-			dial := config.ConnConfig.DialFunc
-			transports := make(chan net.Conn, 1)
-			config.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
-				conn, err := dial(ctx, network, addr)
-				if err == nil {
-					select {
-					case transports <- conn:
-					default:
-					}
-				}
-				return conn, err
-			}
-			raw, err := pgxpool.NewWithConfig(context.Background(), config)
-			if err != nil {
-				t.Fatal(err)
-			}
-			isolated := &Store{pool: NewPool(raw)}
-			t.Cleanup(isolated.Close)
-			hold := takeHeld(t, isolated, row.project, holderOptions())
-			row.letGo(t, hold, testwait.Receive(t, "the hold's client transport", transports))
+			row.takeAndLetGo(t, row.project)
 
 			take := func() bool {
 				ctx, cancel := context.WithTimeout(context.Background(), checkBound)
@@ -382,6 +358,37 @@ func TestAProjectIsFreeOnceItsHolderLetsGo(t *testing.T) {
 			testwait.WithinPolling(t, letGoBound, 100*time.Millisecond, "a take of "+row.project+" after its holder let go", take)
 		})
 	}
+}
+
+// takeHeldTransport captures the hold's socket without exposing the driver's connection.
+func takeHeldTransport(t *testing.T, st *Store, project string) net.Conn {
+	t.Helper()
+	config := st.Pool().Config()
+	// Only the hold may dial while capture is active, even with a positive pool minimum.
+	config.MinConns, config.MinIdleConns = 0, 0
+	// A prefer-TLS configuration can dial again for plain TCP.
+	config.ConnConfig.TLSConfig = nil
+	config.ConnConfig.Fallbacks = nil
+	dial := config.ConnConfig.DialFunc
+	transports := make(chan net.Conn, 1)
+	config.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		if err == nil {
+			select {
+			case transports <- conn:
+			default:
+			}
+		}
+		return conn, err
+	}
+	raw, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	isolated := &Store{pool: NewPool(raw)}
+	t.Cleanup(isolated.Close)
+	takeHeld(t, isolated, project, holderOptions())
+	return testwait.Receive(t, "the hold's client transport", transports)
 }
 
 //nolint:paralleltest // the hold's 1 s idle bound, which the server ends a silent session at and which checks 200 ms apart must keep a live one from, is a wall-clock bound the parallel tests' load could make either side miss.

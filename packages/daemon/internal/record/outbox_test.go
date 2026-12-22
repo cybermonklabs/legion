@@ -309,6 +309,8 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		// The read a clear of the issue's generation queues carries its mark.
 		PullRequestLinkRead{Repo: "acme/gadgets", Number: 7, Cleared: true},
 		PullRequestBranchRead{Generation: 1, Repo: "acme/gadgets", Number: 7, Branches: []string{"legion/LEGION-208"}},
+		StackedCarryRead{Repo: "acme/gadgets", Branch: "legion/LEGION-208", Base: "legion/LEGION-209.b",
+			After: now.Add(-time.Minute), Commit: "c0de", Number: 42, Head: "d00d"},
 		AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "user:person@example.com sent you, in a Dispatch message on LEGION-208:\nThanks, that settles it."},
 		// A message that carries the person's decision on the agent's ask names it.
 		AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "user:person@example.com sent you, in the answer to your ask:\nSelected: B",
@@ -612,6 +614,9 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	if got := LaneKinds(LaneRecord); !slices.Equal(got, records) {
 		t.Errorf("LaneKinds(%s) = %v, want %v", LaneRecord, got, records)
 	}
+	if got := LaneOf(OutboxKindStackedCarryRead); got != LaneDocuments {
+		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindStackedCarryRead, got, LaneDocuments)
+	}
 	// A retro's bound ends a retro in order with the starts and stops of its issue, as a production
 	// check's rows do, so it runs on the lifecycle lane.
 	if got := LaneOf(OutboxKindRetroBound); got != LaneLifecycle {
@@ -735,6 +740,9 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindMergeRead: "",
 		// The Dispatch forward read records its answer without starting a turn.
 		OutboxKindForwardMergeRead: "",
+		// The stacked carry read reads GitHub and applies what it read as a fact, as the merge read
+		// does, and starts no turn; the notice its fact may write is held.
+		OutboxKindStackedCarryRead: "",
 		// A retro's bound ends a retro nobody reported: a stop that starts no turn, so the pause lets
 		// it run, as it lets a stop of any other kind.
 		OutboxKindRetroBound: "",
@@ -1422,6 +1430,35 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 	row := OutboxRow{ID: 67, Kind: OutboxKindClaimRelease, Issue: "LEGION-208", Payload: json.RawMessage(`{"session":"ses-1"}`)}
 	if got, err := DecodeOutboxPayload(row); err != nil || got != (ClaimRelease{Session: "ses-1"}) {
 		t.Fatalf("a claim release naming its session decodes as %#v, %v; want %#v", got, err, ClaimRelease{Session: "ses-1"})
+	}
+}
+
+func TestStackedCarryReadUsesTolerantTypedDecoding(t *testing.T) {
+	const common = `{"repo":"acme/gadgets","branch":"legion/LEGION-208","base":"legion/LEGION-209.b",` +
+		`"after":"2026-09-23T00:59:00Z","commit":"c0de","head":"d00d"`
+	want := StackedCarryRead{Repo: "acme/gadgets", Branch: "legion/LEGION-208", Base: "legion/LEGION-209.b",
+		After: time.Date(2026, 9, 23, 0, 59, 0, 0, time.UTC), Commit: "c0de", Number: 42, Head: "d00d"}
+	for _, tc := range []struct {
+		name, suffix string
+		why          UnreadableWhy
+	}{
+		{name: "ignores a noncritical extension", suffix: `,"number":42,"future":{"mode":"compare"}`},
+		{name: "rejects a critical extension", suffix: `,"number":42,"future":{"mode":"compare"},"crit":["future"]`, why: UnreadableCrit},
+		{name: "rejects a case alias", suffix: `,"number":42,"Head":"another-head"`, why: UnreadableAlias},
+		{name: "rejects a string number", suffix: `,"number":"42"`, why: UnreadableShape},
+		{name: "rejects a missing number", why: UnreadableValue},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := OutboxRow{ID: 1, Kind: OutboxKindStackedCarryRead, Issue: "LEGION-208", Payload: json.RawMessage(common + tc.suffix + `}`)}
+			got, unreadable := DecodeOutboxPayload(row)
+			if tc.why == "" {
+				if unreadable != nil || got != want {
+					t.Fatalf("decoded %v, %v; want %v", got, unreadable, want)
+				}
+			} else if unreadable == nil || unreadable.Why != tc.why || got != nil {
+				t.Fatalf("decoded %v, %v; want no payload and verdict %q", got, unreadable, tc.why)
+			}
+		})
 	}
 }
 

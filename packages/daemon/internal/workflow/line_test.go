@@ -258,7 +258,7 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 				return err
 			}
 			pr.State = record.PullRequestMerged
-			if err := engine.store.PutPullRequest(ctx, tx, *pr); err != nil {
+			if err := engine.store.PutPullRequest(ctx, tx, *pr, record.PullRequestWritePut); err != nil {
 				return err
 			}
 			s, err := firstScope(ctx, tx, engine, *stored)

@@ -15,6 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
+var enqueueGatedStepsSQL builtSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lane)
+		values ($1, $2, $3::jsonb, 0, $4, '', $5)
+		on conflict (issue) where kind = 'gated_steps_publish'
+		do update set payload = excluded.payload where outbox.id = any($6) and outbox.payload is distinct from excluded.payload and ` + outboxReadable
+
 // EnqueueGatedSteps writes the one gated_steps_publish row of publish's project, whose issue
 // column is the bare project key: it replaces the payload of the row the outbox still holds for
 // that project, and inserts one when it holds none. The unique partial index of
@@ -38,22 +43,18 @@ func (s *Postgres) EnqueueGatedSteps(ctx context.Context, tx pgx.Tx, publish Gat
 	if err != nil {
 		return err
 	}
-	locked, err := outboxread.LockReadable(ctx, tx, `kind = $1 and issue = $2`, string(row.Kind), row.Issue)
-	if err != nil {
-		return fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
-	}
-	if len(locked.Refused) > 0 {
-		return nil
-	}
-	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lane)
-		values ($1, $2, $3::jsonb, 0, $4, '', $5)
-		on conflict (issue) where kind = 'gated_steps_publish'
-		do update set payload = excluded.payload where outbox.payload is distinct from excluded.payload and `+string(outboxReadable),
+	if _, err := outboxread.UpsertForIssue(ctx, tx, string(enqueueGatedStepsSQL),
 		string(row.Kind), row.Issue, string(row.Payload), row.NextAt, lane); err != nil {
 		return fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
 	}
 	return nil
 }
+
+var enqueueProjectControllerSQL builtSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lane)
+		values ($1, $2, $3::jsonb, 0, $4, '', $5)
+		on conflict (issue) where kind = 'project_controller_publish'
+		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = ` + queueAgainLeaseSQL + `
+		where outbox.id = any($6) and ` + outboxReadable
 
 // EnqueueProjectController queues one publication for project. A change made during an attempt
 // marks its lease rather than clearing it. The attempt finishes first, then finishLease makes
@@ -67,23 +68,18 @@ func (s *Postgres) EnqueueProjectController(ctx context.Context, tx pgx.Tx, proj
 	if err != nil {
 		return err
 	}
-	locked, err := outboxread.LockReadable(ctx, tx, `kind = $1 and issue = $2`, string(OutboxKindProjectControllerPublish), project)
-	if err != nil {
-		return fmt.Errorf("enqueue %s for %s: %w", OutboxKindProjectControllerPublish, project, err)
-	}
-	if len(locked.Refused) > 0 {
-		return nil
-	}
-	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lane)
-		values ($1, $2, '{}'::jsonb, 0, $3, '', $4)
-		on conflict (issue) where kind = 'project_controller_publish'
-		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = `+queueAgainLeaseSQL+`
-		where `+string(outboxReadable),
-		string(OutboxKindProjectControllerPublish), project, nextAt, lane); err != nil {
+	if _, err := outboxread.UpsertForIssue(ctx, tx, string(enqueueProjectControllerSQL),
+		string(OutboxKindProjectControllerPublish), project, "{}", nextAt, lane); err != nil {
 		return fmt.Errorf("enqueue %s for %s: %w", OutboxKindProjectControllerPublish, project, err)
 	}
 	return nil
 }
+
+var enqueueDesignGatesSQL builtSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lane)
+		values ($1, $2, $3::jsonb, 0, $4, '', $5)
+		on conflict (issue) where kind = 'design_gates_publish'
+		do update set payload = excluded.payload, lease_token = ` + queueAgainLeaseSQL + `
+		where outbox.id = any($6) and outbox.payload is distinct from excluded.payload and ` + outboxReadable
 
 // EnqueueDesignGates writes the one design_gates_publish row of publish's issue: it replaces the
 // payload of the row the outbox still holds for that issue, and inserts one when it holds none.
@@ -119,18 +115,7 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 	if err != nil {
 		return err
 	}
-	locked, err := outboxread.LockReadable(ctx, tx, `kind = $1 and issue = $2`, string(row.Kind), row.Issue)
-	if err != nil {
-		return fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
-	}
-	if len(locked.Refused) > 0 {
-		return nil
-	}
-	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lane)
-		values ($1, $2, $3::jsonb, 0, $4, '', $5)
-		on conflict (issue) where kind = 'design_gates_publish'
-		do update set payload = excluded.payload, lease_token = `+queueAgainLeaseSQL+`
-		where outbox.payload is distinct from excluded.payload and `+string(outboxReadable),
+	if _, err := outboxread.UpsertForIssue(ctx, tx, string(enqueueDesignGatesSQL),
 		string(row.Kind), row.Issue, string(row.Payload), row.NextAt, lane); err != nil {
 		return fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
 	}
@@ -158,10 +143,10 @@ func outboxLaneForWrite(kind OutboxKind) (string, error) {
 const enqueueOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, lane)
 		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10)`
 
-var enqueueGatewayClassSQL = enqueueOutboxSQL + `
+var enqueueGatewayClassSQL builtSQL = enqueueOutboxSQL + `
 		on conflict (issue, payload) where kind = 'gateway_class'
 		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = ` + queueAgainLeaseSQL + `
-		where outbox.id = any($11) and ` + string(outboxReadable) + ` returning id`
+		where outbox.id = any($11) and ` + outboxReadable + ` returning id`
 
 // Enqueue inserts row as EnqueueID does.
 func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
@@ -225,7 +210,7 @@ func enqueueGatewayClass(ctx context.Context, tx pgx.Tx, row OutboxRow, createdA
 			err := tx.QueryRow(ctx, `select id from outbox where `+candidate, row.Issue, payload).Scan(&id)
 			return id, err
 		}
-		err = tx.QueryRow(ctx, enqueueGatewayClassSQL,
+		err = tx.QueryRow(ctx, string(enqueueGatewayClassSQL),
 			string(row.Kind), row.Issue, payload, row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil, lane, locked.IDs).Scan(&id)
 		if recheck || !errors.Is(err, pgx.ErrNoRows) {
 			return id, err
@@ -234,6 +219,10 @@ func enqueueGatewayClass(ctx context.Context, tx pgx.Tx, row OutboxRow, createdA
 		// that lock: a concurrent insert can supply a readable row the first read missed.
 	}
 }
+
+const olderTaskBranchRows = `kind = $1 and issue = $2 and payload->'task' = $3::jsonb->'task' and payload->'generation' = $3::jsonb->'generation'`
+
+var supersedeTaskBranchHeadsSQL builtSQL = `update outbox set payload = payload - 'heads' where ` + olderTaskBranchRows + ` and outbox.id = any($4) and ` + outboxReadable
 
 // supersedeTaskBranchHeads takes the kept heads (TaskBranch.Heads) off every task_branch row
 // already queued for the issue, task and generation of row, a task_branch row about to be
@@ -245,12 +234,11 @@ func enqueueGatewayClass(ctx context.Context, tx pgx.Tx, row OutboxRow, createdA
 // them (store.CheckpointTaskBranch) that runs meanwhile waits for the lock, then reads row and
 // keeps nothing. A row this build cannot read is left as it is.
 func supersedeTaskBranchHeads(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
-	const olderRows = `kind = $1 and issue = $2 and payload->'task' = $3::jsonb->'task' and payload->'generation' = $3::jsonb->'generation'`
-	locked, err := outboxread.LockReadable(ctx, tx, olderRows, string(OutboxKindTaskBranch), row.Issue, string(row.Payload))
+	locked, err := outboxread.LockReadable(ctx, tx, olderTaskBranchRows, string(OutboxKindTaskBranch), row.Issue, string(row.Payload))
 	if err != nil {
 		return fmt.Errorf("enqueue %s for %s: take the kept heads off its task's older rows: %w", row.Kind, row.Issue, err)
 	}
-	if _, err := tx.Exec(ctx, `update outbox set payload = payload - 'heads' where `+olderRows+` and outbox.id = any($4) and `+string(outboxReadable),
+	if _, err := tx.Exec(ctx, string(supersedeTaskBranchHeadsSQL),
 		string(OutboxKindTaskBranch), row.Issue, string(row.Payload), locked.IDs); err != nil {
 		return fmt.Errorf("enqueue %s for %s: take the kept heads off its task's older rows: %w", row.Kind, row.Issue, err)
 	}
@@ -299,6 +287,33 @@ var (
 	owedStartLocked = owedStart("$2", "$3", "$4")
 	owedStartTaken  = owedStart("$2", "$3", "$6")
 )
+
+var enqueueStartSQL builtSQL = `with owed as (
+			delete from outbox where id = (select id from outbox
+				where ` + owedStartTaken + ` and outbox.id = any($8) and ` + outboxReadable + `
+				order by created_at, id limit 1)
+				and (lease_until is null or lease_until <= $3)
+			returning attempts, next_at, last_error, created_at, payload)
+		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, lane)
+		select 'supervise', $1,
+			case when owed.payload ? 'startAt' and not (($2::jsonb) ? 'startAt')
+					and owed.payload->'generation' = ($2::jsonb)->'generation'
+				then jsonb_set($2::jsonb, '{startAt}', owed.payload->'startAt')
+				else $2::jsonb end
+			|| case when owed.payload ? 'owedEffect' and not (($2::jsonb) ? 'owedEffect') and owed.payload ? 'entry'
+					and owed.payload->'entry' = ($2::jsonb)->'entry'
+					and owed.payload->'generation' = ($2::jsonb)->'generation'
+					and owed.payload->'role' = ($2::jsonb)->'role'
+					and owed.payload->'phase' is not distinct from ($2::jsonb)->'phase'
+					and owed.payload->'planTask' is not distinct from ($2::jsonb)->'planTask'
+				then jsonb_strip_nulls(jsonb_build_object('owedEffect', owed.payload->'owedEffect', 'obligation', owed.payload->'obligation',
+					'obligationGeneration', owed.payload->'obligationGeneration'))
+				else '{}'::jsonb end,
+			coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
+			coalesce(owed.created_at, now()), '', null, $7
+		from (values (1)) as caller(one) left join owed on true`
+
+var enqueueRecoveryStartSQL builtSQL = enqueueStartSQL + " returning id"
 
 // EnqueueStart writes a phase worker's start as a row of its own, in one statement that takes
 // out the start the issue already owes its worker for the same wait — its oldest pending start
@@ -470,39 +485,15 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 	if err != nil {
 		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
-	query := `with owed as (
-			delete from outbox where id = (select id from outbox
-				where ` + string(owedStartTaken) + ` and outbox.id = any($8) and ` + string(outboxReadable) + `
-				order by created_at, id limit 1)
-				and (lease_until is null or lease_until <= $3)
-			returning attempts, next_at, last_error, created_at, payload)
-		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, lane)
-		select 'supervise', $1,
-			case when owed.payload ? 'startAt' and not (($2::jsonb) ? 'startAt')
-					and owed.payload->'generation' = ($2::jsonb)->'generation'
-				then jsonb_set($2::jsonb, '{startAt}', owed.payload->'startAt')
-				else $2::jsonb end
-			|| case when owed.payload ? 'owedEffect' and not (($2::jsonb) ? 'owedEffect') and owed.payload ? 'entry'
-					and owed.payload->'entry' = ($2::jsonb)->'entry'
-					and owed.payload->'generation' = ($2::jsonb)->'generation'
-					and owed.payload->'role' = ($2::jsonb)->'role'
-					and owed.payload->'phase' is not distinct from ($2::jsonb)->'phase'
-					and owed.payload->'planTask' is not distinct from ($2::jsonb)->'planTask'
-				then jsonb_strip_nulls(jsonb_build_object('owedEffect', owed.payload->'owedEffect', 'obligation', owed.payload->'obligation',
-					'obligationGeneration', owed.payload->'obligationGeneration'))
-				else '{}'::jsonb end,
-			coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
-			coalesce(owed.created_at, now()), '', null, $7
-		from (values (1)) as caller(one) left join owed on true`
 	args := []any{row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joinRoles, string(LaneOf(OutboxKindSupervise)), locked.IDs}
 	if row.recoveryClaim == "" {
-		if _, err := tx.Exec(ctx, query, args...); err != nil {
+		if _, err := tx.Exec(ctx, string(enqueueStartSQL), args...); err != nil {
 			return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 		}
 		return nil
 	}
 	var id int64
-	if err := tx.QueryRow(ctx, query+" returning id", args...).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, string(enqueueRecoveryStartSQL), args...).Scan(&id); err != nil {
 		return fmt.Errorf("enqueue the recovery restart of %s: %w", row.Issue, err)
 	}
 	if _, err := tx.Exec(ctx, `update recoveries set restart_row = $2 where claim = $1 and recovery = 'failed-worker'`,
@@ -560,6 +551,10 @@ const treeRecoveryRestarts = `outbox.project = $1 and outbox.kind = 'supervise' 
 	and outbox.payload->'recoveryRestart' = 'true'::jsonb and outbox.payload->>'tree' = $2
 	and exists (select 1 from issues i where i.key = outbox.issue and i.tree = $2)`
 
+const treeRecoveryRestartIDs = treeRecoveryRestarts + ` and outbox.id = any($3)`
+
+var dropTreeRecoveryRestartsSQL builtSQL = "delete from outbox where " + treeRecoveryRestartIDs + " and " + outboxReadable
+
 // RecoveryRestartsOfTree reads the rows a real tree stop supersedes, including
 // leased rows. The caller acknowledges their owed effects before locking the
 // outbox rows for deletion.
@@ -590,16 +585,17 @@ func (s *Postgres) RecoveryRestartsOfTree(ctx context.Context, tx pgx.Tx, projec
 // DropTreeRecoveryRestarts deletes only the readable typed rows selected by
 // this tree's close, regardless of which lane holds them.
 func (s *Postgres) DropTreeRecoveryRestarts(ctx context.Context, tx pgx.Tx, project, tree string, ids []int64) error {
-	const candidates = treeRecoveryRestarts + ` and outbox.id = any($3)`
-	locked, err := outboxread.LockReadable(ctx, tx, candidates, project, tree, ids)
+	locked, err := outboxread.LockReadable(ctx, tx, treeRecoveryRestartIDs, project, tree, ids)
 	if err != nil {
 		return fmt.Errorf("lock recovery restarts for the stop of tree %s: %w", tree, err)
 	}
-	if _, err := tx.Exec(ctx, `delete from outbox where `+candidates+` and `+string(outboxReadable), project, tree, locked.IDs); err != nil {
+	if _, err := tx.Exec(ctx, string(dropTreeRecoveryRestartsSQL), project, tree, locked.IDs); err != nil {
 		return fmt.Errorf("drop recovery restarts for the stop of tree %s: %w", tree, err)
 	}
 	return nil
 }
+
+var dropStatusWritesSQL builtSQL = "delete from outbox where kind = $1 and issue = $2 and outbox.id = any($3) and " + outboxReadable
 
 // DropStatusWrites deletes the queued status writes of issue this build can read
 // (outboxread.LockReadable).
@@ -608,47 +604,59 @@ func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string
 	if err != nil {
 		return fmt.Errorf("drop the queued status writes of %s: %w", issue, err)
 	}
-	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2 and outbox.id = any($3) and "+string(outboxReadable),
+	if _, err := tx.Exec(ctx, string(dropStatusWritesSQL),
 		string(OutboxKindDispatchStatus), issue, locked.IDs); err != nil {
 		return fmt.Errorf("drop the queued status writes of %s: %w", issue, err)
 	}
 	return nil
 }
 
+const setBackRows = "kind = $1 and issue = $2 and payload->>'kind' = $3 and payload->>'observedStatus' = $4"
+
+var dropSetBacksOverSQL builtSQL = "delete from outbox where " + setBackRows + " and outbox.id = any($5) and " + outboxReadable
+
 // DropSetBacksOver deletes the queued set-backs of issue over status this build can read
 // (outboxread.LockReadable).
 func (s *Postgres) DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error {
-	const setBacks = "kind = $1 and issue = $2 and payload->>'kind' = $3 and payload->>'observedStatus' = $4"
-	locked, err := outboxread.LockReadable(ctx, tx, setBacks, string(OutboxKindDispatchStatus), issue, string(ReassertStatusRow), status)
+	locked, err := outboxread.LockReadable(ctx, tx, setBackRows, string(OutboxKindDispatchStatus), issue, string(ReassertStatusRow), status)
 	if err != nil {
 		return fmt.Errorf("drop the set-backs over %s of %s: %w", status, issue, err)
 	}
-	if _, err := tx.Exec(ctx, "delete from outbox where "+setBacks+" and outbox.id = any($5) and "+string(outboxReadable),
+	if _, err := tx.Exec(ctx, string(dropSetBacksOverSQL),
 		string(OutboxKindDispatchStatus), issue, string(ReassertStatusRow), status, locked.IDs); err != nil {
 		return fmt.Errorf("drop the set-backs over %s of %s: %w", status, issue, err)
 	}
 	return nil
 }
 
-// DropEndedCorePoints deletes the core_point rows of project that core asked for obligation, that
-// no lane has leased and that this build can read (outboxread.LockReadable).
-func (s *Postgres) DropEndedCorePoints(ctx context.Context, tx pgx.Tx, project, core string, obligation ObligationRef) error {
-	if err := treelock.ProjectRead(ctx); err != nil {
+const endedCorePoints = `kind = $1 and project = $2 and lease_until is null
+		and payload @> jsonb_build_object('core', $3::text, 'obligation', jsonb_build_object('kind', $4::text, 'subject', $5::text, 'episode', $6::bigint))
+		and issue = $7`
+
+var dropEndedCorePointsSQL builtSQL = "delete from outbox where " + endedCorePoints + " and outbox.id = any($8) and " + outboxReadable
+
+// DropEndedCorePoints deletes the readable, unleased points of an ended obligation
+// on its owner issue. The caller must already hold that issue's tree.
+func (s *Postgres) DropEndedCorePoints(ctx context.Context, tx pgx.Tx, project, issue, core string, obligation ObligationRef) error {
+	if held := treelock.HeldOf(ctx); held == nil || !held.Mark() {
+		return treelock.ErrNeedsExclusive
+	}
+	if err := treelock.RequireIssues(ctx, tx, issue); err != nil {
 		return err
 	}
-	const points = `kind = $1 and project = $2 and lease_until is null
-		and payload @> jsonb_build_object('core', $3::text, 'obligation', jsonb_build_object('kind', $4::text, 'subject', $5::text, 'episode', $6::bigint))`
-	args := []any{string(OutboxKindCorePoint), project, core, obligation.Kind, obligation.Subject, obligation.Episode}
-	locked, err := outboxread.LockReadable(ctx, tx, points, args...)
+	args := [8]any{string(OutboxKindCorePoint), project, core, obligation.Kind, obligation.Subject, obligation.Episode, issue}
+	locked, err := outboxread.LockReadable(ctx, tx, endedCorePoints, args[:7]...)
 	if err != nil {
 		return fmt.Errorf("drop the points of ended obligation %s/%s episode %d: %w", obligation.Kind, obligation.Subject, obligation.Episode, err)
 	}
-	if _, err := tx.Exec(ctx, "delete from outbox where "+points+" and outbox.id = any($7) and "+string(outboxReadable),
-		append(args, locked.IDs)...); err != nil {
+	args[7] = locked.IDs
+	if _, err := tx.Exec(ctx, string(dropEndedCorePointsSQL), args[:]...); err != nil {
 		return fmt.Errorf("drop the points of ended obligation %s/%s episode %d: %w", obligation.Kind, obligation.Subject, obligation.Episode, err)
 	}
 	return nil
 }
+
+var dropOutboxRowSQL builtSQL = "delete from outbox where id = $1 and kind = $2 and issue = $3 and outbox.id = any($4) and " + outboxReadable
 
 // DropOutboxRow deletes row where this build can read it (outboxread.LockReadable), and answers
 // whether it did.
@@ -657,7 +665,7 @@ func (s *Postgres) DropOutboxRow(ctx context.Context, tx pgx.Tx, row OutboxRow) 
 	if err != nil {
 		return false, fmt.Errorf("delete %s outbox row %d for %s: %w", row.Kind, row.ID, row.Issue, err)
 	}
-	tag, err := tx.Exec(ctx, "delete from outbox where id = $1 and kind = $2 and issue = $3 and outbox.id = any($4) and "+string(outboxReadable),
+	tag, err := tx.Exec(ctx, string(dropOutboxRowSQL),
 		row.ID, string(row.Kind), row.Issue, locked.IDs)
 	if err != nil {
 		return false, fmt.Errorf("delete %s outbox row %d for %s: %w", row.Kind, row.ID, row.Issue, err)
@@ -665,35 +673,45 @@ func (s *Postgres) DropOutboxRow(ctx context.Context, tx pgx.Tx, row OutboxRow) 
 	return tag.RowsAffected() > 0, nil
 }
 
+var dropOutboxRowsSQL builtSQL = "delete from outbox where id = any($1) and outbox.id = any($2) and " + outboxReadable
+
 // DropOutboxRows deletes each of rows this build can read (outboxread.LockReadable).
 func (s *Postgres) DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) error {
 	locked, err := outboxread.LockReadable(ctx, tx, "id = any($1)", rows)
 	if err != nil {
 		return fmt.Errorf("delete the outbox rows %v: %w", rows, err)
 	}
-	if _, err := tx.Exec(ctx, "delete from outbox where id = any($1) and outbox.id = any($2) and "+string(outboxReadable), rows, locked.IDs); err != nil {
+	if _, err := tx.Exec(ctx, string(dropOutboxRowsSQL), rows, locked.IDs); err != nil {
 		return fmt.Errorf("delete the outbox rows %v: %w", rows, err)
 	}
 	return nil
 }
 
-// DropUnfencedCheckWakes deletes the queued wakes of check that name no time to wake at, where
-// this build can read them (outboxread.LockReadable).
-func (s *Postgres) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check ProductionCheck) error {
-	const unfenced = `kind = $1 and issue = $2 and not payload ? 'wakeAt'
+const unfencedCheckWakes = `kind = $1 and issue = $2 and not payload ? 'wakeAt'
 		and (case when pg_input_is_valid(payload->>'openedAt', 'timestamptz')
 			then (payload->>'openedAt')::timestamptz = $3 else false end or
 			(not payload ? 'openedAt' and $4 and $3 = (select max(opened_at) from production_checks where issue = $2)))`
-	locked, err := outboxread.LockReadable(ctx, tx, unfenced, string(OutboxKindCheckWake), check.Issue, check.OpenedAt, check.Generation == 0)
+
+var dropUnfencedCheckWakesSQL builtSQL = `delete from outbox where ` + unfencedCheckWakes + ` and outbox.id = any($5) and ` + outboxReadable
+
+// DropUnfencedCheckWakes deletes the queued wakes of check that name no time to wake at, where
+// this build can read them (outboxread.LockReadable).
+func (s *Postgres) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check ProductionCheck) error {
+	locked, err := outboxread.LockReadable(ctx, tx, unfencedCheckWakes, string(OutboxKindCheckWake), check.Issue, check.OpenedAt, check.Generation == 0)
 	if err != nil {
 		return fmt.Errorf("drop the queued unfenced wakes of %s's check opened at %s: %w", check.Issue, check.OpenedAt, err)
 	}
-	if _, err := tx.Exec(ctx, `delete from outbox where `+unfenced+` and outbox.id = any($5) and `+string(outboxReadable),
+	if _, err := tx.Exec(ctx, string(dropUnfencedCheckWakesSQL),
 		string(OutboxKindCheckWake), check.Issue, check.OpenedAt, check.Generation == 0, locked.IDs); err != nil {
 		return fmt.Errorf("drop the queued unfenced wakes of %s's check opened at %s: %w", check.Issue, check.OpenedAt, err)
 	}
 	return nil
 }
+
+var nameUndeliveredHookPromptSQL builtSQL = `update outbox set payload = jsonb_set(jsonb_set(payload, '{hook_prompts,paragraphs}',
+		(case when jsonb_typeof(payload#>'{hook_prompts,paragraphs}') = 'array' then payload#>'{hook_prompts,paragraphs}'
+			else '[]'::jsonb end) || to_jsonb(array[$2::text])), '{body}', to_jsonb($3::text))
+		where id = $1 and outbox.id = any($4) and ` + outboxReadable
 
 func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (time.Time, bool, error) {
 	// The window's lock first, held to the end of tx: a transaction that finds no window and
@@ -737,10 +755,7 @@ func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, iss
 	if err := validateOutboxPayload(issue, message); err != nil {
 		return time.Time{}, false, fmt.Errorf("name a prompt in the message of %s's undelivered hook prompts on %s, outbox row %d: %w", role, issue, row.ID, err)
 	}
-	if _, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(jsonb_set(payload, '{hook_prompts,paragraphs}',
-		(case when jsonb_typeof(payload#>'{hook_prompts,paragraphs}') = 'array' then payload#>'{hook_prompts,paragraphs}'
-			else '[]'::jsonb end) || to_jsonb(array[$2::text])), '{body}', to_jsonb($3::text))
-		where id = $1 and outbox.id = any($4) and `+string(outboxReadable), row.ID, paragraph, message.Body, locked.IDs); err != nil {
+	if _, err := tx.Exec(ctx, string(nameUndeliveredHookPromptSQL), row.ID, paragraph, message.Body, locked.IDs); err != nil {
 		return time.Time{}, false, fmt.Errorf("name a prompt in the message of %s's undelivered hook prompts on %s, outbox row %d: %w", role, issue, row.ID, err)
 	}
 	return row.NextAt, false, nil

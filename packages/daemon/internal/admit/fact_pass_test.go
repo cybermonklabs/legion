@@ -95,7 +95,7 @@ func TestAFactThatWritesAnIssueRecordOwesOnePassThatPromotesTheLine(t *testing.T
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{State: record.PullRequestOpen,
 			Issue: "LEGION-PR", Repo: "acme/widgets", Number: 12, Branch: "legion/LEGION-PR", HeadSHA: "1111111", Base: "main",
-			Failing: []string{}}); err != nil {
+			Failing: []string{}}, record.PullRequestWritePut); err != nil {
 			t.Fatalf("seed the pull request of LEGION-PR: %v", err)
 		}
 	})

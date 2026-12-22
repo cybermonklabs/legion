@@ -179,7 +179,7 @@ func (s rollBackStore) pullRequest(key string, number int, state record.PullRequ
 	s.t.Helper()
 	if err := Transact(s.t.Context(), s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(s.t.Context(), tx, record.PullRequest{Issue: key, Repo: "sjawhar/legion", Number: number,
-			Branch: "legion/" + key, HeadSHA: "head-" + key, State: state, MergeState: record.MergeStateClean, Failing: []string{}})
+			Branch: "legion/" + key, HeadSHA: "head-" + key, State: state, MergeState: record.MergeStateClean, Failing: []string{}}, record.PullRequestWritePut)
 	}); err != nil {
 		s.t.Fatalf("put the pull request of %s: %v", key, err)
 	}

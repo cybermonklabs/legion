@@ -72,7 +72,7 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 			t.Fatalf("task a's branch = %q, want the issue's own, %s", given, branch)
 		}
 		for _, pr := range every {
-			must(t, records.PutPullRequest(ctx, tx, pr))
+			must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 		}
 	})
 
@@ -194,8 +194,8 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 	closed := gadgetsSecond
 	closed.State = PullRequestClosed
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutPullRequest(ctx, tx, again))
-		must(t, records.PutPullRequest(ctx, tx, closed))
+		must(t, records.PutPullRequest(ctx, tx, again, PullRequestWritePut))
+		must(t, records.PutPullRequest(ctx, tx, closed, PullRequestWritePut))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		var rows int
@@ -316,27 +316,27 @@ func TestARunNamesItsBranchsOwnPullRequest(t *testing.T) {
 			}
 		}
 
-		must(t, records.PutPullRequest(ctx, tx, keyedPullRequest("acme/gadgets", 41, "main")))
+		must(t, records.PutPullRequest(ctx, tx, keyedPullRequest("acme/gadgets", 41, "main"), PullRequestWritePut))
 		first := begin(1)
 		wantNamed("a start with acme/gadgets#41 alone on the branch", first, "")
-		must(t, records.PutPullRequest(ctx, tx, keyedPullRequest("acme/widgets", 40, branch+"-ci-base")))
+		must(t, records.PutPullRequest(ctx, tx, keyedPullRequest("acme/widgets", 40, branch+"-ci-base"), PullRequestWritePut))
 		wantNamed("the open run after a write of acme/widgets#40", first, "acme/widgets#40")
-		must(t, records.PutPullRequest(ctx, tx, keyedPullRequest("acme/widgets", 41, issue.DefaultBranch)))
+		must(t, records.PutPullRequest(ctx, tx, keyedPullRequest("acme/widgets", 41, issue.DefaultBranch), PullRequestWritePut))
 		wantNamed("the open run after a write of acme/widgets#41 onto the default branch", first, "acme/widgets#41")
 		second := begin(2)
 		wantNamed("a start with two pull requests of its repository on the branch", second, "acme/widgets#41")
 
 		must(t, records.ReplacePullRequestLinks(ctx, tx, planIssue, []PullRequestLink{{Repo: "acme/gadgets", Number: 41}}))
-		must(t, records.PutPullRequest(ctx, tx, keyedPullRequest("acme/gadgets", 41, issue.DefaultBranch)))
+		must(t, records.PutPullRequest(ctx, tx, keyedPullRequest("acme/gadgets", 41, issue.DefaultBranch), PullRequestWritePut))
 		wantNamed("the open run after a write of the linked acme/gadgets#41", second, "acme/widgets#41")
 
 		end(t, tx, first)
 		closed := keyedPullRequest("acme/widgets", 41, issue.DefaultBranch)
 		closed.State = PullRequestClosed
-		must(t, records.PutPullRequest(ctx, tx, closed))
+		must(t, records.PutPullRequest(ctx, tx, closed, PullRequestWritePut))
 		wantNamed("the open run after acme/widgets#41 closed", second, "acme/widgets#40")
 		wantNamed("the ended run after acme/widgets#41 closed", first, "acme/widgets#41")
-		must(t, records.PutPullRequest(ctx, tx, keyedPullRequest("acme/widgets", 44, issue.DefaultBranch)))
+		must(t, records.PutPullRequest(ctx, tx, keyedPullRequest("acme/widgets", 44, issue.DefaultBranch), PullRequestWritePut))
 		wantNamed("the open run after a later acme/widgets#44 onto the default branch", second, "acme/widgets#44")
 		wantNamed("the ended run after a later acme/widgets#44 onto the default branch", first, "acme/widgets#41")
 
@@ -403,7 +403,7 @@ func TestPullRequestDraftObservationsAreFencedAndSurviveOtherWrites(t *testing.T
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(ctx, tx, records, issue))
 		pr.Draft, pr.DraftAt = true, at
-		must(t, records.PutPullRequest(ctx, tx, pr))
+		must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 		read := func(draft bool, clock time.Time) {
 			t.Helper()
 			got, err := records.PullRequestByNumber(ctx, tx, "ACME/Widgets", 41)
@@ -452,7 +452,7 @@ func TestPullRequestDraftObservationsAreFencedAndSurviveOtherWrites(t *testing.T
 		}
 		stale := pr
 		stale.Draft, stale.DraftAt, stale.HeadSHA = false, time.Time{}, "new-head"
-		must(t, records.PutPullRequest(ctx, tx, stale))
+		must(t, records.PutPullRequest(ctx, tx, stale, PullRequestWritePut))
 		read(true, at.Add(2*time.Minute))
 		_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
 		must(t, err)

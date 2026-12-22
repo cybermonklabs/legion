@@ -51,7 +51,7 @@ func TestTheMigrationCarriesEachRunningTreesLivenessAndKeepsTheRowsItFinds(t *te
 			return err
 		}
 		for index, root := range []string{fresh, known} {
-			if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: index, AdmittedAt: time.Now().UTC()}); err != nil {
+			if _, err := tx.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, $2, $3)`, root, index, time.Now().UTC()); err != nil {
 				return err
 			}
 		}

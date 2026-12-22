@@ -123,7 +123,7 @@ func staleLifecycleCases(t *testing.T) {
 		if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			return r.runner.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: "LEGION-208", Repo: "acme/widgets", Number: 42, Branch: nextBranch,
 				Base: "main", HeadSHA: nextLater, HeadUpdatedAt: at, State: record.PullRequestMerged, Failing: []string{},
-				MergeSHA: strings.Repeat("6", 40), MergedAt: at})
+				MergeSHA: strings.Repeat("6", 40), MergedAt: at}, record.PullRequestWritePut)
 		}); err != nil {
 			t.Fatalf("record the merged pull request of LEGION-208: %v", err)
 		}

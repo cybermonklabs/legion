@@ -407,7 +407,7 @@ func TestAnIdlePreImplementationCriticFollowsOnlyItsOwnTasksLaterPullRequest(t *
 		t.Fatalf("before b has a PR, critic reads %q, %v; want no head, not a's", head, err)
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutPullRequest(ctx, tx, openOn(43, "legion/CAPTURE-1.b", "head-b"))
+		return records.PutPullRequest(ctx, tx, openOn(43, "legion/CAPTURE-1.b", "head-b"), record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +483,7 @@ func TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast(t *testing.T) {
 				return err
 			}
 			if recordWhileOpen {
-				if err := records.PutPullRequest(ctx, tx, openOn(43, branchOf["b"], "head-b")); err != nil {
+				if err := records.PutPullRequest(ctx, tx, openOn(43, branchOf["b"], "head-b"), record.PullRequestWritePut); err != nil {
 					return err
 				}
 			}
@@ -496,7 +496,7 @@ func TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast(t *testing.T) {
 			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 				return err
 			}
-			return records.PutPullRequest(ctx, tx, openOn(42, branchOf["a"], "head-a"))
+			return records.PutPullRequest(ctx, tx, openOn(42, branchOf["a"], "head-a"), record.PullRequestWritePut)
 		}); err != nil {
 			t.Fatalf("seed CAPTURE-1's tasks a and b: %v", err)
 		}
@@ -511,7 +511,7 @@ func TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast(t *testing.T) {
 		}
 		records := record.NewStore()
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			return records.PutPullRequest(ctx, tx, openOn(43, branchOf["b"], "head-b"))
+			return records.PutPullRequest(ctx, tx, openOn(43, branchOf["b"], "head-b"), record.PullRequestWritePut)
 		}); err != nil {
 			t.Fatalf("record b's pull request #43: %v", err)
 		}
@@ -991,7 +991,7 @@ func TestAnAssignedReviewLaunchesAtTheAssignedHead(t *testing.T) {
 			if state == record.PullRequestMerged {
 				pr.MergeSHA = strings.Repeat("e", 40)
 			}
-			return records.PutPullRequest(ctx, tx, pr)
+			return records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut)
 		}
 	}
 	ownOpen, ownMerged, ownClosed := own(record.PullRequestOpen), own(record.PullRequestMerged), own(record.PullRequestClosed)
@@ -1003,7 +1003,8 @@ func TestAnAssignedReviewLaunchesAtTheAssignedHead(t *testing.T) {
 	const ownPushedOverHead = "0b0e000000000000000000000000000000000002"
 	ownBehind := func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-1", Repo: "acme/widgets",
-			Number: ownPullRequest, Branch: "legion/CAPTURE-1", HeadSHA: ownPushedOverHead, Failing: []string{}, Generation: 1})
+			Number: ownPullRequest, Branch: "legion/CAPTURE-1", HeadSHA: ownPushedOverHead, Failing: []string{}, Generation: 1}, record.PullRequestWritePut)
+
 	}
 	assigned := assignReview("CAPTURE-1", 42, assignedHead)
 	for _, tc := range []struct {
@@ -1095,7 +1096,8 @@ func TestTheLaunchReadIsOneSnapshot(t *testing.T) {
 	t.Parallel()
 	ownOpen := func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-1", Repo: "acme/widgets",
-			Number: ownPullRequest, Branch: "legion/CAPTURE-1", HeadSHA: ownHead, Failing: []string{}, Generation: 1})
+			Number: ownPullRequest, Branch: "legion/CAPTURE-1", HeadSHA: ownHead, Failing: []string{}, Generation: 1}, record.PullRequestWritePut)
+
 	}
 	for _, tc := range []struct {
 		name          string

@@ -330,7 +330,7 @@ func TestARegistrationOnAPendingBasisLeavesTheStepClosed(t *testing.T) {
 	}
 	seeds := pendingSeeds(t, pool, gatedRoot)
 	want := record.PendingBasisSeed{Step: record.DesignStepSpec, ArtifactID: gateDoc, BasisArtifactID: basisDoc, BasisVersion: 4, Ask: "ask-100",
-		Generation: 1, RegisteredAt: basisEngineNow}
+		Generation: 1, RegisteredAt: basisEngineNow, Ancestor: basisAncestor}
 	if len(seeds) != 1 || seeds[0] != want {
 		t.Fatalf("pending-basis seeds = %#v, want %#v", seeds, want)
 	}

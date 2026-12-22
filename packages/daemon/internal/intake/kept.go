@@ -54,6 +54,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // StreamPoint is a position on the notification stream: the stream's creation time and a sequence
@@ -366,6 +367,11 @@ func pullRequestNumbers(fact Fact) []int {
 	for _, pr := range recordedPullRequests(fact) {
 		numbers = append(numbers, pr.link.Number)
 	}
+	if issue, ok := fact.(DispatchIssue); ok && issue.LinksKnown {
+		for _, link := range issue.Links {
+			numbers = append(numbers, link.Number)
+		}
+	}
 	return numbers
 }
 
@@ -593,6 +599,9 @@ func keepOrJudge(ctx context.Context, tx pgx.Tx, source, eventID string, fact Fa
 	if found {
 		if _, unread := ctx.Value(unresolvedReviewKey{}).(bool); unread && kind == keptReview {
 			return false, false, recordingWait("the review's pull request was recorded after the consumer read it unrecorded; its next delivery reads its body and its author's permission")
+		}
+		if treelock.NoTree(ctx) {
+			return false, false, treelock.ErrConditionFailed
 		}
 		recordedAt := StreamPoint{Created: created, Seq: seq}
 		if slices.Contains(stateKinds, kind) && recordedAt.Known() && !recordedAt.Before(message.point) {
