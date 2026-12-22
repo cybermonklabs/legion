@@ -319,8 +319,7 @@ of the stubbed layer alone needs no stack at all, since it addresses none:
 
 `bun run e2e:ask-card` builds the contracts and the web app, then runs the Rewrite, Define,
 menu and Quote reply specs in Chromium and the iPhone project against the real stack. CI runs
-these rows in the full lane's `chromium` and `iphone` projects (`e2e/__tests__/full-lane.test.ts`
-holds the full lane to every row this command selects).
+these rows in the full lane's `chromium` and `iphone` projects.
 `e2e/ask-card-badge.e2e.ts` checks each surface of `SURFACES` and `ISSUE_PAGE_SURFACES` (`e2e/ask-card.ts`) at 1440 px and on the iPhone project's own screen.
 It also runs the reading-pane sequence at exactly 32rem of ask body and the Dashboard sequence at that width with a long stamped asker name inside `NoTooltips`.
 On the iPhone project, three more rows run the reading-pane sequence at a 700 px viewport, one each with a 12 px, a 16 px and a 20 px default font.
@@ -717,6 +716,14 @@ CI runs the target in a `test-x86_64` leg of `.github/workflows/ci.yaml` whereve
 The sign-in spec stays in `//packages/dispatch:e2e_multiprocess`, whose sign-in run names it alone (`e2e/multiprocess-run.sh`).
 
 `e2e/github-snippet-places.e2e.ts` is not one of them: it draws a pinned snippet in every block-body place and Proof editor mount through the route map the table rows use (`visitBlockPlaces`, `e2e/markdown-table-places.ts`), in the ordinary Chromium profile.
+
+### The alone and embedder targets
+
+The Chromium alone, Chromium bus and counting embedder targets use Bazel's Chromium and PostgreSQL.
+The Firefox and WebKit alone targets also use Bazel's PostgreSQL. Their browsers still come from the browser image.
+For these five targets, `e2e/name-files.sh` binds declared files over `/etc/hosts` and `/etc/resolv.conf` inside the test. It fails before launching Playwright if the bind does not take effect.
+Bazel stores the Playwright report and traces in the target's `test.outputs`, not in the checkout or the workflow's temporary directory.
+The four alone and bus targets also write the blob report and row count the browser row reader reads (`blob-report/report-alone-<project>.zip`, `rows/alone-<project>.txt`, `e2e/sealed-browser-run.sh`).
 
 ### Served browser component records
 
@@ -1419,8 +1426,9 @@ The tools under `e2e/tools/` that measure the browser suite for INFRA-8839 run f
 The launcher accepts a commit that contains `.github/scripts/dispatch-browser-runtime-inputs.sh`, and the Job runs that script.
 Without the script, the commit must define `func browser()` in `tools/bazelci/cmd/runtime-inputs/main.go`, which provides lane-free `runtime-inputs browser` (on main, `688f1614` or later).
 The Job runs the launcher's copy in that case; the launcher refuses any other commit before it starts a Job.
-`bun e2e/tools/lane-cost.ts --population <json> --report <report.json>` prints what one browser run cost: row-seconds by target, spec, project and stack, counted as docs/testing/what-a-spec-costs-the-browser-lane.md counts them.
-Its `--requests` figures port two scripts of BrowserRows, kept as written in `e2e/tools/reference/` so that the port can be checked against them on the same run: `python3 e2e/tools/reference/prof.py <out prefix> <blobs dir> <artifacts dir>` (the requests a row's worker served while the row ran) and `python3 e2e/tools/reference/setup.py <blobs dir> <artifacts dir> <spec>...` (the seed phase, the seed calls and the duplicate seed groups).
+`bun e2e/tools/lane-cost.ts --population <json> --records <dir>` counts fresh browser rows from the run's target outputs and Bazel `TestResult` events. A merged `--report` without records is diagnostic only; it cannot satisfy either row-seconds budget. See [What a spec costs the browser lane](../../../docs/testing/what-a-spec-costs-the-browser-lane.md).
+With `--requests`, the tool joins each fresh row to its worker's request log. The legacy seed figures use navigation start, not first page load. They are diagnostic and do not satisfy the first-hook-to-first-load seed check; a browser archive without a page-load receipt leaves that interval unknown.
+Those figures port two scripts of BrowserRows, kept as written in `e2e/tools/reference/` so that the port can be checked against them on the same run: `python3 e2e/tools/reference/prof.py <out prefix> <blobs dir> <artifacts dir>` (the requests a row's worker served while the row ran) and `python3 e2e/tools/reference/setup.py <blobs dir> <artifacts dir> <spec>...` (the seed phase, the seed calls and the duplicate seed groups).
 `bun e2e/tools/selection-replay.ts --base <sha> --changes e2e/tools/replay/changes.json` reports, for each recorded change, what CI's selection and Bazel's test cache would run of the browser lane.
 BrowserSelect's coverage Job is kept so that the baseline on INFRA-8839 can be measured again as it was measured.
 `bash e2e/tools/browser-cover/all.sh <sha> <real shards> <out dir>` runs the full lane at `<sha>` with the JavaScript and Go coverage of each row, one build Job for each shard, and `bash e2e/tools/browser-cover/run.sh <sha> <real|stub> <shard> <shards>` runs one shard.
@@ -2528,7 +2536,9 @@ once in one action keeps the last run's report. Where XML_OUTPUT_FILE is set, as
 for a test action, the list also holds Playwright's `junit` reporter, writing the target's
 test.xml with each case's project in its name and each failed try before the last
 (`includeProjectInTestName`, `includeRetries`): the daily flaky-test reading
-(tools/bazelci/results) reads a browser target's cases from it. CI's browser targets run
+(tools/bazelci/results) reads a browser target's cases from it. With PLAYWRIGHT_BLOB_OUTPUT_NAME
+set, as e2e/sealed-browser-run.sh sets it for the alone and bus targets, the list also holds
+Playwright's `blob` reporter. CI's browser targets run
 Playwright with a `--reporter` list of their own (.github/scripts/dispatch-browser-shard-suite.sh
 and dispatch-browser-alone-suite.sh), so each names `junit` there too, with the same file and
 options through Playwright's `PLAYWRIGHT_JUNIT_*` environment variables.
