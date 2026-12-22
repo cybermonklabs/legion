@@ -806,6 +806,24 @@ test("a hold the top of the scroll range cuts short leaves the reader's line whe
   }
 });
 
+test("a reader who lands at the top keeps the top while parts above the middle of the viewport format", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    // Home from further down: the top of the thread, and whatever stands above its first turn,
+    // is what the reader asked to see. The middle of the viewport is in `b`.
+    live.scroll({ scrollTop: 120 });
+    live.scroll({ scrollTop: 0 });
+    live.holdLine();
+    await formatIn(live, { a: 60 }, "a");
+    expect(live.position()).toBe(0);
+    expect(offsetOf(live, "a")).toBe(0);
+    expect(offsetOf(live, "b")).toBe(160);
+  } finally {
+    live.stop();
+  }
+});
+
 test("an answer under the middle stays put while its own turn's reasoning above it formats", async () => {
   const live = startHarness([...SIX]);
 

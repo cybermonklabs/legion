@@ -79,8 +79,9 @@ function replaceScrollLanding(landing: Landing, current: ScrollLanding): Landing
 export interface LiveFollowControl {
   /** Whether the viewport is following the session's newest output. */
   atEnd: boolean;
-  /** Holds what the viewport shows under its middle where it stands while rows around the reader
-   *  change height, until the release it returns (`holdLine`). */
+  /** Holds what the viewport shows under its middle, or the top for a reader there, where it
+   *  stands while rows around the reader change height, until the release it returns
+   *  (`holdLine`). */
   holdLine: () => () => void;
   jumpToEnd: () => void;
   keepPlaceForPrepend: () => void;
@@ -184,9 +185,14 @@ function measuredLine(element: HTMLElement, line: readonly Element[]): HeldLine 
     .map((on) => ({ element: on, top: on.getBoundingClientRect().top - edge }));
 }
 
-/** The reader's line: what the viewport shows under its middle. A point between two turns walks
- *  down to the turn below, as far as a quarter of the viewport. */
-function lineAt(element: HTMLElement): HeldLine | null {
+/** The line of a reader at the top of the thread: the top itself, so what stands above its first
+ *  turn ("Load earlier turns") stays on screen while the turns under it format. */
+const THE_TOP = "top";
+
+/** The reader's line: what the viewport shows under its middle, or the top for a reader there. A
+ *  point between two turns walks down to the turn below, as far as a quarter of the viewport. */
+function lineAt(element: HTMLElement): HeldLine | typeof THE_TOP | null {
+  if (element.scrollTop <= 0) return THE_TOP;
   const rect = element.getBoundingClientRect();
   const x = rect.left + rect.width / 2;
   for (let offset = rect.height / 2; offset <= rect.height * 0.75; offset += PROBE_STEP_PX) {
@@ -316,7 +322,7 @@ export function useLiveFollow({
   const heldAt = useRef<number | null>(null);
   // The reader's line, which `holdPlace` holds in place of their turn while `holdLine` has holds
   // out, and how many it has.
-  const line = useRef<HeldLine | null>(null);
+  const line = useRef<HeldLine | typeof THE_TOP | null>(null);
   const lineHolds = useRef(0);
   const landing = useRef<Landing>(NO_LANDING);
   // Where the box was when an anchored landing last read it, so a move of the reader's own
@@ -611,6 +617,7 @@ export function useLiveFollow({
         return;
       }
       const held = line.current;
+      if (held === THE_TOP) return;
       const kept = held?.find(({ element: on }) => on.isConnected && element.contains(on));
       if (held != null && kept !== undefined) {
         moveTheBox(
