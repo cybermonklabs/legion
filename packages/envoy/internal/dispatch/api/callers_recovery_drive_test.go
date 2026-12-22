@@ -20,7 +20,10 @@ import (
 // withholds the MaxAge read's reply, cuts the reader's connection and refuses every reconnect until
 // the settle has ended, so a settle that waited for its connection never ends and the test gives
 // up. The schedule's retry is shortened, as a test shortens the settler's timing
-// (checkStatesSchedule), so the loop's timer for the mark falls due at once.
+// (checkStatesSchedule), so the loop's timer for the mark falls due at once. Each settle runs one
+// round, since with that retry a slow round finds the mark it left due already, and the settle's
+// next round, whose read fails again on the cut connection, would replace that mark with one
+// counting two failures before the test reads it.
 //
 // The control is a compute that does not set computed.retry for a read that failed (check_states.go),
 // under which the lost settle leaves no mark.
@@ -42,6 +45,7 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	}
 	schedule := checkStatesTestSchedule
 	schedule.retry = 100 * time.Millisecond
+	schedule.rounds = 1
 	settler := newCheckStatesSettler(served.deps, leases, schedule, checkStatesHooks{})
 	owner, name, _ := strings.Cut(ciJobRepository, "/")
 	rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", "success", time.Now().UTC().Format(time.RFC3339))
