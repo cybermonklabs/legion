@@ -258,13 +258,20 @@ func rulesWorkflowRunWebhook(repo, head string, pullRequest int, action string, 
 	}
 }
 
+// rulesSuiteCreatedAt is the created_at of every check suite a webhook of these tests names: before
+// the start of every run and attempt the tests give, as GitHub creates a suite before its runs, and
+// long after the activation of the CI lane the harness records (startRulesServerOn), so the record
+// takes each run and suite for one made after it.
+const rulesSuiteCreatedAt = "2026-11-01T00:00:00Z"
+
 // rulesCheckRunWebhook is the payload of GitHub's check_run delivery of action (created or
 // completed) for run, a check run as GitHub lists it at head of repo (setRuns' runs, a fixture's
-// lines), naming pull request pullRequest of repo, or none where it is 0.
+// lines), naming pull request pullRequest of repo, or none where it is 0. Its check_suite carries
+// the suite's created_at (rulesSuiteCreatedAt), as GitHub's delivery does.
 func rulesCheckRunWebhook(repo, head string, pullRequest int, action string, run map[string]any) map[string]any {
 	branch, pullRequests := rulesPullRequests(repo, head, pullRequest)
 	checkRun := maps.Clone(run)
-	suite := map[string]any{"head_branch": branch, "head_sha": head}
+	suite := map[string]any{"head_branch": branch, "head_sha": head, "created_at": rulesSuiteCreatedAt}
 	if listed, ok := run["check_suite"].(map[string]any); ok {
 		suite["id"] = listed["id"]
 	}
@@ -373,8 +380,9 @@ func rulesSuiteUpdated(id any) string {
 }
 
 // rulesCheckSuiteWebhook is the payload of GitHub's check_suite delivery of action for suite at head
-// of repo, naming pull request pullRequest of repo, or none where it is 0, updated later than any
-// delivery of the suite built before it (rulesSuiteUpdated).
+// of repo, naming pull request pullRequest of repo, or none where it is 0, created at
+// rulesSuiteCreatedAt and updated later than any delivery of the suite built before it
+// (rulesSuiteUpdated).
 func rulesCheckSuiteWebhook(repo, head string, pullRequest int, action string, suite rulesCheckSuite) map[string]any {
 	branch, pullRequests := rulesPullRequests(repo, head, pullRequest)
 	conclusion := suite.Conclusion
@@ -386,7 +394,7 @@ func rulesCheckSuiteWebhook(repo, head string, pullRequest int, action string, s
 		"check_suite": map[string]any{
 			"id": suite.ID, "head_sha": head, "head_branch": branch, "status": "completed", "conclusion": conclusion,
 			"latest_check_runs_count": suite.Count, "app": suite.App, "pull_requests": pullRequests,
-			"updated_at": rulesSuiteUpdated(suite.ID),
+			"created_at": rulesSuiteCreatedAt, "updated_at": rulesSuiteUpdated(suite.ID),
 		},
 		"repository":   rulesRepository(repo),
 		"installation": map[string]any{"id": rulesInstallations[repo]},

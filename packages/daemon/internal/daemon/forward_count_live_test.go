@@ -145,6 +145,7 @@ func newForwardCountLive(t *testing.T) *forwardCountLive {
 	// tells it (startHandoffDispatch).
 	root := liveCLICheckout(t)
 	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: standIn.url, root: root})
+	activateCILaneLongAgo(t, dispatch.database)
 	l := &forwardCountLive{
 		liveProof: liveProof{t: t}, control: os.Getenv(forwardCountControl), root: root, evidence: evidence,
 		natsURL: natsURL, standIn: standIn, dispatch: dispatch, listener: listener, number: 7100,
@@ -198,11 +199,12 @@ func (l *forwardCountLive) acme() {
 // feedCheckRun delivers ACME-2's CI to the listener as GitHub's webhooks send it, a whole head: the
 // check run name of GitHub Actions at head, the head of pull request number on branch, completed
 // passed or failed; its suite's workflow_run, attempt 1 of the pull_request run of
-// forwardCountWorkflow; and the suite's completed check_suite, which counts that one run. It returns
-// once Dispatch's CI intake has applied each of the three (awaitCIApplied), so the count's results
-// read at head finds the run in Dispatch's record. Without the workflow_run or the check_suite the
-// record holds a gap at the head and c-unit-limits reads unknown for read_failed, which no line of
-// the script's summaries reads.
+// forwardCountWorkflow; and the suite's completed check_suite, which counts that one run. The
+// check_run and check_suite deliveries carry the suite's created_at, its workflow run's start, as
+// GitHub's do. It returns once Dispatch's CI intake has applied each of the three
+// (awaitCIApplied), so the count's results read at head finds the run in Dispatch's record. Without
+// the workflow_run or the check_suite the record holds a gap at the head and c-unit-limits reads
+// unknown for read_failed, which no line of the script's summaries reads.
 func (l *forwardCountLive) feedCheckRun(number int, branch, head, name string, passed bool) {
 	l.t.Helper()
 	conclusion := "failure"
@@ -211,6 +213,7 @@ func (l *forwardCountLive) feedCheckRun(number int, branch, head, name string, p
 	}
 	started := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Second)
 	completed := started.Add(time.Minute)
+	suiteCreated := started.Add(-time.Minute).Format(time.RFC3339)
 	owner, short, _ := strings.Cut(liveRepo, "/")
 	repository := map[string]any{"id": forwardCountRepositoryID, "name": short, "full_name": liveRepo, "owner": map[string]any{"login": owner}, "default_branch": "main"}
 	pullRequests := []any{map[string]any{
@@ -229,18 +232,18 @@ func (l *forwardCountLive) feedCheckRun(number int, branch, head, name string, p
 			"started_at": started.Format(time.RFC3339), "completed_at": completed.Format(time.RFC3339),
 			"html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", liveRepo, forwardCountWorkflowRun, forwardCountRunID),
 			"output":   map[string]any{"title": nil, "summary": nil}, "app": app, "pull_requests": pullRequests,
-			"check_suite": map[string]any{"id": forwardCountSuiteID, "head_branch": branch, "head_sha": head},
+			"check_suite": map[string]any{"id": forwardCountSuiteID, "head_branch": branch, "head_sha": head, "created_at": suiteCreated},
 		}}},
 		{"workflow_run", map[string]any{"action": "completed", "repository": repository, "sender": sender, "workflow_run": map[string]any{
 			"id": forwardCountWorkflowRun, "name": filepath.Base(forwardCountWorkflow), "path": forwardCountWorkflow,
 			"head_sha": head, "head_branch": branch, "event": "pull_request", "status": "completed", "conclusion": conclusion,
-			"run_attempt": 1, "run_started_at": started.Add(-time.Minute).Format(time.RFC3339), "check_suite_id": forwardCountSuiteID,
+			"run_attempt": 1, "run_started_at": suiteCreated, "check_suite_id": forwardCountSuiteID,
 			"pull_requests": pullRequests, "repository": repository, "head_repository": repository,
 			"html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", liveRepo, forwardCountWorkflowRun),
 		}}},
 		{"check_suite", map[string]any{"action": "completed", "repository": repository, "sender": sender, "check_suite": map[string]any{
 			"id": forwardCountSuiteID, "head_sha": head, "head_branch": branch, "status": "completed", "conclusion": conclusion,
-			"latest_check_runs_count": 1, "app": app, "pull_requests": pullRequests, "updated_at": completed.Format(time.RFC3339),
+			"latest_check_runs_count": 1, "app": app, "pull_requests": pullRequests, "created_at": suiteCreated, "updated_at": completed.Format(time.RFC3339),
 		}}},
 	}
 	ids := make([]string, 0, len(deliveries))
@@ -250,6 +253,26 @@ func (l *forwardCountLive) feedCheckRun(number int, branch, head, name string, p
 		ids = append(ids, id)
 	}
 	awaitCIApplied(l.t, l.dispatch.database, ids)
+}
+
+// activateCILaneLongAgo records in the Dispatch database the connection string database names an
+// activation of the CI lane, generation 1, long before any GitHub time a run delivers, where
+// ci_lane_controls holds no row, as Dispatch's CI intake writes one but for its time, which the
+// intake takes from the database's clock. Until the lane is active, and for a fact GitHub made not
+// more than five minutes after its activation, Dispatch's CI record reads no head whole.
+func activateCILaneLongAgo(t *testing.T, database string) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), database)
+	if err != nil {
+		t.Fatalf("connect to Dispatch's database: %v", err)
+	}
+	defer conn.Close(context.Background())
+	if _, err := conn.Exec(t.Context(), `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
+		select 1, 'activate', 'daemon-live-long-ago', 'daemon-live', '2000-01-01T00:00:00Z', 0, 0, 'lane-control:1:daemon-live-long-ago', '{}'
+		where not exists (select 1 from ci_lane_controls)
+		on conflict do nothing`); err != nil {
+		t.Fatalf("record the CI lane's activation in Dispatch's database: %v", err)
+	}
 }
 
 // awaitCIApplied waits until the CI intake of the Dispatch whose database the connection string
