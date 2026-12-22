@@ -21,7 +21,13 @@
 // (unparsedTexts), as is each table no parsing text reads that a part of one the census could not
 // read, or a statement's own text that does not parse, mentions; and each schema table a name
 // completed at run time can complete to is a whole-table read (completions). A route's sites are
-// its handler's and the layers'. A statement a text of which still reads a table whose name the
+// its handler's and the layers'. A route whose read class answers as_of (routesAtCut) runs its
+// handler at a cut, where the store binds each statement to the cut (asof.Bind), the shadow of each
+// shadowed table it names in front of it: each of its reads of such a table is read again as a
+// statement the census writes, the table read by the read's own keys and constants and bound as
+// the store binds it, whose sites are the route's too (shadowSites). In that statement a filter on
+// a column of a common table expression it reads once keys the read that column copies row for
+// row (cteBase, classifyRead). A statement a text of which still reads a table whose name the
 // census could not read is read again by its function's parameters, each call path and struct
 // value apart, and by its parts (bodyStatements), and the census fails naming each statement a
 // text of whose last reading it then still cannot read, that no rebuild holds (unreadStatements).
@@ -47,6 +53,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	pgquery "github.com/wasilibs/go-pgquery"
 	"golang.org/x/tools/go/packages"
@@ -54,6 +61,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/sjawhar/envoy/cmd/internal/routegraph"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 const modulePath = routegraph.ModulePath
@@ -146,12 +154,14 @@ type census struct {
 // name a part completes read as each schema table it can complete to, completions), by the walk
 // rule (a walk start the closure cannot reach, which reads graph_tuples whole), by the unparsed
 // rule (texts that do not parse, each schema table they name held whole, unparsedTexts: how many,
-// and the parser's error on the first), or by the classifier alone; the tables its sites name;
-// and, by field (Type.field, or variable.field), by parameter (function(parameter)), by part
-// ("part" and its source) and by completed name ("completed" and the name, … where the part
-// stands), the texts each rule read. A field, parameter or part whose texts hold one the census
-// cannot read is no closed set: its texts are under unread, and its rule is not named. A value
-// read in its place by another statement (inlined) has none.
+// and the parser's error on the first), by the shadow rule (a read of a shadowed table, by a route
+// that reads at a cut, read as the shadow the store binds in front of it, shadowSites: Shadows
+// names those tables), or by the classifier alone; the tables its sites name; and, by field
+// (Type.field, or variable.field), by parameter (function(parameter)), by part ("part" and its
+// source) and by completed name ("completed" and the name, … where the part stands), the texts
+// each rule read. A field, parameter or part whose texts hold one the census cannot read is no
+// closed set: its texts are under unread, and its rule is not named. A value read in its place by
+// another statement (inlined) has none.
 type resolution struct {
 	Pos           string              `json:"pos"`
 	Rules         []string            `json:"rules"`
@@ -160,6 +170,7 @@ type resolution struct {
 	Unread        map[string][]string `json:"unread,omitempty"`
 	UnparsedTexts int                 `json:"unparsed_texts,omitempty"`
 	Unparsed      string              `json:"unparsed,omitempty"`
+	Shadows       []string            `json:"shadows,omitempty"`
 }
 
 // resolutions is the resolution of each position stmts hold, each statement's sites as classified
@@ -675,18 +686,70 @@ func main() {
 		return ids
 	}
 	layerIDs := siteIDs(layers)
+	atCut, err := routesAtCut(apiPkg)
+	fail(err)
+	versions, err := migrationVersionsTable(modulePkgs)
+	fail(err)
+	shadowed := map[string]bool{}
+	for _, table := range asof.ShadowedTables() {
+		shadowed[table] = true
+	}
+	shadowIDs := map[int][]int{}
+	shadowsAt := map[string][]string{}
+	shadowTables := map[string][]string{}
+	readsAtCut := func(ids []int) []int {
+		out := slices.Clone(ids)
+		for _, from := range ids {
+			st := c.Sites[from]
+			if !shadowed[st.Table] || st.Rule == "conflict" {
+				continue
+			}
+			derived, done := shadowIDs[from]
+			if !done {
+				sites, bound, err := shadowSites(st, columns, versions)
+				fail(err)
+				for _, d := range sites {
+					if _, held := index[id(d)]; !held {
+						index[id(d)] = len(c.Sites)
+						c.Sites = append(c.Sites, d)
+						reviews = append(reviews, review{site: d, SQL: bound})
+					}
+					derived = append(derived, index[id(d)])
+					shadowTables[st.Pos] = append(shadowTables[st.Pos], d.Table)
+				}
+				shadowIDs[from] = derived
+				shadowsAt[st.Pos] = append(shadowsAt[st.Pos], st.Table)
+			}
+			out = append(out, derived...)
+		}
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+	routesAt := 0
 	for _, r := range routes {
 		ids := append(siteIDs(statementsFrom(r.Roots)), layerIDs...)
 		slices.Sort(ids)
 		ids = slices.Compact(ids)
 		for _, p := range r.FullPatterns() {
-			c.Routes[r.Method+" "+p] = ids
+			name := r.Method + " " + p
+			c.Routes[name] = ids
+			if atCut[name] {
+				c.Routes[name] = readsAtCut(ids)
+				routesAt++
+			}
 		}
 	}
 	stmts := slices.Collect(maps.Keys(classified))
 	fail(unusedRebuilds(stmts))
 	fail(unreadStatements(stmts))
 	c.Statements = resolutions(stmts, classified, columns)
+	for i, res := range c.Statements {
+		if tables := shadowsAt[res.Pos]; len(tables) > 0 {
+			c.Statements[i].Rules = slices.Compact(slices.Sorted(slices.Values(append(res.Rules, "shadow"))))
+			c.Statements[i].Shadows = slices.Compact(slices.Sorted(slices.Values(tables)))
+			c.Statements[i].Tables = slices.Compact(slices.Sorted(slices.Values(append(res.Tables, shadowTables[res.Pos]...))))
+		}
+	}
 	// Sites are listed in siteID order, not walk order, so the file's bytes depend only on what the
 	// census found.
 	order := make([]int, len(c.Sites))
@@ -731,7 +794,467 @@ func main() {
 		}
 	}
 	fmt.Fprintf(os.Stderr, "texts that do not parse, each schema table they name held whole: %d at %d positions\n\t%s\n", unparsed, len(at), strings.Join(at, "\n\t"))
+	fmt.Fprintf(os.Stderr, "routes that read at a cut: %d, each read of a shadowed table read as its shadow at %d positions\n", routesAt, len(shadowsAt))
 	fmt.Fprintf(os.Stderr, "routes %d, sites %d, base %s\n", len(c.Routes), len(c.Sites), c.BaseCommit)
+}
+
+// asOfAnswersKind is the as_of kind of a read class (api's readEntry.AsOf) on which the as_of gate
+// runs a route's handler at a cut, whether the request names as_of or its read-only token carries
+// a cut (api's asOfGate, answers := route.Read.AsOf == asOfAnswers, then serveAtCut). Only under
+// that cut does the store bind each statement it sends to the cut (store.Pool, asof.Bind).
+const asOfAnswersKind = "asOfAnswers"
+
+// routesAtCut is each route ("<method> <path>", at each path it is mounted at) that a route file of
+// api declares, a routeDecl or a routeRow literal as routegraph.Routes reads them, whose read class
+// (its Read) can hold the kind asOfAnswersKind: its handler can run at a cut (readClass). It fails
+// naming a route whose class it cannot read.
+func routesAtCut(api *packages.Package) (map[string]bool, error) {
+	answers, ok := api.Types.Scope().Lookup(asOfAnswersKind).(*types.Const)
+	if !ok {
+		return nil, fmt.Errorf("%s declares no as_of kind %s, the kind on which its as_of gate reads at a cut", api.PkgPath, asOfAnswersKind)
+	}
+	r := readClass{info: api.TypesInfo, funcs: map[*types.Func]*ast.FuncDecl{}, vars: map[types.Object]ast.Expr{}}
+	kind := answers.Type()
+	switch b, _ := kind.Underlying().(*types.Basic); {
+	case b != nil && b.Info()&types.IsInteger != 0:
+		r.domain = []constant.Value{constant.MakeInt64(0)}
+	case b != nil && b.Info()&types.IsString != 0:
+		r.domain = []constant.Value{constant.MakeString("")}
+	default:
+		return nil, fmt.Errorf("the as_of kind %s is of type %s, neither an integer nor a string", asOfAnswersKind, kind)
+	}
+	scope := api.Types.Scope()
+	for _, name := range scope.Names() {
+		if c, ok := scope.Lookup(name).(*types.Const); ok && types.Identical(c.Type(), kind) {
+			r.domain = append(r.domain, c.Val())
+		}
+	}
+	for _, f := range api.Syntax {
+		for _, decl := range f.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if fn, ok := api.TypesInfo.Defs[d.Name].(*types.Func); ok && d.Body != nil {
+					r.funcs[fn] = d
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					if vs, ok := spec.(*ast.ValueSpec); ok && len(vs.Values) == len(vs.Names) {
+						for i, name := range vs.Names {
+							r.vars[api.TypesInfo.Defs[name]] = vs.Values[i]
+						}
+					}
+				}
+			}
+		}
+	}
+	out := map[string]bool{}
+	var failed []string
+	for i, f := range api.Syntax {
+		if !strings.HasPrefix(filepath.Base(api.CompiledGoFiles[i]), "route_") {
+			continue
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			lit, ok := n.(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			named, ok := types.Unalias(api.TypesInfo.TypeOf(lit)).(*types.Named)
+			if !ok || named.Obj().Name() != "routeDecl" && named.Obj().Name() != "routeRow" {
+				return true
+			}
+			var route routegraph.Route
+			var read ast.Expr
+			for _, elt := range lit.Elts {
+				kv, ok := elt.(*ast.KeyValueExpr)
+				if !ok {
+					continue
+				}
+				key, ok := kv.Key.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				switch key.Name {
+				case "Method", "Pattern":
+					if tv := api.TypesInfo.Types[kv.Value]; tv.Value != nil && tv.Value.Kind() == constant.String {
+						if key.Name == "Method" {
+							route.Method = constant.StringVal(tv.Value)
+						} else {
+							route.Pattern = constant.StringVal(tv.Value)
+						}
+					}
+				case "Versions":
+					if id, ok := kv.Value.(*ast.Ident); ok {
+						route.Versions = id.Name
+					}
+				case "Read":
+					read = kv.Value
+				}
+			}
+			if route.Method == "" || route.Pattern == "" || read == nil {
+				return true
+			}
+			r.class = api.TypesInfo.TypeOf(read)
+			kinds, err := r.expr(read, nil, 0)
+			if err != nil {
+				failed = append(failed, fmt.Sprintf("%s %s at %s: %v", route.Method, route.Pattern, api.Fset.Position(read.Pos()), err))
+				return true
+			}
+			if slices.ContainsFunc(kinds, func(k constant.Value) bool { return constant.Compare(k, token.EQL, answers.Val()) }) {
+				for _, p := range route.FullPatterns() {
+					out[route.Method+" "+p] = true
+				}
+			}
+			return true
+		})
+	}
+	if len(failed) > 0 {
+		return nil, fmt.Errorf("the census cannot read the read class of %d routes, so it cannot tell whether each reads at a cut: give it a read class it reads (readClass):\n\t%s", len(failed), strings.Join(failed, "\n\t"))
+	}
+	return out, nil
+}
+
+// readClass reads the as_of kinds a read class (api's readEntry, class) can hold, its AsOf field:
+// a composite literal's, a package variable's initializer's, a field of a value it does not follow
+// (such as the class of the route another route file declares) as any kind (domain), and a call
+// of a function of api as each kind its return statements give, run once for each kind of each
+// class argument: an if whose condition compares a class's AsOf with a kind takes the branch it
+// decides, else both; an assignment sets a class's AsOf to a kind, or a class variable to each
+// kind its value can hold. Any other read class, or statement in a function it runs, it cannot
+// read.
+type readClass struct {
+	info   *types.Info
+	funcs  map[*types.Func]*ast.FuncDecl
+	vars   map[types.Object]ast.Expr
+	domain []constant.Value
+	class  types.Type
+}
+
+// readDepth bounds how deep readClass follows calls.
+const readDepth = 8
+
+func (r *readClass) expr(e ast.Expr, env map[types.Object]constant.Value, depth int) ([]constant.Value, error) {
+	if depth > readDepth {
+		return nil, fmt.Errorf("its calls nest past %d", readDepth)
+	}
+	switch v := e.(type) {
+	case *ast.ParenExpr:
+		return r.expr(v.X, env, depth)
+	case *ast.CompositeLit:
+		for _, elt := range v.Elts {
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				if key, ok := kv.Key.(*ast.Ident); ok && key.Name == "AsOf" {
+					if tv := r.info.Types[kv.Value]; tv.Value != nil {
+						return []constant.Value{tv.Value}, nil
+					}
+					return nil, fmt.Errorf("its AsOf, %s, is no constant", types.ExprString(kv.Value))
+				}
+			}
+		}
+		return r.domain[:1], nil
+	case *ast.Ident:
+		obj := r.info.Uses[v]
+		if kind, ok := env[obj]; ok {
+			return []constant.Value{kind}, nil
+		}
+		if init, ok := r.vars[obj]; ok {
+			return r.expr(init, nil, depth+1)
+		}
+	case *ast.SelectorExpr:
+		if sel := r.info.Selections[v]; sel != nil && sel.Kind() == types.FieldVal {
+			return r.domain, nil
+		}
+	case *ast.CallExpr:
+		var callee *types.Func
+		switch fun := ast.Unparen(v.Fun).(type) {
+		case *ast.Ident:
+			callee, _ = r.info.Uses[fun].(*types.Func)
+		case *ast.SelectorExpr:
+			callee, _ = r.info.Uses[fun.Sel].(*types.Func)
+		}
+		decl := r.funcs[callee]
+		if decl == nil {
+			return nil, fmt.Errorf("it calls %s, whose body it does not hold", types.ExprString(v.Fun))
+		}
+		envs := []map[types.Object]constant.Value{{}}
+		i := 0
+		for _, field := range decl.Type.Params.List {
+			for _, name := range field.Names {
+				param := r.info.Defs[name]
+				if i < len(v.Args) && param != nil && types.Identical(param.Type(), r.class) {
+					kinds, err := r.expr(v.Args[i], env, depth+1)
+					if err != nil {
+						return nil, err
+					}
+					var next []map[types.Object]constant.Value
+					for _, e := range envs {
+						for _, kind := range kinds {
+							bound := maps.Clone(e)
+							bound[param] = kind
+							next = append(next, bound)
+						}
+					}
+					envs = next
+				}
+				i++
+			}
+		}
+		var out []constant.Value
+		for _, e := range envs {
+			kinds, err := r.block(decl.Body.List, e, depth+1)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", decl.Name.Name, err)
+			}
+			out = append(out, kinds...)
+		}
+		return out, nil
+	}
+	return nil, fmt.Errorf("%s is no read class it reads", types.ExprString(e))
+}
+
+// block is each kind stmts, a function's statements from one on, can return under env.
+func (r *readClass) block(stmts []ast.Stmt, env map[types.Object]constant.Value, depth int) ([]constant.Value, error) {
+	env = maps.Clone(env)
+	for i, st := range stmts {
+		rest := stmts[i+1:]
+		switch s := st.(type) {
+		case *ast.ReturnStmt:
+			if len(s.Results) != 1 {
+				return nil, errors.New("a return gives no one read class")
+			}
+			return r.expr(s.Results[0], env, depth)
+		case *ast.IfStmt:
+			if s.Init != nil {
+				return nil, errors.New("an if runs a statement first")
+			}
+			var elseList []ast.Stmt
+			switch e := s.Else.(type) {
+			case *ast.BlockStmt:
+				elseList = e.List
+			case *ast.IfStmt:
+				elseList = []ast.Stmt{e}
+			}
+			var out []constant.Value
+			decided := r.cond(s.Cond, env)
+			for _, branch := range []struct {
+				taken bool
+				list  []ast.Stmt
+			}{{decided != condFalse, s.Body.List}, {decided != condTrue, elseList}} {
+				if !branch.taken {
+					continue
+				}
+				kinds, err := r.block(append(slices.Clone(branch.list), rest...), env, depth)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, kinds...)
+			}
+			return out, nil
+		case *ast.AssignStmt:
+			for j, lhs := range s.Lhs {
+				if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == "AsOf" {
+					id, _ := sel.X.(*ast.Ident)
+					_, tracked := env[r.info.Uses[id]]
+					if id == nil || !tracked || len(s.Rhs) != len(s.Lhs) || r.info.Types[s.Rhs[j]].Value == nil {
+						return nil, fmt.Errorf("it sets %s to what it cannot read", types.ExprString(lhs))
+					}
+					env[r.info.Uses[id]] = r.info.Types[s.Rhs[j]].Value
+					continue
+				}
+				id, ok := lhs.(*ast.Ident)
+				if !ok || r.info.ObjectOf(id) == nil || !types.Identical(r.info.ObjectOf(id).Type(), r.class) {
+					continue
+				}
+				if len(s.Lhs) != 1 || len(s.Rhs) != 1 {
+					return nil, fmt.Errorf("it sets %s among other values", id.Name)
+				}
+				kinds, err := r.expr(s.Rhs[0], env, depth)
+				if err != nil {
+					return nil, err
+				}
+				var out []constant.Value
+				for _, kind := range kinds {
+					bound := maps.Clone(env)
+					bound[r.info.ObjectOf(id)] = kind
+					got, err := r.block(rest, bound, depth)
+					if err != nil {
+						return nil, err
+					}
+					out = append(out, got...)
+				}
+				return out, nil
+			}
+		default:
+			return nil, fmt.Errorf("it runs %T, which it does not read", st)
+		}
+	}
+	return nil, nil
+}
+
+const (
+	condFalse = iota
+	condTrue
+	condUnknown
+)
+
+// cond is whether e holds under env: condTrue, condFalse, or condUnknown where it compares
+// anything but a class's AsOf with a kind.
+func (r *readClass) cond(e ast.Expr, env map[types.Object]constant.Value) int {
+	switch v := e.(type) {
+	case *ast.ParenExpr:
+		return r.cond(v.X, env)
+	case *ast.UnaryExpr:
+		if c := r.cond(v.X, env); v.Op == token.NOT && c != condUnknown {
+			return 1 - c
+		}
+	case *ast.BinaryExpr:
+		switch v.Op {
+		case token.LAND, token.LOR:
+			l, rr := r.cond(v.X, env), r.cond(v.Y, env)
+			short := condFalse
+			if v.Op == token.LOR {
+				short = condTrue
+			}
+			switch {
+			case l == short || rr == short:
+				return short
+			case l == condUnknown || rr == condUnknown:
+				return condUnknown
+			}
+			return 1 - short
+		case token.EQL, token.NEQ:
+			a, aok := r.value(v.X, env)
+			b, bok := r.value(v.Y, env)
+			if aok && bok {
+				if constant.Compare(a, token.EQL, b) == (v.Op == token.EQL) {
+					return condTrue
+				}
+				return condFalse
+			}
+		}
+	}
+	return condUnknown
+}
+
+// value is the kind e holds under env: a class's AsOf, or a constant.
+func (r *readClass) value(e ast.Expr, env map[types.Object]constant.Value) (constant.Value, bool) {
+	if sel, ok := ast.Unparen(e).(*ast.SelectorExpr); ok && sel.Sel.Name == "AsOf" {
+		if id, ok := sel.X.(*ast.Ident); ok {
+			kind, held := env[r.info.Uses[id]]
+			return kind, held
+		}
+		return nil, false
+	}
+	tv := r.info.Types[e]
+	return tv.Value, tv.Value != nil
+}
+
+// migrationVersionsTable is the table the migration runner records Dispatch's applied migrations in
+// (store's versionTable), which a shadow reads (asof's postHistoryBegan) and no migration creates.
+func migrationVersionsTable(pkgs []*packages.Package) (string, error) {
+	for _, p := range pkgs {
+		if p.PkgPath != modulePath+"/internal/dispatch/store" {
+			continue
+		}
+		if c, ok := p.Types.Scope().Lookup("versionTable").(*types.Const); ok && c.Val().Kind() == constant.String {
+			return constant.StringVal(c.Val()), nil
+		}
+	}
+	return "", errors.New("internal/dispatch/store declares no versionTable, the table its migration runner records Dispatch's migrations in")
+}
+
+// shadowCut is the cut the census binds a read to: every cut gives the same tables, keys and
+// constants, so one fixed cut keeps the census's bytes the same from run to run.
+var shadowCut = asof.CutAt(time.Unix(0, 0))
+
+// shadowSites is the sites of the read st holds of a shadowed table (asof.ShadowedTables) when a
+// route reads at a cut. The store then sends each statement bound to the cut (asof.Bind), the
+// table's shadow in front of it, so st's read is the shadow's: bound is a statement that reads the
+// table as st does, by its keys, its prefix columns and its constants, bound as the store binds
+// it, and the classifier carries those filters into the shadow's read of each table it copies a
+// column of row for row (cteBase). A prefix column is filtered as a key and named a prefix again.
+// It fails where bound does not parse, or names a table that no migration creates, which the
+// classifier would drop, but versions, the migration runner's own table, which the census holds
+// nowhere: it records which migrations a database applied, no row a request reads or writes.
+func shadowSites(st site, columns map[string]map[string]bool, versions string) (sites []site, bound string, err error) {
+	var where []string
+	n := 0
+	member := func(key string) string {
+		col, json, held := strings.Cut(key, ".")
+		if held {
+			return "t." + col + "->>'" + strings.ReplaceAll(json, "'", "''") + "'"
+		}
+		return "t." + col
+	}
+	for _, key := range append(slices.Clone(st.Keys), st.Prefix...) {
+		n++
+		where = append(where, member(key)+" = $"+strconv.Itoa(n))
+	}
+	for _, key := range slices.Sorted(maps.Keys(st.Match)) {
+		var consts []string
+		for _, k := range st.Match[key] {
+			consts = append(consts, "'"+strings.ReplaceAll(k, "'", "''")+"'")
+		}
+		where = append(where, member(key)+" in ("+strings.Join(consts, ", ")+")")
+	}
+	sql := "select * from " + st.Table + " t"
+	if len(where) > 0 {
+		sql += " where " + strings.Join(where, " and ")
+	}
+	if bound, err = asof.Bind(sql, shadowCut); err != nil {
+		return nil, sql, fmt.Errorf("%s: the read of %s at a cut: %w", st.Pos, st.Table, err)
+	}
+	tree, err := parseJSON(bound)
+	if err != nil {
+		return nil, bound, fmt.Errorf("%s: the read of %s at a cut does not parse: %w", st.Pos, st.Table, err)
+	}
+	ctes := map[string]bool{}
+	var relations []string
+	var find func(v any)
+	find = func(v any) {
+		switch tv := v.(type) {
+		case map[string]any:
+			if name, _ := tv["ctename"].(string); name != "" {
+				ctes[name] = true
+			}
+			if name, _ := tv["relname"].(string); name != "" {
+				schema, _ := tv["schemaname"].(string)
+				relations = append(relations, schema+"."+name)
+			}
+			for _, x := range tv {
+				find(x)
+			}
+		case []any:
+			for _, x := range tv {
+				find(x)
+			}
+		}
+	}
+	find(tree)
+	var unknown []string
+	for _, rel := range relations {
+		schema, name, _ := strings.Cut(rel, ".")
+		if columns[name] == nil && name != versions && !(schema == "" && ctes[name]) {
+			unknown = append(unknown, name)
+		}
+	}
+	if len(unknown) > 0 {
+		return nil, bound, fmt.Errorf("%s: the shadow of %s reads %s, which no migration creates, so the census cannot name the rows it reads there", st.Pos, st.Table, strings.Join(slices.Compact(slices.Sorted(slices.Values(unknown))), ", "))
+	}
+	for _, s := range classifyRead(st.Pos, tree, columns, true) {
+		if s.Table == st.Table && s.Rule == "keyed" {
+			for _, p := range st.Prefix {
+				if at := slices.Index(s.Keys, p); at >= 0 {
+					s.Keys = slices.Delete(slices.Clone(s.Keys), at, at+1)
+					s.Prefix = append(s.Prefix, p)
+				}
+			}
+			if len(s.Keys) == 0 {
+				s.Keys = nil
+			}
+		}
+		sites = append(sites, s)
+	}
+	return sites, bound, nil
 }
 
 // initCallees is each module function called in the initializer of a module global fn reads: a
@@ -3026,6 +3549,8 @@ type classifier struct {
 	columns map[string]map[string]bool
 	refs    []*tableRef
 	scopes  map[uintptr]*scope
+	cteUses map[string]int
+	pushes  bool
 }
 
 // classify is the sites of statement s: none for a value another statement renders in its place
@@ -3677,7 +4202,33 @@ func (s statement) readingTexts() []string {
 // classifyTree is the sites of one parsed text of the statement at pos: each table it reads, keyed,
 // matched, a conflict or whole.
 func classifyTree(pos string, tree any, columns map[string]map[string]bool) []site {
-	c := &classifier{columns: columns}
+	return classifyRead(pos, tree, columns, false)
+}
+
+// classifyRead is classifyTree, and where whole is true, tree being a whole statement the census
+// writes itself (shadowSites), each filter of the statement on a column of a common table
+// expression keys the read that column copies (cteBase). A text of B's code is read as a fragment
+// of its statement where it does not parse whole (parseText), and a read of the expression outside
+// the fragment can take rows past the filter, so B's own texts push none.
+func classifyRead(pos string, tree any, columns map[string]map[string]bool, whole bool) []site {
+	c := &classifier{columns: columns, cteUses: map[string]int{}, pushes: whole}
+	var count func(v any)
+	count = func(v any) {
+		switch tv := v.(type) {
+		case map[string]any:
+			if name, _ := tv["relname"].(string); name != "" && tv["schemaname"] == nil {
+				c.cteUses[name]++
+			}
+			for _, x := range tv {
+				count(x)
+			}
+		case []any:
+			for _, x := range tv {
+				count(x)
+			}
+		}
+	}
+	count(tree)
 	c.walk(tree, nil)
 	var out []site
 	seen := map[string]bool{}
@@ -3827,9 +4378,6 @@ func (c *classifier) filter(expr any, sc *scope, keyable map[*tableRef]bool) {
 	kind, body, ok := node(expr)
 	if !ok {
 		return
-	}
-	if keyable == nil {
-		keyable = refSet(sc.refs)
 	}
 	switch kind {
 	case "BoolExpr":
@@ -4173,7 +4721,7 @@ func (c *classifier) from(v any, sc *scope) []qual {
 				alias = name
 			}
 		}
-		if sc.cte(table) {
+		if schema, _ := body["schemaname"].(string); schema == "" && sc.cte(table) {
 			sc.aliases[alias] = nil
 			if sc.cteAlias == nil {
 				sc.cteAlias = map[string]string{}
@@ -4442,6 +4990,135 @@ func (c *classifier) cteColumnCopied(name, col string, sc *scope, target *tableR
 	return len(arms) > 0
 }
 
+// cteBase is the column of a table read that v, a column of a common table expression or a JSON
+// member of one, copies row for row in each arm of the expression's query that does: the arm's
+// target of that name is that read's column, or the arm selects * of one read alone, and the arm
+// keeps each row of its own (rowLocal). Where the statement reads the expression once (cteUses),
+// in sc itself, a filter of sc on v passes only rows of that read whose column passes it, whether
+// or not PostgreSQL inlines the expression, so it keys that read as a filter on the column itself
+// does; read twice, the other read can take rows past the filter. A recursive expression keys
+// none: its walk reads rows past the filter.
+func (c *classifier) cteBase(v any, sc *scope) []colRef {
+	kind, body, ok := node(unwrap(v))
+	member := ""
+	if ok && kind == "A_Expr" {
+		if op := svals(list(body["name"])); len(op) != 1 || op[0] != "->>" && op[0] != "->" {
+			return nil
+		}
+		if _, k, ok := node(unwrap(body["rexpr"])); ok {
+			if sv, ok := k["sval"].(map[string]any); ok {
+				member, _ = sv["sval"].(string)
+			}
+		}
+		if member == "" || standsUnread(member) {
+			return nil
+		}
+		kind, body, ok = node(unwrap(body["lexpr"]))
+	}
+	if !ok || kind != "ColumnRef" {
+		return nil
+	}
+	fields := svals(list(body["fields"]))
+	var name string
+	switch len(fields) {
+	case 1:
+		if len(sc.aliases) == 1 && len(sc.cteAlias) == 1 {
+			for _, cte := range sc.cteAlias {
+				name = cte
+			}
+		}
+	case 2:
+		name = sc.cteAlias[fields[0]]
+	default:
+		return nil
+	}
+	col := fields[len(fields)-1]
+	def := sc.cteDef(name)
+	if def == nil || def["cterecursive"] == true || c.cteUses[name] != 1 {
+		return nil
+	}
+	qkind, query, ok := node(def["ctequery"])
+	if !ok || qkind != "SelectStmt" {
+		return nil
+	}
+	arms := setArms(query)
+	at := slices.Index(svals(list(def["aliascolnames"])), col)
+	if at < 0 {
+		for i, t := range list(arms[0]["targetList"]) {
+			if _, rt, ok := node(t); ok && targetName(rt) == col {
+				at = i
+			}
+		}
+	}
+	var out []colRef
+	for _, arm := range arms {
+		armScope := c.scopes[reflect.ValueOf(arm).Pointer()]
+		targets := list(arm["targetList"])
+		if armScope == nil || !rowLocal(arm) || at >= len(targets) || at < 0 && len(targets) != 1 {
+			continue
+		}
+		var copied *colRef
+		switch _, rt, _ := node(targets[max(at, 0)]); {
+		case at >= 0 && at < len(targets):
+			if cols := c.column(rt["val"], armScope); len(cols) == 1 && cols[0].ref != nil && !strings.Contains(cols[0].key, ".") {
+				copied = &cols[0]
+			}
+		case len(arms) == 1:
+			_, star, _ := node(unwrap(rt["val"]))
+			parts := svals(list(star["fields"]))
+			if len(parts) == 0 || parts[len(parts)-1] != "*" {
+				break
+			}
+			var from *tableRef
+			switch alias := parts[:len(parts)-1]; {
+			case len(alias) == 1:
+				from = armScope.aliases[alias[0]]
+			case len(armScope.refs) == 1 && len(armScope.aliases) == 1:
+				from = armScope.refs[0]
+			}
+			if from != nil && c.columns[from.table][col] {
+				copied = &colRef{from, col}
+			}
+		}
+		if copied != nil {
+			if member != "" {
+				copied.key += "." + member
+			}
+			out = append(out, *copied)
+		}
+	}
+	return out
+}
+
+// rowLocal reports whether each row a SELECT gives comes from one row of what it reads, its other
+// rows apart: it groups none, takes no distinct rows, limits none and computes no window.
+func rowLocal(arm map[string]any) bool {
+	for _, k := range []string{"groupClause", "havingClause", "distinctClause", "limitCount", "limitOffset", "windowClause"} {
+		if arm[k] != nil {
+			return false
+		}
+	}
+	window := false
+	var find func(v any)
+	find = func(v any) {
+		switch tv := v.(type) {
+		case map[string]any:
+			if kind, body, ok := node(tv); ok && kind == "FuncCall" && body["over"] != nil {
+				window = true
+			}
+			for _, x := range tv {
+				find(x)
+			}
+		case []any:
+			for _, x := range tv {
+				find(x)
+			}
+		}
+	}
+	find(arm["targetList"])
+	return !window
+}
+
 // setArms is each SELECT a set operation's query is made of, in order, or query itself.
 func setArms(query map[string]any) []map[string]any {
 	var out []map[string]any
@@ -4496,8 +5173,27 @@ func (c *classifier) singleTarget(v any, sc *scope) *colRef {
 
 // equality keys each column of a table keyable holds that an = (or IN, or = ANY) of body sets equal
 // to a bound value, and matches each one an = or IN sets equal to constants alone to those
-// constants; a row expression on both sides pairs its members in order.
+// constants; a row expression on both sides pairs its members in order. Where keyable is nil, the
+// filter is the statement's own (its WHERE or an inner join's condition), and in a statement whose
+// filters push (classifyRead) it keys too the read a column of a common table expression copies
+// row for row (cteBase).
 func (c *classifier) equality(body map[string]any, sc *scope, keyable map[*tableRef]bool) {
+	pushable := keyable == nil && c.pushes
+	if keyable == nil {
+		keyable = refSet(sc.refs)
+	}
+	filtered := func(v any) []colRef {
+		var out []colRef
+		for _, col := range c.column(v, sc) {
+			if keyable[col.ref] {
+				out = append(out, col)
+			}
+		}
+		if pushable {
+			out = append(out, c.cteBase(v, sc)...)
+		}
+		return out
+	}
 	kind, _ := body["kind"].(string)
 	op := svals(list(body["name"]))
 	if len(op) != 1 || op[0] != "=" {
@@ -4529,10 +5225,7 @@ func (c *classifier) equality(body map[string]any, sc *scope, keyable map[*table
 		switch kind {
 		case "AEXPR_OP", "AEXPR_OP_ANY":
 			for _, side := range [2][2]any{{p[0], p[1]}, {p[1], p[0]}} {
-				for _, col := range c.column(side[0], sc) {
-					if !keyable[col.ref] {
-						continue
-					}
+				for _, col := range filtered(side[0]) {
 					if c.bound(side[1], sc, &col) {
 						col.ref.keys[col.key] = true
 					} else if k, ok := sqlConst(side[1]); ok && kind == "AEXPR_OP" {
@@ -4545,8 +5238,8 @@ func (c *classifier) equality(body map[string]any, sc *scope, keyable map[*table
 			if _, l, ok := node(p[1]); ok {
 				items = list(l["items"])
 			}
-			for _, col := range c.column(p[0], sc) {
-				if !keyable[col.ref] || len(items) == 0 {
+			for _, col := range filtered(p[0]) {
+				if len(items) == 0 {
 					continue
 				}
 				bound, consts := true, []string{}
