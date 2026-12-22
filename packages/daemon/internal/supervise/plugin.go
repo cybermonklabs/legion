@@ -87,9 +87,13 @@ func (c Claim) PluginRelaunchSpent(daemonContract int) bool {
 	return c.PluginRelaunchFor == daemonContract && c.PluginContract < daemonContract
 }
 
-// PluginContractUnavailable refuses a send without taking its pending work away.
+// PluginContractUnavailable refuses a send without taking its pending work away. Delivery is the
+// id of the pending delivery the refusal keeps owed, set where the machine decides it under its
+// lock (gatePluginTask), so a caller matches its own request against it rather than reading the
+// claim again; it is empty for a refusal of no one delivery.
 type PluginContractUnavailable struct {
 	Registered, Required int
+	Delivery             string
 	Cause                error
 }
 
@@ -284,6 +288,9 @@ func (m *Machine) gatePluginTask(ctx context.Context, p Delivery) (bool, error) 
 	canRefresh, err := m.pluginRefreshAvailable(ctx, p.MinPluginContract)
 	if canRefresh && err == nil {
 		m.raiseStaleTaskRelaunch()
+	}
+	if unavailable := (*PluginContractUnavailable)(nil); errors.As(err, &unavailable) {
+		unavailable.Delivery = p.ID
 	}
 	return true, err
 }

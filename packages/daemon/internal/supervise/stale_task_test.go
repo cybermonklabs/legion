@@ -523,8 +523,8 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 
 				err := h.handle(RequestDeliver{Claim: h.token, Task: next, MinPluginContract: refreshContract, ID: "outbox:42", Row: 42, Generation: 7})
 				var blocked *PluginContractUnavailable
-				if !errors.As(err, &blocked) || blocked.Required != refreshContract {
-					t.Fatalf("the marked task's refusal = %v, want required floor %d", err, refreshContract)
+				if !errors.As(err, &blocked) || blocked.Required != refreshContract || blocked.Delivery != "outbox:42" {
+					t.Fatalf("the marked task's refusal = %+v (%v), want required floor %d naming delivery outbox:42", blocked, err, refreshContract)
 				}
 				if read == nil || read.Err() != context.Canceled {
 					t.Fatalf("the task's install read kept its bound after returning: %v", read)

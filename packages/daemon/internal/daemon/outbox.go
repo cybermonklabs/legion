@@ -4416,13 +4416,13 @@ func startRetry(token claim.Token, payload record.SuperviseRequest, work supervi
 		Readmission: readmissionOf(payload), Start: work}
 }
 
-func keptPluginBlockedTask(machine *supervise.Machine, task *supervise.RequestDeliver, err error) bool {
+// keptPluginBlockedTask says whether err is the machine keeping task owed because this process
+// cannot run it: the refusal names the delivery and the contract the machine decided on under its
+// own lock (supervise.PluginContractUnavailable's Delivery and Required), so a block of any other
+// delivery, or of the same one at another contract, is no acceptance of task.
+func keptPluginBlockedTask(task *supervise.RequestDeliver, err error) bool {
 	var blocked *supervise.PluginContractUnavailable
-	if task == nil || !errors.As(err, &blocked) {
-		return false
-	}
-	pending := machine.Claim().Pending
-	return pending != nil && pending.ID == task.ID && pending.MinPluginContract == task.MinPluginContract
+	return task != nil && errors.As(err, &blocked) && blocked.Delivery == task.ID && blocked.Required == task.MinPluginContract
 }
 
 // reportGivesItsLookIDEntry is the API contract entry whose look report gives its look's id (api's
@@ -5073,7 +5073,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// is finished rather than acted on however late it arrives (see "end_session" below). A claim
 		// this row created has no older stop to fence, and recording it here rather than only for
 		// a claim that already existed keeps one rule instead of a special case.
-		if err := machine.StartedBy(ctx, row.ID, task); err != nil && !keptPluginBlockedTask(machine, task, err) {
+		if err := machine.StartedBy(ctx, row.ID, task); err != nil && !keptPluginBlockedTask(task, err) {
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
 		}
 		// A start whose wake carried an Envoy message marks its claim before it asks for the
@@ -5317,7 +5317,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				r.beforeStartTask(ctx, row, payload)
 			}
 			if err := machine.Handle(ctx, *task); err != nil {
-				if !keptPluginBlockedTask(machine, task, err) {
+				if !keptPluginBlockedTask(task, err) {
 					return fmt.Errorf("deliver to claim %s: %w", token, err)
 				}
 				r.log.Warn("outbox: the task remains owed because this process cannot run it", "row", row.ID, "claim", token, "error", err)
