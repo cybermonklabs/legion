@@ -279,6 +279,18 @@
       "jj": true
     },
     {
+      "script": "composed-trees.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "COMPOSED_TREES_EVIDENCE_DIR",
+      "timeout_minutes": 30,
+      "why_hosted": "A Linux runner with Go, Git, jj, awk, Python 3, libpq and the pgvector PostgreSQL service can build and run the whole daemon and scratch Dispatch. The script starts its own NATS server and needs no external service. Dispatch it at the branch under test to measure composed applies with and without the tree lock scopes.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
       "script": "composed-workflows.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

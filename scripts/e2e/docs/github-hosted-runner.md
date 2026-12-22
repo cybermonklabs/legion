@@ -113,6 +113,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR`
 
+- `COMPOSED_TREES_EVIDENCE_DIR`
+
 - `COMPOSED_WORKFLOWS_EVIDENCE_DIR`
 
 - `CONFLICT_ACCEPTING_EVIDENCE_DIR`
