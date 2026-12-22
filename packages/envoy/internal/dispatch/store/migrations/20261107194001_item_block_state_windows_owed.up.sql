@@ -17,11 +17,11 @@
 -- below, so the arm reads the owed rows rather than every row of the state table.
 --
 -- owed_at cannot serve. It is the block index's marker: this function sets it on every write of
--- an item's text and the index clears it (refs.ItemIndexing.queueRecordIndexed), which leaves
--- this column standing, since that index writes no window of its own. "A block index is owed" and
--- "the windows do not stand for the blocks the index holds now" are nearly disjoint sets, so an
--- arm reading owed_at would take the block arm's backlog and leave a genuinely drifted item
--- unwindowed for ever.
+-- an item's text and the index clears it (refs.ItemIndexing.queueRecordIndexed). That index
+-- writes no window of its own, so it leaves this column standing where it is set and sets it
+-- where it is null. "A block index is owed" and "the windows do not stand for the blocks the
+-- index holds now" are nearly disjoint sets, so an arm reading owed_at would take the block
+-- arm's backlog and leave a genuinely drifted item unwindowed for ever.
 --
 -- What sets it:
 --
@@ -35,11 +35,14 @@
 --     windows it. As with owed_at, a write landing on a state row that already exists moves
 --     only the two markers, never its revision or next_block, so a pass that read the earlier
 --     time leaves the row owed.
+--   - the block index, in the statement that records an item indexed
+--     (refs.ItemIndexing.queueRecordIndexed): it keeps the time a mark already carries, and it
+--     marks an item it indexes that carries none, such as one an older build left behind.
 --   - rebuild-refs (refs.RebuildAll), which marks every item owed a block index and re-derives
 --     each one from its stored text, its windows included.
 --   - 20261107203841, which marks once every item whose windows were already stale when this
---     column arrived. That backfill is a migration of its own because it is the one statement
---     here whose cost grows with the deployment, and a migration is one transaction: run here
+--     column arrived. That backfill is a migration of its own because its work grows faster
+--     with the deployment than this migration's, and a migration is one transaction: run here
 --     it would hold the ACCESS EXCLUSIVE below for its whole read and update. See its header.
 --
 -- Nothing else removes an item's window row: writeWindows' own `dropped` is the server's only
@@ -60,12 +63,14 @@
 -- release's own predicate answers as it did.
 --
 -- Locks and sizes. One transaction, so the three state tables are held ACCESS EXCLUSIVE from
--- the first ALTER to the commit - but every statement here is a catalog change or an index
--- build over no row: the ALTERs rewrite nothing (3.7 ms each, measured on 511,595 rows) and
--- each index is partial on a column that is null in every row, so it is built empty. The whole
--- migration is under a second at that size. The tables are small besides: 81 MB at 511,595
--- rows, of which 62 MB heap and 19 MB indexes; production then held about a tenth of that count.
+-- the first ALTER to the commit - but every statement here is a catalog change or the build of
+-- an empty index: the ALTERs rewrite nothing (3.7 ms each, measured on 511,595 rows), and each
+-- index is partial on a column that is null in every row, so its build reads every heap row to
+-- test the predicate and writes no entry. The whole migration is under a second at that size.
+-- The tables are small besides: 81 MB at 511,595 rows, of which 62 MB heap and 19 MB indexes;
+-- production then held about a tenth of that count.
 -- replaces: 20261107194001_item_block_state_windows_owed.up.sql sha256:1a6fc04bb8c1e1cce8eb67a4c62ac2380a36c0b4cd002db82388ef1e0554b1dc
+-- replaces: 20261107194001_item_block_state_windows_owed.up.sql sha256:e0f8ec5ea60757bbc593817a6eaae8e0c51d5918224a3bdc4a982e31f213f1a7
 alter table comment_block_state add column windows_owed_at timestamptz;
 alter table message_block_state add column windows_owed_at timestamptz;
 alter table ask_block_state add column windows_owed_at timestamptz;

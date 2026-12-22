@@ -1,16 +1,18 @@
 -- pgmigrate:non-transactional
 -- replaces: 20261210003352_events_issue_session_writes.up.sql sha256:cc5998b3b2f9713d530d24b6c4a5fac8fd8f365f65c6effc4155d7327eee4cf4
+-- replaces: 20261210003352_events_issue_session_writes.up.sql sha256:faf748ccf8fe1963e0e820f6465c8c8854eda35cb4a24069b0d1a1d4abde9268
 -- 20261210003352_events_issue_session_writes.up.sql
 --
 -- Serves the second half of a session write's advice, session_writes_since_human
 -- (sessionWritesSinceHumanQuery in internal/dispatch/api/write_advice.go): the session's
 -- messages, comments and asks on the issue after the issue's newest event by a person, which
--- 20261210003351's index finds, counted up to contracts.SessionWritesSinceHumanMax. The index
--- holds each session's event of those three types on an issue by (issue_key, session id, id), so
--- the read is one walk back from the session's newest write on the issue under the id bound,
--- which stops after the cap's live writes: the rows it answers do not grow with the events the
--- issue holds. Without it, the read takes every event of the issue and tests its actor and its
--- type.
+-- 20261210003351's index finds, counted up to contracts.SessionWritesSinceHumanMax. A record
+-- comment, whose first line is one of the record line forms programs read
+-- (cadenceRecordLineForms), does not count. The index holds each session's event of those three
+-- types on an issue by (issue_key, session id, id), so the read is one walk back from the
+-- session's newest write on the issue under the id bound, which stops after the cap's counted
+-- writes: the rows it answers do not grow with the events the issue holds. Without it, the read
+-- takes every event of the issue and tests its actor and its type.
 --
 -- The predicate is the read's own conditions, written as the read writes them: the actor's kind,
 -- and the type list, which is sessionWriteTypes in its order and which the read writes into its
@@ -19,9 +21,10 @@
 -- longer reads through one. The predicate also holds issue_key is not null, which the read's
 -- strict = on issue_key proves, for the reason 20261210003351 gives. A plan reads the heap row of
 -- each entry it walks, since the planner reads the actor column whole for the key's
--- actor->>'id'. The cap bounds the live writes the walk answers; the dead or invisible entries and
--- row versions it passes on the way are bounded only by the advice savepoint's statement_timeout
--- (internal/dispatch/api/write_advice.go). If it expires, the write commits without advice.
+-- actor->>'id'. The cap bounds the counted writes the walk answers; the record comments, and the
+-- dead or invisible entries and row versions, it passes on the way are bounded only by the advice
+-- savepoint's statement_timeout (internal/dispatch/api/write_advice.go). If it expires, the write
+-- commits without advice.
 --
 -- The size of the index was not measured on production. On a corpus of 1,523,420 events,
 -- 584,623 of them a session's events of the three types on an issue, the concurrent build took

@@ -7,8 +7,9 @@
 -- unread reviews of directly, and GitHub can answer it closed or merged while its head row in
 -- pull_request_heads is still open, its close event lost. The read through the App that would
 -- close that row can be refused, find nothing or answer it open. The window's read then drops the
--- pull request's reviews, so no later pass reads it. closed_head is the window's own record of
--- that answer:
+-- pull request's reviews, so outside a repository WithEveryPullRequest names no later pass reads
+-- it; in a repository it names, the open head row brings the pull request back to the next pass's
+-- direct read (readRetained). closed_head is the window's own record of that answer:
 --   closed_head      the head GitHub answered the pull request closed or merged at, written by the
 --                    reconcile's read in the write that writes head_sha, under the same fence
 --                    against events (delivery.WindowReconcile, writePull); null while no read has
@@ -28,4 +29,5 @@
 --
 -- The migration refuses and rewrites no stored row.
 -- replaces: 20261202010920_pull_request_window_facts_closed_head.up.sql sha256:5cd025a3ccbaf33be656fa17ab3cbf9801bceb662ed3d4c4a43ea10d24d0eb87
+-- replaces: 20261202010920_pull_request_window_facts_closed_head.up.sql sha256:464cc8f1059382dcc35fcaaad01d17f83ea72be3481ef098fbe2a3a08f8a1e64
 alter table pull_request_window_facts add column closed_head text;

@@ -3,9 +3,9 @@
 -- What a refresh pass of this release writes beside a project's item count, and what tells a
 -- later pass whether that count is its own work.
 --
--- Every pass of the new code, whether it rebuilds the project in full or applies
--- 20261101182508's queue, writes items, refreshed_at, snapshot and snapshot_at in the one
--- statement that counts: refreshed_at and snapshot_at both from that statement's
+-- Every full rebuild of this release, and every step pass whose snapshot sees at least one of the
+-- project's rows in 20261101182508's queue, writes items, refreshed_at, snapshot and snapshot_at in
+-- the one statement that counts: refreshed_at and snapshot_at both from that statement's
 -- statement_timestamp(), and snapshot from the pg_current_snapshot() it takes there. A pass then
 -- drops exactly the queue rows that snapshot sees, so the counts and the drained rows describe
 -- one moment.
@@ -29,6 +29,7 @@
 -- It reads, rewrites and refuses no stored row. A step with no visible changes for the project
 -- writes no totals. No operator follow-up.
 -- replaces: 20261101182515_search_term_totals_snapshot.up.sql sha256:27ba5dc89ef3be8bf591f25ef1f45ff802e236ee4497a1af81a8c793d37e03b0
+-- replaces: 20261101182515_search_term_totals_snapshot.up.sql sha256:8358c4ba0bc3c3fa52fcaaac0de04f5b4c2bbc1a6b12e011e9a287bae74f673c
 alter table search_term_totals
   add column snapshot pg_snapshot,
   add column snapshot_at timestamptz;

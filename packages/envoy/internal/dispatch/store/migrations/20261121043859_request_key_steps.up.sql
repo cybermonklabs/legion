@@ -5,7 +5,7 @@
 -- /api/v1/issues/{key}/status-change), in the order the steps committed, beside its request key's
 -- recovery point. The point's head stays on the key's row (request_keys.recovery): the ids of the
 -- events the steps appended on the issue the call names, the ids of the asks its close withdrew,
--- and the mark that every step ran with the answer's issue. Each step that writes adds its row
+-- and the mark that every step ran with the answer's issue. Each step that writes adds its rows
 -- here in its own transaction, in the statement that adds to the head, right after the step's
 -- write phase (api's writeIssue, through docs.Ledger.AfterWrites), and every reader of the point
 -- reads the rows back under its changed and moved members (api's recoveryPointRead), so a repeat
@@ -27,8 +27,10 @@
 --                     from and to, none for an unlink (api's statusChangeMove). Null for the named
 --                     issue's own step, which no option makes.
 --
--- A table of its own rather than a member of the head: each step adds one row, where rewriting a
--- growing jsonb value at every step costs the square of the steps. The primary key leads with the
+-- A table of its own rather than a member of the head: each step adds its own rows (its entry,
+-- and one for each closed issue its reopen moved that the caller's credential covers), where
+-- rewriting a growing jsonb value at every step costs the square of the steps. The primary key
+-- leads with the
 -- key and ends with id, so it serves both of the table's reads with no index beside it: every
 -- reader's aggregate of one key's rows in id order, and the cascade's delete of one key's rows.
 --
@@ -40,6 +42,7 @@
 -- The identifier is the UTC moment this file was created, as every migration past the numbered
 -- series is named.
 -- replaces: 20261121043859_request_key_steps.up.sql sha256:e7b60a5712caf50541651547f5a37eedc87820212163ba8e22b70046f6d112d3
+-- replaces: 20261121043859_request_key_steps.up.sql sha256:ae21e344daa889f1f46abb82ae99a237c2f1e902d4ab46b6cfa4d20d9af3cc35
 create table request_key_steps (
     id bigint generated always as identity,
     login text not null,

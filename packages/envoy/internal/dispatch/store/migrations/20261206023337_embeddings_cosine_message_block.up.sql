@@ -3,10 +3,10 @@
 -- vectors alone, which search's message arm (meaning_message_candidates) orders by, built
 -- concurrently.
 --
--- Why it exists. embeddings_cosine (0072) holds every kind's vectors in one graph, and a meaning
--- arm reads it under its own `e.kind = '<kind>'`, which the index scan tests on each row it walks.
--- For a kind that holds a small share of the graph the walk passes over most of what it reads, and
--- the planner, which prices that, sorts every vector of the kind instead. On production on
+-- Why it exists. embeddings_cosine (0072) held every kind's vectors in one graph, and a meaning
+-- arm read it under its own `e.kind = '<kind>'`, which the index scan tested on each row it walked.
+-- For a kind that held a small share of the graph the walk passed over most of what it read, and
+-- the planner, which priced that, sorted every vector of the kind instead. On production on
 -- 2026-12-06 the graph held 3,471,625 vectors, 75,079 of them message windows (2.2%), and the plan
 -- of search's statement of every project read all 74,618 that the planner counted through
 -- embeddings_kind_project, hashed the whole of messages to join them, and sorted them by distance
@@ -15,7 +15,8 @@
 -- TOAST table, so each row sorted reads about nine buffers: the message arm read 638,476 to
 -- 638,796 shared buffers of the statement's 1.25 million in production's split of 2026-11-26, the
 -- same for each of its rare, medium and common words
--- (dispatch://INFRA-4864/artifact/production-split-report-txt).
+-- (dispatch://INFRA-4864/artifact/production-split-report-txt). A later release retired
+-- embeddings_cosine: no statement reads it (store.RetiredIndexes).
 --
 -- This index holds the message windows alone, so the arm's walk reads its own kind and stops at
 -- its limit. On a seeded copy whose planner estimates match production's, with this index present
@@ -23,11 +24,16 @@
 -- read 454,491 (dispatch://INFRA-6601). Its predicate is the arm's own conditions,
 -- `kind = 'message_block' and embedding is not null`, which the arm writes as literals, so the
 -- planner proves it under the generic plan too. Its operator class and build parameters are
--- embeddings_cosine's, so the arm's distances and the depth of its walk (hnsw.ef_search,
--- searchMeaningScan) are the ones the document and comment arms already read. Like theirs, the
--- walk is approximate where the sort was exact: it finds the nearest windows the graph reaches.
--- A message window's vector goes into this index beside embeddings_cosine, so each such write adds
--- one HNSW insert.
+-- embeddings_cosine's, so it orders by the same cosine distance (`<=>`) as that graph.
+-- searchMeaningScan sets hnsw.ef_search, and sets hnsw.iterative_scan to relaxed_order, which lets
+-- the walk carry on past the first hnsw.ef_search vectors toward its limit (searchWindowCandidates).
+-- A walk that fills its limit is approximate: it finds the nearest windows the graph reaches. A
+-- walk that comes back short is kept only when it read every qualifying window; otherwise an exact
+-- sort replaces it (api/search.go, searchMeaningCandidates). A message window's vector goes into
+-- this index. Until the server drops embeddings_cosine in the background (store.RetireIndexes),
+-- each such write inserts into that graph too; each write also copies the vector into
+-- meaning_vectors (triggers of 20261212052521), so the HNSW graph of the project's meaning_vectors
+-- partition takes an insert too once it is built.
 --
 -- What it costs at boot. The build reads every heap page of embeddings in each of its two passes
 -- and builds the graph of the kind's vectors, which it reads out of TOAST, in
@@ -39,8 +45,10 @@
 -- This marked single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS runs outside the
 -- runner's transaction. The build takes SHARE UPDATE EXCLUSIVE on embeddings,
 -- which no ordinary read or write of the table waits on; what it costs instead is two passes over
--- the table and a wait for every older snapshot between them.
+-- the table: before each it waits for the transactions that write embeddings, and after the
+-- second it waits for each transaction whose snapshot is older than its own.
 -- replaces: 20261206023337_embeddings_cosine_message_block.up.sql sha256:1ca37508fb912af50df1294377c29cdb2f24ab0d7de78bfe926f46cc50d3c985
+-- replaces: 20261206023337_embeddings_cosine_message_block.up.sql sha256:c16873585bb7a87ea5f55bc395014366b706fa966b2dbfb462803ed3bcbcce65
 --
 -- What a failed build leaves. CREATE INDEX CONCURRENTLY commits its catalog rows before it scans,
 -- so a build that fails, is cancelled or is killed leaves an index of this name marked invalid,

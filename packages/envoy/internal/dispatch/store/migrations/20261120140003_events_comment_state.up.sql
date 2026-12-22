@@ -4,10 +4,10 @@
 -- 20261120140003_events_comment_state.up.sql: the index on events through which a read at a cut
 -- finds the events of each comment, built concurrently.
 --
--- Why it exists. A read at a cut reads a comment from its own events at or before the cut: the
--- event that created it, its newest event whose payload is the whole comment, and its first edit
--- or delete after the cut (internal/dispatch/asof, commentsShadow), and the ask reads read a
--- reply's creating event the same way (asksShadow, askFollowersShadow). Each read finds the
+-- Why it exists. A read at a cut reads a comment from its own events: the event that created it
+-- and its newest event whose payload is the whole comment, each at or before the cut, and its
+-- first edit or delete after the cut (internal/dispatch/asof, commentsShadow), and the ask reads
+-- read a reply's creating event the same way (asksShadow, askFollowersShadow). Each read finds the
 -- comment's events by the comment's id in their payload. Without this index the only index that
 -- narrows such a read is the owner's, so it read every event of the comment's issue from the
 -- table: on a copy of production's event log (843,238 events, 118,520 comments, 2026-11-20), 4 to
@@ -31,11 +31,12 @@
 -- a plain build of this index took 5.7 s on the pod.
 --
 -- replaces: 20261120140003_events_comment_state.up.sql sha256:48f037dbadb0d6facb8703da3bac7d8170df4a56e7b57eb74e38bc2f3baa4a3a
+-- replaces: 20261120140003_events_comment_state.up.sql sha256:863b9efc8e3e33317b1fb496a062dc5806af3b8154aec93bf031b0459a0f7f81
 -- This marked migration runs its single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS
 -- outside the runner's transaction (pgmigrate/nontransactional.go). It takes SHARE UPDATE
--- EXCLUSIVE on events, which no
--- ordinary read or write of events waits on. It waits for each older snapshot between its two
--- reads of the table.
+-- EXCLUSIVE on events, which no ordinary read or write of events waits on. Before each of its two
+-- reads of the table it waits for every open transaction that has written events, and after the
+-- second read it waits for every transaction whose snapshot is older than that read.
 --
 -- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
 -- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL
