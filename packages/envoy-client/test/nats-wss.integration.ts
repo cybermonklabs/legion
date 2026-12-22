@@ -2,8 +2,10 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
-import { nkeys } from "nats";
+import { connect, nkeys } from "nats";
+import { connectNats, NATS_DIAL_PLAN, natsConnectionOptions } from "../src/nats-connection";
 import { awaitReady, stopProcess } from "./envoy-stack";
 import { type NatsWssRoute, startNatsWssRoute } from "./nats-wss-route";
 import { startStallProxy } from "./stall-proxy";
@@ -363,17 +365,23 @@ describe("session NATS transports against nats-server", () => {
     const proxy = await startStallProxy(new URL(wssUrl).host);
     try {
       proxy.stallNext(1);
-      const result = await probe(proxy.url.replace("nats://", "wss://"));
-      expect(result.code).not.toBe(0);
-      const deadline = performance.now() + 2_000;
-      while (
-        proxy.connections.some((connection) => connection.closedAt === undefined) &&
-        performance.now() < deadline
-      ) {
-        await Bun.sleep(25);
-      }
+      const dial = connectNats(
+        connect,
+        {
+          ...natsConnectionOptions({
+            servers: [proxy.url.replace("nats://", "wss://")],
+            name: "stalled-handshake",
+            credential: { kind: "seed", seed: { value: seed, source: "test" } },
+          }),
+          timeout: 5_000,
+        },
+        { ...NATS_DIAL_PLAN, budgetMs: 5_000 }
+      );
+      await expect(dial.then(async (connection) => connection.close())).rejects.toThrow();
       expect(proxy.connections).toHaveLength(1);
-      expect(proxy.connections[0]?.closedAt).toBeDefined();
+      const [connection] = proxy.connections;
+      if (connection === undefined) throw new Error("the client did not reach the stalled socket");
+      await settled("the stalled socket to close before proxy cleanup", connection.closed);
     } finally {
       await proxy.close();
     }
@@ -383,20 +391,28 @@ describe("session NATS transports against nats-server", () => {
     const children: Subprocess[] = [];
     let attempts = 0;
     let cleartextAttempts = 0;
+    let unavailable = Promise.withResolvers<void>();
+    let advertisedDial = Promise.withResolvers<void>();
+    const serverName = Promise.withResolvers<string>();
     const trap = Bun.listen({
       hostname: "127.0.0.1",
       port: 0,
       socket: {
         data(socket, bytes) {
-          if (bytes[0] === 22) attempts += 1;
-          else cleartextAttempts += 1;
+          if (bytes[0] === 22) {
+            attempts += 1;
+            advertisedDial.resolve();
+          } else cleartextAttempts += 1;
           socket.end();
         },
       },
     });
     let route: NatsWssRoute | undefined;
     try {
-      route = await startNatsWssRoute(dnsCert, dnsKey);
+      route = await startNatsWssRoute(dnsCert, dnsKey, {
+        noBackend: () => unavailable.resolve(),
+        serverName: serverName.resolve,
+      });
       const wssRoute = route;
       const configuredAdvertisement = new URL(wssRoute.url).host;
       const internalAdvertisement = `127.0.0.1:${trap.port}`;
@@ -435,9 +451,14 @@ describe("session NATS transports against nats-server", () => {
           children
         );
         const before = attempts;
+        unavailable = Promise.withResolvers<void>();
+        advertisedDial = Promise.withResolvers<void>();
         wssRoute.pointTo(undefined);
         await stopProcess(first.process, "SIGTERM");
-        await Bun.sleep(1_500);
+        await settled(
+          discovery ? "a dial to the advertised address" : "a dial to the route without a backend",
+          discovery ? advertisedDial.promise : unavailable.promise
+        );
         wssRoute.pointTo(replacement.websocket);
         const result = await finishDiscoverySession(session, logPath);
         await stopProcess(replacement.process, "SIGTERM");
@@ -458,11 +479,9 @@ describe("session NATS transports against nats-server", () => {
           `trusted hostname exited ${hostname.code}: ${hostname.stdout}\n${hostname.stderr}`
         );
       expect(hostname.stdout).toContain("delivered");
-      const sniDeadline = performance.now() + 2_000;
-      while (!wssRoute.serverNames.includes("localhost") && performance.now() < sniDeadline) {
-        await Bun.sleep(25);
-      }
-      expect(wssRoute.serverNames).toContain("localhost");
+      expect(await settled("the routed ClientHello's server name", serverName.promise)).toBe(
+        "localhost"
+      );
       const beforeIp = wssRoute.connections;
       const ip = await probe(wssRoute.ipUrl, { caFile: dnsCert });
       expect(wssRoute.connections).toBeGreaterThan(beforeIp);

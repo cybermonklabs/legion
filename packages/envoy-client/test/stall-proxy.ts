@@ -12,6 +12,8 @@ export interface ProxiedConnection {
    *  connection a `freeze()` paused until `close()` destroys it: a paused socket reads no FIN,
    *  and the proxy closes neither side of a frozen path. */
   readonly closedAt: number | undefined;
+  /** Settles when the client ends or the proxy destroys the socket. */
+  readonly closed: Promise<void>;
 }
 
 /**
@@ -60,15 +62,18 @@ export async function startStallProxy(upstream: string): Promise<StallProxy> {
   // closes from the proxy's side.
   const server = createServer({ allowHalfOpen: true }, (client) => {
     track(client);
+    const observedClose = Promise.withResolvers<void>();
     const record = {
       acceptedAt: Date.now(),
       subscribedAt: undefined as number | undefined,
       closedAt: undefined as number | undefined,
+      closed: observedClose.promise,
     };
     connections.push(record);
     // allowHalfOpen keeps a client's FIN from closing the proxy's side, so the FIN is its close.
     const closed = () => {
       record.closedAt ??= Date.now();
+      observedClose.resolve();
     };
     client.once("end", closed);
     client.once("close", closed);
