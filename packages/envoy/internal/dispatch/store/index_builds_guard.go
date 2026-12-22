@@ -19,20 +19,20 @@ import (
 )
 
 // The guard reads every pending migration of a run before the run applies any, so a refused run
-// leaves the database wholly on the earlier schema, and refuses a statement that would build or
-// rebuild an index of a table above the store's bound, or rewrite such a table, in the release
-// path. It is an allow-list (largeTableRule): every statement the reader reads is a kind, and on a
-// table above the bound, or one the guard cannot resolve, only the kinds the allow-list admits
-// pass, under their conditions, so a form that rebuilds and that no list here names is refused by
-// construction (store/README.md, "Migration guardrails"). It judges a name, a table's or an index's,
-// against every relation of its last name the catalog or the run holds, in any schema, and an alter
-// table subcommand by its table's inheritance tree; it refuses at any size a definition of a
-// function or procedure whose body runs a statement other than a data statement, since it follows
-// explicit calls alone and reads a body's branches and loops as one straight line. A do body's
-// statement other than a data statement it judges at its point and then counts each name it
-// touches as unknown, a table above the bound for each later judged statement but an attach, which
-// it judges at any size with its partition's facts, counting the body's changes, unless a plain
-// create of the name in the same statement list holds (pgmigrate.NameEffect).
+// leaves the database wholly on the earlier schema. Unless AdmittedAnySize admits a migration as
+// written, it refuses at any size each statement pgmigrate.AnySizeRefusal names, a call of a
+// function whose body runs a statement other than a data statement, and an attach or a partition
+// of that makes a partition tree deeper than one level: each can change a fact at a point the
+// guard cannot place in the run's order, or hide which relation a later statement reaches, so CI
+// and every test database meet it before the merge. On a table above the store's bound at the
+// step, or one it cannot resolve, it is an allow-list (largeTableRule): a statement passes only
+// where the reader consumed it whole and the allow-list admits its kind, under that entry's
+// condition, so a form that rebuilds and that no list here names is refused by construction
+// (store/README.md, "Migration guardrails"). It follows no row write: each statement it admitted
+// only by its table's size at the step, the runner measures again right before it (guardPlan). The
+// reader refuses every other schema, so the guard resolves a relation's name to public's relation,
+// and a type's, a domain's or a function's name to public's or pg_catalog's, a function by every
+// overload of its name.
 
 // LargeTableRefusal is a statement of a pending migration the guard refuses: it would build or
 // rebuild an index of a table above the store's bound, or rewrite one, in the release path, or it
@@ -93,22 +93,27 @@ const (
 	fixPartitioned           = "PostgreSQL builds no index of a partitioned table concurrently, so a background task of the store that builds the index on each partition, as api.RunMeaningVectorIndexBuild builds each partition's HNSW index; no task builds any other index of a partitioned table today, so such a task is new work"
 	fixRename                = "define the function under its new name with create function, and drop the old one in a later migration, so every call names a body the guard and CI read"
 	fixSchemaRename          = "no migration route renames a schema, since a call qualified by its new name would run a body neither the guard nor CI reads: a person plans such a change outside the migrations"
-	fixDynamic               = "write the SQL an execute runs as a string literal, or as format's literal template that holds no quote of either kind, no backslash, no comment and no dollar quote, whose %I or %L stands only for a table's or an index's name and whose %s stands only for a variable the enclosing block declares with the keyword type smallint, integer, int or bigint, each standing between a space, (, , or . and a space, ), ,, . or the template's end, where the database and the run hold no function named format outside pg_catalog, which PostgreSQL would call in its place; and write a string of a do body, a function body or an execute string that holds a backslash right before a ' as an E'…' literal with the backslash doubled, which reads alike whatever standard_conforming_strings says, so the guard can read it"
+	fixDynamic               = "write the SQL an execute runs as format's literal template in the plain shape, which holds no quote of either kind, no backslash, no comment and no dollar quote, whose %I or %L stands only for a table's or an index's name and whose %s stands only for a variable the enclosing block declares with the keyword type smallint, integer, int or bigint, each standing between a space, (, , or . and a space, ), ,, . or the template's end, and which holds a data statement, and move every other statement to the top level of a migration; and write a string of a do body, a function body or an execute string that holds a backslash right before a ' as an E'…' literal with the backslash doubled, which reads alike whatever standard_conforming_strings says, so the guard can read it"
 	fixPlaceholder           = "name the table or the index in the text rather than through the execute template's placeholder, so the guard can read its size"
 	fixPlaceholderConstraint = "write the constraint out in the execute template's text, its kind and its columns (check, foreign key, unique, primary key or exclude), so the guard can read whether it builds an index: a placeholder never stands for a whole constraint"
-	fixUnresolved            = "name a table that exists, or that an earlier statement of the run creates or renames to, so the guard can read its size"
+	fixUnresolved            = "name a table of public that exists, or that an earlier statement of the run creates or renames to, so the guard can read its size"
 	fixTypeAttribute         = "a new type, and a column of it by the new-column route (store/README.md, \"Rolling releases\")"
-	fixInBody                = "move the statement out of the body to the top level of a migration, outside any function or procedure, where the guard judges its table's size and follows its names and trees, and where its own fix applies (a marked build for an index); a function's or a procedure's body runs data statements alone (row writes, reads, truncate and lock, with PL/pgSQL's control and messages)"
-	fixUnknown               = "run the do body's statement that left the name unknown at the top level of a migration, outside any do block, where the guard follows it, or judge the name in a later run, which reads it from the catalog"
+	fixInBody                = "move the statement out of the body or the execute to the top level of a migration, outside any do block, function or procedure, where the guard judges it in the run's order and where its own fix applies (a marked build for an index); a body and an execute run data statements alone: row writes, reads, truncate and lock, with PL/pgSQL's control and messages, and the statements that name no relation, such as create role"
+	fixCalledBody            = "define the called function again, before the call, with a body of data statements alone (row writes, reads, truncate and lock, with PL/pgSQL's control and messages), and run its other statement at the top level of a migration, where the guard judges it in the run's order"
+	fixPublicNames           = "make each relation, function, procedure, type, domain and schema the migration creates or changes an object of public, reached by names that need no search_path, leave search_path and standard_conforming_strings as they are, and define no function, procedure, type or domain under a pg_catalog function's or type's name"
+	fixNestedPartition       = "make the partition of a partition a partition of the tree's root, so every partition tree is one level deep"
+	fixReadWhole             = "write the statement in a form pgmigrate's statement reader consumes whole, or have the reader read this form whole first, with its test"
+	fixCallUnread            = "call a function by a name written in the text, whose body is plpgsql or sql that the guard and CI read"
 )
 
 // guardRun reads every pending migration of migrations that selected admits, those recorded and
 // those of the superseded list left out, and refuses the run before it applies any where a
-// statement of them, or of a body they define or call, would build or rebuild an index of a table
-// above the store's bound or rewrite one, or is a form the guard cannot judge. It reads the catalog
-// on conn, whose session it pins under the run's Locking, a lock timeout tried again within the
-// run's retry budget.
-func (s *Store) guardRun(ctx context.Context, conn *pgx.Conn, run pgmigrate.Locking, migrations []pgmigrate.Migration, recorded map[int]bool, selected func(int) bool) error {
+// statement of them is a form refused at any size, or would build or rebuild an index of a table
+// above the store's bound at the step or rewrite one. Its plan is each statement it admitted only
+// because its table was at or below the bound at the step, which the run measures again right
+// before it (guardPlan). It reads the catalog on conn, whose session it pins under the run's
+// Locking, a lock timeout tried again within the run's retry budget.
+func (s *Store) guardRun(ctx context.Context, conn *pgx.Conn, run pgmigrate.Locking, migrations []pgmigrate.Migration, recorded map[int]bool, selected func(int) bool) (guardPlan, error) {
 	superseded := s.supersededByVersion()
 	var pending []pgmigrate.Migration
 	for _, migration := range migrations {
@@ -120,22 +125,23 @@ func (s *Store) guardRun(ctx context.Context, conn *pgx.Conn, run pgmigrate.Lock
 		}
 	}
 	if len(pending) == 0 {
-		return nil
+		return guardPlan{}, nil
 	}
 	if err := run.PinSession(ctx, conn); err != nil {
-		return fmt.Errorf("pin the large-table guard's settings: %w", err)
+		return guardPlan{}, fmt.Errorf("pin the large-table guard's settings: %w", err)
 	}
 	name := pending[0].Name
 	overloads, err := catalogOverloads(ctx, conn, run, name, recordedDefinitions(migrations, recorded))
 	if err != nil {
-		return err
+		return guardPlan{}, err
 	}
-	bound := s.LargeTableBytes()
-	reads, refusals := readPending(pending, overloads, bound)
+	reads := readPending(pending, overloads)
 	var statements []pgmigrate.Statement
 	for _, read := range reads {
 		for _, piece := range read.pieces {
-			statements = append(statements, piece.own...)
+			for _, placed := range piece.placed {
+				statements = append(statements, placed.Statement)
+			}
 			for _, followed := range piece.followed {
 				statements = append(statements, followed.Statement)
 			}
@@ -143,17 +149,154 @@ func (s *Store) guardRun(ctx context.Context, conn *pgx.Conn, run pgmigrate.Lock
 	}
 	facts, err := readGuardFacts(ctx, conn, run, name, statements)
 	if err != nil {
-		return err
+		return guardPlan{}, err
 	}
-	g := newRunGuard(bound, facts)
+	g := newRunGuard(s.LargeTableBytes(), facts)
+	var refusals []error
 	for _, read := range reads {
 		refusals = append(refusals, g.judgeMigration(read)...)
 	}
 	if len(refusals) > 0 {
-		return fmt.Errorf("migrations refused, none applied: %w", errors.Join(refusals...))
+		return guardPlan{}, fmt.Errorf("migrations refused, none applied: %w", errors.Join(refusals...))
 	}
-	return nil
+	return g.plan, nil
 }
+
+// measureSQLState is the SQLSTATE a measure raises where its table is above the bound right before
+// its statement (measureBlock): a class no PostgreSQL error uses.
+const measureSQLState = "DG001"
+
+// guardPlan is what the runner measures again as it applies a run (guardRun): by version, each
+// statement the guard admitted only because its table was at or below the bound at the step. An
+// earlier statement of the run may fill that table, through a view, a trigger, a join or a loop,
+// so the runner measures the table right before the statement, in its migration's transaction, and
+// refuses the statement there where the table is above the bound by then (text, refusal); that
+// migration applies nothing, and the run's earlier migrations stay applied.
+type guardPlan struct {
+	bound      int64
+	migrations map[int]measuredMigration
+}
+
+// measuredMigration is a pending migration's top-level statements' texts
+// (pgmigrate.StatementTexts) and the measures before them, in their order.
+type measuredMigration struct {
+	pieces   []string
+	measures []measure
+}
+
+// measure is a table the runner measures right before the top-level statement of piece: its name,
+// as the statement reaches it, whether the statement reaches its inheritance tree (recurses), and
+// the refusal of the statement where the table is above the bound by then, but for its size.
+type measure struct {
+	piece   int
+	table   string
+	tree    bool
+	refusal LargeTableRefusal
+}
+
+// guardPlanKey is the context key under which a run's guardPlan reaches applyMigrationOnce.
+type guardPlanKey struct{}
+
+// withGuardPlan is ctx carrying plan for the migrations the run applies.
+func withGuardPlan(ctx context.Context, plan guardPlan) context.Context {
+	return context.WithValue(ctx, guardPlanKey{}, plan)
+}
+
+// guardPlanOf is the plan ctx carries, or none, under which each migration runs its text as it
+// stands.
+func guardPlanOf(ctx context.Context) guardPlan {
+	plan, _ := ctx.Value(guardPlanKey{}).(guardPlan)
+	return plan
+}
+
+// text is m's text as the runner applies it in its transaction: where the plan measures a statement
+// of m, m's top-level statements' texts in their order, with a do block that measures the table
+// (measureBlock) right before each statement the plan measures, all in the one text the runner
+// applies, so the migration's set local and its other settings hold for each statement as in its
+// own text; else m's text as it stands.
+func (p guardPlan) text(m pgmigrate.Migration) string {
+	planned, ok := p.migrations[m.Version]
+	if !ok {
+		return m.SQL
+	}
+	var b strings.Builder
+	next := 0
+	for i, piece := range planned.pieces {
+		for ; next < len(planned.measures) && planned.measures[next].piece == i; next++ {
+			b.WriteString(measureBlock(next, planned.measures[next], p.bound))
+		}
+		// The semicolon goes on a line of its own, so a line comment that ends a piece does not
+		// hold it.
+		b.WriteString(piece + "\n;\n")
+	}
+	return b.String()
+}
+
+// refusal is the refusal of the statement of m whose measure raised err, or nil where err is no
+// measure's.
+func (p guardPlan) refusal(m pgmigrate.Migration, err error) *LargeTableRefusal {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != measureSQLState {
+		return nil
+	}
+	planned := p.migrations[m.Version]
+	var number int
+	var bytes int64
+	if n, _ := fmt.Sscanf(pgErr.Message, "%d %d", &number, &bytes); n != 2 || number < 0 || number >= len(planned.measures) {
+		return nil
+	}
+	refusal := planned.measures[number].refusal
+	refusal.Bytes, refusal.Limit = bytes, p.bound
+	return &refusal
+}
+
+// measureBlock is a do block that reads the size of m's table as it stands at that point of its
+// migration's transaction, and raises measureSQLState with the measure's number and the size where
+// it is above bound: pg_total_relation_size of the table, or of the table that owns an index,
+// summed over the partition tree for a partitioned table, and over the inheritance tree at any
+// depth for a statement that reaches it. It names every object schema-qualified, so no search_path
+// changes what it reads.
+func measureBlock(number int, m measure, bound int64) string {
+	relation := strings.ReplaceAll(pgx.Identifier{"public", m.table}.Sanitize(), "'", "''")
+	size := measureOwnSize
+	if m.tree {
+		size = measureTreeSize
+	}
+	return fmt.Sprintf(measureTemplate, relation, size, bound, measureSQLState, number)
+}
+
+// measureTemplate is measureBlock's text: the relation as a quoted regclass literal, the size's
+// query over target and tree, the bound, the SQLSTATE and the measure's number.
+const measureTemplate = `do $dispatch_measure$
+declare
+	bytes bigint := (with recursive target(oid) as (
+			select coalesce((select i.indrelid from pg_catalog.pg_index i where i.indexrelid = r.oid), r.oid)
+			from (select pg_catalog.to_regclass('%[1]s')::pg_catalog.oid as oid) r
+			where r.oid is not null
+		), tree(oid) as (
+			select t.oid from target t
+			union
+			select h.inhrelid from tree join pg_catalog.pg_inherits h on h.inhparent = tree.oid
+		)
+		%[2]s);
+begin
+	if bytes > %[3]d then
+		raise exception using errcode = '%[4]s', message = '%[5]d ' || bytes;
+	end if;
+end
+$dispatch_measure$
+;
+`
+
+// measureOwnSize and measureTreeSize are measureTemplate's size: the table's own, its partitions'
+// for a partitioned table, and its inheritance tree's.
+const (
+	measureOwnSize = `select coalesce(pg_catalog.sum(case c.relkind
+				when 'p' then (select pg_catalog.sum(pg_catalog.pg_total_relation_size(p.relid)) from pg_catalog.pg_partition_tree(c.oid) p)
+				else pg_catalog.pg_total_relation_size(c.oid) end), 0)
+			from target t join pg_catalog.pg_class c on c.oid = t.oid`
+	measureTreeSize = `select coalesce(pg_catalog.sum(pg_catalog.pg_total_relation_size(tree.oid)), 0) from tree`
+)
 
 // guardRead runs read, one statement of the guard's read of what, under run, tried again within
 // the run's retry budget where it waits for a lock past the run's lock_timeout (SQLSTATE 55P03):
@@ -175,20 +318,27 @@ func guardRead(ctx context.Context, run pgmigrate.Locking, name, what string, re
 	return nil
 }
 
-// functionName is the name of a function or procedure a recorded migration defines, as its text
-// writes it: Schema is empty for public or for none written, either of which matches every schema.
-type functionName struct {
-	Schema string `json:"schema"`
-	Name   string `json:"name"`
+// inPublic says whether n names an object of public: the reader reads a written public as empty.
+func inPublic(n pgmigrate.RelationName) bool { return n.Known() && n.Schema == "" }
+
+// written is n as a refusal names it: its placeholder, or its name with the schema it writes.
+func written(n pgmigrate.RelationName) string {
+	switch {
+	case n.Placeholder != "":
+		return n.Placeholder
+	case n.Schema != "":
+		return n.Schema + "." + n.Name
+	}
+	return n.Name
 }
 
-// recordedDefinitions is the name of each function or procedure a recorded migration of
+// recordedDefinitions is the name of each function or procedure of public a recorded migration of
 // migrations defines, whose definitions the catalog holds: the set's text says which names are
 // migrations', so no extension's function is followed. A text the reader refuses defines nothing,
 // as PostgreSQL refuses it too.
-func recordedDefinitions(migrations []pgmigrate.Migration, recorded map[int]bool) []functionName {
-	seen := map[functionName]bool{}
-	var names []functionName
+func recordedDefinitions(migrations []pgmigrate.Migration, recorded map[int]bool) []string {
+	seen := map[string]bool{}
+	var names []string
 	for _, migration := range migrations {
 		if !recorded[migration.Version] {
 			continue
@@ -198,11 +348,9 @@ func recordedDefinitions(migrations []pgmigrate.Migration, recorded map[int]bool
 			continue
 		}
 		for _, statement := range statements {
-			f, ok := statement.(pgmigrate.CreateFunction)
-			name := functionName{Schema: f.Name.Schema, Name: f.Name.Name}
-			if ok && f.Name.Known() && !seen[name] {
-				seen[name] = true
-				names = append(names, name)
+			if f, ok := statement.(pgmigrate.CreateFunction); ok && inPublic(f.Name) && !seen[f.Name.Name] {
+				seen[f.Name.Name] = true
+				names = append(names, f.Name.Name)
 			}
 		}
 	}
@@ -210,44 +358,48 @@ func recordedDefinitions(migrations []pgmigrate.Migration, recorded map[int]bool
 }
 
 // catalogDefinitionsQuery is PostgreSQL's writing (pg_get_functiondef) of every overload of each
-// function and procedure ($1, functionNames) the catalog holds outside its own schemas and outside
-// every extension, in any schema for a name written with none: an aggregate has no definition to
-// write, and prosrc is empty for a begin atomic body, which pg_get_functiondef writes out.
-const catalogDefinitionsQuery = `select n.nspname::text, p.proname::text, p.oid::text, pg_get_functiondef(p.oid)
-	from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-	where p.prokind in ('f', 'p') and n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
-		and exists (select from jsonb_to_recordset($1::jsonb) as q(schema text, name text)
-			where q.name = p.proname and (q.schema = '' or q.schema = n.nspname))
+// function and procedure of public named in $1 that no extension owns: an aggregate has no
+// definition to write, and prosrc is empty for a begin atomic body, which pg_get_functiondef
+// writes out.
+const catalogDefinitionsQuery = `select p.proname::text, p.oid::text, pg_get_functiondef(p.oid)
+	from pg_proc p
+	where p.prokind in ('f', 'p') and p.pronamespace = 'public'::regnamespace and p.proname = any($1::text[])
 		and not exists (select from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
-	order by n.nspname, p.proname, p.oid`
+	order by p.proname, p.oid`
 
-// overloadKey is one overload of a function: its schema as the reader keeps it, its name and its
-// arguments' types (CreateFunction.Args).
-type overloadKey struct{ schema, name, args string }
+// overloadKey is one overload of a function of public: its name and its arguments' types
+// (CreateFunction.Args).
+type overloadKey struct{ name, args string }
 
-// overloads is each function the guard follows a call to, by overload: the catalog's definition of
-// each function a recorded migration defines, replaced or joined, migration by migration of the
-// run, by each pending migration's definitions.
+// overloads is each function of public the guard follows a call to, by overload: the catalog's
+// definition of each function a recorded migration defines, replaced or joined, statement by
+// statement of the run, by each pending migration's definitions.
 type overloads struct {
 	order []overloadKey
 	defs  map[overloadKey]pgmigrate.CreateFunction
 }
 
 func (o *overloads) add(f pgmigrate.CreateFunction) {
-	key := overloadKey{f.Name.Schema, f.Name.Name, f.Args}
+	if !inPublic(f.Name) {
+		return
+	}
+	key := overloadKey{f.Name.Name, f.Args}
 	if _, ok := o.defs[key]; !ok {
 		o.order = append(o.order, key)
 	}
 	o.defs[key] = f
 }
 
-// define is pgmigrate.FollowCalls' lookup: every overload of call's name, in any schema for an
-// unqualified call, since search_path can reach any, and in its own schema for a qualified one, or
-// written unqualified, whose schema search_path decides.
+// define is pgmigrate.FollowCalls' lookup: every overload of call's name in public. A call of
+// another schema's function reaches no migration's, since the reader refuses a definition outside
+// public at any size.
 func (o *overloads) define(call pgmigrate.RelationName) []pgmigrate.CreateFunction {
+	if !inPublic(call) {
+		return nil
+	}
 	var found []pgmigrate.CreateFunction
 	for _, key := range o.order {
-		if key.name == call.Name && (call.Schema == "" || key.schema == "" || key.schema == call.Schema) {
+		if key.name == call.Name {
 			found = append(found, o.defs[key])
 		}
 	}
@@ -256,27 +408,22 @@ func (o *overloads) define(call pgmigrate.RelationName) []pgmigrate.CreateFuncti
 
 // catalogOverloads reads, in one statement, the catalog's definition of every overload of each of
 // names into the overloads the guard follows. A definition the reader cannot read is followed as a
-// body of a language it does not read, which it refuses as dynamic SQL wherever a migration of the
-// run calls it.
-func catalogOverloads(ctx context.Context, q pgmigrate.Querier, run pgmigrate.Locking, name string, names []functionName) (*overloads, error) {
+// body of a language it does not read, which it refuses wherever a migration of the run calls it.
+func catalogOverloads(ctx context.Context, q pgmigrate.Querier, run pgmigrate.Locking, name string, names []string) (*overloads, error) {
 	o := &overloads{defs: map[overloadKey]pgmigrate.CreateFunction{}}
 	if len(names) == 0 {
 		return o, nil
 	}
-	request, err := json.Marshal(names)
-	if err != nil {
-		return nil, err
-	}
-	type definition struct{ schema, name, oid, text string }
+	type definition struct{ name, oid, text string }
 	var definitions []definition
 	if err := guardRead(ctx, run, name, "the functions the recorded migrations define", func(ctx context.Context) error {
 		definitions = nil
-		rows, err := q.Query(ctx, catalogDefinitionsQuery, string(request))
+		rows, err := q.Query(ctx, catalogDefinitionsQuery, names)
 		if err != nil {
 			return err
 		}
 		var d definition
-		_, err = pgx.ForEachRow(rows, []any{&d.schema, &d.name, &d.oid, &d.text}, func() error {
+		_, err = pgx.ForEachRow(rows, []any{&d.name, &d.oid, &d.text}, func() error {
 			definitions = append(definitions, d)
 			return nil
 		})
@@ -285,15 +432,15 @@ func catalogOverloads(ctx context.Context, q pgmigrate.Querier, run pgmigrate.Lo
 		return nil, err
 	}
 	for _, d := range definitions {
-		o.add(catalogFunction(d.schema, d.name, d.oid, d.text))
+		o.add(catalogFunction(d.name, d.oid, d.text))
 	}
 	return o, nil
 }
 
 // catalogFunction is the CreateFunction the reader reads from text, PostgreSQL's writing of the
-// function schema.name of oid; where it reads none, one of that name in a language it does not
+// function name of public of oid; where it reads none, one of that name in a language it does not
 // read, under an Args of its own, so a call of it is refused rather than passed.
-func catalogFunction(schema, name, oid, text string) pgmigrate.CreateFunction {
+func catalogFunction(name, oid, text string) pgmigrate.CreateFunction {
 	if statements, err := pgmigrate.ReadStatements(text); err == nil {
 		for _, statement := range statements {
 			if f, ok := statement.(pgmigrate.CreateFunction); ok {
@@ -301,82 +448,54 @@ func catalogFunction(schema, name, oid, text string) pgmigrate.CreateFunction {
 			}
 		}
 	}
-	if schema == "public" {
-		schema = ""
-	}
-	return pgmigrate.CreateFunction{Name: pgmigrate.RelationName{Schema: schema, Name: name}, Args: "the catalog's oid " + oid, Language: "unread"}
+	return pgmigrate.CreateFunction{Name: pgmigrate.RelationName{Name: name}, Args: "the catalog's oid " + oid, Language: "unread"}
 }
 
-// migrationRead is a pending migration as the guard reads it: each piece of its text with the
-// statements it runs and those of each body it calls.
+// migrationRead is a pending migration as the guard reads it: whether AdmittedAnySize admits it as
+// written, and each piece of its text.
 type migrationRead struct {
 	migration pgmigrate.Migration
+	admitted  bool
 	pieces    []pieceRead
 }
 
-// pieceRead is one piece of a migration's text (guardPieces): the text, its own statements, those
-// of each do body and of each function body it defines among them, with the NameEffect of each,
-// and the statements of each body its calls reach (pgmigrate.FollowCalls).
+// pieceRead is one piece of a migration's text, a top-level statement's text
+// (pgmigrate.StatementTexts): the text, each statement it runs with its place, or why the reader
+// cannot read it, and the statements of each body its calls reach (pgmigrate.FollowCalls), or why
+// the guard cannot follow one.
 type pieceRead struct {
-	text     string
-	own      []pgmigrate.Statement
-	effects  []pgmigrate.NameEffect
-	followed []pgmigrate.FollowedStatement
+	text       string
+	placed     []pgmigrate.Placed
+	err        error
+	followed   []pgmigrate.FollowedStatement
+	unfollowed error
 }
 
-// guardPieces splits a migration's text into the pieces the guard reads one at a time, so a
-// called body's statements are judged after the statement that calls it and before the next:
-// each statement pgmigrate.Statements splits, or the whole text where it holds a begin atomic body,
-// which Statements would split inside.
-func guardPieces(sql string) []string {
-	pieces := pgmigrate.Statements(sql)
-	for _, piece := range pieces {
-		// Each piece is comment-blanked and split only at a semicolon, so a word of the text
-		// outside its comments lies whole inside one piece.
-		if strings.Contains(strings.ToLower(piece), "atomic") {
-			return []string{sql}
-		}
-	}
-	return pieces
-}
-
-// pieceText is a piece of a migration's text (guardPieces) as the reader reads it alone: the text,
-// its own statements with the NameEffect of each and the names it calls, or why the reader cannot
-// read it; and each function or procedure it defines whose body the guard refuses at any size.
+// pieceText is a piece of a migration's text as the reader reads it alone: each statement it runs
+// with its place and the names it calls, or why the reader cannot read it.
 type pieceText struct {
-	text        string
-	own         []pgmigrate.Statement
-	effects     []pgmigrate.NameEffect
-	calls       []pgmigrate.RelationName
-	err         error
-	definitions []definitionRefusals
+	text   string
+	placed []pgmigrate.Placed
+	calls  []pgmigrate.RelationName
+	err    error
 }
 
-// definitionRefusals is a function or procedure a piece defines, with the form of each statement of
-// its body that the guard refuses in a body at any size, or why the reader cannot read it
-// (pgmigrate.DefinitionRefusals).
-type definitionRefusals struct {
-	function pgmigrate.RelationName
-	forms    []string
-	err      error
-}
-
-// readPieces reads the pieces of each of pending (onProcessors): on a cold migration this read of
-// every migration's text is almost all of the guard's time.
+// readPieces reads each top-level statement's text of each of pending (onProcessors), one at a
+// time, so the text of each is at hand where the guard reads an index's definition from it
+// (tableIndexes, buildDefinition) and where the runner measures a table right before it
+// (guardPlan). On a cold migration this read of every migration's text is almost all of the
+// guard's time.
 func readPieces(pending []pgmigrate.Migration) [][]pieceText {
 	texts := make([][]pieceText, len(pending))
 	onProcessors(len(pending), func(i int) {
-		for _, piece := range guardPieces(pending[i].SQL) {
-			own, calls, effects, err := pgmigrate.ReadWithEffects(piece)
-			read := pieceText{text: piece, own: own, effects: effects, calls: calls, err: err}
-			for _, statement := range own {
-				if f, ok := statement.(pgmigrate.CreateFunction); ok {
-					if forms, err := pgmigrate.DefinitionRefusals(f); len(forms) > 0 || err != nil {
-						read.definitions = append(read.definitions, definitionRefusals{f.Name, forms, err})
-					}
-				}
-			}
-			texts[i] = append(texts[i], read)
+		pieces, err := pgmigrate.StatementTexts(pending[i].SQL)
+		if err != nil {
+			texts[i] = []pieceText{{text: pending[i].SQL, err: err}}
+			return
+		}
+		for _, piece := range pieces {
+			placed, calls, err := pgmigrate.ReadPlaced(piece)
+			texts[i] = append(texts[i], pieceText{text: piece, placed: placed, calls: calls, err: err})
 		}
 	})
 	return texts
@@ -411,78 +530,56 @@ func onProcessors(count int, read func(i int)) {
 	wait.Wait()
 }
 
-// readPending reads each pending migration (readPieces), then follows each call of its pieces in
-// order to the definitions of overloads, which each migration's own definitions then join for the
-// migrations after it. A piece the reader cannot read, a call it cannot follow, and a definition of
-// a function or procedure whose body runs a statement other than a data statement, on any table,
-// whether or not anything calls it (pgmigrate.DefinitionRefusals), are refused here, at any size.
-func readPending(pending []pgmigrate.Migration, overloads *overloads, bound int64) ([]migrationRead, []error) {
-	var reads []migrationRead
-	var refusals []error
+// readPending reads each pending migration (readPieces) and, but for one AdmittedAnySize admits,
+// follows each call of its pieces in order to the definitions of overloads, which each top-level
+// definition of a piece joins for the pieces after it.
+func readPending(pending []pgmigrate.Migration, overloads *overloads) []migrationRead {
 	var bodies pgmigrate.FunctionBodies
+	reads := make([]migrationRead, len(pending))
 	for i, pieces := range readPieces(pending) {
-		migration := pending[i]
-		read := migrationRead{migration: migration}
-		var defined []pgmigrate.CreateFunction
+		read := migrationRead{migration: pending[i], admitted: AdmittedAnySize.Admits(pending[i])}
 		for _, piece := range pieces {
-			if piece.err != nil {
-				refusals = append(refusals, &LargeTableRefusal{Migration: migration.Name, Statement: "a statement the guard's reader cannot read", Limit: bound, Fix: fixUnclassified, why: piece.err.Error(), atAnySize: true})
-				continue
+			p := pieceRead{text: piece.text, placed: piece.placed, err: piece.err}
+			if piece.err == nil && !read.admitted {
+				p.followed, p.unfollowed = bodies.FollowCalls(piece.calls, overloads.define)
 			}
-			for _, d := range piece.definitions {
-				refusal := &LargeTableRefusal{Migration: migration.Name, Statement: "create function " + keyOf(d.function).String(), Limit: bound, Fix: fixInBody, atAnySize: true,
-					why: "its body runs " + strings.Join(d.forms, ", ") + ", which the guard refuses in a function's or a procedure's body at any size, where a body runs data statements alone, whether or not anything calls it, since it follows no trigger's or default's run of a body and reads a body's branches and loops as one straight line"}
-				if d.err != nil {
-					refusal.Fix, refusal.why = fixUnclassified, "the guard's reader cannot read its body: "+d.err.Error()
-				}
-				refusals = append(refusals, refusal)
-			}
-			followed, err := bodies.FollowCalls(piece.calls, overloads.define)
-			if err != nil {
-				refusals = append(refusals, &LargeTableRefusal{Migration: migration.Name, Statement: "a call the guard cannot follow", Limit: bound, Fix: fixDynamic, why: err.Error(), atAnySize: true})
-			}
-			read.pieces = append(read.pieces, pieceRead{text: piece.text, own: piece.own, effects: piece.effects, followed: followed})
-			for _, statement := range piece.own {
-				if f, ok := statement.(pgmigrate.CreateFunction); ok && f.Name.Known() {
-					defined = append(defined, f)
+			read.pieces = append(read.pieces, p)
+			for _, placed := range piece.placed {
+				if f, ok := placed.Statement.(pgmigrate.CreateFunction); ok && !placed.InBody && !placed.Template {
+					overloads.add(f)
 				}
 			}
 		}
-		for _, f := range defined {
-			overloads.add(f)
-		}
-		reads = append(reads, read)
+		reads[i] = read
 	}
-	return reads, refusals
+	return reads
 }
 
 // guardFactsQuery reads, in one statement, every size and catalog fact the guard judges with, for
-// what $1 (factsRequest) names: each relation of those last names in any schema, temporary ones
-// included, and the table of each index among them, with its kind, its size (pg_total_relation_size,
-// summed over pg_partition_tree for a partitioned table; for an index or a TOAST table the size of
-// the table that owns it, of the TOAST table's owner for an index of one), the size of its
-// inheritance tree (the table and each inheritance child or partition at any depth), an index's
-// table, its partitions and inheritance children at any depth, and its indexes with each
-// definition (pg_get_indexdef with its name, its table and the ONLY it writes for a partitioned
-// index left out), validity, attachment and the kind of the constraint it backs; each column a type
-// change names, of each table of that last name, with its type, its collation, whether an index of
-// its table, of a partition or of an inheritance child names it (pg_index.indkey, or a pg_depend row
-// from the index to it for an expression or a predicate), and its target's facts: whether every
-// pg_type row of that name is pg_catalog's, whether pg_cast casts the column's type to it
-// binary-coercibly, and its collation; each type name an added column has, with whether pg_type
-// holds it, whether pg_catalog holds a type of that name, the schema-qualified name of a type
-// other than a domain of that name outside pg_catalog, the domains of each chain of each row of
-// that name and whether one holds a constraint, and the functions a default of a chain calls (the
-// funcid and opfuncid of typdefaultbin, since PostgreSQL records no pg_depend row for a built-in
-// function) and whether one is volatile; each function a default calls, with whether pg_proc holds
-// it and whether an overload of it is volatile; and the schema-qualified name of a function named
-// format outside pg_catalog, or the empty string.
+// what $1 (factsRequest) names: each relation of public of those names, and the table of each
+// index among them, with its kind, whether it is a partition, its size (pg_total_relation_size,
+// summed over pg_partition_tree for a partitioned table; an index's is its table's, which the guard
+// reads there), the size of its inheritance tree (the table and each inheritance child or partition
+// at any depth), an index's table, the tables it is a partition or an inheritance child of, its
+// partitions and inheritance children at any depth, and its indexes with each definition
+// (pg_get_indexdef with its name, its table and the ONLY it writes for a partitioned index left
+// out), validity, attachment and the kind of the constraint it backs; each column a type change
+// names, of the table of public of that name, with its type, its collation, whether an index of its
+// table, of a partition or of an inheritance child names it (pg_index.indkey, or a pg_depend row
+// from the index to it for an expression or a predicate), and its target's facts: whether
+// pg_catalog holds a type of that name and public none, whether pg_cast casts the column's type to
+// pg_catalog's binary-coercibly, and its collation; each type name an added column has, with whether
+// public or pg_catalog holds it, the domains of each chain of each of their types of that name and
+// whether one holds a constraint, and the functions a default of a chain calls (the funcid and
+// opfuncid of typdefaultbin, since PostgreSQL records no pg_depend row for a built-in function) and
+// whether one is volatile; and each function a default calls, with whether public or pg_catalog
+// holds it and whether an overload of it there is volatile.
 const guardFactsQuery = `with req as (select $1::jsonb as r),
 wanted as (
 	select c.oid
 	from req
 	cross join jsonb_array_elements_text(req.r->'relations') as q(name)
-	join pg_class c on c.relname = q.name
+	join pg_class c on c.relname = q.name and c.relnamespace = 'public'::regnamespace
 ),
 rels as (
 	select oid from wanted
@@ -492,18 +589,13 @@ rels as (
 select jsonb_build_object(
 	'relations', coalesce((select jsonb_agg(jsonb_build_object(
 		'oid', c.oid::bigint,
-		'schema', case n.nspname when 'public' then '' else n.nspname::text end,
 		'name', c.relname::text,
 		'kind', c.relkind::text,
+		'partition', c.relispartition,
 		'bytes', case c.relkind
 			when 'p' then (select coalesce(sum(pg_total_relation_size(t.relid)), 0) from pg_partition_tree(c.oid) t)
 			when 'r' then pg_total_relation_size(c.oid)
 			when 'm' then pg_total_relation_size(c.oid)
-			when 'i' then (select pg_total_relation_size(coalesce((select o.oid from pg_class o where o.reltoastrelid = i.indrelid), i.indrelid))
-				from pg_index i where i.indexrelid = c.oid)
-			when 'I' then (select coalesce(sum(pg_total_relation_size(t.relid)), 0) from pg_index i cross join pg_partition_tree(i.indrelid) t
-				where i.indexrelid = c.oid)
-			when 't' then coalesce((select pg_total_relation_size(o.oid) from pg_class o where o.reltoastrelid = c.oid), 0)
 			else 0 end,
 		'tree_bytes', case when c.relkind in ('r', 'p') then (with recursive tree(oid) as (
 				select c.oid
@@ -511,6 +603,7 @@ select jsonb_build_object(
 				select h.inhrelid from tree join pg_inherits h on h.inhparent = tree.oid)
 			select coalesce(sum(pg_total_relation_size(tree.oid)), 0) from tree) else 0 end,
 		'table', (select i.indrelid::bigint from pg_index i where i.indexrelid = c.oid),
+		'parents', (select coalesce(jsonb_agg(h.inhparent::bigint), '[]') from pg_inherits h where h.inhrelid = c.oid),
 		'children', (with recursive tree(oid) as (
 				select h.inhrelid from pg_inherits h where h.inhparent = c.oid
 				union
@@ -525,7 +618,7 @@ select jsonb_build_object(
 					where k.conindid = i.indexrelid and k.conrelid = c.oid and k.contype in ('p', 'u', 'x') limit 1), ''))
 				order by ic.relname), '[]')
 			from pg_index i join pg_class ic on ic.oid = i.indexrelid where i.indrelid = c.oid)))
-		from rels join pg_class c on c.oid = rels.oid join pg_namespace n on n.oid = c.relnamespace), '[]'),
+		from rels join pg_class c on c.oid = rels.oid), '[]'),
 	'columns', coalesce((select jsonb_agg(jsonb_build_object(
 		'oid', c.oid::bigint, 'column', q.col, 'target', q.target,
 		'found', a.attnum is not null,
@@ -541,34 +634,30 @@ select jsonb_build_object(
 			from tree
 			join pg_attribute pa on pa.attrelid = tree.oid and pa.attname = q.col and pa.attnum > 0 and not pa.attisdropped
 			join pg_index i on i.indrelid = tree.oid), false),
-		'target_builtin', exists (select from pg_type t where t.typname = q.target)
-			and not exists (select from pg_type t join pg_namespace tn on tn.oid = t.typnamespace
-				where t.typname = q.target and tn.nspname <> 'pg_catalog'),
+		'target_builtin', exists (select from pg_type t where t.typname = q.target and t.typnamespace = 'pg_catalog'::regnamespace)
+			and not exists (select from pg_type t where t.typname = q.target and t.typnamespace = 'public'::regnamespace),
 		'binary_cast', exists (select from pg_cast k join pg_type t on t.oid = k.casttarget
-			join pg_namespace tn on tn.oid = t.typnamespace
-			where k.castsource = a.atttypid and t.typname = q.target and tn.nspname = 'pg_catalog' and k.castmethod = 'b'),
+			where k.castsource = a.atttypid and t.typname = q.target and t.typnamespace = 'pg_catalog'::regnamespace and k.castmethod = 'b'),
 		'target_collation', coalesce((select tc.collname::text from pg_type t
-			join pg_namespace tn on tn.oid = t.typnamespace join pg_collation tc on tc.oid = t.typcollation
-			where t.typname = q.target and tn.nspname = 'pg_catalog'), '')))
+			join pg_collation tc on tc.oid = t.typcollation
+			where t.typname = q.target and t.typnamespace = 'pg_catalog'::regnamespace), '')))
 		from req
 		cross join jsonb_to_recordset(req.r->'columns') as q(tbl text, col text, target text)
-		join pg_class c on c.relname = q.tbl
+		join pg_class c on c.relname = q.tbl and c.relnamespace = 'public'::regnamespace
 		left join pg_attribute a on a.attrelid = c.oid and a.attname = q.col and a.attnum > 0 and not a.attisdropped
 		left join pg_type ct on ct.oid = a.atttypid
 		left join pg_collation cc on cc.oid = a.attcollation), '[]'),
 	'types', coalesce((select jsonb_agg(jsonb_build_object(
 		'name', q.name,
-		'found', exists (select from pg_type t where t.typname = q.name),
-		'catalog', exists (select from pg_type t where t.typname = q.name and t.typnamespace = 'pg_catalog'::regnamespace),
-		'shadow', coalesce((select min(n.nspname::text || '.' || t.typname::text)
-			from pg_type t join pg_namespace n on n.oid = t.typnamespace
-			where t.typname = q.name and n.nspname <> 'pg_catalog' and t.typtype <> 'd'), ''),
+		'found', exists (select from pg_type t where t.typname = q.name
+			and t.typnamespace in ('pg_catalog'::regnamespace, 'public'::regnamespace)),
 		'domains', dom.domains, 'constrained', dom.constrained,
 		'default_calls', def.calls, 'volatile_default', def.volatile))
 		from req
 		cross join jsonb_array_elements_text(req.r->'types') as q(name)
 		cross join lateral (with recursive chain(oid) as (
 				select t.oid from pg_type t where t.typname = q.name and t.typtype = 'd'
+					and t.typnamespace in ('pg_catalog'::regnamespace, 'public'::regnamespace)
 				union
 				select b.oid from chain join pg_type d on d.oid = chain.oid join pg_type b on b.oid = d.typbasetype
 				where b.typtype = 'd')
@@ -577,6 +666,7 @@ select jsonb_build_object(
 			from chain join pg_type d on d.oid = chain.oid) dom
 		cross join lateral (with recursive chain(oid) as (
 				select t.oid from pg_type t where t.typname = q.name and t.typtype = 'd'
+					and t.typnamespace in ('pg_catalog'::regnamespace, 'public'::regnamespace)
 				union
 				select b.oid from chain join pg_type d on d.oid = chain.oid join pg_type b on b.oid = d.typbasetype
 				where b.typtype = 'd')
@@ -587,16 +677,15 @@ select jsonb_build_object(
 			join pg_proc p on p.oid = (m.match)[2]::oid) def), '[]'),
 	'functions', coalesce((select jsonb_agg(jsonb_build_object(
 		'name', q.name,
-		'found', exists (select from pg_proc p where p.proname = q.name),
-		'volatile', exists (select from pg_proc p where p.proname = q.name and p.provolatile = 'v')))
-		from req cross join jsonb_array_elements_text(req.r->'functions') as q(name)), '[]'),
-	'format', coalesce((select min(n.nspname::text) || '.format'
-		from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-		where p.proname = 'format' and n.nspname <> 'pg_catalog'), ''))`
+		'found', exists (select from pg_proc p where p.proname = q.name
+			and p.pronamespace in ('pg_catalog'::regnamespace, 'public'::regnamespace)),
+		'volatile', exists (select from pg_proc p where p.proname = q.name and p.provolatile = 'v'
+			and p.pronamespace in ('pg_catalog'::regnamespace, 'public'::regnamespace))))
+		from req cross join jsonb_array_elements_text(req.r->'functions') as q(name)), '[]'))`
 
-// factsRequest is what the guard asks guardFactsQuery about: the last name of each relation the
-// run's statements name, each column a type change names with its table's last name and its
-// target, each type an added column has and each function a default calls.
+// factsRequest is what the guard asks guardFactsQuery about: the name of each relation of public
+// the run's statements name, each column a type change names with its table's name and its target,
+// each type an added column has and each function a default calls.
 type factsRequest struct {
 	Relations []string        `json:"relations"`
 	Columns   []columnRequest `json:"columns"`
@@ -610,24 +699,23 @@ type columnRequest struct {
 	Target string `json:"target"`
 }
 
-// guardFacts is what guardFactsQuery read. Format is the schema-qualified name of a function named
-// format outside pg_catalog, which may take a format template's call (pgmigrate.Shadows), or "".
+// guardFacts is what guardFactsQuery read.
 type guardFacts struct {
 	Relations []catalogRelation      `json:"relations"`
 	Columns   []catalogColumn        `json:"columns"`
 	Types     []catalogType          `json:"types"`
 	Functions []catalogFunctionFacts `json:"functions"`
-	Format    string                 `json:"format"`
 }
 
 type catalogRelation struct {
 	OID       int64          `json:"oid"`
-	Schema    string         `json:"schema"`
 	Name      string         `json:"name"`
 	Kind      string         `json:"kind"`
+	Partition bool           `json:"partition"`
 	Bytes     int64          `json:"bytes"`
 	TreeBytes int64          `json:"tree_bytes"`
 	Table     int64          `json:"table"`
+	Parents   []int64        `json:"parents"`
 	Children  []int64        `json:"children"`
 	Indexes   []catalogIndex `json:"indexes"`
 }
@@ -654,14 +742,11 @@ type catalogColumn struct {
 	TargetCollation string `json:"target_collation"`
 }
 
-// catalogType is what the catalog holds of a type name an added column has: whether any type
-// bears it, whether pg_catalog holds one (Catalog), a type other than a domain of that name
-// outside pg_catalog (Shadow), and its domains' constraints and defaults.
+// catalogType is what public and pg_catalog hold of a type name an added column has: whether a
+// type bears it, and its domains' constraints and defaults.
 type catalogType struct {
 	Name            string   `json:"name"`
 	Found           bool     `json:"found"`
-	Catalog         bool     `json:"catalog"`
-	Shadow          string   `json:"shadow"`
 	Domains         []string `json:"domains"`
 	Constrained     bool     `json:"constrained"`
 	DefaultCalls    []string `json:"default_calls"`
@@ -687,53 +772,56 @@ func typeName(written string) (name string, array bool) {
 // serialTypes are the type names whose column's default calls nextval, a volatile function.
 var serialTypes = map[string]bool{"serial": true, "bigserial": true, "smallserial": true, "serial2": true, "serial4": true, "serial8": true}
 
+// namesOf is each relation name of public st names as a table, an index, a partition or a parent:
+// the relations the catalog's facts are read for, and, for an admitted text's statement other than
+// a data statement, those whose facts it leaves unknown.
+func namesOf(st pgmigrate.Statement) []pgmigrate.RelationName {
+	var names []pgmigrate.RelationName
+	for _, touch := range pgmigrate.Touches(st) {
+		switch {
+		case touch.Kind == pgmigrate.TouchType || touch.Kind == pgmigrate.TouchFunction:
+		case touch.Index != (pgmigrate.RelationName{}):
+			names = append(names, touch.Index)
+		default:
+			names = append(names, touch.Relation)
+		}
+	}
+	switch s := st.(type) {
+	case pgmigrate.CreateTable:
+		names = append(append(names, s.Table, s.PartitionOf), s.Inherits...)
+	case pgmigrate.TableStatement:
+		names = append(names, s.Table, s.Detached)
+	case pgmigrate.Truncate:
+		names = append(names, s.Table)
+	case pgmigrate.NoTable:
+		switch s.DropKind {
+		case pgmigrate.DropTable, pgmigrate.DropView, pgmigrate.DropMaterializedView, pgmigrate.DropForeignTable, pgmigrate.DropSequence:
+			names = append(names, s.Dropped...)
+		}
+	case pgmigrate.AttachPartition:
+		names = append(names, s.Partition)
+	case pgmigrate.IndexBuildStatement:
+		names = append(names, s.Index)
+	case pgmigrate.UnclassifiedAlter:
+		names = append(names, s.Inherits)
+	}
+	return slices.DeleteFunc(names, func(n pgmigrate.RelationName) bool { return !inPublic(n) })
+}
+
 // readGuardFacts reads, in one statement under run (guardRead), every catalog fact the guard
 // judges statements with.
 func readGuardFacts(ctx context.Context, q pgmigrate.Querier, run pgmigrate.Locking, name string, statements []pgmigrate.Statement) (guardFacts, error) {
 	request := factsRequest{Relations: []string{}, Columns: []columnRequest{}, Types: []string{}, Functions: []string{}}
 	seen := map[any]bool{}
-	relation := func(n pgmigrate.RelationName) {
-		if n.Known() && !seen["relation "+n.Name] {
-			seen["relation "+n.Name] = true
-			request.Relations = append(request.Relations, n.Name)
-		}
-	}
 	for _, statement := range statements {
+		for _, n := range namesOf(statement) {
+			if !seen["relation "+n.Name] {
+				seen["relation "+n.Name] = true
+				request.Relations = append(request.Relations, n.Name)
+			}
+		}
 		switch s := statement.(type) {
-		case pgmigrate.TableStatement:
-			relation(s.Table)
-		case pgmigrate.NoTable:
-			for _, dropped := range s.Dropped {
-				relation(dropped)
-			}
-		case pgmigrate.RenameColumn:
-			relation(s.Table)
-		case pgmigrate.DropConstraint:
-			relation(s.Table)
-		case pgmigrate.Truncate:
-			relation(s.Table)
-		case pgmigrate.CreateTable:
-			relation(s.Table)
-		case pgmigrate.RenameRelation:
-			relation(s.Relation)
-			relation(s.To)
-		case pgmigrate.IndexBuildStatement:
-			relation(s.Table)
-			relation(s.Index)
-		case pgmigrate.IndexDropStatement:
-			for _, index := range s.Indexes {
-				relation(index)
-			}
-		case pgmigrate.ReindexTable:
-			relation(s.Table)
-		case pgmigrate.ReindexIndex:
-			relation(s.Index)
-		case pgmigrate.ClusterTable:
-			relation(s.Table)
-		case pgmigrate.AddIndexConstraint:
-			relation(s.Table)
 		case pgmigrate.AddColumn:
-			relation(s.Table)
 			if typ, _ := typeName(s.Column.Type); !seen["type "+typ] {
 				seen["type "+typ] = true
 				request.Types = append(request.Types, typ)
@@ -745,21 +833,11 @@ func readGuardFacts(ctx context.Context, q pgmigrate.Querier, run pgmigrate.Lock
 				}
 			}
 		case pgmigrate.AlterColumnType:
-			relation(s.Table)
 			target, _ := typeName(s.Type)
-			if c := (columnRequest{Table: s.Table.Name, Column: s.Column, Target: target}); s.Table.Known() && !seen[c] {
+			if c := (columnRequest{Table: s.Table.Name, Column: s.Column, Target: target}); inPublic(s.Table) && !seen[c] {
 				seen[c] = true
 				request.Columns = append(request.Columns, c)
 			}
-		case pgmigrate.TableRewrite:
-			relation(s.Table)
-		case pgmigrate.AttachPartition:
-			relation(s.Table)
-			relation(s.Partition)
-		case pgmigrate.UnclassifiedAlter:
-			relation(s.Table)
-		case pgmigrate.AlterIndexOther:
-			relation(s.Index)
 		}
 	}
 	text, err := json.Marshal(request)
@@ -774,44 +852,46 @@ func readGuardFacts(ctx context.Context, q pgmigrate.Querier, run pgmigrate.Lock
 	return facts, err
 }
 
-// relKey is a relation's name as the guard keys it: its schema, empty for public, and its name, as
-// the reader keeps a RelationName.
-type relKey struct{ schema, name string }
-
-func keyOf(n pgmigrate.RelationName) relKey { return relKey{n.Schema, n.Name} }
-
-func (k relKey) String() string {
-	if k.schema == "" {
-		return k.name
-	}
-	return k.schema + "." + k.name
-}
-
-// runRelation is a relation of the run's map: one the catalog holds, moved by each rename of the
-// run with its identity, or a table or an index the run creates.
+// runRelation is a relation of public in the run's map: one the catalog holds, moved by each rename
+// of the run with its identity, or a table or an index the run creates.
 type runRelation struct {
-	name         relKey
-	oid          int64  // pg_class.oid of a relation the catalog holds, 0 for one the run creates
-	kind         string // pg_class.relkind; r, or p for partitioned, for a table the run creates, i for an index it builds
-	created      bool
-	bytes        int64          // its size, an index's or a TOAST table's its owner's (guardFactsQuery)
-	treeBytes    int64          // its inheritance tree's size, the table's own and each child's at any depth
+	name    string
+	oid     int64  // pg_class.oid of a relation the catalog holds, 0 for one the run creates
+	kind    string // pg_class.relkind; r, or p for partitioned, for a table the run creates, i for an index it builds
+	created bool
+	// partition says it is a partition of a partitioned table: the catalog's relispartition, or a
+	// table the run attaches or creates as a partition.
+	partition    bool
+	bytes        int64          // its size at the step, a partitioned table's its partitions'; an index's is its table's (size)
+	treeBytes    int64          // its inheritance tree's size at the step, the table's own and each child's at any depth
 	table        *runRelation   // an index's table
-	children     []*runRelation // a table's partitions and inheritance children the run's map holds
+	parents      []*runRelation // the tables the map holds that it is a partition or an inheritance child of
+	children     []*runRelation // a table's partitions and inheritance children at any depth the map holds
 	indexes      []catalogIndex
 	indexesBuilt bool // an earlier statement of the run builds an index on it
 	// definitions is, for a table the run creates, each index its create table and the run's
 	// builds give it, and unread why the guard cannot read one, empty where it reads each (apply).
 	definitions []runIndex
 	unread      string
-	// bornAt is, for a table the run creates, the number of the statement that creates it
-	// (pgmigrate.KnownNames.Seq), so a plain create of its name hides those born before it.
-	bornAt int
 }
 
 func (r *runRelation) isTable() bool     { return r.kind == "r" || r.kind == "p" }
 func (r *runRelation) isIndex() bool     { return r.kind == "i" || r.kind == "I" }
 func (r *runRelation) partitioned() bool { return r.kind == "p" }
+
+// lineage is r and each table the map holds that r is a partition or an inheritance child of, at
+// any depth.
+func (r *runRelation) lineage() []*runRelation {
+	lineage := []*runRelation{r}
+	for i := 0; i < len(lineage); i++ {
+		for _, parent := range lineage[i].parents {
+			if !slices.Contains(lineage, parent) {
+				lineage = append(lineage, parent)
+			}
+		}
+	}
+	return lineage
+}
 
 // runTouch is a pgmigrate.Touch as the guard places it: on the relation of the run's map it
 // touches, or by the last name of a type or a function. any matches every object of its kind: a
@@ -837,47 +917,40 @@ type columnKey struct {
 }
 
 // runGuard is the guard's state as it reads the run in order: the bound, the catalog's facts, the
-// map of the run's names, by last name, the types the run creates and the touches of each statement
-// it has read. provisional holds, while the guard judges a piece's own statements, the touches of
-// each body the piece calls, whose statements it judges after them: a call's statements run at the
-// call's place, which a piece's statements may come after, so its own statements are judged as if
-// each had. known holds the names the run's do bodies leave unknown, and arms the arms of the
-// statement it judges (pgmigrate.NameEffect). shadows holds a function named format outside
-// pg_catalog that the catalog or the run holds, which may take a format template's call, and the
-// types, domains, tables and functions the run defines or renames to outside pg_catalog.
+// map of the run's relations of public by name, the types the run creates, the touches of each
+// statement it has followed, and the plan of the statements the runner measures again.
 type runGuard struct {
 	bound        int64
-	names        map[string][]*runRelation
+	names        map[string]*runRelation
 	columns      map[columnKey]catalogColumn
 	types        map[string]catalogType
 	functions    map[string]catalogFunctionFacts
 	createdTypes map[string]bool
 	touches      []runTouch
-	provisional  []runTouch
-	known        pgmigrate.KnownNames
-	arms         []int
-	shadows      pgmigrate.Shadows
+	plan         guardPlan
 }
 
 // newRunGuard is the guard of a run under bound, its map started from facts.
 func newRunGuard(bound int64, facts guardFacts) *runGuard {
 	g := &runGuard{
-		bound: bound, names: map[string][]*runRelation{}, columns: map[columnKey]catalogColumn{},
+		bound: bound, names: map[string]*runRelation{}, columns: map[columnKey]catalogColumn{},
 		types: map[string]catalogType{}, functions: map[string]catalogFunctionFacts{}, createdTypes: map[string]bool{},
-		shadows: pgmigrate.Shadows{Functions: map[string]string{}},
-	}
-	if facts.Format != "" {
-		g.shadows.Functions["format"] = facts.Format
+		plan: guardPlan{bound: bound, migrations: map[int]measuredMigration{}},
 	}
 	byOID := map[int64]*runRelation{}
 	for _, r := range facts.Relations {
-		rel := &runRelation{name: relKey{r.Schema, r.Name}, oid: r.OID, kind: r.Kind, bytes: r.Bytes, treeBytes: r.TreeBytes, indexes: r.Indexes}
+		rel := &runRelation{name: r.Name, oid: r.OID, kind: r.Kind, partition: r.Partition, bytes: r.Bytes, treeBytes: r.TreeBytes, indexes: r.Indexes}
 		g.put(rel)
 		byOID[r.OID] = rel
 	}
 	for _, r := range facts.Relations {
 		rel := byOID[r.OID]
 		rel.table = byOID[r.Table]
+		for _, parent := range r.Parents {
+			if p := byOID[parent]; p != nil {
+				rel.parents = append(rel.parents, p)
+			}
+		}
 		for _, child := range r.Children {
 			if c := byOID[child]; c != nil {
 				rel.children = append(rel.children, c)
@@ -896,146 +969,249 @@ func newRunGuard(bound int64, facts guardFacts) *runGuard {
 	return g
 }
 
-// put adds rel to the run's map under its last name.
+// put adds rel to the run's map under its name.
 func (g *runGuard) put(rel *runRelation) {
-	g.names[rel.name.name] = append(g.names[rel.name.name], rel)
+	g.names[rel.name] = rel
 }
 
 // remove takes rel out of the run's map.
 func (g *runGuard) remove(rel *runRelation) {
-	g.names[rel.name.name] = slices.DeleteFunc(g.names[rel.name.name], func(other *runRelation) bool { return other == rel })
+	if g.names[rel.name] == rel {
+		delete(g.names, rel.name)
+	}
 }
 
-// candidates is each relation of the run's map of n's last name, in any schema, temporary ones
-// included: the guard judges a name against every relation of its last name that the catalog or the
-// run holds, since a temporary table, the search_path or a schema the run makes decides which of
-// them PostgreSQL reaches. Where a plain create of n's schema and name holds for the statement the
-// guard judges (pgmigrate.KnownNames.Recreated), the relations of that schema and name born before
-// it are gone: PostgreSQL refuses the create while one stands. A placeholder names none.
-func (g *runGuard) candidates(n pgmigrate.RelationName) []*runRelation {
-	if !n.Known() {
+// lookup is the relation of public n names in the run's map, nil where it names none, where a
+// placeholder stands for it, or where it names another schema's.
+func (g *runGuard) lookup(n pgmigrate.RelationName) *runRelation {
+	if !inPublic(n) {
 		return nil
-	}
-	if seq, ok := g.known.Recreated(n, g.arms); ok {
-		key := keyOf(n)
-		return slices.DeleteFunc(slices.Clone(g.names[n.Name]), func(rel *runRelation) bool { return rel.name == key && rel.bornAt < seq })
 	}
 	return g.names[n.Name]
 }
 
-// only is the one relation n names, nil where its last name names none or more than one, so the
-// guard cannot tell which a create, a drop, a rename or an attach acts on.
-func (g *runGuard) only(n pgmigrate.RelationName) *runRelation {
-	if candidates := g.candidates(n); len(candidates) == 1 {
-		return candidates[0]
-	}
-	return nil
-}
-
-// judgeMigration judges each statement of read in run order, a piece's own statements and then
-// those of each body it calls, as the calling migration's, and returns each refusal. Its known
-// names move with each own statement's NameEffect: one a do body runs other than a data statement
-// is judged at its point and is not followed as done. A statement a format template gave is judged
-// as SQL it cannot read where the catalog or an earlier statement of the run holds what its reading
-// took as pg_catalog's (pgmigrate.Shadows).
+// judgeMigration judges each statement of read in run order and returns each refusal: a piece the
+// reader cannot read, each statement pgmigrate.AnySizeRefusal names, each top-level statement the
+// guard judges on its table (judge), a call it cannot follow and a call of a body that runs a
+// statement other than a data statement. It follows each top-level statement it judged (apply),
+// and plans a measure of each it admitted only by its table's size at the step (measured). A
+// migration AdmittedAnySize admits it does not judge (admit).
 func (g *runGuard) judgeMigration(read migrationRead) []error {
+	if read.admitted {
+		g.admit(read)
+		return nil
+	}
+	m := read.migration
 	var refusals []error
-	for _, piece := range read.pieces {
-		for _, followed := range piece.followed {
-			g.provisional = append(g.provisional, g.touchesOf(followed.Statement)...)
+	var measures []measure
+	for i, piece := range read.pieces {
+		if piece.err != nil {
+			refusals = append(refusals, &LargeTableRefusal{Migration: m.Name, Statement: "a statement the guard's reader cannot read", Limit: g.bound, Fix: fixUnclassified, why: piece.err.Error(), atAnySize: true})
+			continue
 		}
 		text := ""
-		if len(piece.own) == 1 {
+		if len(piece.placed) == 1 {
 			text = piece.text
 		}
-		g.known.NextText()
-		for i, statement := range piece.own {
-			effect := piece.effects[i]
-			statement = g.shadows.Read(statement, effect.Template)
-			g.known.Apply(effect)
-			g.arms = effect.Arms
-			if refusal := g.judge(read.migration, statement, nil); refusal != nil {
-				refusals = append(refusals, refusal)
+		function := ""
+		for _, p := range piece.placed {
+			if f, ok := p.Statement.(pgmigrate.CreateFunction); ok && !p.InBody && !p.Template {
+				function = written(f.Name)
 			}
-			switch rename, renames := statement.(pgmigrate.RenameRelation); {
-			case effect.Unfollowed:
-				// It may have run: what it touched is changed for the facts an attach reads.
-				g.touches = append(g.touches, g.touchesOf(statement)...)
-			case renames:
-				g.known.Carry(rename.Relation, rename.To, g.arms)
-				g.apply(statement, text)
+			switch why := pgmigrate.AnySizeRefusal(p); {
+			case why != "":
+				refusals = append(refusals, g.anySizeRefusal(m, p, why, function))
+			case p.InBody || p.Template:
 			default:
-				g.apply(statement, text)
+				if refusal := g.judge(m, p.Statement); refusal != nil {
+					refusals = append(refusals, refusal)
+				} else if planned, ok := g.measured(m, p.Statement); ok {
+					planned.piece = i
+					measures = append(measures, planned)
+				}
+				g.apply(p.Statement, text)
 			}
-			g.known.Settle(effect)
-			g.shadows.Note(statement)
 		}
-		g.arms = nil
-		g.provisional = nil
-		for _, followed := range piece.followed {
-			function, statement := followed.Function, g.shadows.Read(followed.Statement, followed.Template)
-			if refusal := g.judge(read.migration, statement, &function); refusal != nil {
-				refusals = append(refusals, refusal)
-			}
-			g.apply(statement, "")
-			g.shadows.Note(statement)
+		if piece.unfollowed != nil {
+			refusals = append(refusals, &LargeTableRefusal{Migration: m.Name, Statement: "a call the guard cannot follow", Limit: g.bound, Fix: fixCallUnread, why: piece.unfollowed.Error(), atAnySize: true})
 		}
+		refusals = append(refusals, g.calledBodyRefusals(m, piece.followed)...)
+	}
+	if len(measures) > 0 {
+		pieces := make([]string, len(read.pieces))
+		for i, piece := range read.pieces {
+			pieces[i] = piece.text
+		}
+		g.plan.migrations[m.Version] = measuredMigration{pieces: pieces, measures: measures}
 	}
 	return refusals
 }
 
-// tableRef is a table a statement names, as written, and a relation of the run's map of that last
-// name, nil where the guard finds none or, but for an attach's partition, the name is unknown; index
-// is the index the statement names.
-type tableRef struct {
-	name    pgmigrate.RelationName
-	rel     *runRelation
-	index   pgmigrate.RelationName
-	unknown bool // a do body left the name or the index unknown (pgmigrate.NameEffect)
+// measured is the measure of st, a top-level statement of migration m that judge admitted, where it
+// admitted it only because st's table was at or below the bound at the step: above the bound, the
+// reader read st only in part or the allow-list refuses it. The runner measures that table right
+// before st (guardPlan), since an earlier statement of the run may have filled it, through a view,
+// a trigger, a join or a loop that no reading of the text counts.
+func (g *runGuard) measured(m pgmigrate.Migration, st pgmigrate.Statement) (measure, bool) {
+	ref, known := g.tableOf(st)
+	if !known || ref == nil || ref.rel == nil {
+		return measure{}, false
+	}
+	refusal := g.largeTableRule(m, st, *ref)
+	if why := pgmigrate.ReadInPart(st); why != "" {
+		refusal = g.refusal(m, st, *ref, "", fixReadWhole)
+	}
+	if refusal == nil {
+		return measure{}, false
+	}
+	refusal.why = "the runner measured the table right before the statement, in its migration's transaction, above the bound: an earlier statement of the run filled it; the migrations of the run before this one stay applied"
+	return measure{table: ref.rel.name, tree: recurses(st), refusal: *refusal}, true
 }
 
-// refs is a tableRef of n for each relation of the run's map n's last name names (candidates), or
-// one with no relation where it names none.
-func (g *runGuard) refs(n pgmigrate.RelationName) []tableRef {
-	candidates := g.candidates(n)
-	if len(candidates) == 0 {
-		return []tableRef{{name: n}}
+// anySizeRefusal is the refusal of p, a statement of migration m that pgmigrate.AnySizeRefusal
+// refuses for why; function is the function or procedure whose body holds p where the piece
+// defines one, else "".
+func (g *runGuard) anySizeRefusal(m pgmigrate.Migration, p pgmigrate.Placed, why, function string) *LargeTableRefusal {
+	r := &LargeTableRefusal{Migration: m.Name, Statement: statementForm(p.Statement), Limit: g.bound, Fix: anySizeFix(p),
+		why: why + ", which the guard and CI refuse at any size", atAnySize: true}
+	switch {
+	case p.Template:
+		r.Statement += ", which an execute's format template runs"
+	case p.InBody && function != "":
+		r.Statement += ", in the body of " + function
+	case p.InBody:
+		r.Statement += ", in a do body"
 	}
-	refs := make([]tableRef, len(candidates))
-	for i, rel := range candidates {
-		refs[i] = tableRef{name: n, rel: rel}
+	if ref, _ := g.tableOf(p.Statement); ref != nil {
+		r.Table, r.Index = written(ref.name), written(ref.index)
 	}
-	return refs
+	return r
 }
 
-// indexRefs is a tableRef of the table of each index of index's last name: pg_index's, or that of
-// the run's build of it, as the map holds it. A placeholder, a name of no index, and an index whose
-// table the map does not hold, gives one with no table.
-func (g *runGuard) indexRefs(index pgmigrate.RelationName) []tableRef {
-	if !index.Known() {
-		return []tableRef{{name: index, index: index}}
+// anySizeFix is the fix of p, a statement refused at any size: its kind's; else, in a body or an
+// execute, a move to top level, and for a data statement an execute template names a part of by a
+// placeholder, that part written out; else objects of public reached by names that need no path.
+func anySizeFix(p pgmigrate.Placed) string {
+	switch p.Statement.(type) {
+	case pgmigrate.DynamicSQL:
+		return fixDynamic
+	case pgmigrate.Unclassified:
+		return fixUnclassified
+	case pgmigrate.PlaceholderConstraint:
+		return fixPlaceholderConstraint
+	case pgmigrate.AlterTypeAttribute:
+		return fixTypeAttribute
+	case pgmigrate.RenameFunction:
+		return fixRename
+	case pgmigrate.RenameSchema:
+		return fixSchemaRename
+	case pgmigrate.DML:
+		if p.Template {
+			return fixPlaceholder
+		}
+		return fixPublicNames
 	}
-	var refs []tableRef
-	for _, found := range g.candidates(index) {
-		switch {
-		case !found.isIndex():
-		case found.table == nil:
-			refs = append(refs, tableRef{index: index})
-		default:
-			refs = append(refs, tableRef{rel: found.table, name: pgmigrate.RelationName{Schema: found.table.name.schema, Name: found.table.name.name}, index: index})
+	if p.InBody || p.Template {
+		return fixInBody
+	}
+	return fixPublicNames
+}
+
+// calledBodyRefusals refuses, at any size, each function of followed, the statements of the bodies
+// a piece's calls reach, whose body runs a statement other than a data statement: a branch, a
+// loop, an exception block or an early return decides which of its statements run, so none of them
+// has a place in the run's order.
+func (g *runGuard) calledBodyRefusals(m pgmigrate.Migration, followed []pgmigrate.FollowedStatement) []error {
+	var refusals []error
+	refused := map[string]bool{}
+	for _, f := range followed {
+		function := written(f.Function)
+		why := pgmigrate.AnySizeRefusal(pgmigrate.Placed{Statement: f.Statement, InBody: true, Template: f.Template})
+		if why == "" || refused[function] {
+			continue
+		}
+		refused[function] = true
+		form := statementForm(f.Statement)
+		if ref, _ := g.tableOf(f.Statement); ref != nil && written(ref.name) != "" {
+			form += " on " + written(ref.name)
+		}
+		refusals = append(refusals, &LargeTableRefusal{Migration: m.Name, Statement: "a call of " + function, Limit: g.bound, Fix: fixCalledBody, atAnySize: true,
+			why: "the body of " + function + ", which the catalog holds or an earlier statement of the run defines, runs " + form + ": " + why + ", and a called body runs data statements alone, so the guard refuses the call at any size"})
+	}
+	return refusals
+}
+
+// admit follows a migration AdmittedAnySize admits as written, which it does not judge: the run's
+// map follows its top-level statements, and every fact of each relation its statements other than
+// data statements change, at any place, is unknown for the rest of the run, since the guard follows
+// no body of it. The runner measures such a relation at each later statement as any other
+// (guardPlan).
+func (g *runGuard) admit(read migrationRead) {
+	var changed []pgmigrate.RelationName
+	for _, piece := range read.pieces {
+		text := ""
+		if len(piece.placed) == 1 {
+			text = piece.text
+		}
+		for _, p := range piece.placed {
+			if !p.InBody && !p.Template {
+				g.apply(p.Statement, text)
+			}
+			if pgmigrate.AnySizeRefusal(pgmigrate.Placed{Statement: p.Statement, InBody: true, Template: p.Template}) != "" {
+				changed = append(changed, namesOf(p.Statement)...)
+			}
 		}
 	}
-	if len(refs) == 0 {
-		return []tableRef{{index: index}}
+	for _, name := range changed {
+		rel := g.lookup(name)
+		if rel != nil && rel.isIndex() {
+			rel = rel.table
+		}
+		if rel != nil {
+			g.touches = append(g.touches, runTouch{kind: pgmigrate.TouchRelation, rel: rel})
+		}
 	}
-	return refs
 }
 
-// tablesOf is the table extraction: the tables whose size decides st, one for each relation of the
-// run's map of the last name it writes (refs), false for a kind it has no case for, which it reads
-// as naming a table it cannot resolve, so a kind the reader adds is refused on a large table until
-// an entry of largeTableRule admits it.
-func (g *runGuard) tablesOf(st pgmigrate.Statement) ([]tableRef, bool) {
+// link makes child a partition or an inheritance child of parent: parent and each table it is a
+// partition or a child of gains child and its tree, with their size, a partitioned table's own
+// size its partitions'.
+func (g *runGuard) link(parent, child *runRelation) {
+	child.parents = append(child.parents, parent)
+	bytes := max(child.bytes, child.treeBytes)
+	for _, r := range parent.lineage() {
+		r.children = append(append(r.children, child), child.children...)
+		r.treeBytes += bytes
+		if r.partitioned() {
+			r.bytes += bytes
+		}
+	}
+}
+
+// tableRef is the table whose size decides a statement: the name it writes, the relation of the
+// run's map it resolves to, nil where the guard finds none, and the index the statement names.
+type tableRef struct {
+	name  pgmigrate.RelationName
+	index pgmigrate.RelationName
+	rel   *runRelation
+}
+
+// indexRef is a tableRef of index's table: pg_index's, or that of the run's build of it, as the map
+// holds it. A placeholder, a name of no index, and an index whose table the map does not hold give
+// one with no table.
+func (g *runGuard) indexRef(index pgmigrate.RelationName) *tableRef {
+	if found := g.lookup(index); found != nil && found.isIndex() && found.table != nil {
+		return &tableRef{name: pgmigrate.RelationName{Name: found.table.name}, rel: found.table, index: index}
+	}
+	return &tableRef{index: index}
+}
+
+// tableOf is the table extraction: the table whose size decides st, nil for a kind that names no
+// table's storage, and false for a kind it has no case for, which it reads as naming a table it
+// cannot resolve, so a kind the reader adds is refused on a large table until an entry of
+// largeTableRule admits it.
+func (g *runGuard) tableOf(st pgmigrate.Statement) (*tableRef, bool) {
+	table := func(n pgmigrate.RelationName) *tableRef { return &tableRef{name: n, rel: g.lookup(n)} }
 	switch s := st.(type) {
 	case pgmigrate.DML, pgmigrate.NoTable, pgmigrate.RenameType, pgmigrate.CreateType, pgmigrate.CreateTable,
 		pgmigrate.IndexDropStatement, pgmigrate.CreateFunction, pgmigrate.AlterDomain, pgmigrate.AlterFunction:
@@ -1044,114 +1220,138 @@ func (g *runGuard) tablesOf(st pgmigrate.Statement) ([]tableRef, bool) {
 		if s.Table == (pgmigrate.RelationName{}) {
 			return nil, true
 		}
-		return g.refs(s.Table), true
+		return table(s.Table), true
 	case pgmigrate.RenameColumn:
-		return g.refs(s.Table), true
+		return table(s.Table), true
 	case pgmigrate.DropConstraint:
-		return g.refs(s.Table), true
+		return table(s.Table), true
 	case pgmigrate.Truncate:
-		return g.refs(s.Table), true
+		return table(s.Table), true
 	case pgmigrate.RenameRelation:
-		return g.refs(s.Relation), true
+		return table(s.Relation), true
 	case pgmigrate.IndexBuildStatement:
-		refs := g.refs(s.Table)
-		for i := range refs {
-			refs[i].index = s.Index
-		}
-		return refs, true
+		ref := table(s.Table)
+		ref.index = s.Index
+		return ref, true
 	case pgmigrate.ReindexTable:
-		return g.refs(s.Table), true
+		return table(s.Table), true
 	case pgmigrate.ClusterTable:
-		return g.refs(s.Table), true
+		return table(s.Table), true
 	case pgmigrate.AddIndexConstraint:
-		return g.refs(s.Table), true
+		return table(s.Table), true
 	case pgmigrate.AddColumn:
-		return g.refs(s.Table), true
+		return table(s.Table), true
 	case pgmigrate.AlterColumnType:
-		return g.refs(s.Table), true
+		return table(s.Table), true
 	case pgmigrate.TableRewrite:
-		return g.refs(s.Table), true
+		return table(s.Table), true
 	case pgmigrate.UnclassifiedAlter:
-		return g.refs(s.Table), true
+		return table(s.Table), true
 	case pgmigrate.AttachPartition:
-		return g.refs(s.Partition), true
+		return table(s.Partition), true
 	case pgmigrate.ReindexIndex:
-		return g.indexRefs(s.Index), true
+		return g.indexRef(s.Index), true
 	case pgmigrate.AlterIndexOther:
-		return g.indexRefs(s.Index), true
+		return g.indexRef(s.Index), true
 	}
 	return nil, false
 }
 
-// size is the bytes of rel that decide st: for an alter table subcommand, which recurses into each
-// inheritance child unless only is written, the table's inheritance tree's, whether or not only is
-// written, which can only refuse more; else its own, which for a partitioned table is its
-// partitions' and for an index or a TOAST table its owner's.
-func size(st pgmigrate.Statement, rel *runRelation) int64 {
+// recurses says whether st, an alter table subcommand, recurses into each inheritance child unless
+// only is written; the guard judges it as if it always did, which can only refuse more.
+func recurses(st pgmigrate.Statement) bool {
 	switch st.(type) {
 	case pgmigrate.AddColumn, pgmigrate.AlterColumnType, pgmigrate.TableRewrite, pgmigrate.UnclassifiedAlter, pgmigrate.AddIndexConstraint:
+		return true
+	}
+	return false
+}
+
+// size is the bytes of rel that decide st at the step: an index's are its table's; for a statement
+// that recurses, the table's inheritance tree's; else its own, which for a partitioned table is its
+// partitions'.
+func size(st pgmigrate.Statement, rel *runRelation) int64 {
+	if rel.isIndex() && rel.table != nil {
+		rel = rel.table
+	}
+	if recurses(st) {
 		return max(rel.bytes, rel.treeBytes)
 	}
 	return rel.bytes
 }
 
-// judge is the guard's whole decision on st, a statement of migration m, or of the body of
-// function, which m calls: nil where it is admitted. A kind refused at any size is decided by
-// largeTableRule; so is st on each table of its tables (tablesOf) above the bound or that the guard
-// cannot resolve, the first refusal deciding; every other statement is admitted, but for a marked
-// build of a partitioned table, which PostgreSQL refuses (0A000) and no runner can build.
-func (g *runGuard) judge(m pgmigrate.Migration, st pgmigrate.Statement, function *pgmigrate.RelationName) *LargeTableRefusal {
-	refs, ok := g.tablesOf(st)
-	_, build := st.(pgmigrate.IndexBuildStatement)
-	_, attaches := st.(pgmigrate.AttachPartition)
-	for i := range refs {
-		// A build's index is the one it creates, so whether that name is unknown judges nothing.
-		index := !build && refs[i].index.Known() && g.known.Unknown(refs[i].index, g.arms)
-		unknown := index || g.known.Unknown(refs[i].name, g.arms)
-		switch {
-		case attaches:
-			// An attach keeps its partition's facts, which count each change a body made, and is
-			// judged at any size, since another table may hold the name.
-			refs[i].unknown = unknown
-		case unknown:
-			refs[i].rel, refs[i].unknown = nil, true
-		}
+// above says whether rel is above the bound for st at the step.
+func (g *runGuard) above(st pgmigrate.Statement, rel *runRelation) bool {
+	return size(st, rel) > g.bound
+}
+
+// judge is the guard's whole decision on st, a top-level statement of migration m: nil where it is
+// admitted. An attach or a partition of that makes a partition tree deeper than one level, and a
+// marked build of a partitioned table, which PostgreSQL refuses (0A000) and no runner can build,
+// are refused at any size. On its table (tableOf) above the bound, or one the guard cannot resolve,
+// a statement the reader read only in part is refused, and every other is decided by
+// largeTableRule; every other statement is admitted.
+func (g *runGuard) judge(m pgmigrate.Migration, st pgmigrate.Statement) *LargeTableRefusal {
+	if why := g.depthRefusal(st); why != "" {
+		refusal := g.refusal(m, st, tableRef{}, why, fixNestedPartition)
+		refusal.atAnySize = true
+		return refusal
 	}
-	if _, build := st.(pgmigrate.IndexBuildStatement); build && m.NonTransactional {
-		for _, ref := range refs {
-			if ref.rel != nil && ref.rel.partitioned() {
-				refusal := g.refusal(m, st, function, ref, "PostgreSQL refuses a concurrent build of a partitioned table (SQLSTATE 0A000), so no runner can build it, at any size", fixPartitioned)
-				refusal.atAnySize = true
-				return refusal
-			}
-		}
+	ref, known := g.tableOf(st)
+	if _, build := st.(pgmigrate.IndexBuildStatement); build && m.NonTransactional && ref != nil && ref.rel != nil && ref.rel.partitioned() {
+		refusal := g.refusal(m, st, *ref, "PostgreSQL refuses a concurrent build of a partitioned table (SQLSTATE 0A000), so no runner can build it, at any size", fixPartitioned)
+		refusal.atAnySize = true
+		return refusal
 	}
-	if pgmigrate.RefusedAtAnySize(st) || !ok {
-		ref := tableRef{}
-		if len(refs) > 0 {
-			ref = refs[0]
-		}
-		return g.largeTableRule(m, st, function, ref)
+	switch {
+	case !known:
+		return g.largeTableRule(m, st, tableRef{})
+	case ref == nil, ref.rel != nil && !g.above(st, ref.rel):
+		return nil
 	}
-	for _, ref := range refs {
-		if ref.rel != nil && !ref.unknown && size(st, ref.rel) <= g.bound {
-			continue
-		}
-		if refusal := g.largeTableRule(m, st, function, ref); refusal != nil {
-			return refusal
-		}
+	if why := pgmigrate.ReadInPart(st); why != "" && ref.rel != nil {
+		return g.refusal(m, st, *ref, "the reader read it only in part ("+why+"), and on a table above the bound the guard admits only a statement the reader consumed whole", fixReadWhole)
 	}
-	return nil
+	return g.largeTableRule(m, st, *ref)
+}
+
+// depthRefusal is why st, an attach or a create table … partition of, makes a partition tree
+// deeper than one level, as the catalog's facts and the run's statements before it say, in
+// whichever order the run builds the tree: its parent is a partition, or the table it makes a
+// partition is partitioned. A parent the guard cannot resolve is refused too, since it cannot
+// tell. "" otherwise.
+func (g *runGuard) depthRefusal(st pgmigrate.Statement) string {
+	var parent, child pgmigrate.RelationName
+	partitioned := false
+	switch s := st.(type) {
+	case pgmigrate.AttachPartition:
+		parent, child = s.Table, s.Partition
+		if c := g.lookup(s.Partition); c != nil {
+			partitioned = c.partitioned()
+		}
+	case pgmigrate.CreateTable:
+		if s.PartitionOf == (pgmigrate.RelationName{}) {
+			return ""
+		}
+		parent, child, partitioned = s.PartitionOf, s.Table, s.Partitioned
+	default:
+		return ""
+	}
+	switch p := g.lookup(parent); {
+	case p == nil:
+		return "the guard finds the parent " + written(parent) + " neither in the catalog nor among the run's tables of public, so it cannot tell whether making " + written(child) + " its partition makes a partition tree deeper than one level"
+	case p.partition:
+		return "the parent " + written(parent) + " is itself a partition, so making " + written(child) + " its partition makes a partition tree deeper than one level"
+	case partitioned:
+		return written(child) + " is itself partitioned, so making it a partition of " + written(parent) + " makes a partition tree deeper than one level"
+	}
+	return ""
 }
 
 // largeTableRule is the large-table allow-list (store/README.md, "Migration guardrails"): the
 // decision on st where its table is above the bound or one the guard cannot resolve, nil where
-// the list admits its kind, under that entry's condition. Its default refuses, and it refuses
-// first every kind pgmigrate.RefusedAtAnySize names, at any size.
-func (g *runGuard) largeTableRule(m pgmigrate.Migration, st pgmigrate.Statement, function *pgmigrate.RelationName, ref tableRef) *LargeTableRefusal {
-	if pgmigrate.RefusedAtAnySize(st) {
-		return g.refusal(m, st, function, tableRef{}, "the guard refuses it at any size, since no check can judge what it runs", fixFor(st, ref))
-	}
+// the list admits its kind, under that entry's condition. Its default refuses.
+func (g *runGuard) largeTableRule(m pgmigrate.Migration, st pgmigrate.Statement, ref tableRef) *LargeTableRefusal {
 	switch s := st.(type) {
 	case pgmigrate.DML, pgmigrate.TableStatement, pgmigrate.NoTable, pgmigrate.RenameColumn, pgmigrate.RenameType,
 		pgmigrate.DropConstraint, pgmigrate.Truncate, pgmigrate.CreateType, pgmigrate.CreateTable, pgmigrate.RenameRelation,
@@ -1162,13 +1362,13 @@ func (g *runGuard) largeTableRule(m pgmigrate.Migration, st pgmigrate.Statement,
 			return nil
 		}
 	case pgmigrate.AddColumn:
-		return g.addColumnRefusal(m, s, function, ref)
+		return g.addColumnRefusal(m, s, ref)
 	case pgmigrate.AlterColumnType:
-		return g.alterColumnTypeRefusal(m, s, function, ref)
+		return g.alterColumnTypeRefusal(m, s, ref)
 	case pgmigrate.AttachPartition:
-		return g.attachRefusal(m, s, function, ref)
+		return g.attachRefusal(m, s, ref)
 	}
-	return g.refusal(m, st, function, ref, unjudgedWhy(ref, "it builds or rebuilds an index of the table, or rewrites the table, in the release path"), fixFor(st, ref))
+	return g.refusal(m, st, ref, unjudgedWhy(ref, "it builds or rebuilds an index of the table, or rewrites the table, in the release path"), fixFor(st, ref))
 }
 
 // unjudgedWhy is why a statement on ref is refused: its table or its index is a placeholder, or one
@@ -1177,12 +1377,10 @@ func unjudgedWhy(ref tableRef, otherwise string) string {
 	switch placeholder := cmp.Or(ref.name.Placeholder, ref.index.Placeholder); {
 	case placeholder != "":
 		return "an execute template's " + placeholder + " stands for the part the guard judges, which it cannot read, so it refuses the statement at any size"
-	case ref.unknown:
-		return "a do body's statement other than a data statement, which a branch, an exception or an early return may have kept from running, or its loop may run again, left the name unknown, so the guard counts it as a table above the bound whose facts it cannot read and refuses the statement at any size"
 	case ref.rel == nil && ref.index.Known() && !ref.name.Known():
-		return "the guard finds the index neither in the catalog nor among the run's builds, so it cannot read its table's size and refuses the statement at any size"
+		return "the guard finds the index neither in the catalog nor among the run's builds of public, so it cannot read its table's size and refuses the statement at any size"
 	case ref.rel == nil:
-		return "the guard finds the table neither in the catalog nor among the run's tables, so it cannot read its size and refuses the statement at any size"
+		return "the guard finds the table neither in the catalog nor among the run's tables of public, so it cannot read its size and refuses the statement at any size"
 	}
 	return otherwise
 }
@@ -1192,9 +1390,7 @@ func fixFor(st pgmigrate.Statement, ref tableRef) string {
 	switch {
 	case ref.name.Placeholder != "" || ref.index.Placeholder != "":
 		return fixPlaceholder
-	case ref.unknown:
-		return fixUnknown
-	case ref.rel == nil && !pgmigrate.RefusedAtAnySize(st):
+	case ref.rel == nil && pgmigrate.AnySizeRefusal(pgmigrate.Placed{Statement: st}) == "":
 		return fixUnresolved
 	}
 	switch s := st.(type) {
@@ -1233,42 +1429,24 @@ func fixFor(st pgmigrate.Statement, ref tableRef) string {
 	return fixUnclassified
 }
 
-// refusal is the refusal of st, of migration m or of the body of function, on ref. One whose table
-// the guard could not resolve or a do body left unknown, of a kind refused at any size, or of an
-// alter table subcommand the reader does not classify is refused at any size by CI too
-// (LargeTableRefusal.atAnySize).
-func (g *runGuard) refusal(m pgmigrate.Migration, st pgmigrate.Statement, function *pgmigrate.RelationName, ref tableRef, why, fix string) *LargeTableRefusal {
+// refusal is the refusal of st, of migration m, on ref. One whose table the guard could not
+// resolve, of a kind refused at any size, or of an alter table subcommand the reader does not
+// classify is refused at any size by CI too (LargeTableRefusal.atAnySize).
+func (g *runGuard) refusal(m pgmigrate.Migration, st pgmigrate.Statement, ref tableRef, why, fix string) *LargeTableRefusal {
 	_, unclassifiedAlter := st.(pgmigrate.UnclassifiedAlter)
 	r := &LargeTableRefusal{Migration: m.Name, Statement: statementForm(st), Limit: g.bound, Fix: fix, why: why,
-		atAnySize: ref.rel == nil || ref.unknown || pgmigrate.RefusedAtAnySize(st) || unclassifiedAlter}
-	if function != nil {
-		r.Statement += ", in the body of " + keyOf(*function).String() + ", which the migration calls"
+		atAnySize: ref.rel == nil || pgmigrate.AnySizeRefusal(pgmigrate.Placed{Statement: st}) != "" || unclassifiedAlter}
+	if ref.rel != nil {
+		r.Table, r.Bytes = ref.rel.name, size(st, ref.rel)
+	} else {
+		r.Table = written(ref.name)
 	}
-	switch {
-	case ref.rel != nil:
-		r.Table, r.Bytes = ref.rel.name.String(), size(st, ref.rel)
-	case ref.name.Placeholder != "":
-		r.Table = ref.name.Placeholder
-	case ref.name.Known():
-		r.Table = keyOf(ref.name).String()
-	}
-	switch {
-	case ref.index.Placeholder != "":
-		r.Index = ref.index.Placeholder
-	case ref.index.Known():
-		r.Index = keyOf(ref.index).String()
-	}
+	r.Index = written(ref.index)
 	return r
 }
 
 // statementForm is st's form, as a refusal names it.
 func statementForm(st pgmigrate.Statement) string {
-	name := func(n pgmigrate.RelationName) string {
-		if n.Placeholder != "" {
-			return n.Placeholder
-		}
-		return keyOf(n).String()
-	}
 	switch s := st.(type) {
 	case pgmigrate.IndexBuildStatement:
 		form := "create index"
@@ -1297,43 +1475,77 @@ func statementForm(st pgmigrate.Statement) string {
 	case pgmigrate.TableRewrite:
 		return "alter table … " + s.Kind.String()
 	case pgmigrate.AttachPartition:
-		return "alter table " + name(s.Table) + " attach partition " + name(s.Partition)
+		return "alter table " + written(s.Table) + " attach partition " + written(s.Partition)
 	case pgmigrate.UnclassifiedAlter:
 		return "alter table … " + s.Words
 	case pgmigrate.AlterIndexOther:
 		return "alter index"
 	case pgmigrate.Unclassified:
-		if s.Head != "" {
-			return s.Head
-		}
-		return "a statement the reader does not know"
+		return cmp.Or(s.Head, "a statement the reader does not know")
 	case pgmigrate.AlterTypeAttribute:
-		return "alter type " + name(s.Type) + " … attribute"
+		return "alter type " + written(s.Type) + " … attribute"
 	case pgmigrate.DynamicSQL:
-		if s.Format != "" {
-			return "an execute of a format template that " + s.Format + ", a function named format outside pg_catalog, may run in place of pg_catalog.format, so the guard cannot read the SQL it runs"
-		}
 		return "an execute of SQL the guard cannot read"
 	case pgmigrate.PlaceholderConstraint:
-		return "alter table " + name(s.Table) + " add constraint " + s.Name + " " + s.Placeholder + ", whose whole constraint an execute template's placeholder stands for, so the guard cannot read whether it builds an index"
+		return "alter table " + written(s.Table) + " add constraint " + s.Name + " " + s.Placeholder + ", whose whole constraint an execute template's placeholder stands for, so the guard cannot read whether it builds an index"
 	case pgmigrate.RenameFunction:
-		return "a rename or schema move of the function " + name(s.Function)
+		return "a rename or schema move of the function " + written(s.Function)
 	case pgmigrate.RenameSchema:
 		return "alter schema " + s.Schema + " rename to " + s.To
+	case pgmigrate.CreateTable:
+		form := "create table " + written(s.Table)
+		if s.PartitionOf != (pgmigrate.RelationName{}) {
+			form += " partition of " + written(s.PartitionOf)
+		}
+		return form
+	case pgmigrate.CreateFunction:
+		return "create function " + written(s.Name)
+	case pgmigrate.AlterFunction:
+		return "alter function " + written(s.Function)
+	case pgmigrate.AlterDomain:
+		return "alter domain " + written(s.Domain)
+	case pgmigrate.CreateType:
+		return "create type " + written(s.Type)
+	case pgmigrate.RenameType:
+		return "a rename or schema move of the type " + written(s.From)
+	case pgmigrate.RenameColumn:
+		return "alter table … rename column " + s.From + " to " + s.To
+	case pgmigrate.RenameRelation:
+		return "a rename or schema move of " + written(s.Relation) + " to " + written(s.To)
+	case pgmigrate.DropConstraint:
+		return "alter table … drop constraint " + s.Name
+	case pgmigrate.TableStatement:
+		switch {
+		case s.Detached != (pgmigrate.RelationName{}):
+			return "alter table " + written(s.Table) + " detach partition " + written(s.Detached)
+		case s.DropsColumn:
+			return "alter table " + written(s.Table) + " drop column " + s.Column
+		}
+		return s.Kind.String()
+	case pgmigrate.Truncate:
+		return "truncate"
+	case pgmigrate.IndexDropStatement:
+		return "drop index"
+	case pgmigrate.NoTable:
+		form := cmp.Or(s.Head, "a statement that names no table's storage")
+		for _, dropped := range s.Dropped {
+			form += " " + written(dropped)
+		}
+		return form
+	case pgmigrate.DML:
+		return "a row write or read"
 	}
 	return strings.TrimPrefix(fmt.Sprintf("%T", st), "pgmigrate.")
 }
 
 // addColumnRefusal is AddColumn's condition on a large table: nil where the column builds no
 // index and rewrites nothing, as the catalog's facts and the run's earlier touches say. A type name
-// other than a keyword type or a pg_catalog-qualified one is judged as a relation's name: by the
-// worst facts of every type of that last name in any schema (its domains' constraints and
-// defaults), and as unknown where those facts are not the catalog's: a type, a domain or a table
-// the run creates, alters or renames to under a pg_catalog type's name, a domain the run touches,
-// and a type other than a domain, outside pg_catalog, of a pg_catalog type's name. A default's
-// function is judged by every overload of its name in any schema.
-func (g *runGuard) addColumnRefusal(m pgmigrate.Migration, s pgmigrate.AddColumn, function *pgmigrate.RelationName, ref tableRef) *LargeTableRefusal {
-	refuse := func(why, fix string) *LargeTableRefusal { return g.refusal(m, s, function, ref, why, fix) }
+// other than a keyword type or a pg_catalog-qualified one is judged by the worst facts of public's
+// and pg_catalog's types of that name (their domains' constraints and defaults), and a default's
+// function by every overload of its name in public and pg_catalog. A type, a domain or a function
+// an earlier statement of the run touched has facts the guard did not read, so it refuses.
+func (g *runGuard) addColumnRefusal(m pgmigrate.Migration, s pgmigrate.AddColumn, ref tableRef) *LargeTableRefusal {
+	refuse := func(why, fix string) *LargeTableRefusal { return g.refusal(m, s, ref, why, fix) }
 	if ref.rel == nil {
 		return refuse(unjudgedWhy(ref, ""), fixFor(s, ref))
 	}
@@ -1354,24 +1566,18 @@ func (g *runGuard) addColumnRefusal(m pgmigrate.Migration, s pgmigrate.AddColumn
 	}
 	facts := g.types[typ]
 	if column.Catalog {
-		// pg_catalog's type is no domain and has no default, whatever other type bears its name.
+		// pg_catalog's type is no domain and has no default.
 		facts = catalogType{Name: typ, Found: true}
 	}
 	calls := slices.Concat(column.DefaultCalls, facts.DefaultCalls)
 	switch {
 	case g.touched(pgmigrate.TouchRelation, rel, ""):
-		return refuse("an earlier statement of the run created, dropped or renamed the table, so the catalog's facts the guard read before the run are stale", fixAddedColumn)
+		return refuse("an earlier statement of the run created, dropped or renamed the table, or changed it by statements the guard does not follow, so the catalog's facts the guard read before the run are stale", fixAddedColumn)
 	case g.touched(pgmigrate.TouchColumn, rel, column.Name):
 		return refuse("an earlier statement of the run changed, dropped or renamed a column of its name", fixAddedColumn)
 	}
 	if name, ok := g.touchedName(pgmigrate.TouchType, append([]string{typ}, facts.Domains...)...); !column.Catalog && ok {
 		return refuse("an earlier statement of the run created, altered, dropped or renamed "+name+", its type or a domain of its type's chain, so the guard cannot read the constraints and defaults the step meets", fixAddedColumn)
-	}
-	if facts.Catalog && facts.Shadow != "" {
-		return refuse("its type "+typ+" may name "+facts.Shadow+", a type other than a domain outside pg_catalog under a pg_catalog type's name, which a search_path can put in pg_catalog's place, so the guard cannot read the type the column takes", fixAddedColumn)
-	}
-	if shadow := g.shadows.Types[typ]; facts.Catalog && shadow != "" {
-		return refuse("its type "+typ+" may name "+shadow+", which an earlier statement of the run creates or renames to outside pg_catalog under a pg_catalog type's name, so the guard cannot read the type the column takes", fixAddedColumn)
 	}
 	if name, ok := g.touchedName(pgmigrate.TouchFunction, calls...); ok {
 		return refuse("an earlier statement of the run defines, alters or drops "+name+", a function its default calls, its own or its domain's, so that function's volatility at the step is not the catalog's", fixAddedColumn)
@@ -1379,14 +1585,14 @@ func (g *runGuard) addColumnRefusal(m pgmigrate.Migration, s pgmigrate.AddColumn
 	for _, call := range column.DefaultCalls {
 		switch f := g.functions[call]; {
 		case !f.Found:
-			return refuse("its default calls "+call+", which pg_proc does not hold, so the guard counts it as volatile and the column as rewriting the table", fixAddedColumn)
+			return refuse("its default calls "+call+", which neither public nor pg_catalog holds, so the guard counts it as volatile and the column as rewriting the table", fixAddedColumn)
 		case f.Volatile:
-			return refuse("its default calls "+call+", of which pg_proc holds a volatile overload, so it rewrites the table", fixAddedColumn)
+			return refuse("its default calls "+call+", of which public or pg_catalog holds a volatile overload, so it rewrites the table", fixAddedColumn)
 		}
 	}
 	switch {
 	case !facts.Found && !g.createdTypes[typ]:
-		return refuse("its type "+typ+" is one pg_type does not hold and no earlier statement of the run creates as an enum, composite or range type, so the guard cannot tell it from a constrained domain", fixAddedColumn)
+		return refuse("its type "+typ+" is one neither public nor pg_catalog holds and no earlier statement of the run creates as an enum, composite or range type, so the guard cannot tell it from a constrained domain", fixAddedColumn)
 	case array:
 		return nil
 	case facts.Constrained:
@@ -1398,20 +1604,20 @@ func (g *runGuard) addColumnRefusal(m pgmigrate.Migration, s pgmigrate.AddColumn
 }
 
 // alterColumnTypeRefusal is AlterColumnType's condition on a large table: nil only for a change
-// with no using to another type written with no modifier, every pg_type row of whose name is
-// pg_catalog's, to which the column's type casts binary-coercibly, of the column's collation, of
-// a column no index of the table, of a partition or of an inheritance child names, where no
-// earlier statement of the run touched the table, its partitions or children, the column or the
-// target type.
-func (g *runGuard) alterColumnTypeRefusal(m pgmigrate.Migration, s pgmigrate.AlterColumnType, function *pgmigrate.RelationName, ref tableRef) *LargeTableRefusal {
-	refuse := func(why string) *LargeTableRefusal { return g.refusal(m, s, function, ref, why, fixNewColumn) }
+// with no using to another type written with no modifier, of pg_catalog and of no type of public's
+// of its name, to which the column's type casts binary-coercibly, of the column's collation, of a
+// column no index of the table, of a partition or of an inheritance child names, where no earlier
+// statement of the run touched the table, its partitions or children, the column or the target
+// type.
+func (g *runGuard) alterColumnTypeRefusal(m pgmigrate.Migration, s pgmigrate.AlterColumnType, ref tableRef) *LargeTableRefusal {
+	refuse := func(why string) *LargeTableRefusal { return g.refusal(m, s, ref, why, fixNewColumn) }
 	if ref.rel == nil {
-		return g.refusal(m, s, function, ref, unjudgedWhy(ref, ""), fixFor(s, ref))
+		return g.refusal(m, s, ref, unjudgedWhy(ref, ""), fixFor(s, ref))
 	}
 	for _, rel := range append([]*runRelation{ref.rel}, ref.rel.children...) {
 		switch {
 		case g.touched(pgmigrate.TouchRelation, rel, ""):
-			return refuse("an earlier statement of the run created, dropped or renamed the table or one of its partitions or inheritance children, so the catalog's facts the guard read before the run are stale")
+			return refuse("an earlier statement of the run created, dropped or renamed the table or one of its partitions or inheritance children, or changed one by statements the guard does not follow, so the catalog's facts the guard read before the run are stale")
 		case g.touched(pgmigrate.TouchColumn, rel, s.Column):
 			return refuse("an earlier statement of the run changed, dropped or renamed a column of its name")
 		case g.touched(pgmigrate.TouchIndexes, rel, ""):
@@ -1440,7 +1646,7 @@ func (g *runGuard) alterColumnTypeRefusal(m pgmigrate.Migration, s pgmigrate.Alt
 	case column.Type == target:
 		return refuse("the column is of the target type already, so the change is one of its modifier, which coerces each value")
 	case !column.TargetBuiltIn:
-		return refuse("a type of the target's name " + target + " stands outside pg_catalog, so the guard cannot tell which the step resolves")
+		return refuse("pg_catalog holds no type of the target's name " + target + ", or public holds one too, so the guard cannot tell which the step resolves")
 	case !column.BinaryCast:
 		return refuse("the column's type " + column.Type + " casts to " + target + " through a function or its text, not binary-coercibly, so PostgreSQL rewrites the table")
 	case column.Indexed:
@@ -1449,40 +1655,34 @@ func (g *runGuard) alterColumnTypeRefusal(m pgmigrate.Migration, s pgmigrate.Alt
 	return nil
 }
 
-// attachRefusal is AttachPartition's condition on a partition above the bound, or whose name a do
-// body left unknown: nil only where the partition holds, for each index of the parent
-// (parentIndexes), a different valid index of its definition that is not attached already and,
-// where the parent's index backs a constraint, backs one of the same kind, so PostgreSQL attaches
-// each and builds none, and where no earlier statement of the run changed the partition (changed)
-// but by a top-level rename of it or of one of its indexes, which changes no definition, by its
-// creation and its top-level builds, which give the indexes it holds where the run creates it
-// (runRelation.definitions), or by a constraint subcommand that keeps every index, which at most
-// adds a constraint to an index the catalog read as backing none, so the catalog's facts can only
-// make the guard refuse more, since PostgreSQL asks a partition's index for a constraint only where
-// the parent's index backs one. A do body's statement is followed by no rename, so its rename of
-// the partition, or of another table to its name, is a change.
-func (g *runGuard) attachRefusal(m pgmigrate.Migration, s pgmigrate.AttachPartition, function *pgmigrate.RelationName, ref tableRef) *LargeTableRefusal {
-	refuse := func(why string) *LargeTableRefusal { return g.refusal(m, s, function, ref, why, fixAttach) }
+// attachRefusal is AttachPartition's condition on a partition above the bound: nil only where the
+// partition holds, for each index of the parent (parentIndexes), a different valid index of its
+// definition that is not attached already and, where the parent's index backs a constraint, backs
+// one of the same kind, so PostgreSQL attaches each and builds none, and where no earlier statement
+// of the run changed the partition (changed) but by a rename of it or of one of its indexes, which
+// changes no definition, by its creation and its builds, which give the indexes it holds where the
+// run creates it (runRelation.definitions), or by a constraint subcommand that keeps every index,
+// which at most adds a constraint to an index the catalog read as backing none, so the catalog's
+// facts can only make the guard refuse more, since PostgreSQL asks a partition's index for a
+// constraint only where the parent's index backs one.
+func (g *runGuard) attachRefusal(m pgmigrate.Migration, s pgmigrate.AttachPartition, ref tableRef) *LargeTableRefusal {
+	refuse := func(why string) *LargeTableRefusal { return g.refusal(m, s, ref, why, fixAttach) }
 	if ref.rel == nil {
-		return g.refusal(m, s, function, ref, unjudgedWhy(ref, ""), fixFor(s, ref))
+		return g.refusal(m, s, ref, unjudgedWhy(ref, ""), fixFor(s, ref))
 	}
 	partition := ref.rel
 	held := partition.indexes
 	if partition.created {
 		held = partition.runIndexes()
 	}
-	parent := g.only(s.Table)
+	parent := g.lookup(s.Table)
 	switch {
 	case parent == nil:
-		return refuse("the guard finds the parent " + keyOf(s.Table).String() + " neither in the catalog nor among the run's tables, or finds more than one relation of its name, so it cannot read its indexes")
+		return refuse("the guard finds the parent " + written(s.Table) + " neither in the catalog nor among the run's tables of public, so it cannot read its indexes")
 	case partition.unread != "":
 		return refuse("the guard cannot read an index the run gives the partition: " + partition.unread)
 	case g.changed(partition, true):
-		why := "an earlier statement of the run changed the partition (a column, an index or a constraint of it) otherwise than by a top-level rename of it or of one of its indexes, its creation and top-level builds or a constraint subcommand that keeps every index, or changed an index or a constraint the guard cannot place"
-		if ref.unknown {
-			return g.refusal(m, s, function, ref, why+"; a do body's statement, which the guard does not follow, left the partition's name unknown", fixUnknown)
-		}
-		return refuse(why)
+		return refuse("an earlier statement of the run changed the partition (a column, an index or a constraint of it) otherwise than by a rename of it or of one of its indexes, its creation and builds or a constraint subcommand that keeps every index, or changed an index or a constraint the guard cannot place")
 	}
 	indexes, why := g.parentIndexes(parent)
 	if why != "" {
@@ -1519,10 +1719,10 @@ type parentIndex struct {
 
 // parentIndexes is each index of parent, or why the guard cannot read them. A parent the catalog
 // holds gives the catalog's, where no earlier statement of the run created, dropped or renamed it,
-// built, dropped or renamed an index of it or attached a partition to it. A partitioned parent the
-// run creates gives those the run gives it (runRelation.definitions), where the guard read each and
-// no earlier statement changed the parent but by its creation, a build the guard read or a rename of
-// it or of one of its indexes.
+// changed it by statements the guard does not follow, built, dropped or renamed an index of it or
+// attached a partition to it. A partitioned parent the run creates gives those the run gives it
+// (runRelation.definitions), where the guard read each and no earlier statement changed the parent
+// but by its creation, a build the guard read or a rename of it or of one of its indexes.
 func (g *runGuard) parentIndexes(parent *runRelation) ([]parentIndex, string) {
 	var indexes []parentIndex
 	if parent.created {
@@ -1541,7 +1741,7 @@ func (g *runGuard) parentIndexes(parent *runRelation) ([]parentIndex, string) {
 	}
 	switch {
 	case g.touched(pgmigrate.TouchRelation, parent, ""):
-		return nil, "an earlier statement of the run created, dropped or renamed the parent"
+		return nil, "an earlier statement of the run created, dropped or renamed the parent, or changed it by statements the guard does not follow"
 	case g.touched(pgmigrate.TouchIndexes, parent, "") || g.touched(pgmigrate.TouchPartitions, parent, "") || parent.indexesBuilt:
 		return nil, "an earlier statement of the run built, dropped or renamed an index of the parent, which the partition lacks, or attached a partition to it"
 	}
@@ -1552,31 +1752,25 @@ func (g *runGuard) parentIndexes(parent *runRelation) ([]parentIndex, string) {
 	return indexes, ""
 }
 
-// touchesOf is what st touches, placed on the run's map as it stands before st (pgmigrate.Touches),
-// on each relation of the last name a touch names (candidates): a RenameRelation is re-typed by what
-// it renames, a table's staying a touch of the table, an index's becoming a touch of its table's
-// indexes, another relation's giving none, and one the guard cannot resolve giving a touch of
-// indexes it cannot place; a touch of indexes by an index's name is placed on that index's table, or
-// nowhere it cannot place. A TableStatement's touch of a constraint keeps every index
-// (runTouch.keepsIndexes).
+// touchesOf is what st touches, placed on the run's map as it stands before st (pgmigrate.Touches):
+// a RenameRelation is re-typed by what it renames, a table's staying a touch of the table, an
+// index's becoming a touch of its table's indexes, another relation's giving none, and one the
+// guard cannot resolve giving a touch of indexes it cannot place; a touch of indexes by an index's
+// name is placed on that index's table, or nowhere it cannot place. A TableStatement's touch of a
+// constraint keeps every index (runTouch.keepsIndexes).
 func (g *runGuard) touchesOf(st pgmigrate.Statement) []runTouch {
 	if s, ok := st.(pgmigrate.RenameRelation); ok {
-		candidates := g.candidates(s.Relation)
-		if len(candidates) == 0 {
+		switch rel := g.lookup(s.Relation); {
+		case rel == nil:
 			return []runTouch{{kind: pgmigrate.TouchIndexes, any: true}}
+		case rel.isTable():
+			return []runTouch{{kind: pgmigrate.TouchRelation, rel: rel}}
+		case rel.isIndex() && rel.table == nil:
+			return []runTouch{{kind: pgmigrate.TouchIndexes, any: true}}
+		case rel.isIndex():
+			return []runTouch{{kind: pgmigrate.TouchIndexes, rel: rel.table}}
 		}
-		var touches []runTouch
-		for _, rel := range candidates {
-			switch {
-			case rel.isTable():
-				touches = append(touches, runTouch{kind: pgmigrate.TouchRelation, rel: rel})
-			case rel.isIndex() && rel.table == nil:
-				touches = append(touches, runTouch{kind: pgmigrate.TouchIndexes, any: true})
-			case rel.isIndex():
-				touches = append(touches, runTouch{kind: pgmigrate.TouchIndexes, rel: rel.table})
-			}
-		}
-		return touches
+		return nil
 	}
 	_, constraintSubcommand := st.(pgmigrate.TableStatement)
 	var touches []runTouch
@@ -1585,86 +1779,83 @@ func (g *runGuard) touchesOf(st pgmigrate.Statement) []runTouch {
 		switch {
 		case t.Kind == pgmigrate.TouchType || t.Kind == pgmigrate.TouchFunction:
 			touch.last = t.Relation.Name
-			touches = append(touches, touch)
 		case t.Kind == pgmigrate.TouchIndexes && t.Index != (pgmigrate.RelationName{}):
-			placed := false
-			for _, index := range g.candidates(t.Index) {
-				if index.isIndex() && index.table != nil {
-					touch.rel, placed = index.table, true
-					touches = append(touches, touch)
-				}
-			}
-			if !placed {
+			if index := g.lookup(t.Index); index != nil && index.isIndex() && index.table != nil {
+				touch.rel = index.table
+			} else {
 				touch.any = true
-				touches = append(touches, touch)
 			}
 		default:
-			candidates := g.candidates(t.Relation)
-			if len(candidates) == 0 {
-				touches = append(touches, touch)
-			}
-			for _, rel := range candidates {
-				touch.rel = rel
-				touches = append(touches, touch)
-			}
+			touch.rel = g.lookup(t.Relation)
 		}
+		touches = append(touches, touch)
 	}
 	return touches
 }
 
-// apply moves the run's map past st and keeps its touches: a table st creates joins the map beside
-// each relation of its last name, but for an if not exists over any relation of that name, which
-// may change nothing; a drop of a relation leaves it, and a rename moves the relation with its
-// identity, where its last name names one relation alone (only), else the map keeps each; a build
-// joins the map as an index of its table, where one, which counts as holding an index the run
-// builds, as an index constraint or a column's inline unique or primary key makes each table of the
-// name; an attach adds the partition's size, tree size and tree to its parent's; a type the run
-// creates is noted. A table st creates, and a build on one, gives it the indexes the guard reads
-// from text (runRelation.definitions): st's piece where st is the whole of it, else empty, as for
-// a statement of a body. The touches of a table's creation, of a rename and of a build on a table
-// the run creates are tracked.
+// apply moves the run's map past st, a top-level statement, and keeps its touches: a table st
+// creates in public joins the map, but for an if not exists over a relation of its name, which may
+// change nothing, as a partition or an inheritance child of each parent it names (link); a drop of
+// a relation leaves it, and a rename moves the relation with its identity, or out of the map to
+// another schema; a build joins the map as an index of its table, which counts as holding an index
+// the run builds, as an index constraint or a column's inline unique or primary key makes it; an
+// attach makes the partition the parent's (link); a type the run creates is noted. It follows no
+// row write: the runner measures a table the run may have filled at the statement (guardPlan). A
+// table st creates, and a build on one, gives it the indexes the guard reads from text
+// (runRelation.definitions): st's piece where st is the whole of it, else empty. The touches of a
+// table's creation, of a rename and of a build on a table the run creates are tracked.
 func (g *runGuard) apply(st pgmigrate.Statement, text string) {
 	touches := g.touchesOf(st)
 	switch s := st.(type) {
 	case pgmigrate.CreateTable:
-		if s.Table.Known() && !(s.IfNotExists && len(g.candidates(s.Table)) > 0) {
-			kind := "r"
-			if s.Partitioned {
-				kind = "p"
+		if s.Temporary || !inPublic(s.Table) || s.IfNotExists && g.lookup(s.Table) != nil {
+			break
+		}
+		kind := "r"
+		if s.Partitioned {
+			kind = "p"
+		}
+		rel := &runRelation{name: s.Table.Name, kind: kind, created: true}
+		g.put(rel)
+		touches = []runTouch{{kind: pgmigrate.TouchRelation, rel: rel, tracked: true}}
+		g.defineCreated(rel, s.Table, text)
+		if parent := g.lookup(s.PartitionOf); parent != nil {
+			rel.partition = true
+			g.link(parent, rel)
+		}
+		for _, inherited := range s.Inherits {
+			if parent := g.lookup(inherited); parent != nil {
+				g.link(parent, rel)
 			}
-			rel := &runRelation{name: keyOf(s.Table), kind: kind, created: true, bornAt: g.known.Seq()}
-			g.put(rel)
-			touches = []runTouch{{kind: pgmigrate.TouchRelation, rel: rel, tracked: true}}
-			g.defineCreated(rel, s.Table, text)
 		}
 	case pgmigrate.NoTable:
 		switch s.DropKind {
 		case pgmigrate.DropTable, pgmigrate.DropView, pgmigrate.DropMaterializedView, pgmigrate.DropForeignTable, pgmigrate.DropSequence:
 			for _, dropped := range s.Dropped {
-				if rel := g.only(dropped); rel != nil {
+				if rel := g.lookup(dropped); rel != nil {
 					g.remove(rel)
 				}
 			}
 		}
 	case pgmigrate.RenameRelation:
-		if rel := g.only(s.Relation); rel != nil && s.To.Known() {
+		if rel := g.lookup(s.Relation); rel != nil && s.To.Known() {
 			g.remove(rel)
-			rel.name = keyOf(s.To)
-			g.put(rel)
+			if s.To.Schema == "" {
+				rel.name = s.To.Name
+				g.put(rel)
+			}
 		}
 		for i := range touches {
 			touches[i].tracked = touches[i].rel != nil && !touches[i].any
 		}
 	case pgmigrate.IndexBuildStatement:
-		var bytes int64
-		for _, candidate := range g.candidates(s.Table) {
-			candidate.indexesBuilt = true
-			bytes = max(bytes, candidate.bytes)
+		table := g.lookup(s.Table)
+		if table != nil {
+			table.indexesBuilt = true
 		}
-		table := g.only(s.Table)
 		var index *runRelation
-		if s.Index.Known() {
-			index = &runRelation{name: relKey{s.Table.Schema, s.Index.Name}, kind: "i", created: true, bytes: bytes, table: table}
+		if s.Index.Known() && inPublic(s.Table) {
+			index = &runRelation{name: s.Index.Name, kind: "i", created: true, table: table}
 			g.put(index)
 		}
 		if table != nil && table.created {
@@ -1680,24 +1871,23 @@ func (g *runGuard) apply(st pgmigrate.Statement, text string) {
 			}
 		}
 	case pgmigrate.AddIndexConstraint:
-		for _, table := range g.candidates(s.Table) {
+		if table := g.lookup(s.Table); table != nil {
 			table.indexesBuilt = true
 		}
 	case pgmigrate.AddColumn:
-		for _, table := range g.candidates(s.Table) {
+		if table := g.lookup(s.Table); table != nil {
 			table.indexesBuilt = table.indexesBuilt || s.Column.Unique || s.Column.PrimaryKey
 		}
 	case pgmigrate.IndexDropStatement:
 		for _, index := range s.Indexes {
-			if rel := g.only(index); rel != nil {
+			if rel := g.lookup(index); rel != nil {
 				g.remove(rel)
 			}
 		}
 	case pgmigrate.AttachPartition:
-		if parent, partition := g.only(s.Table), g.only(s.Partition); parent != nil && partition != nil {
-			parent.bytes += partition.bytes
-			parent.treeBytes += max(partition.bytes, partition.treeBytes)
-			parent.children = append(append(parent.children, partition), partition.children...)
+		if parent, partition := g.lookup(s.Table), g.lookup(s.Partition); parent != nil && partition != nil {
+			partition.partition = true
+			g.link(parent, partition)
 		}
 	case pgmigrate.CreateType:
 		g.createdTypes[s.Type.Name] = true
@@ -1709,7 +1899,7 @@ func (g *runGuard) apply(st pgmigrate.Statement, text string) {
 // TouchColumn of column, or one whose name it could not read or place, which matches every
 // relation.
 func (g *runGuard) touched(kind pgmigrate.TouchKind, rel *runRelation, column string) bool {
-	for _, t := range slices.Concat(g.touches, g.provisional) {
+	for _, t := range g.touches {
 		if t.kind == kind && (t.any || rel != nil && t.rel == rel && (kind != pgmigrate.TouchColumn || t.object == column)) {
 			return true
 		}
@@ -1722,7 +1912,7 @@ func (g *runGuard) touched(kind pgmigrate.TouchKind, rel *runRelation, column st
 // and, for partition, the partition of an attach, that is no constraint subcommand keeping every
 // index (runTouch.keepsIndexes).
 func (g *runGuard) changed(rel *runRelation, partition bool) bool {
-	for _, t := range slices.Concat(g.touches, g.provisional) {
+	for _, t := range g.touches {
 		if !t.tracked && !(partition && t.keepsIndexes) &&
 			(t.rel == rel || t.any && t.kind != pgmigrate.TouchType && t.kind != pgmigrate.TouchFunction) {
 			return true
@@ -1731,18 +1921,18 @@ func (g *runGuard) changed(rel *runRelation, partition bool) bool {
 	return false
 }
 
-// defineCreated gives table, a table the run creates under the name written, the index of each
+// defineCreated gives table, a table the run creates under the name as, the index of each
 // primary-key and unique constraint its create table, of text, writes (tableIndexes), each in the
 // map under the name its constraint writes, or else under the one PostgreSQL gives it where the map
-// holds no relation of that last name, which would make PostgreSQL choose another.
-func (g *runGuard) defineCreated(table *runRelation, written pgmigrate.RelationName, text string) {
-	indexes, why := tableIndexes(text, written)
+// holds no relation of that name, which would make PostgreSQL choose another.
+func (g *runGuard) defineCreated(table *runRelation, as pgmigrate.RelationName, text string) {
+	indexes, why := tableIndexes(text, as)
 	table.unread = why
 	for _, index := range indexes {
-		key := relKey{table.name.schema, cmp.Or(index.name, implicitIndexName(table.name.name, index.definition))}
+		name := cmp.Or(index.name, implicitIndexName(table.name, index.definition))
 		var rel *runRelation
-		if taken := len(g.names[key.name]) > 0; key.name != "" && (index.name != "" || !taken) {
-			rel = &runRelation{name: key, kind: "i", created: true, table: table}
+		if name != "" && (index.name != "" || g.names[name] == nil) {
+			rel = &runRelation{name: name, kind: "i", created: true, table: table}
 			g.put(rel)
 		}
 		table.definitions = append(table.definitions, runIndex{rel: rel, definition: index.definition})
@@ -1753,7 +1943,7 @@ func (g *runGuard) defineCreated(table *runRelation, written pgmigrate.RelationN
 // of the run gave of one of names, matched by last name, or of a name a placeholder left open,
 // which matches every name; false where none did.
 func (g *runGuard) touchedName(kind pgmigrate.TouchKind, names ...string) (string, bool) {
-	for _, t := range slices.Concat(g.touches, g.provisional) {
+	for _, t := range g.touches {
 		switch {
 		case t.kind != kind:
 		case t.any:
@@ -1830,7 +2020,7 @@ type runIndex struct {
 // String names the index as a refusal does: by its name in the run's map, or else by its definition.
 func (i runIndex) String() string {
 	if i.rel != nil {
-		return i.rel.name.String()
+		return i.rel.name
 	}
 	return "unnamed " + i.definition.String()
 }

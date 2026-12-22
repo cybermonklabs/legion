@@ -698,8 +698,11 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 // MigrationRunLockKey from before any migration applies until after its last, or its failure
 // (takeRunKey, freeRunKey). On that key's connection the guard reads every pending selected
 // migration first and refuses the run, applying nothing, where one would build or rebuild an index
-// of a table above the store's bound in the release path (guardRun); a version of the superseded
-// list is recorded without running (recordSupersededMigration). The run's marked builds share the
+// of a table above the store's bound at the step in the release path (guardRun); each statement it
+// admitted only by its table's size at the step is measured again right before it, in its
+// migration's transaction, and refused there where the run filled the table past the bound, the
+// run's earlier migrations staying applied (guardPlan). A version of the superseded list is
+// recorded without running (recordSupersededMigration). The run's marked builds share the
 // step's budget where the store has one (indexBuildStep). A run with nothing pending, as every
 // start of a migrated database, opens no connection for the key.
 func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) (err error) {
@@ -726,11 +729,12 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return err
 		}
 	}
-	if err := s.guardRun(ctx, runKey, run, migrations, recorded, selected); err != nil {
+	plan, err := s.guardRun(ctx, runKey, run, migrations, recorded, selected)
+	if err != nil {
 		return err
 	}
 	superseded := s.supersededByVersion()
-	ctx = withIndexBuildStep(ctx, &indexBuildStep{runKey: runKey, budget: s.budget})
+	ctx = withIndexBuildStep(withGuardPlan(ctx, plan), &indexBuildStep{runKey: runKey, budget: s.budget})
 	for _, migration := range migrations {
 		if !selected(migration.Version) {
 			continue
@@ -1178,7 +1182,15 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
 			return fmt.Errorf("take the migration's transaction id: %w", err)
 		}
-		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
+		// A migration with a statement the guard admitted by its table's size at the step runs with
+		// a measure of that table right before the statement (guardPlan.text).
+		plan := guardPlanOf(ctx)
+		measured := migration
+		measured.SQL = plan.text(migration)
+		if err := locking.Exec(ctx, tx, measured, s.Pool.Config().BeforeConnect); err != nil {
+			if refusal := plan.refusal(migration, err); refusal != nil {
+				return refusal
+			}
 			return executeError{err}
 		}
 		return pgmigrate.Record(ctx, tx, versionTable, migration)
