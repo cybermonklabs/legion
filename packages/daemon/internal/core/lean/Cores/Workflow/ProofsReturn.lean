@@ -673,7 +673,7 @@ theorem enterMember_attests (q : Stepping) (u : Task) (p : Int64) (mb : Bool) (c
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals simp only [Id.run, pure, bind, emit_attests, tellEnded_attests, mootOwed_attests, waitMember_attests,
-    enterReady_attests]
+    mootAgentMember_attests, enterReady_attests]
 
 theorem enterMembers_attests (u : Task) (mb : Bool) (c : Handoff) (reason : String) :
     ∀ (ps : List Int64) (q : Stepping) (told : Notice),
@@ -972,7 +972,7 @@ theorem returnInputStep_context (st : Stepping) (t : Task) (row : Row) (carried 
     repeat' split
     all_goals first
       | rfl
-      | simp only [Id.run, pure, bind, emitK, tellK, mootK, waitMemberK, readyK, mkK]
+      | simp only [Id.run, pure, bind, emitK, tellK, mootK, memberK, waitMemberK, readyK, mkK]
   have membersK (u : Task) (mb : Bool) (c : Handoff) (reason : String) (ps : List Int64) :
       ∀ (q : Stepping) (n : Notice), ctx (enterMembers q u mb c reason ps n) = ctx q := by
     induction ps with

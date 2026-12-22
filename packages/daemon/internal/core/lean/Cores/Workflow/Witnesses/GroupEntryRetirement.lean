@@ -237,6 +237,138 @@ theorem await_control :
  Quot.sound] -/
 #guard_msgs in #print axioms await_control
 
+private def duplicate : State := { input with tasks := [task, task] }
+
+private def rawReturn (s : State) : Stepping :=
+  returnWork { s, effects := [], «at» := 200 } 0 1 default "retry" default default
+
+/-- The old return premise says nothing for duplicate ids, even under the AwaitAgent label. -/
+theorem synthetic_return :
+    ¬ (duplicate.tasks.map (·.id)).Nodup ∧ (rawReturn duplicate).effects.any mootsRun = true ∧
+      event.kind ≠ EventReport ∧ event.kind ≠ EventPullRequest ∧ event.kind ≠ EventSettle ∧ event.kind ≠ EventSettleStart := by
+  decide +kernel
+
+/-- The real AwaitAgent handler on that input does not retire the old run. -/
+theorem duplicate_await_control :
+    run ∈ (step duplicate event).1.openRuns ∧ (step duplicate event).2.any mootsRun = false := by
+  decide +kernel
+
+/-- info: 'Workflow.Witnesses.GroupEntryRetirement.AwaitCause.synthetic_return' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms synthetic_return
+/-- info: 'Workflow.Witnesses.GroupEntryRetirement.AwaitCause.duplicate_await_control' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms duplicate_await_control
+
 end AwaitCause
+
+namespace BusyMootCause
+
+private def implementation : LineStep := { (default : LineStep) with
+  role := Implementer, phase := Implementing, claim := "I/impl", agent := "impl", implements := true }
+
+private def input (joined : Bool) (oldRole : String) : State :=
+  let test : LineStep := { (default : LineStep) with
+    role := Tester, phase := Testing, claim := "I/tester", agent := "tester", together := joined }
+  let t : Task := { (default : Task) with
+    id := "t", «at» := 1, state := TaskRunning, line := [implementation, test] }
+  let blocker : Task :=
+    { (default : Task) with id := "u", «at» := 1, state := TaskRunning, line := [implementation] }
+  { (default : State) with
+    issue := "I", generation := 1, lastEffect := 2, runningAgentsKnown := true, tasks := [t, blocker]
+    rows := [{ (default : Row) with task := "t", place := 1, role := Implementer, commit := "held", completed := 1 }]
+    runningAgents := [{ (default : AgentOccupant) with task := "u", place := 1, agent := "impl", claimAgent := "I/impl" }]
+    owed := [{ (default : Owed) with task := "t", place := 1, role := oldRole, claim := "I/old", effect := 2 }] }
+
+private def closePull : Event :=
+  NewPullRequest 3 { (default : PullRequestEvent) with
+    task := "t", own := true, pullRequest := { (default : PullRequest) with state := PullRequestClosed } }
+
+private def withdrawn (role : String) (f : Effect) : Bool :=
+  f.kind == EffectMoot && f.moot.by_ == Core.EntrySuperseded && f.moot.episode == 2 &&
+    f.moot.subject == subjectOf "I" "t" 1 role 0
+
+private def candidate (role : String) (f : Effect) : Bool :=
+  (f.kind == EffectOweTask || f.kind == EffectAwaitAgent) && f.owe.task == "t" && f.owe.place == 1 && f.owe.role == role
+
+/-- A busy joined member withdraws an old owe at its place, even when its current role differs. -/
+theorem different_role_witness :
+    let s := input true "old-role"
+    let effs := (step s closePull).2
+    grouped (s.tasks.getD 0 default) = true ∧ (stepAt (s.tasks.getD 0 default) 1).1.role = Implementer ∧
+      effs.any (withdrawn "old-role") = true ∧ effs.any (candidate "old-role") = false ∧
+      effs.any (fun f => f.kind == EffectAwaitAgent && candidate Implementer f) = true ∧
+      effs.any (fun f => f.kind == EffectJoin || f.kind == EffectTakeMerge) = false := by
+  decide +kernel
+
+/-- A matching-role joined wait still withdraws the owe. A serial wait retains the old role filter. -/
+theorem same_role_and_serial_control :
+    let serial := (step (input false "old-role") closePull).2
+    let matching := (step (input true Implementer) closePull).2
+    serial.any (withdrawn "old-role") = false ∧ matching.any (withdrawn Implementer) = true ∧
+      matching.any (candidate Implementer) = true := by
+  decide +kernel
+
+/-- info: 'Workflow.Witnesses.GroupEntryRetirement.BusyMootCause.different_role_witness' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms different_role_witness
+/-- info: 'Workflow.Witnesses.GroupEntryRetirement.BusyMootCause.same_role_and_serial_control' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms same_role_and_serial_control
+
+end BusyMootCause
+
+namespace Budget
+
+private def task : Task := { (default : Task) with
+  id := "a", «at» := 1, state := TaskRunning
+  line := [{ (default : LineStep) with role := Implementer, phase := Implementing, claim := "i", implements := true },
+           { (default : LineStep) with role := Tester, phase := Testing, claim := "t", together := true }] }
+
+private def old : OpenRun := { (default : OpenRun) with
+  task := "a", place := 1, role := Implementer, claim := "i", entry := 1, generation := 3 }
+
+private def source (runs : List OpenRun) : Stepping :=
+  { s := { (default : State) with
+      tasks := [task], generation := 3, lastEffect := 9223372036854775600, openRuns := runs }
+    effects := [], «at» := 200 }
+
+private def oldBound (st : Stepping) (n : Nat) : Prop :=
+  let S := (st.s.tasks.map (·.line.length)).sum
+  0 ≤ st.s.lastEffect.toInt ∧
+    st.s.lastEffect.toInt + (((n + 1) * (st.s.owed.length + st.s.agentWaiters.length + 2 * n + 5 + S) *
+      (1 + S) ^ 2 : Nat) : Int) < 2 ^ 63 - 1
+
+private def out (st : Stepping) : Stepping := returnInput st "a" 1 default default
+
+/-- Distinct old runs at a single joined destination can use more ids than the old bound allowed. -/
+theorem named_runs_exhaust_old_bound :
+    let st := source ((List.range 220).map fun j => { old with entry := Int64.ofNat (j + 1) })
+    oldBound st 1 ∧ (out st).effects.length ≥ 220 ∧ (out st).s.lastEffect.toInt < 0 := by
+  unfold oldBound
+  decide +kernel
+
+/-- Without old runs, the same input re-enters and no id wraps. -/
+theorem no_old_runs_control :
+    let st := source []
+    oldBound st 1 ∧ ((out st).s.tasks.getD 0 default).pass = 1 ∧
+      (out st).effects.length < 10 ∧ 0 < (out st).s.lastEffect.toInt := by
+  unfold oldBound
+  decide +kernel
+
+/-- info: 'Workflow.Witnesses.GroupEntryRetirement.Budget.named_runs_exhaust_old_bound' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms named_runs_exhaust_old_bound
+/-- info: 'Workflow.Witnesses.GroupEntryRetirement.Budget.no_old_runs_control' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms no_old_runs_control
+
+end Budget
 
 end Workflow.Witnesses.GroupEntryRetirement

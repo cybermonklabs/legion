@@ -1,6 +1,11 @@
 package workflow
 
-import "testing"
+import (
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
+)
 
 // A group returns its task once, to the earliest step its members' reports on the group's head
 // name (R25), whatever a report of another head named. Task a stands at its group of a checker and
@@ -116,6 +121,75 @@ func TestOnlyAJoinedReturnEndsItsNamedRunBeforeEntry(t *testing.T) {
 			}
 			if start < 0 || failed < 0 || (failed < start) != tc.endFirst {
 				t.Fatalf("failed end index %d, start index %d, want both with the end first = %t: %s", failed, start, tc.endFirst, encoded(st.effects))
+			}
+		})
+	}
+}
+
+func TestAJoinedAcceptanceRerunRetiresItsRetainedStarts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		joined bool
+		phase  Phase
+	}{
+		{name: "joined acceptance", joined: true, phase: Accepting},
+		{name: "unjoined acceptance", phase: Accepting},
+		{name: "joined worker", joined: true, phase: Testing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const tail, claim, place, waitEpisode, oweEpisode = "tail", "LEG-7/tail", 2, 1, 2
+			w := AgentWaiter{Task: "a", Place: place, Role: tail, Claim: claim, Agent: tail, ClaimAgent: claim,
+				Generation: 1, Since: 1, Episode: waitEpisode,
+				Start: Owe{Task: "a", Place: place, Role: tail, Claim: claim, Phase: tc.phase}}
+			o := Owed{Task: "a", Place: place, Role: tail, Claim: claim, Effect: oweEpisode, Entry: 1}
+			s := State{Issue: issueKey, Owner: owner, Generation: 1, LastEffect: oweEpisode, RunningAgentsKnown: true,
+				Tasks: []Task{{ID: "a", At: 1, State: TaskRunning, GroupTaken: []int64{1, place}, Line: []LineStep{
+					{Role: Tester, Phase: Testing, Claim: cTester, Agent: "tester"},
+					{Role: tail, Phase: tc.phase, Claim: claim, Agent: tail, Together: tc.joined},
+				}}},
+				Rows: []Row{
+					{Task: "a", Place: 1, Role: Tester, Commit: "new", Completed: 1},
+					{Task: "a", Place: place, Role: tail, Commit: "old", Completed: 1},
+				},
+				AgentWaiters: []AgentWaiter{w}, Owed: []Owed{o},
+			}
+			if got := invalidAgentWait(s, w); got != core.EntrySuperseded {
+				t.Fatalf("input wait = %q, want invalid because its report was taken", got)
+			}
+			next, effects := Step(s, NewPullRequest(3, PullRequestEvent{Task: "a", Own: true,
+				PullRequest: PullRequest{State: PullRequestOpen, Head: "new"}}))
+			if !tc.joined {
+				if len(effects) != 0 || !slices.Equal(next.Tasks[0].GroupTaken, []int64{1, place}) ||
+					len(next.AgentWaiters) != 1 || next.AgentWaiters[0].Episode != waitEpisode || !slices.Equal(next.Owed, []Owed{o}) {
+					t.Fatalf("the new head reran a nonmember: taken = %v, effects = %s", next.Tasks[0].GroupTaken, encoded(effects))
+				}
+				return
+			}
+			if !slices.Equal(next.Tasks[0].GroupTaken, []int64{1}) {
+				t.Fatalf("the new head did not clear only its stale taken mark: %v", next.Tasks[0].GroupTaken)
+			}
+			if len(next.AgentWaiters) != 0 || slices.Contains(next.Owed, o) {
+				t.Fatalf("rerun trapped a retained start at a/2: waits = %+v, original wait validity after rerun = %q, owes = %+v",
+					next.AgentWaiters, invalidAgentWait(next, w), next.Owed)
+			}
+			for _, want := range []core.Moot{
+				{Kind: "start", Subject: "LEG-7/a/2/tail/agent-wait", Episode: waitEpisode, By: core.EntrySuperseded},
+				{Kind: ObligationStep, Subject: "LEG-7/a/2/tail/1", Episode: oweEpisode, By: core.EntrySuperseded},
+			} {
+				if !slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectMoot && f.Moot == want }) {
+					t.Fatalf("missing withdrawal %+v in %s", want, encoded(effects))
+				}
+			}
+			if tc.phase == Accepting {
+				if len(next.Owed) != 0 || !slices.ContainsFunc(effects, func(f Effect) bool {
+					return f.Kind == EffectNotice && f.Notice.Kind == NoticeOwnerStepStart && f.Notice.Task == "a" && f.Notice.Place == place
+				}) {
+					t.Fatalf("acceptance rerun must notify its owner without owing a worker: %s", encoded(effects))
+				}
+			} else if len(next.Owed) != 1 || next.Owed[0].Task != "a" || next.Owed[0].Place != place ||
+				next.Owed[0].Role != tail || next.Owed[0].Effect <= oweEpisode {
+				t.Fatalf("worker rerun did not replace the old owe: %+v", next.Owed)
 			}
 		})
 	}

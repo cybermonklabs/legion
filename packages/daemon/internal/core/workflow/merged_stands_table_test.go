@@ -513,10 +513,17 @@ func TestMergedStandsTable(t *testing.T) {
 			event: NewReport(200, msReviewerReport("m", "m1", "rev-1")),
 			want: []string{"task m: at=2 state=running wait= pass=0 pull=merged joinAttempt=0",
 				"told attestation-failure-on-main L-7:3:m:1:0:o/r#13:l1", "effect " + msFailureOnMainM, msRoundM}},
-		// Site 5: a passed task's own pull request event, the pull request merged.
+		// Site 5: a passed task ignores its own pull request event. A running task can move.
 		{name: "site5_passed_not_at_end_merged", start: msPassedAt(PullRequestMerged, []LineStep{msImplStep("i"), msRetroStep}),
 			event: msPullEvent(msPassedAt(PullRequestMerged, nil)),
 			want:  []string{"task b: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0"}},
+		{name: "site5_control_running_open",
+			start: with(msPassedAt(PullRequestOpen, []LineStep{msImplStep("i"), msRetroStep}), func(s *State) {
+				s.Tasks[0].State = TaskRunning
+			}),
+			event: msPullEvent(msPassedAt(PullRequestOpen, nil)),
+			want: []string{"task b: at=2 state=held_for_children wait= pass=0 pull=open joinAttempt=0",
+				"effect notice", "effect notice", "effect end_step task=b result=passed returnedTo=0"}},
 		// Go only: site 5's guard at a passed task's line's end, which the core makes (step.go moveOn,
 		// doneState): the event moves nothing.
 		{name: "site5_go_only_passed_at_end_merged", start: msPassedAt(PullRequestMerged, []LineStep{msImplStep("i")}),

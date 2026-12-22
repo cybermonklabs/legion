@@ -972,6 +972,86 @@ theorem scopeTask_rule (s : State) (r : Report) : scopeTask s r = (scopeOf s r).
     rw [h1', ite_t h1]
     rfl
 
+private theorem find_set_map {α β : Type} [Inhabited α] (p : α → Bool) (f : α → β) (v : α) :
+    ∀ (l : List α) (i : Nat), p v = p (l.getD i default) → f v = f (l.getD i default) →
+      ((l.set i v).find? p).map f = (l.find? p).map f
+  | [], _, _, _ => rfl
+  | x :: xs, 0, hp, hf => by
+    simp only [List.getD_cons_zero] at hp hf
+    cases hx : p x <;> simp only [List.set_cons_zero, List.find?_cons, hp, hx, Option.map_some, hf]
+  | x :: xs, i + 1, hp, hf => by
+    cases hx : p x
+    · simp only [List.set_cons_succ, List.find?_cons, hx, List.getD_cons_succ] at hp hf ⊢
+      exact find_set_map p f v xs i hp hf
+    · simp only [List.set_cons_succ, List.find?_cons, hx]
+
+/-- A named claim's scope does not depend on a running task's projected place. -/
+theorem scopeTask_memberView_named (s : State) (r : Report) (i : Nat) (p : Int64)
+    (hr : (s.tasks.getD i default).state = TaskRunning) (hc : r.claim ≠ "") :
+    scopeTask { s with tasks := putTask s.tasks i (memberView (s.tasks.getD i default) p) } r =
+      scopeTask s r := by
+  let v := memberView (s.tasks.getD i default) p
+  let out := { s with tasks := putTask s.tasks i v }
+  have mapId (l : List Task) (j : Nat) (x : Task) (h : x.id = (l.getD j default).id) :
+      (l.set j x).map Task.id = l.map Task.id := by
+    induction l generalizing j with
+    | nil => rfl
+    | cons u us ih =>
+      cases j with
+      | zero => simp [h]
+      | succ j =>
+        simp only [List.set_cons_succ, List.map_cons, List.getD_cons_succ] at h ⊢
+        rw [ih j h]
+  have hIds : out.tasks.map Task.id = s.tasks.map Task.id := mapId s.tasks i v rfl
+  have hNoPlan (x : State) :
+      NoPlanRows x ↔ (x.tasks.map Task.id).length = 1 ∧ ∀ id ∈ x.tasks.map Task.id, id = "" := by
+    constructor
+    · intro h
+      refine ⟨by simpa only [List.length_map] using h.1, ?_⟩
+      intro id hi
+      obtain ⟨t, ht, rfl⟩ := List.mem_map.1 hi
+      exact h.2 t ht
+    · intro h
+      exact ⟨by simpa only [List.length_map] using h.1, fun t ht => h.2 t.id (List.mem_map_of_mem ht)⟩
+  have hPlan : NoPlanRows out ↔ NoPlanRows s := by rw [hNoPlan, hNoPlan, hIds]
+  change scopeTask out r = scopeTask s r
+  rw [scopeTask_rule out r, scopeTask_rule s r]
+  refine congrArg (fun x : Option String => x.getD "") ?_
+  unfold scopeOf
+  by_cases hp : NoPlanRows s
+  · rw [if_pos (hPlan.mpr hp), if_pos hp]
+  have ho : ¬ NoPlanRows out := fun h => hp (hPlan.mp h)
+  rw [if_neg ho, if_neg hp]
+  by_cases he : r.task ≠ ""
+  · rw [if_pos he, if_pos he]
+  rw [if_neg he, if_neg he, if_neg hc, if_neg hc, show out.runs = s.runs from rfl]
+  cases highest s.runs (fun run => run.claim = r.claim)
+  · let ph := fun t : Task => (t.state == TaskHeld || t.state == TaskHeldForChildren) &&
+        (stepOf t t.«at»).any (fun step => step.role == r.role)
+    let pm := fun t : Task => t.line.any (fun step => step.phase == Merging)
+    have hHeld : (out.tasks.find? ph).map Task.id = (s.tasks.find? ph).map Task.id :=
+      find_set_map ph Task.id v s.tasks i (by
+        have hv : v.state = TaskRunning := hr
+        dsimp only [ph]
+        have hHeldFalse : (TaskRunning == TaskHeld) = false := by decide
+        have hChildrenFalse : (TaskRunning == TaskHeldForChildren) = false := by decide
+        simp only [hv, hr, hHeldFalse, hChildrenFalse, Bool.false_or, Bool.false_and]) rfl
+    have hMerge : (out.tasks.find? pm).map Task.id = (s.tasks.find? pm).map Task.id :=
+      find_set_map pm Task.id v s.tasks i rfl rfl
+    change (match out.tasks.find? ph with
+      | some t => some t.id
+      | none => if r.ownClaim = true then (out.tasks.find? pm).map Task.id else none) =
+      (match s.tasks.find? ph with
+      | some t => some t.id
+      | none => if r.ownClaim = true then (s.tasks.find? pm).map Task.id else none)
+    cases hf : out.tasks.find? ph <;> cases hf' : s.tasks.find? ph <;>
+      simp only [hf, hf', Option.map_some, Option.map_none] at hHeld ⊢
+    all_goals first | contradiction | exact hHeld | rw [hMerge]
+  · rfl
+
+/-- info: 'Workflow.CaseRules.scopeTask_memberView_named' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms scopeTask_memberView_named
+
 /-! ## A report that left its phase (doc.go:463-469) -/
 
 /-- doc.go:466-467: r ran unreported: r.Claim named, row not completed (its Completed time 0, doc.go:15-16), entry given

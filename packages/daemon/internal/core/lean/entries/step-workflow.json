@@ -8697,6 +8697,66 @@
       "name": "Workflow.Faults.FirstJoinStalls.never_rejoined",
       "module": "Cores.Workflow.Faults.FirstJoinStalls",
       "test": "TestLean_Faults_FirstJoinStalls_never_rejoined"
+    },
+    {
+      "name": "Workflow.CaseRules.scopeTask_memberView_named",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_scopeTask_memberView_named"
+    },
+    {
+      "name": "Workflow.JoinRules.TakenMemberWait.serial_control",
+      "module": "Cores.Workflow.JoinRules",
+      "test": "TestLean_TakenMemberWait_serial_control"
+    },
+    {
+      "name": "Workflow.JoinRules.TakenMemberWait.taken_refutes",
+      "module": "Cores.Workflow.JoinRules",
+      "test": "TestLean_TakenMemberWait_taken_refutes"
+    },
+    {
+      "name": "Workflow.JoinRules.TakenMemberWait.untaken_control",
+      "module": "Cores.Workflow.JoinRules",
+      "test": "TestLean_TakenMemberWait_untaken_control"
+    },
+    {
+      "name": "Workflow.Witnesses.GroupEntryRetirement.AwaitCause.duplicate_await_control",
+      "module": "Cores.Workflow.Witnesses.GroupEntryRetirement",
+      "test": "TestLean_Retirement_duplicate_await_control"
+    },
+    {
+      "name": "Workflow.Witnesses.GroupEntryRetirement.AwaitCause.synthetic_return",
+      "module": "Cores.Workflow.Witnesses.GroupEntryRetirement",
+      "test": "TestLean_Retirement_synthetic_return"
+    },
+    {
+      "name": "Workflow.Witnesses.GroupEntryRetirement.Budget.named_runs_exhaust_old_bound",
+      "module": "Cores.Workflow.Witnesses.GroupEntryRetirement",
+      "test": "TestLean_Retirement_named_runs_exhaust_old_bound"
+    },
+    {
+      "name": "Workflow.Witnesses.GroupEntryRetirement.Budget.no_old_runs_control",
+      "module": "Cores.Workflow.Witnesses.GroupEntryRetirement",
+      "test": "TestLean_Retirement_no_old_runs_control"
+    },
+    {
+      "name": "Workflow.Witnesses.GroupEntryRetirement.BusyMootCause.different_role_witness",
+      "module": "Cores.Workflow.Witnesses.GroupEntryRetirement",
+      "test": "TestLean_Retirement_different_role_witness"
+    },
+    {
+      "name": "Workflow.Witnesses.GroupEntryRetirement.BusyMootCause.same_role_and_serial_control",
+      "module": "Cores.Workflow.Witnesses.GroupEntryRetirement",
+      "test": "TestLean_Retirement_same_role_and_serial_control"
+    },
+    {
+      "name": "Workflow.Witnesses.SettleKept.prior_entry",
+      "module": "Cores.Workflow.Witnesses.SettleKept",
+      "test": "TestLean_SettleKept_prior_entry"
+    },
+    {
+      "name": "Workflow.Witnesses.SettleKept.prior_settle",
+      "module": "Cores.Workflow.Witnesses.SettleKept",
+      "test": "TestLean_SettleKept_prior_settle"
     }
   ],
   "faults": [

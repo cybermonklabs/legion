@@ -409,7 +409,8 @@ theorem enterMember_tasks (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
   unfold enterMember
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   split
-  · repeat' split <;> simp only [id_pure, id_run, emit_tasks, tellEnded_tasks]
+  · repeat' split <;> simp only [id_pure, id_run, emit_tasks, tellEnded_tasks,
+      mootOwed_tasks, mootAgentMember_tasks]
   · split
     · tasks_kept
     · exact enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hm
@@ -500,7 +501,7 @@ theorem enterMember_group (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
     (told : Notice) (fa : Bool) (fd : FailedInput) : (enterMember st t p mb c reason told fa fd).group = st.group := by
   unfold enterMember
   simp only [Id.run_bind, Id.run_pure, id_run, id_pure, id_bind, ite_group, ite_id_group, ite_self, emit_group,
-    tellEnded_group, waitMember_group, mootOwed_group, enterReady_group]
+    tellEnded_group, waitMember_group, mootOwed_group, mootAgentMember_group, enterReady_group]
 
 /-- info: 'Workflow.Rows.enterMember_group' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms enterMember_group

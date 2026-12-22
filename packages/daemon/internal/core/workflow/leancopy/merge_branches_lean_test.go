@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow/leancopy"
 )
@@ -188,5 +189,137 @@ func joinedBranchCases() []stepCase {
 				}
 			}})
 	}
+	for _, state := range []workflow.TaskState{workflow.TaskRunning, workflow.TaskPassed} {
+		s := start(1, impl, step(workflow.Tester, workflow.Testing, false))
+		s.Tasks[0].State, s.Tasks[0].Wait = state, workflow.WaitJoin
+		s.Rows = []workflow.Row{{Task: "a", Place: 1, Role: impl.Role, Claim: impl.Claim, Commit: "h2", Completed: 1}}
+		cases = append(cases, stepCase{name: "own_matching_pull_request_" + string(state), start: s,
+			events: []workflow.Event{workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Own: true, Tells: true, PullRequest: s.PullRequest})},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if state == workflow.TaskPassed {
+					if states[0].Tasks[0].At != 1 || len(effects[0]) != 0 {
+						t.Fatalf("the passed task advanced: %+v, effects %+v", states[0].Tasks[0], effects[0])
+					}
+				} else if states[0].Tasks[0].At != 2 || !slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+					return e.Kind == workflow.EffectOweTask && e.Owe.Place == 2
+				}) {
+					t.Fatalf("the running task did not advance and owe its tester: task %+v, effects %+v", states[0].Tasks[0], effects[0])
+				}
+			}})
+	}
+	for _, tc := range []struct {
+		name     string
+		phase    workflow.Phase
+		together bool
+	}{
+		{name: "joined_acceptance_retires_retained_starts", phase: workflow.Accepting, together: true},
+		{name: "serial_acceptance_keeps_unrelated_starts", phase: workflow.Accepting},
+		{name: "joined_worker_replaces_retained_starts", phase: workflow.Testing, together: true},
+	} {
+		const tail, place = "tail", 2
+		s := start(1, step(workflow.Tester, workflow.Testing, false), step(tail, tc.phase, tc.together))
+		s.LastEffect, s.RunningAgentsKnown = 2, true
+		s.Tasks[0].GroupTaken = []int64{1, place}
+		tailClaim := genClaim(tail)
+		s.Rows = []workflow.Row{
+			{Task: "a", Place: 1, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Commit: "h2", Completed: 1},
+			{Task: "a", Place: place, Role: tail, Claim: tailClaim, Commit: "old", Completed: 1},
+		}
+		old := workflow.Owed{Task: "a", Place: place, Role: tail, Claim: tailClaim, Effect: 2, Entry: 1}
+		s.Owed = []workflow.Owed{old}
+		s.AgentWaiters = []workflow.AgentWaiter{{Task: "a", Place: place, Role: tail, Claim: tailClaim, Agent: tail, ClaimAgent: tailClaim,
+			Generation: s.Generation, Since: 1, Episode: 1,
+			Start: workflow.Owe{Task: "a", Place: place, Role: tail, Claim: tailClaim, Phase: tc.phase}}}
+		cases = append(cases, stepCase{name: tc.name, start: s,
+			events: []workflow.Event{workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Own: true, PullRequest: s.PullRequest})},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				after := states[0]
+				if !tc.together {
+					if len(effects[0]) != 0 || !slices.Contains(after.Owed, old) || len(after.AgentWaiters) != 1 {
+						t.Fatalf("serial control changed retained starts: %+v %+v", after.Owed, effects[0])
+					}
+					return
+				}
+				mooted := 0
+				for _, e := range effects[0] {
+					if e.Kind == workflow.EffectMoot && e.Moot.By == core.EntrySuperseded && (e.Moot.Episode == 1 || e.Moot.Episode == 2) {
+						mooted++
+					}
+				}
+				owner := slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+					return e.Kind == workflow.EffectNotice && e.Notice.Kind == workflow.NoticeOwnerStepStart && e.Notice.Place == place
+				})
+				if mooted != 2 || len(after.AgentWaiters) != 0 || slices.Contains(after.Owed, old) ||
+					(tc.phase == workflow.Accepting && (len(after.Owed) != 0 || !owner)) ||
+					(tc.phase == workflow.Testing && (len(after.Owed) != 1 || owner)) {
+					t.Fatalf("retained starts were not replaced as required: owes %+v, effects %+v", after.Owed, effects[0])
+				}
+			}})
+	}
 	return cases
+}
+
+var mergedCaseRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.CaseRules", "Workflow.CaseRules.scopeTask_memberView_named")
+
+func TestLean_CaseRules_scopeTask_memberView_named(t *testing.T) {
+	mergedCaseRules.Check(t, "Workflow.CaseRules.scopeTask_memberView_named")
+}
+
+var takenMemberWait = leanlink.NewTheorems("../../lean", "Cores.Workflow.JoinRules",
+	"Workflow.JoinRules.TakenMemberWait.serial_control", "Workflow.JoinRules.TakenMemberWait.taken_refutes",
+	"Workflow.JoinRules.TakenMemberWait.untaken_control")
+
+func TestLean_TakenMemberWait_serial_control(t *testing.T) {
+	takenMemberWait.Check(t, "Workflow.JoinRules.TakenMemberWait.serial_control")
+}
+
+func TestLean_TakenMemberWait_taken_refutes(t *testing.T) {
+	takenMemberWait.Check(t, "Workflow.JoinRules.TakenMemberWait.taken_refutes")
+}
+
+func TestLean_TakenMemberWait_untaken_control(t *testing.T) {
+	takenMemberWait.Check(t, "Workflow.JoinRules.TakenMemberWait.untaken_control")
+}
+
+var retirementCauses = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.GroupEntryRetirement",
+	"Workflow.Witnesses.GroupEntryRetirement.AwaitCause.duplicate_await_control",
+	"Workflow.Witnesses.GroupEntryRetirement.AwaitCause.synthetic_return",
+	"Workflow.Witnesses.GroupEntryRetirement.Budget.named_runs_exhaust_old_bound",
+	"Workflow.Witnesses.GroupEntryRetirement.Budget.no_old_runs_control",
+	"Workflow.Witnesses.GroupEntryRetirement.BusyMootCause.different_role_witness",
+	"Workflow.Witnesses.GroupEntryRetirement.BusyMootCause.same_role_and_serial_control")
+
+func TestLean_Retirement_duplicate_await_control(t *testing.T) {
+	retirementCauses.Check(t, "Workflow.Witnesses.GroupEntryRetirement.AwaitCause.duplicate_await_control")
+}
+
+func TestLean_Retirement_synthetic_return(t *testing.T) {
+	retirementCauses.Check(t, "Workflow.Witnesses.GroupEntryRetirement.AwaitCause.synthetic_return")
+}
+
+func TestLean_Retirement_named_runs_exhaust_old_bound(t *testing.T) {
+	retirementCauses.Check(t, "Workflow.Witnesses.GroupEntryRetirement.Budget.named_runs_exhaust_old_bound")
+}
+
+func TestLean_Retirement_no_old_runs_control(t *testing.T) {
+	retirementCauses.Check(t, "Workflow.Witnesses.GroupEntryRetirement.Budget.no_old_runs_control")
+}
+
+func TestLean_Retirement_different_role_witness(t *testing.T) {
+	retirementCauses.Check(t, "Workflow.Witnesses.GroupEntryRetirement.BusyMootCause.different_role_witness")
+}
+
+func TestLean_Retirement_same_role_and_serial_control(t *testing.T) {
+	retirementCauses.Check(t, "Workflow.Witnesses.GroupEntryRetirement.BusyMootCause.same_role_and_serial_control")
+}
+
+var settleKeptPrior = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.SettleKept",
+	"Workflow.Witnesses.SettleKept.prior_entry", "Workflow.Witnesses.SettleKept.prior_settle")
+
+func TestLean_SettleKept_prior_entry(t *testing.T) {
+	settleKeptPrior.Check(t, "Workflow.Witnesses.SettleKept.prior_entry")
+}
+
+func TestLean_SettleKept_prior_settle(t *testing.T) {
+	settleKeptPrior.Check(t, "Workflow.Witnesses.SettleKept.prior_settle")
 }

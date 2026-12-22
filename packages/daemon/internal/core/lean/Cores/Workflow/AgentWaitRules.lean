@@ -624,10 +624,17 @@ instance (s : State) : Decidable (OccupantTasksWaitEmpty s) := by unfold Occupan
 /-- A children wait that holds a planned task's start also changes the task's projected state.
 The flag and the state read the same `WaitHolds` test (`workflowcore/load.go:91–100`,
 `record/record_holds.go:162–165`, `workflowcore/line.go:231–252`). -/
-def ChildrenHeldTaskNotRunning (s : State) : Prop :=
-  ∀ t ∈ s.tasks, t.agentHeldByChildren = true → t.state ≠ TaskRunning
+def ChildrenHeldTaskAwaits (s : State) : Prop :=
+  ∀ t ∈ s.tasks, t.agentHeldByChildren = true → t.state = TaskAwaitingChildren
 
-instance (s : State) : Decidable (ChildrenHeldTaskNotRunning s) := by unfold ChildrenHeldTaskNotRunning; infer_instance
+instance (s : State) : Decidable (ChildrenHeldTaskAwaits s) := by unfold ChildrenHeldTaskAwaits; infer_instance
+
+/-- The loader reads the children-wait owner from the record and projects its held task as awaiting children
+(`workflowcore/load.go:86–87,793–800`, `workflowcore/line.go:249–252`). -/
+def ChildrenWaitOwnerAwaits (s : State) : Prop :=
+  ∀ t ∈ s.tasks, s.childrenWait.owner ≠ "" → s.childrenWait.owner = t.id → t.state = TaskAwaitingChildren
+
+instance (s : State) : Decidable (ChildrenWaitOwnerAwaits s) := by unfold ChildrenWaitOwnerAwaits; infer_instance
 
 /-- Busy entry withdraws owes by task and place before queueing, and release removes the wait before owing
 (`core/workflow/group.go:232–243,286–296`). A ready move also withdraws the member's wait before owing
