@@ -317,14 +317,16 @@ func ReplacedAtMerge(t Task) bool {
 // resetForReplacement is the one rule for a replacement pull request at the task's merge
 // (ReplacedAtMerge), which the settle (oweCarriedReruns) and each pull request event of the task
 // (pullRequestStep) apply: the replacement is a reset of its own. It inherits neither the approval
-// nor the reruns of the pull request it replaced, and holds no approval of its own, so its approval
-// reads no, told why (replacedWhy), the merger is told to hold while it stands open, and the task is
-// bound to it. What it owes in place is joined with the stale steps the replaced one still owed
-// (bindReruns):
+// nor the reruns of the pull request it replaced, nor the reviewer's decision, a review of the
+// replaced one, which is taken back (takenBack), so no rerun of its review round passes on it; it
+// holds no approval of its own, so its approval reads no, told why (replacedWhy), the merger is told
+// to hold while it stands open, and the task is bound to it. What it owes in place is joined with
+// the stale steps the replaced one still owed (bindReruns):
 //
 //   - at the head the replaced pull request last stood at (MergePullHead), the same code, its own
 //     review round alone (stalePlaces without testing, as a dismissal leaves the code unchanged), and
-//     a delivered start of the first stays, since it reads that head;
+//     a delivered start of the first stays, since it reads that head, but passes only on a decision
+//     of a review of the replacement;
 //   - at any other head, or where the record holds no row of the replaced one, nothing proves its head
 //     was tested, so it owes what a new commit owes (stalePlaces with testing), and the first starts
 //     again even where an earlier start of it was delivered.
@@ -345,6 +347,12 @@ func (st *stepping) resetForReplacement(ti int) {
 	newCode := t.MergePullHead == "" || t.MergePullHead != pr.Head
 	st.s.Tasks = putTask(st.s.Tasks, ti, boundToOwn(t))
 	st.s.PullRequest.Approval, st.s.PullRequest.ResetWhy = Approval{}, why
+	if place := rolePlace(t, Reviewer); place != 0 {
+		if row, ok := rowOf(st.s.Rows, t.ID, place, Reviewer); ok && row.Decision.State != "" {
+			row.Decision = takenBack(row.Decision)
+			st.s.Rows = putRow(st.s.Rows, row)
+		}
+	}
 	st.bindReruns(ti, why, stalePlaces(st.s, t, newCode), newCode)
 	st.tellMerger(ti)
 }

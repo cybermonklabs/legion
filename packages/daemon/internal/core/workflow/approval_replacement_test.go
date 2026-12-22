@@ -258,3 +258,66 @@ func TestEachResetTellsItsOwnCause(t *testing.T) {
 			owed, owe.Reason, s.PullRequest.ResetWhy, abWhyNewWork, effectKinds(effects))
 	}
 }
+
+// A replacement at the replaced pull request's last head keeps the reviewer's delivered rerun, which
+// reads that head, but not the reviewer's decision, a review of the replaced pull request (final
+// review of #11469 at 08819779, M2): task a at its merge owes the reviewer's rerun (Reruns [4]), its
+// start of entry 2 delivered, and the review App's approval of o/r#7 at h3 that names entry 2 is on
+// the reviewer's row while the round waits on GitHub's merge state. #7 closes and o/r#8 opens at h3,
+// its merge state not read yet. #8's first event resets the task for #8 (resetForReplacement); #8's
+// clean merge state then must not pass the rerun on #7's review, which would leave #8 with no rerun
+// owed and its approval no, its merger held with nothing to lift it: the rerun [4] stays owed and the
+// merger holds. A new App approval of #8 at h3 naming the rerun's entry then sets yes, passes the
+// rerun and tells the merger it may merge h3. The control is the same rerun with no replacement:
+// #7's clean merge state passes it on the approval of #7 and tells the merger it may merge.
+func TestAReplacementAtTheSameHeadPassesNoRerunOnTheReplacedPullRequestsReview(t *testing.T) {
+	t.Parallel()
+	waitingRerun := func(s *State) {
+		s.Tasks[0].Reruns, s.Tasks[0].RerunWhy = []int64{4}, abWhyNewWork
+		s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 2))
+		s.Rows[3] = Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, ReviewedHead: "h3",
+			Reviews:  []ReviewRead{{Claim: cReviewer, Head: "h3", Entry: 2}},
+			Decision: ReviewDecision{State: DecisionApproved, Head: "h3", Review: 24, Entry: 2, Base: abBase}}
+		s.PullRequest.MergeState = ""
+		s.LastEffect = 3
+	}
+	clean := func(number int64) PullRequest {
+		pr := abGitHub("h3")
+		pr.Number = number
+		return pr
+	}
+	t.Run("a replacement at the replaced pull request's last head", func(t *testing.T) {
+		t.Parallel()
+		start := rpAtMerge("h3", waitingRerun)
+		s, effects := rrStep(t, start, abChange(start.PullRequest, "a push", false))
+		if a := s.Tasks[0]; a.MergePull != 8 || !slices.Equal(a.Reruns, []int64{4}) || s.PullRequest.MergerTold != "hold@h3" {
+			t.Fatalf("#8's first event left the merge on #%d, reruns %v and the merger's mark %q; want the merge on #8, the rerun [4] owed and hold@h3: %v",
+				a.MergePull, a.Reruns, s.PullRequest.MergerTold, effectKinds(effects))
+		}
+		answered := NewPullRequest(400, PullRequestEvent{Task: "a", PullRequest: clean(8), Tells: true, Cause: CauseMergeState})
+		s, effects = rrStep(t, s, answered)
+		if a := s.Tasks[0]; !slices.Equal(a.Reruns, []int64{4}) || s.PullRequest.Approval.Yes || s.PullRequest.MergerTold != "hold@h3" {
+			t.Fatalf("#8's clean merge state left reruns %v, the approval yes %v and the merger's mark %q; want the rerun [4] still owed, the approval no and the merger held: the rerun passed on #7's review: %v",
+				a.Reruns, s.PullRequest.Approval.Yes, s.PullRequest.MergerTold, effectKinds(effects))
+		}
+		review := Review{Repo: "o/r", Number: 8, ID: 25, State: DecisionApproved, Head: "h3", Base: abBase, Author: "legion-review[bot]",
+			ByApp: true, Claim: cReviewer, Entry: 2, Submitted: 450}
+		s, effects = rrStep(t, s, NewPullRequest(450, PullRequestEvent{Task: "a", PullRequest: s.PullRequest, Cause: CauseReview, Review: review}))
+		if a := s.Tasks[0]; len(a.Reruns) != 0 || s.PullRequest.Approval != (Approval{Yes: true, Head: "h3"}) || s.PullRequest.MergerTold != "merge@h3" {
+			t.Fatalf("the App approval of #8 naming the rerun's entry left reruns %v, the approval %+v and the merger's mark %q; want none owed, yes at h3 and merge@h3: %v",
+				a.Reruns, s.PullRequest.Approval, s.PullRequest.MergerTold, effectKinds(effects))
+		}
+	})
+	t.Run("control: the same rerun with no replacement", func(t *testing.T) {
+		t.Parallel()
+		start := with(abAtMerge(abYes("h3")), func(s *State) {
+			waitingRerun(s)
+			s.PullRequest.ResetWhy, s.PullRequest.MergerTold = abWhyNewWork, "hold@h3"
+		})
+		s, effects := rrStep(t, start, NewPullRequest(400, PullRequestEvent{Task: "a", PullRequest: clean(7), Tells: true, Cause: CauseMergeState}))
+		if a := s.Tasks[0]; len(a.Reruns) != 0 || !s.PullRequest.Approval.Yes || s.PullRequest.MergerTold != "merge@h3" {
+			t.Fatalf("#7's clean merge state left reruns %v, the approval yes %v and the merger's mark %q; want the rerun passed on #7's approval and merge@h3: %v",
+				a.Reruns, s.PullRequest.Approval.Yes, s.PullRequest.MergerTold, effectKinds(effects))
+		}
+	})
+}
