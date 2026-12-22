@@ -620,6 +620,91 @@ theorem readStands_rej_done {sa sb : State} (h : Rej sa sb)
   unfold readStands
   rw [hi]
 
+/-- An implementing retry still runs when it rejoins. It cannot make a formerly open input read shut by
+replacing a passed implementation row. A dependency that is itself a direct need is not rejoined
+when the read's needs are done. -/
+theorem readStands_rej_running {sa sb : State} (h : Rej sa sb)
+    (hrun : ∀ i, sb.tasks.getD i default ≠ sa.tasks.getD i default →
+      implements (sa.tasks.getD i default) = false ∨ (sa.tasks.getD i default).state = TaskRunning)
+    (t : Task) (hd : inputsDone sb.tasks t = true) : readStands sb t = readStands sa t := by
+  have hj : joinInputs sb.tasks t = joinInputs sa.tasks t := by
+    unfold joinInputs
+    rw [implementationInputs_rej h.tasks t]
+    dsimp only
+    congr 2
+    apply forIn_congr_mem
+    intro id hid acc
+    have hf := h.tasks.taskOf id
+    rcases hA : taskIndex sa.tasks id with ⟨i, found⟩
+    have hB : taskIndex sb.tasks id = (i, found) := by rwa [taskIndex_ids h.tasks.ids id]
+    unfold Workflow.taskOf at hf ⊢
+    simp only [hA, hB] at hf ⊢
+    cases found
+    · rfl
+    · simp only [↓reduceIte] at hf ⊢
+      rcases hf.2 with he | he | he
+      · rw [he]
+      · by_cases hn : id ∈ t.needs
+        · have hz := (List.all_eq_true.mp hd) id hn
+          unfold Workflow.taskOf at hz
+          simp only [hB, ↓reduceIte, he, rejoined_inputDone] at hz
+          contradiction
+        · have hm := (List.mem_append.mp hid).resolve_left hn
+          have hi := mem_implementationInputs_implements hm
+          unfold Workflow.taskOf at hi
+          simp only [hA, ↓reduceIte] at hi
+          by_cases hs : sb.tasks.getD i default = sa.tasks.getD i default
+          · rw [hs]
+          · have hr := (hrun i hs).resolve_left (fun hno => Bool.false_ne_true (hno.symm.trans hi))
+            have hp : stepsPassed (sa.tasks.getD i default) = false := by simp [stepsPassed, hr]; decide
+            simp only [he, rejoined_stepsPassed, hp, Bool.not_false, Bool.false_or, Bool.true_or, ↓reduceIte]
+      · rw [he]
+        rfl
+  unfold readStands readInputs
+  rw [hj, neededAttestationHeads_rej h t]
+
+theorem completionInputs_rej_running {sa sb : State} (h : Rej sa sb)
+    (hrun : ∀ i, sb.tasks.getD i default ≠ sa.tasks.getD i default →
+      implements (sa.tasks.getD i default) = false ∨ (sa.tasks.getD i default).state = TaskRunning)
+    (t : Task) (hi : implements t = true) (place : Int64) :
+    completionInputs sb t place = completionInputs sa t place := by
+  unfold completionInputs
+  simp only [Id.run_bind, Id.run_pure, hi, ↓reduceIte, attestedInputs_rej h t place]
+  congr 2
+  apply forIn_congr_mem
+  intro id hid acc
+  have hhead : (taskOf sb.tasks id).1.passedHead = (taskOf sa.tasks id).1.passedHead := by
+    rcases (h.tasks.taskOf id).2 with he | he | he <;> rw [he] <;> rfl
+  have hsteps : id ≠ t.id → stepsPassed (taskOf sb.tasks id).1 = stepsPassed (taskOf sa.tasks id).1 := by
+    intro hne
+    have hinput : id ∈ integrationAttestationTargets sa.tasks t := by
+      have hh := attestedInputs_target_mem hid
+      simp only [attestationTargets, hi, ↓reduceIte, List.mem_cons] at hh
+      exact hh.resolve_left hne
+    have him := (integrationAttestationTargets_selected hinput).2.2.2
+    have hr := (h.tasks.taskOf id).2
+    cases hA : taskIndex sa.tasks id with
+    | mk i ok =>
+      have hB : taskIndex sb.tasks id = (i, ok) := by rwa [taskIndex_ids h.tasks.ids id]
+      unfold taskOf at hr him ⊢
+      simp only [hA, hB] at hr him ⊢
+      cases ok
+      · rfl
+      · simp only [↓reduceIte] at hr him ⊢
+        rcases hr with he | he | he
+        · rw [he]
+        · by_cases hs : sb.tasks.getD i default = sa.tasks.getD i default
+          · rw [hs]
+          · have hx := (hrun i hs).resolve_left (fun hno => Bool.false_ne_true (hno.symm.trans him))
+            rw [he, rejoined_stepsPassed]
+            simp [stepsPassed, hx]
+        · rw [he]
+          rfl
+  rw [hhead]
+  by_cases he : id = t.id
+  · simp [he]
+  · rw [hsteps he]
+
 theorem rejoinLe_all2 : ∀ (a b : List Task), RejoinLe a b →
     All2 (fun u v => u = v ∨ u = Rejoined v ∨ u = Waited v) b a
   | [], [], _ => All2.nil

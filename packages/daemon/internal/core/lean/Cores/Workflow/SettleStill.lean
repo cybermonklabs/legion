@@ -132,8 +132,13 @@ theorem moves_not_rule {s : State} {t : Task} (hm : SettleAttest.MovesOn s t) : 
   · exact h.2.2.2.2.2.2.1 hm.1.2.2.2.2
   · exact hm.2.1.2 h.2.2.2.2.1
 
-theorem rule_implements {s : State} {t : Task} (hr : Rejoins s t) : implements t = false := by
-  rcases hr with h | h | h <;> exact h.1
+theorem rule_running_source {s : State} {t : Task} (hr : Rejoins s t) :
+    implements t = false ∨ t.state = TaskRunning := by
+  rcases hr with h | h | h | h
+  · exact Or.inl h.1
+  · exact Or.inl h.1
+  · exact Or.inl h.1
+  · exact Or.inr h.1
 
 theorem rule_not_done {s : State} {t : Task} (hr : Rejoins s t) : isDone t = false := by
   rcases hr with h | h | h | h
@@ -271,9 +276,9 @@ theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm
   by_cases hr : Rejoins x.s (x.s.tasks.getD k default)
   · have hFT := rule_finish hk hr
     have hnm : ¬ SettleAttest.MovesOn x.s (x.s.tasks.getD k default) := fun h => moves_not_rule h hr
-    have hi : implements (c.s.tasks.getD k default) = false := by
+    have hi : implements (c.s.tasks.getD k default) = false ∨ (c.s.tasks.getD k default).state = TaskRunning := by
       rw [hck, hFT]
-      exact rule_implements hr
+      exact rule_running_source hr
     by_cases hok : (stepAt (x.s.tasks.getD k default) (rejoinPlace (x.s.tasks.getD k default))).2 = true
     · let carried := decide (RejoinsUnjoined x.s (x.s.tasks.getD k default))
       have hc' : c' = rejoinedFrom c k carried := (hs.1 hr).1 hok
@@ -530,9 +535,10 @@ theorem not_rejoined_id {x : Stepping} {k : Nat} (hN : (x.s.tasks.map (·.id)).N
   subst hjk
   exact hnr hr
 
-/-- Each task the pass rejoined or held after `c` implements nothing: the rule's clauses take only such a task. -/
-theorem claim_rej_implements {x c y : Stepping} {k : Nat} (hc : Claim x k c) (hy : Claim x x.s.tasks.length y) :
-    ∀ i, y.s.tasks.getD i default ≠ c.s.tasks.getD i default → implements (c.s.tasks.getD i default) = false := by
+/-- A task rejoined or held after `c` implements nothing, or was still running its listed retry. -/
+theorem claim_rej_running {x c y : Stepping} {k : Nat} (hc : Claim x k c) (hy : Claim x x.s.tasks.length y) :
+    ∀ i, y.s.tasks.getD i default ≠ c.s.tasks.getD i default →
+      implements (c.s.tasks.getD i default) = false ∨ (c.s.tasks.getD i default).state = TaskRunning := by
   intro i hne
   by_cases hi : i < x.s.tasks.length
   · rw [hc.2.1 i hi, hy.2.1 i hi, if_pos hi] at *
@@ -543,11 +549,11 @@ theorem claim_rej_implements {x c y : Stepping} {k : Nat} (hc : Claim x k c) (hy
       split at hne
       · rename_i hr
         rw [rule_finish hi hr.1]
-        exact rule_implements hr.1
+        exact rule_running_source hr.1
       · split at hne
         · rename_i hh
           rw [rule_finish hi hh.1]
-          exact rule_implements hh.1
+          exact rule_running_source hh.1
         · exact absurd rfl hne
   · exact absurd (by rw [getD_out (by rw [hy.1]; omega), getD_out (by rw [hc.1]; omega)]) hne
 
@@ -581,10 +587,22 @@ theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha
   -- A task the rule takes on the output, which the pass did not rejoin, is one the rule takes on `x`.
   have back : ¬ RuleRejoins x k → Rejoins y.s (x.s.tasks.getD k default) → Rejoins x.s (x.s.tasks.getD k default) :=
     fun hnr hr => by
-      rcases hr with hr | hr | hr
+      rcases hr with hr | hr | hr | hr
       · exact Rejoins.idle (idle_back hQy hr)
       · exact Rejoins.waiting (waiting_back hQy (not_rejoined_id hN hk hnr) hr)
       · exact Rejoins.unjoined (unjoined_back hQy (not_rejoined_id hN hk hnr) hr)
+      · let t := x.s.tasks.getD k default
+        have hF : Claim x 0 (finishAttested x) := by rw [← settleAt_zero]; exact claim_zero x
+        have hR := keeps_rej hF hQy
+        have hguards := listedRetry_rej hR t (stepAt t t.«at»).1.role
+          (by rw [hQy.2.2.2.1.runs, hF.2.2.2.1.runs])
+        have hComplete := completionInputs_rej_running hR (claim_rej_running hF hQy) t hr.implements t.«at»
+        rcases hr with ⟨hrun, hw, hj, hok, hretry, hcomp⟩
+        refine Rejoins.listed ⟨hrun, hw, ready_back hQy hj, hok, ?_, ?_⟩
+        · unfold ListedRetry at hretry ⊢
+          rw [hguards, finishAttested_retriesListedInput] at hretry
+          exact hretry
+        · rwa [hComplete, finishAttested_completionInputs] at hcomp
   refine ⟨fun hr => ⟨fun hok => ?_, fun _ => rfl⟩, fun hmv => ?_, fun _ _ => rfl⟩
   · show y = rejoinedFrom y k _
     cases hyv : aTaskVerifies y.s.tasks
@@ -685,7 +703,7 @@ theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha
           rw [← hq.1 hon] at h1
           refine h1.mono ?_ (hyK.runs.trans hck.2.2.2.1.runs.symm) (inputsDone_rej (keeps_rej hck hQy).1 _)
             (fun hd h => by
-              rw [← readStands_rej_done (keeps_rej hck hQy) (claim_rej_implements hck hQy) _ hd]; exact h)
+              rw [← readStands_rej_running (keeps_rej hck hQy) (claim_rej_running hck hQy) _ hd]; exact h)
           rw [hY]
           exact ext_settleAt x (Nat.succ_le_of_lt hk) (by rw [hlenF]; exact Nat.le_refl _)
         exact queue_noop hasked
