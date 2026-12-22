@@ -262,10 +262,13 @@ func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- rig.execute(row) }()
 	var fact pgx.Tx
+	giveUp := testwait.Context(t)
 	select {
 	case fact = <-held:
 	case err := <-done:
 		t.Fatalf("the row answered %v before the later version's fact held the lock", err)
+	case <-giveUp.Done():
+		t.Fatalf("neither the later version's fact held the lock nor the row answered by the end of testwait's span: %v", giveUp.Err())
 	}
 	testwait.Eventually(t, "the row's write to wait for the fact that holds the lock", func() bool {
 		var waiting int
@@ -279,7 +282,7 @@ func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 		t.Fatalf("commit the later version's fact: %v", err)
 	}
 
-	err = <-done
+	err = testwait.Receive(t, "the row's run after the fact committed", done)
 
 	holdsOnlyItsNeeds(t, rig)
 	if err != nil {
