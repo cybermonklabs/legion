@@ -474,6 +474,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Reason == "" {
 			return fmt.Errorf("check wake requires the reason it wakes the check")
 		}
+		if value.RecheckHold && (value.OpenedAt.IsZero() || !value.WakeAt.IsZero()) {
+			return fmt.Errorf("a check hold recheck must name its opening and no ordinary wake")
+		}
 	case CheckLook:
 		if value.Look <= 0 {
 			return fmt.Errorf("check look bound requires the look it bounds")
