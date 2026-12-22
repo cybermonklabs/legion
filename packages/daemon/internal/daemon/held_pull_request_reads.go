@@ -11,10 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 const heldPullRequestReadRetryCap = time.Hour
@@ -118,7 +117,7 @@ func (w *workflowRuntime) startTaskReads(ctx context.Context, tx pgx.Tx) (startT
 }
 
 // Restore rows for reports that were already held when this daemon started. The
-// handoff and the restore take the same fact lock so they cannot queue beside each other.
+// handoff and the restore hold the same exclusive project barrier, so they cannot queue twice.
 func (w *workflowRuntime) restoreHeldPullRequestReads(ctx context.Context, reads []startRead) error {
 	for _, read := range reads {
 		if !read.held {
@@ -133,10 +132,7 @@ func (w *workflowRuntime) restoreHeldPullRequestReads(ctx context.Context, reads
 
 func (w *workflowRuntime) enqueueHeldStartRead(ctx context.Context, key, task string) (bool, error) {
 	var queued bool
-	err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
+	err := store.TransactScoped(ctx, w.pool, "queue a held pull request read at startup", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := w.records.Issue(ctx, tx, key)
 		if err != nil || issue == nil {
 			return err

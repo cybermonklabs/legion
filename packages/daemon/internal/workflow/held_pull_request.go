@@ -69,7 +69,7 @@ func (e *Engine) heldPullRequestReadOn(ctx context.Context, tx pgx.Tx, s TaskSco
 }
 
 // EnqueueHeldPullRequestRead keeps one pending row for this report without resetting a retry.
-// Its callers hold intake.SerializeFacts across the check and insertion.
+// Its callers hold the exclusive project barrier across the check and insertion.
 func (e *Engine) EnqueueHeldPullRequestRead(ctx context.Context, tx pgx.Tx, issue string, payload record.HeldPullRequestRead) error {
 	row, err := record.NewOutboxRow(issue, payload, e.now())
 	if err != nil {

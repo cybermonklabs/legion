@@ -731,6 +731,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a held pull request read names its generation and commit; it names generation %d and %q",
 				value.Generation, value.Commit)
 		}
+	case StackedCarryRead:
+		if value.Repo == "" || value.Branch == "" || value.Base == "" || value.After.IsZero() || value.Commit == "" || value.Number < 1 || value.Head == "" {
+			return fmt.Errorf("a stacked carry read names the repository, the wait's pull request branch, base and time, the waiting merge's commit, and the pull request that merged and its head; it names %q, %q on %q at %v, %q, #%d and %q",
+				value.Repo, value.Branch, value.Base, value.After, value.Commit, value.Number, value.Head)
+		}
 	default:
 		return fmt.Errorf("unknown outbox payload %T", payload)
 	}
@@ -850,13 +855,18 @@ func namedClaim(named claim.Token, issue string) error {
 	return nil
 }
 
+// superviseOps is every supervise operation a row may carry (SuperviseOp), the one list of them.
+var superviseOps = []SuperviseOp{"start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop"}
+
+// SuperviseOps is every supervise operation a row may carry, in a fixed order: a reader that must
+// decide each of them walks this list rather than one of its own, which a new operation would
+// leave short.
+func SuperviseOps() []SuperviseOp {
+	return slices.Clone(superviseOps)
+}
+
 func validSuperviseOp(op SuperviseOp) bool {
-	switch op {
-	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(superviseOps, op)
 }
 
 // validWakeKind says whether kind is one of the pods wake kinds a resume records, the one
