@@ -469,6 +469,40 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			}
 		})
 	}
+	t.Run("AuxiliaryRead", func(t *testing.T) {
+		for _, c := range []struct {
+			name string
+			read *workflow.AuxiliaryRead
+		}{
+			{"absent", nil},
+			{"nil inputs", &workflow.AuxiliaryRead{Head: "ht"}},
+			{"empty inputs", &workflow.AuxiliaryRead{Head: "ht", Inputs: []workflow.Input{}}},
+			{"with inputs", &workflow.AuxiliaryRead{Head: "ht", Inputs: []workflow.Input{{Key: "b", Head: "hb"}}}},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindRun, []workflow.Run{{AuxiliaryRead: c.read}},
+					leancopy.PutRun, leancopy.GetRun, leancopy.MarkRun); err != nil {
+					t.Errorf("Run: %v", err)
+				}
+				if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindOwe, []workflow.Owe{{AuxiliaryRead: c.read}},
+					leancopy.PutOwe, leancopy.GetOwe, leancopy.MarkOwe); err != nil {
+					t.Errorf("Owe: %v", err)
+				}
+			})
+		}
+		t.Run("empty head is refused", func(t *testing.T) {
+			read := &workflow.AuxiliaryRead{}
+			var run, owe leancodec.Writer
+			leancopy.PutRun(&run, workflow.Run{AuxiliaryRead: read})
+			leancopy.PutOwe(&owe, workflow.Owe{AuxiliaryRead: read})
+			if _, err := leancopy.Copy.RoundTrip(leancopy.KindRun, run.Bytes()); err == nil {
+				t.Error("Run accepted a present auxiliary read with an empty head")
+			}
+			if _, err := leancopy.Copy.RoundTrip(leancopy.KindOwe, owe.Bytes()); err == nil {
+				t.Error("Owe accepted a present auxiliary read with an empty head")
+			}
+		})
+	})
 	t.Run("Load", func(t *testing.T) {
 		t.Parallel()
 		for i, s := range codecValues((*codecGen).state) {
