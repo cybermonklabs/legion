@@ -1,0 +1,38 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addValues": {
+        "holdReason": [
+          "plan-sinks"
+        ]
+      }
+    },
+    {
+      "answer": "state",
+      "addValues": {
+        "issues.*.holdReason": [
+          "plan-sinks"
+        ]
+      }
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "issues.*.holdReason",
+      "values": [
+        "plan-sinks"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "holdReason",
+      "values": [
+        "plan-sinks"
+      ]
+    }
+  ]
+}

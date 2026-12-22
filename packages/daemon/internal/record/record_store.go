@@ -794,6 +794,14 @@ type Store interface {
 	PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
 	SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string, id int64) (*SubmittedReview, error)
 	SubmittedReviewsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]SubmittedReview, error)
+	// AdmitCloseComment, ReattemptCloseComment, RecordCloseComment and ClearCloseCommentAttempt are
+	// the comments a close of task pull requests writes (CloseComment, close_comments): the close
+	// admits a comment's key before it sends it, and a run after a send whose outcome is not known
+	// reads the pull request's comments for the row's marker before it sends again.
+	AdmitCloseComment(ctx context.Context, tx pgx.Tx, c CloseComment, now time.Time) (CloseCommentAdmission, error)
+	ReattemptCloseComment(ctx context.Context, tx pgx.Tx, key string, attempted, now time.Time) (time.Time, bool, error)
+	RecordCloseComment(ctx context.Context, tx pgx.Tx, key string, commentID int64, now time.Time) error
+	ClearCloseCommentAttempt(ctx context.Context, tx pgx.Tx, key string, attempted time.Time) error
 	// IssueClaims is every stored claim of issue in project (the claims' project token), in any
 	// state, with its stored role, ordered by token: what a walk over every claim of an issue
 	// reads (workflow's claimTargets), so each row it writes names one stored claim.
@@ -1060,6 +1068,11 @@ type Store interface {
 	TakeSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (SignOffTaken, error)
 	// UnprovedSignOffs counts unfinished issues of project with an unproved sign-off.
 	UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error)
+	// QueueOpenAttestations queues the write onto Dispatch of each attestation an open issue of
+	// project holds at its current generation that no queued row already writes, and answers how
+	// many it queued (Postgres.QueueOpenAttestations): the boot's send of what an earlier release
+	// wrote and queued no row of.
+	QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error)
 	// OpenStep is the open run of a step of issue at generation, of task where task is not "",
 	// whose start wrote the latest moment, of the several an issue can have open (Postgres.OpenStep),
 	// and the zero StepEntry where none is open.
@@ -1483,13 +1496,6 @@ type Store interface {
 	// it left the issue's claim, and its only writer. A key with no record writes nothing and is
 	// no error, since the release runs for an issue the daemon may not record.
 	RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, left *ClaimLeft) error
-	// MarkBranchStarted records generation as the newest generation of issue whose start of the
-	// working copy at the issue's branch has run (Issue.BranchStartedGeneration), its only writer:
-	// the supervisor marks it once the shim has started the working copy there, before the task
-	// reaches the agent. It only raises the mark — a generation at or below the recorded one
-	// writes nothing — so a late write of an earlier generation's start never lowers it, and a
-	// key with no record matches no row and writes nothing.
-	MarkBranchStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// OpenTreeLifecycle binds an admission fact's root start rows to one durable tree epoch before
 	// the fact commits. A reserved cleanup returns treelifecycle.ErrCleanupReserved without
 	// admitting work.
@@ -1633,6 +1639,9 @@ type Store interface {
 	TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error)
 	// TaskAttestationReadQueued fences a computed read to one step entry as well as its join.
 	TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskBranch) (bool, error)
+	// ForwardMergeReadQueued says whether the outbox still holds the forward_merge_read row of issue
+	// whose observation is id, whatever its lease or its next_at: that read has not finished.
+	ForwardMergeReadQueued(ctx context.Context, tx pgx.Tx, issue, id string) (bool, error)
 	// StepStopQueued says whether the outbox still holds a supervise row of issue whose op is
 	// step_stop, queued before the row before, whatever its lease or its next_at: the process of a
 	// stopped task's step may still run.
@@ -1662,16 +1671,14 @@ type Store interface {
 	// running is not listed. Issue "" is every issue of project.
 	HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error)
 	// StartsWaitingForPodSince is, for each issue of project, the starts whose row waits because the
-	// issue's pod was built without the slot its claim runs in or the role of its step, or, for a
-	// start on a task's own branch, by a daemon whose shim cannot adopt that branch
-	// (pods.StartWaitsForPodSQL), one for each role, claim and task branch ("" for none) and in the
-	// order of its oldest row, each with the claim it acts on (SuperviseRequest.ClaimOf: the claim its
-	// row names, else the role's own), the slot that claim runs in (claim.Token.Slot), its branch, and
-	// when its wait began: the oldest awaits_pod_since of its rows that wait, the moment by the
-	// daemon's clock that the first try of the wait ended (RetryOutbox). It is the daemon's one read
-	// of the starts that wait: the served state names each by its claim, and the walk and a launch
-	// ask the pod for its slot and whether it can adopt the branch. A role, an issue or a named claim
-	// no token spells fails the read, a fault of the record.
+	// issue's pod was built without the slot its claim runs in or the role of its step
+	// (pods.StartWaitsForPodSQL), one for each role and claim and in the order of its oldest row,
+	// each with the claim it acts on (SuperviseRequest.ClaimOf: the claim its row names, else the
+	// role's own), the slot that claim runs in (claim.Token.Slot), and when its wait began: the
+	// oldest awaits_pod_since of its rows that wait, the moment by the daemon's clock that the first
+	// try of the wait ended (RetryOutbox). It is the daemon's one read of the starts that wait: the
+	// served state names each by its claim, and the walk and a launch ask the pod for its slot. A
+	// role, an issue or a named claim no token spells fails the read, a fault of the record.
 	StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error)
 	// OpenIntakeGiveUps is what the state shows of project's open give-ups: each consumer's count
 	// and newest stream sequence, and the newest records, at most newest, without their headers
