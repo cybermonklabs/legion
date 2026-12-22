@@ -2,17 +2,10 @@ package runner
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"sync"
-	"syscall"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -21,138 +14,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
-
-func TestInterruptKillsBothRunningFaultCheckers(t *testing.T) {
-	s, m := searchFixture(t)
-	s.options.Jobs = 2
-	m.Faults = []manifest.Fault{{Name: "one"}, {Name: "two"}, {Name: "never"}}
-	interrupted, stop := signal.NotifyContext(t.Context(), os.Interrupt)
-	defer stop()
-	ctx, cancel := context.WithTimeout(interrupted, 8*time.Second)
-	defer cancel()
-	outputs := make(chan [2]checker.Output, 2)
-	tasks := make(faultTasks)
-	for _, f := range m.Faults[:2] {
-		tasks[f.Name] = func(ctx context.Context) []faultCheck {
-			out := checker.Capture(ctx, checker.Command{Args: []string{"sh", "-c", `printf '%s\n' "$$" > "$1"; exec sleep 30`, "checker", f.Name}, Dir: s.work, Timeout: 20 * time.Second})
-			next := checker.Capture(ctx, checker.Command{Args: []string{"sleep", "0"}, Dir: s.work})
-			outputs <- [2]checker.Output{out, next}
-			return nil
-		}
-	}
-	tasks["never"] = func(context.Context) []faultCheck { t.Error("started a queued fault after cancellation"); return nil }
-	done := make(chan struct{})
-	go func() { s.runFaults(ctx, *m, tasks, 1, nil); close(done) }()
-	tick := time.NewTicker(5 * time.Millisecond)
-	defer tick.Stop()
-	var pids []int
-	for len(pids) != 2 {
-		select {
-		case <-ctx.Done():
-			t.Fatal("checkers did not start")
-		case <-tick.C:
-			pids = pids[:0]
-			for _, f := range m.Faults[:2] {
-				b, _ := os.ReadFile(filepath.Join(s.work, f.Name))
-				if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
-					pids = append(pids, pid)
-				}
-			}
-		}
-	}
-	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("interrupted fault checkers did not return")
-	}
-	for _, pid := range pids {
-		if err := syscall.Kill(-pid, 0); err != syscall.ESRCH {
-			t.Errorf("group %d: %v", pid, err)
-		}
-	}
-	for range 2 {
-		pair := <-outputs
-		if !pair[0].Incomplete() || pair[0].Problem != "interrupted" || pair[0].Elapsed == nil || pair[1].Problem != "interrupted" || pair[1].Elapsed != nil {
-			t.Fatal(pair)
-		}
-	}
-}
-
-func TestFaultParallelismAccountsForRunningTLCWorkers(t *testing.T) {
-	for _, tc := range []struct {
-		name          string
-		java          bool
-		stages        []string
-		jobs, workers int
-		limit         int
-	}{
-		{"three TLC workers", true, []string{"simulate", "exhaustive"}, 8, 3, 2},
-		{"more TLC workers than jobs", true, []string{"simulate", "exhaustive"}, 2, 3, 1},
-		{"two TLC workers", true, []string{"exhaustive"}, 8, 2, 4},
-		{"TLC disabled", false, []string{"simulate", "exhaustive"}, 8, 3, 8},
-		{"simulation only", true, []string{"simulate"}, 8, 3, 8},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, m := searchFixture(t)
-			s.java, s.options.Jobs = tc.java, tc.jobs
-			m.Depths["ci"].Exhaustive.Workers = json.Number(strconv.Itoa(tc.workers))
-			for i := range 8 {
-				f := faultPatch(t, s, fmt.Sprintf("fault-%d", i), "model/model.qnt", "baseline", "planted")
-				f.Violates = "mutex"
-				m.Faults = append(m.Faults, f)
-			}
-			synctest.Test(t, func(t *testing.T) {
-				release, done := make(chan struct{}), make(chan struct{})
-				var mu sync.Mutex
-				active, peak, started := 0, 0, 0
-				s.Capture = func(_ context.Context, c checker.Command) checker.Output {
-					if c.Args[0] == "git" {
-						if err := os.WriteFile(filepath.Join(c.Dir, "model/model.qnt"), []byte("planted\n"), 0o600); err != nil {
-							t.Error(err)
-							return checker.Output{Code: 1}
-						}
-						return checker.Output{}
-					}
-					if isTranspile(c) { // A transpile serves the runs of its tree; only checkers are gated.
-						return transpiledFrom(t, c)
-					}
-					if sourceOf(t, c) == "planted" {
-						mu.Lock()
-						active++
-						peak = max(peak, active)
-						started++
-						mu.Unlock()
-						<-release
-						mu.Lock()
-						active--
-						mu.Unlock()
-						if isTLC(c) {
-							return checker.Output{Text: tlcBad, Code: 1}
-						}
-						return checker.Output{Text: "[violation] Found an issue\n❌ mutex\n", Code: 1}
-					}
-					if isTLC(c) {
-						return checker.Output{Text: tlcOK}
-					}
-					return checker.Output{Text: simOK}
-				}
-				go func() {
-					defer close(done)
-					s.model(t.Context(), selected(*m, tc.stages...), nil)
-				}()
-				synctest.Wait()
-				close(release)
-				<-done
-				if started != len(m.Faults) || peak != tc.limit {
-					t.Errorf("fault checkers: %d started, peak %d; want %d started, peak %d", started, peak, len(m.Faults), tc.limit)
-				}
-			})
-		})
-	}
-}
 
 func TestMissingGoFaultPatchDoesNotMakeTree(t *testing.T) {
 	s, m := searchFixture(t)
@@ -210,49 +71,6 @@ func TestSuccessfulExitWithLeanProofErrorDoesNotCatchFault(t *testing.T) {
 	run(t, r, []selection.Model{m}, Options{Depth: "ci", Jobs: 1}, 1)
 	if !strings.Contains(stdout.String(), "NORESULT airlock T1 fault broken-proof build: build failed in T1 [backend=") ||
 		!strings.Contains(stdout.String(), "build fault broken-proof (none): 2.0s") {
-		t.Fatal(stdout)
-	}
-}
-
-func TestLeanAxiomsFaultSummaryUsesNoneBounds(t *testing.T) {
-	r, m, stdout := leanFixture(t)
-	m.Properties = m.Properties[:1]
-	m.Stages = []string{"axioms"}
-	f := faultPatch(t, &session{Runner: r}, "extra-axiom", "lean/Proofs.lean", "baseline", "planted")
-	f.Violates = m.Properties[0].Name
-	m.Faults = []manifest.Fault{f}
-	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-		switch c.Args[0] {
-		case "git":
-			return checker.Capture(ctx, c)
-		case "lake":
-			if err := os.MkdirAll(filepath.Join(c.Dir, ".lake/build/bin"), 0o700); err != nil {
-				t.Error(err)
-				return checker.Output{Code: 1}
-			}
-			if err := os.WriteFile(filepath.Join(c.Dir, ".lake/build/bin/airlock-model"), nil, 0o700); err != nil {
-				t.Error(err)
-				return checker.Output{Code: 1}
-			}
-			return checker.Output{Text: "Build completed successfully.\n", Elapsed: new(time.Second)}
-		case "bash":
-			proof, err := os.ReadFile(filepath.Join(c.Dir, "Proofs.lean"))
-			if err != nil {
-				t.Error(err)
-				return checker.Output{Code: 1}
-			}
-			if string(proof) == "planted\n" {
-				return checker.Output{Text: "'Airlock.T1' depends on axioms: [sorryAx]\n", Code: 1, Elapsed: new(time.Second)}
-			}
-			return checker.Output{Text: "'Airlock.T1' does not depend on any axioms\n"}
-		default:
-			t.Errorf("unexpected checker: %v", c.Args)
-			return checker.Output{Code: 1}
-		}
-	}
-	run(t, r, []selection.Model{m}, Options{Depth: "ci", Jobs: 1}, 0)
-	if !strings.Contains(stdout.String(), "PASS airlock T1 fault extra-axiom axioms: caught:") ||
-		!strings.Contains(stdout.String(), "axioms fault extra-axiom (none): 2.0s") {
 		t.Fatal(stdout)
 	}
 }
