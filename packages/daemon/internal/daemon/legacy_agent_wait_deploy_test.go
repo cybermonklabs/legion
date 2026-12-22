@@ -43,8 +43,10 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
-		// The current record writer needs start_fresh to seed the pre-conversion rows.
-		if migration.Version >= legacyAgentWaitsMigration && !strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
+		// The current record writer needs start_fresh and the columns of an existing pull request's
+		// work to seed the pre-conversion rows.
+		if migration.Version >= legacyAgentWaitsMigration && !strings.HasSuffix(migration.Name, "_start_fresh.up.sql") &&
+			!strings.HasSuffix(migration.Name, "_existing_pull_request_work.up.sql") {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
