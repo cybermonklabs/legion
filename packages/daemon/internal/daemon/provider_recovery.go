@@ -67,7 +67,7 @@ func (w *workflowRuntime) decideProviderRecovery(ctx context.Context, tx pgx.Tx,
 	if err != nil {
 		return err
 	}
-	hold := record.RecoveryHeld(*issue, members)
+	hold := record.RecoveryHeld(*issue, members, record.RecoveryStops{})
 	if hold.MissingRoot != "" {
 		w.recoveryRootMissing(issue.Key, hold.MissingRoot)
 	}
@@ -136,7 +136,7 @@ func (w *workflowRuntime) providerRecoveryNotice(ctx context.Context, tx pgx.Tx,
 	if err != nil || !queued {
 		return err
 	}
-	return w.records.MarkRecoveryControllerNotice(ctx, tx, c.Token, at)
+	return w.records.MarkProviderOutageTold(ctx, tx, c.Token, at)
 }
 
 func providerRecoveryReason(reason string, mark record.RecoveryMark) string {

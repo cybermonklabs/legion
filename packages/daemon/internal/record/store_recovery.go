@@ -86,7 +86,7 @@ func recoveryWrite(token claim.Token, c RecoveryCase, step int, act string, rows
 
 func (s *Postgres) SpendRecovery(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase, at time.Time) (bool, error) {
 	tag, err := tx.Exec(ctx, `update recoveries set outcome = 'spent', ended_at = $3
-		where claim = $1 and recovery = $2 and outcome <> 'spent'`, string(token), string(c), at)
+		where claim = $1 and recovery = $2 and step > 0 and outcome <> 'spent'`, string(token), string(c), at)
 	if err != nil {
 		return false, fmt.Errorf("spend %s recovery of %s: %w", c, token, err)
 	}
@@ -107,9 +107,10 @@ func (s *Postgres) ProviderOutageTold(ctx context.Context, tx pgx.Tx, project st
 	return told, nil
 }
 
-// MarkRecoveryControllerNotice records only the notice. A claim may have
-// reported an outage before it was eligible to run its first recovery step.
-func (s *Postgres) MarkRecoveryControllerNotice(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) error {
+// MarkProviderOutageTold records a controller notice that was actually queued.
+// A step-zero receipt does not advance the ladder if a legacy provider notice
+// reported an outage before the first recovery step.
+func (s *Postgres) MarkProviderOutageTold(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) error {
 	_, err := tx.Exec(ctx, `insert into recoveries (claim, recovery, step, op, outcome, queued_at, told_at)
 		values ($1, 'provider-errors', 0, '', '', $2, $2)
 		on conflict (claim, recovery) do update set told_at = excluded.told_at`, string(token), at)

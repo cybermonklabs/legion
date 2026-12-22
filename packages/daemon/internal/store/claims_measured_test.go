@@ -1593,11 +1593,11 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 }
 
 func measureWithStore(ctx context.Context, meter *pgplan.Meter, pool *Pool, statement *pgplan.Statement, form pgplan.Form, settings map[string]string) (pgplan.Measurement, error) {
-	conn, unmark, err := pool.acquire(ctx)
+	conn, release, err := pool.PG().Acquire(ctx)
 	if err != nil {
 		return pgplan.Measurement{}, err
 	}
-	defer func() { conn.Release(); unmark() }()
+	defer func() { conn.Release(); release() }()
 	return meter.MeasureWithConn(ctx, conn, statement, form, settings)
 }
 

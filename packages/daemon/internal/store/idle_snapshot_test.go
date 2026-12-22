@@ -254,10 +254,11 @@ func TestTheFirstViewOfAReleaseIsOneReadOnlySnapshot(t *testing.T) {
 	ctx := context.Background()
 	st := idleReleaseStore(t)
 	trace := &snapshotInterleave{connConfig: st.pool.Config().ConnConfig.Copy()}
-	traced, err := OpenTraced(ctx, st.pool.Config().ConnString(), trace)
+	traced, err := OpenGated(ctx, st.pool.Config().ConnString(), pg.Gate{}, trace)
 	if err != nil {
 		t.Fatal(err)
 	}
+	traced.Pool().UseProject(st.Pool().Project())
 	t.Cleanup(traced.Close)
 	var seen pods.IdleView
 	if _, err := traced.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {

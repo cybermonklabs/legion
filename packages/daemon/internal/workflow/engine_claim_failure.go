@@ -297,7 +297,7 @@ func (e *Engine) workerRecoveryHold(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return record.RecoveryHold{}, err
 	}
-	hold := record.RecoveryHeldWithStops(issue, members, e.cfg.RecoveryStops)
+	hold := record.RecoveryHeld(issue, members, e.cfg.RecoveryStops)
 	if hold.MissingRoot != "" && e.cfg.RecoveryRootMissing != nil {
 		e.cfg.RecoveryRootMissing(issue.Key, hold.MissingRoot)
 	}

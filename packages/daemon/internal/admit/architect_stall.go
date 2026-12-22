@@ -276,7 +276,7 @@ func (a *Admission) architectStallDue(ctx context.Context, tx pgx.Tx, stall *arc
 	if err != nil {
 		return architectStallDecision{}, err
 	}
-	hold := record.RecoveryHeld(stall.root, members)
+	hold := record.RecoveryHeld(stall.root, members, record.RecoveryStops{})
 	if hold.MissingRoot != "" && a.recoveryRootMissing != nil {
 		a.recoveryRootMissing(stall.root.Key, hold.MissingRoot)
 	}

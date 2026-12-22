@@ -237,13 +237,11 @@ func TestRecoveryHeldReadsTheIssueTheRootAndBacklogBetween(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			check := RecoveryHeld
+			var stops RecoveryStops
 			if tc.stops != nil {
-				check = func(issue Issue, members []Issue) RecoveryHold {
-					return RecoveryHeldWithStops(issue, members, *tc.stops)
-				}
+				stops = *tc.stops
 			}
-			got := check(tc.issue, tc.members)
+			got := RecoveryHeld(tc.issue, tc.members, stops)
 			if (got.Reason != "") != tc.wantHeld {
 				t.Errorf("RecoveryHeld(%s).Reason = %q, want a reason: %t", tc.issue.Key, got.Reason, tc.wantHeld)
 			}

@@ -174,13 +174,8 @@ func (stops RecoveryStops) stopReason(issue *Issue) string {
 	return ""
 }
 
-// RecoveryHeld checks for a stop without external stop decisions.
-func RecoveryHeld(issue Issue, members []Issue) RecoveryHold {
-	return RecoveryHeldWithStops(issue, members, RecoveryStops{})
-}
-
-// RecoveryHeldWithStops checks supplied stops and the subject's own terminal work.
-func RecoveryHeldWithStops(issue Issue, members []Issue, stops RecoveryStops) RecoveryHold {
+// RecoveryHeld checks supplied stops and the subject's own terminal work.
+func RecoveryHeld(issue Issue, members []Issue, stops RecoveryStops) RecoveryHold {
 	var hold RecoveryHold
 	if reason := stops.stopReason(&issue); reason != "" {
 		hold.Reason = "the issue is " + reason

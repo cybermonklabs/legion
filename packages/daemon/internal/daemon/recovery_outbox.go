@@ -203,7 +203,7 @@ func (r *outbox) recoveryHold(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil {
 		return "", err
 	}
-	hold := record.RecoveryHeld(issue, members)
+	hold := record.RecoveryHeld(issue, members, record.RecoveryStops{})
 	if hold.MissingRoot != "" && r.recoveryRootMissing != nil {
 		r.recoveryRootMissing(issue.Key, hold.MissingRoot)
 	}

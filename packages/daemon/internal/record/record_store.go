@@ -773,9 +773,9 @@ type Store interface {
 	// ProviderOutageTold reports whether another claim of the project has at least
 	// six consecutive provider errors and a provider-errors mark with ToldAt set.
 	ProviderOutageTold(ctx context.Context, tx pgx.Tx, project string, except claim.Token) (bool, error)
-	// MarkRecoveryControllerNotice records a queued provider-errors controller
-	// notice in the caller's transaction. It does not advance a recovery step.
-	MarkRecoveryControllerNotice(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) error
+	// MarkProviderOutageTold sets a receipt for a controller notice queued in the
+	// caller's transaction. It does not advance a recovery step.
+	MarkProviderOutageTold(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) error
 	// ArchitectStallsUntold says whether any of stalls holds no mark yet, which is whether the
 	// pass TellArchitectsStalled is called from would tell the controller anything. It writes
 	// nothing, so the entry sweep's gate asks it in its read-only transaction (admit's

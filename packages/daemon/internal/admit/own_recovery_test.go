@@ -88,7 +88,7 @@ func TestTheDaemonRunsItsOwnRecovery(t *testing.T) {
 	}{
 		{name: "failed architect", state: supervise.StateFailed},
 		{name: "failed architect with untaken work", state: supervise.StateFailed, pending: true},
-		{name: "queued architect whose start failed and backed off", state: supervise.StateQueued, pending: true, backoff: true},
+		{name: "a queued claim cannot be reached and took nothing", state: supervise.StateQueued, pending: true, backoff: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := architectWakeRoot(root)

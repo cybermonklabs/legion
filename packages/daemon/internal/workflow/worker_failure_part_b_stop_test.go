@@ -34,7 +34,7 @@ func TestTheDaemonRunsItsOwnRecoveryPartBStops(t *testing.T) {
 		fresh bool
 	}{
 		{name: "no Part B stop", fresh: true},
-		{name: "an ancestor outside the local tree in backlog", stops: record.RecoveryStops{
+		{name: "an above-root ancestor is in backlog", stops: record.RecoveryStops{
 			Backlog: func(member record.Issue) (bool, bool) {
 				if member.Key != root || member.Parent == nil || *member.Parent != external.Key {
 					return false, false
@@ -42,7 +42,7 @@ func TestTheDaemonRunsItsOwnRecoveryPartBStops(t *testing.T) {
 				return external.Status == "backlog", true
 			},
 		}},
-		{name: "a middle issue whose legion label was removed", stops: record.RecoveryStops{
+		{name: "a middle ancestor lost the legion label", stops: record.RecoveryStops{
 			Label: func(member record.Issue) (bool, bool) {
 				if member.Key != beforeRemoval.Key {
 					return false, false
