@@ -1248,7 +1248,7 @@ async function expectRateScopesClean(what: string): Promise<string[]> {
 
 /** A Dispatch process's shared LISTEN connection (`dispatch-listener <process id>`,
  *  packages/envoy/internal/dispatch/docs/room_sync.go), its backend, and whether its LISTEN stands:
- *  the connection is named before it listens (store.Pool.Dedicated), so a named backend whose last
+ *  the connection is named before it listens (store.Dedicated), so a named backend whose last
  *  statement is neither the LISTEN nor the idle ping after it (pglisten.Listener) hears nothing yet. */
 interface ListenerBackend {
   readonly name: string;
@@ -1276,7 +1276,7 @@ async function listenerBackends(): Promise<ListenerBackend[]> {
 
 /** Ends `target`'s shared LISTEN connection and holds its redial off until `reconnect`, while
  *  `connected`, the other process's, stays up. A process names its listener connection only once
- *  logged in (store.Pool.Dedicated), so the hold is an `on login` event trigger on each login that
+ *  logged in (store.Dedicated), so the hold is an `on login` event trigger on each login that
  *  carries no `dispatch-` name yet: it waits on an advisory lock this worker's psql session holds.
  *  The trigger's own lock_timeout bounds a login the row never lets through. */
 async function disconnectListener(
