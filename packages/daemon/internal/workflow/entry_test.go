@@ -299,7 +299,7 @@ func TestTheEntryCarriesWhetherTheMoveThatRaisedItMovedBack(t *testing.T) {
 	// The implementer's completion moves the issue forward into testing. The entry that start
 	// raises is of no move back, and says so above the reading the tester's entry stood at.
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleImplementer,
-		Claim: implementer, Commit: "fix-1", HandoffRecord: "implement-1", HandoffVersion: 1})
+		Claim: implementer, Commit: "head", HandoffRecord: "implement-1", HandoffVersion: 1})
 
 	assertPhase(t, pool, phase.Testing)
 	if run := entryRunOf(t, pool, claim.RoleTester); run.Entry.Entry != seededEntry+1 || run.Entry.MovedBack {
