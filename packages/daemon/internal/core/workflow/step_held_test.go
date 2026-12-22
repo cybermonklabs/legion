@@ -450,6 +450,52 @@ func TestAHeldIssueFinalTakeKeepsItsWitness(t *testing.T) {
 	}
 }
 
+func TestAnOnMainTaskCannotReturnAfterAnAttestedOpenPullPass(t *testing.T) {
+	t.Parallel()
+	open := heldPullRequest("h2")
+	for _, attests := range []bool{false, true} {
+		start := held()
+		start.Attests = attests
+		a := &start.Tasks[0]
+		a.Line = append(a.Line[:2:2], a.Line[5])
+		a.AttestationTargets = []string{}
+		a.PassedHead, a.PassedHeadOnMain = "h0", true
+		// Give the gate a valid read at the held implementation's head, compared against no inputs.
+		a.JoinedHead = open.Head
+		a.JoinedInputs = []Input{{Key: "head:a", Head: open.Head}}
+		a.ReadComparedKnown = true
+		a.PullRepo, a.PullNumber, a.PullState, a.PullHead = open.Repo, open.Number, open.State, open.Head
+		a.DepartingPull.Known = true
+		withoutAncestry := clone(start)
+		withoutAncestry.Tasks[0].PassedHeadOnMain = false
+		if ready, _ := MergeGateJudgement(withoutAncestry, a.ID); !ready {
+			t.Fatal("the fixture's recorded own-head read must satisfy the merge gate without ancestry")
+		}
+		if !onMain(*a) || !implements(*a) {
+			t.Fatal("the probe must start with an implementing task whose old passed head is on main")
+		}
+
+		atMerge, effects := Step(start, pullRequestAt(300, open, true))
+		if a := atMerge.Tasks[0]; a.At != 3 || a.State != TaskRunning || a.Wait != "" {
+			t.Fatalf("attests=%t: held pass did not reach its merge: task=%+v effects=%v",
+				attests, a, effectKinds(effects))
+		}
+		back, effects := Step(atMerge, NewBackward(400, Backward{Task: "a", Role: Merger,
+			To: Implementing, ReturnTo: 2, By: cMerger, Reason: "redo"}))
+		if !attests {
+			if a := back.Tasks[0]; a.At != 3 || a.Pass != start.Tasks[0].Pass || len(effects) != 1 ||
+				effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "BACKWARD_REFUSED" {
+				t.Fatalf("non-attesting control allowed a return despite retaining ancestry: task=%+v effects=%+v", a, effects)
+			}
+			continue
+		}
+		if a := back.Tasks[0]; a.At != 3 || a.Pass != start.Tasks[0].Pass {
+			t.Errorf("attesting plan returned a task whose work was on main: task=%+v effects=%v; want place 3 and Pass %d",
+				a, effectKinds(effects), start.Tasks[0].Pass)
+		}
+	}
+}
+
 // heldPullRequest is task a's pull request #42, open at head on the issue's own branch, whose
 // working copy is the issue's.
 func heldPullRequest(head string) PullRequest {
