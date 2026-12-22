@@ -302,6 +302,23 @@ func TestTakeoverKeepingTheParentRequiresTheReceivingRootArchitect(t *testing.T)
 		return r.st.Pool().QueryRow(t.Context(), `select tree, parent from issues where key = $1`, source).
 			Scan(&gotTree, &gotParent) == nil && gotTree == source && gotParent == parent
 	})
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "Dispatch to show the message the reparent queued", func() bool {
+		path := "/api/v1/issues/" + source
+		var events []scratchEvent
+		if r.personRead(path+"/events?limit=200", &events) != nil {
+			return false
+		}
+		for _, event := range events {
+			if event.Type != "message.created" || !strings.Contains(string(event.Payload), "is now a child of "+parent+" in Dispatch") {
+				continue
+			}
+			var shown struct {
+				LastSeq int64 `json:"last_seq"`
+			}
+			return r.personRead(path, &shown) == nil && shown.LastSeq >= event.Seq
+		}
+		return false
+	})
 	if sub.tree != root || sub.issue == root {
 		t.Fatalf("the taker is not a sub-architect of %s: claim %s, issue %s, tree %s", root, sub.token, sub.issue, sub.tree)
 	}
@@ -403,10 +420,12 @@ func TestTakenOverOwnerRetroStartsInAFreshSession(t *testing.T) {
 	})
 	r.openGate(phase.Implementing)
 	r.walkOn(func() bool { return r.took("finish", phase.Testing) == 1 })
+	var acceptanceID string
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the merge task's acceptance to reach the original owner", func() bool {
 		var session string
-		return r.st.Pool().QueryRow(t.Context(), `select owner_told_session from step_starts where issue = $1 and task = 'finish'
-			and kind = 'step' and place = 2 and run = 'open'`, source).Scan(&session) == nil && session == manager.session
+		return r.st.Pool().QueryRow(t.Context(), `select owner_told_session, record->>'id' from step_starts where issue = $1 and task = 'finish'
+			and kind = 'step' and place = 2 and run = 'open'`, source).Scan(&session, &acceptanceID) == nil &&
+			session == manager.session && acceptanceID != ""
 	})
 	awaitAppliedNeedsReview(r, source)
 
@@ -420,19 +439,21 @@ func TestTakenOverOwnerRetroStartsInAFreshSession(t *testing.T) {
 	if held, found, err := r.st.ReadClaim(t.Context(), manager.token); err != nil || !found || held.Session != manager.session {
 		t.Fatalf("the old session ended before its acceptance closed: %+v (found=%t err=%v)", held, found, err)
 	}
-	// Keep the committed order even if the outbox finishes both rows before sign_off returns.
+	// The attestation read can delay the retro, but closing the acceptance queues its end record
+	// after the old session's end. The later tree join cannot satisfy that ordering.
 	if _, err := r.st.Pool().Exec(t.Context(), `
-		create table test_owner_retro_outbox (id bigint primary key, issue text, op text, session text);
+		create table test_owner_retro_outbox (id bigint primary key, issue text, kind text, payload jsonb);
 		create function record_owner_retro_outbox() returns trigger language plpgsql as $$
 		begin
-			insert into test_owner_retro_outbox values (new.id, new.issue, new.payload->>'op', new.payload->>'session');
+			insert into test_owner_retro_outbox values (new.id, new.issue, new.kind, new.payload);
 			return new;
 		end $$;
 		create trigger record_owner_retro_outbox after insert on outbox for each row
-		when (new.kind = 'supervise' and (new.payload->>'op' in ('suspend_session', 'forget_session')
-			or (new.payload->>'op' = 'start' and new.payload ? 'retroRun')))
+		when ((new.kind = 'supervise' and (new.payload->>'op' in ('suspend_session', 'forget_session')
+			or (new.payload->>'op' = 'start' and (new.payload->>'phase' = 'retro' or new.payload ? 'retroRun'))))
+			or (new.kind = 'step_record' and new.payload ? 'ended_at'))
 		execute function record_owner_retro_outbox()`); err != nil {
-		t.Fatalf("record the order of the forget and retro start: %v", err)
+		t.Fatalf("record the order of the acceptance end, forget, and retro start: %v", err)
 	}
 
 	logMark := len(r.logs.String())
@@ -442,14 +463,24 @@ func TestTakenOverOwnerRetroStartsInAFreshSession(t *testing.T) {
 	}, false); status != http.StatusOK {
 		t.Fatalf("the managing owner's sign_off = %d %s, want 200", status, body)
 	}
-	var suspendRow, forgetRow, retroRow int64
+	var suspendRow, forgetRow, acceptanceEnd int64
 	if err := r.st.Pool().QueryRow(t.Context(), `select
-		coalesce(min(id) filter (where op = 'suspend_session' and session = $2), 0),
-		coalesce(min(id) filter (where op = 'forget_session' and session = $2), 0),
-		coalesce(min(id) filter (where op = 'start'), 0)
-		from test_owner_retro_outbox where issue = $1`, source, manager.session).Scan(&suspendRow, &forgetRow, &retroRow); err != nil || suspendRow == 0 || forgetRow <= suspendRow || retroRow <= forgetRow {
-		t.Fatalf("closing the acceptance must queue suspend, forget, then the retro start: suspend %d, forget %d, retro start %d (err %v)",
-			suspendRow, forgetRow, retroRow, err)
+		coalesce(min(id) filter (where payload->>'op' = 'suspend_session' and payload->>'session' = $2), 0),
+		coalesce(min(id) filter (where payload->>'op' = 'forget_session' and payload->>'session' = $2), 0),
+		coalesce(min(id) filter (where kind = 'step_record' and payload->>'id' = $3), 0)
+		from test_owner_retro_outbox where issue = $1`, source, manager.session, acceptanceID).Scan(&suspendRow, &forgetRow, &acceptanceEnd); err != nil ||
+		suspendRow == 0 || forgetRow <= suspendRow || acceptanceEnd <= forgetRow {
+		t.Fatalf("closing the acceptance must queue suspend and forget before publishing its end: suspend %d, forget %d, acceptance end %d (err %v)",
+			suspendRow, forgetRow, acceptanceEnd, err)
+	}
+	var retroRow int64
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the accepted task's attestation to settle and queue its retro", func() bool {
+		return r.st.Pool().QueryRow(t.Context(), `select coalesce(min(id), 0) from test_owner_retro_outbox
+			where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'planTask' = 'finish'`,
+			source).Scan(&retroRow) == nil && retroRow != 0
+	})
+	if retroRow <= forgetRow {
+		t.Fatalf("the retro start %d was queued before the old session's forget %d", retroRow, forgetRow)
 	}
 	var owner claim.Token
 	if err := r.st.Pool().QueryRow(t.Context(), `select claim from step_starts

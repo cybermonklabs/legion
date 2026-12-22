@@ -165,6 +165,13 @@ func TestTakeoverSettlesAStoredReceiptAfterTheIssueMovesAgain(t *testing.T) {
 	var writes atomic.Int32
 	r := newTakeInRig(t, 3, func(board *scratchDispatch) string {
 		return takeInProxy(t, board, func(proxy *httputil.ReverseProxy) http.Handler {
+			forward := proxy.Director
+			proxy.Director = func(req *http.Request) {
+				forward(req)
+				if takeoverPOST(req) {
+					req.Header.Set("Accept-Encoding", "identity")
+				}
+			}
 			proxy.ModifyResponse = func(response *http.Response) error {
 				if !takeoverPOST(response.Request) {
 					return nil
