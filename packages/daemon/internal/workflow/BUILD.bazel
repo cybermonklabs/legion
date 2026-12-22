@@ -527,6 +527,7 @@ go_test(
         "step_claim_rule_test.go",
         "step_commits_test.go",
         "step_models_test.go",
+        "step_pull_request_test.go",
         "step_role_readers_test.go",
         "step_rollback_test.go",
         "step_rows_test.go",
