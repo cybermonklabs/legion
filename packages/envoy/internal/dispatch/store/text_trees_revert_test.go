@@ -112,20 +112,29 @@ func TestTheRollbackRunsAsOneForwardMigrationOfARevert(t *testing.T) {
 
 // pgmigrate applies a transactional migration's text and records its version in one transaction
 // (Store.applyMigrationOnce), so a revert's one forward migration takes back all of the rollback or
-// none of it. Here its text fails after the three down files' (a division by zero appended to it):
-// text_trees stays partitioned, with its legacy partition attached, M1's CHECK on it and its rows,
-// and the revert's version is not recorded. The control is the same rollback shipped as three
-// forward migrations, one a file, with the failure appended to the last: the runner commits the
-// first two, and text_trees is left plain with M1's CHECK, a rollback taken back in part.
+// none of it. Here the migration fails after the three down files' statements ran, at the record of
+// its version, which a trigger on schema_migrations refuses with a division by zero: its text stays
+// main's, so the guard admits it by its checksum (AdmittedAnySize) and runs it. text_trees stays
+// partitioned, with its legacy partition attached, M1's CHECK on it and its rows, and the revert's
+// version is not recorded. The control is the same rollback run as three transactions, one a file,
+// as three forward migrations would run, with the failure appended to the last: the first two
+// commit, and text_trees is left plain with M1's CHECK, a rollback taken back in part.
 func TestARevertsOneForwardMigrationThatFailsTakesBackNoneOfTheRollback(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	const failure = "select 1 / 0;\n"
 	store := openTestStore(t)
 	insertTextTrees(t, store, 0, 2, "seed")
-	revert := revertSet(t)
-	revert[revertFile(t)] = &fstest.MapFile{Data: []byte(revertMigration(t) + failure)}
-	if err := store.migrate(ctx, revert); !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
+	if _, err := store.Pool.Exec(ctx, `create function ib_refuse_revert() returns trigger language plpgsql as $f$
+begin
+	if new.version = `+strconv.Itoa(revertVersion(t))+` then
+		perform 1 / 0;
+	end if;
+	return new;
+end $f$;
+create trigger ib_refuse_revert before insert on schema_migrations for each row execute function ib_refuse_revert()`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.migrate(ctx, revertSet(t)); !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
 		t.Fatalf("the revert's one forward migration, failing after its three parts, answered %v, want the division by zero (22012)", err)
 	}
 	if kind := textTreesKind(t, store); kind != "p" {
@@ -143,20 +152,18 @@ func TestARevertsOneForwardMigrationThatFailsTakesBackNoneOfTheRollback(t *testi
 
 	control := openTestStore(t)
 	insertTextTrees(t, control, 0, 2, "seed")
-	three := migrationsThrough(t, math.MaxInt)
-	for i, name := range []string{"text_trees_unpartitioned", "text_trees_legacy_unvalidated", "text_trees_legacy_unchecked"} {
-		text := textTreesDownFile(t, textTreesDownFiles[i])
-		if i == len(textTreesDownFiles)-1 {
-			text += failure
+	last := len(textTreesDownFiles) - 1
+	for _, name := range textTreesDownFiles[:last] {
+		if err := runInOneTransaction(t, control, textTreesDownFile(t, name)); err != nil {
+			t.Fatalf("control: the rollback's transaction of %s answered %v", name, err)
 		}
-		three["migrations/"+strconv.Itoa(revertVersion(t)+i)+"_"+name+".up.sql"] = &fstest.MapFile{Data: []byte(text)}
 	}
-	if err := control.migrate(ctx, three); !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
-		t.Fatalf("control: the rollback as three forward migrations, the last failing, answered %v, want the division by zero (22012)", err)
+	if err := runInOneTransaction(t, control, textTreesDownFile(t, textTreesDownFiles[last]), "select 1 / 0"); !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
+		t.Fatalf("control: the rollback's last transaction, failing, answered %v, want the division by zero (22012)", err)
 	}
 	definition, _, held := textTreesLegacyCheck(t, control)
 	if kind := textTreesKind(t, control); kind != "r" || !held {
-		t.Errorf("control: after three forward migrations whose last failed text_trees is of kind %q and holds M1's CHECK %t (%q), want the plain table r with the CHECK, a rollback taken back in part", kind, held, definition)
+		t.Errorf("control: after three transactions whose last failed text_trees is of kind %q and holds M1's CHECK %t (%q), want the plain table r with the CHECK, a rollback taken back in part", kind, held, definition)
 	}
 }
 
