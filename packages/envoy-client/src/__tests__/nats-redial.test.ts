@@ -767,7 +767,8 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
   };
 }
 
-/** The outage hook's own guard: Bun's kill of the hook and the outage clock's waits end at it. */
+/** The outage hook's own guard: Bun kills the hook at it, and the outage clock's waits end before
+ *  it, by the margin the row-deadline wait keeps. */
 const OUTAGE_GUARD_MS = 90_000;
 
 describe("broker-token sessions a hub refuses three times each and then admits, on real nats.js", () => {

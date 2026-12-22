@@ -268,8 +268,6 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
         body,
       });
       expect(response.status).toBe(200);
-      // The row awaits both copies under the command's guard. A real listener and natsd run on
-      // the platform clock, and no fake timer reaches them.
       await settled("both representations of the delivery", arrived.promise);
       expect(delivered.map((item) => [item.key, item.source])).toEqual([
         [`github.${guid}`, guid],
