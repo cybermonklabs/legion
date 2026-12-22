@@ -5566,15 +5566,23 @@ test("a state change carries the step role and a claim of a role the deployment 
 test("a state change carries a claim's word and whether it is in a turn, and may name no field", () => {
   const parses = (change: Record<string, unknown>) =>
     legionStateMessage.safeParse(changeMessage(change)).success;
-  expect(parses({ field: "claim", role: "implementer", old: "starting", new: "running" })).toBeTrue();
-  expect(parses({ field: "claim", role: "implementer", old: "running", new: "failed to start" })).toBeTrue();
+  expect(
+    parses({ field: "claim", role: "implementer", old: "starting", new: "running" })
+  ).toBeTrue();
+  expect(
+    parses({ field: "claim", role: "implementer", old: "running", new: "failed to start" })
+  ).toBeTrue();
   expect(parses({ field: "inTurn", role: "implementer", old: false, new: true })).toBeTrue();
   expect(parses({ field: "inTurn", role: "checker", old: null, new: false })).toBeTrue();
   expect(parses({ field: "inTurn", old: true, new: false })).toBeFalse();
   expect(parses({ field: "inTurn", role: "implementer", old: false, new: "running" })).toBeFalse();
   expect(parses({ field: "claim", role: "implementer", old: null, new: true })).toBeFalse();
 
-  const none = { ...stateMessage(), seq: 41, events: [{ seq: 41, kind: "change", issue: "INFRA-12", changes: [] }] };
+  const none = {
+    ...stateMessage(),
+    seq: 41,
+    events: [{ seq: 41, kind: "change", issue: "INFRA-12", changes: [] }],
+  };
   expect(legionStateMessage.safeParse(none).error?.issues ?? []).toEqual([]);
   expect<unknown>(legionStateMessage.parse(none)).toEqual(none);
 });

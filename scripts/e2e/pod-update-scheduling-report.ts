@@ -574,7 +574,9 @@ export function controls(input: ObjectValue): string[] {
       "missing-ask control did not fail the ready claim while retaining its snapshot and project pause"
     );
   }
-  outputs.push("ok missing-ask: independent ready snapshot and project pause remain; missing ask FAIL");
+  outputs.push(
+    "ok missing-ask: independent ready snapshot and project pause remain; missing ask FAIL"
+  );
   const missingDecision = clone(input);
   const missingDecisionRound = list(missingDecision.rounds).find((r) => r.id === due.id);
   if (missingDecisionRound === undefined)
