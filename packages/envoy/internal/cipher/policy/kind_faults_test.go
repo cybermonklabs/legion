@@ -245,6 +245,9 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 		if refusal := set.Refused[policytest.ID(name)]; refusal.Reason != policy.ReasonMaxGrantMalformed {
 			t.Errorf("Load refused %s for %q, want max-grant-malformed", name, refusal.Reason)
 		}
+		if _, served := set.Secrets[name]; served {
+			t.Errorf("Load also served %s despite its malformed grant limit", name)
+		}
 	}
 	for _, row := range rows {
 		name := policy.SlugToName(row.Name[len(policytest.Prefix):])
