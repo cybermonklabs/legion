@@ -486,7 +486,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		// A move back is one by the order of the issue's task (workflow's Walk.MovesBack), which need
 		// not be today's, so the pair is any pair the daemon counts (phase.MovePairs): two different
-		// workflow phases, step-step, or a step's return to itself (phase.SameStepPhases).
+		// workflow phases, step-step, or a step's return to itself (phase.IsMovePair).
 		if !phase.IsMovePair(value.From, value.To) {
 			return fmt.Errorf("a hook prompt names the move back that fired it; %q to %q is no move back", value.From, value.To)
 		}

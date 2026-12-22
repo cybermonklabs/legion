@@ -15,7 +15,7 @@ import (
 )
 
 // obsoleteHoldsVersion is the version of 20261222065143_obsolete_holds, whose header carries the
-// way back to the release before a step's return to itself became a move (phase.SameStepPhases).
+// way back to the release before a step's return to itself became a move (phase.IsMovePair).
 const obsoleteHoldsVersion = 20261222065143
 
 // movePairBeforeSameStep is the preceding release's phase.IsMovePair, which its

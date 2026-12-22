@@ -218,7 +218,7 @@ func (r *hookRoleRefusal) Error() string {
 // where its review comes before its test) is a forward move of another. A step of a role the
 // deployment defines runs as step, so a move may leave or reach step, and the move back from one
 // such step to another is step-step. A step that runs again at its own place returns to itself,
-// and that return is the pair of its phase with itself (phase.SameStepPhases): testing-testing,
+// and that return is the pair of its phase with itself (phase.IsMovePair): testing-testing,
 // reviewing-reviewing and implementing-implementing, beside step-step. A pair of two workflow
 // phases that no line makes as a move back is refused, since the hook would never fire, naming why
 // as plan gives it (plan.MoveBackRefusal). So is any other phase paired with itself or a word that

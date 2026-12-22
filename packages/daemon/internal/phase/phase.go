@@ -109,7 +109,7 @@ func BackwardPairs() []string {
 // MovePairs is every move the daemon counts, each written "<from>-<to>": BackwardPairs first, in
 // their order, then the 21 forward pairs, each phase of Order paired with every phase after it,
 // then the pairs of step: step to each phase of Order, each phase of Order to step, and step-step,
-// then the same-step returns of Order (SameStepPhases): implementing-implementing,
+// then the same-step returns of Order (sameStepPhases): implementing-implementing,
 // testing-testing and reviewing-reviewing, 60 pairs. A task in another order than today's moves
 // back by its own order (workflow's Walk.MovesBack), so the move back of one task, testing to
 // reviewing, is a forward pair of Order. A step of a role the deployment defines runs as step
@@ -126,27 +126,23 @@ func MovePairs() []string {
 	return slices.Clone(movePairs)
 }
 
-// SameStepPhases is each phase of Order whose step can return to itself, the pair of which with
-// itself MovePairs holds: implementing, where an attester's fail returns a task whose last step is
-// its implementation step, and testing and reviewing, where the tester or the reviewer of a task
-// that needs another and runs no implementation step fails (plan's readsPullRequest). Step, which
-// pairs with itself already, stands outside Order. No other step of Order returns: the planner and
-// the owner's acceptance report no fail, and the retro and the merge are no step. The answer is a
-// fresh slice.
-func SameStepPhases() []Phase {
-	return slices.Clone(sameStepPhases)
-}
-
+// sameStepPhases is each phase of Order whose step can return to itself, the pair of which with
+// itself MovePairs holds (IsMovePair): implementing, where an attester's fail returns a task whose
+// last step is its implementation step, and testing and reviewing, where the tester or the
+// reviewer of a task that needs another and runs no implementation step fails (plan's
+// readsPullRequest). Step, which pairs with itself already, stands outside Order. No other step of
+// Order returns: the planner and the owner's acceptance report no fail, and the retro and the
+// merge are no step.
 var sameStepPhases = []Phase{Implementing, Testing, Reviewing}
 
 // IsMovePair says whether from-to is a pair MovePairs holds: two different phases of Order and
-// step, step-step, or a phase of SameStepPhases with itself.
+// step, step-step, or a step's return to its own place, a phase of sameStepPhases with itself.
 func IsMovePair(from, to Phase) bool {
 	return movePairSet[Pair(from, to)]
 }
 
 // ParsePair reads one "<from>-<to>" pair and answers ok only for a pair MovePairs holds: two
-// different phases of Order and step, step-step, or a phase of SameStepPhases with itself. Phase
+// different phases of Order and step, step-step, or a phase of sameStepPhases with itself. Phase
 // words hold "_" and never "-", so the one "-" of a pair in the set splits it.
 func ParsePair(text string) (from, to Phase, ok bool) {
 	if !movePairSet[text] {
@@ -173,7 +169,7 @@ var backwardPairs = buildBackwardPairs()
 
 // movePairs is built once: backwardPairs, then each phase of Order paired with every phase after
 // it, then step to each phase of Order, each phase of Order to step, and step-step, then each phase
-// of SameStepPhases with itself, 60 pairs.
+// of sameStepPhases with itself, 60 pairs.
 var movePairs = buildMovePairs()
 
 // movePairSet is movePairs keyed for the lookups ParsePair and IsMovePair make.
