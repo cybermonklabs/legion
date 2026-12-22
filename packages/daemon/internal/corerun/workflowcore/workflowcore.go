@@ -36,17 +36,16 @@ type Engine interface {
 	// from where the work stands, handoff, the row of the report the step follows, and reason; the
 	// start names owed, the owe_task effect it carries out, or the start obligation of an await_agent,
 	// whose start keeps its wait from agentWaitSince, the moment that await holds it from (zero for
-	// an owe_task), and starts its claim in a session of its own where fresh (the owe's Fresh). It
-	// answers false where it started nothing: the deployment no longer defines the step's role or
-	// model, the refusal is recorded and told, and the obligation stays open.
+	// an owe_task), and starts its claim in a session of its own where fresh (the owe's Fresh). If
+	// the deployment no longer lists the step's model, the engine records and sends the refusal,
+	// returns false and leaves the obligation open.
 	StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
 		from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
 		fresh bool) (bool, error)
 	// EnterStep moves task into place, the core's choice, whose phase is to, through the engine's own
 	// move, and starts its step there with all a move into a phase starts beside it, naming owed with
 	// agentWaitSince as StartStep does; the end of the run the task left stays the one the core
-	// named. It answers false where the move stands but the step started nothing: the deployment no
-	// longer defines its role or model.
+	// named. It returns false if the move stands but the deployment no longer lists the model.
 	EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, to phase.Phase, handoff record.PhaseRow,
 		movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
 	// CloseHeld says whether a merge GitHub already made waits in merging rather than closing at the
@@ -77,8 +76,8 @@ type Engine interface {
 	// PutTaskStanding writes the issue where its tasks put it once a task moved, or its wait went
 	// into or out of a verifying, with the status of the phase it entered.
 	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
-	// FirstStepLost says whether the deployment can start no role or model of the first step of
-	// task, on stored, the plan of issue's generation (the engine's Walk.lostAt at step 1): the
+	// FirstStepLost says whether the deployment lists no model for the plan role of the first step
+	// of task, on stored, the plan of issue's generation (the engine's Walk.lostAt at step 1): the
 	// loader's Task.FirstStepAvailability of a task that waits for its needs.
 	FirstStepLost(issue record.Issue, stored *record.StoredPlan, task string) bool
 	// WriteReadyStart writes op, one operation of a ready task's first start the core selected
@@ -164,6 +163,10 @@ type Engine interface {
 	// step's run it leaves over among them, without which the engine starts no step.
 	OpenFact(ctx context.Context) context.Context
 	SettleFact(ctx context.Context, tx pgx.Tx) error
+	// TakesForCore is ctx marked as the carrier of the core's take_merge: the step that took the
+	// merge selected the tasks it made ready, so the engine's write of the take selects none, and a
+	// fact selects them once.
+	TakesForCore(ctx context.Context) context.Context
 }
 
 // Core is the workflow core's adapter to the runner: it loads an issue's State from the daemon's

@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"reflect"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -241,11 +240,10 @@ func pluginsLine(cfg config.Config) string {
 		line = fmt.Sprintf("plugins: @sjawhar/pi-legion %s @sjawhar/pi-envoy %s (from %s)",
 			api.PluginSourceOf(pair.PiLegion), api.PluginSourceOf(pair.PiEnvoy), pluginsSourceWords(source))
 	}
-	// The roles Claude Code runs here: each issue role worker_backends puts on it, Legion's in
-	// claim.Roles' order (the default steps' order), then each role of the deployment, in the
-	// file's order (config.Config.IssueRoles); the loader refuses any other.
+	// The roles Claude Code runs here: each issue role worker_backends puts on it, in claim.Roles'
+	// order (the default steps' order); the loader refuses any other.
 	var claude []string
-	for _, role := range cfg.IssueRoles() {
+	for _, role := range legionclaim.Roles {
 		if cfg.BackendFor(role) == runtime.BackendClaude {
 			claude = append(claude, string(role))
 		}
@@ -290,13 +288,10 @@ func pluginsLine(cfg config.Config) string {
 // `watched_workflows` names entries, one naming each entry with the events it resolved to
 // (watchedWorkflowsLine); a project that names none prints no such line. After them, one line
 // naming the models a role an owner's plan defines may name (modelsLine of
-// config.Config.ListedModels): the file's `models`, then each model a role of `roles` names, the
-// list the owner is told and register_plan judges a plan by. Then, where the file sets
-// `plan_guidance`, one line naming the path boot reads the owners' guidance from and who carries
-// it (planGuidanceLine); a file that sets none prints no such line. Then one line per role the
-// deployment defines in `roles`, in the file's order (roleLine): its type, its model, the GitHub
-// App it names and its prompt file, which the check reads as boot does (config.ReadRolePrompt,
-// through daemon.CheckStart). After them, one line per configured repository rename
+// config.Config.ListedModels): the file's `models`, the list the owner is told and register_plan
+// judges a plan by. Then, where the file sets `plan_guidance`, one line naming the path boot reads
+// the owners' guidance from and who carries it (planGuidanceLine); a file that sets none prints no
+// such line. After them, one line per configured repository rename
 // (`repository_renames`), so an operator reads back what the daemon will treat as one repository
 // before a transfer moves the events onto the new name; a file that configures none prints no
 // such line. Then one line per deployment capability the file alone leaves open, in the words
@@ -369,9 +364,6 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	if line, ok := planGuidanceLine(cfg); ok {
 		fmt.Fprintln(stdout, line)
 	}
-	for _, role := range cfg.Roles {
-		fmt.Fprintln(stdout, roleLine(role))
-	}
 	for _, rename := range cfg.RepositoryRenames.Pairs() {
 		fmt.Fprintf(stdout, "repository rename: %s and %s are one repository wherever the daemon compares a name; keep the pair configured for as long as any record names %s\n",
 			rename.From, rename.To, rename.From)
@@ -442,24 +434,13 @@ func productionCheckLine(key string, project config.Project) string {
 // modelsLine is `legion config check`'s line for the models a role an owner's plan defines may
 // name (config.Config.ListedModels), in their order, or `none` where there is no such model. Each
 // is shown as the state's settings show it (config.Config.ModelsShown), so a token pasted where a
-// model goes is named by its key here too, as on the role's own line (roleLine).
+// model goes is named by its entry here too (`models entry <n>`).
 func modelsLine(cfg config.Config) string {
 	models := cfg.ModelsShown()
 	if len(models) == 0 {
 		return "models: none"
 	}
 	return "models: " + strings.Join(models, ", ")
-}
-
-// roleLine is `legion config check`'s line for one role of `roles`: its type, its model (the
-// overlay's default where the file names none, and its key where it holds a token's run,
-// config.Role.ModelShown), the GitHub App it names and its prompt file as the loader resolved it.
-func roleLine(role config.Role) string {
-	model := role.ModelShown()
-	if model == "" {
-		model = "the overlay's default"
-	}
-	return fmt.Sprintf("roles.%s: type %s, model %s, App %s, prompt %s", role.Name, role.Type, model, role.GitHubApp, role.PromptFile)
 }
 
 // controllerAccountLine is `legion config check`'s line for runtime.kubernetes.pod.controller_service_account,
@@ -1254,47 +1235,46 @@ type issueMergeWait struct {
 // that has stood longest, the smallest `headUpdatedAt`, because the wait an operator must act on
 // is the one a head has sat through, not the one the daemon last read.
 //
-// For an issue with tasks, each wait is paired with its merging task's pull request when that
-// task's MergeWait equals the issue's and its PullRequest is present. The merging task is the one
-// task no task needs (record.StoredPlan.MergingTask, plan.Sinks), chosen by its identity rather
-// than by head: two pull requests can share a head. Otherwise, for an issue with no plan rows or
-// one whose issue-level wait came from an earlier daemon, the wait is paired with the first pull
-// request of the issue's set (api.Issue.PullRequests) at its head, then the issue's `pullRequest`
-// where no member matches.
+// For an issue with tasks, each task's own wait (api.TaskView.MergeWait) is one wait, paired with
+// that task's own pull request, chosen by the task's identity rather than by head, since two pull
+// requests can share a head: a plan of several tasks that merge by themselves waits once for each.
+// Otherwise, for an issue with no plan rows or whose tasks carry no wait, as where the issue-level
+// wait came from an earlier daemon, the issue's wait is paired with the first pull request of the
+// issue's set (api.Issue.PullRequests) at its head, then the issue's `pullRequest` where no member
+// matches.
 func mergeWaits(issues map[string]api.Issue) []issueMergeWait {
 	var waits []issueMergeWait
 	for key, issue := range issues {
-		if issue.MergeWait != nil {
-			var pull *api.PullRequestView
-			if len(issue.Tasks) > 0 {
-				tasks := make([]plan.Task, len(issue.Tasks))
-				for i := range issue.Tasks {
-					task := &issue.Tasks[i]
-					tasks[i] = plan.Task{ID: task.ID, Needs: task.Needs}
-				}
-				if sinks := plan.Sinks(tasks); len(sinks) == 1 {
-					for i := range issue.Tasks {
-						task := &issue.Tasks[i]
-						if task.ID == sinks[0] && task.PullRequest != nil && reflect.DeepEqual(task.MergeWait, issue.MergeWait) {
-							pull = task.PullRequest
-							break
-						}
-					}
-				}
+		tasksWait := false
+		for i := range issue.Tasks {
+			task := &issue.Tasks[i]
+			if task.MergeWait == nil {
+				continue
 			}
+			pull := task.PullRequest
 			if pull == nil {
-				pull = issue.PullRequest
-				if i := slices.IndexFunc(issue.PullRequests, func(p api.SetPullRequestView) bool { return p.Head == issue.MergeWait.WaitsOn }); i >= 0 {
-					pull = &issue.PullRequests[i].PullRequestView
-				}
+				pull = setPullAt(issue, task.MergeWait.WaitsOn)
 			}
-			waits = append(waits, issueMergeWait{issue: key, wait: *issue.MergeWait, pull: pull, own: issue.PullRequest})
+			waits = append(waits, issueMergeWait{issue: key, wait: *task.MergeWait, pull: pull, own: issue.PullRequest})
+			tasksWait = true
+		}
+		if !tasksWait && issue.MergeWait != nil {
+			waits = append(waits, issueMergeWait{issue: key, wait: *issue.MergeWait, pull: setPullAt(issue, issue.MergeWait.WaitsOn), own: issue.PullRequest})
 		}
 	}
 	slices.SortFunc(waits, func(a, b issueMergeWait) int {
 		return cmp.Or(olderHead(a.wait.HeadUpdatedAt, b.wait.HeadUpdatedAt), cmp.Compare(a.issue, b.issue))
 	})
 	return waits
+}
+
+// setPullAt is the first pull request of issue's set (api.Issue.PullRequests) at head, else the
+// issue's own `pullRequest`.
+func setPullAt(issue api.Issue, head string) *api.PullRequestView {
+	if i := slices.IndexFunc(issue.PullRequests, func(p api.SetPullRequestView) bool { return p.Head == head }); i >= 0 {
+		return &issue.PullRequests[i].PullRequestView
+	}
+	return issue.PullRequest
 }
 
 // olderHead orders two rounds by the moment their head was last updated, oldest first, and sorts

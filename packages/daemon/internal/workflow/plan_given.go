@@ -77,6 +77,12 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 	if err := e.endSinksHold(ctx, tx, *given.issue, fact.Plan.Version); err != nil {
 		return intake.Result{}, err
 	}
+	if err := e.keepStartedBases(ctx, tx, fact.Issue, given.stored); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.oweVersionMerges(ctx, tx, fact.Issue, given.stored, fact.Plan.Version); err != nil {
+		return intake.Result{}, err
+	}
 	verifies, err := e.coreEvents.TaskVerifies(ctx, tx, fact.Issue)
 	if err != nil {
 		return intake.Result{}, err
@@ -96,7 +102,7 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 // (StartRequestedChange), carrying the version's request, at the next generation, and the plan the
 // version wrote goes on in it (pendingVersion, carryVersion). The added tasks wait at no act until
 // the change's gate opens, whose first step keeps the rows its generation holds (planFirstStep) and
-// starts each ready task (startReady). Where the issue's change is admission's to place, the
+// starts each ready task (gateOpened's ready). Where the issue's change is admission's to place, the
 // request is kept for it (KeepRequest) and nothing starts now: the judge of the close starts that
 // change once the tree runs (startChangeIfDue), and carries the plan the same way. It answers
 // whether the version is the change's: false for every other version, which afterVersion takes.
@@ -181,9 +187,9 @@ func holdsWaitingTask(stored *record.StoredPlan) bool {
 // attestedInputs), and the completion rules of the run it came from (record.Store.CarryRunRules).
 // The change's own run has no row until its first phase starts, and a plan whose run has no row
 // reads as one that does not attest; with the rules carried, a task carried waiting on a need that
-// passed counts that need as done at the change's gate (needsDone), as the run it came from did,
-// and the run's row takes the same rules at its start. A nil carry or no change started carries
-// nothing.
+// passed counts that need as done at the change's gate (the core's NeedsDone), as the run it came
+// from did, and the run's row takes the same rules at its start. A nil carry or no change started
+// carries nothing.
 func (e *Engine) carryVersion(ctx context.Context, tx pgx.Tx, key string, carry *versionCarry, started *record.Issue) error {
 	if carry == nil || started == nil {
 		return nil
@@ -316,9 +322,10 @@ func (g givenVersion) writesAnew(task string) bool {
 // running task whose text alone it changes, which it takes (plan.RunningChange), and a running task
 // whose refused step's role it alone defines (definesRefusedRole): every other change
 // of a running task, a held one among them, is refused, one reason for each, and so is a version
-// that moves the merge away from a running task (mergeMovedFromRunning), one that moves a running
-// task's base or runs the step it stands at as another agent (startedTasksMoved), and any change of
-// a task that is done or left the workflow. A refusal of one task refuses the version whole, so a
+// that runs the step a running task stands at as another agent, or moves its base while its merge
+// decision stays (startedTasksMoved), and any change of a task that is done or left the workflow. A
+// version that changes whether a task merges by itself is taken, whatever the task's standing. A
+// refusal of one task refuses the version whole, so a
 // version that changes the text of one running task and the steps of another writes nothing. A plan
 // given in a lingering tree is refused too, the version in force among them.
 //
@@ -450,7 +457,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if !e.cfg.Deployment.PodSlots && len(e.cfg.Deployment.PodVolumes) == 0 && !e.cfg.Deployment.GHDirBesideFiles {
 		return given, nil, nil
 	}
-	slots := record.AssignedPlanSlots(ctx, given.steps, claims, e.cfg.Deployment, fact.Plan.Roles)
+	slots := record.AssignedPlanSlots(given.steps, claims, fact.Plan.Roles)
 	if refused := plan.AssignedSlotRefusals(fact.Plan, e.cfg.Deployment, slots); len(refused) != 0 {
 		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
@@ -499,7 +506,7 @@ type writtenVersion struct {
 // that task out of its merge, so the open retro beside the merge ends first, stopped by the move of
 // the merge (endRetroBesideMerge, record.RetroEndMergeMoved): its run ends at the fact's settle, and
 // no retro stays open under a task that no longer merges. Where that issue is out of the workflow,
-// the version takes it back into its work in the same fact (afterVersion's startReady), so that end
+// the version takes it back into its work in the same fact (afterVersion's ready), so that end
 // stops nothing of the issue (finishRetroAfterClose).
 // The version's role definitions replace the previous version's definitions.
 func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) (writtenVersion, error) {
@@ -528,9 +535,14 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		}
 	}
 	// Before DeleteTasks and PutPlan: the end of a retro is named on its task's retro place, which
-	// the task removed here no longer has once its rows go (nameRetroEnd).
+	// the task removed here no longer has once its rows go (nameRetroEnd). Each task that merged by
+	// itself and merges no more under the version ends its retro beside its merge.
 	if given.recorded && given.stored != nil {
-		if merging, ok := given.stored.MergingTask(); ok && !slices.Equal(plan.Sinks(fact.Plan.Tasks), []string{merging}) {
+		next := plan.MergingOf(fact.Plan, e.cfg.Deployment)
+		for _, merging := range given.stored.MergingTasks() {
+			if slices.Contains(next, merging) {
+				continue
+			}
 			key := record.TaskRetroKey{Issue: given.issue.Key, Generation: given.issue.Generation, Task: merging}
 			if err := e.endRetroBesideMerge(ctx, tx, *given.issue, key, record.RetroEndMergeMoved); err != nil {
 				return writtenVersion{}, err
@@ -654,23 +666,21 @@ func (e *Engine) removeTaskCopies(ctx context.Context, tx pgx.Tx, fact intake.Pl
 // its needs are done, or waits for them (startAtFirstStep), and its worker is told which version
 // did it; before the work starts it waits for its first step, as a task never stopped does
 // (waitForFirstStep). Then, once the work started, each task whose needs are done starts
-// (startReady), in the version's transaction: a task the version adds, and a task left waiting
-// whose needs the version made done.
+// (ready, the core's selection), in the version's transaction: a task the version adds, and a
+// task left waiting whose needs the version made done.
 // Before the work starts nothing starts: the gate's opening starts each task whose needs are done
 // (gateOpened). A running task whose text alone the version changes goes on where it stands, and
 // nothing is written or sent for it: every start of it composed after the version reads the text
 // from the plan in force (standingPart), and every start task sent for it after the version, a
 // stored one among them, takes the text of its own task at its send (supervise's Deps.TaskText,
 // SentTask). Each other running task the version leaves as it was goes on as it stood too. Last,
-// once the work started, each start of a step that the engine refused because the deployment no
-// longer defined its role or model, and that the core still owes, starts where the version defines
-// that role so the step can start (definesRefusedRole, CoreEvents.HandBack), once, on the refused
-// start's own obligation.
+// once the work started, each refused start whose role has a listed model in the new version
+// can start on its original obligation (CoreEvents.HandBack).
 // A version over an issue out of the workflow short of done (record.InWorkflow: its status moved to
 // backlog or its label removed) is taken and starts nothing, no stop ended and no ready task, until
 // the issue is back in work, as the owner's stop rule says: the start of the run that takes it back
 // in reads the plan in force then. A version over a closed issue, its own state done, takes it back
-// into its work as the release before did: each task whose needs are done starts (startReady), so
+// into its work as the release before did: each task whose needs are done starts (ready), so
 // the end of the retro beside its merge that the version made (writeVersion) stops nothing of it
 // (finishRetroAfterClose).
 // While a task of the issue verifies (verifies, CoreEvents.TaskVerifies: the task the issue's
@@ -784,8 +794,8 @@ type endedStop struct {
 // every stopped task it removes and starts as that one would have, told the version (the one task
 // of a plan of one that a later version gives in place of its stopped task among them). A version
 // that keeps a task gives its new tasks no stop to end: each starts when its needs are done
-// (startReady). A stopped task the version removes is deleted (writeVersion) and starts nothing
-// itself.
+// (the core's readyTasks). A stopped task the version removes is deleted (writeVersion) and starts
+// nothing itself.
 func stopsEnded(fact intake.PlanGiven, given givenVersion, written writtenVersion) []endedStop {
 	holds := func(id string) bool {
 		return slices.ContainsFunc(fact.Plan.Tasks, func(next plan.Task) bool { return next.ID == id })

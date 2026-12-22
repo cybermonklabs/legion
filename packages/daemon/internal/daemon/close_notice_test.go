@@ -489,7 +489,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		var pr *record.PullRequest
 		r.inTx(func(tx pgx.Tx) error {
 			var err error
-			pr, err = r.records.MergePullRequestRow(r.ctx, tx, pathChild)
+			pr, err = r.records.MergePullRequestRow(r.ctx, tx, pathChild, "")
 			return err
 		})
 		if pr == nil || pr.State != record.PullRequestMerged || pr.MergeSHA != "merge-801" {

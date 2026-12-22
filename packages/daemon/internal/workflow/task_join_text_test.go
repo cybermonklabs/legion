@@ -60,8 +60,8 @@ func stepText(t *testing.T, stored *record.StoredPlan, id string, place int) str
 // placeText is the daemon's lines of the task of the worker of place of task id of stored, as the
 // engine composes them (standingText, over what the plan tells the task, planToldOf), with the
 // task's working copy under /work: the walk of the task as the engine reads it from the plan
-// (walkOfTask, with the task that merges, record.StoredPlan.MergingTask), at place, in the phase
-// place derives (record.PhaseAt).
+// (walkOfTask, which reads whether the task merges, record.StoredPlan.MergesTask), at place, in
+// the phase place derives (record.PhaseAt).
 func placeText(t *testing.T, stored *record.StoredPlan, id string, place record.TaskPlace) string {
 	t.Helper()
 	issue := record.Issue{Key: joinTextKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing}
@@ -69,8 +69,7 @@ func placeText(t *testing.T, stored *record.StoredPlan, id string, place record.
 	if !ok {
 		t.Fatalf("the plan holds no task %s", id)
 	}
-	merging, _ := stored.MergingTask()
-	w := walkOfTask(joinTextKey, stored, row, merging)
+	w := walkOfTask(joinTextKey, stored, row)
 	w.Place = place
 	issue.Phase = record.PhaseAt(w.Line, w.Place, record.TaskRunning)
 	told, err := planToldOf(issue, stored, id, record.QualifiedInputs{})
@@ -221,7 +220,7 @@ func TestTheFirstStepNamesQualifiedWorkAndSuppliedRevisions(t *testing.T) {
 			issue := record.Issue{Key: joinTextKey, Repo: "acme/widgets", DefaultBranch: "main", Phase: phase.Implementing}
 			source := qualifiedBriefRows{repo: tc.repo}
 			e := &Engine{store: source}
-			at, err := e.standingPart(t.Context(), nil, scopeOfTask(issue, stored, *row, "ship"), []record.PhaseRow{}, readPull(nil))
+			at, err := e.standingPart(t.Context(), nil, scopeOfTask(issue, stored, *row), []record.PhaseRow{}, readPull(nil))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -286,6 +285,6 @@ func TestAttestationReadMustCompareTheCurrentQualifiedRevision(t *testing.T) {
 	}
 }
 
-func (r qualifiedBriefRows) MergePullRequestRow(context.Context, pgx.Tx, string) (*record.PullRequest, error) {
+func (r qualifiedBriefRows) MergePullRequestRow(context.Context, pgx.Tx, string, string) (*record.PullRequest, error) {
 	return nil, nil
 }

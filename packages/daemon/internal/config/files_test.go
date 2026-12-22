@@ -424,18 +424,18 @@ func TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant(t *testing.T) {
 	}
 }
 
-// The copy of a role's prompt file is a blank line, the words ReadRolePrompt answered and a
-// newline, at `role-prompts/<name>.md` under the state directory, and each write replaces it whole:
-// a launch joins it after the pod guidance, so the blank line puts the role's words in a
-// paragraph of their own.
+// The copy of a role's prompt file is a blank line, the words read from the file
+// (RolePromptFile.Read) and a newline, at `role-prompts/<name>.md` under the state directory, and
+// each write replaces it whole: a launch joins it after the pod guidance, so the blank line puts
+// the role's words in a paragraph of their own.
 func TestWriteRolePromptWritesTheWordsAsAParagraphOfTheirOwn(t *testing.T) {
 	stateDir := t.TempDir()
-	copied := RolePromptCopy(stateDir, "checker")
-	if want := filepath.Join(stateDir, "role-prompts", "checker.md"); copied != want {
+	copied := RolePromptCopy(stateDir, "tester")
+	if want := filepath.Join(stateDir, "role-prompts", "tester.md"); copied != want {
 		t.Errorf("RolePromptCopy = %q, want %q", copied, want)
 	}
-	for _, words := range []string{"You are the checker. Run the checks and report pass or fail.", "You are the checker. Report each failing check by name."} {
-		if err := WriteRolePrompt([]byte(words), stateDir, "checker"); err != nil {
+	for _, words := range []string{"You are the tester. Run the checks and report pass or fail.", "You are the tester. Report each failing check by name."} {
+		if err := WriteRolePrompt([]byte(words), stateDir, "tester"); err != nil {
 			t.Fatalf("WriteRolePrompt: %v", err)
 		}
 		if got, err := os.ReadFile(copied); err != nil || string(got) != "\n"+words+"\n" {
@@ -464,8 +464,8 @@ func TestAFailedWriteAtAPathOfAPathsShapeNamesNoTemporaryFile(t *testing.T) {
 			write: func() error { return WriteDeploymentInstructions([]byte("Look first.\n"), "state", "DEMO") }},
 		{name: "a variant's copy", copy: VariantInstructionsFile("state", "plan", long), want: "write " + VariantInstructionsFile("state", "plan", long) + ": file exists",
 			write: func() error { return WriteVariantInstructions([]byte("Look first.\n"), "state", "DEMO", "plan", long) }},
-		{name: "a role's prompt copy", copy: RolePromptCopy("state", "checker"), want: "write the prompt's copy of role checker: file exists",
-			write: func() error { return WriteRolePrompt([]byte("You are the checker."), "state", "checker") }},
+		{name: "a role's prompt copy", copy: RolePromptCopy("state", "tester"), want: "write the prompt's copy of role tester: file exists",
+			write: func() error { return WriteRolePrompt([]byte("You are the tester."), "state", "tester") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !pathShape(tc.copy) {

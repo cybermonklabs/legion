@@ -39,6 +39,8 @@ const (
 	pullRequestRekeyMigration      = 20261204192929
 	nextChangeFollowsRepoMigration = 20261206031656
 	dropOutboxKindsMigration       = 20261207062440
+	taskRetrosMigration            = 20261222033750
+	taskMergerDebtsMigration       = 20261222043544
 )
 
 // migrateBeforePullRequestRekey migrates st as main's daemon left it: through every embedded
@@ -46,12 +48,13 @@ const (
 // dropOutboxKindsMigration, so the store keeps pull_requests keyed by the issue and the branch,
 // has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips this
 // release's stepRunsMigration, legacyReviewerRunsMigration, generationBoundsMigration,
-// signOffTimeMigration, noRoundCountMigration and attestationBlockIdentityStamp: main holds none of
-// them, the step-run fill reads pull_requests.merged_as_own, which the rekey adds, the generation
-// bounds check a column the step runs add, the sign-off moment is a column of a table they make,
-// main's writers still name the round counts, and the block identities' step backfill reads
-// step_starts.generation, which the step runs add. The daemon's boot applies all nine in version
-// order, whose versions schema_version does not record.
+// signOffTimeMigration, noRoundCountMigration, taskRetrosMigration, taskMergerDebtsMigration and
+// attestationBlockIdentityStamp: main holds none of them, the step-run fill reads
+// pull_requests.merged_as_own, which the rekey adds, the generation bounds check a column the step
+// runs add, the sign-off moment is a column of a table they make, main's writers still name the
+// round counts, and the task retros, the merger debts and the block identities' step backfill read
+// the runs of step_starts by the generation and entry the step runs add. The daemon's boot applies
+// all eleven in version order, whose versions schema_version does not record.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
 // store of main's records and this release's writers need (20261205154717's claims.starting_since,
@@ -68,7 +71,7 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
 			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
-			attestationBlockIdentityStamp:
+			taskRetrosMigration, taskMergerDebtsMigration, attestationBlockIdentityStamp:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

@@ -31,10 +31,19 @@ const legacyReviewerRunsVersion = 20261210084214
 // 20261210084214_legacy_reviewer_runs carries, as a failure to read that block names it.
 const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
 
-// Keep the schema the upgrade reads separate from the migrations it has yet to apply.
-// The step-run backfills and checks depend on the order of the step-run migrations.
+// notOnMainVersions is every migration a database main migrated never ran, in the order the upgrade
+// applies them: this one; 20261210084214_legacy_reviewer_runs, which reads the rows this one makes;
+// 20261215102522_plan_run_generation_bounds, which replaces the generation check this one writes
+// on step_starts, so it cannot apply before this one; 20261217084900_step_sign_off_time, which
+// adds a column to step_sign_offs, a table this one makes; and 20261217084908_no_round_count, which
+// drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
+// either; 20261221211005_attestation_block_identity, 20261222033750_task_retros and
+// 20261222043544_task_merger_debts, which read the runs of step_starts by generation and entry,
+// columns this one adds; and 20261222064211_qualified_needs, a column of plan_tasks the plan writes
+// name. A test of main's order migrates every other embedded migration first, and the upgrade then
+// applies these, as the daemon that merges them does.
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion,
-	AttestationBlockIdentityVersion, migrations.QualifiedNeeds}
+	AttestationBlockIdentityVersion, taskRetrosVersion, taskMergerDebtsVersion, migrations.QualifiedNeeds}
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {

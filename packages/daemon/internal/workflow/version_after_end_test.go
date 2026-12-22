@@ -348,7 +348,7 @@ func TestAKeptVersionRequestStartsItsChangeWithThePlan(t *testing.T) {
 // and the child stays in verifying. The judge then opens the change, whose plan holds x waiting with
 // version 3's text.
 //
-// The fault it catches is the later version's start of x (afterVersion's startReady): x runs at the
+// The fault it catches is the later version's start of x (afterVersion's ready): x runs at the
 // generation that ended while the issue stands in verifying, and its join reads a done need at an
 // empty head, which never answers.
 func TestALaterVersionOverAKeptRequestStartsNothing(t *testing.T) {

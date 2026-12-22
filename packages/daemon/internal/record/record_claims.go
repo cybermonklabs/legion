@@ -79,19 +79,16 @@ type SessionClaim struct {
 }
 
 // WaitingStart is a start row that waits because its issue's pod was built without the slot its
-// claim runs in or the role of its step, or cannot adopt the task branch it starts on, and when
-// that wait began: the oldest awaits_pod_since of the rows that wait with that role, claim and
-// branch (Store.StartsWaitingForPodSince). Role is the role of the step; Token is the claim the
-// start acts on, the claim its row names or the role's own, which the served state names it by;
-// Slot is the slot that claim runs in, by claim.ResolveSlot, a name no role
-// need have (`implementer-2`), which the walk and a launch ask the pod for; Branch is the start's
-// task branch (SuperviseRequest.Branch), "" for the issue's own.
+// claim runs in or the role of its step, and when that wait began: the oldest awaits_pod_since of
+// the rows that wait with that role and claim (Store.StartsWaitingForPodSince). Role is the role
+// of the step; Token is the claim the start acts on, the claim its row names or the role's own,
+// which the served state names it by; Slot is the slot that claim runs in, by claim.ResolveSlot, a
+// name no role need have (`implementer-2`), which the walk and a launch ask the pod for.
 type WaitingStart struct {
-	Role   claim.Role
-	Token  claim.Token
-	Slot   claim.Agent
-	Branch string
-	Since  time.Time
+	Role  claim.Role
+	Token claim.Token
+	Slot  claim.Agent
+	Since time.Time
 }
 
 // RoleRunKey identifies one claim's run of an issue as the issue's record stands: the claim with its
@@ -455,10 +452,11 @@ func ArchitectAbove(ctx context.Context, store Store, tx pgx.Tx, architect claim
 // PhaseOwed), and the ones a backstop's writer reads of the one claim it would arm a backstop for
 // (internal/daemon's getsBackstop). It reads them through tx, the caller's own transaction: the
 // issue's phases rows, its entry runs (Store.EntryRuns), its open runs (Store.OpenRuns), the rows
-// of its tasks' pull requests (Store.TaskPullRequestRows), and the row of the pull request of its
-// task that merges alone, the one that task's run names where its place has one and, before it
-// has, the one the record ranks for the merge (Store.MergeRunPullRequestRow), as workflow's
-// PhaseFinished judges it. Whether a declared wait stands (WaitStanding) it judges with
+// of its tasks' pull requests (Store.TaskPullRequestRows), and, for the task of each claim's run,
+// the row of that task's merge alone, the one that task's run names where its place has one and,
+// before it has, the one the record ranks for the merge (Store.MergeRunPullRequestRow; the issue's
+// one task that merges for a claim with no run), as workflow's PhaseFinished judges it. Whether a
+// declared wait stands (WaitStanding) it judges with
 // WaitEndCause on the issue's complete record (Store.Issue), read once and only when a run
 // declares an open wait. The pod view carries neither the issue's tree nor its status, which that
 // rule reads. The store's idle view calls this through the reader the daemon supplies
@@ -491,11 +489,16 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 	if err != nil {
 		return err
 	}
-	merge, err := store.MergeRunPullRequestRow(ctx, tx, issue.Key)
-	if err != nil {
-		return err
+	// mergeOf is the row of the merge of task (MergeRunPullRequestRow), read once for each task.
+	merges := make(map[string]*PullRequest)
+	mergeOf := func(task string) (*PullRequest, error) {
+		if pr, read := merges[task]; read {
+			return pr, nil
+		}
+		pr, err := store.MergeRunPullRequestRow(ctx, tx, issue.Key, task)
+		merges[task] = pr
+		return pr, err
 	}
-	merged := MergedInMerging(merge, at)
 	var waitIssue *Issue
 	waitIssueRead := false
 	for i := range claims {
@@ -536,6 +539,14 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 				claims[i].WaitStanding = cause == ""
 			}
 		}
+		task := ""
+		if found {
+			task = run.Ref.Task().String()
+		}
+		merge, err := mergeOf(task)
+		if err != nil {
+			return err
+		}
 		heldAt, pr := at, merge
 		if claims[i].Role == claim.RoleArchitect {
 			row := ArchitectRow(rows)
@@ -551,7 +562,7 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 			pr = PullRequestOfRunIn(prs, run.PullRequest)
 		}
 		claims[i].MergeForwardHeld = MergeForwardHolds(pr, issue, entries, heldAt, claims[i].Role)
-		claims[i].MergedInMerging = merged
+		claims[i].MergedInMerging = MergedInMerging(merge, at)
 	}
 	return nil
 }

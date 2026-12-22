@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    Each task merge opens its own production check. Other tasks keep working while
+    that check runs, and the issue waits for a pass for every merge before it closes.
+time: 2026-12-22T05:36:18Z
+custom:
+    Issue: INFRA-3570

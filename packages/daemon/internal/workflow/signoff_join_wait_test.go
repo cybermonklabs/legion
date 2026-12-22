@@ -70,10 +70,11 @@ func joinWaitFactAnswered(t *testing.T, pool *pgxpool.Pool, engine *Engine, id s
 // acceptanceFirstWaiting gives X, whose one step is the owner's acceptance, at its acceptance,
 // running and waiting for the join of its need A, with no joined head, on a plan that attests or
 // not, as ClassifyJoinWait's test does. On a plan that does not attest, A is seeded done and X
-// waiting, and startReady is called as A's pass calls it (TestEachStartOfATaskWaitsForItsJoin's
-// setup). On a plan that attests, A's implementer completes through the engine; the fixture's joined
-// head of the waiting X (newAttestationFixture writes one for every task) is cleared first, since no
-// path writes a joined head before a task's first join.
+// waiting, and the core's ready selection is asked as a version asks it (Engine.ready with
+// ReadyVersion, TestEachStartOfATaskWaitsForItsJoin's setup). On a plan that attests, A's
+// implementer completes through the engine; the fixture's joined head of the waiting X
+// (newAttestationFixture writes one for every task) is cleared first, since no path writes a
+// joined head before a task's first join.
 func acceptanceFirstWaiting(t *testing.T, attests bool) (*pgxpool.Pool, *Engine, string) {
 	t.Helper()
 	if attests {

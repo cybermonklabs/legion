@@ -255,7 +255,7 @@ func (e *Engine) takeHeldTaskMerge(ctx context.Context, tx pgx.Tx, s TaskScope, 
 // call could move a task to a step and hand its start to the core, which refused it for the hold
 // (giveStarts, sinksDeferredStartLine): the task stands running at that step, waiting for nothing,
 // with no run of it open. Nothing else starts such a task: afterVersion starts the tasks that wait
-// at no act whose needs are done (startReady) and hands back the starts a lost role refused
+// at no act whose needs are done (ready) and hands back the starts a lost role refused
 // (CoreEvents.HandBack), and the boot starts suspended claims and opens run rows, never a start
 // (booted, OpenUncountedRuns). So each task the version leaves standing at a step (standingStep)
 // with no open run of the issue's at that place is started here, as the step it stands at, once:

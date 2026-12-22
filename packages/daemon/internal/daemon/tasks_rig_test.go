@@ -20,10 +20,11 @@
 // Sandbox by its name (issueSandboxName), and each create is logged (creates). Each issue's pod
 // has a separate directory under root: local maps that issue's pod paths onto its simulated disk.
 // The pod's creation makes the issue's clone of the GitHub repository and the issue's working copy
-// (sandbox.WorkspaceDir) on the issue's branch, as the pod's init container does; each adoption of
-// a task's branch makes that task's working copy beside the issue's (workspace.TaskDir), from the
-// branch as GitHub holds it, as the shim's adoption does (shim.adoptionDir), and logs the commit it
-// started at (copies). Every git command in the pod
+// (sandbox.WorkspaceDir) on the issue's branch, as the pod's init container does; each agent whose
+// turn starts on a step whose task offers `legion working-copy --branch <task branch>` runs it
+// (startChange, runWorkingCopy), which makes that task's working copy beside the issue's
+// (workspace.TaskDir), from the branch as GitHub holds it, as that command does, and logs the
+// commit it started at (copies). Every git command in the pod
 // takes the clone's one lock, as the pod's CloneLock does. The pod's disk holds the session file of
 // each agent (keepSessionFile), and a Resume of a session whose file is not there is refused as the
 // pod's launcher refuses a session no store holds (Resume).
@@ -39,9 +40,9 @@
 // clean one (pullAnswers).
 //
 // A failure prints what the rig saw (diagnose): the tasks as the store holds them, the starts, the
-// directories each task was told and each adoption made, the commits, every launch with its pod,
-// the pull requests, each step the walk took and its agent's session, and the end of the daemon's
-// log.
+// directories each task was told and each working copy a role's `legion working-copy` made, the
+// commits, every launch with its pod, the pull requests, each step the walk took and its agent's
+// session, and the end of the daemon's log.
 package daemon
 
 import (
@@ -214,11 +215,21 @@ var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
 // whose pane the walk plays at each step of a task it is given, as the retro of a task with no
 // implementation step (stepClaimant.walksSteps), its turn begun as that task arrives
 // (stepClaimant.turnsAtArrival). conflicting has the implementers of a and c each change that line.
-func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
+func newTasksRig(t *testing.T, conflicting bool, models ...string) *tasksRig {
+	t.Helper()
+	return newTasksRigWith(t, conflicting, config.Project{}, models...)
+}
+
+// newTasksRigWith is newTasksRig for a project with the settings project, such as its
+// default_steps.
+func newTasksRigWith(t *testing.T, conflicting bool, project config.Project, models ...string) *tasksRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
+	if len(models) != 0 {
+		proof.cfg.Models = models
+	}
 	r := newTasksPodRig(t, &proof, conflicting)
-	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, project, nil)
 	r.boot()
 	r.registerArchitects()
 	architect := r.worker(claim.RoleArchitect)
@@ -372,10 +383,17 @@ type tasksPod struct {
 	creates []string
 	// launches is each launch, its claim, method and pod, in order.
 	launches []tasksPodLaunch
-	// copies is each task's working copy an adoption made, by its branch.
+	// copies is each task's working copy a role's `legion working-copy` made, by its branch.
 	copies map[string]podCopy
-	// adoptions is each adoption, `<claim> <branch> -> <dir>` or its error, in order.
-	adoptions []string
+	// runs is each run of `legion working-copy`, `<claim> <branch> -> <dir>` or its error, in order.
+	runs []string
+	// dropsBranch makes each run name no branch, so it answers the issue's own working copy
+	// (task-copies.sh's control working-copy-drops-branch).
+	dropsBranch bool
+	// olderImage is a pod on the worker image of the release before, whose `legion` has no
+	// working-copy command: each run is refused as that `legion` refuses a command it does not know,
+	// and makes nothing.
+	olderImage bool
 	// refusedResumes is each Resume refused because the pod's disk held no file of the session it
 	// named (Resume), `<claim> <session file>`, in order.
 	refusedResumes []string
@@ -467,29 +485,35 @@ func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 	return err
 }
 
-// AdoptWorkingCopy records the adoption (the embedded fake) and makes the working copy it names
-// where it is not there yet (adoptionDir).
-func (p *tasksPod) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
-	if err := p.Runtime.AdoptWorkingCopy(ctx, loc, id, branch); err != nil {
-		return err
-	}
+// runWorkingCopy is the agent of token running `legion working-copy --branch branch`, which its
+// task offers: it records the run and makes the working copy it names where it is not there yet
+// (copyDir), or, in a pod on the older image (olderImage), is refused and makes nothing.
+func (p *tasksPod) runWorkingCopy(token claim.Token, branch string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	dir, err := p.adoptionDir(loc.Claim, branch)
-	if err != nil {
-		p.adoptions = append(p.adoptions, fmt.Sprintf("%s %q -> error: %v", loc.Claim, branch, err))
+	if p.olderImage {
+		err := errors.New(`unknown command "working-copy" for "legion"`)
+		p.runs = append(p.runs, fmt.Sprintf("%s %q -> error: %v", token, branch, err))
 		return err
 	}
-	p.adoptions = append(p.adoptions, fmt.Sprintf("%s %q -> %s", loc.Claim, branch, dir))
+	if p.dropsBranch {
+		branch = ""
+	}
+	dir, err := p.copyDir(token, branch)
+	if err != nil {
+		p.runs = append(p.runs, fmt.Sprintf("%s %q -> error: %v", token, branch, err))
+		return err
+	}
+	p.runs = append(p.runs, fmt.Sprintf("%s %q -> %s", token, branch, dir))
 	return nil
 }
 
-// adoptionDir is the working copy the adoption of branch by claim's process runs in, as the
-// shim's adoption names it (shim.adoptionDir): the process's own workspace, the issue's for every
-// role, the reviewer included, for no branch and for the issue's own, and otherwise the task's
-// working copy beside the issue's, made here from the branch as GitHub holds it where it is not
-// there yet. The caller holds mu.
-func (p *tasksPod) adoptionDir(token claim.Token, branch string) (string, error) {
+// copyDir is the working copy `legion working-copy --branch branch` answers for claim's process,
+// as that command names it (workspace.TaskDir): the issue's own workspace for no branch and for
+// the issue's own, and otherwise the task's working copy beside the issue's, made here from the
+// branch as GitHub holds it where it is not there yet (workspace.ProvisionTask). The caller holds
+// mu.
+func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
 	var spec runtime.SpawnSpec
 	for _, call := range p.Calls() {
 		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
@@ -555,7 +579,7 @@ func (r *tasksRig) inPod(dir string, args ...string) string {
 	return out
 }
 
-// copyOf is the working copy an adoption made for branch, and whether one did.
+// copyOf is the working copy a role's `legion working-copy` made for branch, and whether one did.
 func (r *tasksRig) copyOf(branch string) (podCopy, bool) {
 	r.pod.mu.Lock()
 	defer r.pod.mu.Unlock()
@@ -1111,8 +1135,9 @@ func (r *tasksRig) observe() {
 // take is c's turn on prompt, which tells step: the turn the pane began as the prompt arrived
 // (stepClaimant.turnsAtArrival), once the daemon holds it (awaitTurn), or else one it starts now, as
 // take does. It keeps the step with the agent that took it and every task as the store holds it
-// then (walked), and the working copy a task's first step names (told) and the needs GitHub refused
-// to join for it then (conflictsAtStart).
+// then (walked), runs the `legion working-copy` its task offers (startChange), and keeps the
+// working copy a task's first step names (told) and the needs GitHub refused to join for it then
+// (conflictsAtStart).
 func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) {
 	r.t.Helper()
 	if before, begun := c.begunAt(prompt); begun {
@@ -1122,11 +1147,52 @@ func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) 
 		c.startTurn(prompt)
 	}
 	r.walked = append(r.walked, walkedStep{taskStep: step, token: c.token, session: c.session, tasks: r.taskRows()})
+	r.startChange(c, step)
 	if step.place == 1 && step.phase != string(phase.Retro) && step.phase != string(phase.Merging) {
 		if _, ok := r.told[step.task]; !ok {
 			r.told[step.task] = step.copy()
 			r.conflictsAtStart[step.task] = r.joinConflicts(step.task)
 		}
+	}
+}
+
+// workingCopyBranch is the task branch a task's offered `legion working-copy --branch` names
+// (workflow's workingCopyOffer), and false where the task names none, or names the start of the
+// working copy at the issue's branch of a next change (`--base`), which no plan of this rig's issues
+// gives.
+func workingCopyBranch(task string) (string, bool) {
+	_, rest, found := strings.Cut(task, "`legion working-copy --branch ")
+	if !found {
+		return "", false
+	}
+	line, _, _ := strings.Cut(rest, "`")
+	branch, more, _ := strings.Cut(line, " ")
+	return branch, more == ""
+}
+
+// startChange is c's agent, at the start of its turn on step, running the `legion working-copy
+// --branch` its task offers on a task's own branch (runWorkingCopy), which makes that task's copy
+// beside the issue's where it is not there yet. The send of the task made no copy and asked the
+// runtime to change none: before the first run for a branch its copy is not on the pod's disk, and
+// the runtime holds no adoption of any working copy. A task on the issue's own branch, or one that
+// offers no such command, makes nothing: its step works where its working copy line names, and an
+// implementer told a copy nobody made fails the walk (implement).
+func (r *tasksRig) startChange(c *stepClaimant, step taskStep) {
+	r.t.Helper()
+	if adopted := r.rt.CallsOf("AdoptWorkingCopy"); len(adopted) != 0 {
+		r.t.Fatalf("the daemon asked the runtime to adopt a working copy %d times (%+v): want each send to change no copy, and each role to make its own with `legion working-copy`", len(adopted), adopted)
+	}
+	branch, offered := workingCopyBranch(step.text)
+	if !offered || branch == claim.IssueBranch(r.key) {
+		return
+	}
+	if _, made := r.copyOf(branch); !made {
+		if _, err := os.Stat(r.local(r.key, r.taskDir(branch))); err == nil {
+			r.t.Fatalf("the working copy of %s stood on the pod's disk before %s ran `legion working-copy --branch %s`: want the send to make none", branch, c.token, branch)
+		}
+	}
+	if err := r.pod.runWorkingCopy(c.token, branch); err != nil {
+		r.t.Fatalf("%s's `legion working-copy --branch %s`: %v", c.token, branch, err)
 	}
 }
 
@@ -1283,7 +1349,7 @@ func (r *tasksRig) workOf(task string) map[string]string {
 // working copy of its branch, it brings that branch up to origin, repairs the join its task names
 // (repairJoin), commits the task's work, pushes the branch, opens its pull request against the
 // base its task names, writes its handoff record and completes.
-func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
+func (r *tasksRig) implement(c *stepClaimant, step taskStep) api.HandoffCompleteRequest {
 	t := r.t
 	t.Helper()
 	at := r.local(r.key, step.dir)
@@ -1323,12 +1389,13 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 		r.hub(step.task, http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"title": r.key + ": " + step.task,
 			"head": step.branch, "base": base, "body": "Dispatch: " + r.key}, http.StatusCreated, nil)
 	}
-	req := api.HandoffCompleteRequest{Summary: "implemented task " + step.task, Commit: last}
-	req.Report = r.report(c.session, "implement")
-	if status, body := r.complete(c, req); status != http.StatusOK {
+	req := api.HandoffCompleteRequest{GrantID: c.grant(), Summary: "implemented task " + step.task, Commit: last,
+		Report: r.report(c.session, "implement")}
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/handoff/complete", req, false); status != http.StatusOK {
 		t.Fatalf("the completion of the implementer of task %s = %d %s, want 200", step.task, status, body)
 	}
 	c.endTurn()
+	return req
 }
 
 // repairJoin is the repair of the join that the first step of d is told, where it is told one
@@ -1456,6 +1523,12 @@ func (r *tasksRig) retroOf(c *stepClaimant, step taskStep) {
 // mergeOf is the merge of the pull request of step's task, the task that merges: GitHub merges it
 // into main, closes it, and Envoy relays its merge; the issue then reaches done.
 func (r *tasksRig) mergeOf(step taskStep) {
+	r.publishTaskMerge(step)
+	r.waitPhase(phase.Done)
+	r.done = true
+}
+
+func (r *tasksRig) publishTaskMerge(step taskStep) (int, string) {
 	t := r.t
 	t.Helper()
 	number := r.openPullOf(step.branch)
@@ -1472,22 +1545,19 @@ func (r *tasksRig) mergeOf(step taskStep) {
 	r.githubMu.Lock()
 	r.merged[number] = merge.SHA
 	r.githubMu.Unlock()
-	payload, err := json.Marshal(map[string]string{
-		"action": "closed", "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(number), "merged": "true",
-		"merge_commit_sha": merge.SHA, "head_sha": head, "base_ref": "main", "head_ref": step.branch, "head_repo": liveRepo,
-		"updated_at": time.Now().UTC().Format(time.RFC3339),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.publish(fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(r.issueRepo()), number), "github", fmt.Sprintf("pr-%d-merged", number), string(payload))
-	r.waitPhase(phase.Done)
-	r.done = true
+	at := time.Now().UTC()
+	event := fmt.Sprintf("pr-%d-merged", number)
+	publishRigPull(&r.liveProof, rigGitHubPull{
+		number: number, repository: liveRepo, branch: step.branch, head: head, base: "main",
+		merged: true, merge: merge.SHA, mergedAt: at, updatedAt: at,
+	}, r.key+": "+step.task, "Dispatch: "+r.key, "closed", event)
+	r.waitProcessed(event)
+	return number, merge.SHA
 }
 
 // diagnose is what the rig saw, for a failure: the tasks as the store holds them, the order the
 // walk saw each task first run in, what each task's first step was told, the working copies the
-// pod's adoptions made, the commits each implementer pushed, every launch with its pod and every
+// roles' `legion working-copy` made, the commits each implementer pushed, every launch with its pod and every
 // pod created, each Resume the pod refused, the pull requests, the requests GitHub had no route
 // for, every prompt, each step the walk took with the claim and the session that took it, and the
 // last of the daemon's log. A rig that failed before it had its owner's rig (newTasksPodRig's
@@ -1518,8 +1588,8 @@ func (r *tasksRig) diagnose() string {
 	fmt.Fprintf(&out, "the last commit of each task: %v\nthe head of d's join branch after d's work: %q\nthe files e's tester read: %v\n", r.lasts, r.joinRepaired, r.tested)
 	if r.pod != nil {
 		r.pod.mu.Lock()
-		fmt.Fprintf(&out, "the working copies the adoptions made: %v\nthe adoptions: %s\nthe Resumes refused for a session file not on the pod's disk: %v\nthe pods created: %v\nthe launches:\n",
-			r.pod.copies, strings.Join(r.pod.adoptions, "; "), r.pod.refusedResumes, r.pod.creates)
+		fmt.Fprintf(&out, "the working copies `legion working-copy` made: %v\nits runs: %s\nthe Resumes refused for a session file not on the pod's disk: %v\nthe pods created: %v\nthe launches:\n",
+			r.pod.copies, strings.Join(r.pod.runs, "; "), r.pod.refusedResumes, r.pod.creates)
 		for _, launch := range r.pod.launches {
 			fmt.Fprintf(&out, "  %s %s in %s\n", launch.method, launch.claim, launch.pod)
 		}

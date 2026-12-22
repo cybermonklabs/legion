@@ -229,19 +229,19 @@ func (s *pullReads) PullRequestRowOfLatestRun(ctx context.Context, tx pgx.Tx, ta
 	return pr, ran, err
 }
 
-func (s *pullReads) MergePullRequest(ctx context.Context, tx pgx.Tx, issue string) (*record.PullRequest, error) {
+func (s *pullReads) MergePullRequest(ctx context.Context, tx pgx.Tx, issue, task string) (*record.PullRequest, error) {
 	s.read(issue)
-	return s.Store.MergePullRequest(ctx, tx, issue)
+	return s.Store.MergePullRequest(ctx, tx, issue, task)
 }
 
-func (s *pullReads) MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*record.PullRequest, error) {
+func (s *pullReads) MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue, task string) (*record.PullRequest, error) {
 	s.read(issue)
-	return s.Store.MergePullRequestRow(ctx, tx, issue)
+	return s.Store.MergePullRequestRow(ctx, tx, issue, task)
 }
 
-func (s *pullReads) MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*record.PullRequest, error) {
+func (s *pullReads) MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue, task string) (*record.PullRequest, error) {
 	s.read(issue)
-	return s.Store.MergeRunPullRequestRow(ctx, tx, issue)
+	return s.Store.MergeRunPullRequestRow(ctx, tx, issue, task)
 }
 
 func (s *pullReads) TaskPullRequests(ctx context.Context, tx pgx.Tx, issue string) ([]record.PullRequest, error) {

@@ -80,7 +80,7 @@ func (g *codecGen) state() workflow.State {
 		Tasks: codecList(g, (*codecGen).task), Runs: codecList(g, (*codecGen).run),
 		Rows: codecList(g, (*codecGen).row), Applied: codecList(g, (*codecGen).applied),
 		Owed: codecList(g, (*codecGen).owed), LastEffect: core.EffectID(g.num()),
-		PlanRoles: codecList(g, (*codecGen).text), OutOfWorkflow: g.flag(), OwnArchitect: g.text(),
+		OutOfWorkflow: g.flag(), OwnArchitect: g.text(),
 		ChildrenWait: g.childrenWait(), ChildrenWaitedAt: core.Time(g.num()), ExplicitPlan: g.flag(),
 		OpenChildren: codecList(g, (*codecGen).openChild), Beneath: codecList(g, (*codecGen).text),
 		Resting: codecList(g, (*codecGen).restingRoot),
@@ -267,7 +267,7 @@ func (g *codecGen) report() workflow.Report {
 		Serving: g.num(), ClaimHolds: g.text(), Entry: g.num(), Commit: g.text(), Verdict: g.text(),
 		Summary: g.text(), ReturnTo: g.num(), FailedTasks: codecList(g, (*codecGen).text), Body: g.text(),
 		Record: g.text(), Version: g.num(), Session: g.text(),
-		GitHubUnread: g.flag(), Rating: g.num(), Reason: g.text(), MustRate: g.flag(), OwnClaim: g.flag(),
+		GitHubUnread: g.flag(), Rating: g.num(), Reason: g.text(), OwnClaim: g.flag(),
 		Read: g.attestationRead()}
 }
 

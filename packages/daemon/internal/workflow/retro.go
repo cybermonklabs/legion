@@ -78,24 +78,28 @@ func LingerAfterRetrosEventID(root string, generation uint64, ended time.Time) s
 // run of the retro's own task supplies the worker; a task with no implementation gives its retro to
 // its owner.
 func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.Role, claim.Token, error) {
-	role := record.PlaceRole(record.PlaceRetro, record.PlanStep{})
 	w := retroWalk(s.walk)
 	if w.Stored {
 		run, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, record.TaskPlace{Kind: record.PlaceRetro}.StepPlace(w.Task))
 		if err != nil {
-			return role, "", err
+			return record.PlaceRoleAt(w.Steps, w.Place), "", err
 		}
 		if ran && run.Ref.Generation() == s.issue.Generation {
+			role := run.Role
+			if role == "" {
+				role = record.PlaceRoleAt(w.Steps, w.Place)
+			}
 			agent, err := entryWorker(s, role, run)
 			return role, agent, err
 		}
 	}
+	step, planned := w.stepAt(w.Place)
+	role := record.PlaceRole(record.PlaceRetro, step)
 	if ownersRetro(w) {
 		agent, err := record.OwnerClaim(s.issue)
 		return role, agent, err
 	}
-	step, planned := record.StepOfPlace(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
-	if !w.Stored || !planned {
+	if !planned {
 		agent, err := e.taskLastWorker(ctx, tx, s.issue, w.Task, role)
 		return role, agent, err
 	}
@@ -229,7 +233,7 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	}
 	for _, task := range stored.Tasks {
 		if stored.TaskMerges(task) && (len(stored.Tasks) == 1 || task.Place.Started()) {
-			if err := add(scopeOfTask(stood, stored, task, task.Task)); err != nil {
+			if err := add(scopeOfTask(stood, stored, task)); err != nil {
 				return nil, err
 			}
 		}
@@ -403,13 +407,13 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // never launched. The start of the retro beside the merge of a run with plan rows names, as the
 // merger's start beside it does, the task that merges (record.SuperviseRequest.PlanTask), whose
 // text the send reads by it (the daemon's taskText, SentTask), and that task's branch where it is
-// not the issue's own (record.SuperviseRequest.Branch). The retro is a task of no phase, so its delivery
-// adopts no working copy (supervise's adopts reads the delivery's phase): the start names the
-// task's branch for what its delivery says of the branch it works on (supervise.Delivery.BranchOf),
-// and the working copy line of the retro's text comes from rs.walk.Branch (taskWorkingCopy, through
-// standingPart). A start of a phase names both through nameStartBranch, which reads the one rule
-// this reads (record.PlanTask.BranchOf, Walk.Branch), and its delivery adopts that branch's working
-// copy.
+// not the issue's own (record.SuperviseRequest.Branch). The retro is a task of no phase: the start
+// names the task's branch for what its delivery says of the branch it works on
+// (supervise.Delivery.BranchOf), and the working copy line of the retro's text comes from
+// rs.walk.Branch (taskWorkingCopy, through standingPart), with the offer of `legion working-copy`
+// after it where that branch is the task's own (workingCopyOffer). A start of a phase names both
+// through nameStartBranch, which reads the one rule this reads (record.PlanTask.BranchOf,
+// Walk.Branch).
 func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan, rs TaskScope, pr *record.PullRequest) error {
 	stood := rs.issue
 	rs.walk = retroWalk(rs.walk)
@@ -457,7 +461,7 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return e.enqueue(ctx, tx, issue.Key, start)
 }
 
-// giveRetroBesideMerge gives the implementer the retro of the run of s's issue as a task of no
+// giveRetroBesideMerge gives the retro's agent the retro of the run of s's issue as a task of no
 // phase, in the move that put s's task, the task that merges, into merging on a run of the retro
 // beside the merge (Walk.RetroBesideMerge), where that move is the pass of its task's last step,
 // after the merger's start, or the release of a parent held before its merge and its retro
@@ -551,7 +555,14 @@ func (e *Engine) retroScope(ctx context.Context, tx pgx.Tx, stood record.Issue, 
 	if !ok {
 		return TaskScope{}, fmt.Errorf("read retro scope of task %q of %s run %d: the plan holds no such task", task, stood.Key, stood.Generation)
 	}
-	return scopeOfTask(stood, stored, row, task), nil
+	// The retro is of a task that merged, so its walk ends with the retro and the merge even where
+	// a later version made the task merge no more.
+	s := scopeOfTask(stood, stored, row)
+	if !s.walk.Merges {
+		s.walk.Merges = true
+		s.walk.walkLine(stored.RetroBesideMerge)
+	}
+	return s, nil
 }
 
 func retroKeyOf(s TaskScope) record.TaskRetroKey {
@@ -643,10 +654,11 @@ func retroStackedMergeTask(stood record.Issue, at Standing, topic string) string
 // task where it has any (Standing.pull: its own and, for the task that works the issue's links,
 // each it links), then where the issue stands and that the retro moves it nowhere (stands), and
 // where a finding goes (findings, selected by its caller: the root architect's for a closed issue
-// or a pull request merged into another issue's branch, report_defect's otherwise), then how the
-// retro is reported. The start names no phase.
+// or a pull request merged into another issue's branch, report_defect's otherwise), then the
+// retro skill and how the retro is reported. The start names no phase.
 func retroTask(stood record.Issue, at Standing, findings, stands string) string {
 	text := taskOpening(stood, at) + at.lines + at.pull + stands + findings +
+		" Follow skill://legion-retro." +
 		" Report the retro with the legion tool's handoff_complete, with plan_rating and plan_reason, and no verdict."
 	return text + at.owners
 }
@@ -695,8 +707,8 @@ func (e *Engine) retroHoldsCheck(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // retroReported takes the report of a retro of no phase, after a close or beside the merge
 // (intake.RetroReport, which the completion route applies for the claim that serves it): the
-// retro's step row ends passed, the rating of the plan is written onto that run's own record
-// (rateReportedRetro), the run's record ends passed by the report, and nothing
+// retro's step row ends passed, the rating of the plan, where the report gives one, is written onto
+// that run's own record (rateReportedRetro), the run's record ends passed by the report, and nothing
 // writes a status, so the issue stays where it stands. It is taken whatever the tree's linger,
 // since the retro runs beside the merge or after the close (refusedLingering is a running issue's).
 // A report of a retro that is not open is refused RETRO_NOT_OPEN, naming how it ended, and one from
@@ -751,15 +763,19 @@ func (e *Engine) retroReported(ctx context.Context, tx pgx.Tx, fact intake.Retro
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.rateReportedRetro(ctx, tx, *issue, *run, fact.PlanRating); err != nil {
-		return intake.Result{}, err
+	rated := 0
+	if fact.PlanRating != nil {
+		if err := e.rateReportedRetro(ctx, tx, *issue, *run, *fact.PlanRating); err != nil {
+			return intake.Result{}, err
+		}
+		rated = fact.PlanRating.Rating
 	}
 	// The report is a completion, which marks the issue moved as handoff's does.
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return intake.Result{}, err
 	}
 	e.logOnCommit(ctx, "workflow: the "+name+" reported", "issue", issue.Key, "run", run.Generation, "agent", run.Agent,
-		"rating", fact.PlanRating.Rating)
+		"rating", rated)
 	return intake.Result{}, e.finishRetroAfterClose(ctx, tx, *issue, ended)
 }
 
@@ -940,7 +956,7 @@ func (e *Engine) nameRetroEnd(ctx context.Context, issue record.Issue, key recor
 // left the pod's suspension to this end (beginLinger), and no idle rule stops a claim of a tree
 // that lingers (LeftPodClose), so the claim would stand idle in its pod until the linger ends. A
 // todo and a next change take the issue into a new run, and a later version that moves the merge
-// of a closed issue takes it back into its work in the same fact (afterVersion's startReady), read
+// of a closed issue takes it back into its work in the same fact (afterVersion's ready), read
 // alike here, and any other end that finds the issue in the workflow finds it in one: its claims
 // and its pod are that run's, so none of them stops any of them.
 //

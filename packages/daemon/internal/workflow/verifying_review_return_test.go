@@ -158,9 +158,9 @@ func TestARestartedReviewerWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 // (TestATodoOnARootStoppedWhileATaskVerifiesStartsNothing), so the verifying cases take the stops
 // and the todo as that build took them (stopAsTheReleaseBefore, todoAsTheReleaseBefore). a's pass
 // then starts no r while m verifies, since no task starts while a task of the issue verifies
-// (startReady, TestNoTaskStartsWhileATaskVerifies): r keeps waiting at no act with no start of it
-// queued. In the control nothing verifies, the owner's stops and the todo are taken, and a's pass
-// starts r.
+// (the core's readyHeld, TestNoTaskStartsWhileATaskVerifies): r keeps waiting at no act with no
+// start of it queued. In the control nothing verifies, the owner's stops and the todo are taken,
+// and a's pass starts r.
 func TestARestartWaitingForItsNeedDoesNotEndVerifying(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -265,8 +265,9 @@ func TestARestartWaitingForItsNeedDoesNotEndVerifying(t *testing.T) {
 //
 // The fault it catches is a carry of the plan without its run's rules: the change's run has no row
 // until a task starts, so its plan reads as one that does not attest; a stays passed, its pass does
-// not count for r (needsDone), and nothing runs or starts at the gate, so nothing ever does (its
-// control: carryVersion writing no rules, under which a stays passed and r waits after the gate).
+// not count for r (the core's NeedsDone), and nothing runs or starts at the gate, so nothing ever
+// does (its control: carryVersion writing no rules, under which a stays passed and r waits after
+// the gate).
 func TestANextChangeStartsACarriedTaskThatWaitsOnAPassedNeed(t *testing.T) {
 	t.Parallel()
 	rig, gen := walkedReviewerBesideA(t, true)

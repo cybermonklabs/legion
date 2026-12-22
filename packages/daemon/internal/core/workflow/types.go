@@ -82,7 +82,6 @@ type State struct {
 	Applied     []Applied
 	Owed        []Owed
 	LastEffect  core.EffectID
-	PlanRoles   []string
 
 	OutOfWorkflow bool
 
@@ -259,9 +258,9 @@ type Task struct {
 	// (record.TaskWaiting), which the core reads as running at place 0: the one standing the ready
 	// selection starts (readyTasks). RecordLeft says the record holds the task left
 	// (record.TaskLeft), which the core reads as done: a need that left lets no task start
-	// (NeedsDone). FirstStepAvailability is "" where the deployment can start the role and model of
-	// the task's first step and FirstStepLost where it cannot (the engine's Walk.lostAt), read for a
-	// waiting task alone.
+	// (NeedsDone). FirstStepAvailability is "" where the deployment lists the model of the plan role
+	// of the task's first step and FirstStepLost where it does not (the engine's Walk.lostAt), read
+	// for a waiting task alone.
 	WaitingForNeeds       bool   `json:",omitzero"`
 	RecordLeft            bool   `json:",omitzero"`
 	FirstStepAvailability string `json:",omitzero"`
@@ -521,7 +520,6 @@ type Report struct {
 	GitHubUnread bool
 	Rating       int64
 	Reason       string
-	MustRate     bool
 	// OwnClaim says Claim is the role's own claim of the issue (claim.NewToken), which the scope of a
 	// report that names no task reads.
 	OwnClaim bool

@@ -166,10 +166,10 @@ func RunsAgain(issue Issue) bool {
 // work merged (Issue.NextChange, workflow's StartNextChange and StartRequestedChange), still open.
 // The branch row of such a generation starts from the newest merge of the run it left in the
 // issue's own repository (Issue.NextChangeStart, IssueBranchOf), from none where that run merged
-// nothing there, and while such a merge stands each start of a phase worker moves the working copy
-// to that branch until a start there has run (Issue.BranchStartedGeneration, workflow's started).
-// A next change takes no earlier generation's plan (workflow's planFirstStep). The closed-tree
-// adoption rule also refuses it (workflow's closedTreesMember).
+// nothing there, and while such a merge stands each start of a phase worker names that branch to
+// its role, whose task tells it to start its working copy there (workflow's started). A next
+// change takes no earlier generation's plan (workflow's planFirstStep). The closed-tree adoption
+// rule also refuses it (workflow's closedTreesMember).
 func OnNextChange(issue Issue) bool {
 	return issue.NextChange != 0 && issue.NextChange == issue.Generation
 }
@@ -1536,7 +1536,7 @@ func later(a, b time.Time) time.Time {
 // row.
 //
 // Planning, implementing, testing, reviewing, step and retro each have a worker with work: step's
-// is the role of the deployment or of the issue's plan that the plan names for the step the
+// is the role of the issue's plan that the plan names for the step the
 // issue's task stands at. Merging has one too, and keeps it: its merger's own merge is what ends
 // the phase, so there is no armed READY waiting on a person here any more. Admitted is work only for
 // a root whose design gate has never opened at every step the deployment gates, where its

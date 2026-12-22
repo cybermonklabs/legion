@@ -68,7 +68,7 @@ theorem runs_update_same {x : Stepping} {issue tree : String} {generation : Int6
     {mergerOwed : Bool} {receipts : List MergerReceipt}
     {attests : Bool} {evidence : List Attestation} {told : List Told} {pullRequest : PullRequest}
     {implementer : String} {movedAt : Core.Time} {tasks : List Task} {rows : List Row}
-    {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
+    {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {explicitPlan : Bool}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
@@ -77,7 +77,7 @@ theorem runs_update_same {x : Stepping} {issue tree : String} {generation : Int6
     {mergeCannotLand : Bool} {awaitingPerson : Bool} {ownState : String} {openStep : StepEntry}
     {lostWorkers : List LostWorker} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
     RunsAt a ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
-      pullRequest, implementer, movedAt, tasks, x.s.runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
+      pullRequest, implementer, movedAt, tasks, x.s.runs, rows, applied, owed, lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, resting, linked, closeHeld,
       entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, awaitingPerson,
       ownState, openStep, lostWorkers⟩,
@@ -127,7 +127,7 @@ theorem runs_update_put {x : Stepping} {run : Run} {issue tree : String} {genera
     {lingers : Bool} {mergerOwed : Bool} {receipts : List MergerReceipt}
     {attests : Bool} {evidence : List Attestation} {told : List Told} {pullRequest : PullRequest}
     {implementer : String} {movedAt : Core.Time} {tasks : List Task} {rows : List Row}
-    {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
+    {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {explicitPlan : Bool}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
@@ -136,7 +136,7 @@ theorem runs_update_put {x : Stepping} {run : Run} {issue tree : String} {genera
     {mergeCannotLand : Bool} {awaitingPerson : Bool} {ownState : String} {openStep : StepEntry}
     {lostWorkers : List LostWorker} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
     RunsAt a ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
-      pullRequest, implementer, movedAt, tasks, putRun x.s.runs run, rows, applied, owed, lastEffect, planRoles,
+      pullRequest, implementer, movedAt, tasks, putRun x.s.runs run, rows, applied, owed, lastEffect,
       outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, resting, linked,
       closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand,
       awaitingPerson, ownState, openStep, lostWorkers⟩,
@@ -150,7 +150,7 @@ theorem runs_update_map {x : Stepping} {issue tree : String} {generation : Int64
     {lingers : Bool} {mergerOwed : Bool} {receipts : List MergerReceipt}
     {attests : Bool} {evidence : List Attestation} {told : List Told} {pullRequest : PullRequest}
     {implementer : String} {movedAt : Core.Time} {tasks : List Task} {rows : List Row}
-    {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
+    {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {explicitPlan : Bool}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
@@ -160,7 +160,7 @@ theorem runs_update_map {x : Stepping} {issue tree : String} {generation : Int64
     {lostWorkers : List LostWorker} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
     RunsAt a ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, x.s.runs.map (fun run => { run with beforeWait := true }), rows, applied,
-      owed, lastEffect, planRoles, outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath,
+      owed, lastEffect, outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath,
       resting, linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
       mergeCannotLand, awaitingPerson, ownState, openStep, lostWorkers⟩, effects, at_⟩ := by
   intro r hr

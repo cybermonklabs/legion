@@ -967,9 +967,9 @@ func TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt(t *tes
 
 // seedSinksPlan replaces the plan rows of LEGION-208 at treeGeneration with tasks a and b, each
 // waiting at no act, and, for oneSink, a third task z that needs both, so the plan has one task
-// that no task needs; without it a and b are two such tasks, which holds the issue
-// (record.SinksHold). The rows are written directly, since no writer of a plan stores two such
-// tasks.
+// that no task needs. Without z it marks the version as stored before intake recorded needs
+// (issue_plans.needs_unrecorded), as only the upgrade does, so the plan holds the issue
+// (record.SinksHold). The rows are written directly.
 func seedSinksPlan(t *testing.T, h *harness, oneSink bool) {
 	t.Helper()
 	const key = "LEGION-208"
@@ -993,7 +993,11 @@ func seedSinksPlan(t *testing.T, h *harness, oneSink bool) {
 		if _, err := tx.Exec(ctx, "delete from plan_tasks where issue = $1 and generation = $2", key, int64(treeGeneration)); err != nil {
 			return err
 		}
-		return record.NewStore().PutPlan(ctx, tx, version, tasks, steps)
+		if err := record.NewStore().PutPlan(ctx, tx, version, tasks, steps); err != nil || oneSink {
+			return err
+		}
+		_, err := tx.Exec(ctx, "update issue_plans set needs_unrecorded = true where issue = $1 and generation = $2", key, int64(treeGeneration))
+		return err
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}

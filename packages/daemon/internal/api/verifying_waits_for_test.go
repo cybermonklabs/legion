@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,7 +62,7 @@ type verifyingTask struct {
 // the verifying of m (waitsFor.task), and a completion of t is refused with words that name m's
 // verifying (attestationWaitingMessage, the words ATTESTATION_WAITING answers).
 //
-// The fault it catches is a reader that names the plan's sink, record.StoredPlan.MergingTask:
+// The fault it catches is a reader that names the plan's sink, record.StoredPlan.MergingTasks:
 // both name x, a task that waits at no act, where the core reads m as verifying.
 func TestATaskHeldForTheVerifyingNamesTheTaskItStandsOverAfterAVersionMovesTheSink(t *testing.T) {
 	t.Parallel()
@@ -148,13 +149,13 @@ func TestATaskHeldForTheVerifyingNamesTheTaskItStandsOverAfterAVersionMovesTheSi
 	m, _ := stored.TaskOf("m")
 	x, _ := stored.TaskOf("x")
 	held, _ := stored.TaskOf("t")
-	sink, _ := stored.MergingTask()
-	if child == nil || child.OwnState != record.IssueVerifying || child.Generation != 1 || stored.Version.Version != 2 || sink != "x" ||
+	sinks := stored.MergingTasks()
+	if child == nil || child.OwnState != record.IssueVerifying || child.Generation != 1 || stored.Version.Version != 2 || !slices.Equal(sinks, []string{"x"}) ||
 		x.State != record.TaskWaiting || x.Place.Started() || m.State != record.TaskDone || !m.VerifyingOver ||
 		held.State != record.TaskPassed || held.StepWait != record.StepWaitVerifying {
-		t.Fatalf("setup: after version 2 the child = %+v at plan version %d with sink %q; x %s at %+v, m %s named %t, t %s waiting for %q; "+
+		t.Fatalf("setup: after version 2 the child = %+v at plan version %d with sinks %q; x %s at %+v, m %s named %t, t %s waiting for %q; "+
 			"want it verifying at generation 1 with the request kept, version 2 in force with sink x waiting at no act, m done and named, t passed and waiting for the verifying",
-			child, stored.Version.Version, sink, x.State, x.Place, m.State, m.VerifyingOver, held.State, held.StepWait)
+			child, stored.Version.Version, sinks, x.State, x.Place, m.State, m.VerifyingOver, held.State, held.StepWait)
 	}
 
 	var served *api.TaskView

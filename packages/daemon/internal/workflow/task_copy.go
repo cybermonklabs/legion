@@ -24,8 +24,8 @@ import (
 // task's task_branch row (Engine.start). The task that holds the issue's own branch and needs none
 // waits for nothing: the issue_branch row its first step queues makes that branch (gateOpened). So
 // the one task of a plan of one takes legion/<KEY> and queues no row. Its callers are the two
-// starts of a task at its first step: the start of each ready task (startReady) and the start again
-// of a stopped one (startAtFirstStep). A task the plan does not hold is refused, naming it
+// starts of a task at its first step: the start of each ready task (WriteReadyStart) and the start
+// again of a stopped one (startAtFirstStep). A task the plan does not hold is refused, naming it
 // (AssignTaskBranch).
 //
 // The plan it reads after the give is s's plan from then on, and s's walk takes the branch the
@@ -90,8 +90,7 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 			"joined_branch", fact.Branch, "joined_needs", fact.Needs, "attempt", joined.JoinAttempt, "joined_attempt", fact.Attempt)
 		return intake.Result{}, nil
 	}
-	merging, _ := stored.MergingTask()
-	before := scopeOfTask(*issue, stored, joined, merging)
+	before := scopeOfTask(*issue, stored, joined)
 	if record.StartHeldByChildren(*issue, stored, fact.Task, before.walk.placePhase()) {
 		e.logOnCommit(ctx, "workflow: the end of a join whose start waits on open children changes nothing", "issue", issue.Key, "task", fact.Task,
 			"place", placeWords(before.walk.Place), "attempt", fact.Attempt)

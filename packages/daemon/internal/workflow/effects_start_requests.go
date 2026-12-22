@@ -14,10 +14,10 @@ import (
 
 // queuedRow builds an outbox row. A worker start passes through startRowOnPlan here or through
 // startOrOwe, which already has the started task's plan. Both paths give the worker its branch and,
-// for the reviewer and a role of the deployment or of the plan (NamesTheRound), name the review
+// for the reviewer and a role of the plan (NamesTheRound), name the review
 // round in its task when the text does not already name it. The reviewer's task ends with the
 // daemon's two sentences of the review round (namingTheReviewRound) in each phase, and a review
-// step of a role of the deployment or of the plan with the one sentence of the commit it read
+// step of a role of the plan with the one sentence of the commit it read
 // last, or of the commit another agent's review read, so a kind of task added later cannot be
 // queued without them.
 //
@@ -124,15 +124,9 @@ func roundTaskOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue s
 			at = phase.Reviewing
 		}
 	}
-	var roles []record.PlanRole
-	if stored != nil {
-		roles = stored.Roles
-	}
-	if !keepsOneReviewCommit(roles, start.Role) {
-		row, err = reviewHistoryRow(ctx, tx, store, *standing, run.Ref.Task().String(), row, []record.Run{run})
-		if err != nil {
-			return "", err
-		}
+	row, err = reviewHistoryRow(ctx, tx, store, *standing, run.Ref.Task().String(), row, []record.Run{run})
+	if err != nil {
+		return "", err
 	}
 	row = reviewRunRow(row, run)
 	other, err := otherReviewForRound(ctx, tx, store, *standing, at, stored, rows, row)
@@ -144,7 +138,7 @@ func roundTaskOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue s
 
 // A stored run keeps its type when a later plan changes the role or type at its place.
 func namingReviewRun(task string, role claim.Role, at phase.Phase, stored *record.StoredPlan, row record.PhaseRow, run record.Run, other string) string {
-	if claim.IsDeploymentRole(role) {
+	if claim.IsPlanRoleName(role) {
 		if !stepTypeNamesTheRound(role, at) || plan.Type(run.Kept.Type) != plan.TypeReview {
 			return task
 		}
@@ -259,21 +253,12 @@ type startMarks struct {
 //
 // It is also the one rule of where a start of a phase worker begins its working copy
 // (record.SuperviseRequest.StartAt, startAtOf), read here so every start names it alike whichever
-// door it came through. A start of an issue on a next change, on the issue's own working copy,
-// names the issue's branch, which the merge the change starts from moved (nextChangeStartAt),
-// until the issue's mark says the start at that branch has run in the issue's generation
-// (record.Issue.BranchStartedGeneration), and names none from then on; a change whose run before
-// merged nothing in the issue's own repository names none at all.
-// The mark is the one fact read, not the door, the claim or the other phases rows: the supervisor
-// writes it once the shim has started the working copy at the branch and before the task reaches
-// the agent (record.Store.MarkBranchStarted), so a start written before it — the change's first
-// start, a retry or an owed send of an entry whose start never ran, the return out of
-// awaiting_children of a parent whose start the pass ended or retired — names the branch, and a
-// start written after it — a later entry of any role, on a working copy that holds the change's
-// work — names none. A copy of the issue read before the mark names the branch once more, which
-// costs nothing: the supervisor reads the mark before it asks the shim and skips a start that
-// has run, and the shim changes nothing where the working copy already stands at the branch's
-// commit (workspace.StartAtBranch).
+// door it came through. Every start of an issue on a next change, on the issue's own branch, names
+// the issue's branch, which the merge the change starts from moved (nextChangeStartAt): the task
+// tells its worker to start its working copy there with `legion working-copy` before it changes a
+// file, in its own turn, and that start changes nothing where the working copy already stands at
+// the branch's commit (workspace.StartAtBranch), so a later task of the generation can name it
+// again. A change whose run before merged nothing in the issue's own repository names none at all.
 // A task with a branch of its own starts from its needs' work instead, through the join of those
 // branches.
 //
@@ -316,7 +301,7 @@ type readmissionKey struct{}
 // fact keeps r on the wait that holds it, which the start the wait later writes names: the held
 // start of a wait on open children (childrenHold.Readmission, record.ChildrenWait.Readmission), the
 // start of a step that waits for its agent (start, record.WaitedStart.Readmission) and the first
-// step of a stopped task left waiting at no act (waitAtNoAct, startReady). The re-admission the
+// step of a stopped task left waiting at no act (waitAtNoAct, WriteReadyStart). The re-admission the
 // record keeps for a generation one opened (record.Issue.Readmitted) is read where that generation's
 // first phase starts instead, since those starts come in later facts.
 func withReadmission(ctx context.Context, r record.Readmission) context.Context {
@@ -333,21 +318,22 @@ func readmissionIn(ctx context.Context, issue string) *record.Readmission {
 }
 
 // startAtOf is where a start of s's step begins its worker's working copy (started's rule): the
-// issue's branch, which the merge it starts from moved (nextChangeStartAt), for a start of an issue
-// on a next change whose start there has not run in its generation
-// (record.Issue.BranchStartedGeneration), and none otherwise, a change whose run before merged
-// nothing in the issue's own repository among them. The branch is legion/<KEY>, the issue's own,
-// and the merge is the newest merge of the run the change left in that repository
-// (record.Issue.NextChangeStart), never the merge snapshot, which can be a linked merge of another
-// repository. So only a start on the issue's own working copy names it: a run with no plan rows,
-// which every next change is until a plan of its generation is registered, and a task of a plan
-// that holds the issue's branch (Walk.Branch). The start of a task on a branch of its own starts
-// that branch from its needs' work (record.TaskBranch), in a working copy of its own, and names
-// none, so the start at the branch, the mark it raises and the head it fills
+// issue's branch, which the merge it starts from moved (nextChangeStartAt), for every start of an
+// issue on a next change, and none otherwise, a change whose run before merged nothing in the
+// issue's own repository among them. The worker starts the working copy there itself, with the
+// `legion working-copy` line its task carries, and a working copy that already stands at the branch
+// moves nothing (workspace.StartAtBranch), so every start of the generation names it. The branch is
+// legion/<KEY>, the issue's own, and the merge is the newest merge of the run the change left in
+// that repository (record.Issue.NextChangeStart), never the merge snapshot, which can be a linked
+// merge of another repository. So only a start on the issue's own branch names it: a run with no
+// plan rows, which every next change is until a plan of its generation is registered, and a task of
+// a plan that holds the issue's branch (Walk.Branch). The start of a task on a branch of its own
+// starts that branch from its needs' work (record.TaskBranch), in a working copy of its own, and
+// names none, so the start at the branch and the head it fills
 // (record.Store.FillNextChangeStartHead) are the issue's working copy's alone.
 func startAtOf(s TaskScope) *record.StartAt {
 	issue := s.issue
-	if issue.BranchStartedGeneration >= issue.Generation || s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key) {
+	if s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key) {
 		return nil
 	}
 	return nextChangeStartAt(issue)

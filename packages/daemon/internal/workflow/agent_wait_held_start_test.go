@@ -28,14 +28,16 @@ import (
 const legacyWaitConversionStamp = 20261218200127
 
 // seedReadColumns are the migrations after legacyWaitConversionStamp that add a column this
-// release's reads and writes of a plan name (record's planTaskColumns and planTaskAttestations):
-// 20261221042130_ended_unmerged, 20261221042131_verifying_over,
+// release's reads and writes of a plan name (record's planTaskColumns, planVersionColumns and
+// planTaskAttestations): 20261221042130_ended_unmerged, 20261221042131_verifying_over,
 // 20261221181800_carried_task_attestations, 20261222023602_start_fresh,
-// 20261222043544_task_merger_debts, 20261221211005_attestation_block_identity and the qualified
+// 20261222043544_task_merger_debts, 20261222060122_plan_needs_recorded,
+// 20261222064132_task_started_base, 20261221211005_attestation_block_identity and the qualified
 // needs (migrations.QualifiedNeeds).
 var seedReadColumns = map[int]bool{
 	20261221042130: true, 20261221042131: true, 20261221181800: true, 20261222023602: true,
-	20261222043544: true, 20261221211005: true, migrations.QualifiedNeeds: true,
+	20261222043544: true, 20261222060122: true, 20261222064132: true, 20261221211005: true,
+	migrations.QualifiedNeeds: true,
 }
 
 // missingHeldStarts names each task of s, the state the workflow core's loader gave for key, that

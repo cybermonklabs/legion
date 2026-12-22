@@ -48,8 +48,8 @@ func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 // own branch, or that needs other tasks, waits for its join (moveTask) and queues one task_branch
 // row that names it (start): the row makes its branch on GitHub, at the work of its needs.
 // Each case writes the plan's rows through the record and starts each task on its scope itself, as
-// startReady does, so each task starts where the case puts it; the third is a state no start writes
-// (see the case).
+// WriteReadyStart does, so each task starts where the case puts it; the third is a state no start
+// writes (see the case).
 func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

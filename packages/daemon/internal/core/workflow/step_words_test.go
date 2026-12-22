@@ -28,11 +28,13 @@ func TestAFailNamesTheOwnersAcceptanceByItsPlanWord(t *testing.T) {
 	}
 }
 
-// A parent moved back out of merging, held before its retro for the issue beneath it, is told the
-// move that held it (the engine's retroHeldNotice, workflow/retro_hold.go:56-68): the hold sets the
-// move on the task (RetroHeldMovedBack), the settle's later tell of another hold for the same run
-// reads it, and the release clears it. The control is the same hold entered by the pass of the
-// parent's last step, which each tell names so.
+// A parent moved back out of merging, held before its retro for a root that rests on its approval,
+// is told the move that held it (the engine's retroHeldNotice, workflow/retro_hold.go:56-68): the
+// hold sets the move on the task (RetroHeldMovedBack), the settle's later tell of another hold for
+// the same run reads it, and the release clears it. The control is the same hold entered by the pass
+// of the parent's last step, which each tell names so. A resting root is the one hold that holds the
+// retro at its entry: an issue beneath or an open child starts the default task's terminal child wait
+// instead (holdsStart).
 func TestARetroHoldToldAgainKeepsTheMoveThatHeldIt(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -51,21 +53,21 @@ func TestARetroHoldToldAgainKeepsTheMoveThatHeldIt(t *testing.T) {
 				{Phase: Retro, Role: Implementer, Claim: cImplementer},
 				{Phase: Merging, Role: Merger, Claim: cMerger},
 			}
-			s := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Beneath: []string{"LEG-9"},
+			s := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Resting: []RestingRoot{{Key: "LEG-9", Phase: Implementing}},
 				Tasks: []Task{{ID: "a", Line: line, At: 3, State: TaskRunning}}}
 			st := &stepping{s: s, at: 200}
 			if !st.holdsStart(st.s.Tasks[0], c.movedBack, Handoff{}, "", Notice{}) {
-				t.Fatal("the entry of the retro with LEG-9 beneath the parent did not hold it")
+				t.Fatal("the entry of the retro with LEG-9 resting on the parent's approval did not hold it")
 			}
 			held := st.s
 			if got := held.Tasks[0]; got.State != TaskHeldForChildren || got.RetroHeldMovedBack != c.movedBack {
 				t.Fatalf("the hold left task a %s with RetroHeldMovedBack %v, want held for its children with %v", got.State, got.RetroHeldMovedBack, c.movedBack)
 			}
-			if words := retroHeldNoticeWords(st.effects); len(words) != 1 || !strings.HasPrefix(words[0], c.entered+"these issues beneath it are still in the workflow: LEG-9.") {
+			if words := retroHeldNoticeWords(st.effects); len(words) != 1 || !strings.HasPrefix(words[0], c.entered+"these roots that rest on its approval are still in the workflow: LEG-9 (in implementing).") {
 				t.Fatalf("the hold told %q, want one notice starting %q", words, c.entered)
 			}
 
-			held.Beneath, held.OpenChildren = nil, []OpenChild{{Key: "LEG-11", Status: "backlog"}}
+			held.Resting, held.OpenChildren = nil, []OpenChild{{Key: "LEG-11", Status: "backlog"}}
 			retold, effects := Step(held, NewSettle(300))
 			if got := retold.Tasks[0]; got.State != TaskHeldForChildren || got.RetroHeldMovedBack != c.movedBack {
 				t.Fatalf("the settle left task a %s with RetroHeldMovedBack %v, want held with %v", got.State, got.RetroHeldMovedBack, c.movedBack)

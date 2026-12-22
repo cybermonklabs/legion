@@ -56,9 +56,9 @@ func (e *Engine) ready(ctx context.Context, tx pgx.Tx, issue record.Issue, sourc
 }
 
 // FirstStepLost says whether task's first step, on stored, the plan of issue's generation, names a
-// role the engine's deployment no longer defines, or a model it does not list (Walk.lostAt at step
-// 1): the workflow core's loader reads it for a task waiting for its needs, and the core stops such
-// a task instead of starting it (coreworkflow.ReadyStop).
+// role of the plan whose model the engine's deployment no longer lists (Walk.lostAt at step 1): the
+// workflow core's loader reads it for a task waiting for its needs, and the core stops such a task
+// instead of starting it (coreworkflow.ReadyStop).
 func (e *Engine) FirstStepLost(issue record.Issue, stored *record.StoredPlan, task string) bool {
 	s, ok := scopeOn(issue, stored, task)
 	if !ok {
@@ -75,9 +75,9 @@ func (e *Engine) FirstStepLost(issue record.Issue, stored *record.StoredPlan, ta
 // task's scope on stored, so the plan is read by the start alone: where it gives the task its branch
 // (startTaskCopy) and where it writes the issue and its status (arrive's tasksStanding).
 //
-//   - ReadyStop stops the task at its first step, whose role the deployment no longer defines, where
-//     it stands (stopLostRole), as a move into such a step stops its task: no branch, join or worker,
-//     and the owner is told once.
+//   - ReadyStop stops the task at its first step, whose role's model the deployment no longer lists,
+//     where it stands (stopLostRole), as a move into such a step stops its task: no branch, join or
+//     worker, and the owner is told once.
 //   - ReadyPrepare gives the task its branch (startTaskCopy: the issue's own for the first task of
 //     the generation, else its slug's), then has the core decide its first start on the record as
 //     that write left it (CoreEvents.ReadyFirstStart).
@@ -140,7 +140,7 @@ func (e *Engine) WriteReadyStart(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	// The role the start starts, read after arrive, on the walk moveTask moved to the task's first
-	// step: the role that step names (Walk.endingRole), at step a role the deployment defines, as
+	// step: the role that step names (Walk.endingRole), at step a role the issue's plan defines, as
 	// transition reads the role it starts.
 	role := s.walk.endingRole(steps[0])
 	if err := e.clearHandoff(ctx, tx, s.issue, s.walk, role); err != nil {

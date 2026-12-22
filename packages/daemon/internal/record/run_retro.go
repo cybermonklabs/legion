@@ -195,6 +195,7 @@ func (s *Postgres) CarryRunRules(ctx context.Context, tx pgx.Tx, issue string, f
 	noteRecordWrite(ctx)
 	return nil
 }
+
 // RetroTaskHolds is whether issue, as the record holds it, takes the task of the open retro of its
 // run run, a task of no phase: out of the workflow, the retro after its close; or standing in
 // merging or verifying at that run's generation (StandsIn), the retro beside the merge, which goes

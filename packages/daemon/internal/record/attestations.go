@@ -180,9 +180,9 @@ func ReadQualifiedInputs(ctx context.Context, store Store, tx pgx.Tx, issue Issu
 	}
 	repo := repository.String()
 	type source struct {
-		plan           *StoredPlan
-		repo, merging  string
-		same, hasMerge bool
+		plan *StoredPlan
+		repo string
+		same bool
 	}
 	sources := make(map[string]source)
 	for _, ref := range refs {
@@ -203,7 +203,6 @@ func ReadQualifiedInputs(ctx context.Context, store Store, tx pgx.Tx, issue Issu
 				}
 				src.repo = neededRepo.String()
 				src.same = strings.EqualFold(repo, src.repo)
-				src.merging, src.hasMerge = src.plan.MergingTask()
 			}
 			sources[ref.Issue] = src
 		}
@@ -218,8 +217,7 @@ func ReadQualifiedInputs(ctx context.Context, store Store, tx pgx.Tx, issue Issu
 		}
 		merged := IssueMerged(pr)
 		inputs.Done = inputs.Done && (task.State == TaskDone || task.State.StepsPassed() && merged)
-		if task.Task == src.merging || task.VerifyingOver || !src.hasMerge &&
-			(task.Place.Kind == PlaceMerge || task.Place.Kind == PlaceRetro) {
+		if src.plan.MergesTask(task.Task) || task.VerifyingOver || task.Place.Kind == PlaceMerge || task.Place.Kind == PlaceRetro {
 			switch {
 			case !merged:
 				inputs.Ready = false

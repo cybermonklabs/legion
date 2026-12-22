@@ -28,9 +28,10 @@ import (
 // holds x. Task n, a tester's, stands at its one step waiting for attestation, with its tester's
 // pass written on its row (seeded too: no fact the test drives puts it there). The next settle
 // passes n (#10082: the core settle's settleAttestations, moveOn; main: the engine's
-// settleAttestations, transition), and that pass starts each ready task (#10082: runReady,
-// StartReady, inside the core settle's apply; main: startReady). One fact of the
-// issue that writes its record and nothing else (DeleteHandover) runs that settle. Then the test
+// settleAttestations, transition), and that pass starts each ready task (#10082: the core settle's
+// selection in the same step, selectAfter, which its carrier writes, Core.startReady; main: the
+// engine's own start of each ready task). One fact of the issue that writes its record and nothing
+// else (DeleteHandover) runs that settle. Then the test
 // runs every core point due within 4000 s after the fact (over the work, controller and outage
 // points of each obligation open then), and nothing else.
 //
