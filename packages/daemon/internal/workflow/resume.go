@@ -150,6 +150,11 @@ func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {
 		if issue.Project != e.cfg.Project || issue.Phase == phase.Done || record.OutOfWorkflow(issue.Status) {
 			continue
 		}
+		// holdSinksAtBoot just applied the core loader's sinks rule in this transaction.
+		// Keep the owed start for the plan version that ends the hold.
+		if record.HeldFor(issue, record.HoldPlanSinks) {
+			continue
+		}
 		if err := pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
 			return e.coreEvents.HandBack(ctx, tx, issue.Key)
 		}); err != nil {
