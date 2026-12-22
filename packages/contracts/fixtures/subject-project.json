@@ -63,6 +63,11 @@
     { "fn": "legionWakeSubject", "args": ["priv"], "want": "notifications.legion.priv.wake" },
     { "fn": "legionStateSubject", "args": ["infra"], "want": "notifications.legion.infra.state" },
     {
+      "fn": "legionWorkerSubject",
+      "args": ["legion"],
+      "want": "notifications.legion.legion.worker"
+    },
+    {
       "fn": "mergeBotRunSubject",
       "args": ["infra", "started"],
       "want": "notifications.legion.infra.mergebot.run.started"

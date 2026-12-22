@@ -259,6 +259,7 @@ go_test(
         "timeline_waits_test.go",
         "versions_blockers_test.go",
         "visit_versions_test.go",
+        "worker_lane_golden_test.go",
     ],
     # The container cases are the telemetry_containers_*_test parts'.
     args = [
@@ -267,10 +268,14 @@ go_test(
     ],  # keep
     # TestTheReferencePageListsEveryColumn reads the page, a top-level document test_files leaves out.
     # TestTheDesignGateCaseIsWhatTheDaemonsStateLanePublishes reads the daemon's state lane golden, and
-    # dispatch_record_golden_test.go holds the dispatch-record case to the outbox's events.
+    # TestTheWorkerEventsCaseIsTheMessageTheDaemonPublishes the daemon's worker-events golden and the
+    # shared outbox key fixture; dispatch_record_golden_test.go holds the dispatch-record case to the
+    # outbox's events.
     data = [
         "REFERENCE.md",
         "//packages/contracts:fixtures/daemon-api/state-events.json",
+        "//packages/contracts:fixtures/daemon-api/worker-events.json",
+        "//packages/contracts:fixtures/dedupe-keys.json",
         "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",
         "//packages/contracts:fixtures/dispatch-events/step-recorded.json",
     ],  # keep

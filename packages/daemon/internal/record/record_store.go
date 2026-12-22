@@ -1721,6 +1721,11 @@ type Store interface {
 	// finish: a stale lease is ErrOutboxLeaseLost, so the caller rolls that effect back rather than
 	// committing it beside the replacement worker's own.
 	FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error
+	// KeepFirstPublish keeps first as the first publish of row id, under the lease leaseToken
+	// holds, where the row keeps none yet, and answers the first publish the row keeps: first, or
+	// the one an earlier attempt kept. A lease that no longer holds the row is ErrOutboxLeaseLost,
+	// so nothing is published for a row another run holds or that is gone.
+	KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish) (FirstPublish, error)
 	// StateRowsAfter is every state row still in the outbox that committed in head's transaction
 	// (OutboxRow.StateTx) with a higher sequence, in sequence order: the rows the state lane
 	// publishes after head, in head's message or, past the message bound, in the next ones

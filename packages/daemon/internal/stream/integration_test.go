@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -600,14 +601,14 @@ func bridge(t *testing.T, legion, addr string) {
 	}
 
 	// A prompt is acknowledged, and its turn is observed through Events().
-	if _, err := conn.Prompt(ctx, "delivery-1", "the first task"); err != nil {
+	if err := conn.Prompt(ctx, runtime.NewSend("delivery-1"), "the first task"); err != nil {
 		t.Fatalf("Prompt(delivery-1): %v", err)
 	}
 	first.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim})
 
 	// The same delivery again: the shim acknowledges it itself and replays the turn it already
 	// saw, naming the delivery; OMP is not prompted a second time.
-	if _, err := conn.Prompt(ctx, "delivery-1", "the first task"); err != nil {
+	if err := conn.Prompt(ctx, runtime.NewSend("delivery-1"), "the first task"); err != nil {
 		t.Fatalf("Prompt(delivery-1) repeated: %v", err)
 	}
 	first.expect(t, stream.TurnStart{Claim: integrationClaim, DeliveryID: "delivery-1"}, stream.TurnEnd{Claim: integrationClaim})
@@ -658,7 +659,7 @@ func bridge(t *testing.T, legion, addr string) {
 	if err != nil {
 		t.Fatalf("Await after the restart: %v", err)
 	}
-	if _, err := conn.Prompt(ctx, "delivery-2", "the second task"); err != nil {
+	if err := conn.Prompt(ctx, runtime.NewSend("delivery-2"), "the second task"); err != nil {
 		t.Fatalf("Prompt(delivery-2): %v", err)
 	}
 	second.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim})

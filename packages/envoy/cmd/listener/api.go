@@ -759,19 +759,21 @@ type forwardVerdict struct {
 
 // beforeForward applies, to a message about to be forwarded to holder, whose session entry is
 // entry, the rules a role delivery applies before it forwards, in this order: the source session
-// holds the role (an echo, never forwarded back), seen reports the holder already took this dedupe
-// key (a repeat), and the holder cannot take the payload's delivery mode (deliveryModeVerdict). The
-// role lane (roleTopicDelivery) and the publish route (roleSend.settledBeforeForward) both judge by
-// it, each with the record it trusts as seen, so both refuse and skip the same messages. Guarding
-// after the dedupe check keeps a delivered repeat from being judged by the holder's current
-// capabilities, which can have changed since the original forward and would misreport a delivered
-// message as failed — a false signal the Legion daemon treats as cause to probe and potentially
-// resume the worker.
-func beforeForward(item contracts.Envelope, holder string, entry session.SessionEntry, seen func(key, sessionID string) bool) forwardVerdict {
+// holds the role (an echo, never forwarded back), seen reports the holder already took this
+// message's key (a repeat), and the holder cannot take the payload's delivery mode
+// (deliveryModeVerdict). The key is the message's bus.MsgIDKey, which every record seen reads is
+// written under, so a distinct message under a Legion daemon outbox key another message took is no
+// repeat. The role lane (roleTopicDelivery), a kept lane's walk (judgeKeptRoleCopy) and the publish
+// route (roleSend.settledBeforeForward) all judge by it, each with the record it trusts as seen,
+// so all refuse and skip the same messages. Guarding after the dedupe check keeps a delivered
+// repeat from being judged by the holder's current capabilities, which can have changed since the
+// original forward and would misreport a delivered message as failed — a false signal the Legion
+// daemon treats as cause to probe and potentially resume the worker.
+func beforeForward(item contracts.Envelope, holder string, entry session.SessionEntry, seen func(key bus.MsgKey, sessionID string) bool) forwardVerdict {
 	if item.SourceSession != "" && item.SourceSession == holder {
 		return forwardVerdict{kind: forwardEcho}
 	}
-	if seen(item.DedupeKey, holder) {
+	if seen(bus.MsgIDKey(item), holder) {
 		return forwardVerdict{kind: forwardRepeat}
 	}
 	return deliveryModeVerdict(holder, entry, item.Payload)
@@ -1796,14 +1798,14 @@ func publisherSourceRefusal(source string) string {
 // is the listener's. Like the send route, it answers through record, which writes this route's one
 // line per request with the answer; a confirmed send answers through it too.
 //
-// A publish to a topic the stream captures that the stream answers as a duplicate - a repeat under
-// the same idempotency_key, which the route makes the dedupe key publish.<key> and publishes under
-// that key's message id whatever its form (bus.PublishAckByKeyOn), or one whose dedupe key names
-// its event (contracts.DedupeKeyNamesTheUpstreamEvent) - stored nothing new, and is answered 200 with
-// duplicate and the copy the stream holds, read back at the sequence the verdict named
-// (publishHeld), as the send route answers its own repeat: never the envelope built for the
-// repeat, whose event_id no stored message carries. A copy that cannot be read is the 503 with
-// Retry-After: 1 under storedCopyUnreadablePrefix.
+// A publish to a topic the stream captures can repeat under the same idempotency_key, which the
+// route publishes under the message id of publish.<key> regardless of the key's form
+// (bus.PublishAckByKeyOn). Without idempotency_key, the message id uses the topic and either a
+// dedupe key that names its event, a Legion daemon outbox key with a hash of the row's content
+// (bus.MsgIDKey), or the envelope's own event id. When the stream reports a duplicate, the route
+// answers 200 with duplicate and the stored copy at the sequence the stream named (publishHeld),
+// never the new envelope, whose event_id the stream did not store. If the copy cannot be read,
+// the route answers 503 with Retry-After: 1 under storedCopyUnreadablePrefix.
 //
 // After local validation, a message whose envelope is past the server's max payload is the 413
 // refuseTooLargeToPublish writes, before any bus request or sender charge. For a message within
@@ -2111,11 +2113,13 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if reportsPublishBusCalls() {
 			logger.Info("listener publish entering bus call", slog.String("topic", item.Topic))
 		}
-		// A publish that names its idempotency_key is stored once under it whatever the key's form,
-		// as a send is. An explicit dedupe_key keeps the event id's message id (bus.StoredMsgID): the
-		// daemon's state message names its outbox row there, a sequence of its own store, which a
-		// replaced store counts again from 1 on the same topic, so a stored-once rule would drop that
-		// store's new message as the old one's repeat.
+		// Only an explicit idempotency_key promises one message per key, regardless of content.
+		// Otherwise PublishAckOn uses bus.StoredMsgID. That includes the content for Legion daemon
+		// outbox keys so a new row with different bytes cannot be mistaken for a retry, and keeps
+		// the event id's message id for any other explicit dedupe_key: the daemon's state message
+		// names its outbox row there, a sequence of its own store, which a replaced store counts
+		// again from 1 on the same topic, so a stored-once rule would drop that store's new message
+		// as the old one's repeat.
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
 			if request.IdempotencyKey != "" {
 				return d.client.PublishAckByKeyOn(ctx, item, jetStream)

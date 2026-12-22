@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -61,12 +62,23 @@ func (p *holderPublisher) PublishKept(_ context.Context, topic, message string, 
 
 // unmarked is a fake listener's reading of a publish's payload: the notice where the outbox
 // published a controller notice with the daemon's mark (markedNotice), and the payload as it came
-// otherwise, so a test reads the notice its row carried. The mark itself is held by
-// controller_notice_routes_test.go, through the daemon's own publisher and a listener that
-// records the text it was sent.
+// otherwise, so a test reads the notice its row carried. A later attempt of a row sends the bytes
+// its first publish sent (firstPublish), which read as the value that publish carried: a role
+// message's text, or the notice. The mark itself is held by controller_notice_routes_test.go,
+// through the daemon's own publisher and a listener that records the text it was sent.
 func unmarked(payload any) any {
-	if marked, ok := payload.(markedNotice); ok {
-		return marked.Notice
+	switch value := payload.(type) {
+	case markedNotice:
+		return value.Notice
+	case json.RawMessage:
+		var text string
+		if json.Unmarshal(value, &text) == nil {
+			return text
+		}
+		var marked markedNotice
+		if json.Unmarshal(value, &marked) == nil {
+			return marked.Notice
+		}
 	}
 	return payload
 }

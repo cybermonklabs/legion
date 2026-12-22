@@ -223,11 +223,13 @@ import {
   dispatchIssueSubject,
   dispatchRecordSubject,
   LEGION_STATE_SUFFIX,
+  LEGION_WORKER_SUFFIX,
   legacyAgentSubject,
   legacyDispatchIssueSubject,
   legionControllerNoticeSubject,
   legionStateSubject,
   legionWakeSubject,
+  legionWorkerSubject,
   MESSAGE_NOT_SENT_PREFIX,
   mergeBotRunSubject,
   NO_PROJECT,
@@ -368,6 +370,10 @@ const legionWakeSubjectText = goConcat(
 );
 const legionStateSubjectText = goConcat(
   splitAtSentinels(legionStateSubject(projectSentinel), projectSentinel),
+  ["token"]
+);
+const legionWorkerSubjectText = goConcat(
+  splitAtSentinels(legionWorkerSubject(projectSentinel), projectSentinel),
   ["token"]
 );
 const mergeBotRunSubjectText = goConcat(
@@ -1408,6 +1414,12 @@ const LegionStateSuffix = ${JSON.stringify(LEGION_STATE_SUFFIX)}
 
 func LegionStateSubject(token string) string {
 	return ${legionStateSubjectText}
+}
+
+const LegionWorkerSuffix = ${JSON.stringify(LEGION_WORKER_SUFFIX)}
+
+func LegionWorkerSubject(token string) string {
+	return ${legionWorkerSubjectText}
 }
 
 // MergeBotRunSubject is an event of a merge bot runner's run for the Legion deployment whose

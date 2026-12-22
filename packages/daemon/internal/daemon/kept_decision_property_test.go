@@ -558,13 +558,13 @@ func (c *keptConn) standDown(gate *keptGate) bool {
 	return true
 }
 
-func (c *keptConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
+func (c *keptConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
 	c.mu.Lock()
 	gate := c.gate
 	c.gate = nil
 	c.mu.Unlock()
 	if gate == nil {
-		return c.Conn.Prompt(ctx, deliveryID, message)
+		return c.Conn.Prompt(ctx, send, message)
 	}
 	close(gate.arrived)
 	select {
@@ -572,12 +572,12 @@ func (c *keptConn) Prompt(ctx context.Context, deliveryID, message string) (stri
 	case <-ctx.Done():
 		// The send's own deadline (supervise.Timeouts.RPC) ran out while the gate held it, which
 		// the daemon reads as the transport losing the frame.
-		return "", ctx.Err()
+		return ctx.Err()
 	}
 	if gate.refusal != nil {
-		return "", *gate.refusal
+		return *gate.refusal
 	}
-	return c.Conn.Prompt(ctx, deliveryID, message)
+	return c.Conn.Prompt(ctx, send, message)
 }
 
 // keptRefusal is the agent answering a prompt `success: false`, as the stream's refusal carries

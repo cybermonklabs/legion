@@ -1146,6 +1146,12 @@ func LegionStateSubject(token string) string {
 	return "notifications.legion." + token + ".state"
 }
 
+const LegionWorkerSuffix = ".worker"
+
+func LegionWorkerSubject(token string) string {
+	return "notifications.legion." + token + ".worker"
+}
+
 // MergeBotRunSubject is an event of a merge bot runner's run for the Legion deployment whose
 // project token is token: started, finished or unavailable, as
 // notifications.legion.<token>.mergebot.run.<event>. The runner publishes the family, and

@@ -142,9 +142,9 @@ func heldUnder(p string) string {
 // finishLease ends the run of row id that leaseToken holds, and answers whether that lease held
 // it. A row the run still holds as it claimed it is deleted. A row an enqueue queued again while
 // the run held it (queuedAgainMark) is freed instead, as the row that enqueue would have inserted
-// after the delete: no lease, no attempt, no error and no wait for its pod (awaits_pod_since), due
-// at the next_at it holds, which is past, so the lane's next list runs it again at once with what
-// the change made. The delete is the first
+// after the delete: no lease, no attempt, no error, no wait for its pod (awaits_pod_since) and no
+// first publish (first_publish), due at the next_at it holds, which is past, so the lane's next
+// list runs it again at once with what the change made. The delete is the first
 // statement, so an enqueue that marks the row while the delete waits on the row's lock leaves the
 // delete nothing, and the free, a later statement, reads the mark that enqueue committed; an
 // enqueue that waits on the delete's lock instead inserts a fresh row once the delete commits.
@@ -156,7 +156,8 @@ func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (b
 	if tag.RowsAffected() == 1 {
 		return true, nil
 	}
-	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null
+	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null,
+		first_publish = null
 		where id = $1 and lease_token = $2::text || '`+queuedAgainMark+`'`, id, leaseToken)
 	if err != nil {
 		return false, fmt.Errorf("free outbox row %d, queued again while it ran: %w", id, err)
@@ -182,6 +183,29 @@ func (s *Postgres) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, 
 		return fmt.Errorf("finish outbox row %d: %w", id, ErrOutboxLeaseLost)
 	}
 	return nil
+}
+
+// KeepFirstPublish is Store.KeepFirstPublish. It writes first only over a null first_publish, so
+// no later attempt replaces what an earlier one may have sent.
+func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish) (FirstPublish, error) {
+	encoded, err := json.Marshal(first)
+	if err != nil {
+		return FirstPublish{}, fmt.Errorf("encode the first publish of outbox row %d: %w", id, err)
+	}
+	var kept []byte
+	err = tx.QueryRow(ctx, `update outbox set first_publish = coalesce(first_publish, $3::jsonb)
+		where id = $1 and `+heldUnder("$2")+` returning first_publish`, id, leaseToken, string(encoded)).Scan(&kept)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, ErrOutboxLeaseLost)
+	}
+	if err != nil {
+		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, err)
+	}
+	var stored FirstPublish
+	if err := json.Unmarshal(kept, &stored); err != nil {
+		return FirstPublish{}, fmt.Errorf("read the first publish that outbox row %d keeps: %w", id, err)
+	}
+	return stored, nil
 }
 
 // FinishStateRows finishes head while its lease still holds it, and with it every row of head's

@@ -164,7 +164,7 @@ The Legion records of a run of an issue (`step.recorded`, `plan.recorded`), rows
 
 ### events.legion_state_events
 
-Each event of a Legion daemon's state messages, one row for each deployment, project, store, run and sequence, read from the subject and the payload: the listener gives a daemon's message a new envelope at each publish.
+Each event of a Legion daemon's state messages, one row for each deployment, project, store, run and sequence, read from the subject and the payload: the listener gives each publish of a daemon's message a new envelope, and stores a republish of the same bytes within the stream's 72-hour duplicate window once, under the first publish's envelope; a republish after the window, or of other bytes, is stored under a new one.
 `legion_reader` reads them through `events.legion_state_events_public`.
 
 | Column | Type | Meaning |

@@ -70,7 +70,7 @@ func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing
 			}
 			hold := record.MergeForwardMessage{Role: reviewer, Step: record.MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Reviewing,
 				PullRequest: 42, Why: record.ConflictCheckNotGreen}
-			row := mustOutboxRow(t, podUpdateIssue, hold, rig.clock.Now())
+			row := leasedOutboxRow(t, rig.lane.pool, rig.lane.records, mustOutboxRow(t, podUpdateIssue, hold, rig.clock.Now()))
 			reviews := rig.s.cfg.Deployment().ReviewsRecordedHead(hold.Role, nil)
 			held := heldMessage{issue: record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Repo: podUpdateRepo, Phase: phase.Reviewing},
 				phase: hold.Phase, token: token, role: reviewer, what: "the merge-forward hold of " + podUpdateIssue,
@@ -241,7 +241,7 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 			}
 			landed := record.MergeForwardMessage{Role: role, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
 				Base: "main", Phase: phase.Step, PullRequest: 86}
-			row := mustOutboxRow(t, live.Issue, landed, time.Now())
+			row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, live.Issue, landed, time.Now()))
 			reviews := reviewsOf(t, sup, live.Issue, role)
 			held := heldMessage{issue: record.Issue{Key: live.Issue, Tree: live.Tree, Repo: "acme/widgets", Phase: phase.Step},
 				token: token, role: role, what: "the held landed message", message: landed.MessageOf(live.Issue, record.PullRequest{Repo: "acme/widgets"}, reviews),
