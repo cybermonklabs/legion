@@ -64,13 +64,6 @@ MERGE_BOT_RUNTIME = [
 # keep
 TEXTSEARCH_REFUSALS = ["TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds"]
 
-# The fill-length check's start of the server at scale, on the copy of the coverage corpus that
-# packages/envoy/scripts/coverage-scale.sh makes and DISPATCH_COVERAGE_FILL_URL names, which no CI
-# configuration gives: dispatch_test skips it and dispatch_measurements_test, tagged manual and
-# ci-excluded, runs it by hand, so no CI run reports its skip as a pass.
-# keep
-MEASUREMENTS = ["TestTheServerFillsTheCoverageCountsAtScale"]
-
 # The event store's tests in this package (event_store_boot_test.go, event_store_repositories_test.go):
 # Dispatch, or its Postgres, on the store's ClickHouse, NATS server and reader, each in a container
 # of the test's own. They need Docker, so event_store_containers_test runs them.
@@ -292,6 +285,7 @@ go_binary(
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/envoy:__pkg__",
+        "//packages/envoy/cmd/dispatch/cmd/dispatch-measure:__pkg__",
         "//packages/pi-legion:__pkg__",
     ],
 )
@@ -426,7 +420,7 @@ go_test(
     # The split targets run these cases. Other build tags still select their own rows.
     args = [
         "-test.skip",
-        anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + TEXTSEARCH_REFUSALS + MEASUREMENTS + EVENT_STORE),
+        anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + TEXTSEARCH_REFUSALS + EVENT_STORE),
     ],  # keep
     data = _DISPATCH_TEST_DATA,  # keep
     deadline = 3600,  # keep
@@ -658,41 +652,24 @@ go_test_part(
 # keep
 go_test_part(
     name = "dispatch_textsearch_refusals_test",
+    timeout = "moderate",
     of = "dispatch_test",
     args = [
         "-test.run",
         anchored(TEXTSEARCH_REFUSALS),
     ],
-    data = _DISPATCH_TEST_DATA + [
+    data = [
+        ":dispatch_test_plain",
         "//bazel/postgres",
         "//bazel/postgres:bin_postgres",
     ],
     deadline = 120,
     env = {
+        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
         "DISPATCH_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
-        "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+        "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
     },
     services = ["postgres"],
-    timeout = "moderate",
-)
-
-# MEASUREMENTS, by hand only: tagged manual and ci-excluded, so no CI selection names it.
-# keep
-go_test_part(
-    name = "dispatch_measurements_test",
-    of = "dispatch_test",
-    args = [
-        "-test.run",
-        anchored(MEASUREMENTS),
-    ],
-    env_inherit = [
-        "DISPATCH_COVERAGE_FILL_URL",
-        "DISPATCH_TEST_COVERAGE_FILL_TIMEOUT",
-    ],
-    tags = [
-        "ci-excluded",
-        "manual",
-    ],
 )
 
 # CHECKOUT_BUILDS: its tests take envoy-dispatch-newer, envoy-dispatch-observations and the COMMIT

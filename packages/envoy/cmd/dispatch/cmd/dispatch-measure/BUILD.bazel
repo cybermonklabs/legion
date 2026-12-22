@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_binary")
+
+go_binary(
+    name = "dispatch-measure",
+    srcs = [
+        "dispatch_bazel.go",
+        "dispatch_local.go",
+        "main.go",
+        "process.go",
+    ],
+    data = ["//packages/envoy/cmd/dispatch:dispatch_test_plain"],  # keep
+    gotags = ["bazel"],  # keep
+    x_defs = {"main.dispatchRunfile": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)"},  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/testlimits",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@rules_go//go/runfiles",
+    ],
+)

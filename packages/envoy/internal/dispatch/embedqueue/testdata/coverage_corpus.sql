@@ -1,20 +1,16 @@
--- coverage_corpus.sql builds the synthetic corpus the search coverage statement is measured on
--- (TestCoverageStatementScale, coverage_scale_test.go; dispatch://INFRA-4241, R2): the tables
--- the statement reads, in production's counts and proportions of 2026-11-17 times a scale. At
--- scale 1 that is 11,151 issues, each with a primary document of 5 versions, 216,414 document
--- versions in all, and the window rows of each kind: document_block 738,255, comment_block
--- 184,555, message_block 48,386 and ask_part 12,816.
+-- coverage_corpus.sql builds the tables measured by coverage-measure scale, using production's
+-- counts and proportions of 2026-11-17 times a scale. At scale 1 that is 11,151 issues, each with
+-- a primary document of 5 versions, 216,414 document versions in all, and these window rows:
+-- document_block 738,255, comment_block 184,555, message_block 48,386 and ask_part 12,816.
 --
--- What the session holds before it runs, since the script carries no psql meta-command (the test
--- runs it over one pgx connection, as one simple-protocol statement):
+-- What the pgx session holds before it runs this script as one simple-protocol statement:
 --
 --   - the settings coverage_corpus.scale (a number above 0), coverage_corpus.identity (the
 --     embedder identity the corpus is embedded by) and coverage_corpus.foreign_identity (the
 --     identity of the few rows another embedder left), set with set_config or SET;
 --   - a temporary table coverage_corpus_prose (n bigint, line text) of English prose, one line a
---     row in reading order by n, with no empty line: the test fills it with this repository's
---     own docs/ and skills/ markdown through COPY FROM STDIN, so the texts compress and hash as
---     Dispatch's do.
+--     row in reading order by n, with no empty line. The loader copies this repository's docs/
+--     and skills/ Markdown so the texts compress and hash as Dispatch's do.
 --
 -- It runs on a migrated database that holds no issue and no embeddings row, and commits once.
 --
@@ -50,11 +46,8 @@
 -- from its own definition as the migrations left it (the two the coverage statement reads,
 -- embeddings_window_embedded_since and embeddings_window_unembedded_since, among them), which is faster than
 -- keeping each up to date row by row. VACUUM and ANALYZE are the caller's, since VACUUM cannot
--- run inside a transaction. A vacuum sets the visibility map, whose states
--- TestCoverageStatementScale measures the coverage statement in (freshly vacuumed, and with the
--- statistics recording pages all-visible that no longer are), only where every commit near this
--- one in the commit log is flushed, so TestCoverageStatementScale makes its databases commit
--- synchronously.
+-- run inside a transaction. A vacuum can only set the visibility map where every commit near
+-- this one in the commit log is flushed, so the scale measurement sets synchronous commits.
 
 begin;
 

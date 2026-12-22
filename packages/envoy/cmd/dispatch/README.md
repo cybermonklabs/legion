@@ -193,17 +193,13 @@ To run one API test, use `go test -run '^TestName$' ./internal/dispatch/api` wit
 `TestTheHistoricalApprovalReadKeepsItsAnswer` checks approval membership, versions and turn across cuts, including a later legacy writer that removes secondary membership.
 `TestTheHistoricalApprovalReadReadsOnlyMatchingAsks` measures shared blocks and event rows per call while unrelated approval histories grow.
 
-The pg_textsearch boot tests in `pg_textsearch_boot_test.go` use databases made from `template0`, so an inherited extension cannot hide a missing migration.
-Set `DISPATCH_TEST_DATABASE_URL` to a PostgreSQL 18 server with pgvector and preloaded pg_textsearch, using a superuser test login.
-Outside CI, the creation proof skips for a non-superuser because pg_textsearch is untrusted.
-On GitHub Actions (`GITHUB_ACTIONS=true`), it fails instead because CI must provide a superuser test login.
-Set `DISPATCH_TEST_NO_TEXTSEARCH_DATABASE_URL` to a separate PostgreSQL 18 server with pgvector but no pg_textsearch extension files.
-Set `DISPATCH_TEST_TEXTSEARCH_NOT_PRELOADED_DATABASE_URL` to a separate server with pgvector and pg_textsearch files, but without its library preloaded.
-Both failure fixtures need superuser test logins.
-Run these named checks from `packages/envoy`:
+The pg_textsearch boot tests use databases made from `template0`, so an inherited extension cannot hide a missing migration.
+The refusal test uses Bazel's declared PostgreSQL service for a database that cannot find the extension files.
+It also starts a separate cluster from the pinned PostgreSQL distribution without preloading the extension.
+Run both cases from the repository root; neither takes a database URL from the shell:
 
 ```sh
-go test -count=1 -v -run '^(TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0|TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds)$' ./cmd/dispatch
+bazel test //packages/envoy/cmd/dispatch:dispatch_textsearch_refusals_test
 ```
 
 The commands above do not run the opt-in memory, multiprocess and two-build suites.
