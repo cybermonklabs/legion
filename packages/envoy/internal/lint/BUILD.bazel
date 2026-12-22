@@ -2,7 +2,7 @@
 # writes it as go_analysis_test (bazel/go/defs.bzl), here and in every package below.
 # gazelle:map_kind go_test go_analysis_test //bazel/go:defs.bzl
 #
-# //bazel/go:vet, the nogo that runs each analyzer here on every compile of the module
+# //bazel/go:nogo, the tool that runs each analyzer here in non-race builds of the module
 # (analyzers.bzl), depends on each analyzer's package.
 # gazelle:go_visibility //bazel/go:__pkg__
 
@@ -70,7 +70,7 @@ go_library(
     ],
 )
 
-# lint_test.go reads analyzers.bzl, the list //bazel/go:vet runs, to hold it to lint.Analyzers.
+# lint_test.go holds analyzers.bzl's CODE_RULES to lint.Analyzers.
 go_analysis_test(
     name = "lint_test",
     srcs = ["lint_test.go"],

@@ -21,6 +21,7 @@ single_version_override(
         "//patches:rules_go-nogo-xtest-path.patch",
         "//patches:rules_go-nogo-cgo-line-paths.patch",
         "//patches:rules_go-tool-gc-goopts.patch",
+        "//patches:rules_go-nogo-list-analyzers.patch",
     ],
     version = "0.65.0",
 )
@@ -668,7 +669,7 @@ go_sdk.nogo(
         "//packages/envoy:__subpackages__",
         "//tools:__subpackages__",
     ],
-    nogo = "//bazel/go:vet",
+    nogo = "//bazel/go:nogo",
 )
 
 # The GOPROXY=file:// tree a test's go tool reads (bazel/go/module_proxy.bzl): the modules the

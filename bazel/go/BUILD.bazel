@@ -35,10 +35,10 @@ exports_files(
 )
 
 alias(
-    name = "vet",
+    name = "nogo",
     actual = select({
-        ":race": ":vet_analyzers",
-        "//conditions:default": ":vet_and_code_rules",
+        ":race": ":nogo_race",
+        "//conditions:default": ":nogo_full",
     }),
     tags = ["manual"],
     visibility = ["//visibility:public"],
@@ -51,25 +51,30 @@ config_setting(
 )
 
 nogo(
-    name = "vet_and_code_rules",
-    config = ":vet_config",
+    name = "nogo_full",
+    config = ":nogo_settings",
     deps = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS] +
            ["//packages/envoy/internal/lint/" + name for name in CODE_RULES],
 )
 
 nogo(
-    name = "vet_analyzers",
+    name = "nogo_race",
     deps = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS],
 )
 
 nogo_config(
-    name = "vet_config",
+    name = "nogo_settings",
     envoy = CODE_RULES,
 )
 
 go_vet_suite_test(
     name = "vet_suite_test",
+    size = "small",
+    code_rules = "//packages/envoy/cmd/code-rules",
     data = ["//:bazel_pins"],
+    nogo = ":nogo_full_actual",
+    nogo_race = ":nogo_race_actual",
+    tags = ["block-network"],
 )
 
 exports_files(

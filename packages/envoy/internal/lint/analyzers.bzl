@@ -1,4 +1,4 @@
-"""The module's code-rule analyzers, for //bazel/go:vet, the nogo that runs them beside go vet's.
+"""The module's code-rule analyzers for //bazel/go:nogo, beside go vet's own.
 
 CODE_RULES names each analyzer of lint.Analyzers (lint.go), in its order: each is the Analyzer of
 the package of its name under internal/lint, and that analyzer's name. lint_test.go's

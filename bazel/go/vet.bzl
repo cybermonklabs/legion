@@ -1,6 +1,6 @@
 """go vet as rules_go's nogo, and the vets of the platforms and tags a module's tests never build.
 
-MODULE.bazel's go_sdk.nogo makes //bazel/go:vet, the analyzers of the SDK's cmd/vet (VET_ANALYZERS)
+MODULE.bazel's go_sdk.nogo makes //bazel/go:nogo, the analyzers of the SDK's cmd/vet (VET_ANALYZERS)
 and packages/envoy's code rules (//packages/envoy/internal/lint:analyzers.bzl), run beside each
 compile of a Go package in the configured modules as a validation action:
 a finding fails that target's build, and Bazel keeps each package's result until its sources, the
@@ -10,9 +10,9 @@ nothing else. Every other Go package is analyzed only for the facts those packag
 vet does a package's dependencies. A code rule reports only in packages/envoy's own files
 (nogo_config).
 
-A vet test builds the libraries and test sources under its requested platform and tags.
+A vet test reads nogo's findings under each requested platform and tag set.
 Its vet twins keep the test's build inputs without its runfiles, race flag or tags;
-Bazel does not link their binaries. The actual lint result is the validation action.
+Bazel does not link their binaries.
 
 A darwin_arm64 variant's tag sets, and a host variant's where the vet says they are derived, are
 those .github/scripts/go_build_tags.py derives from the module's own build constraints, so that
@@ -25,10 +25,7 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
-# The analyzers of `go vet`: the SDK's cmd/vet runs golang.org/x/tools/go/analysis/suite/vet's Suite,
-# vendored in the SDK (src/cmd/vendor/golang.org/x/tools/go/analysis/suite/vet/vet.go), which
-# //bazel/go:vet_suite_test holds this list to. nogo runs each from the version of
-# golang.org/x/tools the modules require.
+# //bazel/go:vet_suite_test compares the compiled analyzers against the Go SDK's cmd/vet.
 VET_ANALYZERS = [
     "appends",
     "asmdecl",
@@ -121,17 +118,17 @@ _variants = transition(
     outputs = [_PLATFORMS, _RACE, _TAGS],
 )
 
-_VetInputs = provider(fields = ["validations"])
+_VetInputs = provider(fields = ["findings"])
 
-def _validations(targets):
+def _findings(targets):
     return depset(transitive = [
-        target[_VetInputs].validations if _VetInputs in target else target[OutputGroupInfo]._validation
+        target[_VetInputs].findings if _VetInputs in target else target[OutputGroupInfo].nogo_fix
         for target in targets
-        if _VetInputs in target or (OutputGroupInfo in target and hasattr(target[OutputGroupInfo], "_validation"))
+        if _VetInputs in target or (OutputGroupInfo in target and hasattr(target[OutputGroupInfo], "nogo_fix"))
     ])
 
 def _vet_inputs_impl(ctx):
-    return [_VetInputs(validations = _validations(ctx.attr.deps))]
+    return [_VetInputs(findings = _findings(ctx.attr.deps))]
 
 _vet_inputs = rule(
     implementation = _vet_inputs_impl,
@@ -164,12 +161,30 @@ vet_targets = macro(
 )
 
 def _go_vet_test_impl(ctx):
-    for variant, targets in ctx.split_attr.data.items():
-        if not _validations(targets).to_list():
-            fail("%s: %s has no nogo validation" % (ctx.label, variant))
+    manifest = ctx.actions.declare_file(ctx.label.name + ".findings")
+    entries = []
+    symlinks = {}
+    for variant, targets in sorted(ctx.split_attr.data.items()):
+        findings = _findings(targets).to_list()
+        if not findings:
+            fail("%s: %s has no nogo findings directories" % (ctx.label, variant))
+        for directory in findings:
+            # short_path is identical for the same package built under different tags.
+            runfile = manifest.short_path + ".d/" + directory.path
+            symlinks[runfile] = directory
+            entries.append("%s\t%s\n" % (variant, runfile))
+    ctx.actions.write(manifest, "".join(entries))
     executable = ctx.actions.declare_file(ctx.label.name + ".sh")
-    ctx.actions.write(executable, "#!/bin/sh\nexit 0\n", is_executable = True)
-    return [DefaultInfo(executable = executable)]
+    ctx.actions.expand_template(
+        template = ctx.file._check,
+        output = executable,
+        substitutions = {"@@MANIFEST@@": manifest.short_path},
+        is_executable = True,
+    )
+    return [DefaultInfo(
+        executable = executable,
+        runfiles = ctx.runfiles(files = [manifest], symlinks = symlinks),
+    )]
 
 go_vet_test = rule(
     implementation = _go_vet_test_impl,
@@ -180,11 +195,15 @@ go_vet_test = rule(
         ),
         "data": attr.label_list(
             cfg = _variants,
+            # Read the same diagnostics as the validation action without turning findings
+            # into a build failure before the test runs.
+            skip_validations = True,
             doc = "The package aggregates to vet under each variant.",
         ),
+        "_check": attr.label(default = Label("//bazel/go:vet-variant-check.sh"), allow_single_file = True),
     },
     test = True,
-    doc = "The nogo vet of a module's packages under each variant: its build is the vet, its run does nothing.",
+    doc = "Fails on any nogo finding in a module's packages across the given platforms and build tags.",
 )
 
 def vet_subpackages(directory):
@@ -193,9 +212,13 @@ def vet_subpackages(directory):
 
 def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, tags = []):
     """Vets the given package aggregates and checks any derived tag matrix."""
-    # CI names these tests explicitly. A wildcard build vets its ordinary packages without
-    # multiplying the build graph by the supplemental platforms and tags.
-    go_vet_test(name = name, variants = variants, data = data + ["//:bazel_pins"], tags = tags + ["manual"])
+    go_vet_test(
+        name = name,
+        size = "small",
+        data = data + ["//:bazel_pins"],
+        tags = tags + ["block-network"],
+        variants = variants,
+    )
     derived = []
     if variants.get("darwin_arm64"):
         derived.append(("darwin", "arm64", variants["darwin_arm64"]))
@@ -226,6 +249,7 @@ def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, ta
     )
     with_tools_test(
         name = name + "_tag_sets",
+        size = "small",
         args = ["--in", package, "bazel/go/vet-tag-sets.sh", "//%s:%s" % (package, name), goos, goarch] + sets,
         test = ":%s_tag_sets_command" % name,
         tools = [
@@ -236,32 +260,40 @@ def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, ta
 
 def _go_vet_suite_test_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
-    suite = [f for f in sdk.srcs.to_list() if f.path.endswith("/src/cmd/vendor/golang.org/x/tools/go/analysis/suite/vet/vet.go")]
-    if len(suite) != 1:
-        fail("%s: the Go SDK holds %d copies of cmd/vet's suite, not one" % (ctx.label, len(suite)))
-    expected = ctx.actions.declare_file(ctx.label.name + ".analyzers")
-    ctx.actions.write(expected, "".join([name + "\n" for name in sorted(VET_ANALYZERS)]))
+    vet = [f for f in sdk.tools.to_list() if f.basename == "vet" or f.basename == "vet.exe"]
+    if len(vet) != 1:
+        fail("%s: wanted one cmd/vet binary from the Go SDK, found %d" % (ctx.label, len(vet)))
     executable = ctx.actions.declare_file(ctx.label.name + ".sh")
     ctx.actions.expand_template(
         template = ctx.file._check,
         output = executable,
         substitutions = {
-            "@@EXPECTED@@": expected.short_path,
-            "@@SUITE@@": suite[0].short_path,
+            "@@CODE_RULES@@": ctx.executable.code_rules.short_path,
+            "@@NOGO@@": ctx.executable.nogo.short_path,
+            "@@NOGO_RACE@@": ctx.executable.nogo_race.short_path,
+            "@@SDK_VET@@": vet[0].short_path,
         },
         is_executable = True,
     )
-    return [DefaultInfo(executable = executable, runfiles = ctx.runfiles(files = [expected, suite[0]] + ctx.files.data))]
+    return [DefaultInfo(
+        executable = executable,
+        runfiles = ctx.runfiles(
+            files = [vet[0], ctx.executable.code_rules, ctx.executable.nogo, ctx.executable.nogo_race] + ctx.files.data,
+        ),
+    )]
 
 go_vet_suite_test = rule(
     implementation = _go_vet_suite_test_impl,
     attrs = {
+        "code_rules": attr.label(mandatory = True, cfg = "target", executable = True),
         "data": attr.label_list(allow_files = True),
+        "nogo": attr.label(mandatory = True, cfg = "exec", executable = True),
+        "nogo_race": attr.label(mandatory = True, cfg = "exec", executable = True),
         "_check": attr.label(default = ":vet-suite-check.sh", allow_single_file = True),
     },
     test = True,
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "Fails when VET_ANALYZERS is not the suite the Go SDK's cmd/vet runs.",
+    doc = "Compares the analyzers in the built nogo tools with cmd/vet and cmd/code-rules.",
 )
 
 # Where the code rules of packages/envoy (//packages/envoy/internal/lint:analyzers.bzl) report: in
@@ -288,7 +320,7 @@ nogo_config = rule(
     attrs = {
         "envoy": attr.string_list(mandatory = True, doc = "The names of packages/envoy's code-rule analyzers."),
     },
-    doc = "The config of //bazel/go:vet: each code rule of packages/envoy reports in that module's files alone.",
+    doc = "The config of //bazel/go:nogo: each code rule of packages/envoy reports in that module's files alone.",
 )
 
 def _nogo_findings_impl(ctx):
@@ -307,7 +339,7 @@ nogo_findings = go_rule(
         "srcs": attr.label_list(allow_files = [".go"], doc = "The package's Go files, whatever their build constraints."),
         "importpath": attr.string(mandatory = True),
         "_go_context_data": attr.label(default = "@rules_go//:go_context_data"),
-        "_nogo": attr.label(default = "//bazel/go:vet", cfg = "exec"),
+        "_nogo": attr.label(default = "//bazel/go:nogo", cfg = "exec"),
     },
-    doc = "What //bazel/go:vet reports on a package, for a test of nogo itself.",
+    doc = "What //bazel/go:nogo reports on a package, for a test of nogo itself.",
 )

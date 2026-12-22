@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Harness for two semantics of go vet that the code rules keep where //bazel/go:vet runs them as
+# Harness for two semantics of go vet that the code rules keep where //bazel/go:nogo runs them as
 # nogo, read off the nogo findings of the fixture package testdata/internal/dispatch/nogotest
 # (:fixture_findings, bazel/go/vet.bzl's nogo_findings), a test helper package testsleep reads:
 #   - a file the build constraints leave out is given to the analyzers (pass.IgnoredFiles), as go

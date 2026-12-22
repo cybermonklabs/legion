@@ -122,7 +122,7 @@ func TestEachDeletedTestHasItsAnalyzer(t *testing.T) {
 	}
 }
 
-// TestNogoRunsEveryAnalyzer holds analyzers.bzl's CODE_RULES, the code rules //bazel/go:vet runs
+// TestNogoRunsEveryAnalyzer holds analyzers.bzl's CODE_RULES, the code rules //bazel/go:nogo runs
 // as nogo, to lint.Analyzers: the same names in the same order. An analyzer that Analyzers lists and CODE_RULES does not would judge nothing in CI.
 func TestNogoRunsEveryAnalyzer(t *testing.T) {
 	t.Parallel()

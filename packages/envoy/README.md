@@ -176,13 +176,11 @@ Plain `go vet ./...` runs none of the code rules under `internal/lint`, so the l
 their vet tool `cmd/code-rules` and vets the module with it. That vet starts from an empty
 `GOCACHE`, because a vet result's cache key holds only the files the build compiles: with a warm
 cache, go vet reuses a package's result after a change to a file its build leaves out, which some
-analyzers also read (`pass.IgnoredFiles`). CI runs the same analyzers in Bazel's nogo beside each
-compile of a package of this module (`//bazel/go:vet`), where a package's result is keyed on all
-its declared files, those its build leaves out among them; the Bazel test
-`//packages/envoy:code_rules_vet` builds every package and test for linux under each tag set that
-`.github/scripts/go_build_tags.py . linux <arch>` derives, so it judges every file of the module
-that linux builds under some tags (`.github/ci-notes/ci-job-lint.md` at the repository root, "The
-code-rule vet").
+analyzers also read (`pass.IgnoredFiles`). Bazel runs the same analyzers beside each non-race
+compile of a package in this module (`//bazel/go:nogo`). The package's result includes its
+declared files even if the build leaves them out. `//packages/envoy:code_rules_vet` fails on
+findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those
+sets against the source build constraints.
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
