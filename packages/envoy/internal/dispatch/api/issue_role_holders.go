@@ -303,6 +303,9 @@ func provesIssueDaemon(credential *model.Credential, key string) bool {
 
 const unprovenRoleHolderNotice = "Dispatch has no proof that the daemon published this role holder; the daemon must republish it with its own credential."
 
+// roleHolderEligibleSQL tests publication proof. Its project and holder aliases are p and h.
+const roleHolderEligibleSQL = `not p.proven_sessions or h.daemon_proven`
+
 // issueActorRole is the role an actor can use on an issue. unproven reports that the caller's
 // credential does not prove its session; unprovenRole names a held role that lacks publisher proof.
 type issueActorRole struct {
@@ -318,27 +321,25 @@ func readIssueActorRole(ctx context.Context, q queryer, issueKey string, actor m
 		return issueActorRole{}, nil
 	}
 	var held issueActorRole
-	var provenSessions, daemonProven bool
+	var provenSessions, holderEligible bool
 	err := q.QueryRow(ctx, `
-		select p.key, p.proven_sessions, coalesce(h.role, ''), coalesce(h.daemon_proven, false)
+		select p.key, p.proven_sessions, coalesce(h.role, ''), coalesce(`+roleHolderEligibleSQL+`, false)
 		from issues i
 		join projects p on p.key = i.project_key
 		left join issue_role_session_holders h on h.issue_key = i.key and h.session = $2
 		where i.key = $1
-	`, issueKey, session).Scan(&held.project, &provenSessions, &held.role, &daemonProven)
+	`, issueKey, session).Scan(&held.project, &provenSessions, &held.role, &holderEligible)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issueActorRole{}, nil
 	}
 	if err != nil {
 		return issueActorRole{}, err
 	}
-	if provenSessions {
-		switch {
-		case !actor.Proven:
-			held.role, held.unproven = "", true
-		case !daemonProven:
-			held.role, held.unprovenRole = "", held.role
-		}
+	switch {
+	case provenSessions && !actor.Proven:
+		held.role, held.unproven = "", true
+	case !holderEligible:
+		held.role, held.unprovenRole = "", held.role
 	}
 	return held, nil
 }

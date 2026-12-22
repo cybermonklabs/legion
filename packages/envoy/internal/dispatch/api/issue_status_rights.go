@@ -79,7 +79,7 @@ var childStatusScopeSQL = `with recursive ` + issueChainSQL(`
 select root.depth is not null, coalesce(holder.eligible, false), holder.eligible is false
 from root
 cross join lateral (
-	select bool_or(not p.proven_sessions or h.daemon_proven) as eligible
+	select bool_or(` + roleHolderEligibleSQL + `) as eligible
 	from chain c join issue_role_session_holders h on h.issue_key = c.key
 	join projects p on p.key = c.project_key
 	where c.depth between 1 and root.depth and h.session = $4 and h.role = $5
