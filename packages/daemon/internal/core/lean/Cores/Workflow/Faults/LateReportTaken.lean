@@ -59,16 +59,11 @@ theorem namedCode_ne_onMain (inputs : List String) (row : Row) (r : Report) :
 /-- The copy keeps it. -/
 theorem attestCode_takes_late : TakesLateReport attestCode := by
   intro s t row entry r current hown
-  unfold attestCode
+  simp only [attestCode, attestCodeAt, hown, and_false, Bool.true_eq_false, false_and, or_true, ↓reduceIte]
   repeat' split
   all_goals first
-    | rfl
     | exact namedCode_ne_onMain _ _ _
-    | (rename_i h; exact absurd h.2 hown)
-    | (rename_i h; exact absurd h.1 (by decide))
-    | (intro h; exact absurd h (by decide))
     | decide
-    | simp_all
 
 /-! ## ClassifyC's state: the reviewer's late report of a merged input -/
 
@@ -118,10 +113,10 @@ def lateState : State :=
 def lateReport : Report :=
   { (default : Report) with
     key := "rev-late", claim := "v", role := Reviewer, task := "c", generation := 3, serving := 3, entry := 1,
-    commit := "c1", summary := "review", body := "{\"review\":1}", record := "rec-rev",
+    commit := "c1", verdict := VerdictFail, summary := "review", body := "{\"review\":1}", record := "rec-rev",
     version := 1, session := "s-rev" }
 
-/-- The control: the same state with the row completed, so the report is not late and the refusal still holds. -/
+/-- The same review after the task is ready to complete. -/
 def currentState : State :=
   { lateState with
     tasks := [aTask, { cTask with wait := "" }],
@@ -138,14 +133,16 @@ theorem facts :
     attestCode lateState cTask reviewerRow reviewerRun lateReport true true = "" := by
   decide +kernel
 
-/-- The controls: the copy takes the late report, whose step records it, asks the read of `c`'s own head (no read of it
-stands for the inputs it needs now, main's #9982 rule 2: `c` holds no `head:c`) and rejoins the task with no refusal;
-the same state with the row completed is still refused, by the copy as by the old rule, and the step refuses it; and
-with `a`'s pull request open the late report is taken by both. -/
+/-- Waiting refuses the report without a write. A ready review of merged inputs records
+the failure and advances without returning the implementation. -/
 theorem controls :
-    ((step lateState (NewReport 200 lateReport)).2.map (·.kind)) = [EffectReportStep, EffectReadInputs, EffectJoin] ∧
-    ((step currentState (NewReport 200 lateReport)).2.map (fun f => (f.kind, f.refuse.code))) =
-      [(EffectRefuse, "FAILED_INPUTS_ON_MAIN")] ∧
+    let waiting := step lateState (NewReport 200 lateReport)
+    let ready := step currentState (NewReport 200 lateReport)
+    waiting.1 = { lateState with lastEffect := lateState.lastEffect + 1 } ∧
+    waiting.2.map (fun f => (f.kind, f.refuse.code)) = [(EffectRefuse, "ATTESTATION_WAITING")] ∧
+    (ready.1.tasks.getD 1 default).«at» = 2 ∧ (ready.1.tasks.getD 0 default).pass = aTask.pass ∧
+    ready.2.any (fun f => f.kind == EffectEndStep && f.step.role == Reviewer && f.step.result == ResultFailed &&
+      f.step.returnedTo == 0) = true ∧
     attestCode currentState { cTask with wait := "" } { reviewerRow with completed := 50 } reviewerRun lateReport
       true false = "FAILED_INPUTS_ON_MAIN" ∧
     attestCodeOld currentState { cTask with wait := "" } { reviewerRow with completed := 50 } reviewerRun lateReport
@@ -154,7 +151,8 @@ theorem controls :
       reviewerRun lateReport true true = "" ∧
     attestCodeOld { lateState with tasks := [{ aTask with pullState := PullRequestOpen }, cTask] } cTask reviewerRow
       reviewerRun lateReport true true = "" := by
-  decide +kernel
+  repeat' apply And.intro
+  all_goals decide +kernel
 
 /-- The rule 14c of 498990ec refuses the late report that main takes. -/
 theorem refutes : ¬ TakesLateReport attestCodeOld := by

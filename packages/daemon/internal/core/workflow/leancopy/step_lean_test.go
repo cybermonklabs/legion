@@ -85,6 +85,9 @@ func compareWithLean(lean leanlink.Module, core goCore, start workflow.State, ev
 	for i, e := range events {
 		event := leancopy.EncodeEvent(e)
 		next, effects := core(s, e)
+		if slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectLateReview }) {
+			return nil, fmt.Errorf("events[%d] (%s): workflow emitted retired effect %s", i, e.Kind, workflow.EffectLateReview)
+		}
 		got, err := h.Step(event)
 		if err != nil {
 			return nil, fmt.Errorf("events[%d] (%s): %w", i, e.Kind, err)
@@ -2523,7 +2526,7 @@ var stepRules = []string{
 	"move back held for open children posts no reason",
 	"effect owe_task", "effect owe_entry", "effect notice", "effect refuse", "effect open", "effect close",
 	"effect moot", "effect end_step", "effect report_step", "effect rate_retro", "effect role_message",
-	"effect judge_close", "effect read_merge_state", "effect tell", "effect late_review", "effect read_attestations",
+	"effect judge_close", "effect read_merge_state", "effect tell", "effect read_attestations",
 	"effect join", "effect await_children", "effect await_agent", "effect take_merge", "effect tell_close_holds",
 	"effect carry_defects", "effect post", "effect read_forward",
 	"notice phase-finished", "notice pull-request-missing",
@@ -4508,36 +4511,27 @@ func stepCases() []stepCase {
 			check:  firstStartGuardRejoined,
 		},
 		{
-			// LEGION 2026-12-18 17:14Z, the copy's Faults/LateReportTaken.lean controls: the review returned a, then
-			// a's own pull request merged, then c's reviewer reports at c1 with its row uncompleted (late). Main takes
-			// such a report (workflow/attestation.go:43-45 at 689380f4), and so does the narrowed row 7
-			// (attest.go's !late): the step records it, refusing nothing, and the copy answers the rest of its
-			// effects. A Go whose row 7 reads no late (3e5132c7) refuses it FAILED_INPUTS_ON_MAIN.
-			name:   "late_report_of_merged_input_taken",
+			name:   "review_waiting_for_attestation_is_refused",
 			start:  lateReportOfMergedInput(false),
 			events: []workflow.Event{workflow.NewReport(200, lateReviewReport())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				stepped := false
-				for _, e := range effects[0] {
-					if e.Kind == workflow.EffectRefuse {
-						t.Fatalf("the late report was refused %s; want it taken", e.Refuse.Code)
-					}
-					stepped = stepped || e.Kind == workflow.EffectReportStep
-				}
-				if !stepped {
-					t.Fatalf("the late report's effects = %+v, want the report's step", effects[0])
+				wantKinds(t, "review at an attestation wait", effects[0], workflow.EffectRefuse)
+				if effects[0][0].Refuse.Code != "ATTESTATION_WAITING" || len(states[0].Applied) != 0 {
+					t.Fatalf("waiting review wrote a completion or returned the wrong refusal: %+v", effects[0])
 				}
 			},
 		},
 		{
-			// The control of late_report_of_merged_input_taken: the same state with the reviewer's row completed, so
-			// the report is current and row 7 still refuses it (LEGION 2026-12-17 22:48Z, (i)(a)).
-			name:   "current_report_of_merged_input_refused",
-			start:  lateReportOfMergedInput(true),
+			name:   "current_review_failure_of_merged_input_stands",
+			start:  readyReviewOfMergedInput(),
 			events: []workflow.Event{workflow.NewReport(200, lateReviewReport())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				if len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRefuse || effects[0][0].Refuse.Code != "FAILED_INPUTS_ON_MAIN" {
-					t.Fatalf("the current report's effects = %+v, want one refusal FAILED_INPUTS_ON_MAIN", effects[0])
+				if states[0].Tasks[1].At != 2 || states[0].Tasks[0].Pass != 0 ||
+					!slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+						return e.Kind == workflow.EffectEndStep && e.Step.Role == workflow.Reviewer &&
+							e.Step.Result == workflow.ResultFailed && e.Step.ReturnedTo == 0
+					}) {
+					t.Fatalf("review of merged input did not stand without returning work: %+v, %+v", states[0].Tasks, effects[0])
 				}
 			},
 		},
@@ -4766,12 +4760,13 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// The copy's Faults/ApprovalAfterRejoin.lean: the settle joins c again at its reviewer, and the rejoin
-			// clears that step's round as an entry does, keeping of the row's report only the completion's time (and
-			// verdict), which the settle's rejoin reads; a linked pull request's decision goes too. A Go whose rejoin
-			// keeps the round keeps commit c1, record c-review and the request for changes.
-			name:   "rejoin_clears_round",
-			start:  rejoinRoundBefore(true),
+			// A rejoin clears the review row. It clears linked decisions only when the line works with links.
+			name: "rejoin_clears_round",
+			start: func() workflow.State {
+				s := rejoinRoundBefore(true)
+				s.Tasks[1].Line = append(s.Tasks[1].Line, workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger})
+				return s
+			}(),
 			events: []workflow.Event{workflow.NewSettle(200)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				want := workflow.Row{Task: "c", Place: 1, Role: workflow.Reviewer, Claim: "v", Completed: 50}
@@ -4780,6 +4775,19 @@ func stepCases() []stepCase {
 				}
 				if d := states[0].Linked[0].Decision; !reflect.DeepEqual(d, workflow.ReviewDecision{}) {
 					t.Errorf("the linked pull request's decision after the rejoin = %+v, want none", d)
+				}
+			},
+		},
+		{
+			name:   "rejoin_without_merge_keeps_linked_decisions",
+			start:  rejoinRoundBefore(true),
+			events: []workflow.Event{workflow.NewSettle(200)},
+			check: func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
+				if got := states[0].Tasks[1]; got.Wait != workflow.WaitJoin || got.JoinAttempt != 2 {
+					t.Fatalf("task did not rejoin: wait %s, attempt %d", got.Wait, got.JoinAttempt)
+				}
+				if got, want := states[0].Linked[0].Decision, rejoinRoundBefore(true).Linked[0].Decision; !reflect.DeepEqual(got, want) {
+					t.Fatalf("rejoin changed a linked decision outside the task's scope: %+v, want %+v", got, want)
 				}
 			},
 		},
@@ -5646,7 +5654,77 @@ func stepCases() []stepCase {
 			check:  settleFixpointLeft(1, 1, workflow.TaskRunning, workflow.WaitJoin),
 		},
 	}
-	return append(cases, pullRequestOwnRowCases()...)
+	cases = append(cases, pullRequestOwnRowCases()...)
+	return append(cases, reviewGuardCases()...)
+}
+
+func reviewGuardCases() []stepCase {
+	const auditor = "auditor"
+	configured := caseAt(2, true)
+	configured.Tasks[0].Line = []workflow.LineStep{
+		configured.Tasks[0].Line[1],
+		{Phase: workflow.StepPhase, Role: auditor, Claim: genClaim(auditor), Type: workflow.TypeReview},
+		{Phase: workflow.Merging, Role: workflow.Merger, Claim: genClaim(workflow.Merger)},
+	}
+	configured.Runs = []workflow.Run{caseRun("a", 2, auditor, 1)}
+	configured.Runs[0].ReviewType = true
+	configured.PullRequest = workflow.PullRequest{Task: "a", Repo: "o/r", Number: 7, Head: "h2",
+		State: workflow.PullRequestOpen, MergeState: workflow.MergeStateUnknown}
+	configured.Runs[0].LinkedPulls = []workflow.PullRead{{Repo: "acme/kelvin", Number: 9, Head: "l1"}}
+	configured.Linked = []workflow.PullRequest{{Repo: "Acme/Kelvin", Number: 9, Head: "l1",
+		State: workflow.PullRequestOpen, MergeState: workflow.MergeStateClean}}
+	approved := configured.PullRequest
+	approved.MergeState = workflow.MergeStateClean
+
+	acceptance := caseAt(6, true)
+	acceptance.Tasks[0].Line[2] = workflow.LineStep{Phase: workflow.Planning, Role: workflow.Planner}
+	acceptance.Tasks[0].Line[4] = workflow.LineStep{Phase: workflow.Accepting, Role: workflow.Architect, Owner: true}
+	acceptance.PullRequest = approved
+	acceptance.PullRequest.Approval = workflow.Approval{Yes: true, Head: "h2"}
+	acceptance.Rows = append(acceptance.Rows, workflow.Row{Task: "a", Place: 4, Role: workflow.Reviewer,
+		Completed: 200, Commit: "h2", Verdict: workflow.VerdictPass,
+		Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2", Entry: 1}},
+		workflow.Row{Task: "a", Place: 5, Role: workflow.Architect, Completed: 250})
+	pushed := approved
+	pushed.Head = "h3"
+	review := caseReviewer(workflow.VerdictPass)
+	review.Entry, review.Commit = 2, "h3"
+	return []stepCase{
+		{
+			name:  "configured_review_waits_and_matches_folded_launch_repository",
+			start: configured,
+			events: []workflow.Event{
+				workflow.NewReport(200, caseReport("audit", auditor, 1, workflow.VerdictPass, "approved", "")),
+				workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", PullRequest: approved, Cause: workflow.CauseMergeState}),
+			},
+			check: func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
+				if states[0].Tasks[0].At != 2 || states[0].Linked[0].Decision.Head != "l1" || states[1].Tasks[0].At != 3 {
+					t.Fatalf("configured review did not wait, write its launch snapshot, and settle on the read: %+v, %+v", states[0], states[1])
+				}
+			},
+		},
+		{
+			name:  "new_work_requires_owner_to_sign_off_at_the_merge",
+			start: acceptance,
+			events: []workflow.Event{
+				workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", PullRequest: pushed, Cause: "synchronize", NewWork: true}),
+				workflow.NewReport(400, review),
+				workflow.NewSignOff(500, "a"),
+			},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if !slices.Equal(states[0].Tasks[0].Reruns, []int64{4, 5}) || !slices.Equal(states[1].Tasks[0].Reruns, []int64{5}) ||
+					states[2].Tasks[0].At != 6 || len(states[2].Tasks[0].Reruns) != 0 ||
+					states[2].PullRequest.MergerTold != "merge@h3" ||
+					!slices.ContainsFunc(effects[1], func(f workflow.Effect) bool {
+						return f.Kind == workflow.EffectNotice && f.Notice.Place == 5 && f.Notice.To == genOwner
+					}) {
+					t.Fatalf("merge did not wait for a fresh owner acceptance: reruns %v, %v, %v; merger %q; effects %v",
+						states[0].Tasks[0].Reruns, states[1].Tasks[0].Reruns, states[2].Tasks[0].Reruns,
+						states[2].PullRequest.MergerTold, effects)
+				}
+			},
+		},
+	}
 }
 
 func settleFixpointImpl() workflow.LineStep {
@@ -6135,6 +6213,14 @@ func lateReportOfMergedInput(completed bool) workflow.State {
 		Evidence: []workflow.Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1",
 			ReadHead: "c1", Verdict: workflow.VerdictFail}},
 	}
+}
+
+func readyReviewOfMergedInput() workflow.State {
+	s := lateReportOfMergedInput(true)
+	task := &s.Tasks[1]
+	task.JoinedInputs = append(task.JoinedInputs, workflow.Input{Key: "head:c", Head: "c1"})
+	task.ReadCompared, task.ReadComparedKnown = []workflow.Input{{Key: "a", Head: "a1"}}, true
+	return s
 }
 
 // lostRoleStale is Faults/OweLeavesPlace.lean's stale: a at its testing place 3 again, the tester's start owed there
