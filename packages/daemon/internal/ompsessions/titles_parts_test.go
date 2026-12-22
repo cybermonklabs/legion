@@ -8,8 +8,8 @@ import (
 
 func TestTitlesReadsTheHeaderOfAnOhMyPiWrittenRow(t *testing.T) {
 	t.Parallel()
-	conn := connect(t)
-	fixture := fixtureConn(t, conn)
+	conn, dsn := connect(t)
+	fixture := connectFor(t, dsn)
 	ctx := context.Background()
 	if err := CreateTables(ctx, conn); err != nil {
 		t.Fatal(err)

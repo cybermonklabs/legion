@@ -22,16 +22,16 @@ const session = `{"type":"session","version":3,"id":"0001","cwd":"/legion/worksp
 {"type":"message","id":"a1","message":{"role":"user","content":"remember the nonce — BETA"}}
 `
 
-func connect(t *testing.T) *Conn {
+func connect(t *testing.T) (*Conn, string) {
 	t.Helper()
 	testdb.RequireUnderBazel(t)
-	_, file := testdb.DSNFile(t, "legion_ompsessions_test")
+	dsn, file := testdb.DSNFile(t, "legion_ompsessions_test")
 	conn, err := Connect(context.Background(), file)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	return conn
+	return conn, dsn
 }
 
 // A copied session is the row Oh My Pi reads as one an older release of it wrote: the whole file as
@@ -39,8 +39,8 @@ func connect(t *testing.T) *Conn {
 // no parts, in a database no Oh My Pi has opened yet, whose two tables the copy makes.
 func TestImportWritesTheRowOhMyPiReadsAsAnOlderReleases(t *testing.T) {
 	t.Parallel()
-	conn := connect(t)
-	fixture := fixtureConn(t, conn)
+	conn, dsn := connect(t)
+	fixture := connectFor(t, dsn)
 	ctx := context.Background()
 	mtime := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
 	outcome, err := Import(ctx, conn, sessionPath, []byte(session), mtime)
@@ -77,7 +77,7 @@ func TestImportWritesTheRowOhMyPiReadsAsAnOlderReleases(t *testing.T) {
 // file, is refused and left as it was, naming both sizes and digests.
 func TestImportIsIdempotentAndRefusesARowWithOtherContent(t *testing.T) {
 	t.Parallel()
-	conn := connect(t)
+	conn, dsn := connect(t)
 	ctx := context.Background()
 	if _, err := Import(ctx, conn, sessionPath, []byte(session), time.Now()); err != nil {
 		t.Fatal(err)
@@ -86,7 +86,7 @@ func TestImportIsIdempotentAndRefusesARowWithOtherContent(t *testing.T) {
 		t.Fatalf("Import again = %q, %v; want identical", outcome, err)
 	}
 	appended := `{"type":"message","id":"a2","message":{"role":"assistant","content":"BETA noted"}}` + "\n"
-	if _, err := fixtureConn(t, conn).Exec(ctx, "INSERT INTO omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)",
+	if _, err := connectFor(t, dsn).Exec(ctx, "INSERT INTO omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)",
 		sessionPath, len(session), appended); err != nil {
 		t.Fatal(err)
 	}
@@ -114,8 +114,8 @@ func TestImportIsIdempotentAndRefusesARowWithOtherContent(t *testing.T) {
 // content when Oh My Pi reads the session, so the copy deletes it in the same transaction.
 func TestImportDropsPartsAPathWithNoRowLeft(t *testing.T) {
 	t.Parallel()
-	conn := connect(t)
-	fixture := fixtureConn(t, conn)
+	conn, dsn := connect(t)
+	fixture := connectFor(t, dsn)
 	ctx := context.Background()
 	for _, statement := range createTables {
 		if _, err := fixture.Exec(ctx, statement); err != nil {
@@ -137,7 +137,7 @@ func TestImportDropsPartsAPathWithNoRowLeft(t *testing.T) {
 // once copied, at the mtime it was copied with to the millisecond mtime_ms keeps, and no other.
 func TestWrittenFindsOnlyASessionTheTableHoldsAndWhenItWasWritten(t *testing.T) {
 	t.Parallel()
-	conn := connect(t)
+	conn, _ := connect(t)
 	ctx := context.Background()
 	if _, found, err := Written(ctx, conn, sessionPath); err != nil || found {
 		t.Fatalf("Written before any table = %t, %v; want false", found, err)
@@ -203,8 +203,8 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 	}
 
 	t.Run("the newest of two folders holding the session", func(t *testing.T) {
-		conn := connectWithTables(t)
-		fixture := fixtureConn(t, conn)
+		conn, dsn := connectWithTables(t)
+		fixture := connectFor(t, dsn)
 		// The newer row's path is the greater, so an order by path alone would take the older.
 		newer := podSessions + "/--state-workspaces-cybermonklabs-legion-infra-4108--/2026-11-19T23-12-27-829Z_" + podSessionID + ".jsonl"
 		putSession(t, fixture, podSessionFile, podSessionWritten)
@@ -213,8 +213,8 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 	})
 
 	t.Run("a tie on the last write is broken by the lesser path", func(t *testing.T) {
-		conn := connectWithTables(t)
-		fixture := fixtureConn(t, conn)
+		conn, dsn := connectWithTables(t)
+		fixture := connectFor(t, dsn)
 		greater := podSessions + "/--state-workspaces-cybermonklabs-legion-infra-4108--/2026-11-19T22-12-27-829Z_" + podSessionID + ".jsonl"
 		putSession(t, fixture, greater, podSessionWritten)
 		putSession(t, fixture, podSessionFile, podSessionWritten)
@@ -222,8 +222,8 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 	})
 
 	t.Run("another session whose id shares the first 30 characters", func(t *testing.T) {
-		conn := connectWithTables(t)
-		fixture := fixtureConn(t, conn)
+		conn, dsn := connectWithTables(t)
+		fixture := connectFor(t, dsn)
 		other := podSessionID[:30] + "28aa01"
 		putSession(t, fixture, podSessionFile, podSessionWritten)
 		putSession(t, fixture, podFolder+"/2026-11-19T23-12-27-829Z_"+other+".jsonl", later)
@@ -232,8 +232,8 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 	})
 
 	t.Run("a subagent's file under the session's own folder", func(t *testing.T) {
-		conn := connectWithTables(t)
-		fixture := fixtureConn(t, conn)
+		conn, dsn := connectWithTables(t)
+		fixture := connectFor(t, dsn)
 		putSession(t, fixture, podSessionFile, podSessionWritten)
 		putSession(t, fixture, strings.TrimSuffix(podSessionFile, ".jsonl")+"/0-scout.jsonl", later)
 		finds(t, conn, podSessionID, podSessionFile)
@@ -244,8 +244,8 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 	})
 
 	t.Run("a _ or a % matches only itself", func(t *testing.T) {
-		conn := connectWithTables(t)
-		fixture := fixtureConn(t, conn)
+		conn, dsn := connectWithTables(t)
+		fixture := connectFor(t, dsn)
 		literal := podSessions + "/--legion-workspaces-cyber_monk%labs-legion-infra-4108--/2026-11-19T22-12-27-829Z_" + podSessionID + ".jsonl"
 		putSession(t, fixture, literal, podSessionWritten)
 		// A newer row whose name has a `-` where the session's own `_` stands before its id: only a
@@ -258,13 +258,14 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 	})
 
 	t.Run("a table holding no row of it", func(t *testing.T) {
-		conn := connectWithTables(t)
-		putSession(t, fixtureConn(t, conn), podFolder+"/2026-11-19T23-12-27-829Z_01a1f5de-4835-7667-b005-e99e3e28aa01.jsonl", later)
+		conn, dsn := connectWithTables(t)
+		putSession(t, connectFor(t, dsn), podFolder+"/2026-11-19T23-12-27-829Z_01a1f5de-4835-7667-b005-e99e3e28aa01.jsonl", later)
 		findsNone(t, conn, podSessionID)
 	})
 
 	t.Run("a database no Oh My Pi has opened", func(t *testing.T) {
-		findsNone(t, connect(t), podSessionID)
+		conn, _ := connect(t)
+		findsNone(t, conn, podSessionID)
 	})
 
 	t.Run("an id that is no single path element", func(t *testing.T) {
@@ -289,7 +290,7 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 // nothing is written.
 func TestImportRefusesContentNoTextValueHolds(t *testing.T) {
 	t.Parallel()
-	conn := connect(t)
+	conn, _ := connect(t)
 	for name, content := range map[string][]byte{"not UTF-8": {0xff, 0xfe, '\n'}, "a NUL byte": []byte("{}\x00\n")} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Import(context.Background(), conn, sessionPath, content, time.Now())
@@ -337,13 +338,13 @@ const (
 
 // connectWithTables is a connection to a fresh database that holds Oh My Pi's two tables, as a
 // writer of Append and Replace makes them once it connects.
-func connectWithTables(t *testing.T) *Conn {
+func connectWithTables(t *testing.T) (*Conn, string) {
 	t.Helper()
-	conn := connect(t)
+	conn, dsn := connect(t)
 	if err := CreateTables(context.Background(), conn); err != nil {
 		t.Fatal(err)
 	}
-	return conn
+	return conn, dsn
 }
 
 // partsOf is the parts the table holds under path, by offset.
@@ -375,8 +376,8 @@ func partsOf(t *testing.T, fixture *pgx.Conn, path string) map[int64]string {
 // append is one part at the old byte_len, which grows by the part's bytes, mtime_ms moving with it.
 func TestAClaudeSaveWritesOhMyPisOwnForm(t *testing.T) {
 	t.Parallel()
-	conn := connectWithTables(t)
-	fixture := fixtureConn(t, conn)
+	conn, dsn := connectWithTables(t)
+	fixture := connectFor(t, dsn)
 	ctx := context.Background()
 	// A multi-byte character straddles the 1 MiB mark, so the split backs off to before it.
 	line := strings.Repeat("a", partBytes-1) + "—" + "\n"
@@ -423,7 +424,7 @@ func TestAClaudeSaveWritesOhMyPisOwnForm(t *testing.T) {
 // left it.
 func TestAClaudeSaveRefusesAStaleWriter(t *testing.T) {
 	t.Parallel()
-	conn := connectWithTables(t)
+	conn, _ := connectWithTables(t)
 	ctx := context.Background()
 	first, second := "{\"n\":1}\n", "{\"n\":2}\n"
 	if err := Replace(ctx, conn, claudeTranscript, Absent, []byte(first), time.Now()); err != nil {
@@ -472,7 +473,7 @@ func TestAClaudeSaveRefusesAStaleWriter(t *testing.T) {
 // them; the Oh My Pi session reads, and was written, exactly as before.
 func TestAClaudeRowHasAByteLenBesideAnOhMyPiRowLeftAsItWas(t *testing.T) {
 	t.Parallel()
-	conn := connectWithTables(t)
+	conn, dsn := connectWithTables(t)
 	ctx := context.Background()
 	imported := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
 	if _, err := Import(ctx, conn, sessionPath, []byte(session), imported); err != nil {
@@ -488,7 +489,7 @@ func TestAClaudeRowHasAByteLenBesideAnOhMyPiRowLeftAsItWas(t *testing.T) {
 	if err := Replace(ctx, conn, claudeRecord, Absent, []byte(`{"state":"open","count":2}`), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := fixtureConn(t, conn).Query(ctx, "SELECT f.path, f.byte_len, octet_length(f.content) + "+
+	rows, err := connectFor(t, dsn).Query(ctx, "SELECT f.path, f.byte_len, octet_length(f.content) + "+
 		"coalesce((SELECT sum(octet_length(p.content)) FROM omp_session_files_parts p WHERE p.path = f.path), 0) FROM omp_session_files f")
 	if err != nil {
 		t.Fatal(err)
@@ -525,7 +526,7 @@ func TestAClaudeRowHasAByteLenBesideAnOhMyPiRowLeftAsItWas(t *testing.T) {
 // Import's is, and nothing is written: neither a first whole write nor an append to a saved row.
 func TestAClaudeSaveRefusesContentNoTextValueHolds(t *testing.T) {
 	t.Parallel()
-	conn := connectWithTables(t)
+	conn, _ := connectWithTables(t)
 	ctx := context.Background()
 	refused := func(what string, err error) {
 		t.Helper()
