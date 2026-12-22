@@ -1316,7 +1316,6 @@ async function completeHandoff(
       summary: args.summary,
       verdict: args.verdict,
       checkOpenedAt: args.check_opened_at,
-      ...(args.look_id === undefined ? {} : { lookId: args.look_id }),
       ...(args.wake_at === undefined ? {} : { wakeAt: args.wake_at }),
       ...rating,
     });
