@@ -29,3 +29,11 @@ go_control_test(
     library = ":agentsession",
     patch = "//packages/daemon/internal/agentsession/sim:controls/result-after-cancel.patch",
 )
+
+# keep
+go_control_test(
+    name = "control_simulation_fork_rewind_before_turn_ends",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":agentsession",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/fork-rewind-before-turn-ends.patch",
+)

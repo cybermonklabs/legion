@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/gateway/fork.go
++++ b/packages/daemon/internal/agentsession/gateway/fork.go
+@@ -111,7 +111,7 @@
+ 			return uuid.Nil, 0, err
+ 		}
+ 	}
+-	at, err := reqctx.WindowAt(ctx, c.g.log, sid, point, reqctx.AtOptions{})
++	at, err := reqctx.WindowAt(ctx, c.g.log, sid, source.HeadSeq, reqctx.AtOptions{})
+ 	if errors.Is(err, reqctx.ErrNoWindow) {
+ 		return uuid.Nil, 0, parameterError(sid, legionacp.ErrNoWindow, err.Error())
+ 	}

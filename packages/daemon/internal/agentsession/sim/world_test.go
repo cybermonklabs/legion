@@ -675,6 +675,50 @@ type front struct {
 
 var simOwner = event.Person("test-owner@example.com")
 
+type sessionRole string
+
+const (
+	sourceRole sessionRole = "P"
+	forkRole   sessionRole = "F"
+	childRole  sessionRole = "K"
+)
+
+func (w *simWorld) join(role sessionRole, sid uuid.UUID) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.sessions == nil {
+		w.sessions = make(map[uuid.UUID]sessionRole)
+	}
+	w.sessions[sid] = role
+}
+
+func (w *simWorld) role(sid uuid.UUID) sessionRole {
+	if sid == w.sid {
+		return sourceRole
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.sessions[sid]
+}
+
+func (w *simWorld) owns(sid uuid.UUID) bool { return w.role(sid) != "" }
+
+func (f *front) forkAt(source uuid.UUID, seq int64, cwd string) uuid.UUID {
+	f.t.Helper()
+	req := acp.UnstableForkSessionRequest{SessionId: acp.SessionId(source.String()), Cwd: cwd, McpServers: []acp.McpServer{}}
+	if err := req.Meta.Set(legionacp.KeyCursor, fmt.Sprintf("after:%d", seq)); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := req.Meta.Set(legionacp.KeyWorkspace, "shared"); err != nil {
+		f.t.Fatal(err)
+	}
+	fork, err := f.client.conn.UnstableForkSession(f.ctx, req)
+	if err != nil {
+		f.t.Fatalf("fork %s at %d: %v", source, seq, err)
+	}
+	return uuid.MustParse(string(fork.SessionId))
+}
+
 func newFront(t *testing.T, log *gatewayLog, executorName string) *front {
 	t.Helper()
 	ctx := testwait.Context(t)

@@ -66,3 +66,11 @@ go_control_test(
     library = ":gateway",
     patch = "//packages/daemon/internal/agentsession/sim:controls/ack-before-commit.patch",
 )
+
+# keep
+go_control_test(
+    name = "control_simulation_fork_reads_head",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":gateway",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/fork-reads-head.patch",
+)

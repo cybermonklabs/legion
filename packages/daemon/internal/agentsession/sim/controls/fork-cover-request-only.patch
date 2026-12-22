@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/driver/rewind.go
++++ b/packages/daemon/internal/agentsession/driver/rewind.go
+@@ -36,7 +36,7 @@
+ 	}
+ 	state, f := s.at(s.fed)
+ 	rw := event.RewindRef{RequestSeq: e.Request, ToSeq: e.To, ClosedChildren: closed, ClearedInputs: seqs(e.Cleared)}
+-	ev, err := reqctx.RewindCheckpoint(at, rw, s.fed, core.EncodeState(state), s.base)
++	ev, err := reqctx.RewindCheckpoint(at, rw, e.Request, core.EncodeState(state), s.base)
+ 	if err != nil {
+ 		return err
+ 	}

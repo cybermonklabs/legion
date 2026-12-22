@@ -69,3 +69,27 @@ go_control_test(
     library = ":sessionlog",
     patch = "//packages/daemon/internal/agentsession/sim:controls/fence-without-epoch.patch",
 )
+
+# keep
+go_control_test(
+    name = "control_simulation_fork_clear_unlisted_input",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":sessionlog",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/fork-clear-unlisted-input.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_simulation_fork_rewrite_after_crash",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":sessionlog",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/fork-rewrite-after-crash.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_simulation_fork_start_during_rewind",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":sessionlog",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/fork-start-during-rewind.patch",
+)

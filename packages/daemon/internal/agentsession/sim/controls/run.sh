@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs one control of TestSimulation: the control's patch applied to private copies of the files it
+# Runs one control: the patch applied to private copies of the files it
 # mutates (go test -overlay, so the tree does not change), then the one subtest that must catch it.
 # It passes only when that test fails, nothing was skipped, and the output names the control's
 # rule. Usage: run.sh <control>, a patch name in this directory less .patch.
@@ -17,6 +17,13 @@ start-without-fenced-write) run='^TestSimulation$/^quint$' want='returned before
 act-before-saving) run='^TestSimulation$/^saved$/^kill-during-tool$' want='SavedBeforeActed:' ;;
 rerun-in-doubt) run='^TestSimulation$/^saved$/^lost-record$' want='NoSecondStart:' ;;
 result-after-cancel) run='^TestSimulation$/^saved$/^cancel-running$' want='CancelEndsTurn:' ;;
+fork-start-during-rewind) run='^TestForkSimulation$/^P-after-checkpoint$' want='NoStartAfterRewind:' ;;
+fork-skip-recovered-close) run='^TestForkSimulation$/^P-after-checkpoint$' want='RewindStopsChildren:' ;;
+fork-rewrite-after-crash) run='^TestForkSimulation$/^P-after-checkpoint$' want='OneRewindPerRequest:' ;;
+fork-cover-request-only) run='^TestForkSimulation$/^P-after-checkpoint$' want='LineMatchesTree:' ;;
+fork-rewind-before-turn-ends) run='^TestForkSimulation$/^P-after-checkpoint$' want='AbandonedTurnOffLine:' ;;
+fork-clear-unlisted-input) run='^TestForkSimulation$/^P-after-checkpoint$' want='InputsSurviveRewind:' ;;
+fork-reads-head) run='^TestForkSimulation$/^P-after-checkpoint$' want='ForkReadsFixedPrefix:' ;;
 *)
   echo "control $control: no such control" >&2
   exit 2
@@ -24,11 +31,11 @@ result-after-cancel) run='^TestSimulation$/^saved$/^cancel-running$' want='Cance
 esac
 
 if [ -z "${LEGION_TEST_PG_DSN:-}" ]; then
-  echo "control $control: LEGION_TEST_PG_DSN is not set, and without Postgres TestSimulation skips" >&2
+  echo "control $control: LEGION_TEST_PG_DSN is not set, and without Postgres the test skips" >&2
   exit 2
 fi
 if ! command -v quint >/dev/null; then
-  echo "control $control: quint is not on PATH, and TestSimulation's replay needs it" >&2
+  echo "control $control: quint is not on PATH, and the test's replay needs it" >&2
   exit 2
 fi
 
@@ -63,7 +70,7 @@ if [ "$log" != "$work/test.log" ]; then
 fi
 
 if [ "$code" -eq 0 ]; then
-  echo "control $control: FAILED: TestSimulation passed with the control applied (log $log)" >&2
+  echo "control $control: FAILED: the test passed with the control applied (log $log)" >&2
   exit 1
 fi
 if grep -q -- '--- SKIP' "$work/test.log"; then
@@ -71,8 +78,8 @@ if grep -q -- '--- SKIP' "$work/test.log"; then
   exit 1
 fi
 if ! grep -qF -- "$want" "$work/test.log"; then
-  echo "control $control: FAILED: TestSimulation failed, but not with \"$want\" (log $log)" >&2
-  grep -m 5 -E -- '--- FAIL|replay_test.go|sim_test.go' "$work/test.log" >&2 || true
+  echo "control $control: FAILED: the test failed, but not with \"$want\" (log $log)" >&2
+  grep -m 5 -E -- '--- FAIL|replay_test.go|sim_test.go|fork_test.go|forkreplay_test.go' "$work/test.log" >&2 || true
   exit 1
 fi
 echo "control $control: caught: $(grep -m 1 -F -- "$want" "$work/test.log" | sed 's/^[[:space:]]*//')"

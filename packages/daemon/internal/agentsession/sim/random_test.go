@@ -322,17 +322,16 @@ type driverLog struct {
 	s *simDriver
 }
 
-// Acquire takes only the schedule's own session: the schedules of one test share a database, and
-// an earlier one's session is no work of this schedule's drivers.
+// Acquire isolates schedules sharing a database, not the sessions inside a schedule.
 func (l *driverLog) Acquire(ctx context.Context, sid uuid.UUID, owner string) (int64, error) {
 	if err := l.s.enter(); err != nil {
 		return 0, err
 	}
-	if sid != l.s.w.sid {
+	if !l.s.w.owns(sid) {
 		return 0, sessionlog.ErrHeld
 	}
 	epoch, err := l.Log.Acquire(ctx, sid, owner)
-	if err == nil {
+	if err == nil && sid == l.s.w.sid {
 		l.s.epoch.Store(epoch)
 		l.s.loaded.Store(false)
 		l.s.w.acquired(l.s, epoch)
@@ -356,6 +355,11 @@ func (l *driverLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs .
 	if err := l.s.enter(); err != nil {
 		return nil, err
 	}
+	if f := l.s.w.commitFault; f != nil {
+		if err := f(l.s, sid, evs, false); err != nil {
+			return nil, err
+		}
+	}
 	n := l.s.writes.Add(1)
 	if n == l.s.pauseAt.Load() {
 		l.s.w.fire("pauseAt")
@@ -370,13 +374,18 @@ func (l *driverLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs .
 		return nil, errCrash
 	}
 	for _, ev := range evs {
-		if ev.Kind == event.KindToolResult {
+		if sid == l.s.w.sid && ev.Kind == event.KindToolResult {
 			if b, err := event.Decode[event.ToolResult](ev.Body); err == nil && b.Status == event.StatusMayHaveRun {
 				l.s.w.marking(b.CallID)
 			}
 		}
 	}
 	seqs, err := l.Log.Write(ctx, sid, epoch, evs...)
+	if err == nil && l.s.w.commitFault != nil {
+		if err := l.s.w.commitFault(l.s, sid, evs, true); err != nil {
+			return nil, err
+		}
+	}
 	switch {
 	case err != nil:
 		return seqs, err
@@ -406,6 +415,11 @@ func (l *driverLog) Release(ctx context.Context, sid uuid.UUID, epoch int64) err
 }
 
 func (l *driverLog) AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts sessionlog.AppendOpts) (int64, bool, error) {
+	if gate := l.s.w.beforeInput; gate != nil {
+		if err := gate(ctx, sid, in); err != nil {
+			return 0, false, err
+		}
+	}
 	if err := l.s.enter(); err != nil {
 		return 0, false, err
 	}
@@ -421,7 +435,9 @@ func (e driverExec) Run(ctx context.Context, r executor.Run) error {
 		return err
 	}
 	return e.s.w.m.serve(func(ex *executor.Executor) error {
-		e.s.w.sentRun(r.Epoch, r.Call)
+		if r.Session == e.s.w.sid {
+			e.s.w.sentRun(r.Epoch, r.Call)
+		}
 		return ex.Run(ctx, r)
 	})
 }
@@ -440,7 +456,7 @@ func (e driverExec) Reconcile(ctx context.Context, r executor.Reconcile) (execut
 	var rec executor.Reconciliation
 	err := e.s.w.m.serve(func(ex *executor.Executor) error {
 		var err error
-		if rec, err = ex.Reconcile(ctx, r); err == nil {
+		if rec, err = ex.Reconcile(ctx, r); err == nil && r.Session == e.s.w.sid {
 			e.s.w.reconciled(r.Epoch, r.Calls)
 		}
 		return err
@@ -459,16 +475,20 @@ type stepRun struct {
 // simWorld is one schedule's harness: a real log, gateway, executor with toolwrap and fake tools,
 // two real drivers with fake clocks and a fake model, and what the schedule saw of its run.
 type simWorld struct {
-	t     *testing.T
-	ctx   context.Context
-	plan  plan
-	db    *database
-	tools *tools
-	m     *machine
-	front *front
-	model *fakeModel
-	sid   uuid.UUID
-	agent []byte
+	t           *testing.T
+	ctx         context.Context
+	plan        plan
+	db          *database
+	tools       *tools
+	m           *machine
+	front       *front
+	model       *fakeModel
+	sid         uuid.UUID
+	agent       []byte
+	callModel   func(context.Context, agentloop.CallRequest) (agentloop.CallResult, error)
+	commitFault func(*simDriver, uuid.UUID, []event.Event, bool) error
+	beforeInput func(context.Context, uuid.UUID, event.Event) error
+	sessions    map[uuid.UUID]sessionRole
 
 	mu         sync.Mutex
 	obs        *observed
@@ -660,8 +680,12 @@ func (w *simWorld) startDriver() *simDriver {
 	s := &simDriver{name: fmt.Sprintf("d%d", w.generation), w: w, clock: clocktest.New(time.Unix(1_800_000_000, 0)), done: make(chan struct{})}
 	w.drivers = append(w.drivers, s)
 	w.mu.Unlock()
+	call := w.callModel
+	if call == nil {
+		call = w.model.call
+	}
 	d, err := driver.New(driver.Config{
-		Log: &driverLog{Log: w.db.log, s: s}, Model: w.model.call, Owner: s.name, Clock: s.clock,
+		Log: &driverLog{Log: w.db.log, s: s}, Model: call, Owner: s.name, Clock: s.clock,
 		Executor: func(_ context.Context, id string) (executor.Commander, error) {
 			if id != "sim-executor" {
 				return nil, sessionlog.ErrNoExecutor
@@ -679,8 +703,12 @@ func (w *simWorld) startDriver() *simDriver {
 		}},
 		ToolEnv: map[string]string{"PATH": "/usr/bin:/bin"},
 		Renew:   simRenew, Stop: simStop,
-		Stepped: func(_ uuid.UUID, from core.State, e core.Event) { w.stepped(s, from, e) },
-		Logger:  testLogger(w.t),
+		Stepped: func(sid uuid.UUID, from core.State, e core.Event) {
+			if w.sid == sid {
+				w.stepped(s, from, e)
+			}
+		},
+		Logger: testLogger(w.t),
 	})
 	if err != nil {
 		w.t.Fatal(err)
