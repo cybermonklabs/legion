@@ -1,14 +1,12 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 
-# The native Bazel-query reader, for the graph checks and inventories, the check a test that reads
-# the build graph makes first, and the cache fill.
+# Shared Bazel label parsing and Git history helpers.
 exports_files(
     [
         "bazel_patterns.py",
         "edited-migrations-base.sh",
         "fetch-main-history.sh",
-        "staged_graph.py",
     ],
     visibility = ["//visibility:public"],
 )

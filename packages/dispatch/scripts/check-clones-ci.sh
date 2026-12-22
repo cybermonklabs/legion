@@ -29,7 +29,7 @@ case "$state" in
     export CI_COMPARISON_KIND=none
     ;;
   unset)
-    fail "no change base: pass --repo_env=LEGION_BASE_SHA=<commit> to bazel test //packages/dispatch:check_clones"
+    fail "LEGION_BASE_SHA is unset; pass --repo_env=LEGION_BASE_SHA=<commit> to bazel test //packages/dispatch:check_clones"
     ;;
   base)
     read_paths=$(< "$base/paths")
