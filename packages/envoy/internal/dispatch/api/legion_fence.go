@@ -438,7 +438,7 @@ const (
 // fence, and the raise keeps no failure in the keyed layer (keepKeyedFailure), so a repeat of
 // either runs again. Each raise that gets one of those answers is logged with the project, the
 // epoch and the fence (the one the raise leaves, and for a 503 the one it read at first), and
-// counted; one whose read of the fence or of its caller fails is answered that failure alone.
+// counted; any other failure, the read of its caller's among them, is answered that failure alone.
 func (s *server) putLegionFence(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("key")
 	epoch := int64(v2Body[putLegionFenceInput](r).Epoch)
