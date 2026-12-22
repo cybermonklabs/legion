@@ -969,7 +969,8 @@ theorem handler_cases :
       VerdictFail ∧
     ((reviewHandler { reviewing with attests := false } 200 changesRequested).1.tasks.getD 1 default) =
       { reviewer with pass := 1 } := by
-  decide +kernel
+  repeat' apply And.intro
+  all_goals decide +kernel
 
 /-- info: 'Workflow.ReviewHandler.handler_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms handler_cases
