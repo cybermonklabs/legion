@@ -13492,15 +13492,28 @@ variable (s : State) (t : Core.Time) (r : Report)
 /-- Clauses 7 and 8: taken, and current. -/
 def Valid : Prop := Taken s r ∧ Current s r
 
-/-- R2's positive guarantee: a report the rules take as current is placed (doc.go rule 9a), of an active place of its
-task and of the task's own current run there, since `Judged` excludes `OtherPlace`; or, since S3, it is the report of a
-stale step that runs again in place at its task's merge (`Rerun`, LEGION 2026-12-17 23:31Z, point 2), which rule 9a
-does not read: its place is not its task's, and its phase not the one its task stands at. Restated from `Placed s r`
-alone, which such a rerun's report makes false. -/
-theorem valid_placed {s : State} {r : Report} (h : Valid s r) : Placed s r ∨ Rerun s r := by
+/-- R2's positive guarantee: a report the rules take as current comes from its task's place or from one of the task's own
+rerun places, never from anywhere else. Either it is placed (doc.go rule 9a), of an active place of its task and of the
+task's own current run there, since `Judged` excludes `OtherPlace`; or, since S3, it is the report of a stale step that
+runs again in place at its task's merge (`Rerun`, LEGION 2026-12-17 23:31Z, point 2; the merged `step.go`'s
+`current := reported == stands || rerun`, which S3 keeps ahead of rule 9a's refusal), from the stale step's own given run
+at a place among the task's reruns. Rule 9a does not read such a report: its place is not its task's, and its phase not
+the one its task stands at. Restated (Main, 2026-12-22) from `Placed s r` alone, which such a rerun's report makes false:
+a task at its merge at place 4 with reruns `[2]`, whose reviewer's given run at 2 reports; a report from place 3, which is
+neither the task's place nor a rerun place, is not valid. -/
+theorem valid_placed {s : State} {r : Report} (h : Valid s r) :
+    Placed s r ∨ (Rerun s r ∧ place s r ∈ (task s r).reruns) := by
   rcases (h.2 : IsCurrent s (task s r) r ∨ Rerun s r) with hc | hr
   · exact Or.inl (Classical.byContradiction fun hp => h.1.1.2.2.2 ⟨hc, hp⟩)
-  · exact Or.inr hr
+  · refine Or.inr ⟨hr, ?_⟩
+    have hh : (task s r).reruns.head? = some (place s r) := hr.2.2.2.1
+    cases hl : (task s r).reruns with
+    | nil => rw [hl] at hh; exact absurd hh (by simp)
+    | cons a l =>
+      rw [hl] at hh
+      simp only [List.head?_cons, Option.some.injEq] at hh
+      subst hh
+      simp
 
 /-- Rule 17, the phases that move on (doc.go:534-541), with LEGION's ruling of 2026-12-18 15:40Z that a completion at a
 merged pull request's head applies whichever branch it merged into, and the review round approved (doc.go:744-746). -/
