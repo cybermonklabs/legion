@@ -5,16 +5,16 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The standalone forms of these reads open read-only (TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID);
 // inside a caller's write they join it, whose access mode a read-only join would refuse.
 func TestAuditedReadsJoinTheCallerWriteTransaction(t *testing.T) {
 	t.Parallel()
-	s := migratedStore(t)
-	ctx := pg.InClass(context.Background(), pg.ClassFacts)
-	err := Transact(ctx, s.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	sent := &sentStatements{}
+	s := statementTracedStore(t, migratedStore(t), sent)
+	err := TransactScoped(context.Background(), s.Pool(), "audit joined reads", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if _, _, err := s.PodReleaseConfirmationNow(ctx, "legion", "LEGION-1", "pod-1"); err != nil {
 			return err
 		}
@@ -27,6 +27,9 @@ func TestAuditedReadsJoinTheCallerWriteTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if begins, readOnly, ids, barriers := sent.opened(); begins != 1 || readOnly != 0 || ids != 1 || barriers != 1 {
+		t.Fatalf("begins=%d read-only=%d ID reads=%d project barriers=%d; want 1,0,1,1", begins, readOnly, ids, barriers)
+	}
 }
 
 func TestIssueReleaseCommitKeepsAWriteTransaction(t *testing.T) {
@@ -37,7 +40,7 @@ func TestIssueReleaseCommitKeepsAWriteTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, readOnly, ids, _ := sent.opened(); readOnly != 0 || ids != 1 {
-		t.Fatalf("read-only begins=%d ID reads=%d; want 0,1", readOnly, ids)
+	if begins, readOnly, ids, barriers := sent.opened(); begins != 1 || readOnly != 0 || ids != 1 || barriers != 1 {
+		t.Fatalf("begins=%d read-only=%d ID reads=%d project barriers=%d; want 1,0,1,1", begins, readOnly, ids, barriers)
 	}
 }
