@@ -19,8 +19,8 @@ const (
 // testAllowed is the allowed list of the tree at testdata: a method, as the module's own entry
 // names one, and a package-level value.
 var testAllowed = map[string]string{
-	"internal/dispatch/docs/decision_restore.go: issueRestore.moveRows": "an ask moves to a block of its own issue's spec",
-	"internal/dispatch/api/issues.go: relabelledKey":                    "a move outside any function, named by its value",
+	"internal/dispatch/docs/ask_moves.go: askMover.moveRows": "an ask moves to a block of its own issue's spec",
+	"internal/dispatch/api/issues.go: relabelledKey":         "a move outside any function, named by its value",
 }
 
 // A move is reported: the control's planted update across lines in capitals, an update of each

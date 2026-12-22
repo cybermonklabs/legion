@@ -733,7 +733,7 @@ It drives each build's `dispatch` command against the other build's server, read
 The [document-node tests](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/twobuild_nodes_test.go) describe the removal/create orders each build pairing can run and the node statements each order must leave.
 Where the previous build removes a document's row, as a build before the deleted mark does, the orders cover its removal of a document this build made and a create at the freed address.
 This build's removal deletes the row too and states its node gone in the same transaction (`removeArtifact`), so no live node stands behind a removed row and the census names nothing.
-Beside a build that writes no document nodes, they hold the census to naming a removed document's node `orphaned`, the backfill to leaving it, and this build's own passes, the block-index tick's object pass and the decisions step's phase 1, to curing every row the previous build left once that build stops.
+Beside a build that writes no document nodes, they hold the census to naming a removed document's node `orphaned`, the backfill to leaving it, and this build's block-index tick's object pass to curing every row the previous build left once that build stops.
 Beside a build whose removals write document nodes, they hold each node to that build's own statement and the census to naming none.
 The same-tree pairing (`//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test`) runs this tree as the previous build too, whose removal deletes the row and states its node gone as this build's does.
 A build of the deleted mark keeps the row, marks it deleted and removes no row, so beside it the orders of a removal skip and this build's own removal covers the pairing.

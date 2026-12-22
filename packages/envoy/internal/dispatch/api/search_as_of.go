@@ -1000,8 +1000,8 @@ func searchAsOfEntryIssueAtCut(cut string) string {
 //     window's text, from that function (the same migration), and a row inserted with none takes
 //     it from the same function (20261110064913_embeddings_project_key_label.up.sql). No write
 //     changes an issue's project_key or an ask's issue_key (the header of 20261109120000, and
-//     project_scope.go), and the one write that moves an ask with an issue to another document,
-//     docs' issueRestore.moveRows (decision_restore.go), leaves the rule reading the same issue.
+//     project_scope.go), and no write of this build moves an ask with an issue to another
+//     document.
 //
 // So this statement's walk does not reach the windows of an ask whose issue is of another project
 // and does not exist at the cut, with its block in a document of $2, though that ask is of $2 at
@@ -1113,14 +1113,14 @@ var searchAsOfAsksOfEveryProject = `($2 = '' or coalesce(` + searchAsOfIssueProj
 // shadow gives from its newest state payload's block_artifact, else from the row (asof's
 // asksShadow):
 //
-//   - Two writes give block_artifact_id a value. An ask block's insert, docs' createAskBlock or
-//     cmd/dispatch-seed's writeAsks (write_items.go), gives the ask its first. docs'
-//     issueRestore.moveRows (decision_restore.go) moves one of an issue's asks to that issue's
-//     spec, from the issue's decisions document (refs.DecisionsDocumentOf) or from the spec
-//     itself: documents of one issue, whose project is the issue's (api's artifact upload reads
-//     it from the issue, and createIssueFrom writes the spec in the issue's project).
-//   - No write sets it back to null: moveRows' update is the one write of it after the insert,
-//     and the removal of a document clears no key to it (artifact_removal.go, which refuses to
+//   - One write gives block_artifact_id a value: an ask block's insert, docs' createAskBlock or
+//     cmd/dispatch-seed's writeAsks (write_items.go). The conversion of decisions documents an
+//     earlier release ran moved some of an issue's asks to that issue's spec, from the issue's
+//     decisions document or from the spec itself: documents of one issue, whose project is the
+//     issue's (api's artifact upload reads it from the issue, and createIssueFrom writes the spec
+//     in the issue's project).
+//   - No write sets it back to null: the insert is the one write of it, and the removal of a
+//     document clears no key to it (artifact_removal.go, which refuses to
 //     remove a document an ask names), so an ask with no block now had none at any cut.
 //   - No write changes a document's project_key (the header of migration 20261109120000).
 const searchAsOfAskBlockProject = `(select present_block.project_key from public.artifacts present_block where present_block.id = k.block_artifact_id)`

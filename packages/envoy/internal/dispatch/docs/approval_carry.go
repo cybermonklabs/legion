@@ -66,22 +66,13 @@ import (
 // issue's version to it, and an approval of the version from before the close carries to it
 // where it holds that version's text again (restoresApprovedText).
 //
-// The other cases are R2's, R10's, the check marks' case, R7's and R9's. A reading never
+// The other cases are R2's, R10's and the check marks' case. A reading never
 // changes the decision it reads, so the readings of a version's decisions and of its answered
 // asks, added, edited or removed, are no change to anything its reviewer approved (readingCase):
 // the version a session writes when it adds its reading of a person's decision still reads
 // approved, at the version it wrote. The server-owned ask attributes are R10's
 // (attributeRemovalCase). An edit that only adds a check's marks, subject or program, that the
-// approved block lacked does not reword the check (checkMarksCase). The answered asks the
-// restore returns to the spec's `## Decisions` part, in place of the part's pointer line, are R7's
-// (restoreCase): the restore changes where an ask's block stands and not its words. The decisions
-// the conversion of an issue's decisions document writes into that part, and the links it gives
-// an answered ask as `shaped` pointers, are R9's (conversionCase): a decision and its ties are
-// outside what a spec's approval covers. Those two hold for the decisions step's own write alone
-// (decisionStepCases), and take out only what that write added: an agent's upload or edit that
-// makes the same change carries nothing by them, and neither does an agent's change the step's
-// version keeps - a decision whose words it rewrote, a pointer it gave an ask, a block it wrote
-// into the part.
+// approved block lacked does not reword the check (checkMarksCase).
 //
 // A version whose text is the approved text carries that approval too, before any case is weighed
 // (restoresApprovedText). The document's newest review approves version A; a later version, N, is
@@ -203,9 +194,7 @@ func refuseSecondCarry(ctx context.Context, tx pgx.Tx, artifactID string) error 
 // (NamedDocumentsApproved), then artifact.approved - and appends nothing when the version carries
 // no approval. A version approved that holds an element this build does not know is a
 // NewerContentError, which fails the version write (skipUnreadableVersion). It reads rendered.tree
-// and never changes it: the tree is the live document's. steps names the decisions step's phases
-// whose own write the version is (versionWrite.steps): the cases of carryCases that hold for that
-// write alone weigh only for those phases (decisionStepCases).
+// and never changes it: the tree is the live document's.
 //
 // Every read and every rule run where it is called, the transaction's read phase: the newest
 // review, whose stored carry gives the approval a carried review names (approvalOrigin), the ask
@@ -217,7 +206,7 @@ func refuseSecondCarry(ctx context.Context, tx pgx.Tx, artifactID string) error 
 // own queued writes leave them (loadAskBlocks, openApprovalAsk). The answer and the review are
 // written through write, so a transaction whose writes are queued runs them in its write phase,
 // after the version they carry to.
-func (s *Service) carryApproval(ctx context.Context, tx pgx.Tx, artifactID string, version model.Version, rendered renderedTree, steps decisionStepCases, sink func(model.Event)) error {
+func (s *Service) carryApproval(ctx context.Context, tx pgx.Tx, artifactID string, version model.Version, rendered renderedTree, sink func(model.Event)) error {
 	if err := refuseSecondCarry(ctx, tx, artifactID); err != nil {
 		return err
 	}
@@ -227,13 +216,13 @@ func (s *Service) carryApproval(ctx context.Context, tx pgx.Tx, artifactID strin
 	if err != nil || newest == nil || newest.State != "approved" {
 		return err
 	}
-	return s.carryStandingApproval(ctx, tx, artifactID, version.Number, rendered, *newest, steps, sink)
+	return s.carryStandingApproval(ctx, tx, artifactID, version.Number, rendered, *newest, sink)
 }
 
 // carryStandingApproval is carryApproval once newest, the document's newest review, is known to be
 // an approval (carryNewestApproval). It hands sink the events it appends, as carryApproval does.
-func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendered renderedTree, newest model.ArtifactReview, steps decisionStepCases, sink func(model.Event)) error {
-	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered.markdown, rendered.tree, newest, s.origins, steps, sink)
+func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendered renderedTree, newest model.ArtifactReview, sink func(model.Event)) error {
+	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered.markdown, rendered.tree, newest, s.origins, sink)
 }
 
 // CarryUploadedApproval is carryApproval for the route that writes a document version itself
@@ -241,11 +230,9 @@ func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifact
 // storeArtifact) - once that version, number, is queued with markdown (Ledger.QueueVersion) and
 // the open approval request has moved to it (MoveApprovalAsk). tree is markdown's read-back, which
 // the caller holds when its write left one, and nil otherwise, when markdown is parsed here. The
-// upload runs the same rules as every other version write but the decisions step's: an upload
-// that adds, edits or removes the readings of its decisions and answered asks, or that drops the
-// server-owned attributes of an ask block, as every upload does, carries its approval where those
-// are the whole change, and an upload that makes the change of the restore or of the conversion
-// carries nothing by their cases (restoreCase, conversionCase), which no route can reach. Its
+// upload runs the same rules as every other version write: an upload that adds, edits or removes
+// the readings of its decisions and answered asks, or that drops the server-owned attributes of
+// an ask block, as every upload does, carries its approval where those are the whole change. Its
 // reads run where it is called, the route's read phase, and its writes are queued there, as
 // carryApproval's are; the events it appends reach the ledger of the transaction it runs in
 // (eventSink), which publishes them after its Commit, beside the version move's own. gate judges
@@ -265,7 +252,7 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 			return skipUnreadableVersion(logger, artifactID, number, err)
 		}
 	}
-	return carryNewestApproval(ctx, logger, tx, broker, gate, artifactID, number, markdown, tree, *newest, origins, decisionStepCases{}, eventSink(ctx))
+	return carryNewestApproval(ctx, logger, tx, broker, gate, artifactID, number, markdown, tree, *newest, origins, eventSink(ctx))
 }
 
 // carryNewestApproval carries newest, the document's newest review and an approval of version A,
@@ -277,17 +264,14 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 // block, a decision or a check block that holds a mark (holdsCheckMark): every case is a
 // difference in one of those blocks, and a version holding none of them holds no mark a check
 // could have gained, and either holds A's text, which restoresApprovedText has read, or holds none
-// of A's decisions and ask blocks, which still have to stand. steps names the decisions step's
-// phases whose own write the version is, and what that write added, and is zero for every other
-// write: the cases of carryCases that hold for that write alone weigh only for those phases
-// (decisionStepCases).
+// of A's decisions and ask blocks, which still have to stand.
 // The carried reason names the version the person approved (approvalOrigin), and, where newest is
 // itself a carry to A of an earlier version's approval, A, the version the cases compared with
 // (carryInput.carriedTo, carriedChainReasonEnd), as restoredReason does for a restore. So
 // approvalOrigin, which reads newest's stored carry alone, is read before the verdict, which closes
 // the reason. gate is the form gate every carry asks (writeCarriedReview), and logger the carrying
 // service's, which its lines go to (logTo).
-func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, newest model.ArtifactReview, origins text.Origins, steps decisionStepCases, sink func(model.Event)) error {
+func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, newest model.ArtifactReview, origins text.Origins, sink func(model.Event)) error {
 	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
 	if err != nil || !agrees {
 		return err
@@ -314,12 +298,6 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 	input := carryInput{
 		approved: approved, approvedText: approvedText, approvedOtherRenderer: otherRenderer, version: tree,
 		approverAnswered: approverAnswers(shown, newest), answered: answered,
-		// kept for one release: decisions-step
-		decided: decidedAskBlocks(shown), steps: steps,
-	}
-	// kept for one release: decisions-step
-	if steps.restore {
-		input.restored = restoredAskBlocks(approved, tree, steps.restored, steps.restoredShaped)
 	}
 	origin := approvalOrigin(newest)
 	if origin != newest.Version {
@@ -568,11 +546,7 @@ func askAgreesWithItsNode(node *pmdoc.Node, ask, onNode model.Ask) bool {
 // provenance among it - as one of the writes that put them there leaves it, so that it changes
 // nothing: none of the seven attributes a version can store, as a version an upload wrote holds;
 // the ones a version keeps once the fleet is one build (keptAskState), written from onNode, the
-// ask as its node holds it (onItsNode), as every write on a fleet of one build writes them; the
-// same ones written from the row, as such a write keeps them where the node is behind the row
-// (keptFromItsNode), while the decisions step's catch-up has not yet stated on the node what a
-// process of the release before wrote into the row - among them an open row, which that release
-// reopened while the node still holds the answer, whose copy shows its provenance and no state;
+// ask as its node holds it (onItsNode), as every write on a fleet of one build writes them;
 // the roll window's write without the answer's words (rollWindowAskAttributesWithheld) from the
 // row; or the roll window's write with them (rollWindowAskAttributes) from the row, as a version
 // written while two builds serve, or by the release before, holds. Only a block every one of them
@@ -582,9 +556,6 @@ func showsItsAsksState(node *pmdoc.Node, ask, onNode model.Ask, copied string) b
 	return !withoutStoredAskAttributes(attributesOf(node)) ||
 		// kept for one release: stored-ask-state
 		!keptAskState(onNode, copied)(attributesOf(node)) ||
-		// kept for one release: stored-ask-state
-		// kept for one release: catch-up
-		!keptAskState(ask, copied)(attributesOf(node)) ||
 		// kept for one release: roll-window-attributes
 		!rollWindowAskAttributesWithheld(ask, copied)(attributesOf(node)) ||
 		// kept for one release: roll-window-attributes

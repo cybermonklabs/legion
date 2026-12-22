@@ -350,8 +350,8 @@ func reserveForItsAuthor(t *testing.T, database *store.Store, kind, id string) {
 // asOfResolvedAnswerWord, then resolved as a process of the release before resolves it, which no
 // route of this build writes for an answered ask: the parent's log gains that process's
 // ask.resolved, the answer's payload resolved with no answer (appendAskEventAsAnEarlierRelease),
-// and the resolution is stated on the ask's node and its row as the decisions step's catch-up
-// states it (asks.Recorded, settleAskAsTheCatchUp). A resolution writes no version of the ask into
+// and the resolution is stated on the ask's node and its row (asks.Recorded,
+// settleAskAsRecorded). A resolution writes no version of the ask into
 // the keyword table (textversions' unchangingTypes), so at the cut the table holds the answer's
 // version of the ask, its answer's words among it. A search at the cut finds the ask there by its
 // question, and must show it as the present does: a snippet that holds no word of its answer.
@@ -382,7 +382,7 @@ func (w *asOfWorld) seedAnsweredThenResolved(t *testing.T, handler http.Handler,
 	appendAskEventAsAnEarlierRelease(t, database, w.parent, "ask.resolved", payload)
 	change := asks.Recorded(asks.StateResolved, nil, &resolution)
 	change.Who, change.At, change.Event = resolution.Actor, resolution.At, graphstore.NoEvent
-	settleAskAsTheCatchUp(t, database, w.resolved, change)
+	settleAskAsRecorded(t, database, w.resolved, change)
 }
 
 // writeAfterTheCut makes every later write of the check t-routes' run text and the two the plan

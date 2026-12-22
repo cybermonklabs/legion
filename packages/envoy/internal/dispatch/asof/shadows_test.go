@@ -1310,10 +1310,10 @@ func TestARetiredDecisionsDocumentKeepsItsNullRoleAtTheSameCut(t *testing.T) {
 // second retirement, after the cut, changes nothing the cut reads. Each case reads the cut before
 // the second retirement and after it; between the cut and the second retirement a rollback edit
 // writes a version, which the second retirement's mark covers.
-//   - A version the first mark covers: the decisions step's transaction began at the retirement's
-//     time, and a named version of the document committed after that and before the step took the
-//     owner's lock, so the step, which wrote no version of its own, retired the document with that
-//     version under its mark. The cut reads the document owed nothing.
+//   - A version the first mark covers: the retiring transaction began at the retirement's time,
+//     and a named version of the document committed after that and before it took the owner's
+//     lock, so the retirement, which wrote no version of its own, covered that version under its
+//     mark. The cut reads the document owed nothing.
 //   - A version above the first mark, committed before the cut: the cut reads the document owed
 //     again.
 func TestACutBetweenTwoRetirementsReadsTheFirstRetirementsVersionMark(t *testing.T) {

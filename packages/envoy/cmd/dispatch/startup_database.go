@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -219,28 +218,6 @@ func (startup *startupState) openDatabase() {
 		slog.Info("dispatch: filled issue_sessions", "rows", filled)
 	}
 
-	// The decisions step's first phase (docs.DecisionStep): every asks and ask_followers row the
-	// release before wrote is stated on its ask's node and marked, in committed batches, before
-	// this process serves, as document_search is filled above. A reading's check of its ask takes
-	// the answer from the node, which reads an ask the backfill has not stated as open, so a
-	// failure stops the boot, and the release before keeps serving in a roll until this process
-	// can. The process waits here for the step's lock only while the first phase owes a row, so a
-	// process that holds the lock, stalled or not, keeps no boot waiting when nothing is owed. Its
-	// catch-up, its count of what the restore and the conversion owe, and its later passes run on
-	// its own tick (decisionStep.Run, which startStoreLoops starts): the boot reads only what the
-	// first phase reads, so a table it does not need, held by another transaction, keeps no
-	// process from serving.
-	// kept for one release: decisions-step
-	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
-	// kept for one release: decisions-step
-	if !boot.HoldDecisionsStep {
-		// Boot fill.
-		if err := decisionStep.Boot(ctx); err != nil {
-			slog.Error("dispatch: the decisions step's backfill", "error", err)
-			os.Exit(1)
-		}
-	}
-
 	// asks_anchor_artifact_id (migration 0148) indexes the anchors whose artifact_id is a
 	// lower-case document id, the form every server-written anchor carries. A row an earlier
 	// release stored with another spelling is left out, and settlement records no mark for it:
@@ -289,7 +266,6 @@ func (startup *startupState) openDatabase() {
 	startup.dashboardBuild = dashboardBuild
 	startup.fileStore = fileStore
 	startup.searchIndexesInBackground = searchIndexesInBackground
-	startup.decisionStep = decisionStep
 }
 
 // textTreePartitionBootWindow is how long the boot tries again to make the partition of text_trees

@@ -45,7 +45,7 @@ var storeWriteCallSites = map[string]string{
 	// The block index's cause: each site that appends what a version's index pass stated under
 	// the event that recorded the version, through QueueCaused (refs'
 	// TestCausedTakesTheStoreLockOrder proves the step on its own): an upload, a version write's
-	// event, an issue's spec, the block-index tick, the decisions step's restore and the seed's
+	// event, an issue's spec, the block-index tick and the seed's
 	// documents. A settlement's version states it right after its event (appendEvents, above).
 	"api/artifacts.go#commitArtifactVersionEvent":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/artifacts.go#storeArtifact":                "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
@@ -184,21 +184,15 @@ var storeWriteCallSites = map[string]string{
 	// with a finding stands on too, holding each step that run takes in turn, the lens's and the
 	// finding's node rows and their state tuples among them.
 	"api/artifact_removal.go#removeArtifact": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-	// A document's retirement, in the same order under the document's
-	// owner row: its artifact node stated gone, then the artifact_retirements row that retires it, then
-	// document.retired and the node's facts under it.
-	"docs/retire.go#retireDocument":   "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
-	"docs/retire.go#writeRetiredNode": "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
+	// A document's retirement, under the document's owner lock: its artifact node stated gone,
+	// then the artifact_retirements row that retires it, then document.retired and the node's
+	// facts under it.
+	"docs/retire.go#retireDocument":   "docs#TestRetireDocumentTakesTheStoreLockOrder",
+	"docs/retire.go#writeRetiredNode": "docs#TestRetireDocumentTakesTheStoreLockOrder",
 	// A person's Keep of an agent's decision: under the issue's owner
 	// row, the person's node, then the decision_keeps row that projects the Keep, then
 	// decision.kept, and the kept_by tuple and the kept_text_sum value under it, through Caused.
 	"api/decisions.go#keepDecisionNode": "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
-	// The decisions step's restore and conversion of an issue,
-	// under the issue's owner row and its asks' rows: each document's version and its event, the
-	// index pass's facts under that event through Caused, then the moves, the restored asks'
-	// relations and the carried Keeps, with the person node a Keep names, under the spec's event.
-	"docs/decision_restore.go#writeVersion": "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
-	"docs/decision_restore.go#writeFacts":   "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
 	// A person's own write that takes an answered ask's block out of its document: the person's
 	// node at the sentinel, after the version's block index and before the event that records the
 	// version, and the removed_by tuple appended with the index's facts under that event. A
@@ -272,23 +266,21 @@ var storeWriteCallSites = map[string]string{
 	"graphstore/lens_catalogue.go#AddLensKind": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	// The one writer of an ask's answer state: asks.Settled.Queue states the answer on the ask's
 	// node, appended under the event it is given or held for the caller's, and then writes the
-	// row; the catch-up of a follow another build recorded states it on the node. Each site that
-	// appends what a transition held under the event it appends after it, through QueueCaused:
-	// the answer, resolve and decline routes' transition, an issue's close and reopen, the approval
-	// carry's answer, and a settlement's retractions and restorations (appendEvents, above). The
-	// settlement states the copies among a document's
-	// ask blocks as claims once its version is indexed, and beside them the readability of each
-	// ask whose block it read, as that ask node's `invalid` value, through the writer of that
-	// value (PlanInvalidReasons), and the retraction of each removed_by such a node holds
-	// (planRemovalRetractions); and the backfill of the boot step's first phase states the asks
-	// and the followers written before this release, each batch under its owners' locks first.
-	// The decisions step's catch-up drives Settle, under the ask's owner lock and then its row.
+	// row. Each site that appends what a transition held under the event it appends after it,
+	// through QueueCaused: the answer, resolve and decline routes' transition, an issue's close
+	// and reopen, the approval carry's answer, and a settlement's retractions and restorations
+	// (appendEvents, above). The settlement states the copies among a document's ask blocks as
+	// claims once its version is indexed, and beside them the readability of each ask whose block
+	// it read, as that ask node's `invalid` value, through the writer of that value
+	// (PlanInvalidReasons), and the retraction of each removed_by such a node holds
+	// (planRemovalRetractions); and the graph backfill (`envoy-dispatch backfill-graph-store`)
+	// states the asks and the followers written before the store, each batch under its owners'
+	// locks first. The answer route drives Settle, under the ask's owner lock and then its row.
 	"api/ask_transitions.go#closeAskTx":                  "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
 	"api/issue_ask_lifecycle.go#queueRestoredAskEvents":  "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
 	"api/issue_ask_lifecycle.go#recordWithdrawnAsksTx":   "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
-	"asks/followers.go#CatchUpFollower":                  "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
 	"asks/invalid.go#PlanInvalidReasons":                 "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
-	"asks/settle.go#Queue":                               "docs#TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow",
+	"asks/settle.go#Queue":                               "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
 	"docs/approval_carry.go#answerApprovalAsk":           "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 	"docs/ask_blocks.go#claimCopies":                     "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 	"docs/ask_blocks.go#planRemovalRetractions":          "docs#TestEverySettlementWriterTakesTheStoreLockOrder",

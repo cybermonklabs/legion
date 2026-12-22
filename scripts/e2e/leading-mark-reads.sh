@@ -27,7 +27,7 @@
 # openssl), and runs `bun install --frozen-lockfile` in the checkout. It starts no database, and
 # needs no docker, tmux or root.
 #
-# Its four parts each start a stack of their own on a database of their own, print PASS or FAIL for
+# Its three parts each start a stack of their own on a database of their own, print PASS or FAIL for
 # every assertion and end with a RESULT line; the run fails when any part fails:
 #
 #   reads           a document whose stored version starts with U+FEFF, with a heading as its first
@@ -49,19 +49,13 @@
 #   first-lines     the Inbox (GET /api/v1/me/replies) reads a root comment's and a reply's first
 #                   line: `\ufeff\nShip it` gives `Ship it`, and `\ufeff\ufeff\nShip it` gives a
 #                   string that keeps both marks and a subject tree whose text is one U+FEFF.
-#   decision-cuts   `convert-decisions` cuts a stored decisions version that starts with U+FEFF at
-#                   the same place as the same version without it (pmdoc.RenderingOutline's
-#                   LineStart, Start and ContainerEnd, through docs.decisionCuts). This part's
-#                   server runs with its decisions step held (DISPATCH_TEST_HOLD_DECISIONS_STEP),
-#                   so the conversion runs once, by hand.
 #
 # The negative controls are throwaway changes to the checkout, each run with the same command:
 # the version read storing its rendering when that rendering differs from the stored bytes fails
 # `reads` at the unchanged-bytes assertion; dropping the mark without moving the offsets past it
 # (pmdoc's markdownOffsets.inMarkdown and offsetsBack in display_places.go) fails `reads` at a
-# range or snippet assertion; reading a snippet's cut without pmdoc's pieceSpelled fails
-# `snippets`; and setting the outline's mark offset to 0 in pmdoc.RenderingOutline fails
-# `decision-cuts`. A checkout of a commit that does not drop the mark fails `first-lines` at its
+# range or snippet assertion; and reading a snippet's cut without pmdoc's pieceSpelled fails
+# `snippets`. A checkout of a commit that does not drop the mark fails `first-lines` at its
 # one-mark case.
 #
 # The work directory, under TMPDIR, holds the binaries, each part's exports and the Python modules,
@@ -134,8 +128,8 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-leading-mark-reads.$$.XXXXXXXX")
 # No line passes its value: lmr_start_harness reads it here after it turns xtrace off.
 lmr_database_url=
 
-# lmr_start_harness NAME SERVER starts the browser suite's harness for part NAME, in the
-# background, with SERVER as its server binary and lmr_database_url as its database. The exports it
+# lmr_start_harness NAME starts the browser suite's harness for part NAME, in the background, with
+# the run's server binary and lmr_database_url as its database. The exports it
 # prints hold the stack's DATABASE_URL with any password it carries, so their file is the run's
 # alone (umask 077), and xtrace is off while the start line expands the URL.
 lmr_start_harness() {
@@ -144,18 +138,17 @@ lmr_start_harness() {
   set +x
   mask=$(umask)
   umask 077
-  DATABASE_URL=$lmr_database_url DISPATCH_E2E_SERVER_BIN=$2 DISPATCH_E2E_REAL_BROKER=0 \
+  DATABASE_URL=$lmr_database_url DISPATCH_E2E_SERVER_BIN=$work/dispatch DISPATCH_E2E_REAL_BROKER=0 \
     bun e2e/harness-up.ts >"$work/$1.exports" 2>"$evidence/logs/$1-harness.log" &
   lmr_harness=$!
   umask "$mask"
 }
 
-# lmr_part NAME SERVER MODULE runs one part: a database of its own, a stack on it whose server is
-# the binary SERVER, and the module MODULE of the work directory against that stack, through
-# run_part.py, which reads the stack's exports. It prints the part's lines, and adds NAME to
-# lmr_failed when the module exits non-zero.
+# lmr_part NAME MODULE runs one part: a database of its own, a stack on it, and the module MODULE
+# of the work directory against that stack, through run_part.py, which reads the stack's exports.
+# It prints the part's lines, and adds NAME to lmr_failed when the module exits non-zero.
 lmr_part() {
-  local name=$1 server=$2 module=$3 database status=0 ended=''
+  local name=$1 module=$2 database status=0 ended=''
   check=$name
   echo "== $name"
   database=legion_e2e_leading_mark_${name//-/_}_$$_$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
@@ -164,7 +157,7 @@ lmr_part() {
   psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" >/dev/null ||
     lmr_fail "could not create database $database on the server the DSN names"
   lmr_created+=("$database")
-  lmr_start_harness "$name" "$server"
+  lmr_start_harness "$name"
   for _ in $(seq 1 600); do
     grep -q 'DISPATCH_E2E_REUSE_SERVERS=1' "$work/$name.exports" 2>/dev/null && break
     kill -0 "$lmr_harness" 2>/dev/null || {
@@ -178,7 +171,7 @@ lmr_part() {
     lmr_fail "the harness started no stack within 600s; see $evidence/logs/$name-harness.log"
   fi
   python3 "$work/py/run_part.py" "$work/$name.exports" "$work/py/$module" >"$evidence/$name.log" 2>&1 || status=$?
-  grep -E '^(PASS|FAIL|OBSERVED|MATCHED|RESULT)' "$evidence/$name.log" || true
+  grep -E '^(PASS|FAIL|OBSERVED|RESULT)' "$evidence/$name.log" || true
   lmr_stop_harness
   if [ "$status" -eq 0 ]; then
     lmr_note "$name passed"
@@ -202,7 +195,7 @@ lmr_note "checkout $root at $(git -C "$root" rev-parse HEAD 2>/dev/null || echo 
 lmr_note "the git blob id of the script that runs: $(git hash-object "$0")"
 lmr_note "the database server's host: $db_host (the DSN is not printed)"
 
-# The parts' Python modules. reads.py also holds the helpers the other three import, and
+# The parts' Python modules. reads.py also holds the helpers the other two import, and
 # run_part.py starts one of them against a stack.
 mkdir -p "$work/py"
 cat >"$work/py/run_part.py" <<'PY'
@@ -911,146 +904,6 @@ def main():
 if __name__ == "__main__":
     sys.exit(main())
 PY
-cat >"$work/py/decision_cuts.py" <<'PY'
-#!/usr/bin/env python3
-"""RenderingOutline's positions (LineStart, Start, ContainerEnd) through their one production
-caller, docs.decisionCuts, for a stored version that starts with U+FEFF.
-
-decisionCuts runs in `convert-decisions` when a Keep holds the sum of a section as another
-renderer version spelled it (issueRestore.keptAcrossRenderers): it cuts that stored version into
-decisions by the outline's positions and compares the cut's sum with the Keep's. Each issue here
-has a decisions document whose live text spells a loose list one way and whose stored version
-spells it another way, under an older renderer stamp, with a Keep summing the stored spelling's
-section. A quoted `##` heading closes the section, so the cut reads all three positions. The
-server's own step is held (DISPATCH_TEST_HOLD_DECISIONS_STEP, set by the launch wrapper), and the
-conversion runs by hand. Six issues. Four are asserted: the stored text with and without a leading
-U+FEFF, each with the two candidate ends of the cut (the quote's end without and with the final line
-feed); the candidate that matches without the mark must match with it too. Two more seed the same
-text, with and without the mark, stamped with this build's own renderer, which the conversion's
-historical comparison skips: their seeding is asserted like the others', and what the conversion
-does with them is recorded, not asserted, so a reader can compare it with another build's.
-Usage: DATABASE_URL=<the stack's database> DCUT_BIN=<the raw server binary> decision_cuts.py BASE_URL
-"""
-import base64
-import hashlib
-import json
-import os
-import subprocess
-import sys
-import time
-
-import reads as r
-
-
-MARK = "\ufeff"
-LOOSE = "- first\n\n- second\n\n- third\n"
-RESPELLED = "- first\n- second\n\n- third\n"
-HEADING = "The corpus lists three sources"
-CONTENT = "## " + HEADING + "\n\n" + LOOSE + "\n> ## Quote closes the cut\n>\n> End of the quote.\n"
-
-
-def text_sum(text):
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def wait_for(name, probe, attempts=180):
-    value = None
-    for _ in range(attempts):
-        value = probe()
-        if value:
-            return value
-        time.sleep(1)
-    r.check(name, False, repr(value))
-    return None
-
-
-def seed_issue(project, label, marked, cut, current=False):
-    status, issue = r.call("POST", "/api/v1/issues", {"project": project, "title": f"Keep across renderers {label}",
-                                                    "spec": "# Spec\n\nThe spec words.\n"})
-    if not r.check(f"{label}: issue created", status == 201, str(issue)[:300]):
-        return None
-    key = issue["key"]
-    doc = r.upload(key, "outline-probe.md", CONTENT)["id"]
-    spec = r.sql("select id from artifacts where issue_key = :'v1' and kind = 'doc' and is_primary", key)
-    heading = wait_for(f"{label}: one heading block indexed", lambda: (lambda rows: rows[0] if len(rows) == 1 else None)(
-        r.sql("select block_id from document_blocks where artifact_id = :'v1'::uuid and type = 'heading' "
-              "and excerpt like :'v2'", doc, f"%{HEADING}%").split()))
-    wait_for(f"{label}: both documents indexed and settled", lambda: r.sql(
-        "select (select count(*) from document_block_versions where artifact_id in (:'v1'::uuid, :'v2'::uuid) "
-        "and version is not null) = 2 and not exists (select from doc_settlements_pending "
-        "where artifact_id in (:'v1'::uuid, :'v2'::uuid))", doc, spec) == "t")
-    number, renderer = r.sql("select number || ' ' || coalesce(renderer_version::text, '') from artifact_versions "
-                             "where artifact_id = :'v1'::uuid order by number desc limit 1", doc).split(" ")
-    original = base64.b64decode(r.sql(
-        "select translate(encode(convert_to(markdown, 'UTF8'), 'base64'), E'\\n', '') from artifact_versions "
-        "where artifact_id = :'v1'::uuid and number = :'v2'::integer", doc, number)).decode("utf-8")
-    shape = (original.startswith("## " + HEADING + "\n") and original.count(LOOSE) == 1 and original.endswith("\n")
-             and not original.endswith("\n\n"))
-    if not r.check(f"{label}: stored rendering has the expected shape", shape, repr(original)):
-        return None
-    old_body = original.replace(LOOSE, RESPELLED, 1)
-    kept = old_body[:-1] if cut == "no-final-lf" else old_body
-    keep_sha = text_sum(kept)
-    r.check(f"{label}: the Keep's sum differs from the live section's", keep_sha != text_sum(original[:-1]) and
-            keep_sha != text_sum(original), keep_sha)
-    stored = (MARK if marked else "") + old_body
-    # current: the stored version is stamped with this build's own renderer, so the conversion's
-    # historical comparison (renderer_version is distinct from this build's) skips it.
-    old_renderer = (renderer or "8") if current else (str(int(renderer) - 1) if renderer else "7")
-    r.sql("begin;"
-          "update artifact_versions set markdown = :'v1', renderer_version = :'v2'::integer, document_token = null, "
-          "head_version = null, doc_update_row = null where artifact_id = :'v3'::uuid and number = :'v4'::integer;"
-          "insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by) "
-          "values (:'v3'::uuid, :'v5', :'v6', :'v4'::integer, 'alice');"
-          "update artifacts set role = 'decisions' where id = :'v3'::uuid;"
-          "commit;", stored, old_renderer, doc, number, heading, keep_sha)
-    state = r.sql("select octet_length(markdown) || ':' || coalesce(renderer_version::text, 'null') from artifact_versions "
-                  "where artifact_id = :'v1'::uuid and number = :'v2'::integer", doc, number)
-    r.observe(f"{label}: seeded", f"issue {key}, document {doc}, version {number} (bytes:renderer {state}, live renderer "
-              f"{renderer or 'null'}), heading {heading}, keep {keep_sha[:12]}, starts with U+FEFF {stored.startswith(MARK)}")
-    return {"label": label, "key": key, "spec": spec, "marked": marked, "cut": cut}
-
-
-def main():
-    r.COOKIE = r.sign_in("alice")
-    status, made = r.call("POST", "/api/v1/projects", {"key": "DCUT", "name": "Outline cut marks", "default_assignee": "alice"})
-    if not r.check("create project", status in (200, 201), str(made)[:300]):
-        return 1
-    issues = [i for i in (seed_issue("DCUT", f"{'marked' if m else 'plain'}/{c}", m, c)
-                          for m in (False, True) for c in ("no-final-lf", "final-lf")) if i]
-    # The same seeds stamped with this build's own renderer, which the conversion's historical
-    # comparison skips: recorded, not asserted, so a reader can compare them with another build's.
-    issues += [i for i in (seed_issue("DCUT", f"{'marked' if m else 'plain'}-current/no-final-lf", m, "no-final-lf", True)
-                           for m in (False, True)) if i]
-    run = subprocess.run([os.environ["DCUT_BIN"], "convert-decisions", "--project", "DCUT"], capture_output=True, text=True,
-                         env={**os.environ, "DATABASE_URL": r.DATABASE_URL}, timeout=600)
-    r.observe("convert-decisions", f"exit {run.returncode}; stdout {run.stdout.strip()[:1500]!r}; stderr {run.stderr.strip()[-800:]!r}")
-    r.check("convert-decisions exits 0", run.returncode == 0, str(run.returncode))
-    matched = {}
-    for issue in issues:
-        keeps = r.sql("select coalesce(string_agg(length(text_sha256) || ':' || kept_by, ','), '') from decision_keeps "
-                      "where artifact_id = :'v1'::uuid", issue["spec"])
-        status, answer = r.call("GET", f"/api/v1/issues/{issue['key']}/decisions")
-        entries = (answer or {}).get("entries") or []
-        entry = entries[0] if len(entries) == 1 else {}
-        # writeFacts writes the converted decision's sum where the Keep matched and '' where it did not.
-        matched[issue["label"]] = keeps.startswith("64:")
-        r.observe(f"{issue['label']}: after the conversion", f"spec keeps {keeps!r}; decisions {status} "
-                  f"{json.dumps({k: entry.get(k) for k in ('kept', 'waiting_review', 'kept_text_sum', 'text_sha256')})}")
-    print("MATCHED " + json.dumps(matched), flush=True)
-    plain = [c for c in ("no-final-lf", "final-lf") if matched.get(f"plain/{c}")]
-    if r.check("exactly one candidate cut matches the Keep without the mark (the setup reaches decisionCuts)", len(plain) == 1,
-               json.dumps(matched)):
-        cut = plain[0]
-        r.check(f"with a stored version that starts with U+FEFF, the same cut ({cut}) matches the Keep: decisionCuts "
-                f"reads the outline's positions three bytes on", matched.get(f"marked/{cut}") is True, json.dumps(matched))
-    print(f"RESULT {'FAIL' if r.FAILED else 'PASS'}: {len(r.FAILED)} failed: {r.FAILED}", flush=True)
-    return 1 if r.FAILED else 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
-PY
 
 # ---- builds -------------------------------------------------------------------------------------
 check=builds
@@ -1059,20 +912,13 @@ echo "== builds"
   lmr_fail "bun install failed; see $evidence/logs/bun-install.log"
 (cd "$root/packages/envoy" && go build -tags testhooks -o "$work/dispatch" ./cmd/dispatch >"$evidence/logs/build-go.log" 2>&1) ||
   lmr_fail "Dispatch did not build; see $evidence/logs/build-go.log"
-# The decisions part's server holds its own decisions step, so the conversion runs once, by hand.
-# The harness's run-server.sh unsets every inherited DISPATCH_* setting, so the hold is set by a
-# launch wrapper after that sweep.
-printf '#!/bin/sh\nexport DISPATCH_TEST_HOLD_DECISIONS_STEP=1\nexec "%s" "$@"\n' "$work/dispatch" >"$work/dispatch-held"
-chmod +x "$work/dispatch-held"
 
 # ---- parts --------------------------------------------------------------------------------------
 # The harness runs from packages/dispatch, as packages/dispatch/e2e/README.md starts it.
 cd "$root/packages/dispatch"
-lmr_part reads "$work/dispatch" reads.py
-lmr_part snippets "$work/dispatch" snippets.py
-lmr_part first-lines "$work/dispatch" first_lines.py
-export DCUT_BIN=$work/dispatch
-lmr_part decision-cuts "$work/dispatch-held" decision_cuts.py
+lmr_part reads reads.py
+lmr_part snippets snippets.py
+lmr_part first-lines first_lines.py
 check=verdict
 [ "${#lmr_failed[@]}" -eq 0 ] || lmr_fail "parts failed: ${lmr_failed[*]}"
 run_end

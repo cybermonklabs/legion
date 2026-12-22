@@ -711,9 +711,7 @@ func TestAnUntouchedRetiredDocumentIsRemovedWhole(t *testing.T) {
 }
 
 // An issue's decisions.md that plays no role, made by typing its title and never written in, is
-// removed as any untouched document is, as the release before the delete mark removed it: the
-// decisions step owes such a document its conversion, and the removal leaves it nothing to
-// convert.
+// removed as any untouched document is, as the release before the delete mark removed it.
 func TestUntouchedRoleLessDecisionsDocumentIsRemoved(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})

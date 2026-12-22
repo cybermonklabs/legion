@@ -2737,7 +2737,8 @@ test("an open question waits on the reader only where its turn is theirs", () =>
 // A Change is a comment a person anchored to a decision's words in the document its block stands
 // in. The fixture is the shape the Change control (`DecisionActions.tsx`) stored on a running
 // build of the checkpoint (preview of 29111db16c41), read with `Dispatch-Trees: 1`, moved where
-// this build's decisions step moves it: the decision is a `decision` block of the spec, which the
+// an earlier release's conversion of decisions documents moved it: the decision is a `decision`
+// block of the spec, which the
 // decisions read names by that block's address and answers as that one block, and the Change is
 // anchored in the spec, in the paragraph the decision's block holds, with the spec's id
 // (`api/anchors.go`'s `resolveAnchor`). A Change newer than the decision's words sits under the

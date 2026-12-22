@@ -20,64 +20,53 @@ import (
 // docs.RetireDocument takes (docs' retiredUnderOwnerLock), and skips a document it reads retired:
 // it writes nothing into it, refuses nothing, and goes on with the issue's other documents.
 
-// The decisions step retires an issue's decisions.md once its sections are nodes of the spec
-// (docs.DecisionStep.RestoreAndConvert, docs.RetireDocument), and the issue then closes and
-// reopens, as TestAnIssueWithARetiredDocumentClosesAndReopensWithItsOpenAsk holds with a document
-// the test retires itself. Two issues of the project are converted: one whose spec holds an open
-// ask, which the close withdraws and the reopen restores, and one with no ask, whose close is
-// taken whatever its documents, and whose final sweep (sweepClosedIssueAsks, which runs once the
-// close has committed and never fails it) is then the one write into its documents. Each close and
-// reopen is taken; neither the close's ask-state write nor its sweep (docs.WriteIssueAskStates)
-// tries to write into the retired decisions.md, so no write into a retired document is refused and
-// the sweep logs no error; and the retired document gets no version.
-func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenAskAndASweepThatLogsNoError(t *testing.T) {
+// An issue whose decisions.md is retired (docs.RetireDocument) closes and reopens, as
+// TestAnIssueWithARetiredDocumentClosesAndReopensWithItsOpenAsk holds with a notes document. Two
+// issues of the project each hold a decisions.md the release before stored, which the test
+// retires: one whose spec holds an open ask, which the close withdraws and the reopen restores,
+// and one with no ask, whose close is taken whatever its documents, and whose final sweep
+// (sweepClosedIssueAsks, which runs once the close has committed and never fails it) is then the
+// one write into its documents. Each close and reopen is taken; neither the close's ask-state
+// write nor its sweep (docs.WriteIssueAskStates) tries to write into the retired decisions.md, so
+// no write into a retired document is refused and the sweep logs no error; and the retired
+// document gets no version.
+func TestAnIssueWhoseDecisionsDocumentIsRetiredClosesAndReopensWithItsOpenAskAndASweepThatLogsNoError(t *testing.T) {
 	t.Parallel()
 	logs, logger := serverLog()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, logger: logger, documentLogger: logger})
 	documents := deps.Docs.(*docs.Service)
 	createReferenceAPIProject(t, handler, "CORE")
-	type converted struct {
+	type retired struct {
 		what, key, ask, decisions string
 		version                   int
 	}
-	var issues []*converted
+	var issues []*retired
 	for _, spec := range []struct{ what, markdown string }{
 		{"with an open ask", "A spec.\n\n:::ask{#q1 urgency=\"low\" multiple=\"false\"}\nShould the census print the corpus size?\n:::\n"},
 		{"with no ask", "A spec with no ask.\n"},
 	} {
 		issue := createSpecIssue(t, handler, "CORE", spec.markdown)
 		settleIssue(t, documents, issue.Key)
-		held := &converted{what: spec.what, key: issue.Key}
+		held := &retired{what: spec.what, key: issue.Key}
 		if strings.Contains(spec.markdown, ":::ask") {
 			held.ask = blockAskID(t, handler, issue.Key, "q1")
 		}
 		held.decisions = seedDecisionsDocument(t, database, documents, issue.Key, "# Decisions\n\n## Transport\n\nHTTP it is.\n")
 		issues = append(issues, held)
 	}
-	step := docs.NewDecisionStep(database, "", nil)
-	step.UseDocuments(documents)
-	pass, err := step.RestoreAndConvert(context.Background(), "CORE", true, false)
-	done, failed := pass.Done, pass.Failed
-	if err != nil || len(failed) > 0 || len(done) != len(issues) {
-		t.Fatalf("the decisions step answered %+v, %+v, %v, want each of the %d issues converted", done, failed, err, len(issues))
-	}
-	for _, result := range done {
-		if !result.Retired {
-			t.Fatalf("the decisions step did %+v, want the issue's decisions document retired", result)
-		}
-	}
 	for _, issue := range issues {
+		retireTestDocument(t, database, issue.decisions)
 		issue.version = latestVersion(t, database, issue.decisions).Number
 	}
-	// The closes' and reopens' lines are read from here on: the conversion before them is not
-	// what the test reads.
+	// The closes' and reopens' lines are read from here on: the seed and the retirements before
+	// them are not what the test reads.
 	mark := logs.Len()
 
 	for _, issue := range issues {
 		for _, move := range []struct{ status, askState string }{{"done", "resolved"}, {"todo", "open"}} {
 			response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.key, map[string]any{"status": move.status}, "alice")
 			if response.Code != http.StatusOK {
-				t.Fatalf("PATCH /api/v1/issues/%s (%s) to %s, the decisions step having retired its decisions document %s: status=%d body=%s, want 200",
+				t.Fatalf("PATCH /api/v1/issues/%s (%s) to %s, its decisions document %s retired: status=%d body=%s, want 200",
 					issue.key, issue.what, move.status, issue.decisions, response.Code, response.Body.String())
 			}
 			if issue.ask == "" {

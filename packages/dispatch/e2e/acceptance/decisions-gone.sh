@@ -35,8 +35,7 @@
 #     research <path>: hit count <n>, research evidence the production sweep leaves out
 # where <n> is how many of its lines spell one, a `decisions.md` preceded by `parked-` or `past-`
 # being no hit there either.
-# The step's Go code calls decisions_documents() and spells no slug, so no line under the id
-# `decisions-step` is admitted. Before it reads the checkout, the sweep reads a planted instance
+# Before it reads the checkout, the sweep reads a planted instance
 # through the same search and the same classification: a scratch git repository under the run's
 # own directory holding a copy of an eligible file from the live documentation and configuration
 # paths listed by `git ls-files`, with one line spelling decisions.md added, and a copy of the
@@ -255,7 +254,7 @@ literal_sweep() {
       continue
     fi
     id="$(kept_comment_id "$path" "$number")"
-    if [[ -n "$id" && "$id" != decisions-step && -n "${kept_items[$id]:-}" ]]; then
+    if [[ -n "$id" && -n "${kept_items[$id]:-}" ]]; then
       printf 'admitted %s:%s serves %s: %s\n' "$path" "$number" "$id" "${kept_items[$id]}"
       admitted=$((admitted + 1))
       continue

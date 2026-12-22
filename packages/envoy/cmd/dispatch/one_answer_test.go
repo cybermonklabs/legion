@@ -526,8 +526,9 @@ func requireAnswerHeldOnce(t *testing.T, ctx context.Context, p *dispatchProcess
 // and leaves an approval stale, and the reopen restores the request with the person and carries
 // the approval back. A copy is one copied_from tuple and no attribute on any node; its stored block
 // keeps its provenance, which the text route takes off, and it settles again once its source is
-// answered. The whole case holds again over asks the base release wrote and this head's boot step
-// carried forward. That the source of docs and pmdoc declares neither deleted writer is the
+// answered. The whole case holds again over asks the base release wrote, which
+// `backfill-graph-store` states on the store after the upgrade, as no boot step of this head does.
+// That the source of docs and pmdoc declares neither deleted writer is the
 // code-rule analyzer deletedwriters' (internal/lint/deletedwriters).
 func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 	ctx := context.Background()
@@ -579,12 +580,17 @@ func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 		source: blockAskOf(t, current, issue, "source"), sourceBlock: "source", sourceMarkdown: oneAnswerSourceBlock,
 	})
 
-	// The whole case again over the asks the base release wrote, compared with the capture.
+	// The whole case again over the asks the base release wrote, compared with the capture. The
+	// base release wrote them before ask nodes, and no boot step of this head states them: the
+	// backfill does, as an operator runs it after such an upgrade.
+	if code, out := runDispatchCommand(t, head, databaseURL, "backfill-graph-store"); code != 0 {
+		t.Fatalf("backfill-graph-store exited %d:\n%s", code, out)
+	}
 	for id, want := range captured {
 		var question string
 		var marked bool
 		if err := database.QueryRow(ctx, `select question, node_kind is not null from asks where id = $1::uuid`, id).Scan(&question, &marked); err != nil || !marked || question != want.question {
-			t.Fatalf("the carried ask %s reads %q, marked %t (%v), want the captured question %q on a node the boot step stated", id, question, marked, err, want.question)
+			t.Fatalf("the carried ask %s reads %q, marked %t (%v), want the captured question %q on a node backfill-graph-store stated", id, question, marked, err, want.question)
 		}
 		if state := askNodeHolds(t, ctx, database, id)[graphstore.TupleAnswerState].ToID; state != want.state {
 			t.Errorf("the carried ask %s's node holds answer_state %q, want the captured %q", id, state, want.state)
@@ -634,9 +640,9 @@ type v2Ask struct {
 // pick asks by it to the ask's node (R3), as the reads of /api/v1 they succeed are held: the asks
 // of c's issue, its project's and one of its project's own documents. The spec's own ask, which
 // requireAnswerHeldOnce answered Ship, and an ask of a project document answered Ship here each
-// have their asks row written open and with no answer alone, as a process of the release before
-// writes a reopen before the decisions step's catch-up states it on the node, and a person's reply
-// puts the project document's ask on its agent's turn while the spec's own waits on the person.
+// have their asks row written open and with no answer alone, as a process of a release from before
+// ask nodes wrote a reopen, and a person's reply puts the project document's ask on its agent's turn
+// while the spec's own waits on the person.
 // Then GET /api/v2/asks/{id} and the lists of answered asks (GET /api/v2/asks, GET
 // /api/v2/issues/{key}/asks and GET /api/v2/artifacts/{id}/asks with state=answered) read each
 // answered with the node's answer, GET /api/v2/asks with state=answered counts neither as open
@@ -811,12 +817,8 @@ func requireV2ReadsOfTheAnswerReadTheNode(t *testing.T, ctx context.Context, p *
 func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchProcess, database *pgx.Conn, databaseURL, baseCommit string, c oneAnswerCase) {
 	t.Helper()
 	// In the repeat over the asks the base release wrote, the answer is the first accepted write of
-	// the spec on this build: the decisions step's third phase writes no version of it, since that
-	// phase works only on an issue with an answered ask whose block left its spec or with a
-	// decisions document (graphcensus.ReadRestoreWork, DecisionStep.RestoreAndConvert), and this
-	// issue has neither; its backfill and its catch-up state what the release before wrote on the
-	// asks' nodes alone. So the answer's version also takes the state="open" the base release wrote
-	// off the source ask's block, which is still open (R5).
+	// the spec on this build. So the answer's version also takes the state="open" the base release
+	// wrote off the source ask's block, which is still open (R5).
 	var releaseBeforeOpen []string
 	if c.baseWritten {
 		releaseBeforeOpen = []string{c.sourceBlock}

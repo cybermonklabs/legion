@@ -728,9 +728,8 @@ var productionPoolSizes = PoolSizes{
 // deadlock, the floor ScaledPoolSizes keeps it at:
 //
 //   - Shared, 2: a caller that holds a connection asks for no second one on the same context
-//     (poolguard.ErrNestedAcquire), except the decisions step, which holds one for its session lock while
-//     its pass's statements and transactions take another, one at a time (docs.DecisionStep,
-//     acquireStepConn), and the two index builds, the search index build and the meaning-vector
+//     (poolguard.ErrNestedAcquire), except the two index builds, the search index build and the
+//     meaning-vector
 //     index build (BuildMeaningVectorIndexes), whose lock watch reads on a second while their
 //     builds run on the first. The watch runs independently while a build's statement runs, and a
 //     holder's diagnosis after a timed-out wait acquires the second only within a bound

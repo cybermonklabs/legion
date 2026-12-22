@@ -133,8 +133,8 @@ func (s *server) loadProject(ctx context.Context, q queryer, key string) (model.
 		}
 		return model.Project{}, err
 	}
-	// A stored list may hold the retired `decisions` step until the decisions step rewrites it,
-	// and the database's check still admits it.
+	// A stored list may still hold the retired `decisions` step, which the database's check
+	// admits.
 	// kept for one release: check-narrowings
 	project.GatedSteps = gatedStepsWithout(project.GatedSteps)
 	return project, nil

@@ -24,7 +24,7 @@ import (
 // logs every kind it read, so a failure says which side of which kind drifted.
 func requireTheCensusAgreesOver(t *testing.T, database *store.Store, what string, populated ...string) *graphcensus.StoreReport {
 	t.Helper()
-	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString(), false, docs.ReturnDeclined)
+	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString(), false)
 	if err != nil {
 		t.Fatalf("take the store census %s: %v", what, err)
 	}
@@ -166,8 +166,8 @@ func TestTheCensusHoldsAnAgentWhoseOnlyActsAreADecisionAndAReading(t *testing.T)
 // A person whose answer was taken off an ask stays a node of the store, as an author does: their
 // node was made by the answer (asks.Settle), and a node is history and never goes. bob, who writes
 // nothing else, answers alice's ask, and the ask is then opened again through the one writer of
-// its answer state (asks.Settle with asks.Reopened, the change an issue's reopen and the decisions
-// step's catch-up make), which takes the answer off the node and the row. No row names bob after
+// its answer state (asks.Settle with asks.Reopened, the change an issue's reopen makes), which
+// takes the answer off the node and the row. No row names bob after
 // the reopen; the store's log still holds his answer, and the census reads zero differences
 // before and after, the person kind counting alice, who asked, and bob both times.
 func TestTheCensusHoldsAPersonWhoseAnswerWasTakenOff(t *testing.T) {

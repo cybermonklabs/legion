@@ -86,10 +86,8 @@ func Restored(state string, answer *model.AskAnswer) Change {
 	return Change{State: state, Answer: answer}
 }
 
-// Recorded is the whole answer state an event or a row recorded - state, answer and resolution -
-// as the catch-up of the boot step reads it off an event a process of another build appended
-// (docs' decision step), and as the boot step's backfill reads it off an asks row written before
-// this release (AnswerFacts).
+// Recorded is the whole answer state a row recorded - state, answer and resolution - as the graph
+// backfill (`backfill-graph-store`) reads it off an asks row a release before wrote (AnswerFacts).
 func Recorded(state string, answer *model.AskAnswer, resolution *model.AskResolution) Change {
 	return Change{State: state, Answer: answer, Resolution: resolution}
 }
@@ -103,7 +101,7 @@ func Recorded(state string, answer *model.AskAnswer, resolution *model.AskResolu
 // record and the row its projection.
 //
 // The node holds the answer only once the row names it (asks.node_kind): a row a process of the
-// release before wrote names none until the boot step's backfill states the whole row on the node
+// release before wrote names none until `backfill-graph-store` states the whole row on the node
 // and marks it (graphcensus' asks batch), so Settle writes such a row alone and leaves the node to
 // that backfill, which reads the row this writes. A marked row's node is the one its foreign key
 // names, so it always exists.
@@ -433,7 +431,7 @@ var (
 )
 
 // AnswerFacts is what the node of an ask holds of the answer state an asks row records, as the
-// boot step's backfill states it for a row written before this release: the answer state, the
+// asks backfill states it for a row written before this release: the answer state, the
 // answer and its person where the row holds one, and the resolution where it holds one. The node
 // of such a row holds none of them yet, so nothing is retracted. at is when the row's state was
 // written and event the event that wrote it, or graphstore.NoEvent where none is found.
@@ -595,7 +593,7 @@ var answerKindsList = `'` + strings.Join(AnswerKinds(), `', '`) + `'`
 //
 // Named says the ask's row names the node (asks.node_kind), which its reader reads beside the
 // facts. Settle states an answer on the node only once the row names it, so the row of an ask a
-// process of the release before wrote, until the boot step's backfill marks it, and of an ask
+// process of the release before wrote, until `backfill-graph-store` marks it, and of an ask
 // whose relations are past the store's bound (graphstore.AskFacts) is its answer's only record,
 // and every read of such an ask reads its answer off the row (ApplyTo).
 type NodeAnswer struct {
@@ -683,10 +681,9 @@ func (n NodeAnswer) ApplyTo(ask *model.Ask) {
 // answered time equal to answer's, and its answered_by names the person node Settle points
 // answered_by at for answer (AnswererOf), none for a person the store cannot key. It is the one
 // test of whether the node holds a row's answer, so every reader that asks it applies one rule to
-// the login: ApplyTo, which carries the row's act onto the node's answer where it holds; the
+// the login: ApplyTo, which carries the row's act onto the node's answer where it holds, and the
 // answers a session was delivered, which carry it so on the node's answer their statement decodes
-// (sessionanswers' scan); and docs' writes on a fleet of one build, which keep the row where an
-// answered row's node does not hold its answer (keptFromItsNode).
+// (sessionanswers' scan).
 func (n NodeAnswer) Gave(answer model.AskAnswer) bool {
 	return n.AnsweredAt != nil && n.AnsweredAt.Equal(answer.At) && n.AnsweredBy == AnswererOf(answer)
 }

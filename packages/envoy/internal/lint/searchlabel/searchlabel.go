@@ -69,11 +69,7 @@ var Columns = map[string][]string{
 // to another project, by its file within packages/envoy, ": " and the function that holds the
 // statement as package sqltext names it ("Recv.Name" for a method) or, outside any function, the
 // package-level value; each with the reason.
-var Allowed = map[string]string{
-	// moveRows points a restored ask at its block in the spec of the same issue it was asked on
-	// (issueRestore.spec is that issue's), so the ask's project stays the issue's.
-	"internal/dispatch/docs/decision_restore.go: issueRestore.moveRows": "an ask moves to a block of its own issue's spec",
-}
+var Allowed = map[string]string{}
 
 // The words of each pattern are apart by \s+, so its source folds to no move of its own; on a
 // folded statement, whose whitespace is one space, \s+ and \s? read that space.

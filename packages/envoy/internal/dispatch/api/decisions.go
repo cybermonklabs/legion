@@ -220,14 +220,11 @@ type keepDecisionInput struct {
 // keepDecision is POST /api/v1/artifacts/{id}/blocks/{block_id}/keep {"text_sha256": "<sum>"}:
 // the caller agrees with a decision, as the text they read it at. The block is an agent's
 // decision, a `decision` block of any document of the issue, whose node the Keep acts on
-// (keepDecisionNode); or, until the decisions step retires it, the heading block a section of the
-// issue's decisions document opens with, kept on the decision_keeps row alone, which the
-// conversion carries onto the section's decision node. The
-// sum is the `text_sha256` the read served them, and a decision whose text has changed since is
-// 409 DECISION_CHANGED with nothing written: a Keep over text nobody read is the one thing Keep
-// exists to prevent, as `409 ASK_EDITED` holds an answer to the wording it was given on. Any other
-// block - one that is neither, a heading of a retired decisions document, or a decision marked
-// replaced, which is no longer the design - is 404 TARGET_NOT_FOUND. The route needs both the
+// (keepDecisionNode). The sum is the `text_sha256` the read served them, and a decision whose text
+// has changed since is 409 DECISION_CHANGED with nothing written: a Keep over text nobody read is
+// the one thing Keep exists to prevent, as `409 ASK_EDITED` holds an answer to the wording it was
+// given on. Any other block, or a decision marked replaced, which is no longer the design, is 404
+// TARGET_NOT_FOUND. The route needs both the
 // `person` and the `approve` scope (its route file's OAuthScopes): a Keep is a person's.
 func (s *server) keepDecision(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
@@ -255,7 +252,7 @@ func (s *server) keepDecision(w http.ResponseWriter, r *http.Request) {
 		successorValue(r, "key", *document.IssueKey)
 	}
 	blockID := r.PathValue("block_id")
-	decision, onNode, err := s.keptDecision(r.Context(), actor, document, blockID)
+	decision, err := s.keptDecision(r.Context(), actor, document, blockID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -265,7 +262,7 @@ func (s *server) keepDecision(w http.ResponseWriter, r *http.Request) {
 			"the decision changed since it was read; read it again and keep what it says now")
 		return
 	}
-	keep, err := s.writeDecisionKeep(r.Context(), actor, document, decision, onNode)
+	keep, err := s.writeDecisionKeep(r.Context(), actor, document, decision)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -273,30 +270,22 @@ func (s *server) keepDecision(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, keep)
 }
 
-// writeDecisionKeep records that actor keeps decision, which keptDecision found at its block of
-// document, as its text stands, in a transaction of its own: on its node where it is an agent's
-// decision node (onNode, keepDecisionNode), and else, on the heading of a section of the issue's
-// decisions document, on its decision_keeps row alone (keepDecisionHeading); decision.kept is
-// appended on the document's issue and published once the write commits. Both versions' keeps
-// write it, POST /api/v1/artifacts/{id}/blocks/{block_id}/keep and PUT
-// /api/v2/issues/{key}/decisions/{block_id}/state.
-// Both writers re-read the document's deleted mark under its owner's lock before any Keep write.
+// writeDecisionKeep records that actor keeps decision, the agent's decision node keptDecision
+// found at its block of document, as its text stands, in a transaction of its own
+// (keepDecisionNode); decision.kept is appended on the document's issue and published once the
+// write commits. Both versions' keeps write it, POST
+// /api/v1/artifacts/{id}/blocks/{block_id}/keep and PUT
+// /api/v2/issues/{key}/decisions/{block_id}/state. The writer re-reads the document's deleted
+// mark under its owner's lock before any Keep write.
 func (s *server) writeDecisionKeep(
-	ctx context.Context, actor model.Actor, document model.Artifact, decision displaymodel.Decision, onNode bool,
+	ctx context.Context, actor model.Actor, document model.Artifact, decision displaymodel.Decision,
 ) (model.DecisionKeep, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.DecisionKeep{}, err
 	}
 	defer tx.Rollback(ctx)
-	var keep model.DecisionKeep
-	var event model.Event
-	if onNode {
-		keep, event, err = s.keepDecisionNode(ctx, tx, actor, document, decision)
-	} else {
-		// kept for one release: heading-keep
-		keep, event, err = s.keepDecisionHeading(ctx, tx, actor, document, decision)
-	}
+	keep, event, err := s.keepDecisionNode(ctx, tx, actor, document, decision)
 	if err != nil {
 		return model.DecisionKeep{}, err
 	}
@@ -305,59 +294,6 @@ func (s *server) writeDecisionKeep(
 	}
 	s.publish(ctx, event)
 	return keep, nil
-}
-
-// keepDecisionHeading is the Keep of decision, a section of the issue's decisions document opened
-// by its heading block, in tx: the decision_keeps row of that block, which no node projects, and
-// the decision.kept that records it. It takes the issue's owner lock first, as keepDecisionNode does
-// and as the decisions step takes it for the whole of its write of the issue, and reads the
-// heading's section again under it, as keptDecision read it (docs' DecisionHeading): a Keep that
-// waited behind the step's conversion of the section, or of the whole document and its
-// retirement, would otherwise write its row on a heading the step carried onto no node, and
-// answer 200. Such a Keep - the heading opening no section of a decisions document that stands -
-// is 404 TARGET_NOT_FOUND, with nothing written, as a Keep of a heading of a retired document is
-// too; one whose section's text changed while it waited is 409
-// DECISION_CHANGED, as keepDecision answers one posted over text that changed before.
-// kept for one release: heading-keep
-func (s *server) keepDecisionHeading(ctx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision displaymodel.Decision) (model.DecisionKeep, model.Event, error) {
-	own := issueOwner(*document.IssueKey)
-	if err := s.deps.Events.LockOwners(ctx, tx, own.event("", actor, nil)); err != nil {
-		return model.DecisionKeep{}, model.Event{}, err
-	}
-	document, err := loadLiveArtifactRowByID(ctx, tx, document.ID)
-	if err != nil {
-		return model.DecisionKeep{}, model.Event{}, err
-	}
-	heading, found, err := s.deps.Docs.DecisionHeading(ctx, tx, document.ID, decision.BlockID)
-	if err != nil {
-		return model.DecisionKeep{}, model.Event{}, err
-	}
-	if !found {
-		return model.DecisionKeep{}, model.Event{}, errorf(apicode.BlockNotFound, "no decision %q in %s", decision.BlockID, document.Name)
-	}
-	if heading.TextSHA256 != decision.TextSHA256 {
-		return model.DecisionKeep{}, model.Event{}, errorf(apicode.DecisionChanged,
-			"the decision changed since it was read; read it again and keep what it says now")
-	}
-	keep := model.DecisionKeep{ArtifactID: document.ID}
-	if err := tx.QueryRow(ctx, `
-		insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by)
-		values ($1::uuid, $2, $3, $4, $5)
-		on conflict (artifact_id, block_id) do update
-			set text_sha256 = excluded.text_sha256, changed_version = excluded.changed_version,
-				kept_by = excluded.kept_by, kept_at = now()
-		returning block_id, text_sha256, changed_version, kept_by, kept_at
-	`, document.ID, decision.BlockID, decision.TextSHA256, decision.ChangedVersion,
-		model.CanonicalLogin(actor.ID)).
-		Scan(&keep.BlockID, &keep.TextSHA256, &keep.ChangedVersion, &keep.KeptBy, &keep.KeptAt); err != nil {
-		return model.DecisionKeep{}, model.Event{}, err
-	}
-	event, err := s.appendEvent(ctx, tx, own.event("decision.kept", actor, map[string]any{
-		"artifact_id":     document.ID,
-		"block_id":        decision.BlockID,
-		"changed_version": keep.ChangedVersion,
-	}))
-	return keep, event, err
 }
 
 // keepDecisionNode is the Keep of decision, an agent's decision node of document (readDecisionNode),
@@ -379,7 +315,7 @@ func (s *server) keepDecisionHeading(ctx context.Context, tx pgx.Tx, actor model
 // keepDecision read decision on the pool, holding no lock, and an agent's write of the document
 // takes the same owner lock: one that committed while the Keep waited for it would leave the Keep
 // recording a sum the decision no longer has, or keeping a decision now replaced. So the decision
-// is read again under the lock, as keepDecisionHeading reads its section: one the store no longer
+// is read again under the lock: one the store no longer
 // holds, or holds replaced, is 404 TARGET_NOT_FOUND, and one whose text sum is no longer the one
 // it was read at is 409 DECISION_CHANGED, each with nothing written.
 func (s *server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision displaymodel.Decision) (model.DecisionKeep, model.Event, error) {
@@ -460,41 +396,24 @@ func (s *server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Ac
 	return keep, event, nil
 }
 
-// keptDecision is the decision Keep acts on at blockID of document, and whether it is a node's:
-// an agent's decision node of a document of the issue (readDecisionNode), else the section a
-// heading block of the issue's decisions document opens while that document stands, read through
-// the decisions step's section reader (docs' DecisionHeading over decisions_documents()).
-// A decision marked replaced, a heading under `## Replaced`
-// among them, and a heading of a retired decisions document are no decision Keep acts on: each,
-// and any other block, is the block the path names that holds no decision, 404 BLOCK_NOT_FOUND
-// under /api/v2, which /api/v1 names TARGET_NOT_FOUND (dispatch://INFRA-4071/spec R7).
-func (s *server) keptDecision(ctx context.Context, who model.Actor, document model.Artifact, blockID string) (displaymodel.Decision, bool, error) {
+// keptDecision is the decision Keep acts on at blockID of document: an agent's decision node of a
+// document of the issue (readDecisionNode). A decision marked replaced is no decision Keep acts
+// on: it, and any other block, is the block the path names that holds no decision, 404
+// BLOCK_NOT_FOUND under /api/v2, which /api/v1 names TARGET_NOT_FOUND
+// (dispatch://INFRA-4071/spec R7).
+func (s *server) keptDecision(ctx context.Context, who model.Actor, document model.Artifact, blockID string) (displaymodel.Decision, error) {
 	notFound := errorf(apicode.BlockNotFound, "no decision %q in %s", blockID, document.Name)
 	if document.IssueKey == nil {
-		return displaymodel.Decision{}, false, notFound
+		return displaymodel.Decision{}, notFound
 	}
 	node, found, err := s.readDecisionNode(ctx, s.deps.Store.Pool, who, document, blockID)
 	if err != nil {
-		return displaymodel.Decision{}, false, err
+		return displaymodel.Decision{}, err
 	}
-	if found {
-		if node.Replaced {
-			return displaymodel.Decision{}, false, notFound
-		}
-		return node, true, nil
+	if !found || node.Replaced {
+		return displaymodel.Decision{}, notFound
 	}
-	// kept for one release: heading-keep
-	heading, found, err := s.deps.Docs.DecisionHeading(ctx, s.deps.Store.Pool, document.ID, blockID)
-	if err != nil {
-		return displaymodel.Decision{}, false, err
-	}
-	if !found {
-		return displaymodel.Decision{}, false, notFound
-	}
-	return displaymodel.Decision{
-		BlockID: blockID, Text: heading.Text, TextSHA256: heading.TextSHA256,
-		ChangedVersion: heading.ChangedVersion, Kind: "agent",
-	}, false, nil
+	return node, nil
 }
 
 // readDecisionNode is the agent's decision whose node is block blockID of document, a document
@@ -516,28 +435,26 @@ func (s *server) readDecisionNode(ctx context.Context, q queryer, who model.Acto
 	return decisions[0], true, nil
 }
 
-// issueDecisionOf is the decision a keep under /api/v2 acts on at blockID of issue key, the
-// document that holds it, and whether it is a node's (keptDecision). The path names the issue and
-// the block and no document, so it is the first of the issue's documents that is not deleted,
-// oldest first (loadDocumentReferences), at whose block blockID keptDecision finds a decision.
-// Only where no such document holds one is it the first deleted document that does, which the
-// caller refuses 410 ARTIFACT_DELETED; where no document holds one it is 404 BLOCK_NOT_FOUND. Kept
-// is the keep the decision holds, its node's, and for a section heading of the issue's decisions
-// document the decision_keeps row of that heading (headingKeep), which keptDecision does not
-// read, so the /api/v2 keep's no-op rule reads a keep on either.
-func (s *server) issueDecisionOf(ctx context.Context, who model.Actor, key, blockID string) (model.Artifact, displaymodel.Decision, bool, error) {
+// issueDecisionOf is the decision a keep under /api/v2 acts on at blockID of issue key, and the
+// document that holds it (keptDecision). The path names the issue and the block and no document,
+// so it is the first of the issue's documents that is not deleted, oldest first
+// (loadDocumentReferences), at whose block blockID keptDecision finds a decision. Only where no
+// such document holds one is it the first deleted document that does, which the caller refuses
+// 410 ARTIFACT_DELETED; where no document holds one it is 404 BLOCK_NOT_FOUND. Kept is the keep
+// the decision's node holds, which the /api/v2 keep's no-op rule reads.
+func (s *server) issueDecisionOf(ctx context.Context, who model.Actor, key, blockID string) (model.Artifact, displaymodel.Decision, error) {
 	documents, err := s.loadDocumentReferences(ctx, s.deps.Store.Pool, artifactTarget{IssueKey: &key})
 	if err != nil {
-		return model.Artifact{}, displaymodel.Decision{}, false, err
+		return model.Artifact{}, displaymodel.Decision{}, err
 	}
 	var deleted *model.Artifact
 	for index, document := range documents {
-		decision, onNode, err := s.keptDecision(ctx, who, document, blockID)
+		decision, err := s.keptDecision(ctx, who, document, blockID)
 		if refused, ok := errors.AsType[*apiError](err); ok && refused.code == apicode.BlockNotFound {
 			continue
 		}
 		if err != nil {
-			return model.Artifact{}, displaymodel.Decision{}, false, err
+			return model.Artifact{}, displaymodel.Decision{}, err
 		}
 		if artifactDeletedError(document) != nil {
 			if deleted == nil {
@@ -545,36 +462,12 @@ func (s *server) issueDecisionOf(ctx context.Context, who model.Actor, key, bloc
 			}
 			continue
 		}
-		if !onNode {
-			// kept for one release: heading-keep
-			if decision.Kept, err = headingKeep(ctx, s.deps.Store.Pool, document.ID, blockID); err != nil {
-				return model.Artifact{}, displaymodel.Decision{}, false, err
-			}
-		}
-		return document, decision, onNode, nil
+		return document, decision, nil
 	}
 	if deleted != nil {
-		return *deleted, displaymodel.Decision{}, false, nil
+		return *deleted, displaymodel.Decision{}, nil
 	}
-	return model.Artifact{}, displaymodel.Decision{}, false, errorf(apicode.BlockNotFound, "issue %s has no document holding a decision %q", key, blockID)
-}
-
-// headingKeep is the decision_keeps row of blockID, a section heading of the decisions document
-// artifactID, and nil where no person has kept it.
-// kept for one release: heading-keep
-func headingKeep(ctx context.Context, q queryer, artifactID, blockID string) (*model.DecisionKeep, error) {
-	keep := model.DecisionKeep{ArtifactID: artifactID}
-	err := q.QueryRow(ctx, `
-		select block_id, text_sha256, changed_version, kept_by, kept_at
-		from decision_keeps where artifact_id = $1::uuid and block_id = $2
-	`, artifactID, blockID).Scan(&keep.BlockID, &keep.TextSHA256, &keep.ChangedVersion, &keep.KeptBy, &keep.KeptAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the keep of decision %s: %w", blockID, err)
-	}
-	return &keep, nil
+	return model.Artifact{}, displaymodel.Decision{}, errorf(apicode.BlockNotFound, "issue %s has no document holding a decision %q", key, blockID)
 }
 
 // getDocumentRead is GET /api/v1/me/documents/{id}/read: the caller's last read version of the

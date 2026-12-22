@@ -1,7 +1,7 @@
 # The index of the writes of the graph store: one write to a line, with the row of
 # write-path-map.md that covers it. write-path-map.md, "The index", gives the six tab-separated
 # fields (kind, file, function, write, row, quote), the rules each field follows and the
-# twenty-four queues whose drains write graph facts. It holds every graph write outside tests
+# twenty-two queues whose drains write graph facts. It holds every graph write outside tests
 # across the repository and every statement, COPY, migration and trigger function giving those queues work at
 # 5f38fc74b966fd82f7a4f125c4661574a24e112e, except W142's result-forms relay, added by #8708 at 5e6a8d9c.
 # W9's lines quote the removal of an untouched document at 5f38fc74, which this tree serves again
@@ -90,9 +90,6 @@ call	api/reviews.go	server.openApprovalAsk	graphstore.QueueNodes#1	W16	`openAppr
 sql	api/reviews.go	server.openApprovalAsk	insert into asks#1	W16	`openApprovalAsk` (`api/reviews.go:685,963`)
 call	api/reviews.go	server.renewApprovalAsk	graphstore.QueueCaused#1	W48	`renewApprovalAsk` (`api/reviews.go:1098`)
 call	api/server.go	server.appendCausingEvent	graphstore.QueueCaused#1	W47	`appendCausingEvent` (`api/server.go:2927-2936`)
-call	asks/followers.go	CatchUpFollower	graphstore.Write#1	W58	`asks.CatchUpFollower` (`:371`; `asks/followers.go:355`)
-call	asks/followers.go	CatchUpFollower	graphstore.Write#2	W58	`asks.CatchUpFollower` (`:371`; `asks/followers.go:355`)
-sql	asks/followers.go	CatchUpFollower	update ask_followers#1	W58	`asks.CatchUpFollower` (`:371`; `asks/followers.go:355`)
 call	asks/followers.go	Follow	graphstore.Write#1	W45	Applied in direct `Follow`, queued planned follow and marked `Unfollow` (`asks/followers.go:86-91,317-322,340-355`)
 call	asks/followers.go	PlannedFollow.Queue	graphstore.QueueWrite#1	W45	`PlannedFollow.Queue` (`asks/followers.go:299-322`)
 call	asks/followers.go	queueFollow	graphstore.WriteArms#1	W45	`queueFollow` (`asks/followers.go:135-167`)
@@ -113,9 +110,6 @@ sql	docs/block_index.go	oweDocumentIndexStatement	insert into document_block_ver
 sql	docs/block_index_roll.go	Service.readEventsAfterCursor	insert into block_index_event_cursors#1	W73	`readEventsAfterCursor` (`docs/block_index_roll.go:220`, called `docs/block_index.go:306`)
 sql	docs/block_index_roll.go	Service.startAgainFromTheFirstEvent	update block_index_event_cursors#1	W73	`startAgainFromTheFirstEvent`, `docs/block_index_roll.go:461-473`
 sql	docs/block_index_roll.go	markVersionedDocuments	update document_block_versions#1	W73	`block_index_event_cursors` (`docs/block_index_roll.go:301-310`); store marks on `document_block_versions` of every document the events name (`markVersionedDocuments :115`, queued `:319`)
-sql	docs/decision_restore.go	issueRestore.moveRows	update asks#1	W59	`moveRows`, `docs/decision_restore.go:706`
-call	docs/decision_restore.go	issueRestore.writeFacts	graphstore.WriteArms#1	W59	event `artifact.version` (`docs/decision_restore.go:742`); `refs.Stamp` (`:749`); the block-index facts, caused under that event (`:752`). Also `graph_nodes`/`graph_tuples` for `moved_to`, `removed_by` of declined asks, ask claims and converted Keeps (`writeFacts :809`, `graphstore.WriteArms :893`)
-call	docs/decision_restore.go	issueRestore.writeVersion	graphstore.Caused#1	W59	a rollback edit settled first at `docs/decision_restore.go:566-571`; `writeVersion :727-756`
 call	docs/new_document.go	QueueNewArtifact	graphstore.QueueNodes#1	W1	New artifact node and row through `docs.QueueNewArtifact` (`docs/new_document.go:113-185`)
 sql	docs/new_document.go	QueueNewArtifact	insert into artifacts#1	W1	New artifact node and row through `docs.QueueNewArtifact` (`docs/new_document.go:113-185`)
 sql	docs/pending_authors.go	settlementPendingStatement	insert into doc_settlements_pending#1	W4	`settlementPendingStatement` (`docs/pending_authors.go:588-613`)
@@ -131,10 +125,8 @@ call	graphcensus/backfill.go	writeGoneRun	graphstore.WriteState#1	W50	`writeGone
 call	graphcensus/backfill.go	writeOwedRun	graphstore.WriteRun#1	W50	`writeOwedRun` (`graphcensus/backfill.go:409-422`)
 call	graphcensus/backfill.go	writeRunFrames	graphstore.Write#1	W50	`writeRunFrames` (`graphcensus/backfill.go:475-509`)
 call	graphcensus/backfill.go	writeRunFrames	graphstore.WriteRun#1	W50	`writeRunFrames` (`graphcensus/backfill.go:475-509`)
-call	graphcensus/backfill_asks.go	writeAskBatch	graphstore.Write#1	W57	`graphcensus/backfill_asks.go:140`, batch `writeAskBatch :177`
-sql	graphcensus/backfill_asks.go	writeAskBatch	update asks#1	W57	`graphcensus/backfill_asks.go:140`, batch `writeAskBatch :177`
-call	graphcensus/backfill_asks.go	writeAskFollowerBatch	graphstore.Write#1	W57	`graphcensus/backfill_asks.go:140`, batch `writeAskBatch :177`) and `backfillAskFollowers` (`:318`, batch `writeAskFollowerBatch :353`
-sql	graphcensus/backfill_asks.go	writeAskFollowerBatch	update ask_followers#1	W57	`graphcensus/backfill_asks.go:140`, batch `writeAskBatch :177`) and `backfillAskFollowers` (`:318`, batch `writeAskFollowerBatch :353`
+call	graphcensus/backfill_asks.go	writeAskBatch	graphstore.Write#1	W50	`backfillAsks` (`graphcensus/backfill_asks.go:153`), batch `writeAskBatch :190`
+call	graphcensus/backfill_asks.go	writeAskFollowerBatch	graphstore.Write#1	W50	`backfillAskFollowers` (`graphcensus/backfill_asks.go:337`), batch `writeAskFollowerBatch`
 call	graphcensus/backfill_block_refs.go	writeBlockRefBatch	graphstore.Write#1	W50	`writeBlockRefBatch` (`graphcensus/backfill_block_refs.go:162-211`)
 sql	graphcensus/backfill_blocks.go	BlockBatchMarkStatement	update document_block_versions#1	W50	`BlockBatchMarkStatement` (`graphcensus/backfill_blocks.go:276-280`, updating `document_block_versions.store_owed_at`)
 call	graphcensus/backfill_blocks.go	writeBlockBatch	graphstore.Write#1	W50	`writeBlockBatch` (`graphcensus/backfill_blocks.go:207-268`)

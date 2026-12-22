@@ -117,7 +117,7 @@ func destinationPredicate(since, topic string) string {
 // is one row. Every row is then read at its current words: an ask's current answer as every read
 // of an answer shows it (R3, asks.NodeAnswerJSONOf) - the answer its node holds on an ask it holds
 // answered, null on an ask it holds otherwise, and the row's own answer where the row names no
-// node, its answer's one record until the boot step's backfill marks it - when that answer's own
+// node, its answer's one record until `backfill-graph-store` marks it - when that answer's own
 // time is in the window; a comment or message's current body, with its edit time and deletion
 // mark. The answer is read in the statement rather than through the decoder every reader in Go
 // shares (asks.NodeAnswer), since the window and the order take its time (the answer arm's

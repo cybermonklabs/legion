@@ -65,8 +65,7 @@ func unwritten(t *testing.T, database *store.Store, artifactID, what string, bef
 
 // retiredThreads is a server holding three comment threads, each anchored on a quote of a document
 // that was retired once the thread was written: an issue's notes.md, the same issue's decisions.md,
-// and a project document. The decisions step retires a decisions.md through docs.RetireDocument,
-// which retireTestDocument runs as well, as
+// and a project document. retireTestDocument retires each through docs.RetireDocument, as
 // TestAnAnswerToAnAskWhoseRowNamesARetiredDecisionsDocumentIsTakenAndWritesItNoVersion retires one.
 // Each thread's root is alice's, and resolved before the retirement where resolved says.
 type retiredThreads struct {

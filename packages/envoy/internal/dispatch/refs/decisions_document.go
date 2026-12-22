@@ -1,7 +1,7 @@
 package refs
 
-// RetiredDecisionsSlug is the slug of an issue's decisions document, which the decisions step
-// retires: the address `dispatch://KEY/artifact/<this slug>` of a
+// RetiredDecisionsSlug is the slug of an issue's decisions document, which an earlier release
+// retired: the address `dispatch://KEY/artifact/<this slug>` of a
 // retired one resolves to the issue KEY while it is not deleted, as every retired document's
 // address does (loadArtifactNodes). It is the one place the server spells that slug: api refuses
 // a new document that would take it.
@@ -10,16 +10,16 @@ const RetiredDecisionsSlug = "decisions-md"
 // DecisionsDocumentShape is whether the artifacts row aliased `a` has a decisions document's
 // shape: it plays the role decisions, or it plays no role and has RetiredDecisionsSlug, the slug
 // of a decisions document stored before the role existed. The decisions lookup
-// (DecisionsDocumentOf) and the retirement probe (docs' retiredDecisionsOwed) read it;
-// decisions_documents() (migration 20261117093337) spells it the same.
+// (DecisionsDocumentOf) reads it; decisions_documents() (migration 20261117093337) spells it the
+// same.
 // kept for one release: decisions-documents-fn
 const DecisionsDocumentShape = `(a.role = 'decisions' or (a.role is null and a.slug = '` + RetiredDecisionsSlug + `'))`
 
 // RetiredOwedAgain is whether a retired decisions document is owed again, a condition over its
 // artifact_retirements row aliased `r`: a version numbered above the retirement's version mark, a
 // content-changing update above its update mark, or a prune checkpoint above that mark. The
-// retirement probe (docs' retiredDecisionsOwed) reads it as `where RetiredOwedAgain`, and the
-// present form of DecisionsDocumentOf as `RetiredOwedAgain is not true`; its past-cut form reads
+// present form of DecisionsDocumentOf reads it as `RetiredOwedAgain is not true`; its past-cut
+// form reads
 // the version term alone. decisions_documents() (migration 20261117093337) spells the same three
 // terms, since a migration's SQL cannot splice a Go constant: a change to one is a change to both.
 //

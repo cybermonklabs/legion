@@ -29,10 +29,10 @@ type typedDirective struct {
 	// containers' markers, and end is where the last line the typed block holds that carries more
 	// than spaces and tabs ends, before its line feed: its opening line until another such line
 	// continues it, and its closing line once one closes it. VersionSource reads a typed block's
-	// bytes between them, and RenderingOutline reads a closed one's end (outlineOf). opener is not
-	// the node's Pos (sourceStart): goldmark counts Pos in the line PeekLine gives, which starts
-	// with the columns left of a tab a container's marker took part of as spaces (Segment.Padding),
-	// so after `>\t` Pos stands that many bytes past the fence; opener subtracts them.
+	// bytes between them. opener is not the node's Pos (sourceStart): goldmark counts Pos in the
+	// line PeekLine gives, which starts with the columns left of a tab a container's marker took
+	// part of as spaces (Segment.Padding), so after `>\t` Pos stands that many bytes past the
+	// fence; opener subtracts them.
 	opener, end int
 	// fence is the number of colons the directive opened with; only a line of at least as many
 	// closes it, so a typed block written with a longer fence holds one written with a shorter.

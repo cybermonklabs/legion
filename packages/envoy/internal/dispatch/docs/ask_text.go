@@ -395,9 +395,9 @@ func (s *Service) servedText(ctx context.Context, artifactID string, text AskedT
 // question nobody has opened yet, which the text routes showed with no state before they took the
 // attributes off, and so does every block of a tree that repeats an ask block's id, which
 // settlement reads no block under (askNodes). The asks rows say which ask indexes which block, and
-// the node holds the answer (R3): while a process of the release before answers an ask whose node
-// the decisions step's catch-up has not stated that answer on yet, the asks member reads the ask as
-// its node holds it. Everything is read in a transaction of the read's own that writes nothing and
+// the node holds the answer (R3): where a process of the release before answered an ask on its row
+// alone, the asks member reads the ask as its node holds it. Everything is read in a transaction of
+// the read's own that writes nothing and
 // locks no row.
 func (s *Service) textAsks(ctx context.Context, artifactID string, tree *pmdoc.Node) ([]model.TextAsk, error) {
 	var blocks []*pmdoc.Node
@@ -470,13 +470,9 @@ func (s *Service) textAsks(ctx context.Context, artifactID string, tree *pmdoc.N
 // askNodeAnswer is what an ask's node holds of its answer, as the one decoder of the node's
 // answer reads it (asks.NodeAnswer): whether the ask's row names the node, its answer state, and
 // for an answer who gave it, when, the options chosen and the words, each "" or nil where the node
-// holds none. planned is whether it is what a change the reading transaction plans leaves on the
-// node (plannedAskNodeAnswer), which the transaction may not have written to the node or the row
-// yet.
+// holds none.
 type askNodeAnswer struct {
 	asks.NodeAnswer
-	// kept for one release: catch-up
-	planned bool
 }
 
 // askNodeAnswersQuery reads what the node of each ask $1 lists holds of its answer, for each ask
@@ -492,11 +488,11 @@ var askNodeAnswersQuery = `
 // askNodeAnswers reads, in tx, what the node of each ask ids names holds of its answer, by ask
 // id, from the node's tuples as they stand now (askNodeAnswersQuery), as a read of an ask's row
 // reads them (asks.NodeAnswerColumn). An ask whose row names no node - one a process of the
-// release before wrote, until the boot step's backfill marks it, or one whose relations are past
+// release before wrote, until `backfill-graph-store` marks it, or one whose relations are past
 // the store's bound (graphstore.AskFacts) - is absent, and reads as its row holds it, its answer's
 // only record (asks.NodeAnswer.ApplyTo, onItsNode); an ask whose node holds no answer_state
-// - one this build opened, or one a process of the release before answered, before the decisions
-// step states it - reads open (asks.NodeAnswer.ApplyTo). An ask whose answer state the ledger
+// - one this build opened, or one a process of the release before answered on its row alone -
+// reads open (asks.NodeAnswer.ApplyTo). An ask whose answer state the ledger
 // that queues tx's writes has planned a change of (Ledger.PlanSettle) - a reopen's restore,
 // planned before the reopen writes its asks' blocks (WriteRestoredAsks, WriteIssueAskStates) -
 // reads as that change leaves its node (plannedAskNodeAnswer): a block written in the same
@@ -554,8 +550,6 @@ func askNodeAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]as
 // names none, on its row alone (asks.Settle).
 func plannedAskNodeAnswer(ask model.Ask) askNodeAnswer {
 	held := askNodeAnswer{NodeAnswer: asks.NodeAnswer{Named: true, State: ask.State}}
-	// kept for one release: catch-up
-	held.planned = true
 	if answer := ask.Answer; answer != nil {
 		at := answer.At
 		held.AnsweredBy = asks.AnswererOf(*answer)

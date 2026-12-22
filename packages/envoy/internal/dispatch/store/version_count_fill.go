@@ -41,9 +41,8 @@ const VersionCountFillBatch = 1000
 // removed artifact. Each retry follows a removal that committed, so the walk ends.
 //
 // A transaction that writes versions of two artifacts with no row, in two statements, stores
-// their rows in the order it writes them, which need not be id order: the decisions step's
-// conversion writes the decisions document and then the spec in one transaction
-// (docs.DecisionStep.RestoreAndConvert). Where it holds its row of a later id of a batch and then
+// their rows in the order it writes them, which need not be id order. Where it holds its row of a
+// later id of a batch and then
 // asks for an earlier one, which the batch's insert has stored and holds while it waits on the
 // later one, each waits on the other, and Postgres ends one of them (SQLSTATE 40P01). It checks a
 // waiter once, deadlock_timeout after the wait began, so the batch, which began to wait first, is

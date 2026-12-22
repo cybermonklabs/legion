@@ -64,8 +64,8 @@ func requireAskReads(t *testing.T, handler http.Handler, askID, what, state, kin
 }
 
 // withdrawByHand leaves the ask askID withdrawn as a close by a release before this one leaves
-// one: its row by a statement of its own, and its node as the catch-up states the row's answer
-// state, which this build reads (settleAskAsTheCatchUp).
+// one: its row by a statement of its own, and its node as the row's answer state, which this
+// build reads (settleAskAsRecorded).
 func withdrawByHand(t *testing.T, database *store.Store, askID, issue string) {
 	t.Helper()
 	resolution := model.AskResolution{
@@ -84,7 +84,7 @@ func withdrawByHand(t *testing.T, database *store.Store, askID, issue string) {
 	}
 	change := asks.Recorded(asks.StateResolved, nil, &resolution)
 	change.Who, change.At, change.Event = resolution.Actor, resolution.At, graphstore.NoEvent
-	settleAskAsTheCatchUp(t, database, askID, change)
+	settleAskAsRecorded(t, database, askID, change)
 }
 
 // An answer to an ask of a document a database holds marked deleted is refused 410

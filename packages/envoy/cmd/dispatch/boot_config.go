@@ -306,14 +306,6 @@ type bootConfig struct {
 	// health-check period, else pgxpool's 30m and 1m; only DISPATCH_TEST_POOL_IDLE, under the test
 	// hooks, sets it.
 	PoolIdle time.Duration
-	// HoldDecisionsStep keeps the server from running any phase of the decisions step
-	// (docs.DecisionStep), at boot or on its tick, so a test driver's command entry point makes the
-	// first move; only DISPATCH_TEST_HOLD_DECISIONS_STEP=1, under the test hooks, sets it.
-	// kept for one release: decisions-step
-	HoldDecisionsStep bool
-	// DecisionsStepInterval replaces the tick pause only for a test process.
-	// kept for one release: decisions-step
-	DecisionsStepInterval time.Duration
 	// ArchitectureImportAtStart makes the architecture import run one pass as it starts rather than
 	// only after its jittered first tick; only DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1, under
 	// the test hooks, sets it.

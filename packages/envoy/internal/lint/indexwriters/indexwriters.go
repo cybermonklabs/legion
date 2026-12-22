@@ -177,10 +177,7 @@ var IndexPasses = map[string]string{
 	// Beside it, the retraction of each removed_by the node of an ask whose block reads again
 	// holds, which it reads only to state what moved.
 	"docs/ask_blocks.go#planRemovalRetractions": "the asks whose blocks the settlement's reconciliation read again, and the removed_by each of their nodes holds",
-	// The catch-up of a follow a process of the release before recorded: the follower rows that
-	// build wrote, stated on the ask's node where the node does not state them yet.
-	"asks/followers.go#CatchUpFollower": "the follower rows another build recorded and what the ask's node already states of them",
-	// The boot step's backfill of the asks and their followers written before this release.
+	// The graph backfill of the asks and their followers written before the store.
 	"graphcensus/backfill_asks.go#writeAskBatch":         "each pre-store asks row's own content",
 	"graphcensus/backfill_asks.go#writeAskFollowerBatch": "each pre-store ask_followers row's own content",
 	// A settlement states right after each event it appends what waited for it: its version's
@@ -259,12 +256,6 @@ var IndexPasses = map[string]string{
 	// person read. It reads the kept_by the node holds only to retract one naming another person,
 	// so the node holds the one Keep the row projects: what moved, never a side mended.
 	"api/decisions.go#keepDecisionNode": "the Keep request, the decision the person read, and the kept_by its node holds",
-	// The decisions step's restore and conversion of an issue:
-	// each version it writes appends its index pass's facts under the version's event, and the
-	// moves, the ask nodes' relations and the Keeps it carries onto a decision's node are drawn
-	// from what it read of the issue's documents and asks under their locks, mending nothing.
-	"docs/decision_restore.go#writeVersion": "the facts the version's index pass stated and the event that recorded the version",
-	"docs/decision_restore.go#writeFacts":   "the restore's and the conversion's plan, read off the documents and the asks rows it locked",
 	// A person's own write that takes an answered ask's block out of its document states the
 	// person's node and the removed_by of each such ask, from the asks rows the write lost the
 	// blocks of and the person the write was made for, under the version's event: planned into the
@@ -292,7 +283,7 @@ var IndexPasses = map[string]string{
 	"api/artifacts.go#commitArtifactVersionEvent":   "the facts the version's index pass stated and the event that recorded the version",
 	"api/issue_create.go#createIssueFrom":           "the facts the spec's index pass stated, the issue the request creates and the issue's own event",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "the facts the seeded version's index pass stated and the seed's own plan",
-	"docs/block_index.go#indexStoredVersion":        "the facts the version's index pass stated, for the tick's pass over an owed document and the decisions step's restore, the version's cause and the publication event its transaction appends",
+	"docs/block_index.go#indexStoredVersion":        "the facts the version's index pass stated, for the tick's pass over an owed document, the version's cause and the publication event its transaction appends",
 	// The seed's comments: their nodes, their author's person node and each comment's
 	// authored_by tuple, all drawn from the plan before any row is written (commentStoreWrite).
 	"cmd/dispatch-seed/write_items.go#writeComments": "the seed's own plan",

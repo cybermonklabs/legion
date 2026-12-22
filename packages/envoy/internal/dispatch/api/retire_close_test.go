@@ -9,15 +9,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-// Test round 6 of this change: the decisions step retires every issue's decisions.md, and a retired
-// document takes no live write (docs' joinLiveWrite refuses it under the owner's lock). An issue's
-// close and reopen write the state they give its asks into every document of the issue
-// (docs.WriteIssueAskStates, over issueDocumentIDs), the retired one included, so once an issue's
-// decisions.md is retired a person can no longer close the issue while it holds an open ask: the
-// close answered 409 DOCUMENT_RETIRED, with advice to write a document of another name. Driven on
-// two builds of the head (SEED-1 of the decisions corpus, after the step), and held here with any
-// retired document of the issue in place of the step's: the close and the reopen are taken, and the
-// open ask is withdrawn by the close and open again after the reopen.
+// A retired document takes no live write (docs' joinLiveWrite refuses it under the owner's lock).
+// An issue's close and reopen once wrote the state they give its asks into every document of the
+// issue (docs.WriteIssueAskStates, over issueDocumentIDs), the retired one included, so once an
+// issue's decisions.md was retired a person could no longer close the issue while it held an open
+// ask: the close answered 409 DOCUMENT_RETIRED, with advice to write a document of another name.
+// Held here with a retired document of the issue: the close and the reopen are taken, and the open
+// ask is withdrawn by the close and open again after the reopen.
 func TestAnIssueWithARetiredDocumentClosesAndReopensWithItsOpenAsk(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})

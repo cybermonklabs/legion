@@ -20,12 +20,8 @@ cmd/dispatch/multiprocess_test.go 41
 cmd/dispatch/nats_unreachable_test.go 3
 cmd/dispatch/one_answer_test.go 6
 cmd/dispatch/outbox_load_steps_test.go 1
-cmd/dispatch/person_drop_test.go 1
-cmd/dispatch/previous_build_answer_test.go 2
 cmd/dispatch/processes_test.go 1
-cmd/dispatch/restore_approvals_test.go 4
 cmd/dispatch/served_addresses_e2e_test.go 4
-cmd/dispatch/settings_decisions_step_test.go 2
 cmd/dispatch/stale_lens_test.go 1
 cmd/dispatch/stream_owner_multiprocess_test.go 1
 cmd/dispatch/twobuild_messages_test.go 3
@@ -63,8 +59,6 @@ internal/dispatch/docs/commit_classification_test.go 1
 internal/dispatch/docs/compaction_sweep_test.go 2
 internal/dispatch/docs/compaction_test.go 2
 internal/dispatch/docs/copied_asks_test.go 2
-internal/dispatch/docs/decision_step_catch_up_test.go 1
-internal/dispatch/docs/decision_step_test.go 2
 internal/dispatch/docs/dropped_update_answer_test.go 1
 internal/dispatch/docs/edit_notices_test.go 3
 internal/dispatch/docs/edits_test.go 1

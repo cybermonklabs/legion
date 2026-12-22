@@ -181,7 +181,7 @@ func TestADocumentCopiedOnItsIssueShowsItsSourcesAsksAndOpensNone(t *testing.T) 
 // A copy names its source's document as the source ask's node holds it - the far end of the ask's
 // part_of, the record of where the ask is - and not as the source's row names it: once a claim of
 // the node's part_of states it part of another document of the issue, a copy settled after that
-// names the other document. A source whose row names no node yet, which the boot step's backfill
+// names the other document. A source whose row names no node yet, which `backfill-graph-store`
 // marks, has no part_of to read, and its copy names the document its row does.
 func TestACopysSourceDocumentIsTheSourceAsksPartOf(t *testing.T) {
 	t.Parallel()

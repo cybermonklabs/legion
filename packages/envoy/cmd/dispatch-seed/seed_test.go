@@ -213,20 +213,12 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the keyword fill reads the seeded log to its newest event", func(t *testing.T) {
 		assertKeywordFillReadsTheLog(t, first)
 	})
-	if !t.Run("the first decisions-step tick leaves every seeded ask as the seed wrote it", func(t *testing.T) {
-		assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t, second)
-	}) {
-		t.Fatal("the decisions step's first tick failed on the second database, and its restore may have written there, so the checks that read that database after it do not run")
-	}
 	// These checks change rows of the second database, and each puts back what it changes.
 	t.Run("the settle step refuses an issue whose asks the repair would withdraw or restore", func(t *testing.T) {
 		assertSettleRefusesAnAskTheRepairOwes(t, runs[1])
 	})
 	t.Run("the keyword fill stands at the newest seeded event with the rows a fill writes, and the settle step refuses it behind", func(t *testing.T) {
 		assertKeywordFillCaughtUp(t, runs[1])
-	})
-	t.Run("the settle step refuses an ask that names no node", func(t *testing.T) {
-		assertSettleRefusesAnUnmarkedAsk(t, runs[1])
 	})
 }
 
@@ -1723,7 +1715,7 @@ func assertIssueUpdatesEndInTheRow(t *testing.T, database *store.Store) {
 func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	report, err := graphcensus.StoreCensus(ctx, databaseURLOf(t, database), false, docs.ReturnDeclined)
+	report, err := graphcensus.StoreCensus(ctx, databaseURLOf(t, database), false)
 	if err != nil {
 		t.Fatalf("take the store census: %v", err)
 	}
@@ -1972,8 +1964,8 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 // anchored_to and owned_by and its ask_followers arm of followed_by, which answer only the rows
 // that name no node (20261125163553): the seed names the node of every asks and ask_followers row
 // it writes (writeAsks, as the server's create and follow do), so over the seed's rows alone those
-// arms answer nothing, while a database a release before wrote holds such rows until the decisions
-// step's first phase marks them (graphcensus.BackfillAsks). The asks are the first by id of each
+// arms answer nothing, while a database a release before wrote holds such rows until
+// `backfill-graph-store` marks them (graphcensus.Backfill). The asks are the first by id of each
 // shape the three arms join on: anchored on a document, owned by one, and followed by a session;
 // one ask can be all three. Over a cleared ask the store's own arm answers none of its edges, since
 // its probes of asks and ask_followers find no row that names the ask's node, so the view answers

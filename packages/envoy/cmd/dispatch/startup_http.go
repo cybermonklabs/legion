@@ -176,7 +176,6 @@ func (state *startupState) serve() {
 	outboxStopped := state.outboxStopped
 	appCfg, sweeper, reconciler := state.appCfg, state.sweeper, state.reconciler
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
-	decisionStep := state.decisionStep
 	// /healthz names each GitHub read this process runs, from the copy of the record
 	// startGitHubLoops keeps. A loop this process did not start, for want of NATS or of the App's
 	// private key, is a read it does not run.
@@ -190,8 +189,6 @@ func (state *startupState) serve() {
 		}}
 	}
 	handler := dispatchHandler(routesHandler, met, database, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
-		// kept for one release: decisions-step
-		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
 	// Every route's request is timed into the request series as its line is written; the probes
 	// and /metrics write no line, so neither they nor a scrape are timed.

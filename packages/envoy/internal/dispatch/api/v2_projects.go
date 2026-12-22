@@ -125,8 +125,8 @@ func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int,
 		if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps, &project.DefaultRepository, &project.ProvenSessions, &project.CreatedAt, &assignee); err != nil {
 			return projectV2{}, err
 		}
-		// A stored list may hold the retired `decisions` step until the decisions step rewrites
-		// it, as GET /api/v1/projects reads it (scanListedProject).
+		// A stored list may still hold the retired `decisions` step, as GET /api/v1/projects
+		// reads it (scanListedProject).
 		// kept for one release: check-narrowings
 		project.GatedSteps = gatedStepsWithout(project.GatedSteps)
 		if withDefault {

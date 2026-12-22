@@ -401,13 +401,7 @@ func (p *seedPlan) planComponents() {
 // Another tenth are block asks: asks whose row names a paragraph of a document (block_artifact_id,
 // block_id), each owned by that document's issue, or by the document where it has none. That
 // document is one planDocuments lays out after the issues' primary specs, a project's brief or an
-// issue's notes, and never a spec. The decisions step's
-// restore (docs.DecisionStep's third phase, whose work graphcensus.ReadRestoreWork reads) writes
-// back into its spec every answered ask whose row names its own issue's spec and whose block id
-// the spec does not hold as an ask block, and the seed's documents hold no ask block. So an
-// answered block ask on its issue's spec would be work the server's step takes up on its ticks,
-// writing into a spec the seed wrote, or failing and logging an error on every tick, and /healthz
-// would count it in decisions_step_owed.
+// issue's notes, and never a spec.
 //
 // The states cycle open, answered and resolved over every owner, but an issue the seed writes
 // closed (issuePlan.closed) holds no open ask: a close withdraws every open ask of its issue, and

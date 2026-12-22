@@ -20,7 +20,7 @@ import (
 // holds now, and states nothing on a node that already holds its ask's reason or holds none for
 // a block that reads, so a settlement that moved no block's readability appends nothing. Only an
 // ask whose row names its node has one (asks.node_kind): a row the release before wrote is stated
-// on the store by the boot step's backfill. It is the one writer of the value beside the one
+// on the store by `backfill-graph-store`. It is the one writer of the value beside the one
 // writer of the answer (Settle), so the ask node's tuples have one write path (R3).
 //
 // It answers the step that queues the tuples on a write phase under cause, in who's name at at,

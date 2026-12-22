@@ -204,8 +204,8 @@ func askOpenOf(ask string) string {
 // The vector search ranks the ask by is still built from its row (asks_search, over asks.answer:
 // migrations 0087 and 20261120021308). The row is the node's projection, which the one writer of
 // an answer state writes in the same transaction (asks.Settle), so the two hold the same words but
-// in two cases: inside a roll's window, where a process of the release before wrote the row alone
-// and the decisions step's catch-up has not stated it on the node yet, and on an ask its node holds
+// in two cases: where a process of an earlier release wrote the row alone, which no build states
+// on the node, and on an ask its node holds
 // resolved, whose row keeps the answer it held, which no read shows. A query can match such words,
 // and the hit then shows the question and the options without them; the vector ranks and shows no
 // answer, and moving it onto the node would take a trigger over graph_tuples and a rewrite of every

@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,7 +22,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -181,30 +185,26 @@ func keepAnswer(t *testing.T, p *dispatchProcess, document, block, sum string) h
 // the role existed holds it. After this branch's migrations the role still reads null, the stored
 // steps are as published, and decisions_documents() answers the document by its slug.
 //
-// This head, booted with the step held: the Decisions read answers an empty `entries` and an empty
-// `decisions` member, its `document` the decisions document's address, and the issue read its
-// `decisions_artifact_id`. A person keeps a heading of the document: 200, and a decision_keeps row.
+// This head, booted over that database: /healthz answers no member for the decisions step, which
+// this build no longer has. The Decisions read answers an empty `entries` and
+// an empty `decisions` member, its `document` the decisions document's address, and the issue read
+// its `decisions_artifact_id`. A Keep of a heading of the document is 404 TARGET_NOT_FOUND: a
+// heading is no decision node, and the Keep acts on decision nodes alone.
 // `dispatch://CORE-1/decisions` and `/issues/CORE-1/decisions` each read as the issue CORE-1, the
 // shared href table's row names the Decisions page, and neither reads as the artifact. The
 // gated-steps write takes `decisions` and stores the list without it, and `[decisions]` as
-// `[spec]`. The two seeded projects read `criteria, spec` and `[spec]` before the step runs.
-// /healthz answers no decisions_step_owed while the step is held.
+// `[spec]`. The two seeded projects read `criteria, spec` and `[spec]`.
 //
-// This head booted a second time without the hold, over the same database: the step converts the
-// document. Its role reads null, its node gone, the issue's document list leaves it out, and each
-// of its versions still answers. /healthz answers decisions_step_owed at zero once a pass has
-// found nothing owed. The stored steps read `criteria, spec` and `[spec]`. The decision node the
-// kept section became carries the Keep. The head starts again with the step held for the route
-// checks, so no tick can repair a bad write before the test reads it. A heading of the retired
-// document is 404, a Keep on a decision node 200. A new document named decisions.md, or slugged
-// decisions-md, is refused 409
+// The test then retires the document (docs.RetireDocument) with no process running, and boots
+// this head again over the same database. The document's role reads null, its node gone, the
+// issue's document list leaves it out, and each of its versions still answers. A Keep of its
+// heading is still 404. A new document named decisions.md, or slugged decisions-md, is refused 409
 // DECISIONS_ARE_NODES, saying to write a `decision` block in the spec, on the issue whose
 // decisions document is retired and on an issue that holds none, and one of another name is
-// taken. The old members answer from the store: the same two decision nodes in displaymodel.Decision's
-// shape, each `ref` naming a node of `entries`, the linked section's link and the kept decision's
-// Keep, a null `document` and an empty `decisions_artifact_id`. The three checks still admit
-// `decisions`, and no route stored it. The code-rule analyzer decisionsdoc holds that the api
-// package declares no issueDecisionsDocument and declares keepDecision.
+// taken. The old members answer from the store: no decision, a null `document` and an empty
+// `decisions_artifact_id`. The three checks still admit `decisions`, and no route of this head
+// stored it. The code-rule analyzer decisionsdoc holds that the api package declares no
+// issueDecisionsDocument and declares keepDecision.
 func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)
@@ -223,7 +223,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	for _, project := range []string{"GONE", "GSA", "GSB"} {
 		previous.call(t, http.MethodPost, "/api/v1/projects", `{"key":"`+project+`","name":"`+project+` project"}`, http.StatusCreated)
 	}
-	issue, spec := createCensusIssue(t, previous, "GONE", "A decisions document", "# Plan\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
+	issue, _ := createCensusIssue(t, previous, "GONE", "A decisions document", "# Plan\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
 	const (
 		linkedHeading = "## The store holds the corpus"
 		otherHeading  = "## The census runs first"
@@ -267,33 +267,33 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		t.Fatalf("after this branch's migrations the stored steps read %v and %v, want them as the base release published them", a, b)
 	}
 
-	// ── This head, the step held. ──
-	held := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
-		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
-	held.waitHealthy(t)
-	if member, present := healthzMembers(t, held)["decisions_step_owed"]; present {
-		t.Fatalf("/healthz answers decisions_step_owed %v while the step is held, want no such member", member)
+	// ── This head, the document standing. ──
+	standing := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
+	standing.waitHealthy(t)
+	const stepMember = "decisions_step_owed"
+	if member, present := healthzMembers(t, standing)[stepMember]; present {
+		t.Fatalf("/healthz answers %s %v, want no such member: this build has no decisions step", stepMember, member)
 	}
-	before := readGoneDecisions(t, held, issue)
+	before := readGoneDecisions(t, standing, issue)
 	if len(before.Entries) != 0 || len(before.Decisions) != 0 {
-		t.Fatalf("before the conversion the Decisions read answers %d entries and %d decisions, want none: no section of the document reaches a caller", len(before.Entries), len(before.Decisions))
+		t.Fatalf("the Decisions read answers %d entries and %d decisions, want none: no section of the document reaches a caller", len(before.Entries), len(before.Decisions))
 	}
 	documentRef := "dispatch://" + issue + "/artifact/decisions-md"
 	if before.Document == nil || *before.Document != documentRef {
-		t.Fatalf("before the conversion the old document member reads %v, want %s while the document stands", before.Document, documentRef)
+		t.Fatalf("the old document member reads %v, want %s while the document stands", before.Document, documentRef)
 	}
-	if id := issueDecisionsArtifactID(t, held, issue); id != decisions {
-		t.Fatalf("before the conversion the issue read names decisions_artifact_id %q, want %s while the document stands", id, decisions)
+	if id := issueDecisionsArtifactID(t, standing, issue); id != decisions {
+		t.Fatalf("the issue read names decisions_artifact_id %q, want %s while the document stands", id, decisions)
 	}
 
-	// A person keeps a heading of the document, as the release before keeps it.
-	linkedHeadingID, linkedSection := headingSection(t, held, decisions, linkedHeading, linkedBody)
-	if kept := keepAnswer(t, held, decisions, linkedHeadingID, decisionread.TextSum(linkedSection)); kept.status != http.StatusOK {
-		t.Fatalf("a Keep of the heading %q answered %s, want 200", linkedHeading, kept)
+	// A Keep of a heading of the document, as the release before kept one, finds no decision.
+	linkedHeadingID, linkedSection := headingSection(t, standing, decisions, linkedHeading, linkedBody)
+	if kept := keepAnswer(t, standing, decisions, linkedHeadingID, decisionread.TextSum(linkedSection)); kept.status != http.StatusNotFound || kept.code() != "TARGET_NOT_FOUND" {
+		t.Fatalf("a Keep of the heading %q answered %s, want 404 TARGET_NOT_FOUND: a heading is no decision node", linkedHeading, kept)
 	}
 	var keeps int
-	if err := database.QueryRow(ctx, `select count(*) from decision_keeps where artifact_id = $1::uuid and block_id = $2`, decisions, linkedHeadingID).Scan(&keeps); err != nil || keeps != 1 {
-		t.Fatalf("the heading Keep wrote %d decision_keeps rows (%v), want one", keeps, err)
+	if err := database.QueryRow(ctx, `select count(*) from decision_keeps where artifact_id = $1::uuid`, decisions).Scan(&keeps); err != nil || keeps != 0 {
+		t.Fatalf("the refused heading Keep left %d decision_keeps rows (%v), want none", keeps, err)
 	}
 
 	// The Decisions page's two forms read as the issue, never as the artifact.
@@ -330,46 +330,50 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		{`["decisions","criteria","spec"]`, []string{"criteria", "spec"}},
 		{`["decisions"]`, []string{"spec"}},
 	} {
-		held.call(t, http.MethodPut, "/api/v1/projects/GONE/gated-steps", `{"steps":`+write.published+`}`, http.StatusOK)
+		standing.call(t, http.MethodPut, "/api/v1/projects/GONE/gated-steps", `{"steps":`+write.published+`}`, http.StatusOK)
 		if got := storedSteps(t, ctx, database, "GONE"); !slices.Equal(got, write.stored) {
 			t.Fatalf("publishing %s stored %v, want %v", write.published, got, write.stored)
 		}
 	}
-	listed := listedSteps(t, held)
+	listed := listedSteps(t, standing)
 	if !slices.Equal(listed["GSA"], []string{"criteria", "spec"}) || !slices.Equal(listed["GSB"], []string{"spec"}) {
-		t.Fatalf("before the step runs this build reads the stored steps as %v and %v, want [criteria spec] and [spec]", listed["GSA"], listed["GSB"])
+		t.Fatalf("this build reads the stored steps as %v and %v, want [criteria spec] and [spec]", listed["GSA"], listed["GSB"])
 	}
-	stopProcess(t, held)
+	stopProcess(t, standing)
+	waitNoLiveProcess(t, ctx, database)
 
-	// ── This head, unheld: the step converts the document. ──
-	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
-		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL": "100ms"}})
-	// The unheld boot runs the step's first phase before it serves, over every row the base release
-	// wrote, so it takes longer than a held boot does; the wait for it has no bound of its own.
-	current.waitHealthy(t)
-	owed := -1.0
-	for deadline := time.Now().Add(3 * time.Minute); ; time.Sleep(time.Second) {
-		if member, present := healthzMembers(t, current)["decisions_step_owed"].(float64); present {
-			owed = member
-			if owed == 0 {
-				break
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("/healthz answers decisions_step_owed %v three minutes after the unheld boot, want 0 once a pass has found nothing owed", owed)
-		}
+	// ── The document retired, with no process running. ──
+	// The base release wrote its rows before the store held a node of each; the graph backfill
+	// (`envoy-dispatch backfill-graph-store`, graphcensus.Backfill) states them, as a deployment runs
+	// it, so this head's writes on the base release's issue below find the nodes they name.
+	if _, err := graphcensus.Backfill(ctx, migrated, io.Discard); err != nil {
+		t.Fatalf("backfill the graph store over the base release's rows: %v", err)
 	}
-	t.Logf("/healthz answers decisions_step_owed 0 after the step's passes")
+	retirement, err := migrated.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the retirement: %v", err)
+	}
+	if _, err := docs.RetireDocument(ctx, retirement, decisions, model.Actor{Kind: "user", ID: dispatchTestLogin}, "The test retires it."); err != nil {
+		_ = retirement.Rollback(ctx)
+		t.Fatalf("retire the decisions document: %v", err)
+	}
+	if err := retirement.Commit(ctx); err != nil {
+		t.Fatalf("commit the retirement: %v", err)
+	}
+
+	// ── This head again, over the retired document. ──
+	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
+	current.waitHealthy(t)
 	var retired bool
 	if err := database.QueryRow(ctx, `select a.role, exists (select 1 from artifact_retirements r where r.artifact_id = a.id) from artifacts a where a.id = $1::uuid`, decisions).Scan(&role, &retired); err != nil || role != nil || !retired {
-		t.Fatalf("after the conversion the document reads role %v and retired %t (%v), want no role and retired", role, retired, err)
+		t.Fatalf("after the retirement the document reads role %v and retired %t (%v), want no role and retired", role, retired, err)
 	}
 	var refKey string
 	if err := database.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, decisions).Scan(&refKey); err != nil {
 		t.Fatalf("read the document's ref_key: %v", err)
 	}
 	if node, stands, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database, graphstore.KindArtifact, refKey); err != nil || !stands || node.State != graphstore.StateGone {
-		t.Fatalf("after the conversion the document's node is held %t in state %q (%v), want gone", stands, node.State, err)
+		t.Fatalf("after the retirement the document's node is held %t in state %q (%v), want gone", stands, node.State, err)
 	}
 	var listing []struct {
 		ID string `json:"id"`
@@ -379,7 +383,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	}
 	for _, document := range listing {
 		if document.ID == decisions {
-			t.Fatalf("after the conversion the issue's document list still holds the decisions document %s", decisions)
+			t.Fatalf("after the retirement the issue's document list still holds the decisions document %s", decisions)
 		}
 	}
 	var versions int
@@ -389,51 +393,8 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	for number := 1; number <= versions; number++ {
 		current.call(t, http.MethodGet, "/api/v1/artifacts/"+decisions+"/versions/"+strconv.Itoa(number), "", http.StatusOK)
 	}
-	if a, b := storedSteps(t, ctx, database, "GSA"), storedSteps(t, ctx, database, "GSB"); !slices.Equal(a, []string{"criteria", "spec"}) || !slices.Equal(b, []string{"spec"}) {
-		t.Fatalf("after the step the stored steps read %v and %v, want [criteria spec] and [spec]", a, b)
-	}
-
-	// The decision node the kept section became carries the Keep, and each node answers the
-	// compatibility members from the store.
-	after := readGoneDecisions(t, current, issue)
-	agentEntries := 0
-	var keptNodeBlock, keptNodeDocument, keptNodeSum string
-	for _, entry := range after.Entries {
-		if entry.Kind != "agent" {
-			continue
-		}
-		agentEntries++
-		if strings.Contains(entry.Text, "We chose Postgres") {
-			if entry.KeptBy == nil || *entry.KeptBy != dispatchTestLogin || entry.KeptTextSum == nil || entry.Document == nil {
-				t.Fatalf("the decision node of the kept section reads kept_by %v and kept_text_sum %v, want the person's Keep carried onto it", entry.KeptBy, entry.KeptTextSum)
-			}
-			// The Keep is carried because the sum still matches: the kept_text_sum the node holds is
-			// the node's own text sum.
-			if *entry.KeptTextSum != entry.TextSHA256 {
-				t.Fatalf("the decision node of the kept section carries kept_text_sum %s and reads the text sum %s, want them equal: the Keep carries only where the sum still matches",
-					*entry.KeptTextSum, entry.TextSHA256)
-			}
-			t.Logf("the decision node of the kept section carries %s's Keep at kept_text_sum %s, its own text sum (the heading was kept at %s)",
-				*entry.KeptBy, *entry.KeptTextSum, decisionread.TextSum(linkedSection))
-			keptNodeBlock, keptNodeDocument, keptNodeSum = entry.Document.BlockID, entry.Document.ArtifactID, entry.TextSHA256
-		}
-	}
-	if agentEntries != 2 || keptNodeBlock == "" {
-		t.Fatalf("after the conversion the Decisions read answers %d decision nodes and the kept one at %q, want the two sections as nodes", agentEntries, keptNodeBlock)
-	}
-	// Keep the step stopped while the routes run, so it cannot repair a write before the census.
-	stopProcess(t, current)
-	current = startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
-		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
-	current.waitHealthy(t)
-	if member, present := healthzMembers(t, current)["decisions_step_owed"]; present {
-		t.Fatalf("/healthz answers decisions_step_owed %v while the step is held for the route checks, want no such member", member)
-	}
 	if retiredKeep := keepAnswer(t, current, decisions, linkedHeadingID, decisionread.TextSum(linkedSection)); retiredKeep.status != http.StatusNotFound || retiredKeep.code() != "TARGET_NOT_FOUND" {
 		t.Fatalf("a Keep on a heading of the retired document answered %s, want 404 TARGET_NOT_FOUND", retiredKeep)
-	}
-	if nodeKeep := keepAnswer(t, current, keptNodeDocument, keptNodeBlock, keptNodeSum); nodeKeep.status != http.StatusOK {
-		t.Fatalf("a Keep on the decision node answered %s, want 200", nodeKeep)
 	}
 
 	// A new document of that name is refused by name, whether the issue holds a retired decisions
@@ -451,48 +412,10 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	}
 	current.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", `{"name":"notes.md","content":"# Notes\n\nOne.\n"}`, http.StatusCreated)
 
-	// The old members answer from the store.
+	// The old members answer from the store, which holds no decision node of the issue.
 	compat := readGoneDecisions(t, current, issue)
-	var specRefKey string
-	if err := database.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, spec).Scan(&specRefKey); err != nil {
-		t.Fatalf("read the spec's ref_key: %v", err)
-	}
-	if len(compat.Decisions) != 2 {
-		t.Fatalf("the old decisions member answers %d decisions, want the two decision nodes", len(compat.Decisions))
-	}
-	entryNodes := map[string]bool{}
-	for _, entry := range compat.Entries {
-		if entry.Kind == "agent" {
-			entryNodes[entry.Node.Kind+" "+entry.Node.ID] = true
-		}
-	}
-	answered := map[string]bool{}
-	// The linked section's decision is the one whose text holds its words: exactly one of the two,
-	// so the checks of its links and its Keep below cannot pass over a member that matched none.
-	linkedDecisions := 0
-	for _, decision := range compat.Decisions {
-		if decision.Kind != "agent" {
-			t.Errorf("the old decisions member answers %s of kind %q, want agent for a decision node", decision.Ref, decision.Kind)
-		}
-		ref, ok := text.ParseRef(decision.Ref, text.Origins{})
-		node := ref.Kind + " " + text.TargetID(ref)
-		if !ok || !entryNodes[node] || answered[node] {
-			t.Errorf("the old decisions member answers %s, which names %q: want each of the two decision nodes of entries %v once", decision.Ref, node, entryNodes)
-		}
-		answered[node] = true
-		if strings.Contains(decision.Text, "We chose Postgres") {
-			linkedDecisions++
-			if len(decision.Links) != 1 || decision.Links[0].To.ID != specRefKey+"#r1" {
-				t.Errorf("the linked section's decision answers the links %+v, want one, to %s#r1, from its shaped tuple", decision.Links, specRefKey)
-			}
-			if decision.Kept == nil || decision.Kept.KeptBy != dispatchTestLogin || decision.WaitingReview {
-				t.Errorf("the kept decision answers kept %+v and waiting_review %t, want the person's Keep and no wait", decision.Kept, decision.WaitingReview)
-			}
-		}
-	}
-	if linkedDecisions != 1 {
-		t.Errorf("the old decisions member answers %d decisions whose text holds the linked section's %q, want one, with the section's link and the person's Keep: %+v",
-			linkedDecisions, "We chose Postgres", compat.Decisions)
+	if len(compat.Entries) != 0 || len(compat.Decisions) != 0 {
+		t.Errorf("after the retirement the Decisions read answers %d entries and %d decisions, want none", len(compat.Entries), len(compat.Decisions))
 	}
 	if compat.Document != nil {
 		t.Errorf("after the retirement the old document member reads %q, want null", *compat.Document)
@@ -522,10 +445,11 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		}
 	}
 	_ = tx.Rollback(ctx)
+	// GSA and GSB hold the lists the base release published; every other row is this head's.
 	var stored int
 	if err := database.QueryRow(ctx, `
 		select (select count(*) from artifacts where role = 'decisions')
-		     + (select count(*) from projects where 'decisions' = any(gated_steps))
+		     + (select count(*) from projects where 'decisions' = any(gated_steps) and key not in ('GSA', 'GSB'))
 		     + (select count(*) from design_gates where step = 'decisions')
 	`).Scan(&stored); err != nil || stored != 0 {
 		t.Fatalf("%d rows hold decisions after this head's routes ran (%v), want none: no route stores it", stored, err)

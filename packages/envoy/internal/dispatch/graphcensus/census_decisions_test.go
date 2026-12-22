@@ -75,7 +75,7 @@ func TestTheCensusRefusesAskRowsNoBackfillMarked(t *testing.T) {
 }
 
 // statedMovedTo appends one moved_to tuple from the block address from to the block address to,
-// as the restore and the conversion state one.
+// as the conversion of decisions documents an earlier release ran stated one.
 func statedMovedTo(t *testing.T, database *store.Store, from, to string) {
 	t.Helper()
 	ctx := context.Background()
@@ -336,10 +336,10 @@ func requireKeyedTupleReads(t *testing.T, keys *explaintest.IndexKeys, what stri
 // and the session row sides read what it read bound as arrays (censusAuthors), so neither reads
 // the history again: the person side's one read of graph_tuples is the proved owners' alias_of,
 // through graph_tuples_current, and the session side reads it not at all. The store-only kinds
-// and the dangling-citation counter's moved_to sources read their tuples out of the nodes the log
-// holds (currentOutOfNodes, statedOutOfNodes) through graph_tuples_current alone, an index of the
-// store's set, in three keyed scans: the walk's first node of each kind, the walk's next node past
-// each one, and the probe of each node's tuples of those kinds. graph_edges' answer of each tie the
+// read their tuples out of the nodes the log holds (currentOutOfNodes) through
+// graph_tuples_current alone, an index of the store's set, in three keyed scans: the walk's first
+// node of each kind, the walk's next node past each one, and the probe of each node's tuples of
+// those kinds. graph_edges' answer of each tie the
 // census holds it to (graphEdgesOut) is read node by node, so the view's tuple arm reads
 // graph_tuples through one scan keyed by the node's kind and its id: a plan that keys the kind
 // alone reads every tuple of that kind, and reads them again for each node. The census holds the
@@ -363,19 +363,10 @@ func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 		t.Errorf("the session row side reads graph_tuples through %d scan(s), want none: the stored authors are bound", keyed)
 	}
 
-	for _, read := range []struct {
-		name      string
-		statement string
-		arguments []any
-	}{
-		{"the store-only read", storeOnlyRead, nil},
-		{"the dangling-citation counter", danglingRead, []any{[]string{}, []string{}}},
-	} {
-		if keyed := requireKeyedTupleReads(t, keys, read.name,
-			planWithoutSeqScans(t, database, read.statement, read.arguments...), "graph_tuples_current"); keyed != 3 {
-			t.Errorf("%s reads graph_tuples through %d keyed scan(s), want 3: the walk's first node of each kind, its next node and the probe of each node's tuples",
-				read.name, keyed)
-		}
+	if keyed := requireKeyedTupleReads(t, keys, "the store-only read",
+		planWithoutSeqScans(t, database, storeOnlyRead), "graph_tuples_current"); keyed != 3 {
+		t.Errorf("the store-only read reads graph_tuples through %d keyed scan(s), want 3: the walk's first node of each kind, its next node and the probe of each node's tuples",
+			keyed)
 	}
 
 	var edges []string
@@ -661,5 +652,22 @@ func TestTheCensusCountsATieEdgePastTheBoundApart(t *testing.T) {
 		if held := censusKind(t, report, kind); held.PastBound != 1 {
 			t.Errorf("the census counts %d row(s) of kind %s past the bound, want the shaped row", held.PastBound, kind)
 		}
+	}
+}
+
+// writeTestTuples writes nodes and tuples to the store in a transaction of its own, and commits it.
+func writeTestTuples(t *testing.T, database *store.Store, nodes []graphstore.Node, tuples []graphstore.Tuple) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the store write: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+		t.Fatalf("write the store: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the store write: %v", err)
 	}
 }

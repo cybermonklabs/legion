@@ -160,18 +160,13 @@ func withoutStandInDefinitions(tree json.RawMessage, count int) (json.RawMessage
 // (blockTrees), of the reference graph's read (readGraphFootnotes), of the decisions read
 // (entryFootnotes) or of the proposed-node read (proposedFootnotes) reads and parses for the
 // footnote definitions its texts call and the containers of its ambiguous and its unplaced blocks
-// (calledFootnotes, blockPlacement). The new issue page reads four documents of an issue - its
-// spec, its plan, its Verification document and its decisions document - so 16 holds the issue's
-// own and those of three issues whose blocks it names. A parse of a document of 25 to 43 KB takes
-// 8.5 to 13.4 ms (decisionCuts), so 16 parses that footnoteParses does not hold take about 215 ms
-// at that size, where the 256 documents that one batched read can name
-// (contracts.ReferenceTargetsMax) would take about 3.4 s. A parse that works out the ranges of the
-// markdown's nested blocks, as every parse of a version a pin names does and a parse of a latest
-// version does where the request has an ambiguous or an unplaced block of that document, renders
-// the parse once more for them (footnoteParseOf, nestedBlocks), about 38% more time: 1.30 ms
-// beside a parse of 3.41 ms for a document of 39,573 bytes, so 16 such parses take about 300 ms at
-// that size. A request reads at most one version a pin names, the one its node's pin names
-// (readGraphFootnotes).
+// (calledFootnotes, blockPlacement). The limit budgets four documents per issue for the current
+// issue and three issues it refers to. Parses of documents from 25 to 43 KB took 8.5 to 13.4 ms,
+// so 16 uncached parses take up to about 215 ms at that size, against about 3.4 s for all 256
+// targets in one reference batch (contracts.ReferenceTargetsMax). Where a pinned version or an
+// ambiguous or unplaced block needs ranges, the parser also renders the nested blocks
+// (footnoteParseOf, nestedBlocks). A request reads at most one pinned version: the one its node's
+// pin names (readGraphFootnotes).
 const footnoteDocumentsMax = 16
 
 // footnoteDocuments is what one request reads of its documents for the trees of their blocks'
@@ -527,12 +522,10 @@ const footnoteParseEntryBytes = 256
 // (footnoteParseOf), and the entries of the other latest versions hold none. So the bound holds
 // the entries of about 500 documents of 40 typed blocks each and no ranges, as the entry of a
 // latest version holds but where a read had an ambiguous or an unplaced block of it, of about 300
-// documents that hold 100 nested blocks beside, and of thousands with few, each of which saves a
-// parse of 8.5 to 13.4 ms for a document of 25 to 43 KB (decisionCuts). A markdown read both
+// documents that hold 100 nested blocks beside, and of thousands with few. A markdown read both
 // without ranges and with them, as a latest version and as a version a pin names or a latest
 // version a read of an ambiguous or an unplaced block names, can be kept twice (footnoteParseKey).
-// It is a sliver of the bounds the display trees (pmdoc.DisplayCacheBytes) and the decision cuts
-// (documentCutsBytes) of the same process are held to.
+// The cache is smaller than the display tree cache (pmdoc.DisplayCacheBytes).
 const footnoteParsesBytes = 1 << 20
 
 // footnoteParseKey is what footnoteParses keeps an entry under: sum, the SHA-256 of its markdown

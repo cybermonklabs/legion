@@ -89,7 +89,7 @@ func ReadAnswer(askID, state string, answer, nodeAnswer []byte) (model.Ask, erro
 // AnswerKinds that stands, as a JSON list of NodeFact, read through the one reading of the node's
 // answer (NodeAnswerTuples). ReadNodeAnswer decodes it. It is null for a row that names no node
 // (asks.node_kind): Settle writes the answer on the node only once the row names it, so the row of
-// an ask a process of the release before wrote, until the boot step's backfill marks it, and of an
+// an ask a process of the release before wrote, until `backfill-graph-store` marks it, and of an
 // ask whose relations are past the store's bound (graphstore.AskFacts) is its answer's only record.
 func NodeAnswerColumn(ask string) string {
 	return NodeAnswerColumnIn(`graph_tuples`, ask)

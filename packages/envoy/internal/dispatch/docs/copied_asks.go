@@ -324,7 +324,7 @@ func ownerDocuments(owner artifactOwner) (string, string) {
 // whether that is the issue's spec: the far end of the current part_of of the ask's node
 // (graphstore.TuplePartOf, the record of where the ask is), read through graph_tuples_as_of_out,
 // which keys every tuple out of a node by kind, and the document's ref_key, or, for a row that
-// names no node yet, which the boot step's backfill marks, the document its block_artifact_id
+// names no node yet, which `backfill-graph-store` marks, the document its block_artifact_id
 // names. A node holding no part_of names no document, and its columns are empty. The far end's
 // kind is held to a document outside the tuples' read, behind an offset 0 that keeps the planner
 // from pushing it in: bound inside it, it fits graph_tuples_as_of_in too, keyed on the far end's

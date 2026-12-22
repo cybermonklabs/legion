@@ -13,15 +13,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // assertAsksNameTheirNodes holds the seeded asks and their followers to the nodes their rows name.
-// graphcensus.AsksOwed, the probe on which a server's boot runs the asks backfill before it serves
-// (docs' DecisionStep.Boot), answers false. Every asks row names its own node (node_kind ask,
+// Every asks row names its own node (node_kind ask,
 // node_address its id), which graph_nodes holds, and that node states the answer state the row
 // holds - open where it states none, as every read of a marked ask lays the node over the row
 // (api's askNodeStateOf) - the words of an answered ask's answer, and a resolved ask's resolution.
@@ -34,15 +32,6 @@ import (
 func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	// kept for one release: decisions-step
-	owed, err := graphcensus.AsksOwed(ctx, database)
-	if err != nil {
-		t.Fatalf("ask graphcensus.AsksOwed over the seeded database: %v", err)
-	}
-	if owed {
-		t.Error("graphcensus.AsksOwed answers true over the seeded database, so a server's boot runs the asks backfill before it serves")
-	}
-
 	var followerRows, followersUnnamed int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*), count(*) filter (
@@ -250,45 +239,6 @@ func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 	}
 }
 
-// assertSettleRefusesAnUnmarkedAsk holds the seed's settle step (settleOwedWork) to refusing a data
-// set on which a server's boot would run the asks backfill. It runs the step once on run's database
-// as the seed left it, where it passes, then clears the node columns of one ask, as a writer of the
-// seed that left an ask without its node would leave it, runs it again and puts the columns back:
-// the step must have refused, and named the probe it asked (graphcensus.AsksOwed). The database is
-// run's own, which the seed's own run of the step settled, so the step's other writes find nothing
-// left to write: the document_search fill reads its record done (store.FillDocumentSearch), and
-// the search table's drain finds its queue empty, since 20261201082432's trigger on asks names no
-// node column.
-//
-// kept for one release: decisions-step
-func assertSettleRefusesAnUnmarkedAsk(t *testing.T, run *seedRun) {
-	t.Helper()
-	ctx := context.Background()
-	if err := run.settleOwedWork(ctx); err != nil {
-		t.Fatalf("the settle step refuses the data set the seed left: %v", err)
-	}
-	var cleared string
-	if err := run.database.Pool.QueryRow(ctx, `
-		update asks set node_kind = null, node_address = null
-		where id = (select id from asks order by id limit 1)
-		returning id::text
-	`).Scan(&cleared); err != nil {
-		t.Fatalf("clear the node columns of one ask: %v", err)
-	}
-	err := run.settleOwedWork(ctx)
-	if _, restored := run.database.Pool.Exec(ctx, `update asks set node_kind = $2, node_address = id::text where id = $1::uuid`,
-		cleared, graphstore.KindAsk); restored != nil {
-		t.Fatalf("put back the node columns of ask %s: %v", cleared, restored)
-	}
-	if err == nil {
-		t.Fatalf("the settle step passed a data set whose ask %s names no node", cleared)
-	}
-	if !strings.Contains(err.Error(), "graphcensus.AsksOwed") {
-		t.Errorf("the settle step refused the data set whose ask %s names no node without naming graphcensus.AsksOwed: %v",
-			cleared, err)
-	}
-}
-
 // assertSettleRefusesAnAskTheRepairOwes holds the seed's settle step (settleOwedWork) to refusing a
 // data set holding an issue whose asks a server's repair would withdraw or restore
 // (api.RepairIssueAsks). It runs the step once on run's database as the seed left it, where it
@@ -298,7 +248,7 @@ func assertSettleRefusesAnUnmarkedAsk(t *testing.T, run *seedRun) {
 // (api.IssueAsksOwed). A change writes only the columns that probe reads - an ask's state and
 // resolution, an issue's closed_at - on which no trigger owes an index, a grammar pass or a search
 // table row, so no check the step makes before that probe refuses first. The database is run's
-// own, which the seed's own run of the step settled, as assertSettleRefusesAnUnmarkedAsk's is.
+// own, which the seed's own run of the step settled.
 func assertSettleRefusesAnAskTheRepairOwes(t *testing.T, run *seedRun) {
 	t.Helper()
 	ctx := context.Background()

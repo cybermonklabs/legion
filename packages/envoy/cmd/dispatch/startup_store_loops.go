@@ -2,10 +2,8 @@ package main
 
 import (
 	"log/slog"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -19,7 +17,7 @@ const textTreeFillDeferredLine = "dispatch: the display tree fill is deferred; t
 
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
-	boot, decisionStep, appCtx := startup.boot, startup.decisionStep, startup.appCtx
+	boot, appCtx := startup.boot, startup.appCtx
 	listenerHub, wakes, leases := startup.listenerHub, startup.wakes, startup.leases
 	schemaWake := wakes.schema
 	excerptsWake, editNoticesWake := wakes.excerpts, wakes.editNotices
@@ -239,27 +237,8 @@ func (startup *startupState) startStoreLoops() {
 	// would otherwise drain none of it, and a document's row is settled only by this build's own index.
 	// Timer that stays.
 	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)
-	// The decisions step's tick, for as long as the process runs: the backfill while a row the
-	// release before wrote stands unmarked, the catch-up of what a process of another build
-	// writes while one lives, and, once the fleet is this one build, the restore of the answered
-	// asks that left their specs and the conversion of every decisions document.
-	// kept for one release: decisions-step
-	if !boot.HoldDecisionsStep {
-		// Timer that stays.
-		go decisionStep.Run(ctx, decisionsStepInterval(boot))
-	}
 	// The asks a process older than the withdrawal leaves on an issue it closes or
 	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.
 	// Timer that stays.
 	go api.RunIssueAskRepair(ctx, appCtx.APIDeps(), issueAskRepairLeases)
-}
-
-// decisionsStepInterval is the pause startStoreLoops gives the decisions step between ticks:
-// BlockIndexReconcileInterval in production, overridden only by a positive test setting.
-// kept for one release: decisions-step
-func decisionsStepInterval(boot bootConfig) time.Duration {
-	if boot.DecisionsStepInterval > 0 {
-		return boot.DecisionsStepInterval
-	}
-	return docs.BlockIndexReconcileInterval
 }

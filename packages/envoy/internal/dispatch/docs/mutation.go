@@ -61,13 +61,6 @@ type versionWrite struct {
 	// as the reopen's own move does (moveApprovalAsk, which takes those versions to hold that
 	// editor's text, since no stored version says whose text each added).
 	keptEditor *model.Actor
-	// steps names the phases of the decisions step whose own write this version is (restoreCase,
-	// conversionCase): set by the step's own version write (issueRestore.writeVersion), which
-	// hands them to snapshotVersion and which no route reaches, and zero for every other version,
-	// which the restore's and the conversion's carry cases do not reach.
-	//
-	// kept for one release: decisions-step
-	steps decisionStepCases
 }
 
 // mergeInto copies src into *dst, allocating *dst if it is nil and src holds anything; a nil or
@@ -100,7 +93,7 @@ type capRebuildKind uint8
 
 const (
 	// capRebuildNone is every other write - a mark, an ask's lifecycle, a margin record - which the
-	// decode cap refuses, unless it is the decisions step's own write (liveOperation.decisionsStep).
+	// decode cap refuses.
 	capRebuildNone capRebuildKind = iota
 	// capRebuildUpload is ReplaceText's write.
 	capRebuildUpload
@@ -130,11 +123,6 @@ type liveOperation struct {
 	// document instead of being refused for the live state it leaves past the decode cap
 	// (liveWriteOptions.capRebuild, rebuildUpload): an upload (ReplaceText) or an edit's batch.
 	capRebuild capRebuildKind
-	// decisionsStep gives only issueRestore's own writes the upload's rebuild permission
-	// (applyDecisionsStep), never an ordinary live write, whatever actor it names.
-	//
-	// kept for one release: decisions-step
-	decisionsStep bool
 	// logger is the logger of the service that opened the operation (Service.logger), which a
 	// panic of its change is logged to (recoverMutation).
 	logger *slog.Logger
@@ -214,25 +202,23 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 // write's read point holds ahead of its own (Ledger.flushThrough), appends the update, refuses a
 // write whose room failed before that append, keeps the rendering on the transaction's write for a
 // version it writes later, and refreshes the document's anchors against the tree in the same
-// transaction (writeVersionTx). An upload or an edit (liveOperation.capRebuild), or a write of the
-// decisions step (applyDecisionsStep), whose live state refuseUndecodable refuses is stored as a
-// fresh history in place of the append, unless a room of the document may be open (rebuildUpload).
-// Only once all of that is done is op recorded, so a refusal anywhere in it leaves abandon to drop
-// the fork and the rendering. rendering is recorded beside the update, index for index
-// (liveWrite.renderings), so the two cannot fall out of step: it is what the room's commit note
-// may take in place of rendering the room after the update (publishedRendering), the zero value
-// for a fork read cold and for a margin write.
+// transaction (writeVersionTx). An upload or an edit (liveOperation.capRebuild) whose live state
+// refuseUndecodable refuses is stored as a fresh history in place of the append, unless a room of
+// the document may be open (rebuildUpload). Only once all of that is done is op recorded, so a
+// refusal anywhere in it leaves abandon to drop the fork and the rendering. rendering is recorded
+// beside the update, index for index (liveWrite.renderings), so the two cannot fall out of step:
+// it is what the room's commit note may take in place of rendering the room after the update
+// (publishedRendering), the zero value for a fork read cold and for a margin write.
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered renderedTree, contentChanged bool, rendering publishedRendering) error {
 	// Every write is refused when the live state it leaves could not be decoded, the one check
-	// that decodes a whole second copy of the document, except an upload, an edit or the decisions
-	// step's own write, which rebuilds where nothing may hold its room (rebuildUpload) or is refused.
+	// that decodes a whole second copy of the document, except an upload or an edit, which rebuilds
+	// where nothing may hold its room (rebuildUpload) or is refused.
 	// The caller has let go of whatever tree it held from before the change, so the decode runs
 	// beside the fork and the tree the change left, not a third tree (LEGION-504).
 	var update []byte
 	var version persistence.Version
 	if refusal := refuseUndecodable(op.fork); refusal != nil {
-		// kept for one release: decisions-step
-		if op.capRebuild == capRebuildNone && !op.decisionsStep {
+		if op.capRebuild == capRebuildNone {
 			return refusal
 		}
 		var err error
@@ -299,8 +285,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 //     upload may hold (refuseGrowth) or that leaves a live state ygo could not decode
 //     (refuseUndecodable), before anything is appended. An upload or an edit past the decode cap is
 //     stored as a rebuilt history where no room of the document may be open
-//     (liveWriteOptions.capRebuild, rebuildUpload), as the decisions step's own writes are
-//     (applyDecisionsStep).
+//     (liveWriteOptions.capRebuild, rebuildUpload).
 //     applyLive takes every measure of the growth weigh; a margin record, which leaves the
 //     rendering and the anchor marks as they were, is weighed by the margin bound alone
 //     (applyMargin).
@@ -356,10 +341,6 @@ type liveWriteOptions struct {
 	// rebuildUpload): a whole replacement of the document (ReplaceText) or an edit's batch
 	// (batchWrite.options). capRebuildNone for every other write.
 	capRebuild capRebuildKind
-	// decisionsStep gives the decisions step's own writes the upload's rebuild (applyDecisionsStep).
-	//
-	// kept for one release: decisions-step
-	decisionsStep bool
 	// refuse, where set, is the edit batch that judges the text the operation stores as an upload
 	// of that text is judged (batchWrite.judgeStored). An edit batch sets it: a replace's own
 	// checks read back the blocks it changed for their shape alone, and an insert's compare fresh
@@ -370,9 +351,9 @@ type liveWriteOptions struct {
 
 // applyLiveOperation is applyLive's body, run by every write applyLive runs, by an upload
 // (ReplaceText) and an edit batch (ApplyOps), the writes that render the tree they are about to
-// write before they write it (liveWriteOptions.rendered), and by the decisions step's own writes
-// (applyDecisionsStep). A warm operation hands the room's commit note the markdown, offsets
-// and layout of the same render (publishedRendering), so a write that renders its tree records the
+// write before they write it (liveWriteOptions.rendered). A warm operation hands the room's commit
+// note the markdown, offsets and layout of the same render (publishedRendering), so a write that
+// renders its tree records the
 // layout too (renderTreeWithLayout). A write that put another tree in the fork - an upload that
 // marked its replacement with the anchors it carried over - renders the fork here, as every other
 // write does.
@@ -383,8 +364,6 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	}
 	defer op.abandon()
 	op.capRebuild = opts.capRebuild
-	// kept for one release: decisions-step
-	op.decisionsStep = opts.decisionsStep
 	fork, write := op.fork, op.write
 	// The tree the operation starts from. One outside the Proof schema - the reader refuses it, or
 	// only the renderer does - is the document's own refusal (OutsideSchemaError), which every
@@ -1622,9 +1601,9 @@ func (e *ErrAnsweredAskKept) Error() string {
 // leaves: one that still holds a block under that id, as another type, is a write that retyped the
 // block, and the refusal says so. standing narrows it to the asks whose block the document's block
 // index holds as an ask block, as it narrows a person's removals (answerDroppedAnsweredAsks), for a
-// write that replaces the document whole: an answered ask whose block a person removed earlier, or
-// one the decisions step's restore still owes, is no block this write drops. The asks are read
-// with their document's address, in the one statement, so the refusal names each ask's node and
+// write that replaces the document whole: an answered ask whose block a person removed earlier is
+// no block this write drops. The asks are read with their document's address, in the one
+// statement, so the refusal names each ask's node and
 // its block's address and quotes its question.
 func refuseDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID string, after *pmdoc.Node, lost func(blockID string) bool, standing bool) error {
 	rows, err := q.Query(ctx, `
@@ -2196,7 +2175,7 @@ func (s *Service) JoinWrite(ctx context.Context, artifactID string) error {
 // (RetireDocument), read under the owner's lock the version write takes, is given no version: the
 // write is refused with a RetiredDocumentError (retiredWriteRefusal).
 func (s *Service) SnapshotVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error) {
-	return s.snapshotVersion(ctx, artifactID, actor, false, decisionStepCases{})
+	return s.snapshotVersion(ctx, artifactID, actor, false)
 }
 
 // SettleVersion is SnapshotVersion written as the document's settlement writes its version
@@ -2234,15 +2213,11 @@ func (s *Service) SnapshotVersion(ctx context.Context, artifactID string, actor 
 // stamp, the ask blocks' repairs and the document's pending-settlement row, with the editor a
 // closed issue keeps past it (clearSettlementPending).
 func (s *Service) SettleVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error) {
-	return s.snapshotVersion(ctx, artifactID, actor, true, decisionStepCases{})
+	return s.snapshotVersion(ctx, artifactID, actor, true)
 }
 
-// snapshotVersion is SnapshotVersion, and SettleVersion where settles is set. steps names the
-// phases of the decisions step whose own write the version is (versionWrite.steps): the step's own
-// version write passes them (issueRestore.writeVersion), and every other caller the zero value.
-// Where it writes no version, because the latest version holds the live document, it answers the
-// rendering of the live document it compared with that version (VersionResult.held).
-func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor model.Actor, settles bool, steps decisionStepCases) (VersionResult, error) {
+// snapshotVersion is SnapshotVersion, and SettleVersion where settles is set.
+func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor model.Actor, settles bool) (VersionResult, error) {
 	ctx = commentMarkOperation(ctx)
 	tx, joined := txFromContext(ctx)
 	if !joined {
@@ -2257,7 +2232,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 		return VersionResult{}, err
 	}
 	if latest.holds(rendered.markdown) {
-		return VersionResult{Version: latest.Version, held: rendered}, nil // kept for one release: decisions-step
+		return VersionResult{Version: latest.Version}, nil
 	}
 	// A latest version another renderer version wrote holds that renderer's spelling of the
 	// document: during a release two builds serve one database, and a renderer change
@@ -2275,7 +2250,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 			return VersionResult{}, err
 		}
 		if !changed && readsAs(latest.markdown, rendered.markdown) {
-			return VersionResult{Version: latest.Version, held: rendered}, nil // kept for one release: decisions-step
+			return VersionResult{Version: latest.Version}, nil
 		}
 	}
 	mergeAuthor(capture.authors, actor)
@@ -2306,7 +2281,6 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 		authors:          actorSlice(capture.authors),
 		capture:          &capture,
 		docUpdateVersion: rendered.head,
-		steps:            steps, // kept for one release: decisions-step
 		closedIssue:      closedIssue,
 		settlement:       settles,
 	})
@@ -3548,7 +3522,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 		// approved text again or every difference from it is one of the carry cases
 		// (carryVerdict). It runs after the move, so an open request already names this version
 		// when the carry answers it in the approver's name.
-		if err := s.carryApproval(ctx, tx, artifactID, version, rendered, spec.steps, eventSink(ctx)); err != nil {
+		if err := s.carryApproval(ctx, tx, artifactID, version, rendered, eventSink(ctx)); err != nil {
 			return versionWriteResult{}, err
 		}
 	}

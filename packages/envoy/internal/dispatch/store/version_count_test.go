@@ -621,8 +621,8 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 		})
 	}
 
-	// The boot fill meets a write of two files with no row that writes the later id first, as the
-	// decisions step's conversion writes two documents in one transaction: the write inserts
+	// The boot fill meets a write of two files with no row that writes the later id first, as an
+	// earlier release's decisions document conversion did in one transaction: the write inserts
 	// version 2 of the later file, its trigger holding that file's row; the fill's insert stores
 	// the earlier file's row and waits on the later one's; the write then inserts version 2 of
 	// the earlier file, and its trigger waits on the fill's row. Each waits on the other, and

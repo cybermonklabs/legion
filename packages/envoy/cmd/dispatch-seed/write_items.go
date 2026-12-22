@@ -55,11 +55,8 @@ const askQuestionBlock = "b1"
 //
 // Each asks row and each ask_followers row names its ask's node (node_kind and node_address), as
 // the server's create and follow mark theirs (api's createAskFor, asks' queueFollow), and the node
-// states what the row projects (askStoreWrite, writeFollowerNodes) before the row is written. A
-// row that named no node is one the decisions step's first phase states and marks before a server
-// serves (graphcensus.BackfillAsks, wherever graphcensus.AsksOwed answers true): over a seed at
-// production's tenfold that boot did not end in 90 minutes. settleOwedWork refuses a data set that
-// still owes it (checkNoAsksOwed).
+// states what the row projects (askStoreWrite, writeFollowerNodes) before the row is written, so
+// `backfill-graph-store` finds no row of the seed to state.
 func (r *seedRun) writeAsks(ctx context.Context) error {
 	seqs := r.askEventSeqs()
 	// An ask costs a part index as a comment costs a block index, so the asks go in the smaller
@@ -309,7 +306,8 @@ func (r *seedRun) drawAnchor(documentIndex int, tableRow bool) *string {
 // document's address is past the store's bound, which no seeded address is. An ask the seed writes
 // answered or resolved, and whose row names its node, is stated beside that as the one writer of
 // an answer state states the answer state a marked row holds (asks.Settle), through the builder
-// the boot step's backfill states a row's answer state with (asks.AnswerFacts): its answer state,
+// the asks backfill (backfill-graph-store) states a row's answer state with (asks.AnswerFacts):
+// its answer state,
 // the answer's words, selection and time and the person who gave it, or the resolution. That
 // answer and that resolution are the seed's person's at the ask's own time (drawAsk,
 // seedAskAnswer), so each is stated by that person then.
@@ -317,14 +315,10 @@ func (r *seedRun) drawAnchor(documentIndex int, tableRow bool) *string {
 // All of it is stated under the ask's opening event (askOpenedEventID), which the batch copies
 // after its rows, as the server's own writers name the event that recorded what they state: the
 // create states the ask's node and facts under its ask.opened (api's openAsk, through
-// graphstore.QueueCaused), and the boot step's backfill states a row's create facts under its
-// ask.opened and its answer state under the newest event that wrote it (graphcensus.BackfillAsks'
-// writeAskBatch), which for a seeded ask is its opening: the seed writes no other event of an ask
-// it writes answered or resolved. The decisions step's catch-up (docs.DecisionStep: caughtUpRead,
-// applyCaughtUpEvent) settles an ask to the state each of its events records where no tuple of its
-// node names that event as its source_event, unless the node's newest answer_state names a newer
-// one. An ask.opened records the ask open, so facts at the sentinel would have a server's first
-// tick reopen every ask the seed writes answered or resolved.
+// graphstore.QueueCaused), and the graph backfill states a row's create facts under its
+// ask.opened and its answer state under the newest event that wrote it (graphcensus' writeAskBatch),
+// which for a seeded ask is its opening: the seed writes no other event of an ask it writes
+// answered or resolved.
 //
 // The person who asked and the person who answered are one node, the seed's author's, which every
 // batch writes again: it goes among the batch's nodes once, under the opening event of the first
@@ -422,9 +416,9 @@ func (r *seedRun) askOwner(ask askPlan) *store.Owner {
 // node of the store from the write that adds it (asks.Follow), and the batch's copy of the
 // follower rows reaches no asks.Follow: so the batch writes each follower's node and the relation
 // its row projects before that copy, at the sentinel, as graphcensus' follower pass states a row
-// it finds no event for (backfillAskFollowers): the seed writes no follower event, which is all
-// the decisions step's catch-up reads of a follower (applyCaughtUpEvent). A follower an earlier
-// batch wrote is written again, so each node restates its session (graphstore.Node's Restates):
+// it finds no event for (backfillAskFollowers): the seed writes no follower event. A follower an
+// earlier batch wrote is written again, so each node restates its session (graphstore.Node's
+// Restates):
 // the seed owns no session's state or visibility, so a node written again keeps the ones the store
 // holds, and a node the store does not hold yet is made as graphstore.SessionNode states it.
 // Without it a seeded ask's followed_by edges would answer no node in any read, and the census

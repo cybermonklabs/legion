@@ -354,7 +354,7 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 // (parseStoredTypedAttributeValue), a count outside 1..contracts.MinutesAttributeMax among them
 // (`0m`, `12000m`), and so does a plain count outside it (duration="12000"), which a document holds
 // once a write left such a count unchanged: the parse (Parse, ParseRendering,
-// ParseRenderingWithBlockIDs, ParseWithSourceStarts, RenderingOutline), a version's source
+// ParseRenderingWithBlockIDs, ParseWithSourceStarts), a version's source
 // (VersionSource), whose listed value travels as the JSON number, the display read, Yjs, seeded
 // with the document that holds it (UpdateHolding), and the read-back that renders it again and
 // compares (RenderingOf, readsAsRendering, FragmentReadsAs), which renders the plain count. An edit
@@ -419,9 +419,6 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 			} {
 				tree, err := read()
 				holds(name+" of "+markdown, tree, err)
-			}
-			if outline, err := RenderingOutline(markdown); err != nil || len(outline.TypedBlocks) != 1 {
-				t.Errorf("RenderingOutline of %q = %+v, %v; want its one typed block", markdown, outline, err)
 			}
 			listed, err := VersionSource(markdown)
 			if err != nil || len(listed) == 0 || listed[0].Typed == nil || len(listed[0].Typed.Attributes) != 1 {
