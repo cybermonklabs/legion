@@ -81,21 +81,12 @@ def opt_in_tests(directory):
         return selection["run"], selection["skip"]
 
     rules = []
-    markers = {id(node) for node in ast.walk(tree)
-               if isinstance(node, ast.Constant) and node.value == "ci-excluded"}
-    if not markers:
-        return {}
     for statement in tree.body:
         call = statement.value if isinstance(statement, ast.Expr) else None
         if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id in TEST_RULES):
             continue
         rule = {arg.arg: arg.value for arg in call.keywords}
-        tags = rule.get("tags", ast.List(elts=[]))
-        # Follow a shared tags constant as well as a list on the rule itself.
-        while isinstance(tags, ast.Name):
-            tags = bindings.get(tags.id, ast.List(elts=[]))
-        used = markers.intersection(id(node) for node in ast.walk(tags))
-        if used:
+        if "tags" in rule and "ci-excluded" in value(rule["tags"]):
             run, skip = flags(rule)
             if not re.fullmatch(r"\^\((?:Test|Fuzz|Example)\w*(?:\|(?:Test|Fuzz|Example)\w*)*\)\$", run):
                 raise ValueError(f"{value(rule['name'])} has no explicit list of opt-in tests")
@@ -103,7 +94,7 @@ def opt_in_tests(directory):
         else:
             rules.append((None, rule, None))
     if not any(label for label, _, _ in rules):
-        raise ValueError("cannot read ci-excluded Go targets")
+        return {}
 
     def selected(name, run, skip):
         return (not run or re.search(run, name)) and (not skip or not re.search(skip, name))
@@ -118,15 +109,16 @@ def opt_in_tests(directory):
 
 
 def judge(log, module, tests):
-    done, reasons, opt_ins, checked = {}, {}, {}, set()
-    failed = False
+    reasons, opt_ins, checked = {}, {}, {}
+    details, opted_results, forwarded_failures = [], {}, set()
     with tempfile.TemporaryDirectory() as work:
         report = Path(work) / "checked.jsonl"
         with report.open("w") as out, log.open() as events:
             for line in events:
                 event = json.loads(line)
                 package, name, action = event.get("Package", ""), event.get("Test"), event.get("Action")
-                failed |= action == "fail"
+                if action == "fail" and not name:
+                    forwarded_failures.add(package)
                 if not name:
                     out.write(line)
                     continue
@@ -138,16 +130,26 @@ def judge(log, module, tests):
                     opt_ins[package] = opt_in_tests(Path("packages/envoy" + relative))
                 target = opt_ins[package].get(name.split("/", 1)[0])
                 key = package, name
-                if action == "output" and (reason := SKIP_REASON.fullmatch(event["Output"].strip())):
+                if action == "run":
+                    reasons.pop(key, None)
+                elif action == "output" and (reason := SKIP_REASON.fullmatch(event["Output"].strip())):
                     reasons[key] = reason[1]
-                if action in ("pass", "skip", "fail") and (key not in done or action != "pass"):
-                    done[key] = (action, target)
+                elif action == "skip":
+                    details.append({"package": package, "test": name, "target": target, "action": action,
+                                    "reason": reasons.pop(key, "Go did not report a skip reason")})
+                elif target and "/" not in name and action in ("pass", "fail"):
+                    opted_results[key] = {"package": package, "test": name, "target": target, "action": action,
+                                          "reason": ""}
                 if target is None:
-                    checked.add(package)
+                    outcomes = checked.setdefault(package, set())
+                    if action in ("pass", "skip", "fail"):
+                        outcomes.add(action)
+                    if action == "fail":
+                        forwarded_failures.add(package)
                     out.write(line)
 
-        rejected = set()
-        status = int(failed)
+        rejected, unverified = set(), set()
+        status = 0
         for package in sorted(checked):
             pattern = "|".join(name for name in tests if name not in opt_ins[package])
             if not pattern:
@@ -163,21 +165,24 @@ def judge(log, module, tests):
             prefix = f"SKIP {package} "
             unexpected = {(package, line.removeprefix(prefix)) for line in result.stdout.splitlines()
                           if line.startswith(prefix)}
-            if result.returncode != 0 and not unexpected:
-                # A fully skipped package cannot pass the shared checker; distinguish that from
-                # a report the checker could not read or bind to the selection.
-                results = {key: action for key, (action, target) in done.items() if key[0] == package and not target}
-                if results and set(results.values()) == {"skip"} and "holds no test of" in result.stderr:
-                    unexpected = set(results)
-                else:
+            expected = int(bool(unexpected) or package in forwarded_failures)
+            if result.returncode == expected and f"database_skips={len(unexpected)}" in result.stdout.splitlines():
+                rejected.update(unexpected)
+            else:
+                unverified.add(package)
+                # The shared checker cannot prove a pass if no test ran to completion.
+                # A complete skip-only report is not an unreadable report or stale allowance.
+                no_evidence = (result.returncode == 1 and checked[package] == {"skip"}
+                               and f"holds no test of {package} that passed or failed" in result.stderr)
+                if not no_evidence:
                     status = 1
-            rejected.update(unexpected)
 
-    details = [{"package": package, "test": name, "target": target, "action": action,
-                "rejected": (package, name) in rejected,
-                "reason": reasons.get((package, name), "Go did not report a skip reason")}
-               for (package, name), (action, target) in sorted(done.items())
-               if action == "skip" or (target and "/" not in name)]
+    skipped = {(row["package"], row["test"]) for row in details}
+    details.extend(row for key, row in opted_results.items() if key not in skipped)
+    for row in details:
+        key = row["package"], row["test"]
+        row["rejected"] = key in rejected
+        row["unverified"] = row["target"] is None and row["package"] in unverified
     return {"status": status, "tests": details}
 
 

@@ -147,6 +147,8 @@ Their top-level skips still make the verdict skip, but do not enter the database
 The client prints each checked skip and its reason.
 An allowed skip does not change a passing verdict.
 An unexpected test or subtest skip makes the verdict skip, even when Go reported its parent test as passing.
+If every checked test in a package skipped, the checker cannot prove a pass.
+The client prints `UNVERIFIED SKIP` for those tests and returns the skip verdict if nothing else failed.
 The Job records these decisions in `run.json` under `database_skip_checks` and saves the checker output in the step's stderr log.
 A failing or missing named test, a nonzero Go exit, or a checker error makes the verdict fail.
 Otherwise a skip verdict names the tests and subtests that caused it: `VERDICT skip tests=<comma-separated names>`.

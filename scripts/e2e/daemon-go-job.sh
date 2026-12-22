@@ -516,13 +516,17 @@ while IFS=$'\t' read -r number name count; do
   subtest_skips["$number:$name"]=$count
 done < <(jq -r '.skipped_subtests[]? | [.step, .test, .count] | @tsv' "$out/run.json")
 if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then result=1; fi
-declare -A checked_envoy_steps=()
+declare -A checked_envoy_steps=() envoy_skips=()
 checks=$(jq -ce --slurpfile steps <(printf '%s' "$step_json") '
   . as $run |
   [$steps[0] | to_entries[] | select(.value.dir == "packages/envoy") |
-    .key as $index | $run.database_skip_checks[$index] |
-    if ((.status == 0 or .status == 1) and (.tests | type == "array")) then . + {step: ($index + 1)}
-    else error("no database skip verdict for Envoy step \($index + 1)") end]' "$out/run.json") || exit 3
+    (.key + 1) as $step | $run.database_skip_checks[.key] as $check |
+    if (($check.status == 0 or $check.status == 1) and ($check.tests | type == "array") | not) then
+      error("no database skip verdict for Envoy step \($step)")
+    elif any($run.skipped_subtests[]? | select(.step == $step); . as $count |
+      ([$check.tests[] | select(.action == "skip" and (.test | startswith($count.test + "/")))] | length) != $count.count)
+      then error("no complete Envoy subtest skip detail for step \($step)")
+    else $check + {step: $step} end]' "$out/run.json") || exit 3
 while IFS=$'\t' read -r check_code number; do
   [ -n "$number" ] || continue
   checked_envoy_steps["$number"]=1
@@ -536,8 +540,12 @@ jq -r '.[] | .tests[] | if .target then
   "NOT RUN BY CI \(.test) (opt-in target \(.target))" +
   (if .action == "skip" then ": \(.reason)" else "" end)
   elif .rejected then "SKIP \(.test) packages=\(.package): \(.reason)"
+  elif .unverified then "UNVERIFIED SKIP \(.test) packages=\(.package): \(.reason)"
   else "ALLOWED SKIP \(.test) packages=\(.package): \(.reason)" end' <<<"$checks"
-mapfile -t skipped < <(jq -r '[.[] | .tests[] | select(.rejected or
+while IFS=$'\t' read -r number name; do
+  envoy_skips["$number:$name"]=1
+done < <(jq -r '.[] | .step as $step | .tests[] | select(.action == "skip") | [$step, .test] | @tsv' <<<"$checks")
+mapfile -t skipped < <(jq -r '[.[] | .tests[] | select(.rejected or .unverified or
   (.target != null and .action == "skip" and (.test | contains("/") | not))) | .test] | unique[]' <<<"$checks")
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
@@ -546,7 +554,12 @@ while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   printf 'RESULT %s %s packages=%s skipped_subtests=%s\n' "$name" "${job_verdict,,}" "$packages" "${subtest_skips[$subtest_key]:-0}"
   case "$job_verdict" in
     PASS) ;;
-    SKIP) [[ ${checked_envoy_steps[$number]:-} || " ${skipped[*]} " == *" $name "* ]] || skipped+=("$name") ;;
+    SKIP)
+      if [[ ${checked_envoy_steps[$number]:-} ]]; then
+        [[ ${envoy_skips[$subtest_key]:-} ]] || { echo "step $number: no Envoy skip detail for $name" >&2; exit 3; }
+      elif [[ " ${skipped[*]} " != *" $name "* ]]; then
+        skipped+=("$name")
+      fi ;;
     *) result=1 ;;
   esac
 done < "$work/verdict.tsv"
