@@ -3327,33 +3327,49 @@ test("an input method's Escape in the title's editor leaves the actions group op
 
 // The rule's question on the new page's header (INFRA-4731): the header draws what the dry run of a
 // status write answers, so a write the rule would refuse never leaves the status pending with
-// nothing on the screen and every later pick refused as one too many.
+// nothing on the screen and every later pick refused as one too many. Only a close can be refused
+// (a closed issue has no open issue below it), so the header checks a close of an issue with an
+// open child, and sends every other status at once.
 
-/** The issue under a parent, so the rule judges each write of its status. */
-const issueUnderAParent: IssueDetails = { ...issue, parent: "CORE-9" };
+/** The issue with an open child, so the rule judges its close. */
+const issueWithOpenChild: IssueDetails = {
+  ...issue,
+  children: [
+    {
+      active_at: "2026-09-09T00:00:00Z",
+      blockers: [],
+      external_links: [],
+      key: "CORE-2",
+      status: "todo",
+      subtree_done: 0,
+      subtree_total: 1,
+      title: "Open child",
+    },
+  ],
+  progress: { tasks: null, children: { done: 0, total: 1 } },
+};
 
-test("a status pick the rule would refuse asks the question, and Keep as it is puts the status back for the next pick", async () => {
+test("a close the rule would refuse asks the question, Keep as it is writes nothing, and a pick of another status goes with no dry run", async () => {
   const user = userEvent.setup();
-  const restore = stubHeader(issueUnderAParent);
+  const restore = stubHeader(issueWithOpenChild);
   const statusChanges = answerStatusChanges().mockImplementation(async (_key, input) => {
     // Each choice's own dry run is held: the question is about to be closed unanswered.
     if (input.include_children === true || input.unlink_children === true) {
       return new Promise<StatusChangeAnswer>(() => {});
     }
-    if (input.status === "in_progress") throw fixtureRefusal("conflict");
-    return fixtureAnswer("dry-run");
+    throw fixtureRefusal("conflict");
   });
   const patchIssue = answerIssuePatches().mockResolvedValue({
-    ...issueUnderAParent,
+    ...issueWithOpenChild,
     status: "backlog",
   });
   const view = renderHeader();
 
   try {
     const status = await screen.findByRole("combobox", { name: "Status" });
-    await user.selectOptions(status, "in_progress");
-    const question = await screen.findByRole("dialog", { name: "Move CORE-1 to In progress?" });
-    expect(status).toHaveValue("in_progress");
+    await openIssueActions();
+    await user.click(screen.getByRole("button", { name: "Close issue" }));
+    const question = await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" });
     expect(patchIssue).not.toHaveBeenCalled();
 
     await user.click(within(question).getByRole("button", { name: "Keep as it is" }));
@@ -3361,16 +3377,13 @@ test("a status pick the rule would refuse asks the question, and Keep as it is p
     expect(status).toHaveValue("todo");
     expect(patchIssue).not.toHaveBeenCalled();
 
-    // The next pick is taken: its dry run asks nothing, and its PATCH goes.
+    // A pick of another status is one the rule cannot refuse: its PATCH goes, with no dry run.
+    const checked = statusChanges.mock.calls.length;
     await user.selectOptions(status, "backlog");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
     );
-    expect(statusChanges).toHaveBeenCalledWith(
-      "CORE-1",
-      { dry_run: true, status: "backlog" },
-      expect.anything()
-    );
+    expect(statusChanges.mock.calls.slice(checked)).toEqual([]);
   } finally {
     view.unmount();
     patchIssue.mockRestore();
@@ -3378,9 +3391,9 @@ test("a status pick the rule would refuse asks the question, and Keep as it is p
   }
 });
 
-test("a status pick whose dry run is refused for another reason says why, and the status goes back", async () => {
+test("a close whose dry run is refused for another reason says why, and the status stays", async () => {
   const user = userEvent.setup();
-  const restore = stubHeader(issueUnderAParent);
+  const restore = stubHeader(issueWithOpenChild);
   const refusal = fixtureRefusal("stale");
   answerStatusChanges().mockRejectedValue(refusal);
   const patchIssue = answerIssuePatches();
@@ -3388,7 +3401,8 @@ test("a status pick whose dry run is refused for another reason says why, and th
 
   try {
     const status = await screen.findByRole("combobox", { name: "Status" });
-    await user.selectOptions(status, "in_progress");
+    await openIssueActions();
+    await user.click(screen.getByRole("button", { name: "Close issue" }));
     expect(
       await screen.findByText(`Couldn't change the status of CORE-1 — ${refusal.message}`)
     ).toHaveAttribute("role", "alert");
@@ -3402,26 +3416,26 @@ test("a status pick whose dry run is refused for another reason says why, and th
 });
 
 // The page takes a pick while an earlier one is out (its select is never disabled), and writes
-// each in the order they came. A pick of an issue under a parent sends the rule's dry run first:
-// a second pick made while that dry run is out shows at once and goes once the first has made its
-// write, as a pick made while a write is out waits behind it in the issue's line.
-test("a second status pick while the first one's dry run is out shows at once, and both are written in order", async () => {
+// each in the order they came. A close of an issue with an open child sends the rule's dry run
+// first: a pick made while that dry run is out shows at once and goes once the close has made its
+// write, as a pick made while a write is out waits behind it in the issue's line. The pick is of
+// a status the rule cannot refuse, so it sends no dry run of its own.
+test("a status pick while a close's dry run is out shows at once, and both are written in order", async () => {
   const user = userEvent.setup();
-  const restore = stubHeader(issueUnderAParent);
+  const restore = stubHeader(issueWithOpenChild);
   const firstCheck = Promise.withResolvers<StatusChangeAnswer>();
-  const statusChanges = answerStatusChanges().mockImplementation(async (_key, input) =>
-    input.status === "testing" ? firstCheck.promise : fixtureAnswer("dry-run")
-  );
+  const statusChanges = answerStatusChanges().mockImplementation(() => firstCheck.promise);
   const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) => ({
-    ...issueUnderAParent,
-    status: input.status ?? issueUnderAParent.status,
+    ...issueWithOpenChild,
+    status: input.status ?? issueWithOpenChild.status,
   }));
   const view = renderHeader();
 
   try {
     const status = await screen.findByRole("combobox", { name: "Status" });
-    await user.selectOptions(status, "testing");
-    expect(status).toHaveValue("testing");
+    await openIssueActions();
+    await user.click(screen.getByRole("button", { name: "Close issue" }));
+    await waitFor(() => expect(statusChanges).toHaveBeenCalledTimes(1));
     await user.selectOptions(status, "needs_review");
     expect(status).toHaveValue("needs_review");
     expect(statusChanges).toHaveBeenCalledTimes(1);
@@ -3432,12 +3446,11 @@ test("a second status pick while the first one's dry run is out shows at once, a
     });
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(2));
     expect(patchIssue.mock.calls.map(([, input]) => input)).toEqual([
-      { status: "testing" },
+      { status: "done" },
       { status: "needs_review" },
     ]);
-    expect(statusChanges.mock.calls.map(([, input]) => input.status)).toEqual([
-      "testing",
-      "needs_review",
+    expect(statusChanges.mock.calls.map(([, input]) => input)).toEqual([
+      { dry_run: true, status: "done" },
     ]);
     await waitFor(() => expect(status).toHaveValue("needs_review"));
   } finally {
