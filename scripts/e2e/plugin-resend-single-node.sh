@@ -95,7 +95,8 @@ repo=$owner/$repo_name
 state=$work/state
 omp_home=$work/omp-home
 pg_container=$run_id-pg
-compose_project=$run_id
+# compose takes lowercase letters, digits, hyphens and underscores alone.
+compose_project=prs-sn-$(tr '[:upper:]' '[:lower:]' <<<"${run_id##*.}")
 compose_file=$root/packages/envoy/deploy/compose/single-node.compose.yml
 mkdir -p "$state" "$work/tmux" "$work/xdg" "$work/bin" "$work/github"
 chmod 0700 "$state" "$work/tmux" "$work/xdg"
@@ -315,13 +316,19 @@ claims_json() { legion_cli claims list --json --operator-token-file "$work/opera
 # each daemon's boot gate reads and its launches run. noask: b0's pair with the plugin's ask for its
 # task suppressed (the PR 1 control), pinned on the control agents. older: the released pair named by
 # --older, pinned on the older-plugin agent. Each tree is exported and its dependencies installed
-# outside the checkout, so the run writes nothing into it.
+# outside the checkout, so the run writes nothing into it; with --bin-cache the export of a commit
+# is kept there and read again by the next run (the packing reads it and writes elsewhere).
+# export_tree TREE sets src_dir.
 export_tree() {
-  local name=$1 tree=$2
-  mkdir -p "$work/src-$name"
-  git -C "$tree" archive --format=tar HEAD | tar -x -C "$work/src-$name"
-  (cd "$work/src-$name" && "${scrubbed[@]}" PATH="$realbin:/usr/bin:/bin" TMPDIR="$work/tmp" bun install --frozen-lockfile \
-    >"$evidence/logs/bun-install-$name.log" 2>&1) || fail "bun install in the export of $tree failed; see $evidence/logs/bun-install-$name.log"
+  local tree=$1 commit
+  commit=$(git -C "$tree" rev-parse HEAD)
+  src_dir=${bin_cache:-$work}/src-$commit
+  [ -f "$src_dir/.installed" ] && return 0
+  rm -rf "$src_dir" && mkdir -p "$src_dir"
+  git -C "$tree" archive --format=tar HEAD | tar -x -C "$src_dir"
+  (cd "$src_dir" && "${scrubbed[@]}" PATH="$realbin:/usr/bin:/bin" TMPDIR="$work/tmp" bun install --frozen-lockfile \
+    >"$evidence/logs/bun-install-$commit.log" 2>&1) || fail "bun install in the export of $tree failed; see $evidence/logs/bun-install-$commit.log"
+  : >"$src_dir/.installed"
 }
 install_pair() {
   local profile=$1 src=$2 pkg
@@ -355,12 +362,12 @@ make_profiles() {
   mkdir -p "$work/tmp" "$work/npm" "$work/xdg/config" "$work/xdg/data" "$work/xdg/cache"
   HOME_REAL=$HOME make_omp_home "$omp_home" >>"$evidence/logs/omp-home.log" 2>&1 || fail "make_omp_home failed"
   for profile in b0 b2 noask older; do profile_models "$profile"; done
-  export_tree b0 "$b0_tree"
-  install_pair b0 "$work/src-b0"
-  export_tree b2 "$b2_tree"
-  install_pair b2 "$work/src-b2"
+  export_tree "$b0_tree"
+  install_pair b0 "$src_dir"
   # The PR 1 control: the due timer reads no task, so the plugin never asks claims/task.
-  cp -a "$work/src-b0" "$work/src-noask"
+  cp -a "$src_dir" "$work/src-noask"
+  export_tree "$b2_tree"
+  install_pair b2 "$src_dir"
   python3 - "$work/src-noask/packages/pi-shared/src/phase-reminder.ts" <<'EOF' || fail "the no-ask control could not be planted"
 import sys
 path = sys.argv[1]
@@ -373,8 +380,10 @@ EOF
   install_pair noask "$work/src-noask"
   for pkg in pi-envoy pi-legion; do
     [ "$pkg" = pi-envoy ] && version=$older_envoy_version || version=$older_legion_version
-    (cd "$work/npm" && "${scrubbed[@]}" HOME="$work/npm" PATH="$realbin:/usr/bin:/bin" npm pack -q "@sjawhar/$pkg@$version" >/dev/null) ||
-      fail "npm pack @sjawhar/$pkg@$version failed"
+    # npm finds its node beside its own real path, not beside a link to it.
+    (cd "$work/npm" && npm_dir=$(dirname "$(readlink -f "$realbin/npm")") &&
+      "${scrubbed[@]}" HOME="$work/npm" PATH="$npm_dir:/usr/bin:/bin" "$npm_dir/npm" pack -q "@sjawhar/$pkg@$version" >>"$evidence/logs/npm-pack.log" 2>&1) ||
+      fail "npm pack @sjawhar/$pkg@$version failed; see $evidence/logs/npm-pack.log"
     mkdir -p "$work/plugins/older/$pkg"
     tar xzf "$work/npm/sjawhar-$pkg-$version.tgz" -C "$work/plugins/older/$pkg" --strip-components=1
     omp_in older plugin install "$work/plugins/older/$pkg" >>"$evidence/logs/install-older.log" 2>&1 ||
