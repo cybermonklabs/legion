@@ -160,9 +160,10 @@ const unheardPodNoticeSource = "workspace-kept-controller"
 // again, it stopped with its finished tree, it cannot until what the notice reports lifts
 // (architectCannotTake), its session refuses the notice's delivery mode, the listener's grant
 // denies the forward, or the last copy the re-hold allows was not delivered — the daemon writes its
-// words on the issue and queues a deployment alert (writeUnheardPodNotice). Two endings still tell
-// nobody: a row deleted under its lease before it ran, and a notice of an issue whose tree has no
-// architect it can reach (errNoticeUnroutable), which the daemon logs as an error.
+// words on the issue and queues a deployment alert (writeUnheardPodNotice). Three endings still
+// tell nobody: a row deleted under its lease before it ran, a notice of an issue whose tree has no
+// architect it can reach (errNoticeUnroutable), and a notice the listener refuses for the message
+// itself (messageRefused). The daemon logs the last two as errors.
 func podNotice(kind record.NoticeKind) bool {
 	switch kind {
 	case record.WorkspaceKeptNotice, record.WorkspaceTakenNotice, record.WorkspaceNoReaderNotice,
