@@ -48,7 +48,7 @@ func TestAFailedStepWithNoImplementationBeforeItRunsAgainWithItsReport(t *testin
 			seedStepsPlan(t, pool, root.Key, root.Generation, tc.steps...)
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			if tc.at == 2 {
-				stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+				stepReportsAt(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1", stepRootHead)
 			}
 			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(tc.at))
 			entry := roleEntryOf(t, pool, engine, root.Key, "checker").Entry.Entry
