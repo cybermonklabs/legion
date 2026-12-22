@@ -869,11 +869,8 @@ const messageRefusedLine = "outbox row's message refused by the listener and dro
 // nothing else would: the message is the daemon's only word on the issue for what it carries. A
 // hook prompt that ends undelivered (keptRoleMessageEnded) is named in the message on the issue
 // for its role's undelivered prompts, one held for an hour from the first of them
-// (tellHookPromptUndelivered), since their words reach no session otherwise. An issue's branch row
-// GitHub refused for good records the refusal as its issue's refusal of its generation
-// (record.Store.RefuseBranch), which the state names, and tells the owning architect
-// (branchRefusedNotice) only where that record is new: a second refused row of the generation, and
-// one run again after a restart, tell nobody. A controller notice of an alert kind that the
+// (tellHookPromptUndelivered), since their words reach no session otherwise. A controller notice
+// of an alert kind that the
 // project's alert route with no topic could deliver to no person (alertline.ErrNoTopic) tells
 // nobody and writes a line at ERROR, since the controller hears no alert. An outage write Dispatch
 // refused for good tells nobody and writes a line at ERROR that names the refusal, since nothing

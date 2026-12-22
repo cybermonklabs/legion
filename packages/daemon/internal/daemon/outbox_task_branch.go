@@ -42,35 +42,8 @@ func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubre
 	return github, repo, nil
 }
 
-// taskBranch makes the GitHub branch of the row's task (record.PlanTask.BranchOf) start from the
-// joined work of the tasks it needs, the work its first step starts on. A task that needs none
-// starts at the default branch the issue's record names; one that needs some starts at the head of
-// its first need's branch as the row first read it (needHeads), in the order of its needs. A task
-// with several needs joins them on its join branch (<branch>.join), which keeps the task's own work
-// out of the join, and its branch starts at that join branch's head. Each need is then merged at
-// that head into the branch the join is made on in that order (ghbranch.Merge), whether the row
-// created the branch or GitHub had it: a branch GitHub has keeps its head, so the row joins each
-// need whose head the branch does not hold, and GitHub answers a need the branch holds with nothing
-// to merge, which moves no ref, so a row that runs again changes nothing. A merge GitHub refuses as
-// a conflict is no refusal: the branch stands on the needs that joined. Each start of the task
-// queues the row (workflow's Engine.start), the first and a start again, so a need a later version
-// gave a stopped task is joined into its branch when it starts again. A task none of whose steps
-// implements then gets its pull request from Legion, where its branch holds work its base lacks
-// (openTaskPullRequest), since no step of it opens one. Once its merges end, the end of the join is
-// applied as a fact (intake.TaskJoined, joined) at the row's own generation, naming the branch,
-// the needs it joined,
-// each need GitHub refused as a conflict and whether the join branch merged into the task's branch
-// (joinBranchAt): the workflow writes those on the task, for its first step to repair, and starts the
-// step that waits for that join, and changes nothing where the task no longer waits for it, a task
-// a stop and a later version changed while the row joined, whose start again queued a join of its
-// own, or a run a re-admission carried to the next generation, whose join the settle of that
-// re-admission queued again there (the workflow core's joinCarried). The row acts for the task's current
-// attempt alone: it reads the task in one read-only transaction before it reads or writes anything
-// on GitHub, and finishes without acting (no ref, no merge, no fact, no retry) where the task is
-// not running, its step does not wait for a join, or its attempt is not the row's
-// (record.PlanTask.JoinAttempt), a row that a stop and a later start of the task left behind. A row
-// of a task its plan no longer holds, of a generation the issue has left, or of a tree that lingers
-// finishes without acting too, as issueBranch's does.
+// readBranchTask finds the task a branch-preparation or attestation row can still serve. A row
+// for an earlier generation, a lingering tree or a removed task has no work.
 func (r *outbox) readBranchTask(ctx context.Context, row record.OutboxRow, generation uint64, id string) (record.Issue, *record.StoredPlan, record.PlanTask, error) {
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
@@ -97,6 +70,9 @@ func (r *outbox) readBranchTask(ctx context.Context, row record.OutboxRow, gener
 	return issue, stored, task, nil
 }
 
+// taskBranch prepares the head and opens a pull request when none of the task's steps
+// implements. It leaves existing work on the branch in place and reports conflicts for the
+// first step to repair. The saved join attempt fences an obsolete outbox row.
 func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload record.TaskBranch) error {
 	issue, stored, task, err := r.readBranchTask(ctx, row, payload.Generation, payload.Task)
 	if err != nil || stored == nil {
