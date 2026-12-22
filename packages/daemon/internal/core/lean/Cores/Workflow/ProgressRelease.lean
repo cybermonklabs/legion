@@ -170,7 +170,7 @@ theorem readInputs_view {a b : State} {t u : Task} (hv : a.tasks.map SettleAttes
     (SettleAttest.view_eq (SettleAttest.taskOf_view hv id).2).2.2.2.1
   have hN : neededAttestationHeads a t = neededAttestationHeads b u := by
     unfold neededAttestationHeads
-    simp only [Id.run, hI, hR, hok, hph, he, hid]
+    simp only [Id.run, hI, hR, hok, hph, he, hid, SettleAttest.attestationNamed_view hv]
   unfold readInputs
   rw [hJ, hN]
 

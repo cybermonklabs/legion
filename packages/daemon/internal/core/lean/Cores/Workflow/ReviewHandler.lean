@@ -267,7 +267,7 @@ def engineFinishPass (st : Stepping) : Stepping := Id.run do
     if !implements t || !stepsPassed t then
       continue
     for a in round.evidence do
-      if a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass then
+      if a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass && attestationNamed round.tasks a then
         st := keepCore st (tellInputHead st t.id t.passedHead "passed" a.readHead)
   let mut i := 0
   for t in round.tasks do

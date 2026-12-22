@@ -123,14 +123,14 @@ def RoundsFrame (X Y : Stepping) : Prop :=
 /-! ## What the rounds write -/
 
 /-- doc.go:300-303 and 360-361, the tells of one round from `X`: for each task of `X` that implements and whose steps
-passed, in task order, and each attestation of `X` that passed at that task's passed head, in Evidence's order, the
-head at which the input passed its attestation, told to the worker of each task whose work waits on it, once
-(`tellInputHead`, which marks it in Told, as doc.go:593-595 marks a failed head). -/
+passed, in task order, and each attestation named by the plan that passed at that task's passed head, in evidence
+order, tell the head it read to the worker of each task whose work waits on it, once (`tellInputHead`). -/
 def roundTells (X : Stepping) : Stepping :=
   X.s.tasks.foldl (fun st t =>
     if (!implements t || !stepsPassed t) = true then st
     else X.s.evidence.foldl (fun st a =>
-      if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass) = true then
+      if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass &&
+          attestationNamed X.s.tasks a) = true then
         tellInputHead st t.id t.passedHead "passed" a.readHead
       else st) st) X
 
