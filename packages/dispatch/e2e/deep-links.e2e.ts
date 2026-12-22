@@ -1256,8 +1256,8 @@ test("every item link lands on exactly one marked card, and a reply link marks i
   }
 });
 
-// The same link from a server that answers no reading of the version's text, as it answers a
-// text whose tree it could not encode. The page parses the markdown
+// The same link from a server that answers no reading of the version's text, which is what a
+// pod of the build before this one serves while a deploy rolls. The page parses the markdown
 // and embeds the quote in its own reading of it, so the reader lands on the words the comment
 // names rather than being told the range is gone - the message this row refuses by name.
 // A unit row makes the same claim: it asserts the mark and the absence of the changed-text

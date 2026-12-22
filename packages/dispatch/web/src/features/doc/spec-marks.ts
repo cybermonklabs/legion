@@ -12,7 +12,7 @@ import type {
   IssueDecisions,
 } from "../../api/types";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
-import { isDecisionEntry } from "../issue/decision-entries";
+import { isDecisionEntry, withEntries } from "../issue/decision-entries";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 
 /** What a stale block says when the reader rests on it. */
@@ -70,11 +70,14 @@ function shareEntriesByRef(previous: unknown, next: unknown): unknown {
 }
 
 /** The decisions view, which the margin's decision cards, the issue page and the Decisions tab read
- *  under the same key: the read as the server answered it, each entry shared with the answer
- *  before by its address (`shareEntriesByRef`). */
+ *  under the same key: the read with its `entries`, whichever release's server answered it
+ *  (`withEntries`), each entry shared with the answer before by its address
+ *  (`shareEntriesByRef`). */
 export const issueDecisionsQuery = (issueKey: string, enabled: boolean) => ({
   enabled,
-  queryFn: (): Promise<IssueDecisions> => api.getIssueDecisions(issueKey),
+  queryFn: async (): Promise<IssueDecisions> =>
+    // kept for one release: compat-objects
+    withEntries(await api.getIssueDecisions(issueKey), issueKey),
   queryKey: ["decisions", issueKey] as const,
   structuralSharing: shareEntriesByRef,
 });

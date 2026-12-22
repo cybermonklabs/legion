@@ -189,9 +189,8 @@ function baselineOf(markdown: string): ChangeBaseline {
   return { markdown, tree: treeOf(markdown) };
 }
 
-/** A baseline as the server answers a version it sends no tree of: the stored text, and no
- *  reading at all - a version whose tree failed to encode (`pmdoc/display_json.go`'s
- *  `encodeDisplayTree`), or an empty one (`text_trees.go`). */
+/** The same baseline as a pod of the build before this one answers it: the stored text, and no
+ *  reading at all. */
 function baselineWithoutTree(markdown: string): ChangeBaseline {
   return { markdown, tree: undefined };
 }
@@ -215,10 +214,10 @@ function askNodeOf(markdown: string): ProseMirrorNode {
  *  constructs none itself, so the test constructs the one the version needs (`Inbox.test.tsx`
  *  does the same for a live document). The block is appended as the text lands, under whichever
  *  write puts it there: a version draws the reading the server sent (`setDocumentJSON`), and one
- *  whose tree failed to encode, which arrived with no reading, writes its own markdown instead
- *  (`setMarkdown`). Either replaces everything in the editor's root. `serverAttrs` are the
- *  server-owned attributes the block's opening line holds in the version, which the server's
- *  reading carries and the read-only parse of the markdown drops. */
+ *  that arrived with no reading writes its own markdown instead (`setMarkdown`), which is the
+ *  fallback this change gives the version view. Either replaces everything in the editor's
+ *  root. `serverAttrs` are the server-owned attributes the block's opening line holds in the
+ *  version, which the server's reading carries and the read-only parse of the markdown drops. */
 function drawAskBlock(
   markdown: string,
   serverAttrs: Readonly<Record<string, unknown>> = {}
@@ -575,11 +574,11 @@ test("an approval draws the latest version marked against the version it follows
   }
 });
 
-// The server leaves out a tree it could not encode, and its reader falls back to the markdown
-// beside it (`pmdoc/display_json.go`'s `encodeDisplayTree`). Read as a tree alone, such an answer
-// would leave the approver with an unmarked document and a "Next change" control with nothing to
-// step to: the text is the baseline either way.
-test("an approval marks the version against a baseline whose tree failed to encode", async () => {
+// A pod of the build before this one answers the baseline version with its markdown and no
+// reading, for as long as a rollout takes, and the server builds no tree for an empty text at
+// all. Read as a tree alone, such an answer left the approver with an unmarked document and a
+// "Next change" control with nothing to step to: the text is the baseline either way.
+test("an approval marks the version against a baseline answered with no reading", async () => {
   await warmMarkdownRenderer();
   const baseline = "# Plan\n\nThe plan ships behind a flag today.\n\nThe old note.\n";
   const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
@@ -1906,10 +1905,10 @@ function versionText(number: number, markdown: string): ArtifactVersionText {
   };
 }
 
-/** The same answer for a text the server sends no tree of: the version's markdown, and no
- *  reading of it at all. The server leaves `markdown_tree` out for a text it builds none of
- *  (`text_trees.go`) and for one whose tree failed to encode (`pmdoc/display_json.go`'s
- *  `encodeDisplayTree`), whose reader falls back to the markdown. */
+/** The same answer from a pod of the build before this one: the version's markdown, and no
+ *  reading of it at all. The server leaves `markdown_tree` out for a caller it does not read
+ *  trees for and for a text it builds none of (`text_trees.go`), so a reader on either side of
+ *  a rollout can be answered this way. */
 function versionTextWithoutTree(number: number, markdown: string): ArtifactVersionText {
   return { ...versionText(number, markdown), markdown_tree: undefined };
 }
@@ -2099,12 +2098,12 @@ test.each([
   }
 );
 
-// The same version as the row above, answered with no reading because its tree failed to encode
-// (`pmdoc/display_json.go`'s `encodeDisplayTree`): its markdown alone. The column draws it by
-// parsing that text (`VersionView`), and the question block in it is hosted and carded as it is
-// for a drawn reading, so the approver reads the decision rather than a message about a document
+// The same version as the row above, answered the way a pod of the build before this one
+// answers it: its markdown, and no reading. The column draws it by parsing that text
+// (`VersionView`), and the question block in it is hosted and carded as it is for a drawn
+// reading, so an approver mid-rollout reads the decision rather than a message about a document
 // the answer carried.
-test("an approval draws the ask card of a version whose tree failed to encode", async () => {
+test("an approval draws the ask card of a version answered with no reading", async () => {
   await warmMarkdownRenderer();
   const latest = '# Plan\n\n:::ask{urgency="high"}\nShip behind a flag?\n:::\n';
   const { view } = renderPane({
@@ -2136,8 +2135,9 @@ test("an approval draws the ask card of a version whose tree failed to encode", 
 });
 
 // The pane reads the server's read of a version's asks, the owner's asks and the live text, only
-// for a version that holds an ask block, by the server's test of a text (docs.holdsAskOpener): it
-// holds `:ask{`. A plan document's version holds `:::plan_task{`, whose `ask{` opens no ask
+// for a version that holds an ask block, by the server's test of a text (pmdoc.HoldsWaitingOpener,
+// which looks for the opener mark of each type that waits on a person): it holds `:ask{` under the
+// shipped manifest. A plan document's version holds `:::plan_task{`, whose `ask{` opens no ask
 // block, so an approval of one starts neither read.
 test("an approval of a plan document's version starts neither the owner's asks read nor the live text read", async () => {
   await warmMarkdownRenderer();

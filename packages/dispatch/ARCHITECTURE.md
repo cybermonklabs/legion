@@ -55,7 +55,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 `bun run build:web` writes `web/dist`.
 The Envoy image (`packages/envoy/docker/Dockerfile`) builds and ships it; it has no release of its own.
-No release keeps an earlier build's tab working against it: such a tab is owed only safe degradation, a reload offered by the new-version notice and no lost write.
+In a rolling release a tab can meet the other build's server, which the suite's two-process mode checks (`e2e/README.md`).
 
 ## Where to start
 

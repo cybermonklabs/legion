@@ -17,10 +17,11 @@ import { answerAgentStates } from "./send-answers";
 import { test } from "./unmounting-test";
 import { userOnFakeClock } from "./user";
 // The issue page is a lazy route of the app, and the live view's page and the margin lazy parts
-// of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on every
-// route). A module's first compile is not what a wait is for, and a load a row starts and ends
-// before lands in a later row as React's report of a suspended resource outside `act`. These
-// modules are loaded here, with the test file, and no row starts or waits for that load.
+// of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on the first
+// route where it draws). A module's first compile is not what a wait is for, and a load a row
+// starts and ends before lands in a later row as React's report of a suspended resource outside
+// `act`. These modules are loaded here, with the test file, and no row starts or waits for that
+// load.
 import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
@@ -325,7 +326,8 @@ const PINS_KEY = "dispatch.agents.pinned:alice";
 //
 // One write at a time, in the order the key kept them: Dispatch stamps each pin as it arrives
 // and `pinned_at` is the order the rail draws. The key holds every id until the last of them
-// has landed, so a reload in between loses no pin that was never written.
+// has landed, so nothing in between - a reload, a build rolled back - loses a pin that was
+// never written.
 test("the shell writes the browser's old pins one at a time and forgets the key once they land", async () => {
   const planner = Promise.withResolvers<UserAgentState>();
   const putAgentState = answerAgentStates().mockImplementation(async (session) =>

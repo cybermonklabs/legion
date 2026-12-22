@@ -8,9 +8,9 @@ body: |-
   it), and deletes the marks it read. A `test` handoff stores no `check_states_serial`, as
   `legion-envoy-v37.0.0` stores none, and its answers and reads leave the member out. The
   delivery intake still moves each repository generation and notifies `dispatch_github_authority`;
-  a page keeps its copy of a GitHub snippet until it reloads. A release that appends either type
-  again must publish the states stored with `event_seq` 0, which its settler otherwise finds
-  unchanged.
+  a page keeps its copy of a GitHub snippet until it reloads. A release may append both types
+  again once its rollback target knows them, as this release's pages do; its settler must then
+  publish the states stored with `event_seq` 0, which it otherwise finds unchanged.
 time: 2026-12-16T06:59:11.801093602Z
 custom:
     Issue: INFRA-9171

@@ -14,8 +14,8 @@ export type LiveText = { readonly markdown: string; readonly asks?: readonly Tex
 /**
  * The asks of `text`, one per ask block in document order: its `asks` member, or, where it sends
  * none, the attributes that carried them on each line that opens an ask block, as a Dispatch of the
- * release before writes them (`askOpenerLines` in packages/contracts). Only a real opener counts: a
- * line that opens the directive past the containers it is in
+ * release before writes them (`askOpenerLines` in packages/contracts, which the web reads them by
+ * too). Only a real opener counts: a line that opens the directive past the containers it is in
  * (quotes, list items and footnote definitions), within three columns of them, outside fenced and
  * indented code and outside the front matter a document opens with. A line that quotes an opener
  * in code - a fence, one opened on a footnote's label line too, or a later line of an inline code
@@ -31,8 +31,8 @@ export function liveTextAsks(text: LiveText): readonly TextAsk[] {
 }
 
 /** The asks that `lines`, opening lines of ask blocks as `askOpenerLines` gives them, carry on
- *  them, as the release before writes them (`askOpenerAttributes` in packages/contracts): one per
- *  line that names a block id, without an answerer or a time that
+ *  them, as the release before writes them (`askOpenerAttributes` in packages/contracts, which the
+ *  web reads them by too): one per line that names a block id, without an answerer or a time that
  *  holds a control character, U+2028 or U+2029 (`withoutForgedAnswer`). */
 // kept for one release: release-before-text
 export function openerAsks(lines: readonly string[]): readonly TextAsk[] {

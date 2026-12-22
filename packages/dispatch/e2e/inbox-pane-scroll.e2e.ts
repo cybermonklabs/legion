@@ -621,8 +621,8 @@ test("a thread whose replies are served after the placement opens at its anchore
   }
 });
 
-// The same approval from a server that answers no reading of its texts, as it answers a text
-// whose tree it could not encode: the version and the baseline it is
+// The same approval from a server that answers no reading of its texts, which is what a pod of
+// the build before this one serves while a deploy rolls: the version and the baseline it is
 // marked against both arrive as markdown alone. The pane parses them, as every view of a stored
 // text does, so the reader still sees what changed and still has a change to step to - where a
 // baseline read for its reading alone left the approval with no marks at all.

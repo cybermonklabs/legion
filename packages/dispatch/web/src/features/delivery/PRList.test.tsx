@@ -309,7 +309,6 @@ test("the list shows merge-to-production lead times in minutes and hours", () =>
         merged_at: "2024-06-01T01:00:00Z",
         deployed_at: pr.number === 1 ? "2024-06-01T01:05:00Z" : "2024-06-01T03:00:00Z",
         deployed_status: "deployed",
-        lead_timed: true,
       }))
     );
     const times = screen.getAllByTitle("Merge to production");

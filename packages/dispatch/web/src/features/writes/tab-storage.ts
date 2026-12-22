@@ -2,10 +2,8 @@
  * What the page keeps in the tab for a reload, and how it reads it back: the held writes
  * (`write-storage.ts`) and the draft stores (`draft-store.ts`) each keep their entries in the
  * page's `sessionStorage` under a prefix of their own, as JSON of one versioned format stamped with
- * the login of the person it is kept for. What is read back is trusted only once its shape is
- * checked (`shape`). An entry a page cannot read - another version's, or a shape or kind it does
- * not know - it leaves byte for byte as it stands, and never deletes or writes over it: it drops
- * only an entry no build can read and one another person kept (`judgeEntry`).
+ * the login of the person it is kept for, and drop on load every entry of another person's or of
+ * another format. What is read back is trusted only once its shape is checked (`shape`).
  */
 
 /** The page's sessionStorage, or undefined where the browser refuses it the page. */
@@ -92,60 +90,4 @@ export function removeEntry(storage: Storage | undefined, name: string): void {
   } catch {
     // A storage that refuses even a removal holds nothing this page wrote.
   }
-}
-
-export function loginOf(value: unknown): string | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const login: unknown = Reflect.get(value, "login");
-  return typeof login === "string" ? login : undefined;
-}
-
-/** What a page makes of one entry of the tab (`judgeEntry`): there is none (`absent`); its text
- *  does not parse as JSON, so no build can read it (`damaged`); it names a person other than the
- *  one signed in (`another person's`); it is of the page's own format and the page reads it
- *  (`read`); or it parses and is of a format, a version or a shape the page does not read
- *  (`unreadable`), which the page leaves as it stands. */
-export type EntryVerdict<T> =
-  | { readonly verdict: "absent" }
-  | { readonly verdict: "damaged" }
-  | { readonly verdict: "another person's" }
-  | { readonly verdict: "read"; readonly value: T }
-  | { readonly verdict: "unreadable"; readonly value: unknown };
-
-/**
- * Judges the entry `name` holds in `storage`: `readable` is the page's own format, and `login`
- * the person signed in, undefined where the caller asks for no person. A page drops an entry
- * judged `damaged` or `another person's` - its text does not parse as JSON, or it is an object
- * whose `login` is a string other than `login` - reads one judged `read`, and leaves one judged
- * `unreadable` byte for byte as it stands: it neither deletes it nor writes another entry under
- * its name.
- */
-export function judgeEntry<T>(
-  storage: Storage,
-  name: string,
-  readable: Shape<T>,
-  login: string | undefined
-): EntryVerdict<T> {
-  let text: string | null;
-  try {
-    text = storage.getItem(name);
-  } catch {
-    return { verdict: "absent" };
-  }
-  if (text === null) return { verdict: "absent" };
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return { verdict: "damaged" };
-  }
-  const named = loginOf(value);
-  if (login !== undefined && named !== undefined && named !== login) {
-    return { verdict: "another person's" };
-  }
-  return readable(value) ? { value, verdict: "read" } : { value, verdict: "unreadable" };
-}
-
-export function dropsEntry(verdict: EntryVerdict<unknown>["verdict"]): boolean {
-  return verdict === "damaged" || verdict === "another person's";
 }

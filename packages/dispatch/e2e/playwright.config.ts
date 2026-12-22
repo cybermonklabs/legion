@@ -22,7 +22,7 @@ import {
   viewAckTimingSpecPattern,
 } from "./configurations";
 import { expectTimeout } from "./expect-timeout";
-import { harnessProcessCount } from "./harness-processes";
+import { binaryB, harnessProcessCount } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import { measuring } from "./measure";
 import { plainHttpHost, plainHttpOrigin } from "./plain-http-origin";
@@ -49,6 +49,13 @@ const firefoxTagged = tagged("firefox");
 // The GitHub account, snippet and shared-cache specs (`verifiedGithubSpecs`) run there too and in
 // no other project, since each needs a verified issuer and subject beside two processes.
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
+// The one spec that reads a pair of builds (e2e/two-builds.multiprocess.e2e.ts): it runs only in a
+// run that names a build B of its own, `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B` (whose
+// `web/` is then the dist B serves), the way the sign-in spec runs only under `oidc`. With neither,
+// B serves A's dist, and the file has no pair to test. Each is read as e2e/harness-processes.ts's
+// `webDistOf` reads it, so an empty value names no B there either.
+const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
+const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WEB_DIST_B);
 // The two-process witness file (e2e/concurrent-witness.multiprocess.e2e.ts), whose rows outside
 // witness mode take about 48 s each: it runs only in a run that names it,
 // `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode, `DISPATCH_E2E_WITNESS=1`
@@ -142,6 +149,7 @@ const multiprocessProjects = [
         : [
             signInSpecs,
             verifiedGithubSpecs,
+            ...(namesBuildB ? [] : [twoBuildsSpecs]),
             ...(namesTwoProcessWitness ? [] : [twoProcessWitnessSpecs]),
           ],
     use: { ...devices["Desktop Chrome"] },
@@ -521,6 +529,22 @@ export default defineConfig({
           [
             "json",
             { outputFile: join(process.env.TEST_UNDECLARED_OUTPUTS_DIR, "playwright-report.json") },
+          ] as const,
+        ]
+      : []),
+    // The daily flaky-test reading (tools/bazelci/results) reads each case of a browser target from
+    // the JUnit report Bazel names test.xml ($XML_OUTPUT_FILE, set only for a test action): a case
+    // is its file and its title with its project, and each failed try before its last is a
+    // flakyFailure, flakyError, rerunFailure or rerunError of it.
+    ...(process.env.XML_OUTPUT_FILE
+      ? [
+          [
+            "junit",
+            {
+              outputFile: process.env.XML_OUTPUT_FILE,
+              includeProjectInTestName: true,
+              includeRetries: true,
+            },
           ] as const,
         ]
       : []),

@@ -12,6 +12,7 @@ import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/he
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { type AwayDraft, useUnsentDrafts } from "../conversation/unsent-drafts";
 import { keptForOtherWords, stoppedOfferOf } from "../conversation/useKeptDrafts";
+import type { DecisionDocuments } from "../decision-card/change-anchor";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { writePin } from "../issue/pin-write";
 import { eventItemId } from "../issue/pins";
@@ -278,6 +279,20 @@ export function useMarginSheet(
     placementsReported &&
     visibleArtifact !== undefined &&
     documentBridge?.artifactId === visibleArtifact.id;
+  // The three fields of the issue read that `decisionDocumentId` finds a decision's document by,
+  // memoized on those fields alone: the read takes a new identity at every issue event, and the
+  // margin would build its decision cards again at each.
+  // kept for one release: compat-objects
+  const readIssueKey = issue.data?.key;
+  const primaryArtifactId = issue.data?.primary_artifact_id;
+  const issueArtifacts = issue.data?.artifacts;
+  const decisionDocuments = useMemo<DecisionDocuments | undefined>(
+    () =>
+      readIssueKey === undefined || primaryArtifactId === undefined
+        ? undefined
+        : { artifacts: issueArtifacts, key: readIssueKey, primary_artifact_id: primaryArtifactId },
+    [issueArtifacts, primaryArtifactId, readIssueKey]
+  );
   const {
     actionFailure,
     answeredAsksPending,
@@ -302,6 +317,8 @@ export function useMarginSheet(
   } = useMarginItems(owner, tab, visibleArtifact, markPlacements, blockPlacements, blockFilterId, {
     documentShown: placementsPublished,
     held: heldReplyKeys,
+    // kept for one release: compat-objects
+    issue: decisionDocuments,
     issueClosed: issue.data?.closed,
   });
   const onEdit = useCallback<SaveCommentEdit>(

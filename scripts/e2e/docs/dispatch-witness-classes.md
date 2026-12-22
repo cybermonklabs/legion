@@ -103,4 +103,4 @@ Work, reconstructed source, caches and builds remain under `--out/work`.
 Independent steps continue after a failure, but a failed source reconstruction or closure check stops before the build.
 The driver exits with the first failed step's status and exits `2` for refused inputs or checkout provenance.
 A measured loss is not suppressed or changed to a successful exit, and an error record is not treated as a measured loss.
-The witness classes run this driver for their one-process, two-process and two-build records; the parent repair checks rerun the affected classes through the same driver.
+The witness classes run this driver for their one-process, two-process and cross-build records; the parent repair checks rerun the affected classes through the same driver.

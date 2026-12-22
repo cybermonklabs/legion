@@ -63,6 +63,10 @@ _LANE_PROJECTS = {
 # runner that selects them. population.test.ts reads each runner and holds the entry to the
 # projects that runner names, so a runner that changes its projects fails the test.
 _STEP_PROJECTS = {
+    "e2e_cross_build_previous": {
+        "projects": ["chromium"],
+        "runner": "package.json script e2e:multiprocess:run",
+    },
     "e2e_embedder": {
         "projects": ["chromium"],
         "runner": "package.json script e2e:embedder:run",

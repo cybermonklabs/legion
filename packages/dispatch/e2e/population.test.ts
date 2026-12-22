@@ -36,6 +36,7 @@ type Population = {
  *  projects for such a target are the `--project=` names of that runner, and a target the index
  *  holds that is missing here fails the test rather than going unchecked. */
 const stepRunners: Record<string, string> = {
+  "//packages/dispatch:e2e_cross_build_previous": "script:e2e:multiprocess:run",
   "//packages/dispatch:e2e_embedder": "script:e2e:embedder:run",
   "//packages/dispatch:e2e_multiprocess": "script:e2e:multiprocess:run",
   "//packages/dispatch:e2e_multiprocess_witness": "script:e2e:multiprocess:run",

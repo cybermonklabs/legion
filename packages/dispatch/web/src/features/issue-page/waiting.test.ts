@@ -552,10 +552,10 @@ test("a decision's document is the one the read names, before the issue read lis
   };
   const read: IssueDecisions = { ...decisions, entries: [asked, ...(decisions.entries ?? [])] };
 
-  expect(decisionChangeComments(read, [change], undefined)).toEqual(
+  expect(decisionChangeComments(read, [change], unlisted, undefined)).toEqual(
     new Map([[change.id, `dispatch://${KEY}/spec#b-changed`]])
   );
-  expect(changeDocumentIds(read)).toEqual(new Set([spec.id]));
+  expect(changeDocumentIds(unlisted, read)).toEqual(new Set([spec.id]));
   const counted = waitingOf("alice", unlisted, read, coverage, [change]).filter((one) =>
     one.startsWith("decision:")
   );
@@ -586,9 +586,9 @@ test("a person's comment on a decision block a person decided asks no change of 
   };
   const read: IssueDecisions = { ...decisions, entries: [decided] };
 
-  expect(decisionChangeComments(read, [change], undefined)).toEqual(new Map());
-  expect(decisionChanges(read, [change], undefined)).toEqual(new Map());
-  expect(changeDocumentIds(read)).toEqual(new Set());
+  expect(decisionChangeComments(read, [change], issue, undefined)).toEqual(new Map());
+  expect(decisionChanges(read, [change], issue, undefined)).toEqual(new Map());
+  expect(changeDocumentIds(issue, read)).toEqual(new Set());
   const root = buildIssueTree({
     comments: [change],
     coverage,
@@ -672,22 +672,22 @@ test("a Change goes under the decision whose block holds its anchor, and the cou
 
   expect(waitingDecisions).toEqual([]);
   expect(parentsOf(root, moved.id)).toEqual(["spec#b-d2"]);
-  expect(decisionChangeComments(both, [moved], documents)).toEqual(
+  expect(decisionChangeComments(both, [moved], issue, documents)).toEqual(
     new Map([["c-change", second.ref]])
   );
 
   const onBlock: Comment = { ...moved, anchor: { ...anchor, block_id: "d2" } };
-  expect(decisionChangeComments(both, [onBlock], documents)).toEqual(
+  expect(decisionChangeComments(both, [onBlock], issue, documents)).toEqual(
     new Map([["c-change", second.ref]])
   );
 
   const unplaced: Comment = { ...moved, anchor: { ...anchor, block_id: null } };
-  expect(decisionChangeComments(both, [unplaced], documents)).toEqual(
+  expect(decisionChangeComments(both, [unplaced], issue, documents)).toEqual(
     new Map([["c-change", first.ref]])
   );
 
   const outside: Comment = { ...moved, anchor: { ...anchor, block_id: "intro" } };
-  expect(decisionChangeComments(both, [outside], documents)).toEqual(new Map());
+  expect(decisionChangeComments(both, [outside], issue, documents)).toEqual(new Map());
 
   const unread = buildIssueTree({
     comments: [moved],
@@ -1083,6 +1083,53 @@ const PURITY_DOCUMENT = specReading("Keep the model pure.", [
   ]),
 ]);
 
+// A Change's occurrence, from a pod of the build before during a rolling deploy, whose read sends
+// no reading of a decision's text: the decision is then read by the reading of its own stored
+// words (`storedReading`), its block's content with the lines that open and close it left out, so
+// the quote is the words of its first block that is no heading (`anchorQuote`), and the count
+// still comes from the spec's reading. The two decisions opening with the paragraph name its
+// places after the intro's. A paragraph whose markdown holds markup - `**` - quotes its words, not
+// its markdown, so the spec's reading lines up with it and its anchor names its occurrence, as a
+// read reading's would.
+test("a Change of a decision read with no reading is read by its stored text's reading, so its quote is its words and names its occurrence where a read reading's would", () => {
+  const worded = (blockId: string, heading: string, own: string): Decision => ({
+    ...waitingDecision(blockId, []),
+    heading,
+    text: decisionText(blockId, own),
+  });
+  const first = worded("d1", "Purity", "## Purity\n\nKeep the model pure.");
+  const second = worded(
+    "d2",
+    "Purity again",
+    "## Purity again\n\nKeep the model pure.\n\nTest it alone."
+  );
+  const rows = [first, second];
+
+  expect(rows.map((row) => changeAnchor(entryOf(row), PURITY_DOCUMENT))).toEqual([
+    { occurrence: 1, quote: "Keep the model pure." },
+    { occurrence: 2, quote: "Keep the model pure." },
+  ]);
+
+  const marked = worded("d1", "Purity", "## Purity\n\n**Keep** the model pure.");
+  expect(anchorQuote(marked)).toBe("Keep the model pure.");
+  const strong = specReading(PLAIN_INTRO, [
+    decisionNode("d1", [
+      headingNode(2, "Purity"),
+      {
+        content: [
+          { marks: [{ type: "strong" }], text: "Keep", type: "text" },
+          run(" the model pure."),
+        ],
+        type: "paragraph",
+      },
+    ]),
+  ]);
+  expect(changeAnchor(entryOf(marked), strong)).toStrictEqual({
+    occurrence: 0,
+    quote: "Keep the model pure.",
+  });
+});
+
 // One rule reads a decision for a Change: a reading that holds no blocks - a `text_tree` with no
 // `content` - is no reading, so the decision is read by its stored words' reading
 // (`storedReading`). Its quote is then the words of its first paragraph, which the spec's reading
@@ -1121,7 +1168,7 @@ test("a decision whose reading holds no blocks is read by its stored markdown", 
     },
     id: "c-quoted",
   };
-  expect(decisionChangeComments(decisionsRead(rows), [quoted], undefined)).toEqual(
+  expect(decisionChangeComments(decisionsRead(rows), [quoted], issue, undefined)).toEqual(
     new Map([["c-quoted", first.ref]])
   );
 });

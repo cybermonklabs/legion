@@ -101,16 +101,15 @@ export function withStatementTexts(
 
 /** A decision's text as a card's host draws it below the heading the card draws (R21): its
  *  top-level blocks by the rule the Decisions tab draws them by (`blocksBelowHeading`), over its
- *  reading, or over its markdown where the answer carried no reading - an empty text, or one
- *  whose tree the server could not encode (`pmdoc/display_json.go`'s `encodeDisplayTree`). The
- *  margin and the Dashboard read it, so a decision's name is drawn once, in the card's own
- *  heading. Below a reading the text keeps its whole markdown, which its references are read
- *  from, and its extent (`wholeText`). With none it is the blocks kept of the markdown read with
- *  that extent, joined, each a piece of the text, since a whole text's one leading byte order mark
- *  is dropped before the split: so the joined blocks are a piece too, and carry no `wholeText`. A
- *  host parses that markdown to draw it, and the parse reads a whole text, so the joined blocks
- *  are spelled as the piece they are (`pieceMarkdown`), which keeps a U+FEFF they start with as
- *  their first character. */
+ *  reading, or over its markdown where the answer carried no reading. The margin and the
+ *  Dashboard read it, so a decision's name is drawn once, in the card's own heading. Below a
+ *  reading the text keeps its whole markdown, which its references are read from, and its extent
+ *  (`wholeText`). With none it is the blocks kept of the markdown read with that extent, joined,
+ *  each a piece of the text, since a whole text's one leading byte order mark is dropped before
+ *  the split: so the joined blocks are a piece too, and carry no `wholeText`. A host parses that
+ *  markdown to draw it, and the parse reads a whole text, so the joined blocks are spelled as the
+ *  piece they are (`pieceMarkdown`), which keeps a U+FEFF they start with as their first
+ *  character. */
 export function textBelowHeading(
   { markdown, tree, wholeText }: DecisionText,
   name: string | undefined

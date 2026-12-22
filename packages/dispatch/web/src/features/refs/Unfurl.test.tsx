@@ -450,8 +450,7 @@ test("Unfurl unfurls a dispatch comment reference with its own words, reading no
 // resolves nothing, so a `dispatch://` one reads as its short form for good, written bare or as
 // its own link's words: no name will ever take its place, and a title never shows the scheme.
 // It reads so from the tree the server sends under `Dispatch-Trees: 1` and from the body alone,
-// which is what the server sends where it could not encode the tree (`pmdoc/display_json.go`'s
-// `encodeDisplayTree`) and the page parses.
+// which is what a server older than the trees sends and the page parses.
 test("a comment card's title reads each dispatch:// reference in it as its short form, bare or as its own link's words", async () => {
   await warmMarkdownRenderer();
   const body = "Blocked on dispatch://CORE-2/ask/a1 and [dispatch://CORE-3](dispatch://CORE-3).";

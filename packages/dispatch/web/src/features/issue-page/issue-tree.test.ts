@@ -28,6 +28,7 @@ import type {
   RequirementCoverage,
 } from "../../api/types";
 import { storedReading } from "../decision-card/stored-reading";
+import { withEntries } from "../issue/decision-entries";
 import { askResolutionBadge } from "../refs/actor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { usePlainHeadline } from "../refs/plain-text";
@@ -1247,11 +1248,11 @@ test("a first line cut after the author's own ellipsis draws no second one", () 
 
 // A decision's own content opens with its own `##` heading, and the words of the whole reading
 // join that heading to the paragraph after it, so a line cut from them read "Keep it Keep the
-// model pure.". A node's one line is cut from its first block alone; its words stay whole, since
-// they are what its body draws and what its citations are read from. The read answers a
-// decision's text and reading as its one `decision` block, and the node holds that block's
-// content, as its own: the lines that open and close the block are no words of it, and its
-// reading's first block is the heading.
+// model pure.", and where a pod sent no reading, "## Keep it Keep the model pure.". A node's one
+// line is cut from its first block alone; its words stay whole, since they are what its body
+// draws and what its citations are read from. The read answers a decision's text and reading as
+// its one `decision` block, and the node holds that block's content, as its own: the lines that
+// open and close the block are no words of it, and its reading's first block is the heading.
 test("a node's one line is cut from its first block, so a heading is never run into its body", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const plan = artifact("artifact-plan", "plan-md", "plan.md");
@@ -1265,7 +1266,7 @@ test("a node's one line is cut from its first block, so a heading is never run i
   };
   const needs = `dispatch://${KEY}/artifact/plan-md#b-t0`;
   const root = buildIssueTree({
-    decisions: decisions([decision("d1", text, [], reading)]),
+    decisions: decisions([decision("d1", text, [], reading), decision("d2", text, [])]),
     documents: [{ artifactId: plan.id, blocks: [block("t1", "plan_task", { needs })] }],
     issue: issueDetails([spec, plan]),
     targets: [
@@ -1288,6 +1289,12 @@ test("a node's one line is cut from its first block, so a heading is never run i
   // rule, it draws no ellipsis.
   expect(firstLineOf(line)).toEqual({ cut: false, line: "Keep it", sentence: false });
   expect(drawnLine(firstLineOf(line))).toBe("Keep it");
+  // Where the read sent no reading the line is the stored text's first block, and the heading's
+  // marker is markup and no word of it.
+  const stored = nodeOf(root, blockNodeId(SPEC, "d2"));
+  expect(stored?.tree).toBeUndefined();
+  expect(stored?.text).toBe(`${text}\n`);
+  expect(stored === undefined ? "" : nodeLineOf(stored)).toBe("Keep it");
   // A chip naming a block is cut from the first block of the block's reading the same way.
   expect(nodeOf(root, blockNodeId("plan-md", "t1"))?.chips.map(nameOf)).toEqual(["Keep it"]);
 });
@@ -1522,6 +1529,7 @@ const TITLES: readonly (readonly [title: string, line: string, name?: string])[]
 function childIssue(key: string, title: string): IssueChild {
   return {
     active_at: "2026-11-05T00:00:00Z",
+    blockers: [],
     external_links: [],
     key,
     status: "todo",
@@ -1668,6 +1676,7 @@ test("no document is a node, and each typed block and child sits under the issue
       children: [
         {
           active_at: "2026-11-05T00:00:00Z",
+          blockers: [],
           external_links: [],
           key: "CORE-2",
           status: "todo",
@@ -1892,6 +1901,96 @@ test("a decision sits under the ask it answers, and one that answers none under 
   expect(nodeOf(root, blockNodeId(SPEC, "d3"))?.chips.map((chip) => chip.ref)).toEqual([
     `dispatch://${KEY}/ask/ask-elsewhere`,
   ]);
+});
+
+// A server of the release before answers the Decisions read with no `entries`: its decisions are
+// the sections of the issue's decisions document, each with the asks it cites. A page of this
+// build that reaches it during a roll reads them as entries (`withEntries`), so the tree still
+// draws each agent's section as a decision under the question it settles, with what it shaped.
+test("a Decisions read of the release before, with no entries, still places its decisions", () => {
+  const spec = artifact("artifact-spec", SPEC, "spec.md", true);
+  const section = decision("h-store", "Answers the issue's own question.", ["r1"]);
+  const read = withEntries(
+    {
+      decisions: [
+        {
+          ...section,
+          asks: ["ask-own"],
+          ref: `dispatch://${KEY}/artifact/decisions-md#b-h-store`,
+          text: "## Answers the issue's own question.\n\nThe words of the section.",
+        },
+      ],
+      document: `dispatch://${KEY}/artifact/decisions-md`,
+      open_questions: [],
+    },
+    KEY
+  );
+  const root = buildIssueTree({
+    asks: [question("ask-own", { state: "answered" })],
+    decisions: read,
+    issue: issueDetails([spec]),
+  });
+
+  const id = blockNodeId("decisions-md", "h-store");
+  expect(nodeOf(root, id)?.type).toBe("decision");
+  expect(placementsOf(root, id).map((one) => one.parent)).toEqual(["ask-own"]);
+  expect(nodeOf(root, id)?.chips.map((chip) => chip.ref)).toEqual([`dispatch://${KEY}/spec#b-r1`]);
+});
+
+// The release before answers a person's decision as a section that cites the answered ask, and
+// addresses it by the section's heading block, which names no ask. A page of this build reads it
+// at the first ask it cites (`personDecisionAsk`), as it reads this build's person's decision at
+// its ask: the ask's node carries what the section shaped, the requirement it shaped reads that
+// edge from the ask, and no decision node stands for the section, so the person's decision is
+// drawn once. Two sections that cite one ask and link one statement give the ask one chip for
+// it, stale where either link is.
+test("a person's section of the release before stands at the ask it cites, with what it shaped", () => {
+  const spec = artifact("artifact-spec", SPEC, "spec.md", true);
+  const answer = { at: "2026-11-06T00:00:00Z", selected: [], text: "One read.", user: "alice" };
+  const section = (block: string, stale: boolean): Decision => {
+    const made = decision(block, "The person chose one read.", ["r-shaped"]);
+    return {
+      ...made,
+      asks: ["ask-own"],
+      kind: "person",
+      links: made.links.map((link) => ({ ...link, stale })),
+      ref: `dispatch://${KEY}/artifact/decisions-md#b-${block}`,
+      text: "## The person chose one read\n\nOne read keeps it simple.",
+    };
+  };
+  const read = withEntries(
+    {
+      decisions: [section("h-one", false), section("h-two", true)],
+      document: `dispatch://${KEY}/artifact/decisions-md`,
+      open_questions: [],
+    },
+    KEY
+  );
+  const root = buildIssueTree({
+    asks: [question("ask-own", { answer, state: "answered" })],
+    coverage: coverage([
+      requirement("r-origin", "The requirement the other one came from."),
+      requirement("r-shaped", "The requirement the person's section claims."),
+    ]),
+    decisions: read,
+    documents: [
+      {
+        artifactId: spec.id,
+        blocks: [
+          block("r-origin", "requirement"),
+          block("r-shaped", "requirement", { from: `dispatch://${KEY}/spec#b-r-origin` }),
+        ],
+      },
+    ],
+    issue: issueDetails([spec]),
+  });
+
+  expect(nodeOf(root, "ask-own")?.chips.map(({ ref, stale }) => ({ ref, stale }))).toEqual([
+    { ref: `dispatch://${KEY}/spec#b-r-shaped`, stale: true },
+  ]);
+  expect(nodesInOrder(root).filter((node) => node.type === "decision")).toEqual([]);
+  expect(nodeOf(root, blockNodeId(SPEC, "r-shaped"))?.gaps).toEqual(["shaped_disagreement"]);
+  expect(decisionBehind(root, blockNodeId(SPEC, "r-shaped"))?.id).toBe("ask-own");
 });
 
 // A read of the release before built a decision's asks and links paragraph by paragraph and
@@ -2230,6 +2329,7 @@ test("a question of the issue is drawn among the turns, by the time it was asked
       children: [
         {
           active_at: "2026-11-05T00:00:00Z",
+          blockers: [],
           external_links: [],
           key: "CORE-2",
           status: "todo",
@@ -2588,6 +2688,7 @@ test("an issue with more than a thousand children draws them in order, the conve
     { length: 1001 },
     (_, index): IssueChild => ({
       active_at: "2026-11-05T00:00:00Z",
+      blockers: [],
       external_links: [],
       key: `CORE-${index + 2}`,
       status: "todo",

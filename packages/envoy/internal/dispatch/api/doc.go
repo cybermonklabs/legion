@@ -377,8 +377,8 @@
 // POST /api/v1/artifacts/{id}/_test/outside-schema writes the malformed tree used by the
 // end-to-end test.
 //
-// POST /api/v1/artifacts/{id}/_test/newer-content appends an element the build cannot read, for the
-// tests of a document holding newer content.
+// POST /api/v1/artifacts/{id}/_test/newer-content appends an element the build cannot read for the
+// cross-build browser test.
 //
 // GET /api/v1/artifacts/{id}/_test/room-counters reads this process’s document room.
 //

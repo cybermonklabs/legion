@@ -1,9 +1,11 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import {
+  DELIVERY_CAPABILITIES,
   IDEMPOTENCY_KEY_TTL_MS,
   IDEMPOTENCY_REPLAYED_HEADER,
 } from "@legion/contracts/dispatch-api-constants";
 import {
+  DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
@@ -40,6 +42,7 @@ import {
   SendInterruptedError,
   SendStoppedError,
 } from "../writes/keyed-write";
+import { shape } from "../writes/tab-storage";
 import { KEPT_SEND_RESUME_MS, type KeptRefusal, type KeptState } from "../writes/write-storage";
 import type { Writes } from "../writes/write-store";
 import { editBlocks } from "./block-spans";
@@ -48,6 +51,14 @@ import {
   type HeldSendOutcome,
   type HeldSends,
   heldSends,
+  keptAnchor,
+  keptAsk,
+  keptDraft,
+  keptKind,
+  keptOwner,
+  keptReplyTo,
+  keptSeeds,
+  keptStatement,
   stoppable,
 } from "./held-sends";
 import { agentKey, agentSend, heldOf, request, signedIn, verdict } from "./held-sends-fixture";
@@ -387,8 +398,8 @@ test("a comment edit keeps its request through two reloads and through a reload 
 
 // The store's save of an edit that does not trim its body sends the text as the reader wrote it:
 // a trim would read the indented code it opens with as a paragraph. This build trims its own edits
-// (`composeRequest`); the store goes by the trim rule of the request it holds
-// (`SentRequest.trimsBody`).
+// (`composeRequest`); a save that does not is an edit a later build kept marked as written, which
+// this build resumes as written.
 test("a comment edit's save that does not trim its body sends its text as written", async () => {
   const tab = keptTab();
   const saveCommentBody = spyOn(api, "saveCommentBody").mockReturnValue(
@@ -453,7 +464,8 @@ function markOf(tab: KeptTab, key: string): unknown {
 // The build before this one saved an edit's text trimmed, and measured the ids its save carried in
 // that trimmed text, as this build does. Its record lacks the mark of a send that goes as written,
 // so a reload makes its save again trimmed with the ids it kept, and keeps its record again
-// without the mark. A save kept marked as written goes again as written, with the ids it kept.
+// without the mark. A save kept marked as written - a later build's - goes again as written, with
+// the ids it kept: a release may send edits as written once its rollback target resumes them so.
 test("a reload makes a save the build before kept again trimmed with the ids it kept, and one kept marked as written as written", async () => {
   const tab = keptTab();
   const saveCommentBody = spyOn(api, "saveCommentBody").mockReturnValue(
@@ -581,14 +593,35 @@ test("a Retry of a refused ask the build before kept sends its question trimmed,
   }
 });
 
+/** A kept edit as the build before every save carried a revision reads it (git c3c2dfd1), and
+ *  so as a page of a build that saved edits over `PATCH /api/v1/comments/{id}` loaded over this
+ *  tab - a rollback, or that build's assets still cached - reads it: the comment's id alone, or
+ *  the comment with the body the edit was written over and, where its press carried them, the
+ *  block ids at their revision. A send whose edit it cannot read it drops, the reader's draft
+ *  with it. */
+const editTheBuildBeforeReads = shape.either(
+  shape.string,
+  shape.record({
+    base: shape.optional(shape.string),
+    carried: shape.optional(
+      shape.record({
+        base_revision: shape.number,
+        blocks: shape.array(shape.record({ from: shape.number, id: shape.string })),
+      })
+    ),
+    id: shape.string,
+  })
+);
+
 // Every save of an edit this build keeps is held to the ETag its editor read, under a name the
 // editor of a build that saved edits over the old route never looks under: a page of that build
 // loaded over the tab never takes it up as an edit of its own, whose Save or Retry would make it a
-// save over the old route. The request is kept from the press, its If-Match with it, and the
-// record keeps that If-Match and the ids beside its edit (`KeptEditSave`). This build reads each
-// back as the edit it was, held to the same ETag - none as an edit an older build kept, which only
-// reads the comment - and a reload makes the save again as the very request it went out as, its
-// If-Match and its body byte for byte.
+// save over the old route, and the record still reads as one of that build's, so that page keeps
+// the reader's edit rather than dropping the send. The request is kept from the press, its If-Match
+// with it, and the record keeps that If-Match and the ids beside its edit, where that build's keep
+// leaves them (`KeptEditSave`). This build reads each back as the edit it was, held to the same
+// ETag - none as an edit an older build kept, which only reads the comment - and a reload makes
+// the save again as the very request it went out as, its If-Match and its body byte for byte.
 test("a kept save of an edit is held to its If-Match under a name the build before's editor never takes up, and a reload makes it again as it went out", async () => {
   const tab = keptTab();
   // Each save goes through the client's own `send`, which tells its request as it goes out
@@ -632,6 +665,7 @@ test("a kept save of an edit is held to its If-Match under a name the build befo
         editSave: sent.editSave,
         // That build's editor takes up an edit kept under its own name, or one that begins with it.
         foundByTheBuildBefore: nameOf(sendKey).every((part, at) => mutationKey[at] === part),
+        readable: editTheBuildBeforeReads(sent.edit),
         request: record.request,
       };
     }
@@ -660,12 +694,14 @@ test("a kept save of an edit is held to its If-Match under a name the build befo
           edit: { base: "Alpha", id: "comment-1" },
           editSave: { blocks: withIds.blocks, ifMatch: READ_ETAG },
           foundByTheBuildBefore: false,
+          readable: true,
           request: editPut,
         },
         "send-unindexed": {
           edit: { base: "Alpha", id: "comment-1" },
           editSave: { ifMatch: READ_ETAG },
           foundByTheBuildBefore: false,
+          readable: true,
           request: unindexedPut,
         },
       },
@@ -799,6 +835,90 @@ function keptEdits(tab: KeptTab): unknown[] {
   return edits;
 }
 
+/** The shapes the build a rollback serves reads a kept write by, as that build wrote them (`main`
+ *  at 9fbb3afe18c0): the entry (`keptEntryShape` in its `write-storage.ts`, with the request,
+ *  state and refusal shapes it names) and a composer's record (`keptComposerSend` and
+ *  `keptRequest` in its `held-sends.ts`, its edit `editTheBuildBeforeReads` above). That build
+ *  forgets, as it loads, an entry one of them refuses, and shows nothing of it (`Writes.resume`
+ *  there). Each reads the fields it names and reads past every other. The shapes of a request's
+ *  anchor, ask, draft, kind, owner, reply, mentions and statement are this build's, which hold
+ *  byte for byte what 9fbb3afe's `held-sends.ts` holds. */
+const methodTheBuildBeforeReads = shape.oneOf("DELETE", "PATCH", "POST", "PUT");
+const wireTheBuildBeforeReads = {
+  messageSource: shape.optional(shape.oneOf(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)),
+  method: methodTheBuildBeforeReads,
+  path: shape.string,
+};
+const entryTheBuildBeforeReads = shape.record({
+  carried: shape.optional(shape.nullable(methodTheBuildBeforeReads)),
+  detail: shape.unknown,
+  issue: shape.optional(shape.nullable(shape.string)),
+  key: shape.string,
+  keyed: shape.optional(shape.boolean),
+  kind: shape.string,
+  label: shape.string,
+  login: shape.string,
+  presentation: shape.oneOf("composer", "indicator", "quiet"),
+  pressedAt: shape.number,
+  request: shape.nullable(
+    shape.either(
+      shape.record({
+        ...wireTheBuildBeforeReads,
+        form: shape.array(
+          shape.either(
+            shape.record({ name: shape.string, value: shape.string }),
+            shape.record({ file: shape.oneOf(true), name: shape.string })
+          )
+        ),
+      }),
+      shape.record({ ...wireTheBuildBeforeReads, body: shape.unknown })
+    )
+  ),
+  sent: shape.boolean,
+  state: shape.either(
+    shape.record({ status: shape.oneOf("queued", "sending") }),
+    shape.record({ status: shape.oneOf("late"), stopping: shape.boolean }),
+    shape.record({
+      refusal: shape.either(
+        shape.record({ kind: shape.oneOf("interrupted", "stopped") }),
+        shape.record({
+          code: shape.nullable(shape.string),
+          kind: shape.oneOf("api"),
+          message: shape.string,
+          status: shape.number,
+        }),
+        shape.record({ kind: shape.oneOf("error"), message: shape.string })
+      ),
+      status: shape.oneOf("refused"),
+    })
+  ),
+  target: shape.nullable(shape.string),
+  version: shape.oneOf(1),
+});
+const deliveryTheBuildBeforeReads = shape.oneOf(...DELIVERY_CAPABILITIES);
+const requestTheBuildBeforeReads = shape.record({
+  anchor: shape.optional(keptAnchor),
+  ask: keptAsk,
+  draft: keptDraft,
+  edit: shape.nullable(editTheBuildBeforeReads),
+  kind: keptKind,
+  messageSource: shape.optional(shape.oneOf(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)),
+  owner: keptOwner,
+  pickedDelivery: shape.optional(deliveryTheBuildBeforeReads),
+  plainDelivery: deliveryTheBuildBeforeReads,
+  replyTo: shape.nullable(keptReplyTo),
+  seeds: shape.optional(keptSeeds),
+  sendKey: shape.string,
+  statement: shape.optional(keptStatement),
+});
+const composerSendTheBuildBeforeReads = shape.record({
+  draft: shape.record({ ask: keptAsk, draft: keptDraft }),
+  mutationKey: shape.array(shape.string),
+  request: requestTheBuildBeforeReads,
+  rowKey: shape.optional(shape.string),
+  stoppedSend: shape.optional(requestTheBuildBeforeReads),
+});
+
 /** Every PUT of a comment's body this file's rows below send goes through the client's own
  *  `send`, which tells its request as it goes out (`WriteBounds.sent`) and answers what `answer`
  *  answers: never, unless a row says otherwise. */
@@ -808,6 +928,94 @@ function bodySaves(answer: () => Promise<never> = () => Promise.withResolvers<ne
     return answer();
   });
 }
+
+// A save of an edit held to the body its editor read is kept as a write Pending changes shows
+// (`indicator`), so that the build before this one, whose editors never take it up
+// (`HELD_EDIT_NAME`), lists it in its Pending changes after a reload of the same tab, with Retry
+// and Discard, rather than on no screen; and its whole record is one that build's shapes read, so
+// that build does not forget it as it loads. Here it is its editor's write as it always was, at
+// its press and once a reload has taken it up again, and Pending changes lists neither.
+test("a kept save of an edit is kept as a write the build before lists in its Pending changes, in a record every shape of that build reads, and stays its editor's here", async () => {
+  const tab = keptTab();
+  const send = bodySaves();
+  try {
+    const page = heldOf(tab);
+    page.held.send(editKey, editSend);
+    await settle();
+    const record = tab.kept("send-edit") as { readonly detail: unknown } & Record<string, unknown>;
+    const pressed = page.writes.rows().map((row) => row.presentation);
+    const reloaded = heldOf(tab);
+    reloaded.writes.resume("alice");
+    await settle();
+    const ask = { multiple: false, options: [], urgency: "med" };
+    const draft = { body: editBody, replacement: "" };
+    const blocks = [
+      { from: 0, id: "b1" },
+      { from: 7, id: "b2" },
+    ];
+    expect({
+      readByTheBuildBefore: {
+        entry: entryTheBuildBeforeReads(record),
+        record: composerSendTheBuildBeforeReads(record.detail),
+      },
+      record,
+      saves: send.mock.calls.map(([made]) => made),
+      shownHere: {
+        pressed,
+        reloaded: reloaded.writes.rows().map((row) => row.presentation),
+      },
+      takenUp: reloaded.held.get(editKey)?.request.edit,
+    }).toEqual({
+      readByTheBuildBefore: { entry: true, record: true },
+      // What the tab keeps, every field of it.
+      record: {
+        carried: "PUT",
+        detail: {
+          draft: { ask, draft },
+          mutationKey: ["comment-body-save", "comment-composer", "comment-1"],
+          request: {
+            asWritten: true,
+            ask,
+            draft,
+            edit: { base: "Alpha", id: "comment-1" },
+            editSave: { blocks, ifMatch: READ_ETAG },
+            kind: "comment",
+            owner: { issueKey: "CORE-1", kind: "issue" },
+            plainDelivery: "steer",
+            replyTo: null,
+            sendKey: "send-edit",
+          },
+        },
+        issue: "CORE-1",
+        key: "send-edit",
+        keyed: false,
+        kind: "composer",
+        label: "Comment",
+        login: "alice",
+        made: "posted",
+        presentation: "indicator",
+        pressedAt: expect.any(Number),
+        request: {
+          body: { blocks, body: editBody },
+          ifMatch: READ_ETAG,
+          method: "PUT",
+          path: "/api/v2/comments/comment-1/body",
+        },
+        sent: true,
+        state: { status: "sending" },
+        target: null,
+        version: 1,
+      },
+      // The press's, and the reload's again, as it went out.
+      saves: [editPut, editPut],
+      shownHere: { pressed: ["composer"], reloaded: ["composer"] },
+      takenUp: editSend.edit,
+    });
+  } finally {
+    send.mockRestore();
+    tab.close();
+  }
+});
 
 /** A kept save of `editSend`'s, as the rows below read it and write it again. */
 interface KeptSave {
@@ -836,8 +1044,7 @@ async function keptSaveIn(tab: KeptTab): Promise<KeptSave> {
  *  keep spreads that request again and builds the edit as `{base, carried, id}` (`keptRequestOf`
  *  there): every other field of the edit is gone, and every other field of the request stays. It
  *  writes the entry again with the fields it knows (`#keep` there, with no `made`), the request it
- *  sent as it read it (`keptRequest` there, a spread), the name it read the write under, and the
- *  place it showed it: Pending changes (`indicator`), since it takes such a save up in no editor. */
+ *  sent as it read it (`keptRequest` there, a spread), and the name it read the write under. */
 function rewrittenByTheBuildBefore(
   save: KeptSave,
   refusal: KeptRefusal,
@@ -852,7 +1059,6 @@ function rewrittenByTheBuildBefore(
       request: { ...request, edit: { base: edit.base, carried: edit.carried, id: edit.id } },
     },
     pressedAt,
-    presentation: "indicator",
     state: { refusal, status: "refused" },
   };
 }
@@ -879,7 +1085,7 @@ const changedRead = { ...bodyRead("Gamma"), etag: '"9"' };
 // again at once, in its editor, held to the ETag the edit was made against and carrying the ids its
 // press carried, both as the record kept them: never the newer ETag a read of the comment answers.
 // Dispatch refuses it 409 PRECONDITION_FAILED, the edit waits beside the newer body, and the
-// record is kept again, its ETag beside the edit still.
+// record is kept again as the build before lists it, its ETag beside the edit still.
 test("a save the build before wrote again after Dispatch refused its Retry for want of If-Match is made again by a reload, held to the ETag its edit was made against", async () => {
   const tab = keptTab();
   const changed = new ApiError(409, { code: "PRECONDITION_FAILED", error: "the comment changed" });
@@ -910,6 +1116,7 @@ test("a save the build before wrote again after Dispatch refused its Retry for w
             editSave: { blocks: editSend.edit?.blocks, ifMatch: READ_ETAG },
           }),
         }),
+        presentation: "indicator",
         state: expect.objectContaining({
           refusal: expect.objectContaining({ code: "PRECONDITION_FAILED", status: 409 }),
         }),
@@ -1583,10 +1790,10 @@ test("a change written over an edit an older page kept replaces that page's reco
 
 // A comment on a statement keeps the statement's row beside its document and its words across a
 // reload, so the issue page's box that mounts again over the send lands the comment on that row.
-// A record whose statement is no statement - a document that is no string, or no row - is one the
-// page cannot read: it is neither restored and sent again with an anchor the server cannot read,
-// nor held on a statement the page cannot land on, and it stays in the tab byte for byte.
-test("a held statement keeps its row across a reload, and a record with a malformed statement stays as it was kept", async () => {
+// A record whose statement is no statement - a document that is no string, or no row - is
+// dropped as every malformed record is, rather than restored and sent again with an anchor the
+// server cannot read, or held on a statement the page cannot land on.
+test("a held statement keeps its row across a reload, and a record with a malformed statement is dropped", async () => {
   const tab = keptTab();
   const createComment = spyOn(api, "createComment").mockReturnValue(
     Promise.withResolvers<Comment>().promise
@@ -1607,16 +1814,12 @@ test("a held statement keeps its row across a reload, and a record with a malfor
     const before = heldOf(tab).held;
     for (const sendKey of sendKeys) before.send(keyOf(sendKey), { ...request, sendKey, statement });
     await settle();
-    const written: Record<string, string> = {};
     for (const [sendKey, held] of Object.entries(malformed)) {
       const kept = tab.kept(sendKey) as { detail: { request: object } };
       const detail = { ...kept.detail, request: { ...kept.detail.request, statement: held } };
-      written[sendKey] = JSON.stringify({ ...kept, detail });
+      tab.storage.setItem(`dispatch.write:${sendKey}`, JSON.stringify({ ...kept, detail }));
     }
     for (const sendKey of sendKeys) pressedLongAgo(tab, sendKey);
-    for (const [sendKey, text] of Object.entries(written)) {
-      tab.storage.setItem(`dispatch.write:${sendKey}`, text);
-    }
 
     const { held: after, writes } = heldOf(tab);
     writes.resume("alice");
@@ -1624,9 +1827,9 @@ test("a held statement keeps its row across a reload, and a record with a malfor
     expect(after.get(keyOf("send-whole"))?.request.statement).toEqual(statement);
     for (const sendKey of Object.keys(malformed)) {
       expect(after.get(keyOf(sendKey)), sendKey).toBeUndefined();
-      expect(tab.storage.getItem(`dispatch.write:${sendKey}`), sendKey).toBe(written[sendKey]);
+      expect(tab.kept(sendKey), sendKey).toBeUndefined();
     }
-    // Each press went out once, and no record left as it stands went out again.
+    // Each press went out once, and no dropped record went out again.
     expect(createComment).toHaveBeenCalledTimes(3);
   } finally {
     createComment.mockRestore();
@@ -1638,9 +1841,9 @@ test("a held statement keeps its row across a reload, and a record with a malfor
 // box that mounts again over the send after a reload takes those out when the reply ends, and no
 // link the reader wrote; the request goes out with the body alone. A record kept before the box
 // kept them holds none and loads with none. A record whose mentions are not mentions - a target
-// that is no string - is one the page cannot read: it is not restored for the box to read, and it
-// stays in the tab byte for byte.
-test("a held reply keeps the mentions its box wrote across a reload, one kept without them loads with none, and one with malformed ones stays as it was kept", async () => {
+// that is no string - is dropped as every malformed record is, rather than restored for the box
+// to read.
+test("a held reply keeps the mentions its box wrote across a reload, one kept without them loads with none, and one with malformed ones is dropped", async () => {
   const tab = keptTab();
   const createComment = spyOn(api, "createComment").mockReturnValue(
     Promise.withResolvers<Comment>().promise
@@ -1670,11 +1873,10 @@ test("a held reply keeps the mentions its box wrote across a reload, one kept wi
     expect("seeds" in unseeded.detail.request).toBe(false);
     const kept = tab.kept("send-malformed") as { detail: { request: object } };
     const detail = { ...kept.detail, request: { ...kept.detail.request, seeds: [{ target: 1 }] } };
+    tab.storage.setItem("dispatch.write:send-malformed", JSON.stringify({ ...kept, detail }));
     for (const sendKey of ["send-seeded", "send-unseeded", "send-malformed"]) {
       pressedLongAgo(tab, sendKey);
     }
-    const malformed = JSON.stringify({ ...kept, detail, pressedAt: 0 });
-    tab.storage.setItem("dispatch.write:send-malformed", malformed);
 
     const { held: after, writes } = heldOf(tab);
     writes.resume("alice");
@@ -1683,7 +1885,7 @@ test("a held reply keeps the mentions its box wrote across a reload, one kept wi
     expect(after.get(keyOf("send-unseeded"))?.status).toBe("refused");
     expect(after.get(keyOf("send-unseeded"))?.request.seeds).toBeUndefined();
     expect(after.get(keyOf("send-malformed"))).toBeUndefined();
-    expect(tab.storage.getItem("dispatch.write:send-malformed")).toBe(malformed);
+    expect(tab.kept("send-malformed")).toBeUndefined();
     // Each press went out once, with the body alone: the mentions are the page's own.
     expect(createComment).toHaveBeenCalledTimes(3);
     expect(createComment.mock.calls[0]?.[1]).toEqual({

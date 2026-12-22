@@ -14,9 +14,14 @@ import {
 import { onFakeClock, tick } from "./fake-clock";
 import { answerRequests } from "./network";
 
-test("both tiers ask for the results path when the reader narrowed by nothing", async () => {
+// The keystroke's tier asks for the keyword leg alone (`useTieredSearch`, `keywords_only: true`),
+// which `everyBuildReadsSearch` does not keep on `/api/v1/search`, so that tier always asks for
+// `/api/v1/search/results` - whatever the reader narrowed by, even nothing. The pause's tier
+// sends the request as the chips built it, so a reader who narrowed by nothing leaves it on
+// `/api/v1/search`.
+test("the keystroke tier asks for the results path, and an unnarrowed pause tier for /api/v1/search", async () => {
   // The paths the two tiers asked for, in the order they were asked. Each is answered an empty
-  // page, which is all the hook needs to resolve; a request for `/api/v1/search` is recorded too.
+  // page, which is all the hook needs to resolve.
   const asked: string[] = [];
   const record = ({ request }: { request: Request }): Response => {
     asked.push(new URL(request.url).pathname);
@@ -36,9 +41,7 @@ test("both tiers ask for the results path when the reader narrowed by nothing", 
   try {
     // Both tiers' waits, and the answers behind them, end inside the wait's budget, which
     // `setup.ts` sets from the row's deadline.
-    await waitFor(() =>
-      expect(asked).toEqual(["/api/v1/search/results", "/api/v1/search/results"])
-    );
+    await waitFor(() => expect(asked).toEqual(["/api/v1/search/results", "/api/v1/search"]));
   } finally {
     hook.unmount();
     client.clear();

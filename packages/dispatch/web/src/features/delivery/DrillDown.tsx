@@ -42,7 +42,7 @@ function fmt(iso: string | null): string {
 function leadTimeText(pr: DeliveryPR): string {
   const leadTime = leadTimeMinutes(pr);
   if (leadTime !== undefined) return formatMinutes(leadTime);
-  if (pr.deployed_at !== null && pr.lead_timed !== true) {
+  if (pr.deployed_at !== null && pr.lead_timed === false) {
     return "not measured: merged before the first recorded deploy";
   }
   return "not yet deployed";

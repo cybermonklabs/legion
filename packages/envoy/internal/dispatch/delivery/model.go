@@ -324,8 +324,9 @@ type DeliveryPRView struct {
 	// LeadTimed is whether the measures count the pull request's lead times to production
 	// (PullRequestDeploy.LeadTimed): false for one merged before its repository's first recorded
 	// deploy, which reads deployed all the same, and for one with no deploy. The server always
-	// sends it (`,omitempty` on a pointer, so false is still sent); the Delivery page counts a
-	// lead time only where it is true.
+	// sends it; the documents mark it optional (`,omitempty` on a pointer, so false is still
+	// sent) because a Dispatch of the release before sends none, and a reader takes an absent
+	// member as lead-timed.
 	LeadTimed *bool `json:"lead_timed,omitempty"`
 }
 

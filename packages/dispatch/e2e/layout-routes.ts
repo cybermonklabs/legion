@@ -28,7 +28,7 @@ import {
   reviewRoutes,
 } from "./review-routes";
 import { clickWithRendererDiagnosis } from "./settled";
-import type { WalkRoutePath } from "./walk-routes";
+import type { WalkRoutePath } from "./two-builds-routes";
 
 /** The ids the stress layer (`e2e/layout-seed.ts`) adds to the review corpus's. */
 export interface LayoutSeed extends ReviewSeed {

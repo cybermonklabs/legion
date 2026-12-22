@@ -501,25 +501,38 @@ test("the unfurl card under a bare reference renders the target's text formatted
     // by itself, so this is the body whose title reaches the markup: a link's text can hold no
     // formatting or nested link, so the markup is dropped, and the reference reads as its short
     // form, since a name inside a name resolves nothing and a title never shows the scheme. The
-    // title reads so from the tree the server sends under `Dispatch-Trees: 1`.
+    // title reads so from the tree the server sends under `Dispatch-Trees: 1` and from the body
+    // alone, which is what a server older than the trees sends and the page parses.
     const head = long.slice(long.indexOf("## "));
     const prefix = `Heading ${BODY.replace("dispatch://CORE-1", "CORE-1")} ${FIRST} ${SECOND}`;
-    getComment.mockResolvedValue({
-      comment: { ...comment, body: head, body_tree: displayTree(head) },
-      replies: [],
-    });
-    const titled = render(
-      <Providers>
-        <Unfurl body="dispatch://CORE-1/comment/comment-1" />
-      </Providers>
-    );
-    try {
-      const card = await within(titled.container).findByRole("link", { name: /^Heading Bold/ });
-      const title = card.firstElementChild?.textContent ?? "";
-      expect(title).toMatch(new RegExp(`^${quoted(prefix)}.*…$`));
-      expect(LITERAL_SYNTAX.filter((syntax) => title.includes(syntax))).toEqual([]);
-    } finally {
-      titled.unmount();
+    for (const { answer, read } of [
+      {
+        answer: "the server's tree",
+        read: { ...comment, body: head, body_tree: displayTree(head) },
+      },
+      { answer: "the body alone", read: { ...comment, body: head } },
+    ]) {
+      getComment.mockResolvedValue({ comment: read, replies: [] });
+      const titled = render(
+        <Providers>
+          <Unfurl body="dispatch://CORE-1/comment/comment-1" />
+        </Providers>
+      );
+      try {
+        const card = await within(titled.container).findByRole("link", { name: /^Heading Bold/ });
+        const title = card.firstElementChild?.textContent ?? "";
+        // Each check names the answer it read, so a failure says which of the two it was.
+        expect({ answer, title }).toEqual({
+          answer,
+          title: expect.stringMatching(new RegExp(`^${quoted(prefix)}.*…$`)),
+        });
+        expect({
+          answer,
+          syntax: LITERAL_SYNTAX.filter((syntax) => title.includes(syntax)),
+        }).toEqual({ answer, syntax: [] });
+      } finally {
+        titled.unmount();
+      }
     }
   } finally {
     getComment.mockRestore();

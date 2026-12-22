@@ -157,7 +157,7 @@ function askConversation(ask: IssueAskThreadRow): Conversation {
  *  comment, including a root nobody has replied to, with every comment whose chain of `reply_to`
  *  leads to it, oldest first, and the newest of their creation times (`at`). A comment under an
  *  ask is in no thread, and neither is a chain that reaches no root. */
-function commentThreads(
+export function commentThreads(
   comments: readonly CommentWithTrees[]
 ): { at: string; replies: CommentWithTrees[]; root: CommentWithTrees }[] {
   const byId = new Map(comments.map((comment) => [comment.id, comment]));

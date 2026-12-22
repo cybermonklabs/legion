@@ -6,8 +6,9 @@ import { pageKindTag } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
-import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { authorText, pageChrome } from "./page-structure";
 import { issueStatusWord } from "./page-words";
+import { PROPERTY_LABELS } from "./property-labels";
 
 /**
  * What a child issue's row of the outline draws beside its title (R12, the
@@ -94,7 +95,8 @@ export function ChildIssueFacts({
         </span>
       )}
       {/* `== null`: a Dispatch older than this contract answers a child nobody holds with
-          `claim: null`, and during a rollout two builds answer one load balancer. */}
+          `claim: null`, and during a rollout two builds answer one load balancer
+          (`e2e/two-builds.multiprocess.e2e.ts`). */}
       {child.claim == null ? null : (
         <span>
           <span {...pageChrome}> · </span>

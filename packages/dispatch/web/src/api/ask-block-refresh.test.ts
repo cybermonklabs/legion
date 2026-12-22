@@ -66,7 +66,6 @@ test.each(["ask.answered", "ask.resolved", "ask.opened"])(
     const queryClient = new QueryClient();
     const copy = ["artifact", "artifact-3", "text"];
     const plain = ["artifact", "artifact-4", "text"];
-    const none = ["artifact", "artifact-5", "text"];
     queryClient.setQueryData(copy, {
       markdown: ":::ask{#q1}\nQ?\n:::\n",
       token: "sha256:copy",
@@ -87,16 +86,31 @@ test.each(["ask.answered", "ask.resolved", "ask.opened"])(
       version: 1,
       asks: [{ block_id: "q2", state: "open" }],
     });
-    // A text with no `asks` member, as Dispatch answers a document that holds no ask block (the
-    // server's textAsks), holds no copy, whatever its words name.
-    queryClient.setQueryData(none, {
-      markdown: "Notes on what copied_from= means.\n",
-      token: "sha256:none",
+    refreshQueries(queryClient, eventRefreshTargets(askEvent(type, "artifact-2", null)));
+    expect(queryClient.getQueryState(copy)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(plain)?.isInvalidated).toBe(false);
+  }
+);
+
+test.each(["ask.answered", "ask.resolved", "ask.opened"])(
+  "%s refreshes every live text a Dispatch of the release before renders a copy of an ask in, and no other",
+  (type) => {
+    const queryClient = new QueryClient();
+    const copy = ["artifact", "artifact-3", "text"];
+    const plain = ["artifact", "artifact-4", "text"];
+    queryClient.setQueryData(copy, {
+      markdown:
+        ':::ask{#q1 state="answered" copied_from="ask-1" copied_from_document="dispatch://CORE/artifact/plan"}\nQ?\n:::\n',
+      token: "sha256:copy",
+      version: 1,
+    });
+    queryClient.setQueryData(plain, {
+      markdown: ":::ask{#q2}\nQ?\n:::\n",
+      token: "sha256:plain",
       version: 1,
     });
     refreshQueries(queryClient, eventRefreshTargets(askEvent(type, "artifact-2", null)));
     expect(queryClient.getQueryState(copy)?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(plain)?.isInvalidated).toBe(false);
-    expect(queryClient.getQueryState(none)?.isInvalidated).toBe(false);
   }
 );

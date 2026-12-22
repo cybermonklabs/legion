@@ -604,7 +604,6 @@ test("the list sorts by its headers and a row opens the PR's details", async () 
     deployed_at: "2024-06-01T01:40:00Z",
     deployed_status: "deployed",
     id: "acme/widgets#2",
-    lead_timed: true,
     merged_at: "2024-06-01T00:30:00Z",
     number: 2,
     title: "feat: a shipped widget",

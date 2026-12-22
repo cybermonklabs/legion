@@ -1088,172 +1088,6 @@ const draftWrite = defineWriteKind<{ readonly draft: string }>({
   name: "test-draft",
 });
 
-// A kept write of a kind this page does not know, and one whose record its kind does not read, are
-// neither made nor dropped: each stays in the tab byte for byte, and a write this page presses
-// under the same key keeps nothing over it (`WriteStorage.leave`). A write of a kind and a record
-// it reads is taken up as before.
-test("a kept write of a kind, or a record, this page does not read stays in the tab byte for byte", async () => {
-  await onFakeClock(async () => {
-    const tab = keptTab();
-    const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
-    const textOf = (key: string) => tab.storage.getItem(`dispatch.write:${key}`);
-    try {
-      keptEntry(tab, "later-kind", { status: "sending" }, patch, {
-        detail: null,
-        kind: "test-later-kind",
-      });
-      keptEntry(tab, "unread-record", { status: "sending" }, patch, {
-        detail: { words: 3 },
-        kind: draftWrite.name,
-      });
-      keptEntry(tab, "read-record", { status: "sending" }, patch, {
-        detail: { draft: "Mine" },
-        kind: draftWrite.name,
-      });
-      const before = {
-        "later-kind": textOf("later-kind"),
-        "unread-record": textOf("unread-record"),
-      };
-      const writes = new Writes(signedIn(), tab.page(), memoryFiles());
-      writes.resume("alice");
-      await settle();
-      const taken = writes.rows().map((write) => write.key);
-      void writes
-        .run({
-          detail: null,
-          key: "later-kind",
-          kind: plainWrite,
-          label: "Pressed here",
-          presentation: "indicator",
-          request: patch,
-        })
-        .catch(() => {});
-      await settle();
-      expect({
-        after: { "later-kind": textOf("later-kind"), "unread-record": textOf("unread-record") },
-        taken,
-      }).toEqual({ after: before, taken: ["read-record"] });
-    } finally {
-      send.mockRestore();
-      tab.close();
-    }
-  });
-});
-
-/** Alice's writes kept in `tab` and taken up by a page signed in as her: one of a kind this page
- *  does not know, which it leaves as it stands, and one it resumes; then, as another tab of this
- *  browser would write them after the load, an entry of hers of a later version, one of Bob's of a
- *  later version, and one of a later format that names nobody. */
-async function alicesTab() {
-  const tab = keptTab();
-  keptEntry(tab, "later-kind", { status: "sending" }, patch, {
-    detail: null,
-    kind: "test-later-kind",
-  });
-  keptEntry(tab, "readable", { status: "sending" });
-  const writes = new Writes(signedIn(), tab.page(), memoryFiles());
-  writes.resume("alice");
-  await settle();
-  const written = {
-    bobs: JSON.stringify({ key: "bobs", login: "bob", version: 2 }),
-    newer: JSON.stringify({ key: "newer", login: "alice", version: 2 }),
-    nobodys: JSON.stringify({ format: "a later build's", key: "nobodys" }),
-  };
-  for (const [key, text] of Object.entries(written)) {
-    tab.storage.setItem(`dispatch.write:${key}`, text);
-  }
-  const kept = () =>
-    Object.fromEntries(
-      ["bobs", "later-kind", "newer", "nobodys", "readable"].map((key) => [
-        key,
-        tab.storage.getItem(`dispatch.write:${key}`),
-      ])
-    );
-  return { kept, resumed: writes.rows().map((write) => write.key), tab, writes, written };
-}
-
-// Alice's sign-out, landed in another tab of this browser (or under a lapse here), drops every
-// entry the tab keeps that names her - the write this page resumed, one of a kind it left as it
-// stands, and one of a version it cannot read - so the next person at this browser finds none of
-// her records. Bob's entry, and one that names nobody, stay byte for byte.
-test("a landed sign-out drops every entry naming the person, readable or not, and leaves another person's", async () => {
-  await onFakeClock(async () => {
-    const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
-    const { kept, resumed, tab, writes, written } = await alicesTab();
-    try {
-      writes.dropLogin("alice");
-      expect({ kept: kept(), resumed, rows: writes.rows().length }).toEqual({
-        kept: {
-          bobs: written.bobs,
-          "later-kind": null,
-          newer: null,
-          nobodys: written.nobodys,
-          readable: null,
-        },
-        resumed: ["readable"],
-        rows: 0,
-      });
-    } finally {
-      send.mockRestore();
-      tab.close();
-    }
-  });
-});
-
-// Bob's sign-in over Alice's page, with no reload, drops every write of hers and every entry the
-// tab keeps that names her, readable or not, as a load would. His own entry, and one that names
-// nobody, stay byte for byte.
-test("another person's sign-in drops every entry naming the person before, readable or not, and leaves the newcomer's", async () => {
-  await onFakeClock(async () => {
-    const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
-    const { kept, resumed, tab, writes, written } = await alicesTab();
-    try {
-      writes.signedIn("bob");
-      expect({ kept: kept(), resumed, rows: writes.rows().length }).toEqual({
-        kept: {
-          bobs: written.bobs,
-          "later-kind": null,
-          newer: null,
-          nobodys: written.nobodys,
-          readable: null,
-        },
-        resumed: ["readable"],
-        rows: 0,
-      });
-    } finally {
-      send.mockRestore();
-      tab.close();
-    }
-  });
-});
-
-// Alice's sign-out in this page goes by the same rule as one landed elsewhere
-// (`WriteStorage.dropLogin`): every entry the tab keeps that names her goes, readable or not, and
-// Bob's entry and one that names nobody stay byte for byte.
-test("this page's sign-out drops every entry naming the person, readable or not, and leaves another person's", async () => {
-  await onFakeClock(async () => {
-    const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
-    const { kept, resumed, tab, writes, written } = await alicesTab();
-    try {
-      writes.signedOut("alice");
-      expect({ kept: kept(), resumed, rows: writes.rows().length }).toEqual({
-        kept: {
-          bobs: written.bobs,
-          "later-kind": null,
-          newer: null,
-          nobodys: written.nobodys,
-          readable: null,
-        },
-        resumed: ["readable"],
-        rows: 0,
-      });
-    } finally {
-      send.mockRestore();
-      tab.close();
-    }
-  });
-});
-
 /** Alice's writes when her session lapses: one being tried (an upload, its file kept), and one
  *  Dispatch refused, holding her draft. */
 async function lapsedWrites() {
@@ -3184,6 +3018,134 @@ test("a reload reads back whether each write goes under its key, with no request
   });
 });
 
+/** A body a build of Dispatch cannot read, as an older build answers a newer form of a write:
+ *  `400 INVALID_JSON`. A refusal of its own for each write, since the write path marks one that
+ *  follows an attempt that went unanswered. */
+const unreadable = () =>
+  new ApiError(400, { code: "INVALID_JSON", error: "the body is not the JSON it should be" });
+
+/** A priority's title over a list of texts, as far as the store is concerned, and the same title
+ *  over one text, the form an older build reads. */
+const overList: WriteRequest = {
+  body: { expected: { title: ["Old", "Mine"] }, title: "Mine, more" },
+  method: "PATCH",
+  path: "/api/v1/priorities/p1",
+};
+const overOne: WriteRequest = {
+  ...overList,
+  body: { expected: { title: "Old" }, title: "Mine, more" },
+};
+
+/** A write whose record says whether its request names a list (`overList`): one Dispatch refuses
+ *  as `unreadable` its kind makes again over one text (`overOne`, `WriteKind.fallback`), and that
+ *  one it makes nothing of again. */
+const listWrite = defineWriteKind<{ readonly list: boolean }>({
+  fallback: (detail, refusal) =>
+    detail.list && refusal instanceof ApiError && refusal.code === "INVALID_JSON"
+      ? { detail: { list: false }, request: overOne }
+      : undefined,
+  kept: (value): value is { readonly list: boolean } =>
+    typeof value === "object" && value !== null && typeof Reflect.get(value, "list") === "boolean",
+  name: "test-list",
+});
+
+/** Presses a write of `listWrite` over a list in `writes`, on priority p1's line. */
+const listPress = (writes: Writes) =>
+  writes.run({
+    detail: { list: true },
+    kind: listWrite,
+    label: "Rename the priority",
+    presentation: "indicator",
+    request: overList,
+    target: "priority:p1",
+  });
+
+// A write whose kind makes another in its place once Dispatch refuses it goes on as that write,
+// in the same turn: in its place in its line, so the write behind it waits for it, and under a new
+// key, since Dispatch answers the old one with the refusal it kept. The tab keeps that write in
+// the old one's place, and the press is answered as it lands.
+test("a write its kind makes in place of a refused one goes on in its place in its line, under a new key", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    try {
+      const keys: string[] = [];
+      const landing = Promise.withResolvers<unknown>();
+      sends.answer(overList, async (bounds) => {
+        keys.push(bounds.key);
+        throw unreadable();
+      });
+      sends.answer(overOne, (bounds) => {
+        keys.push(bounds.key);
+        return landing.promise;
+      });
+      const owner: WriteRequest = { ...overList, body: { owner: "bob" } };
+      sends.answer(owner, async () => ({ owner: "bob" }));
+      const pressed = listPress(writes);
+      const behind = writes.run({
+        detail: null,
+        kind: plainWrite,
+        label: "Owner of the priority",
+        presentation: "indicator",
+        request: owner,
+        target: "priority:p1",
+      });
+      await settle();
+      expect(sends.calls).toEqual([overList, overOne]);
+      const [old, fallen] = keys;
+      expect(fallen).not.toBe(old);
+      const [made, waiting] = writes.rows();
+      expect(made).toMatchObject({ detail: { list: false }, key: fallen, status: "sending" });
+      expect(waiting).toMatchObject({ status: "queued" });
+      expect(writes.requestOf(made?.id ?? 0)).toBe(overOne);
+      expect(tab.kept(old ?? "")).toBeUndefined();
+      expect(tab.kept(fallen ?? "")).toMatchObject({
+        detail: { list: false },
+        request: { body: overOne.body },
+        state: { status: "sending" },
+      });
+      landing.resolve({ title: "Mine, more" });
+      expect(await pressed).toEqual({ title: "Mine, more" });
+      expect(await behind).toEqual({ owner: "bob" });
+      expect(sends.calls).toEqual([overList, overOne, owner]);
+      expect(writes.rows()).toEqual([]);
+    } finally {
+      tab.close();
+    }
+  });
+});
+
+// The same where the person's session lapsed while the refused attempt was out: the write made
+// in its place goes back in its line under its new key, nothing sent under it, kept there, and
+// goes once the person signs in again.
+test("a write its kind makes in place of one refused while a lapse held it waits in its line for the sign-in", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    try {
+      const refused = Promise.withResolvers<never>();
+      sends.answer(overList, () => refused.promise);
+      sends.answer(overOne, async () => ({ title: "Mine, more" }));
+      const pressed = listPress(writes);
+      await settle();
+      writes.signedIn(undefined);
+      refused.reject(unreadable());
+      await settle();
+      expect(sends.calls).toEqual([overList]);
+      const [held] = writes.rows();
+      expect(held).toMatchObject({ detail: { list: false }, sent: false, status: "queued" });
+      expect(tab.kept(held?.key ?? "")).toMatchObject({
+        request: { body: overOne.body },
+        state: { status: "queued" },
+      });
+      writes.signedIn("alice");
+      expect(await pressed).toEqual({ title: "Mine, more" });
+      expect(sends.calls).toEqual([overList, overOne]);
+      expect(writes.rows()).toEqual([]);
+    } finally {
+      tab.close();
+    }
+  });
+});
+
 // A write with a subject keeps it across a reload, and no surface claims a refused write that
 // ended without Dispatch's verdict (stopped or interrupted): claim takes only a conflict, so the
 // shell's line shows a stopped write while the surface drawn for its subject shows it too.
@@ -3254,10 +3216,10 @@ test("a write with a subject keeps it across a reload, and claim refuses a stopp
   });
 });
 
-/** A write a composer shows whose kind gives a record kept as one Pending changes shows back to its
- *  composer (`keptInIndicator`), as the release before kept such a write, and whose kept refusal
- *  `400 NO_HEADER` its kind reads, for such a record, as one that answered only a request that
- *  build made of it (`refusalOfAnotherBuild`). */
+/** A write a composer shows, kept as one Pending changes shows where its record says the build
+ *  before this one takes it up in no composer of its own (`keptInIndicator`), and whose kept
+ *  refusal `400 NO_HEADER` its kind reads, for such a record, as one that answered only a request
+ *  that build made of it (`refusalOfAnotherBuild`). */
 const olderBuildWrite = defineWriteKind<{ readonly olderBuildShowsIt: boolean }>({
   kept: (value): value is { readonly olderBuildShowsIt: boolean } =>
     typeof value === "object" &&
@@ -3270,56 +3232,53 @@ const olderBuildWrite = defineWriteKind<{ readonly olderBuildShowsIt: boolean }>
     olderBuildShowsIt && refusal.kind === "api" && refusal.code === "NO_HEADER",
 });
 
-// A composer's write is kept where it shows, in its composer, whatever its kind says of records
-// kept as one Pending changes shows. A record the release before kept so - a composer's write it
-// took up in no composer - goes back to its composer at a take-up where its kind says so
-// (`keptInIndicator`), and one its kind does not take back is taken up where it was kept.
-test("a composer's write is kept in its composer, and a take-up gives a record the release before kept in Pending changes back to its composer", async () => {
+// A composer's write whose record its kind keeps for the Pending changes of a build before this
+// one (`keptInIndicator`) is kept as a write Pending changes shows, while here it shows in its
+// composer, at its press and once a take-up has given it back to its composer by the same test of
+// its record. A write its kind does not keep so is kept where it shows, and a record kept as one
+// Pending changes shows that its kind does not keep so is taken up where it was kept.
+test("a composer's write its kind keeps for an older build's Pending changes is kept so, and a take-up gives it back to its composer", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
     const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
     try {
       const before = new Writes(signedIn(), tab.page(), memoryFiles());
-      void before
-        .run({
-          detail: { olderBuildShowsIt: true },
-          kind: olderBuildWrite,
-          label: "pressed here",
-          presentation: "composer",
-          request: put,
-        })
-        .catch(() => {});
-      await settle();
-      const [pressed] = before.rows();
-      const kept = tab.kept(pressed?.key ?? "") as { readonly presentation?: unknown } | undefined;
       for (const olderBuildShowsIt of [true, false]) {
-        keptEntry(tab, `kept-before-${olderBuildShowsIt}`, { status: "sending" }, put, {
-          detail: { olderBuildShowsIt },
-          kind: olderBuildWrite.name,
-        });
+        void before
+          .run({
+            detail: { olderBuildShowsIt },
+            kind: olderBuildWrite,
+            label: olderBuildShowsIt ? "kept for the older build" : "kept where it shows",
+            presentation: "composer",
+            request: put,
+          })
+          .catch(() => {});
       }
+      await settle();
+      const pressed = before.rows();
+      const kept = pressed.map((write) => tab.kept(write.key));
+      keptEntry(tab, "kept-in-the-indicator", { status: "sending" }, put, {
+        detail: { olderBuildShowsIt: false },
+        kind: olderBuildWrite.name,
+      });
       const after = new Writes(signedIn(), tab.page(), memoryFiles());
       after.resume("alice");
       await settle();
       expect({
-        kept: kept?.presentation,
-        pressed: pressed?.presentation,
-        takenUp: Object.fromEntries(
-          after
-            .rows()
-            .map((write) => [
-              write.key === pressed?.key ? "pressed here" : write.key,
-              write.presentation,
-            ])
-        ),
+        kept,
+        pressed: pressed.map((write) => write.presentation),
+        takenUp: Object.fromEntries(after.rows().map((write) => [write.label, write.presentation])),
       }).toEqual({
-        kept: "composer",
-        pressed: "composer",
+        kept: [
+          expect.objectContaining({ presentation: "indicator" }),
+          expect.objectContaining({ presentation: "composer" }),
+        ],
+        pressed: ["composer", "composer"],
         takenUp: {
-          "kept-before-false": "indicator",
-          // `keptEntry` keeps its write as one Pending changes shows.
-          "kept-before-true": "composer",
-          "pressed here": "composer",
+          // `keptEntry` labels its write so.
+          "CORE-1 set to done": "indicator",
+          "kept for the older build": "composer",
+          "kept where it shows": "composer",
         },
       });
     } finally {

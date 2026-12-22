@@ -1,6 +1,7 @@
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_SECONDS")
@@ -183,9 +184,16 @@ bun_test(
         # directory it runs in, bazel/bun/defs.bzl).
         "//:bun_install_inputs",
         # Workflow files and scripts the lane's tests read as text.
-        "//:reads_dispatch_harness",
+        # e2e/__tests__/shard-split.test.ts reads the shard job's matrix, and
+        # e2e/__tests__/census-scripts.test.ts runs the census's scripts group over this
+        # repository, including the testing index and its per-rule guides.
+        "//:.github/workflows/dispatch-browser.yaml",
+        "//:testing_guides",
         "//.github/scripts:reads_dispatch_harness",
         "//packages/contracts:reads_dispatch_harness",
+        # The writer that scripts/ci-log-command.ts runs where no step's token file is set, which
+        # e2e/__tests__/ci-log-command.test.ts drives.
+        "//.github/scripts:ci_log_command",
         # The Codex frames agent-codex-kinds.e2e.ts reads when it loads; listing the specs loads
         # it.
         "//packages/claude-envoy:reads_dispatch",
@@ -1107,11 +1115,12 @@ _REAL_BROWSER_DATA = [
 _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
 
 # The group targets, e2e_full_shard_<n>, one a group. Each runs its group with four Playwright
-# workers (cpu:4; exclusive runs it alone in its leg). browser: the browser image's container
-# class. e2e-lane and e2e-shard: the identity ci-ok's browser row reader expects its records under,
-# `full-shard-<n>`. They key the job-supplied browser runtime, so Bazel may reuse their results and
-# reports. A group's data is its import closure with what the closure's modules open by path (its
-# :e2e_<id>_closure directory), its stub specs' recordings and its stack's built app and programs.
+# workers, alone in its leg (exclusive-if-local, with cpu:16). browser: the browser image's
+# container class. e2e-lane and e2e-shard: the identity ci-ok's browser row reader expects its
+# records under, `full-shard-<n>`. They key the job-supplied browser runtime, so Bazel may reuse
+# their results and reports. A group's data is its import closure with what the closure's modules
+# open by path (its :e2e_<id>_closure directory), its stub specs' recordings and its stack's built
+# app and programs.
 [
     with_tools_test(
         name = "e2e_full_shard_%d" % group["number"],
@@ -1155,10 +1164,10 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
         ],
         tags = [
             "browser",
-            "cpu:4",
+            "cpu:16",
             "e2e-lane:full",
             "e2e-shard:%d" % group["number"],
-            "exclusive",
+            "exclusive-if-local",
             "no-sandbox",
         ],
         test = ":e2e_group_command",
@@ -1224,8 +1233,9 @@ test_suite(
         # e2e-project: the identity the browser row reader expects records under (see above).
         tags = [
             "browser",
+            "cpu:16",
             "e2e-project:" + project,
-            "exclusive",
+            "exclusive-if-local",
             "no-sandbox",
         ],
     )
@@ -1238,16 +1248,24 @@ test_suite(
 ]
 
 # The multiprocess job (the full lane), against the harness's Postgres in Docker
-# (e2e/multiprocess-run.sh): two concurrent, one-worker dashboard shards, each with its own
-# two-server stack, followed by a sign-in across two processes. The job supplies the stall
-# directory; a standalone run makes one under its own $TEST_TMPDIR.
-# leg-prepare:dispatch-host, on each target that takes its Chromium and Postgres from the leg:
-# before the leg's tests, .github/scripts/dispatch-e2e-prepare.sh installs this package's Chromium
-# and pulls the pinned Postgres image (DISPATCH_E2E_PG_IMAGE) for it (the leg's dispatch_host fact,
-# which .github/scripts/ci-targets/targets.py reads from the tag). The targets in
-# _HOST_BROWSER_TOOLS declare both and carry no such tag. The population index
-# (e2e/population.bzl) gives each multiprocess spec the targets that run it. The witness and
-# verified GitHub specs are not run by this target.
+# (e2e/multiprocess-run.sh): the two-builds rows with B serving the previous release's dashboard
+# and the retention build on DISPATCH_E2E_RETENTION_BUILD; then two concurrent, one-worker
+# dashboard shards, each against its own two-server stack; then a sign-in across them. Where the
+# job's steps prepared the previous release, retention build and stall directory (RUNNER_TEMP
+# reaches the target), it reads theirs; otherwise it prepares all three under its own $TEST_TMPDIR,
+# the previous release with
+# //packages/envoy/scripts:dispatch_build_prepare, so it needs no other test to run first.
+# leg-prepare:dispatch-host, on it and on each target below that takes its Chromium and Postgres
+# from the leg: before the leg's tests, .github/scripts/dispatch-e2e-prepare.sh installs this
+# package's Chromium and pulls the pinned Postgres image (DISPATCH_E2E_PG_IMAGE) for it (the leg's
+# dispatch_host fact, which .github/scripts/ci-targets/targets.py reads from the tag). The host
+# browser targets (_HOST_BROWSER_TOOLS: :e2e_verified_github and :e2e_multiprocess_witness) declare
+# both and carry no such tag. Its data holds the multiprocess specs its runs select, so the
+# population index (e2e/population.bzl) gives each the targets that run it:
+# e2e/playwright.config.ts runs the two-process witness file only under
+# DISPATCH_E2E_TWO_PROCESS_WITNESS=1 (:e2e_multiprocess_witness), and the verified GitHub specs
+# only under the OIDC profile of a run that names them (:e2e_verified_github); none of its own
+# runs does either.
 step_test(
     name = "e2e_multiprocess",
     timeout = "long",
@@ -1255,6 +1273,7 @@ step_test(
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
         ":e2e_harness_data",
+        "//packages/envoy/scripts:dispatch_build_prepare",
     ] + glob(
         ["e2e/**/*.multiprocess.e2e.ts"],
         exclude = [
@@ -1265,14 +1284,17 @@ step_test(
     ),
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [
+        "DISPATCH_BUILD_CACHE",
         "DISPATCH_E2E_PG_CONNECTIONS",
         "DISPATCH_E2E_PG_IMAGE",
+        "LEGION_BASE_SHA",
         "HOME",
         "LANG",
         "LC_ALL",
     ],
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "leg-prepare:dispatch-host",
         "no-sandbox",
         "requires-network",
@@ -1323,10 +1345,54 @@ bun_script_test(
     ],
     overlay = API_GENERATED,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
+)
+
+# Job test-x86_64: its browser target, which runs cross-build.multiprocess against the previous
+# build (e2e/cross-build-run.sh): the directory DISPATCH_PREVIOUS_BUILD names where the caller built
+# it (packages/envoy/scripts/build-dispatch-build.sh), else a build it prepares under its own
+# $TEST_TMPDIR (//packages/envoy/scripts:dispatch_build_prepare; the previous build of
+# TWO_BUILDS_PREVIOUS where a release dispatch names one). Declaring it over :e2e_harness_data puts
+# the web app, contracts, envoy-client and Dispatch server into its graph, so a dashboard or e2e
+# change selects it. exclusive-if-local runs it alone in its leg. A Playwright run empties its
+# output directory when it starts (e2e/playwright.config.ts's outputDir, e2e/test-results), so it
+# writes under a directory of its own beneath it (--output, which Playwright resolves from this
+# package, the target's working directory).
+step_test(
+    name = "e2e_cross_build_previous",
+    timeout = "long",
+    command = [_RUN_IDENTITY] + _BUILT + [
+        "e2e/cross-build-run.sh",
+        "previous",
+    ],
+    data = _BUILT_DATA + [
+        _RUN_IDENTITY_DATA,
+        ":e2e_harness_data",
+        "//packages/envoy/scripts:dispatch_build_prepare",
+    ] + ["e2e/cross-build.multiprocess.e2e.ts"],
+    deadline = 1800,
+    directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY + [
+        "DISPATCH_BUILD_CACHE",
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "LEGION_BASE_SHA",
+        "HOME",
+        "TWO_BUILDS_PREVIOUS",
+    ],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "leg-prepare:dispatch-host",
+        "no-sandbox",
+        "release-comparison",
+        "requires-network",
+        "x86_64",
+    ],
 )
 
 # Job test-x86_64: the multiprocess-witness rows, which main's dispatch-browser workflow ran as its
@@ -1370,7 +1436,8 @@ bun_script_test(
     ],
     overlay = API_GENERATED,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
@@ -1403,7 +1470,8 @@ step_test(
         "LC_ALL",
     ],
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "leg-prepare:dispatch-host",
         "no-sandbox",
         "requires-network",
@@ -1433,7 +1501,8 @@ step_test(
         "LC_ALL",
     ],
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "leg-prepare:dispatch-host",
         "no-sandbox",
         "requires-network",
@@ -1448,7 +1517,7 @@ _LAYOUT_PROJECT = "chromium-layout"
 # workers, apart from the spec groups, which leave those files out (E2E_OTHER_STEP_SPECS). The
 # alone suite runs it with a worker count of 4. browser: the browser image the alone targets run
 # in. e2e-project: the identity ci-ok's browser row reader owes its blob report and row count
-# under. exclusive runs it alone in its leg.
+# under. exclusive-if-local runs it alone in its leg.
 # deadline: its one measured attempt, times 1.15, in whole minutes.
 # why: .github/ci-notes/dispatch-browser.md#layout-budget
 step_test(
@@ -1475,9 +1544,9 @@ step_test(
     ],
     tags = [
         "browser",
-        "cpu:4",
+        "cpu:16",
         "e2e-project:" + _LAYOUT_PROJECT,
-        "exclusive",
+        "exclusive-if-local",
         "no-sandbox",
     ],
 )
@@ -1524,12 +1593,8 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()
 
 # The typeface the Dispatch web app ships, whose package.json and license
 # scripts/third-party-notices.test.ts of //scripts reads.

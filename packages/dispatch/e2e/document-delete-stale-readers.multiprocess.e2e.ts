@@ -177,7 +177,9 @@ async function staleRoomClosed(open: OpenDocument, stale: StaleRoom): Promise<vo
  *  and then to B, meets A's and then B's 404 ARTIFACT_TEXT_NOT_FOUND, and the store holds every
  *  row of hers after each. The control: Discard, the one way an F0 page removes a kept row,
  *  deletes her entry, and the same read of the store then finds none of her rows, so the read sees
- *  a deletion where one happens. */
+ *  a deletion where one happens. A page of the release before deletes the rows of its own key
+ *  form on its server's 404 ARTIFACT_NOT_FOUND, which only that release's server answers; the
+ *  saved-edit rows of e2e/cross-build.multiprocess.e2e.ts hold that control. */
 async function typingKept(open: OpenDocument): Promise<void> {
   const { alice, id, page } = open;
   const rows = await storedRows(page, id);

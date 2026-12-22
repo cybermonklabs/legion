@@ -36,8 +36,8 @@ at a second **path**, where the component is untouched and the shell decides its
 - **Pin the predicate with a table of paths, not with one example.** Assert `[pathname, result]`
   tuples so a failure names the path it disagreed about, and put the concrete sibling in the false
   list beside the splat's own paths.
-- **One mirror of the router is enforced and the others are not.** `e2e/walk-routes.ts` is
-  held to `app.tsx` by a regex in `e2e/__tests__/walk-routes.test.ts`, so a route added
+- **One mirror of the router is enforced and the others are not.** `e2e/two-builds-routes.ts` is
+  held to `app.tsx` by a regex in `e2e/__tests__/two-builds-routes.test.ts`, so a route added
   there fails that test until the list agrees; nothing holds the pathname predicates to anything.
   Do not read a green route-table test as "the routing change is complete".
 - **Rendering an existing page at a retired page's path is a way to retire a path**, and it keeps

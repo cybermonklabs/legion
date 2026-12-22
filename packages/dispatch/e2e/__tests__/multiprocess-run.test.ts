@@ -1,101 +1,193 @@
-/** The launcher must run both dashboard shards at once, isolate their outputs, and only then
- *  run the sign-in. The stand-ins report what each command actually sees. */
-
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+
+import { processRunning } from "@legion/test-fixtures/process-end";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { masked, rowLimit, runBounded } from "./bounded-subprocess";
+const makeDirectory = temporaryDirectories("multiprocess-run-");
 
-const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
-const scratch = temporaryDirectories("multiprocess-run");
+test.each([
+  { web: "/runfiles/dispatch web/dist", expected: "/runfiles/dispatch web/dist" },
+  { web: "", expected: "web/dist" },
+])("retention compares the dashboard being served: $expected", ({ web, expected }) => {
+  const root = makeDirectory();
+  const dispatch = join(root, "packages/dispatch");
+  const e2e = join(dispatch, "e2e");
+  const builder = join(root, "packages/envoy/scripts");
+  const bin = join(root, "bin");
+  const temp = join(root, "temp");
+  for (const dir of [e2e, builder, bin, temp]) mkdirSync(dir, { recursive: true });
+  copyFileSync(join(import.meta.dir, "../multiprocess-run.sh"), join(e2e, "multiprocess-run.sh"));
+  writeFileSync(join(builder, "dispatch-build-prepare.sh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(
+    join(bin, "bun"),
+    '#!/bin/bash\nif [ "$1" = e2e/tools/retention-pair.ts ]; then printf "%s\\n" "$3" > "$RECORD"; printf "\\n"; fi\n',
+    { mode: 0o755 }
+  );
+  writeFileSync(join(bin, "bunx"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const record = join(root, "record");
+  const result = Bun.spawnSync(["bash", "e2e/multiprocess-run.sh"], {
+    cwd: dispatch,
+    env: {
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      TEST_TMPDIR: temp,
+      DISPATCH_E2E_WEB_DIST: web,
+      RECORD: record,
+    },
+  });
+  expect(result.exitCode).toBe(0);
+  expect(readFileSync(record, "utf8")).toBe(`${expected}\n`);
+});
 
-const standIn = `#!/usr/bin/env bash
-set -eu
+test.each([0, 1, 2])(
+  "dashboard shards run in separate concurrent stacks and report failure of shard %i",
+  (fail) => {
+    const root = makeDirectory();
+    const dispatch = join(root, "packages/dispatch");
+    const e2e = join(dispatch, "e2e");
+    const bin = join(root, "bin");
+    const temp = join(root, "temp");
+    const stall = join(root, "stall");
+    const reports = join(root, "reports");
+    for (const dir of [e2e, bin, temp, stall, reports]) mkdirSync(dir, { recursive: true });
+    copyFileSync(join(import.meta.dir, "../multiprocess-run.sh"), join(e2e, "multiprocess-run.sh"));
+    writeFileSync(
+      join(bin, "bun"),
+      `#!/bin/bash
 case " $* " in
   *" --shard=1/2 "*) shard=1 ;;
   *" --shard=2/2 "*) shard=2 ;;
-  *) shard=sign-in ;;
+  *) exit 0 ;;
 esac
-printf '%s\\n' "\${0##*/} $*" "\${DISPATCH_E2E_PG_STALL_DIR:-}" \\
-  "\${TEST_UNDECLARED_OUTPUTS_DIR:-}" "\${DISPATCH_E2E_PROCESSES:-}" \\
-  "\${DISPATCH_E2E_SIGNIN:-}" > "$RECORD/$shard"
-if [[ "$shard" == sign-in ]]; then
-  [[ -e "$RECORD/done-1" && -e "$RECORD/done-2" ]]
-  exit
-fi
+printf '%s\\n' "$*" > "$RECORD/args-$shard"
+printf '%s\\n' "\${DISPATCH_E2E_PG_STALL_DIR:-}" > "$RECORD/stall-$shard"
+printf '%s\\n' "\${TEST_UNDECLARED_OUTPUTS_DIR:-}" > "$RECORD/reports-$shard"
 touch "$RECORD/ready-$shard"
 for ((n=0; n<200; n++)); do
   [[ -e "$RECORD/ready-1" && -e "$RECORD/ready-2" ]] && break
   sleep 0.05
 done
 [[ -e "$RECORD/ready-1" && -e "$RECORD/ready-2" ]] || exit 71
-touch "$RECORD/done-$shard"
-[[ "$FAIL_SHARD" != "$shard" ]] || exit 72
-`;
-
-async function launch(fromRunner: boolean, fail: number) {
-  const directory = scratch();
-  const bin = join(directory, "bin");
-  mkdirSync(bin);
-  for (const tool of ["bun", "bunx"]) {
-    writeFileSync(join(bin, tool), standIn, { mode: 0o755 });
-  }
-  const stall = join(directory, fromRunner ? "job-stall" : "pg-stall");
-  const reports = join(directory, "reports");
-  const { code, stderr } = await runBounded({
-    argv: ["bash", "e2e/multiprocess-run.sh"],
-    bound: "short",
-    cwd: dispatchPackage,
-    env: {
-      HOME: process.env.HOME ?? "",
-      PATH: `${bin}:${process.env.PATH ?? ""}`,
-      RECORD: directory,
-      FAIL_SHARD: String(fail),
-      TEST_UNDECLARED_OUTPUTS_DIR: reports,
-      ...(fromRunner
-        ? { DISPATCH_E2E_PG_STALL_DIR: stall, RUNNER_TEMP: directory }
-        : { TEST_TMPDIR: directory }),
-    },
-    from: import.meta.url,
-  });
-  expect(code, `e2e/multiprocess-run.sh stderr:\n${masked(stderr) || "(nothing)"}`).toBe(
-    fail === 0 ? 0 : 1
-  );
-  const read = (name: string) => readFileSync(join(directory, name), "utf8").split("\n");
-  const stalls = [1, 2].map((shard) => {
-    const [command, pgStall, report, processes, signIn] = read(String(shard));
-    expect(command).toBe(
-      `bun run e2e:multiprocess:run -- --output e2e/test-results/e2e_multiprocess/two-processes-${shard} --shard=${shard}/2`
+[[ "$FAIL_SHARD" != "$shard" ]] || exit "$((72 + shard))"
+`,
+      { mode: 0o755 }
     );
-    expect(pgStall.startsWith(`${stall}/`)).toBe(true);
-    expect(report).toBe(join(reports, `dashboard-shard-${shard}`));
-    expect([processes, signIn]).toEqual(["", ""]);
-    return pgStall;
-  });
-  expect(stalls[0]).not.toBe(stalls[1]);
-  if (fail !== 0) {
-    expect(() => read("sign-in")).toThrow();
-    return;
+    writeFileSync(join(bin, "bunx"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const result = Bun.spawnSync(["bash", "e2e/multiprocess-run.sh"], {
+      cwd: dispatch,
+      env: {
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        RUNNER_TEMP: temp,
+        DISPATCH_E2E_PG_STALL_DIR: stall,
+        TEST_UNDECLARED_OUTPUTS_DIR: reports,
+        FAIL_SHARD: String(fail),
+        RECORD: root,
+      },
+    });
+    expect(result.exitCode).toBe(fail === 0 ? 0 : 1);
+    expect(result.stderr.toString()).toBe(
+      fail === 0 ? "" : `dashboard shard ${fail}/2 failed (status ${fail === 1 ? 73 : 74})\n`
+    );
+    expect(readFileSync(join(root, "args-1"), "utf8")).toContain("--shard=1/2");
+    expect(readFileSync(join(root, "args-2"), "utf8")).toContain("--shard=2/2");
+    const first = readFileSync(join(root, "stall-1"), "utf8").trim();
+    const second = readFileSync(join(root, "stall-2"), "utf8").trim();
+    expect(first.startsWith(`${stall}/`)).toBe(true);
+    expect(second.startsWith(`${stall}/`)).toBe(true);
+    const report1 = readFileSync(join(root, "reports-1"), "utf8").trim();
+    const report2 = readFileSync(join(root, "reports-2"), "utf8").trim();
+    expect(report1.startsWith(`${reports}/`)).toBe(true);
+    expect(report2.startsWith(`${reports}/`)).toBe(true);
+    expect(report1).not.toBe(report2);
+    expect(first).not.toBe(second);
   }
-  const [command, , , processes, signIn] = read("sign-in");
-  expect(command).toBe(
-    "bunx playwright test --config e2e/playwright.config.ts --output " +
-      "e2e/test-results/e2e_multiprocess/sign-in e2e/signin.multiprocess.e2e.ts"
+);
+
+test.each([
+  { when: "before registration", registered: "0" },
+  { when: "between launches", registered: "1" },
+  { when: "after registration", registered: "2" },
+])("terminating the launcher $when leaves no dashboard runner alive", ({ when, registered }) => {
+  const root = makeDirectory();
+  const bin = join(root, "bin");
+  const stall = join(root, "stall");
+  mkdirSync(bin);
+  mkdirSync(stall);
+  writeFileSync(
+    join(bin, "bun"),
+    `#!/bin/bash
+case " $* " in
+  *" --shard=1/2 "*) shard=1 ;;
+  *" --shard=2/2 "*) shard=2 ;;
+  *) exit 0 ;;
+esac
+exec >/dev/null 2>&1
+printf '%s\\n' "$$" > "$RECORD/pid-$shard"
+exec sleep 15
+`,
+    { mode: 0o755 }
   );
-  expect([processes, signIn]).toEqual(["2", "oidc"]);
+  const inject = join(root, "inject.sh");
+  writeFileSync(
+    inject,
+    `plant_term() {
+  [[ $BASHPID == "$$" ]] || return 0
+  case "$WHEN:$BASH_COMMAND" in
+    "before registration:pids"+=*) ;;
+    "between launches:shard_env=()") [[ $shard == 2 ]] || return 0 ;;
+    "between launches:pids"+=*)
+      if [[ $shard == 2 ]]; then printf '%s\\n' "$!" > "$RECORD/unwanted-launch"; fi
+      return 0 ;;
+    "after registration:wait "*) ;;
+    *) return 0 ;;
+  esac
+  if [[ $WHEN != "between launches" ]]; then trap - DEBUG; fi
+  for ((n=0; n<200; n++)); do
+    if [[ -s "$RECORD/pid-1" && ( $WHEN != "after registration" || -s "$RECORD/pid-2" ) ]]; then
+      printf '%s\\n' "\${#pids[@]}" > "$RECORD/registered"
+      kill -TERM "$$"
+      return
+    fi
+    sleep 0.02
+  done
+  exit 84
 }
+set -T
+trap plant_term DEBUG
+`
+  );
 
-test(
-  "without RUNNER_TEMP, both dashboard shards use their own stall directory under TEST_TMPDIR",
-  () => launch(false, 0),
-  rowLimit("short")
-);
-
-test.each([0, 1, 2])(
-  "dashboard shards use separate concurrent stacks under RUNNER_TEMP: failing shard %i",
-  (fail) => launch(true, fail),
-  rowLimit("short")
-);
+  const result = Bun.spawnSync(["bash", join(import.meta.dir, "../multiprocess-run.sh")], {
+    cwd: root,
+    timeout: 6000,
+    env: {
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      RUNNER_TEMP: root,
+      DISPATCH_E2E_PG_STALL_DIR: stall,
+      RECORD: root,
+      WHEN: when,
+      BASH_ENV: inject,
+    },
+  });
+  const survivors = [1, 2].flatMap((shard) => {
+    const record = join(root, `pid-${shard}`);
+    if (!existsSync(record)) return [];
+    const pid = Number(readFileSync(record, "utf8"));
+    if (!processRunning(pid)) return [];
+    process.kill(pid, "SIGKILL"); // Clean up only after observing the leak.
+    return [{ shard, pid }];
+  });
+  expect(readFileSync(join(root, "registered"), "utf8").trim()).toBe(registered);
+  expect(existsSync(join(root, "unwanted-launch"))).toBe(false);
+  expect(survivors).toEqual([]);
+  expect(result.exitCode ?? (result.signalCode === "SIGTERM" ? 143 : null)).toBe(143);
+  expect(readdirSync(stall)).toEqual([]);
+});

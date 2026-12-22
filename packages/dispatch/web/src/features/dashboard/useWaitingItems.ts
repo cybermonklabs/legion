@@ -227,7 +227,10 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   });
 
   const changesRead = reads.changes !== undefined;
-  const changed = decisionChanges(reads.decisions, reads.changes, undefined);
+  const changed =
+    issue === undefined
+      ? new Map<string, ChangeComment>()
+      : decisionChanges(reads.decisions, reads.changes, issue, undefined);
   const isStatement = issue === undefined ? () => false : coverageStatements(issue, reads.coverage);
   const decisions: WaitingItem[] = changesRead
     ? (reads.decisions?.entries ?? []).flatMap((decision) => {
@@ -324,7 +327,10 @@ export function useWaitingItems(issueKey: string): WaitingView {
   const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH }).data;
   const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
   // The documents a Change of one of the decisions can be anchored in, whose comments hold them.
-  const changeDocuments = useMemo(() => [...changeDocumentIds(decisions)], [decisions]);
+  const changeDocuments = useMemo(
+    () => (issue === undefined ? [] : [...changeDocumentIds(issue, decisions)]),
+    [decisions, issue]
+  );
   const changes = useQueries({
     combine: everyDocumentsChanges,
     queries: changeDocuments.map((artifact) => ({

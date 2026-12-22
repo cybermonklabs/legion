@@ -598,9 +598,10 @@ export function typedBlockOpeners(markdown: string): { type: string; opener: str
  * typedBlockOpeners reads with `bodies: false`, and a reading with `bodies: true` must not reuse
  * that name. Like typedBlockOpeners, it drops one byte order mark that `markdown` starts with.
  *
- * The CLI's reader of a live text and its check of a version for open ask blocks before an
- * approval request both read openers here. So neither takes a line that a document's writer quoted
- * for a state or an answer that Dispatch recorded. Go's twin is pmdoc.QuestionBlocks.
+ * The web's reader of a live text of the release before, and the CLI's reader of a live text and
+ * its check of a version for open ask blocks before an approval request, all read openers here.
+ * So none takes a line that a document's writer quoted for a state or an answer that Dispatch
+ * recorded. Go's twin is pmdoc.QuestionBlocks.
  */
 export function askOpenerLines(markdown: string): string[] {
   return typedBlockOpeners(markdown)
@@ -694,8 +695,9 @@ export function askOpenerBlockId(line: string): string | undefined {
  * `selected` read as the JSON list of strings it is written as. A name written twice keeps its
  * last value. An attribute the line does not hold, a `state` that is none of those three, or a
  * `selected` that holds no such list, is absent. Undefined where the line has no braces or names
- * no block id. The CLI's reader of a live text and its check of a version for open ask blocks both
- * read an opener's attributes here, so they read one line one way.
+ * no block id. The CLI's reader of a live text and its check of a version for open ask blocks, and
+ * the web's reader of a live text of the release before, all read an opener's attributes here, so
+ * they read one line one way.
  */
 // kept for one release: release-before-text
 export function askOpenerAttributes(line: string): TextAsk | undefined {
@@ -748,8 +750,8 @@ function selectionOf(value: string | undefined): string[] | undefined {
 }
 
 /** The lines of `openers`, a version's ask block openers as `askOpenerLines` gives them, that
- *  open the ask block `blockId`: the lines whose id (`askOpenerBlockId`) is `blockId`. The CLI's
- *  reader of one block's opening line takes it here. */
+ *  open the ask block `blockId`: the lines whose id (`askOpenerBlockId`) is `blockId`. The web's
+ *  and the CLI's readers of one block's opening line both take it here. */
 export function askOpeners(openers: readonly string[], blockId: string): string[] {
   return openers.filter((line) => askOpenerBlockId(line) === blockId);
 }

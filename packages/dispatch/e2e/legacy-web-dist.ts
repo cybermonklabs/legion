@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 import { type PipedRunning, Supervisor } from "./local-instance-support";
 import type { Page } from "./test";
 import { loadsDocument } from "./traffic";
-import { type Dist, distCommit, readDist } from "./web-dist";
+import { type Dist, distCommit, readDist } from "./two-builds-pair";
 
 /** The pinned historical bundle opens `/ws/live` without `web_build`. */
 export const LEGACY_PRE_6421_COMMIT = "03f954138111f057bddf7dec881eeadbc4a57966";

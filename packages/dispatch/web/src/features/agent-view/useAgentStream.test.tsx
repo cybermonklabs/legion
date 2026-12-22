@@ -178,6 +178,14 @@ test("rotation counts each replay and keeps turns and metadata that the new repl
   expect(result.current.conversation.commands).toEqual(commands);
   expect(result.current.conversation.context).toBeUndefined();
 
+  // A rolling downgrade can temporarily serve a replay without a conversation id.
+  replay(second, PLANNER, { frames: [turn("legacy", 3, 25)] });
+  expect(result.current.conversation.messages.map(({ id }) => id)).toEqual([
+    "kept",
+    "new",
+    "legacy",
+  ]);
+
   // A branch change while the viewer was away can be discovered from a delayed replay.
   // Live frames of the new branch can arrive first, even if that smaller replay omits them.
   act(() => second.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
@@ -187,7 +195,7 @@ test("rotation counts each replay and keeps turns and metadata that the new repl
   replay(third, PLANNER, { conversation: chain("new chain", 26), earlier: null });
   expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["new branch live"]);
   expect(result.current.conversation.commands).toEqual(commands);
-  expect(result.current.replays).toBe(3);
+  expect(result.current.replays).toBe(4);
 });
 
 test("a queued notice from a discarded branch does not restart the replacement's replay", () => {
@@ -369,6 +377,51 @@ test("a publisher's first watch asks a mounted view to recover turns missed acro
     read.mockRestore();
   }
 });
+
+test.each([true, false])(
+  "a live turn before the first replay leaves a loadable gap between them (watermark: %s)",
+  async (hasWatermark) => {
+    const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+      frames: [turn("t1", 1, 1), turn("t2", 2, 1), turn("t3", 3, 1), turn("t4", 4, 1)],
+      kind: "history",
+      session_id: PLANNER,
+      v: 1,
+    });
+    try {
+      const { result } = renderStream(PLANNER);
+      const socket = sockets.latest();
+      act(() => socket.open());
+      // No relay of this build sends a live turn between the responder verdict and the replay. A
+      // Dispatch process of an older build, which retries the replay asynchronously but does not
+      // hold the session's frames for it, can send one while a release rolls, when two builds
+      // serve at once. So the page's fallback for a live turn before the replay still runs.
+      responder(socket, PLANNER, true);
+      liveFrame(socket, PLANNER, turn("t3", 3, 103));
+      expect(result.current.replays).toBe(0);
+      replay(socket, PLANNER, {
+        earlier: "before t5",
+        frames: [turn("t5", 5, 205)],
+        ...(hasWatermark && { unwatchedThrough: 205 }),
+      });
+      if (hasWatermark) liveFrame(socket, PLANNER, { kind: "replay-needed", seq: 205, v: 1 });
+      expect(socket.subscribes()).toHaveLength(1);
+      expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["t3", "t5"]);
+      const gap = result.current.history.gaps[0];
+      expect(gap).toMatchObject({
+        beforeMessageId: "t5",
+        disabled: false,
+        error: false,
+        kind: "gap",
+      });
+      if (gap?.kind !== "gap") throw new Error("expected an inline history control");
+      await act(() => gap.load());
+      expect(read.mock.calls.map((call) => call[1])).toEqual(["before t5"]);
+      expect(result.current.history.gaps).toEqual([]);
+    } finally {
+      read.mockRestore();
+    }
+  }
+);
 
 test("only a new valid reply in the front live view gives a display mark", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);

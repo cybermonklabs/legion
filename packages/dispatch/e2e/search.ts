@@ -11,10 +11,7 @@ import {
   userHeaders,
 } from "./api";
 
-// Match both search routes. This tree's page sends every search to /api/v1/search/results
-// (`api.search`, web/src/api/client.ts); the pinned main build that the task-drawing rows serve as
-// Dispatch B (e2e/task-drawing/builds.ts) still sends some to /api/v1/search, and those rows read
-// that page's searches through this too.
+// Match both search routes. The client chooses between them with everyBuildReadsSearch.
 export const searchPath = (url: URL): boolean =>
   url.pathname === "/api/v1/search" || url.pathname === "/api/v1/search/results";
 

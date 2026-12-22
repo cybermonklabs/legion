@@ -262,10 +262,15 @@ export function decisionsParts({
   const kept = view === undefined ? undefined : idsOf(view);
   const decided = (decisions?.entries ?? []).filter(isDecisionEntry);
   const rows = new Map(decided.map((row) => [row.ref, row]));
-  const personal = new Map<string, ReadEntry>();
+  // Each person's decision by the ask it is (`personDecisionAsk`): the ask's own entry, or a
+  // section of the release before that cites it, whose address is no ask's.
+  const personal = new Map<string, ReadEntry[]>();
   for (const row of decided) {
     const ask = personDecisionAsk(row);
-    if (ask !== undefined) personal.set(ask, row);
+    if (ask === undefined) continue;
+    const held = personal.get(ask);
+    if (held === undefined) personal.set(ask, [row]);
+    else held.push(row);
   }
   const closings = new Map((asks ?? []).map((ask) => [ask.id, ask.resolution]));
   const isStatement = (reference: string): boolean =>
@@ -291,7 +296,7 @@ export function decisionsParts({
       const askId = askIdOf(node) ?? "";
       // A person's decision is the answered ask itself (`personDecisionAsk`): its `shaped` ties
       // are the statements the person's decision shaped, each once.
-      const shaped = personal.get(askId)?.shaped ?? [];
+      const shaped = (personal.get(askId) ?? []).flatMap((row) => row.shaped ?? []);
       const shapes = shapesOf({ shaped }, nodeIdOf, placed);
       const closing = closings.get(askId);
       // `question` is the ask's own `state === "open"` (`tree-drafts.ts`'s `addAsks`).

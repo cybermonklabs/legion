@@ -154,33 +154,42 @@ test("ProofDocument repairs a document outside the schema by an upload under its
   }
 });
 
-// A by-id text read that says the document is gone (`404 ARTIFACT_TEXT_NOT_FOUND`) names a
+// A by-id text read that says the document is gone - `404 ARTIFACT_TEXT_NOT_FOUND` from this
+// build's server, `404 ARTIFACT_NOT_FOUND` from a server of legion-envoy-v36.7.0 - names a
 // document whose rows the page cannot send. The page deletes none of them and shows them where
 // the editor was, beside the server's sentence.
-test("ProofDocument keeps the saved edits of a removed document and shows them where the editor was", async () => {
-  const sentence =
-    "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them.";
-  const document = { ...artifact, id: "artifact-removed-keeps-edits" };
-  await saveTyped(document.id, 1, undefined, " check the floor first");
-  const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
-    new ApiError(404, { code: "ARTIFACT_TEXT_NOT_FOUND", error: sentence })
-  );
-  try {
-    const { connections, view } = renderProofDocument({ document });
-    const removed = await screen.findByTestId("removed-document");
-    expect(within(removed).getByText(sentence)).not.toBeNull();
-    expect(
-      await within(removed).findByRole("heading", { name: "This document was removed" })
-    ).not.toBeNull();
-    expect(await within(removed).findByText(/check the floor first/)).not.toBeNull();
-    expect(await storedRowCount(document.id)).toBe(1);
-    expect(connections).toHaveLength(0);
-    view.unmount();
-  } finally {
-    getArtifactText.mockRestore();
-    await discardAll(document.id);
+test.each([
+  [
+    "this build's server",
+    "ARTIFACT_TEXT_NOT_FOUND",
+    "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them.",
+  ],
+  ["a server of legion-envoy-v36.7.0", "ARTIFACT_NOT_FOUND", "artifact not found"],
+] as const)(
+  "ProofDocument keeps the saved edits of a removed document and shows them where the editor was, answered by %s",
+  async (_server, code, sentence) => {
+    const document = { ...artifact, id: `artifact-removed-keeps-edits-${code}` };
+    await saveTyped(document.id, 1, undefined, " check the floor first");
+    const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
+      new ApiError(404, { code, error: sentence })
+    );
+    try {
+      const { connections, view } = renderProofDocument({ document });
+      const removed = await screen.findByTestId("removed-document");
+      expect(within(removed).getByText(sentence)).not.toBeNull();
+      expect(
+        await within(removed).findByRole("heading", { name: "This document was removed" })
+      ).not.toBeNull();
+      expect(await within(removed).findByText(/check the floor first/)).not.toBeNull();
+      expect(await storedRowCount(document.id)).toBe(1);
+      expect(connections).toHaveLength(0);
+      view.unmount();
+    } finally {
+      getArtifactText.mockRestore();
+      await discardAll(document.id);
+    }
   }
-});
+);
 
 // A read the server answers `410 ARTIFACT_DELETED` names a document whose rows the page cannot
 // send too: whatever count of deletes each row was written at, it is kept and shown. Another

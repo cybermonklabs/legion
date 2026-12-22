@@ -155,7 +155,9 @@ const keptTextWrite = shape.record({
 
 /** The request a write of a priority's text makes: the text, and the text it goes over as
  *  `expected` - a list of it and `also` where the write carries `also`, so the write lands where
- *  the server holds any of them, and a plain string where it does not. */
+ *  the server holds any of them, and a plain string where it does not, which every build of
+ *  Dispatch takes. A build before the list refuses one `400 INVALID_JSON` (`refusedAsList`), and
+ *  the write goes again naming its one text (`priorityTextWrite.fallback`). */
 function textRequest(write: PriorityTextWrite) {
   const over = write.also === undefined ? write.expected : [write.expected, ...write.also];
   return priorityPatchRequest(
@@ -164,6 +166,15 @@ function textRequest(write: PriorityTextWrite) {
       ? { expected: { title: over }, title: write.text }
       : { description: write.text, expected: { description: over } }
   );
+}
+
+/** Whether `error`, a refusal of a write naming a list of texts it goes over, is a build of
+ *  Dispatch from before the list refusing the list: a body it cannot read, `400 INVALID_JSON`.
+ *  That build wrote nothing of the write, whatever answered its attempts before: each carried the
+ *  same list under the same key, and Dispatch answers every attempt after one that landed from
+ *  its key, never running the write again (`internal/dispatch/api/request_keys.go`). */
+function refusedAsList(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 400 && error.code === "INVALID_JSON";
 }
 
 /**
@@ -177,7 +188,9 @@ function textRequest(write: PriorityTextWrite) {
  * naming one text, where a body past the bound would be refused `413 REQUEST_TOO_LARGE` every
  * time, since a Retry sends the same body again. Absent where the field has no such text. Empty
  * where the body holds none of them: the write still names its one text as a list
- * (`textRequest`), as every write with texts of its own to go over does.
+ * (`textRequest`), as every write with texts of its own to go over does, so a build from before
+ * the list refuses it as it refuses those, and it goes again naming that one text
+ * (`priorityTextWrite.fallback`).
  */
 function ownTexts(
   write: Omit<PriorityTextWrite, "also">,
@@ -282,12 +295,24 @@ const mountedPages = new Set<MountedPage>();
  * in, though he wrote back the very text the older write went over. A newer write made on the
  * server's text carries nothing of the older one, which stays on the line and in the tab's
  * storage: its Retry is sent, and refused as a write over another person's text is, which keeps
- * the reader's text.
+ * the reader's text. A build of Dispatch from before the list refuses a write that names a list
+ * of texts `400 INVALID_JSON`, and writes nothing of it (`refusedAsList`): it goes again naming
+ * the one text it goes over (`expected`), as every write did before the list, in its own place
+ * in the line and under a key of its own (`fallback`), whether its press, a Retry or a reload's
+ * take-up sent it. The writes ahead of it in the line go first, so where they landed and nobody
+ * else wrote, the server holds that text by its turn.
  */
 export const priorityTextWrite = defineWriteKind<PriorityTextWrite>({
   claims: (client, write) =>
     [...mountedPages].some((page) => page.client === client && page.takes(write)),
   draft: (write) => write.detail.text,
+  fallback: (write, refusal) => {
+    if (write.also === undefined || !refusedAsList(refusal)) return undefined;
+    // The record carries the same edit (`made`), by which the page knows the press it was
+    // (`chosenAgain`).
+    const { also: _list, ...one } = write;
+    return { detail: one, request: textRequest(one) };
+  },
   kept: keptTextWrite,
   name: "priority-text",
   outdates: ({ detail: carrier }, { detail: earlier }) =>
@@ -401,8 +426,9 @@ function textKey(attribute: EditedText, id: string): string {
  *  nothing is lost. */
 interface TextWrites {
   readonly chains: Map<string, TextChain>;
-  /** The press each write was, by the edit its record carries (`PriorityTextWrite.made`): a new
-   *  one in each record a reload reads. */
+  /** The press each write was, by the edit its record carries (`PriorityTextWrite.made`): the
+   *  same object in the record of the write sent again naming its one text
+   *  (`priorityTextWrite.fallback`), and a new one in each record a reload reads. */
   readonly presses: WeakMap<NonNullable<PriorityTextWrite["made"]>, number>;
   made: number;
   /** When the newest write its pages made was made (`PriorityTextWrite.made`'s `at`): the next
@@ -461,7 +487,9 @@ const NO_PRIORITIES: readonly string[] = [];
  * store holds whose end is unknown, as many as its body holds (`ownTexts`), and lands where the
  * server holds any of them. Where somebody else wrote the text meanwhile, it is none of those:
  * the server refuses the write `409 PRIORITY_CHANGED` and writes nothing, so nobody's text is
- * written over unseen. "Use my text" is written as any write is: a
+ * written over unseen. A build of Dispatch from before the list refuses one `400 INVALID_JSON`,
+ * and it goes again in its own place in the line naming the one text it goes over, as every write
+ * did before the list (`priorityTextWrite.fallback`). "Use my text" is written as any write is: a
  * write of the reader's own still out - the one the field's blur made as they pressed it - is
  * theirs to replace, and it goes after that. A write that would change nothing is not sent. Each
  * write is answered with how it ended, once its chain has heard (`WriteAnswer`): landed, refused,
@@ -756,11 +784,15 @@ export function usePriorityWrites(
    *  the server may hold as its turn comes (`also`): `from`, the texts of its chain, and the texts
    *  of the writes whose end is unknown (`unknownTexts`), as many as its body holds (`ownTexts`),
    *  so a write of the reader's that landed unseen, or lands late, takes nothing of the next one
-   *  from her. Another person's text is none of those, so a write over it is still refused.
-   *  Answers how the write ended (`WriteAnswer`), once its chain has heard (`text`'s `onSettled`,
-   *  which TanStack runs before it settles the press): landed; of unknown end where it ended with
-   *  no verdict of Dispatch's, so it may land still and its text is the reader's own when a read
-   *  brings it; and else refused, as one not sent is. */
+   *  from her. Another person's text is none of those, so a write over it is still refused. A
+   *  build of Dispatch from before the list refuses one, and the store sends it again in its place
+   *  naming the one text it goes over (`priorityTextWrite.fallback`): every write ahead of it in
+   *  the line went first, so where they landed, the server holds that text by its turn. Answers
+   *  how the write ended (`WriteAnswer`), once its chain has heard (`text`'s `onSettled`, which
+   *  TanStack runs before it settles the press): landed; of unknown end where it ended with no
+   *  verdict of Dispatch's, so it may land still and its text is the reader's own when a read
+   *  brings it; and else refused, as one not sent is. One sent again naming its one text answers
+   *  as that write ended. */
   const writeText = useCallback(
     (
       id: string,

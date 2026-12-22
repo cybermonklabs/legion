@@ -398,9 +398,9 @@ export const keptStatement = shape.record({
 
 const keptRequest = shape.record({
   anchor: shape.optional(keptAnchor),
-  // Written on every send kept that goes as written: a send of this build other than an edit. A
-  // record without it is an edit, or a send the build before this one kept, and goes trimmed
-  // (`SentRequest.trimsBody`).
+  // Written on every send kept that goes as written: a send of this build other than an edit,
+  // and an edit of a later build that sends edits as written. A record without it is an edit,
+  // or a send the build before this one kept, and goes trimmed (`SentRequest.trimsBody`).
   asWritten: shape.optional(shape.oneOf(true)),
   ask: keptAsk,
   draft: keptDraft,
@@ -471,8 +471,8 @@ function restoredEdit(edit: KeptEdit, kept: KeptEditSave | undefined): SentEdit 
  *  the body its editor read, its `If-Match` and its block ids beside the edit (`KeptEditSave`).
  *  An edit an older build kept is kept with neither, though its own record is never written again
  *  (`Entry.takenUpFrom`). A send that trims its body - an edit, or a send of the build before this
- *  one - is kept without the mark of one that goes as written (`asWritten`), so it stays trimmed
- *  after another reload. */
+ *  one - is kept without the mark of one that goes as written (`asWritten`), so the build before
+ *  takes it up as the save it made, and it stays trimmed after another reload. */
 function keptRequestOf({ edit, trimsBody, ...sent }: SentRequest): KeptSentRequest {
   const request = trimsBody === true ? sent : { ...sent, asWritten: true as const };
   if (edit === undefined) return { ...request, edit: null };
@@ -485,11 +485,24 @@ function keptRequestOf({ edit, trimsBody, ...sent }: SentRequest): KeptSentReque
   };
 }
 
+/** The first part of the name a save held to the body its editor read is kept under in the tab,
+ *  before its composer's own (`composerSend.keep`): a build that saved edits over the old route
+ *  looks for an edit under its composer's name alone, or names that begin with it, so it never
+ *  takes this one up in its editor, whose Save and Retry would make it a save over the old route.
+ *  The save is kept as a write Pending changes shows (`composerSend.keptInIndicator`), so that
+ *  build's Pending changes lists it as not saved after a reload of the same tab, with Retry and
+ *  Discard. That build's API client sends no `If-Match` with any write, so that build's Retry
+ *  sends the kept `PUT` with no `If-Match`, whatever the record keeps. A server of this build
+ *  refuses that `PUT` (`400 PRECONDITION_REQUIRED`) and that build's own server answers `404` no
+ *  route: nothing is stored, and the save stays listed with Discard. This build reads the name
+ *  back as its composer's (`composerSend.restore`), and finds a record of that build's under the
+ *  composer's name itself, as it was kept. */
 const HELD_EDIT_NAME = "comment-body-save";
 
 /** A kept request as the send it belongs to makes it again (`restoredEdit`, `restoredDraft`): one
  *  without the mark of a send that goes as written is an edit, or the build before's, and goes
- *  trimmed as that build sends it (`SentRequest.trimsBody`); one with it goes as written. */
+ *  trimmed as that build sends it (`SentRequest.trimsBody`); one with it goes as written, an edit
+ *  a later build kept so among them. */
 function restoredRequest({
   asWritten,
   draft,
@@ -590,9 +603,9 @@ function savesHeldEdit({ request }: ComposerSend): boolean {
  * composer owns also holds its name in TanStack's mutation cache, under `pastDeadlineKey` once
  * past its deadline, so a host's hold on the name (`useSending`) counts it. Its `untilDeadline`
  * hold ends at the deadline. A save of an edit held to the body its editor read is kept under a
- * name an older build's editor does not look under (`HELD_EDIT_NAME`), and made again from its own
- * record, held to the `If-Match` that record keeps (`KeptEditSave`); one the release before kept
- * as a write Pending changes shows goes back to its editor (`keptInIndicator`). A kept edit an older
+ * name an older build's editor does not look under (`HELD_EDIT_NAME`), as a write Pending changes
+ * shows (`keptInIndicator`), which a take-up here gives back to its editor, and made again from
+ * its own record, held to the `If-Match` that record keeps (`KeptEditSave`). A kept edit an older
  * build sent over the old route is never sent again: each attempt of it reads the comment instead
  * (`checkKeptEdit`), against the text the reader last held, and a reload takes it up with that
  * read at once, however the older page left it (`checksOnTakeUp`), under a key of its own, its
@@ -615,6 +628,8 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
     };
   },
   kept: keptComposerSend,
+  // The build before this one takes such a save up in no editor (`HELD_EDIT_NAME`), so its Pending
+  // changes lists it.
   keptInIndicator: savesHeldEdit,
   landed: refreshAfter,
   name: "composer",

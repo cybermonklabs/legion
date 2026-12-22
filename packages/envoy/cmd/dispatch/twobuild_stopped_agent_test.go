@@ -192,7 +192,7 @@ type stoppedAgentOutcome struct{ message, mention deliveryAttempt }
 // the two, and the rest of the row expects what that build recorded, so it runs the same checks
 // beside an earlier release and beside this tree's own build. For each build's rows:
 //
-//   - both builds serve them as that build wrote them, so a reader of either build reads the same;
+//   - both builds serve them as that build wrote them, so a tab of either build reads the same;
 //   - nothing is lost: the listener took exactly the sends of the rows recorded handed off, and a
 //     queued message carries the envelope of the copy Dispatch stored for the session;
 //   - no state is left that never ends: the reply the agent posts as its session, through the

@@ -25,10 +25,21 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import { buildIssuePath, parseIssuePath, unknownToShell } from "../refs/page-routes";
+import {
+  buildIssuePath,
+  buildProjectPath,
+  parseIssuePath,
+  unknownToShell,
+} from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { documentRoute, isAgentArtifact, parseNodeReference, referenceHref } from "../refs/routes";
+import {
+  buildReferencePath,
+  documentRoute,
+  isAgentArtifact,
+  parseNodeReference,
+  referenceHref,
+} from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceOf } from "../refs/text-references";
@@ -91,6 +102,24 @@ function kindIcon(kind: Artifact["kind"]): ReactNode {
       <path d="M14 3v4h4" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.75" />
     </svg>
   );
+}
+
+function artifactPath(artifact: Artifact): string {
+  // A conversation's picture has its own page, under its agent's session.
+  if (isAgentArtifact(artifact)) {
+    return buildReferencePath(documentRoute(artifact));
+  }
+  return artifact.issue_key === null
+    ? buildProjectPath({
+        kind: "document",
+        project: artifact.project,
+        slug: artifact.slug,
+      })
+    : buildIssuePath({
+        key: artifact.issue_key,
+        kind: "artifact",
+        slug: artifact.slug,
+      });
 }
 
 /** Who owns an artifact, as a References row names it: its issue, its project, or the agent
@@ -179,18 +208,16 @@ function NodeName({
 /** One row of the references read: a link to the node at the far end through its own reference,
  *  named by the words the read gives for it, then the node's kind and the kind of the issue's node
  *  at the near end, which a row of `links` links from (`via`) and a row of `linked_from` links to
- *  (`to`). A document's row names its owner first. A node with no reference (a session) has no
- *  page to open, so its row names it without a link. A comment or a message, or a block of one,
- *  carries its post's marks (`NodeName`).
+ *  (`to`). A document's row names its owner first, as a member's row does. A node with no
+ *  reference (a session) has no page to open, so its row names it without a link. A comment or a
+ *  message, or a block of one, carries its post's marks (`NodeName`).
  *
  *  A name that is the head of a record's text - a comment's, an ask's or a message's
  *  (`nameSource`) - is drawn as its plain-text projection, the reading list's
  *  `artifacts-reference-name`: a link's words hold no markup, so the formatting goes and a
  *  reference in the name reads as its target's name, never its address. It is read from the tree
- *  the server sent of it, and from a parse of the name where the server sent none: Dispatch sends
- *  no tree of an empty name, the name of a suggestion comment sent with no body, nor of a name
- *  whose tree failed to encode (`pmdoc.DisplayJSONOf`), where it leaves the reader the markdown.
- *  The words are the whole name, as the server cut it, and none until the projection
+ *  the server sent of it, and from a parse of the name where a Dispatch from before `name_tree`
+ *  sent none. The words are the whole name, as the server cut it, and none until the projection
  *  has answered, which is one pre-paint commit on a page whose engine is loaded. Any other name -
  *  a document's name, an issue's title, a component's - is drawn as the characters it is, as the
  *  reference graph's excerpts draw those (`api/display_trees.go`'s `graphExcerptRead`), so a
@@ -252,6 +279,45 @@ function ReferenceLinkRow({
   );
 }
 
+/** The References disclosure of an answer from a build before the one-hop read, drawn as that
+ *  build's walk always was: the documents of its `members`, each with its depth, and a line when
+ *  the walk was cut at 8 hops; nothing when it has no member. This path lasts only while such a
+ *  build is deployed. */
+function MemberReferences({
+  references,
+}: {
+  references: Pick<IssueReferencesAnswer, "members" | "truncated">;
+}): ReactNode {
+  const members = references.members ?? [];
+  if (members.length === 0) {
+    return null;
+  }
+  return (
+    <ReferencesDisclosure count={members.length} label="References">
+      <section aria-label="References" className="mt-3 space-y-2">
+        <ul className="space-y-2">
+          {members.map(({ artifact, depth, via }) => (
+            <li className={`rounded-lg border p-3 text-sm ${borderDefault}`} key={artifact.id}>
+              <Link
+                className={`font-medium underline ${linkText} ${linkHoverText}`}
+                to={artifactPath(artifact)}
+              >
+                {artifact.name}
+              </Link>
+              <p className={textMutedOnSurface}>
+                <ArtifactOwner artifact={artifact} /> · via {via.kind} · depth {depth}
+              </p>
+            </li>
+          ))}
+        </ul>
+        {references.truncated ? (
+          <p className={`text-sm ${textMutedOnSurface}`}>more references beyond 8 hops</p>
+        ) : null}
+      </section>
+    </ReferencesDisclosure>
+  );
+}
+
 // The issue's references read, one hop in each direction, drawn as two disclosures, each collapsed
 // by default and each counting its rows in its summary, so each count shows while it is closed:
 // References, each node the issue's own content links to, and under it Referenced by, each node
@@ -259,14 +325,18 @@ function ReferenceLinkRow({
 // both is drawn once, under References, marked as one that also references the issue
 // (`issueReferenceSections`). Each row's node and name come in the answer, so the section reads
 // nothing to draw them, and a one-hop read cuts no walk, so no row has a depth. This is not the
-// issue header's "Referenced by" toggle, which reads the edges into the issue's own node alone. It
-// is memoized: a keystroke in the tab's filter renders the tab again, and the answer, the one
-// prop, is the same object until the read answers anew.
+// issue header's "Referenced by" toggle, which reads the edges into the issue's own node alone. An
+// answer without `links` is drawn by `MemberReferences`. It is memoized: a keystroke in the tab's
+// filter renders the tab again, and the answer, the one prop, is the same object until the read
+// answers anew.
 const References = memo(function References({
   references,
 }: {
   references: IssueReferencesAnswer;
 }): ReactNode {
+  if (references.links === undefined) {
+    return <MemberReferences references={references} />;
+  }
   const sections = issueReferenceSections(references);
   if (sections.references.length === 0 && sections.referencedBy.length === 0) {
     return null;

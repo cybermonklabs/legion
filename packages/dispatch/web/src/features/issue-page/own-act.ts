@@ -193,8 +193,10 @@ export function editNote(
  * out as `pmdoc.TypedContent` leaves them, whether its reading is the decisions read's or the
  * reference read's. Any other decision whose read sent a reading is drawn with the words of the
  * first block of it that holds any (`refs/tree-fragment.ts`'s `firstWordedBlock`), the block its
- * one line is read from (`lineReading`). The issue's words join its key to its title, which no
- * edit leaves, but the outline draws no row of the issue, so no edit notes it.
+ * one line is read from (`lineReading`). For a section a server of the release before read
+ * (`withEntries`), that block is the decision's own heading, the block its row edits. The issue's
+ * words join its key to its title, which no edit leaves, but the outline draws no row of the
+ * issue, so no edit notes it.
  */
 function drawnWords(node: TreeNode): string {
   if (node.type === "decision" && node.tree !== undefined) {

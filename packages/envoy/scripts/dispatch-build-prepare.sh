@@ -294,7 +294,7 @@ resolve() {
     tag=$(pin FIRST_ROLLOUT_TAG)
     resolved=$("$build_script" --commit "$tag" --resolve)
     [[ "$resolved" == "$commit" ]] ||
-      fail "the tag $tag names commit $resolved, but FIRST_ROLLOUT_COMMIT in $pins pins the first-rollout build to $commit. Move the tag back to $commit, or change the pin."
+      fail "the tag $tag names commit $resolved, but FIRST_ROLLOUT_COMMIT in $pins pins the first-rollout build to $commit, and firstRolloutRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same commit. Move the tag back to $commit, or change the pin in both places."
     printf '%s\n' "$commit"
     ;;
   *) usage ;;

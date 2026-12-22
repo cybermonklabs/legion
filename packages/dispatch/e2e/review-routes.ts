@@ -3,7 +3,7 @@
  *  layers read it - an accessibility pass and a containerised visual review - so the count of
  *  pages each covers is a program's answer rather than a sentence in a plan, and
  *  `e2e/__tests__/review-routes.test.ts` holds every row to the router's route list, `ROUTES` in
- *  `web/src/route-data.ts`, through `e2e/walk-routes.ts`: a page the router adds is reviewed
+ *  `web/src/route-data.ts`, through `e2e/two-builds-routes.ts`: a page the router adds is reviewed
  *  or excluded with a reason, never silently unreviewed.
  *
  *  This module holds data, locators, the waits built from them (`waitForRouteSettled`, and its
@@ -12,11 +12,11 @@
  *  real server, and `trackDocumentRequests`, which opens a CDP session on the test's own page, for
  *  routes. The visual review runs in a container that carries no `psql` binary, so nothing here
  *  may reach `./psql`, `./seed` or `./delivery-seed`: its only imports are `@playwright/test` - its
- *  types and `expect`, which the waits assert with - and `./walk-routes`'s route paths, a type,
- *  from a module whose one import, `web/src/route-data.ts`, imports nothing. */
+ *  types and `expect`, which the waits assert with - and `./two-builds-routes`'s route paths, a
+ *  type, from a module whose one import, `web/src/route-data.ts`, imports nothing. */
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
-import type { WalkRoutePath } from "./walk-routes";
+import type { WalkRoutePath } from "./two-builds-routes";
 
 /** The ids the review layers' seed makes, which a route's path is built from. */
 export interface ReviewSeed {
@@ -541,10 +541,11 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     path: (seed) => `/delivery?${seed.deliveryQuery}`,
     pattern: "/delivery",
     // The chart's own canvas, which ECharts creates only once the timeline query has answered
-    // (`web/src/features/delivery/Timeline.tsx:550`). The page's heading is drawn while that query
-    // is still pending, under "Loading delivery timeline…" (`DeliveryPage.tsx:446`), and that is
-    // the whole page the probe found missing in one run: the measure cards, the facets and the
-    // chart all wait on the same answer.
+    // (`web/src/features/delivery/Timeline.tsx:550`, as `e2e/two-builds.multiprocess.e2e.ts`
+    // locates it). The page's heading is drawn while that query is still pending, under
+    // "Loading delivery timeline…" (`DeliveryPage.tsx:446`), and that is the whole page the
+    // probe found missing in one run: the measure cards, the facets and the chart all wait on
+    // the same answer.
     ready: (page) => [page.getByTestId("delivery-chart").locator("canvas").first()],
   },
   {
@@ -1117,10 +1118,10 @@ async function waitForInboxCountUnmarked(page: Page, inFlight: InFlightRequests)
  *  `page` shows now sent: those after the last navigation request of its main frame. A request
  *  sent before that belongs to a document that is gone, so it can no longer answer, and nothing
  *  may say so: Chromium can cancel a request of a document being replaced with neither
- *  `requestfinished` nor `requestfailed`, and a request no one reports ended would hold
- *  `stillAnswering`, and this wait, for ever. The app's own history navigations send no
- *  navigation request and keep their document, so the requests sent around them stay this
- *  document's. */
+ *  `requestfinished` nor `requestfailed` (e2e/two-builds.multiprocess.e2e.ts met it), and a
+ *  request no one reports ended would hold `stillAnswering`, and this wait, for ever. The app's
+ *  own history navigations send no navigation request and keep their document, so the requests
+ *  sent around them stay this document's. */
 async function requestsOfThisDocument(page: Page): Promise<readonly Request[]> {
   const requests = await page.requests();
   const mainFrame = page.mainFrame();

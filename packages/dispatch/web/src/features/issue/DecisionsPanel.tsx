@@ -66,13 +66,11 @@ interface DecisionBlock {
   readonly wholeText: boolean;
 }
 
-/** The blocks of a decision whose answer carried no reading of its text. The server leaves the
- *  reading out where it could not encode one, and the reader then falls back to the markdown
- *  beside it (`pmdoc/display_json.go`'s `encodeDisplayTree`): the markdown split the browser
- *  makes is what draws the decision then, as every other view falls back to parsing. An empty
- *  text, which has no reading either, splits into no block. The blocks are those
- *  `blocksBelowHeading` keeps of the markdown read with the decision's extent (`wholeText`), each
- *  a piece of the text, drawn and read as one. */
+/** The blocks of a decision whose answer carried no reading of its text: a pod of the build
+ *  before this one serves none during a rolling deploy, and the markdown split the browser has
+ *  always made is what draws the decision then, as every other view falls back to parsing. The
+ *  blocks are those `blocksBelowHeading` keeps of the markdown read with the decision's extent
+ *  (`wholeText`), each a piece of the text, drawn and read as one. */
 function markdownBlocks(
   text: string,
   name: string | undefined,
@@ -210,7 +208,7 @@ function DecisionBlocks({
       <div
         className={`border-l-2 pl-2 ${decisionUnsureAccent}`}
         data-testid="decision-unsure"
-        // biome-ignore lint/suspicious/noArrayIndexKey: index, the block's place: the tree's blocks have no id of their own.
+        // biome-ignore lint/suspicious/noArrayIndexKey: the tree's blocks have no id of their own
         key={index}
       >
         <MarkdownBody
@@ -226,7 +224,7 @@ function DecisionBlocks({
     ) : (
       <MarkdownBody
         taskComments={EMPTY_CUT}
-        // biome-ignore lint/suspicious/noArrayIndexKey: index, the block's place: the tree's blocks have no id of their own.
+        // biome-ignore lint/suspicious/noArrayIndexKey: the tree's blocks have no id of their own
         key={index}
         markdown={block.text}
         referenceText={block.references}
@@ -414,17 +412,16 @@ export function DecisionsPanel({
   // below are this one reading filtered, never three readings of it. An ask is a decision once a
   // person answered it; an open one is a question, and a declined one decided nothing. Each is
   // written in the document the read names for it (`decisionDocumentId`).
-  const rows = useMemo(
-    () =>
-      (view.data?.entries ?? [])
-        .filter((entry) => entry.node.kind !== "ask" || entry.answered_at !== null)
-        .map((entry) => ({
-          decision: entry,
-          documentId: decisionDocumentId(entry),
-          shown: withStatementTexts(fromEntry(entry), statementExcerpt),
-        })),
-    [statementExcerpt, view.data?.entries]
-  );
+  const rows = useMemo(() => {
+    const documents = { artifacts, key: issueKey, primary_artifact_id: spec?.id ?? "" };
+    return (view.data?.entries ?? [])
+      .filter((entry) => entry.node.kind !== "ask" || entry.answered_at !== null)
+      .map((entry) => ({
+        decision: entry,
+        documentId: decisionDocumentId(documents, entry),
+        shown: withStatementTexts(fromEntry(entry), statementExcerpt),
+      }));
+  }, [artifacts, issueKey, spec?.id, statementExcerpt, view.data?.entries]);
   if (view.isPending) {
     return <LoadingSkeleton label="Decisions loading" />;
   }

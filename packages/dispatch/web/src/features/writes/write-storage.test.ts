@@ -48,28 +48,16 @@ const kept = (key: string, fields: Partial<KeptWrite> = {}): KeptWrite => ({
   ...fields,
 });
 
-/** The names of the entries `tab` holds, sorted. */
-const namesIn = (tab: { readonly storage: Storage }): string[] =>
-  Array.from({ length: tab.storage.length }, (_, index) => tab.storage.key(index) ?? "").sort();
-
 // Every write is kept in one format, one entry per key, versioned and stamped with the login of
-// the person who pressed it, and a page takes up only that person's. Of the entries it does not
-// take up it drops one whose text does not parse, which no build can read, and one another person
-// kept; one it cannot read - another version's, one filed under another key, a method no write
-// goes as, a refusal it cannot read - stays byte for byte as it was kept. Every write method a
-// page write goes as is one the format accepts, a PUT and a DELETE included (W29).
-test("one versioned format, every write method kept, and an entry the page cannot read left byte for byte", () => {
+// the person who pressed it, and a page takes up only that person's. An entry the page cannot
+// read - another version's, damaged JSON, one filed under another key, one another person kept,
+// a method no write goes as - is dropped as the page loads, never read. Every write method a page
+// write goes as is one the format accepts, a PUT and a DELETE included (W29).
+test("one versioned format, every write method kept, and an entry that does not parse dropped", () => {
   const tab = keptTab();
   const page = tab.page();
   const entry = (write: KeptWrite, fields: Record<string, unknown> = {}) =>
     JSON.stringify({ ...write, version: 1, ...fields });
-  const unreadable = {
-    "dispatch.write:get": entry(kept("get"), { request: { method: "GET", path: "/z" } }),
-    "dispatch.write:moved": entry(kept("elsewhere")),
-    "dispatch.write:newer": entry(kept("newer"), { version: 2 }),
-    "dispatch.write:unsaid": entry(kept("unsaid"), { state: { status: "refused" } }),
-    "someone-else": "{",
-  };
   try {
     page.keep(kept("patch", { state: { status: "late", stopping: false } }));
     page.keep(
@@ -80,106 +68,30 @@ test("one versioned format, every write method kept, and an entry the page canno
       ...kept("patch", { state: { status: "late", stopping: false } }),
       version: 1,
     });
-    for (const [name, text] of Object.entries(unreadable)) tab.storage.setItem(name, text);
+    tab.storage.setItem("dispatch.write:newer", entry(kept("newer"), { version: 2 }));
     tab.storage.setItem("dispatch.write:damaged", "{");
+    tab.storage.setItem("dispatch.write:moved", entry(kept("elsewhere")));
     tab.storage.setItem("dispatch.write:bobs", entry(kept("bobs", { login: "bob" })));
+    tab.storage.setItem(
+      "dispatch.write:get",
+      entry(kept("get"), { request: { method: "GET", path: "/z" } })
+    );
+    tab.storage.setItem(
+      "dispatch.write:unsaid",
+      entry(kept("unsaid"), { state: { status: "refused" } })
+    );
+    tab.storage.setItem("someone-else", "{");
 
     const later = tab.page();
-    expect({
-      loaded: later.load("alice").map((write) => write.key),
-      names: namesIn(tab),
-      unreadable: Object.fromEntries(
-        Object.keys(unreadable).map((name) => [name, tab.storage.getItem(name)])
-      ),
-    }).toEqual({
-      loaded: ["patch", "put", "delete"],
-      names: [
-        "dispatch.write:delete",
-        "dispatch.write:patch",
-        "dispatch.write:put",
-        ...Object.keys(unreadable),
-      ].sort(),
-      unreadable,
-    });
-  } finally {
-    tab.close();
-  }
-});
-
-// A write kept under a key whose entry the page cannot read - another version's - is not kept for
-// a reload: that entry stays byte for byte through the keep, the write's forgetting and a keep of
-// nothing, as it does once its write is left as it stands (`leave`). Under a key that holds an
-// entry of the page's own format, the same keep writes over it.
-test("a write kept under the key of an entry the page cannot read leaves that entry byte for byte", () => {
-  const tab = keptTab();
-  const page = tab.page();
-  const newer = JSON.stringify({ ...kept("taken"), version: 2 });
-  const ownFormat = JSON.stringify({ ...kept("left"), version: 1 });
-  try {
-    tab.storage.setItem("dispatch.write:taken", newer);
-    tab.storage.setItem("dispatch.write:left", ownFormat);
-    tab.storage.setItem(
-      "dispatch.write:own",
-      JSON.stringify({ ...kept("own", { label: "before" }), version: 1 })
-    );
-    page.leave("left");
-    const keptThere = {
-      left: page.keep(kept("left", { label: "after" })),
-      own: page.keep(kept("own")),
-      taken: page.keep(kept("taken")),
-    };
-    const afterKeep = {
-      left: tab.storage.getItem("dispatch.write:left"),
-      taken: tab.storage.getItem("dispatch.write:taken"),
-    };
-    for (const key of ["left", "taken"]) {
-      page.forget(key);
-      page.keepNothing(kept(key));
-    }
-    expect({
-      afterKeep,
-      afterRemovals: {
-        left: tab.storage.getItem("dispatch.write:left"),
-        taken: tab.storage.getItem("dispatch.write:taken"),
-      },
-      keptThere,
-      own: tab.kept("own"),
-    }).toEqual({
-      afterKeep: { left: ownFormat, taken: newer },
-      afterRemovals: { left: ownFormat, taken: newer },
-      keptThere: { left: false, own: true, taken: false },
-      own: { ...kept("own"), version: 1 },
-    });
-  } finally {
-    tab.close();
-  }
-});
-
-// A sign-out of Alice lets every kept write of hers go: every entry that names her goes, of the
-// page's format or one it cannot read, and every one whose text does not parse; one that names
-// nobody stays byte for byte, and so does one that names another person.
-test("a sign-out drops every entry that names the person, and leaves one that names nobody or another person", () => {
-  const tab = keptTab();
-  const page = tab.page();
-  const nobodys = JSON.stringify({ format: "a later build's", key: "nobodys" });
-  const bobs = JSON.stringify({ ...kept("bobs", { login: "bob" }), version: 2 });
-  try {
-    page.keep(kept("own"));
-    tab.storage.setItem("dispatch.write:newer", JSON.stringify({ ...kept("newer"), version: 2 }));
-    tab.storage.setItem("dispatch.write:damaged", "{");
-    tab.storage.setItem("dispatch.write:nobodys", nobodys);
-    tab.storage.setItem("dispatch.write:bobs", bobs);
-    page.dropLogin("alice");
-    expect({
-      left: [
-        tab.storage.getItem("dispatch.write:bobs"),
-        tab.storage.getItem("dispatch.write:nobodys"),
-      ],
-      names: namesIn(tab),
-    }).toEqual({
-      left: [bobs, nobodys],
-      names: ["dispatch.write:bobs", "dispatch.write:nobodys"],
-    });
+    expect(later.load("alice").map((write) => write.key)).toEqual(["patch", "put", "delete"]);
+    expect(
+      Array.from({ length: tab.storage.length }, (_, index) => tab.storage.key(index)).sort()
+    ).toEqual([
+      "dispatch.write:delete",
+      "dispatch.write:patch",
+      "dispatch.write:put",
+      "someone-else",
+    ]);
   } finally {
     tab.close();
   }
@@ -404,7 +316,8 @@ test("unknown outcome: a write a reload interrupted after its request went out c
 // The key's lifetime runs while a refusal is kept: a write the reader stopped at hour 1, or one a
 // reload interrupted then, and a page loads at hour 25 comes back expired, since Dispatch has
 // forgotten its key meanwhile and a Retry of it is a new write. Nothing of that is in the entry -
-// the kind kept is still `stopped` or `interrupted` - it is read from the key.
+// the kind kept is still `stopped` or `interrupted`, so an older release reads every entry this
+// one writes - it is read from the key.
 test("a write kept without a verdict comes back expired once its key has run out", () => {
   for (const kept of [
     keptRefusal(new SendStoppedError()),
@@ -454,8 +367,8 @@ test("a write resumes on its own only within five minutes of its press", () => {
   expect(KEPT_SEND_RESUME_MS).toBe(5 * 60_000);
 });
 
-// Clearing - the unit-test preload, and a test's page that goes - lets every kept write go, and the
-// page stops asking to confirm leaving.
+// Signing out ends the kept writes with the session that made them: nothing of the person who has
+// gone is left for the next one to resume, and the page stops asking to confirm leaving.
 test("clearing drops every kept write and the leave prompt with it", () => {
   const tab = keptTab();
   const unload = new EventTarget();

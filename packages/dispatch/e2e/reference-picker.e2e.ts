@@ -95,8 +95,10 @@ test("the three triggers select their own kinds and keyword search answers first
 
   try {
     const page = await alice.newPage();
-    // Every search the picker makes, all on /api/v1/search/results (`api.search`). The row's claim
-    // is one search per query, not the path.
+    // Every search the picker makes, whichever of the two paths the client picks for it: a
+    // request carrying a member a released build does not serve goes to the results route
+    // (`everyBuildReadsSearch`), and the picker's always names its door's kinds, so today
+    // every one of them lands there. The row's claim is one search per query, not the path.
     const searched: string[] = [];
     page.on("request", (request) => {
       const url = new URL(request.url());

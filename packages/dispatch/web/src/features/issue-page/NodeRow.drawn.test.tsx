@@ -1833,11 +1833,9 @@ test("an ask, a comment and a message draw the server's reading of their text", 
   }
 });
 
-// A node whose read sends no reading of its text - the server leaves out a tree it could not
-// encode, and its reader falls back to the markdown beside it (`pmdoc/display_json.go`'s
-// `encodeDisplayTree`) - is parsed on the page by the shared engine and drawn through the renderer
-// from that parse, as a reading is: the reader sees bold words, never the asterisks the author
-// typed.
+// A node whose read sends no reading of its text - a server of the build before, during a
+// rolling deploy - is parsed on the page by the shared engine and drawn through the renderer from
+// that parse, as a reading is: the reader sees bold words, never the asterisks the author typed.
 test("a node whose read sends no reading of its text draws its bold words in a strong, with no asterisks", () => {
   const view = renderRow(
     node({ id: "spec#b-r1", text: "Ship the **bold** words.", type: "requirement" })
@@ -2501,7 +2499,7 @@ test("the read's names are named as chips once per answer, not once per row", as
           <ReferenceNamesProvider>
             <Named published={published}>
               {Array.from({ length: 20 }, (_unused, at) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: at, the row's place: twenty rows of one text have nothing else to tell them apart.
+                // biome-ignore lint/suspicious/noArrayIndexKey: twenty rows of one text.
                 <RowText key={at} markdown={text} tree={readingOf(text)} />
               ))}
             </Named>
@@ -3314,6 +3312,7 @@ test("a press on an option of a closed row picks it and opens the row in one", a
 test("a child issue's row draws its title, its facts and its key as the tag", () => {
   const child: IssueChild = {
     active_at: "2026-11-05T12:00:00Z",
+    blockers: [],
     external_links: null,
     key: "CORE-2",
     needs: ["CORE-3"],

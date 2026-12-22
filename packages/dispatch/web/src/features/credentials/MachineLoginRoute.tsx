@@ -18,6 +18,11 @@ const MachineLoginPage = lazy(() =>
  * While the answer is still out the route renders nothing rather than "not found": a person who
  * followed a link to a page that does exist must not read that it does not, and the page's own
  * lazy chunk is a blank moment anyway.
+ *
+ * The gate is the route `app.tsx` names, and the page behind it is this module's own `lazy()`:
+ * the gate is a few lines and the ask for the deployment's capabilities starts with the route,
+ * while the page stays a chunk of its own, loaded only where the deployment serves it
+ * (`e2e/two-builds-routes.ts` walks the route under this name).
  */
 export function MachineLoginRoute(): ReactNode {
   const capabilities = useQuery(credentialCapabilitiesQuery());

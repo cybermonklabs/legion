@@ -1,6 +1,7 @@
 import type { Comment, DecisionEntry, IssueDecisions } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
+  type DecisionDocuments,
   decisionBlockId,
   decisionDocumentId,
   decisionWords,
@@ -97,19 +98,21 @@ export function inReviewList(
  * Each of the issue's decisions a Change can be asked of, by the document its block stands in
  * (`decisionDocumentId`), replaced ones included: their blocks hold blocks too, and a comment
  * anchored in one changes no other decision. Those are the decisions an agent made: an agent's
- * `decision` block. A person's decision (`isPersonDecision`) is none - an answered ask, though
- * the read names the document its block stands in, and a `decision` block whose `decided_by`
- * names a person - since what a person decided is theirs and every view places it as its
- * decider's, and no Change is written on it. Nor is an ask that is open or declined, which
+ * `decision` block and an agent's section of the release before. A person's decision
+ * (`isPersonDecision`) is none - an answered ask, though the read names the document its block
+ * stands in, a `decision` block whose `decided_by` names a person, and a section of the release
+ * before that cites an ask - since what a person decided is theirs and every view places it as
+ * its decider's, and no Change is written on it. Nor is an ask that is open or declined, which
  * decided nothing.
  */
 function changeableByDocument(
+  issue: DecisionDocuments,
   decisions: Pick<IssueDecisions, "entries"> | undefined
 ): ReadonlyMap<string, readonly ChangedDecision[]> {
   const byDocument = new Map<string, ChangedDecision[]>();
   for (const row of decisions?.entries ?? []) {
     const document =
-      row.node.kind === "ask" || isPersonDecision(row) ? undefined : decisionDocumentId(row);
+      row.node.kind === "ask" || isPersonDecision(row) ? undefined : decisionDocumentId(issue, row);
     if (document === undefined) continue;
     const held = byDocument.get(document);
     if (held === undefined) byDocument.set(document, [row]);
@@ -126,9 +129,10 @@ function changeableByDocument(
  * (`dashboard/useWaitingItems.ts`).
  */
 export function changeDocumentIds(
+  issue: DecisionDocuments,
   decisions: Pick<IssueDecisions, "entries"> | undefined
 ): ReadonlySet<string> {
-  return new Set(changeableByDocument(decisions).keys());
+  return new Set(changeableByDocument(issue, decisions).keys());
 }
 
 /**
@@ -150,10 +154,11 @@ export function changeDocumentIds(
 export function decisionChangeComments(
   decisions: Pick<IssueDecisions, "entries"> | undefined,
   comments: readonly ChangeComment[] | undefined,
+  issue: DecisionDocuments,
   documents: readonly DocumentBlocks[] | undefined
 ): ReadonlyMap<string, string> {
   const changes = new Map<string, string>();
-  const byDocument = changeableByDocument(decisions);
+  const byDocument = changeableByDocument(issue, decisions);
   // A decision's whole words as a quote is matched against them (`decisionWords`), for each one a
   // change can be asked of.
   const words = new Map(
@@ -233,8 +238,14 @@ function sectionsOf(
 export function decisionChanges<Change extends ChangeComment>(
   decisions: Pick<IssueDecisions, "entries"> | undefined,
   comments: readonly Change[] | undefined,
+  issue: DecisionDocuments,
   documents: readonly DocumentBlocks[] | undefined,
-  placed: ReadonlyMap<string, string> = decisionChangeComments(decisions, comments, documents)
+  placed: ReadonlyMap<string, string> = decisionChangeComments(
+    decisions,
+    comments,
+    issue,
+    documents
+  )
 ): ReadonlyMap<string, Change> {
   const changes = new Map<string, Change>();
   for (const comment of comments ?? []) {

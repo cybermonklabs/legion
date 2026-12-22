@@ -12,7 +12,8 @@
 #
 # --build prepares <build> (previous or first-rollout, as
 #   packages/envoy/scripts/dispatch-build-prepare.sh names them) into $TEST_TMPDIR/dispatch-<build>
-#   and exports <VARIABLE> naming that directory, such as DISPATCH_PREVIOUS_BUILD.
+#   and exports <VARIABLE> naming that directory: DISPATCH_PREVIOUS_BUILD and
+#   DISPATCH_FIRST_ROLLOUT_BUILD are what cmd/dispatch's twobuild tests read.
 # --declare exports <VARIABLE> naming <runfile>, a path from the runfiles root ($(rlocationpath) of
 #   a file or a directory the target holds, or a path in such a directory), as its absolute path,
 #   and fails unless it exists: a build the target holds, or a file of this tree's current side.

@@ -3,6 +3,9 @@
  * (`GET /api/v1/issues/{key}/comments?order=activity`, `{threads, before, remaining}`), walked by
  * the tab from the newest activity down, so the tab draws the newest threads while the older
  * pages are still out rather than waiting for one read of every comment.
+ * While a release rolls out, a build from before the pages can answer any of those reads, the
+ * first or a later one, with the route's bare list, every comment of the issue, which the read
+ * holds as its one page (`wholeListPage`, `wholeAlone`).
  * The route answers no comment on an ask: those are the ask's, and come with the asks read
  * (`thread.replies`).
  */
@@ -14,8 +17,9 @@ import { useMemo } from "react";
 import { api } from "../../api/client";
 import { pageRetry } from "../../api/query-client";
 import type { CommentWithTrees } from "../../api/types";
+import { compareTimestamps } from "../../lib/timestamps";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { sameObjects } from "./conversation-model";
+import { commentThreads, sameObjects } from "./conversation-model";
 
 interface ConversationCommentThread extends CommentThreadRow {
   /** A previously read row omitted by the current, non-atomic cursor walk. */
@@ -24,6 +28,8 @@ interface ConversationCommentThread extends CommentThreadRow {
 
 interface ConversationCommentPage extends CommentThreadPage {
   threads: ConversationCommentThread[] | null;
+  /** A page made of a build's bare list (`wholeListPage`): every thread of the issue. */
+  readonly whole?: true;
 }
 
 /** The pages the read holds, each `before` the parameter of the page under it. */
@@ -53,17 +59,52 @@ function keptAs(
 }
 
 /**
+ * The one page a build from before the pages answers in place of any page of the walk: its bare
+ * list holds every comment of the issue, whatever position the read asked from, so the page holds
+ * every thread, grouped as the Conversation groups comments (`commentThreads`), the newest
+ * activity first as the route orders a page, and nothing after it. A comment on an ask is left to
+ * the asks read, as the route leaves it, and a deleted comment is kept with its marks.
+ */
+function wholeListPage(comments: readonly CommentWithTrees[]): ConversationCommentPage {
+  const rows = commentThreads(comments).map(({ at, replies, root }) => ({
+    comment: root,
+    last_activity_at: at,
+    replies,
+  }));
+  rows.sort(
+    (left, right) =>
+      compareTimestamps(right.last_activity_at, left.last_activity_at) ||
+      right.comment.id.localeCompare(left.comment.id)
+  );
+  return { before: null, remaining: 0, threads: rows, whole: true };
+}
+
+/**
+ * `pages`, or the whole list's page alone where it answered a later page's read
+ * (`wholeListPage`): it holds every thread of the pages above it too, which would draw twice
+ * beside it, and as the first page it is where the next refresh reads from again.
+ */
+function wholeAlone(pages: ConversationCommentPages): ConversationCommentPages {
+  const index = pages.pages.findIndex((page) => page.whole);
+  const whole = pages.pages[index];
+  return index <= 0 || whole === undefined
+    ? pages
+    : { pageParams: pages.pageParams.slice(0, 1), pages: [whole] };
+}
+
+/**
  * The structural sharing of the Conversation's pages, by comment id rather than by place. The
  * pages are the newest activity first, so a new comment moves every thread under it down by one,
  * and TanStack's own sharing, which matches the old answer to the new one place by place, would
  * hand every comment a new object and draw every card again. Here each comment, root or reply,
  * whose new value is deep-equal to the one the read held under its id keeps that object, a
  * thread whose root and replies are all kept keeps its row, a page of kept rows keeps its page,
- * and an answer of kept pages is the answer the read held.
+ * and an answer of kept pages is the answer the read held. A whole list that answered a later
+ * page stands for every page (`wholeAlone`).
  */
 function shareCommentsById(previous: unknown, next: unknown): unknown {
   const before = previous as ConversationCommentPages | undefined;
-  const after = next as ConversationCommentPages;
+  const after = wholeAlone(next as ConversationCommentPages);
   if (before === undefined || before === after || after.pages.length === 0) return after;
   const keep = keptAs(commentsById(before));
   const rows = new Map<string, ConversationCommentThread>();
@@ -165,11 +206,12 @@ function shareWithFlatList(page: CommentThreadPage, flat: unknown): CommentThrea
 
 /** The Conversation's read of `issueKey`'s comment threads, every thread whoever wrote in it, the
  *  most a page holds (`MAX_THREAD_PAGE_LIMIT`), so the largest issue's walk is a dozen requests:
- *  each page's parameter is the `before` of the page above it. Each page shares its comments with
- *  the issue's flat list where the two hold them alike (`shareWithFlatList`). Under
- *  `["comments", key]`, so every refresh of the issue's comments (`api/event-refresh.ts`, a
- *  write's own) reads it again, and a correction writes into its pages (`THREADS_PAGE_FAMILIES`,
- *  `api/corrected-post.ts`). */
+ *  each page's parameter is the `before` of the page above it. A build from before the pages
+ *  answers a read with every comment, which the read holds as one page (`wholeListPage`). Each
+ *  page shares its comments with the issue's flat list where the two hold them alike
+ *  (`shareWithFlatList`). Under `["comments", key]`, so every refresh of the issue's comments
+ *  (`api/event-refresh.ts`, a write's own) reads it again, and a correction writes into its pages
+ *  (`THREADS_PAGE_FAMILIES`, `api/corrected-post.ts`). */
 export const conversationCommentsQuery = (issueKey: string) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
@@ -177,10 +219,11 @@ export const conversationCommentsQuery = (issueKey: string) =>
     queryKey: ["comments", issueKey, "threads", { view: "conversation" }],
     queryFn: async ({ client, pageParam }): Promise<ConversationCommentPage> =>
       shareWithFlatList(
-        await api.listCommentThreads(issueKey, {
-          before: pageParam ?? undefined,
-          limit: MAX_THREAD_PAGE_LIMIT,
-        }),
+        await api.listCommentThreads(
+          issueKey,
+          { before: pageParam ?? undefined, limit: MAX_THREAD_PAGE_LIMIT },
+          wholeListPage
+        ),
         client.getQueryData(["comments", issueKey])
       ),
     getNextPageParam: (page) => page.before ?? undefined,

@@ -64,11 +64,10 @@ const dispatchServer = {
 // so they start after it, on ports held for them before it started (`heldAhead`). B runs the
 // envoy-dispatch DISPATCH_E2E_BINARY_B names when it is set (a path from packages/envoy too,
 // handed to run-server.sh as its DISPATCH_E2E_SERVER_BIN), in place of the one run-server.sh
-// builds from this tree: an earlier commit's build, so a browser drives two builds of the server
-// at once (e2e/task-comment-drawing.multiprocess.e2e.ts, and the witness classes'
-// scripts/e2e/dispatch-witness-classes.sh --build-b). That build must be legion-envoy-v30.11.0 or
-// later (packages/envoy/scripts/build-dispatch-build.sh refuses an older one): it serves on the
-// socket held for it, as this tree's build does, and knows the shared key below, so B starts
+// builds from this tree: a previous release's build, so a browser drives two builds of the
+// server at once (e2e/cross-build.multiprocess.e2e.ts). That build must be legion-envoy-v30.11.0
+// or later (packages/envoy/scripts/build-dispatch-build.sh refuses an older one): it serves on
+// the socket held for it, as this tree's build does, and knows the shared key below, so B starts
 // exactly as A does and no run names a port.
 // Both sign cookies with one key, so a person signed in through whichever answered stays signed
 // in on the other: under dev sign-in the key their one shared value derives, under

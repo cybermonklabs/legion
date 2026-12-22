@@ -186,7 +186,7 @@ case "$identity" in
       echo "run-server.sh: DISPATCH_E2E_IDENTITY=iap is a pair behind its IAP fixture proxy: it needs DISPATCH_E2E_PROCESSES=2 and no DISPATCH_E2E_SIGNIN" >&2
       exit 2
     fi
-    : "${DISPATCH_E2E_IAP_SERVER_BIN:?DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry (the cmd/dispatch test binary: the Bazel-built dispatch-iap-e2e, or go test -c ./cmd/dispatch)}"
+    : "${DISPATCH_E2E_IAP_SERVER_BIN:?DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry (the cmd/dispatch test binary: the Bazel-built dispatch-iap-e2e, or go test -c -tags testhooks ./cmd/dispatch)}"
     : "${DISPATCH_E2E_IAP_AUDIENCE:?DISPATCH_E2E_IAP_AUDIENCE must name the audience the IAP fixture proxy signs for}"
     : "${DISPATCH_E2E_SIGNING_KEY:?DISPATCH_E2E_SIGNING_KEY must give both processes of the IAP pair one signing key}"
     # GO_TEST_WRAP=0: a test binary rules_go built (the Bazel-built dispatch-iap-e2e) that finds
@@ -243,8 +243,7 @@ case "$identity:${DISPATCH_E2E_SIGNIN:-}" in
     ;;
 esac
 
-# Only the two-process dev-sign-in RUM fixture (DISPATCH_E2E_RUM_FIXTURE, which
-# e2e/harness-listeners.ts sets) sets these values. Use its existing loopback proxy
+# Only the two-build dev-sign-in fixture sets these values. Use its existing loopback proxy
 # as the intake; do not read any caller-supplied DISPATCH_RUM_* settings.
 rum_env=()
 rum_application_id=''
@@ -391,7 +390,7 @@ fi
 # (scripts/e2e/dispatch-claimant-delivery.sh's DISPATCH_BIN is the precedent), which
 # scripts/e2e/dispatch-two-builds.sh gives the build of an older commit so a base build and this
 # one run against one database, and which the browser harness gives B from DISPATCH_E2E_BINARY_B,
-# an earlier commit's build (packages/envoy/scripts/build-dispatch-build.sh), so a browser drives
+# a previous release's build (packages/envoy/scripts/build-dispatch-build.sh), so a browser drives
 # two builds at once. That build gets the same environment: a release ignores a setting it does
 # not know and refuses only the ones it removed, none of which is set here. A build the harness
 # gives must be legion-envoy-v30.11.0 or later (build-dispatch-build.sh refuses an older one):
@@ -654,7 +653,7 @@ cd "$(dirname "$0")/../../envoy"
 # inode it started from. The port is chosen only after the build, and held-port.py execs `env`,
 # which execs the server, so the pid a caller started is still the server's.
 if [ -z "$server_bin" ]; then
-  flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e ./cmd/dispatch
+  flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch
   server_bin=./dispatch-e2e
 fi
 # The server inherits the database URL, App key and sign-in keys through its

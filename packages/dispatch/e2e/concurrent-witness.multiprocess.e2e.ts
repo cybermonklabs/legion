@@ -21,7 +21,7 @@ import { witnessMode, witnessRow, witnessTimeout } from "./witness/rows";
 import { runStackControl } from "./witness/stack-controls";
 
 // The database reset is the automatic test fixture. The proxy's socket log is not in that
-// database, so reset it separately.
+// database, so reset it separately, as cross-build.multiprocess.e2e.ts does.
 test.beforeEach(async () => {
   if (harnessProcessCount !== 2) return;
   const answer = await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" });

@@ -698,7 +698,9 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       // synchronous turn, so the line names the write once; a throw in `onMutate` or while the
       // request is built leaves the row, with its Retry and Discard.
       const replaceStoppedRow = () => {
-        const stopped = writes.picked({ key }).find((row) => isStoppedRow(row) && !row.claimed);
+        const stopped = writes
+          .picked({ pressedKey: key })
+          .find((row) => isStoppedRow(row) && !row.claimed);
         if (stopped !== undefined) writes.supersede(stopped.id);
       };
       let started: Promise<TData | null>;
@@ -836,7 +838,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   }, [again, mutate, newest]);
   const owns = useCallback((key: string) => ownKeys.current.has(key), []);
   // What this surface reads of `drawnFor` beside its own presses: the late state of its newest
-  // press (matched by `Write.key`), and every write of the subject it did not press.
+  // press (matched by `Write.pressedKey`), and every write of the subject it did not press.
   const lateKey = newest?.key;
   const subjectWrites = useSubjectWrites<TData>({
     drawnFor,
@@ -844,17 +846,23 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     onKeptSuccess,
     own: {
       lateName: lateKey ?? "",
-      lateOf: (row) => (lateKey !== undefined && row.key === lateKey ? true : undefined),
-      lateWrites: lateKey === undefined ? [] : [{ key: lateKey }],
+      lateOf: (row) => (lateKey !== undefined && row.pressedKey === lateKey ? true : undefined),
+      lateWrites: lateKey === undefined ? [] : [{ pressedKey: lateKey }],
       owns,
     },
   });
 
+  // A held press the shell's Retry lands, or the shell's Discard drops (the hook's doc says what
+  // follows): it is let go, and where it is the press the hook made last, its error is cleared.
+  // That is read from the press as it was made (`newestMade`) and not as React last drew it, so a
+  // press made just before the landing, which React has not drawn yet, keeps its own state. The
+  // outcome is known by the key the write was pressed under (`Write.pressedKey`), which the write
+  // its kind made in its place keeps though it went under a key of its own (`WriteKind.fallback`).
   const { reset } = mutation;
   useEffect(
     () =>
       writes.onOutcome((outcome) => {
-        const key = outcome.write.key;
+        const key = outcome.write.pressedKey;
         if (outcome.kind === "refused" || !held.current.some((press) => press.key === key)) return;
         held.current = held.current.filter((press) => press.key !== key);
         if (key === newestMade.current?.key) reset();
@@ -971,7 +979,7 @@ export function useSubjectWrites<TData>({
   // when `drawnFor` is unset). Read straight from the store by `subject`.
   const keptOut = (row: Write): boolean =>
     isLive(row) &&
-    !own.owns(row.key) &&
+    !own.owns(row.pressedKey) &&
     (drawnFor === undefined ? row.id === retriedKeptId : row.subject === drawnFor);
 
   // What each selection below reads of the store, and is told of the changes of: the writes of
@@ -1004,7 +1012,7 @@ export function useSubjectWrites<TData>({
     (rows) => {
       let quiet: Write | undefined;
       for (const row of rows) {
-        if (row.status !== "late" || !own.owns(row.key)) continue;
+        if (row.status !== "late" || !own.owns(row.pressedKey)) continue;
         if (drawnFor !== undefined && row.subject !== drawnFor) continue;
         const live = own.lateOf(row);
         if (live === true) return [row.id, row.stopping, true] as const;
@@ -1052,7 +1060,7 @@ export function useSubjectWrites<TData>({
           row !== undefined &&
           keptRefusal(row, shownRefused) !== undefined &&
           row.subject === drawnFor &&
-          !own.owns(row.key) &&
+          !own.owns(row.pressedKey) &&
           writes.requestOf(row.id) !== undefined
         ) {
           return row;
@@ -1162,7 +1170,7 @@ export function useSubjectWrites<TData>({
           outcome.kind === "landed" &&
           drawnForRef.current !== undefined &&
           outcome.write.subject === drawnForRef.current &&
-          !ownRef.current.owns(outcome.write.key)
+          !ownRef.current.owns(outcome.write.pressedKey)
         ) {
           onKeptSuccessRef.current?.(outcome.answer as TData | null, outcome.write);
         }
