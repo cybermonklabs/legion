@@ -11,7 +11,7 @@ import { press, type UnconfirmedWrite, unconfirmedWrite } from "./offer";
  * of its own, and writes no word of its own into the issue. The spec and the plan are written
  * under it afterwards, by whoever takes the issue.
  */
-export function firstCriterion(words: string): string {
+function firstCriterion(words: string): string {
   return `:::check{}\n${words}\n:::\n`;
 }
 
