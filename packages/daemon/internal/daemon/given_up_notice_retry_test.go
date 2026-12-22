@@ -91,6 +91,11 @@ func TestAGivenUpEventFailedForwardRetriesItsExactClaim(t *testing.T) {
 	if got := queuedNotices(t, runner.pool); len(got) != 1 {
 		t.Fatalf("matching failed-forward report queued %v, want one copy for the second grader", got)
 	}
+	var originalRow int64
+	if err := runner.pool.QueryRow(ctx, `select (payload->>'resend_of')::bigint from outbox where kind = 'notice' and issue = $1`,
+		givenUpNoticeIssue).Scan(&originalRow); err != nil || originalRow != id {
+		t.Fatalf("queued retry names original row %d, %v; want %d", originalRow, err, id)
+	}
 	valid.eventID = "duplicate-failed-forward"
 	valid.topic = givenUpNoticeTopic
 	if err := runner.rehold(ctx, valid.envelope(t)); err != nil {
@@ -106,8 +111,9 @@ func TestAGivenUpEventFailedForwardRetriesItsExactClaim(t *testing.T) {
 	if len(sent) != 2 || sent[1].topic != givenUpNoticeTopic || sent[1].key != key {
 		t.Fatalf("publishes after the report = %+v, want just one retry to %s under %s", sent, givenUpNoticeTopic, key)
 	}
-	if retry := sent[1].payload.(record.Notice); retry.Kind != original.Kind || retry.Claim != givenUpNoticeClaim || retry.Role != givenUpNoticeRole || retry.Resends != 1 || retry.ResendOf != id {
-		t.Fatalf("retried notice = %+v, want one copy of row %d addressed to %s", retry, id, givenUpNoticeClaim)
+	if retry := sent[1].payload.(record.Notice); retry.Kind != original.Kind || retry.Claim != givenUpNoticeClaim ||
+		retry.Role != givenUpNoticeRole || retry.Resends != 1 || retry.ResendOf != 0 {
+		t.Fatalf("retried notice = %+v, want one copy addressed to %s without the internal row reference", retry, givenUpNoticeClaim)
 	}
 }
 
