@@ -256,8 +256,8 @@ func TestAnIssueBackInTheWorkflowReadsOnAFreshRowAfterItsLeave(t *testing.T) {
 	}
 
 	clock.set(clock.Now().Add(time.Minute))
-	back := r.waiting(closeReadLeftIssue)
-	back.Generation = 4
+	back := waitingIssue(t, r.entered, record.StoredWait{Entered: r.entered, EnteredGeneration: 4})
+	back.Key, back.Tree, back.Generation = closeReadLeftIssue, closeReadLeftIssue, 4
 	r.seed(back)
 	r.merged(closeReadLeftIssue)
 	r.apply("result-after-return", intake.DispatchResultChanged{Key: closeReadLeftIssue, Seq: 3, ResultID: "r1", Check: "c-after", Verdict: "pass"})
